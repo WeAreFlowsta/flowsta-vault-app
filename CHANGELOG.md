@@ -7,13 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0-beta.1] - 2026-12-05
+
+**A beta of Flowsta Vault 2.0, for testing.** It installs over 1.8.0 and
+opens the same identities and data. This first beta is the new look and the
+groundwork; Agreements and Teams come in later betas. To go back, install
+1.8.0 over it: your identities and data stay.
+
+### Highlights
+
+- **A new look, in dark and light.** Every page and every request has been
+  redrawn. Choose Dark, Light or Match system in Settings.
+- **Home** replaces Overview and starts from what you came to do. Requests
+  that need your answer are listed under "Waiting for you".
+- **Signatures** is the new name for Sign It, with one list of what you
+  have signed.
+- **One request at a time.** When two apps ask at once, the second waits
+  its turn and shows when you have answered the first. A request used to be
+  able to replace the one on screen.
+
 ### Added
+
 
 - With automatic updates switched off, Settings > Updates says when a newer
   Flowsta Vault is out. Nothing is downloaded until you switch them on or
   install it yourself.
+- A light theme, and the choice between Dark, Light and Match system in
+  Settings.
+- Every identity has a seal: a small pattern drawn from its permanent ID,
+  shown beside its name so you can tell identities apart at a glance. It
+  helps the eye and proves nothing by itself.
+- A program on this computer can ask you to sign a file and leave the
+  request waiting for up to a day. It stays in "Waiting for you" through a
+  lock, and only the identity it was sent to can answer it. Web pages
+  cannot do this.
+- The `flowsta` command-line tool can connect to this Vault to sign and
+  check files and to sign release manifests. Every request it makes shows
+  in the Vault under the name "Flowsta command line".
+- Each device keeps the certificate that says it belongs to your identity,
+  and a device you add with a code keeps the approval of the device that
+  added it. Nothing uses them yet; later betas do.
 
 ### Changed
+
 
 - The notice "Flowsta Vault X is available", with its link to the download
   page, is gone from Overview and from Settings. The Vault updates itself,
@@ -21,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "Set this device up to sync" waits when the Vault happens to be
   restarting Holochain at that moment, and carries on by itself. It used
   to say the Vault was still starting and ask you to try again.
+- Overview is now Home, and Sign It is now Signatures.
+- Whether you have signatures left this period is decided inside the
+  Vault before anything is published. It used to be checked by the page.
+- A release or server manifest can carry more than one signature, and
+  every Flowsta program that checks one now uses the same rule.
+- Locking the Vault drops a sign-in from another device that nobody
+  answered.
 
 ## [1.8.0] - 2026-11-21
 
