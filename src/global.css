@@ -36,7 +36,8 @@
   --color-secondary-900: oklch(0.391 0.09 240.876);
   --color-secondary-950: oklch(0.293 0.066 243.157);
 
-  --font-sans: "M PLUS Rounded 1c", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans:
+    "M PLUS Rounded 1c", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
 }
 
 body {
@@ -57,7 +58,8 @@ body {
 .scroll-reveal {
   opacity: 0;
   transform: translateY(32px);
-  transition: opacity 0.8s cubic-bezier(0.16, 1, 0.3, 1),
+  transition:
+    opacity 0.8s cubic-bezier(0.16, 1, 0.3, 1),
     transform 0.8s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -96,5 +98,30 @@ body {
   }
   .glass-card {
     transition: none;
+  }
+}
+
+/* A page printed or saved as a PDF: the page's own content on white, with
+   the menu, the top bar and every button left out. */
+@media print {
+  html,
+  body {
+    height: auto !important;
+  }
+  * {
+    overflow: visible !important;
+    box-shadow: none !important;
+  }
+  .h-screen,
+  .h-full,
+  .min-h-screen {
+    height: auto !important;
+    min-height: 0 !important;
+  }
+  .v-menu,
+  header,
+  button,
+  [data-noprint] {
+    display: none !important;
   }
 }

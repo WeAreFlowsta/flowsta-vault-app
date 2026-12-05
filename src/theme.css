@@ -232,3 +232,60 @@
   -webkit-mask-image: url("/logo-dark.svg");
   mask-image: url("/logo-dark.svg");
 }
+
+/* On paper, and in a PDF saved from the print dialog, the dark theme prints
+   as the light one. These are the light theme's values, repeated: change
+   them there and here together. */
+@media print {
+  [data-theme="dark"] {
+    color-scheme: light;
+    --v-page: #f1f5f9;
+    --v-page-bg: #f1f5f9;
+    --v-menu-bg: radial-gradient(circle at 0% 100%, rgba(37, 99, 235, 0.38) 0%, rgba(37, 99, 235, 0) 60%), #082f49;
+
+    --v-surface: #ffffff;
+    --v-surface-line: #ffffff;
+    --v-surface-shadow: 0 10px 26px rgba(8, 47, 73, 0.08);
+    --v-inset: #f8fafc;
+    --v-inset-line: #e2e8f0;
+    --v-raised: #ffffff;
+    --v-raised-line: #e2e8f0;
+    --v-raised-shadow: 0 18px 44px rgba(8, 47, 73, 0.18);
+    --v-scrim: rgba(8, 47, 73, 0.45);
+    --v-selected: #eff6ff;
+    --v-selected-line: #2563eb;
+
+    --v-fg: #0f172a;
+    /* The side menu's dark blue, so the pages without the menu carry it too. */
+    --v-brand: #082f49;
+    --v-on-brand: #ffffff;
+    --v-fg-2: #475569;
+    --v-label: #0369a1;
+    --v-line: #e2e8f0;
+
+    --v-accent: #2563eb;
+    --v-accent-hover: #1d4ed8;
+    --v-on-accent: #ffffff;
+    --v-control-line: #94a3b8;
+    --v-field: #ffffff;
+    --v-link: #1d4ed8;
+    --v-link-hover: #1e3a8a;
+    --v-focus: #b45309;
+
+    --v-track: #e2e8f0;
+    --v-bar: linear-gradient(90deg, #22d3ee 0%, #2563eb 100%);
+
+    --v-info: #0369a1;
+    --v-info-soft: #f0f9ff;
+    --v-info-line: #7dd3fc;
+    --v-ok: #047857;
+    --v-ok-soft: #ecfdf5;
+    --v-ok-line: #6ee7b7;
+    --v-warn: #92400e;
+    --v-warn-soft: #fffbeb;
+    --v-warn-line: #f59e0b;
+    --v-bad: #b91c1c;
+    --v-bad-soft: #fef2f2;
+    --v-bad-line: #fca5a5;
+  }
+}

@@ -675,6 +675,17 @@ export const Reading = component$<{
             )}
             <Button
               kind="quiet"
+              onClick$={() =>
+                invoke("agreement_print").catch(
+                  (e) => (failed.value = String(e)),
+                )
+              }
+              data-testid="agreement-print"
+            >
+              Print or save as PDF
+            </Button>
+            <Button
+              kind="quiet"
               onClick$={() => (otherWays.value = !otherWays.value)}
               data-testid="agreement-other-ways"
             >
@@ -751,6 +762,18 @@ export const Reading = component$<{
             {reviewLine(detail.review)}
           </p>
         ))}
+
+      {row.hash && (
+        <p
+          class="hidden break-all text-[12px] text-fg-2 print:block"
+          data-testid="agreement-print-foot"
+        >
+          Fingerprint of this agreement: {row.hash}. Printed from Flowsta Vault
+          on {new Date(now).toLocaleDateString()}. A printed copy proves nothing
+          by itself. The proof file does: anyone can check it at
+          flowsta.com/check.
+        </p>
+      )}
 
       {row.state === "in_force" && me && (
         <div class="flex justify-end">

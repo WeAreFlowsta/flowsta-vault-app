@@ -905,6 +905,13 @@ pub(crate) fn review_out(kept: &Kept, me: Option<&str>, now: u64) -> Option<Revi
     Some(ReviewOut { asked_at: review.asked_at, next_at: review.next_at, waits_for_me, looked })
 }
 
+/// "Print or save as PDF": the system's own print dialog for the page the
+/// person is reading. Nothing leaves the device; the PDF is the system's.
+#[tauri::command]
+pub fn agreement_print(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.print().map_err(|e| format!("The print dialog could not be opened: {e}"))
+}
+
 /// The attached files this person has not checked a copy of yet, by name.
 pub(crate) fn attachments_left(agreement: &format::Agreement, seen: &[String]) -> Vec<String> {
     agreement.attachments.iter().filter(|a| !seen.contains(&a.sha256)).map(|a| a.name.clone()).collect()
