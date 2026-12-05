@@ -1,13 +1,13 @@
 import { component$, useSignal, useStore, useVisibleTask$, useContextProvider, $, Slot } from "@builder.io/qwik";
-import { useLocation, useNavigate, Link } from "@builder.io/qwik-city";
+import { useLocation, useNavigate } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-shell";
 import { SetupWizard } from "~/components/vault/SetupWizard";
 import { UnlockScreen } from "~/components/vault/UnlockScreen";
-import { StatusIndicator } from "~/components/vault/StatusIndicator";
-import { DevicesChip } from "~/components/vault/DevicesChip";
+import { SideMenu } from "~/components/shell/SideMenu";
+import { TopBar } from "~/components/shell/TopBar";
 import type { ConnectionStatus } from "~/components/vault/StatusIndicator";
 import { connectionStatusContext, autoLockContext, signaturesContext, pendingSignPathsContext } from "~/lib/context";
 import { dropCarriedOriginals, hydrateSignaturesCache, oneCopyPerOriginal, persistSignaturesCache, setActiveSignatureAgent } from "~/lib/signatures-cache";
@@ -50,18 +50,9 @@ interface ReleaseManifestSign {
 }
 
 declare const __API_URL__: string;
-declare const __APP_VERSION__: string;
 declare const __WEB_URL__: string;
 
 // Same icon set + pill styling as the Website dashboard nav.
-const navItems = [
-  { label: "Overview", href: "/", icon: "🏠" },
-  { label: "Sign It", href: "/sign-it/", icon: "✍️" },
-  { label: "Connections", href: "/identities/", icon: "🌐" },
-  { label: "Your Data", href: "/your-data/", icon: "🔐" },
-  { label: "Activity", href: "/activity/", icon: "🕒" },
-  { label: "Settings", href: "/settings/", icon: "⚙️" },
-];
 
 export default component$(() => {
   const screen = useSignal<AppScreen | "add-identity">("loading");
@@ -313,6 +304,14 @@ export default component$(() => {
   // Header identity dropdown + plan status (tier from the public quota
   // endpoint; upgrading is a web/Stripe flow, the Vault hands off).
   const profileMenuOpen = useSignal(false);
+  // Lock, from the menu and from the identity menu. The signatures cache is
+  // intentionally NOT cleared here: signature metadata is public by design
+  // and verified on the DHT, so keeping it across a lock gives the same
+  // person an instant Overview and Sign It view on the next unlock.
+  const lockVault = $(async () => {
+    await invoke("lock_vault");
+    screen.value = "unlock";
+  });
   // Identities held on this device (1.5.0 switcher): the menu offers
   // "Switch identity" when there are two or more, and "Add another" always.
   // Both lock first - one live vault at a time - and land on the unlock
@@ -1551,214 +1550,22 @@ export default component$(() => {
   return (
     <div class="flex h-screen flex-col bg-gray-900">
       {/* Full-width header */}
-      <header class="sticky top-0 z-40 w-full bg-gray-900">
-        <div class="flex items-center justify-between py-3 px-6">
-          {/* Left: Logo + VAULT badge */}
-          <div class="flex items-center">
-            <img src="/logo-dark.svg" alt="Flowsta" class="h-10" />
-            <div class="ml-2 rounded-md bg-white px-2 py-0.5 flex items-center justify-center">
-              <span class="text-xs font-bold tracking-wider text-gray-900">
-                VAULT
-              </span>
-            </div>
-          </div>
-
-          {/* Right: a downloaded update's restart, then the identity chip →
-              dropdown (identity lives HERE, not duplicated on Overview) */}
-          <div class="flex items-center gap-3">
-          {updateReady.value && (
-            <button
-              type="button"
-              data-testid="update-button"
-              disabled={updateStage.value !== null && updateStage.value !== "failed"}
-              title={
-                updateReady.value.asks_password
-                  ? `Installs Flowsta Vault ${updateReady.value.version}, then closes and opens the Vault again. Your computer asks for your password first.`
-                  : `Installs Flowsta Vault ${updateReady.value.version}, then closes and opens the Vault again.`
-              }
-              class="flex items-center gap-2 rounded-full bg-amber-500 px-3 py-1 text-sm font-medium text-gray-900 transition-colors hover:bg-amber-400 disabled:cursor-default disabled:bg-amber-500/80"
-              onClick$={async () => {
-                // Said at once, before the password prompt or the lines' stop.
-                updateStage.value = updateReady.value!.asks_password ? "password" : "installing";
-                try {
-                  await invoke("restart_to_update");
-                } catch (e) {
-                  console.error("Update did not install:", e);
-                  updateStage.value = "failed";
-                }
-              }}
-            >
-              {updateStage.value !== null && updateStage.value !== "failed" && (
-                <span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-gray-900 border-t-transparent" />
-              )}
-              {updateStage.value === "restarting"
-                ? "Reopening…"
-                : updateStage.value !== null && updateStage.value !== "failed"
-                  ? "Installing…"
-                  : "Restart to update"}
-            </button>
-          )}
-          {displayName && (
-            <div class="relative">
-              <button
-                type="button"
-                class="flex items-center gap-2 rounded-full py-1 pl-3 pr-1.5 transition-colors hover:bg-gray-800"
-                onClick$={() => {
-                  profileMenuOpen.value = !profileMenuOpen.value;
-                  if (profileMenuOpen.value) refreshIdentityCount();
-                  // The plan loads once with the identity; if that fetch ran
-                  // offline it stayed empty ("Status unavailable offline")
-                  // even after connectivity returned. Opening the menu is
-                  // the moment the answer matters - retry then.
-                  if (profileMenuOpen.value && !planInfo.value) refreshPlan();
-                }}
-              >
-                <span class="text-sm text-gray-300">{displayName}</span>
-                {userProfile.profilePicture ? (
-                  <img
-                    src={userProfile.profilePicture}
-                    alt="Profile"
-                    class="h-8 w-8 rounded-full object-cover border border-gray-600"
-                    width={32}
-                    height={32}
-                  />
-                ) : (
-                  <div class="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600 text-sm font-medium text-white">
-                    {displayName.charAt(0).toUpperCase()}
-                  </div>
-                )}
-                <svg
-                  class={[
-                    "h-3.5 w-3.5 text-gray-500 transition-transform",
-                    profileMenuOpen.value ? "rotate-180" : "",
-                  ].join(" ")}
-                  fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}
-                >
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
-                </svg>
-              </button>
-
-              {profileMenuOpen.value && (
-                <>
-                  {/* click-away backdrop */}
-                  <div
-                    class="fixed inset-0 z-40"
-                    onClick$={() => (profileMenuOpen.value = false)}
-                  />
-                  <div class="absolute right-0 top-12 z-50 w-72 rounded-xl border border-white/10 bg-gray-900 p-4 shadow-2xl">
-                    <p class="text-sm font-semibold text-white">{displayName}</p>
-                    {userProfile.email && (
-                      <p class="mt-0.5 truncate text-xs text-gray-400">{userProfile.email}</p>
-                    )}
-                    <p class="mt-0.5 text-xs text-gray-500">
-                      {userProfile.username ? `@${userProfile.username}` : "No username yet - claim one on Overview"}
-                    </p>
-
-                    <div class="mt-3 rounded-lg bg-white/[0.06] px-3 py-2">
-                      <div class="flex items-center justify-between gap-3">
-                        <span class="text-xs font-medium text-gray-200">
-                          {planInfo.value
-                            ? `${planInfo.value.tier === "free" ? "Free" : planInfo.value.tier.charAt(0).toUpperCase() + planInfo.value.tier.slice(1).replace("_", " ")} plan`
-                            : "Plan"}
-                        </span>
-                        <button
-                          type="button"
-                          class="shrink-0 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-300 transition-colors hover:bg-sky-500/20"
-                          onClick$={() => {
-                            profileMenuOpen.value = false;
-                            open(`${__WEB_URL__}/dashboard/premium/`);
-                          }}
-                        >
-                          {planInfo.value && planInfo.value.tier !== "free" ? "Manage" : "Upgrade"}
-                        </button>
-                      </div>
-                      <p class="mt-0.5 text-xs text-gray-400">
-                        {planInfo.value
-                          ? `${planInfo.value.used} of ${planInfo.value.limit} signs used this month`
-                          : "Status unavailable offline"}
-                      </p>
-                      {planInfo.value && planInfo.value.tier !== "free" && (
-                        <button
-                          type="button"
-                          class="mt-1.5 text-xs text-sky-300 hover:text-sky-200"
-                          onClick$={() => {
-                            profileMenuOpen.value = false;
-                            open(`${__WEB_URL__}/support/?ticket=1`);
-                          }}
-                        >
-                          Priority support · Create a ticket
-                        </button>
-                      )}
-                    </div>
-
-                    <div class="mt-3 border-t border-white/10 pt-3">
-                      <p class="px-1 pb-1 text-[11px] font-medium uppercase tracking-wider text-gray-500">
-                        Identities on this device
-                      </p>
-                      {identityCount.value > 1 && (
-                        <button
-                          type="button"
-                          class="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-sm text-white transition-colors hover:bg-white/[0.06]"
-                          onClick$={async () => {
-                            profileMenuOpen.value = false;
-                            await invoke("lock_vault");
-                            screen.value = "unlock";
-                          }}
-                        >
-                          <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4" />
-                          </svg>
-                          <span class="flex-1">
-                            Switch identity
-                            <span class="block text-xs font-normal text-gray-400">Locks this Vault, then choose at unlock</span>
-                          </span>
-                          <span class="text-xs text-gray-400">{identityCount.value}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        class="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-sm text-white transition-colors hover:bg-white/[0.06]"
-                        onClick$={async () => {
-                          profileMenuOpen.value = false;
-                          await invoke("lock_vault");
-                          screen.value = "add-identity";
-                        }}
-                      >
-                        <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                          <circle cx="12" cy="12" r="9" />
-                          <path stroke-linecap="round" d="M12 8v8M8 12h8" />
-                        </svg>
-                        <span class="flex-1">
-                          Add another identity
-                          <span class="block text-xs font-normal text-gray-400">New, or from its recovery phrase</span>
-                        </span>
-                      </button>
-                    </div>
-
-                    <div class="mt-2 border-t border-white/10 pt-2">
-                      <button
-                        type="button"
-                        class="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-sm text-white transition-colors hover:bg-white/[0.06]"
-                        onClick$={async () => {
-                          profileMenuOpen.value = false;
-                          await invoke("lock_vault");
-                          screen.value = "unlock";
-                        }}
-                      >
-                        <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                          <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                        </svg>
-                        Lock Vault
-                      </button>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-          </div>
-        </div>
-      </header>
+      <TopBar
+        displayName={displayName}
+        userProfile={userProfile}
+        profileMenuOpen={profileMenuOpen}
+        identityCount={identityCount}
+        planInfo={planInfo}
+        updateReady={updateReady}
+        updateStage={updateStage}
+        refreshIdentityCount={refreshIdentityCount}
+        refreshPlan={refreshPlan}
+        onLock$={lockVault}
+        onAddIdentity$={$(async () => {
+          await invoke("lock_vault");
+          screen.value = "add-identity";
+        })}
+      />
 
       {/* Hard update gate - the API says this build is below the DNA's
           min_vault_version. Advisory: the vault stays usable. */}
@@ -1781,124 +1588,19 @@ export default component$(() => {
           internally instead of expanding the row past the viewport. */}
       <div class="flex flex-1 min-h-0">
         {/* Sidebar */}
-        <aside class="flex w-64 lg:w-72 flex-col bg-gray-900">
-          {/* Navigation */}
-          <nav class="flex-1 px-4 pt-5 sm:px-6 lg:px-8">
-            {navItems.map((item) => {
-              const isActive =
-                item.href === "/"
-                  ? loc.url.pathname === "/"
-                  : loc.url.pathname.startsWith(item.href);
-
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  class={[
-                    "mb-2 flex items-center rounded-full px-4 py-3 text-sm font-medium transition-colors relative",
-                    isActive
-                      ? "text-white"
-                      : "text-gray-300 hover:bg-gray-800 hover:text-white",
-                  ].join(" ")}
-                >
-                  {isActive && (
-                    <span class="absolute left-2 h-1.5 w-1.5 rounded-full bg-current" />
-                  )}
-                  <span class="mr-3 text-xl">{item.icon}</span>
-                  {item.label}
-                </Link>
-              );
-            })}
-          </nav>
-
-          {/* Status + Lock */}
-          <div class="px-4 py-4 sm:px-6 lg:px-8">
-            <div class="mb-2 flex items-center justify-between">
-              <StatusIndicator status={connectionStatus.value} />
-              <span class="text-xs text-gray-500">v{__APP_VERSION__}</span>
-            </div>
-            <div class="mb-3 flex items-center justify-between gap-2">
-            <div
-              class="flex min-w-0 items-center gap-2"
-              title={conductorStatus.value === "ready" && !cellsReady.value
-                ? "Still starting - your records answer a few minutes after opening or switching identity. What you see meanwhile is what this device last saw."
-                : (conductorMessage.value || undefined)}
-              data-testid="holochain-status"
-              data-cells-ready={cellsReady.value ? "1" : "0"}
-            >
-              <span class="relative flex h-2.5 w-2.5 shrink-0">
-                {(conductorStatus.value === "starting" || conductorStatus.value === "ready") && (
-                  <span class={[
-                    "absolute inline-flex h-full w-full animate-ping rounded-full opacity-75",
-                    conductorStatus.value === "ready" && cellsReady.value ? "bg-green-400" : "bg-blue-400",
-                  ].join(" ")} />
-                )}
-                <span
-                  class={[
-                    "relative inline-flex h-2.5 w-2.5 rounded-full",
-                    conductorStatus.value === "ready"
-                      ? (cellsReady.value ? "bg-green-400" : "bg-blue-400")
-                      : conductorStatus.value === "starting"
-                        ? "bg-blue-400"
-                        : conductorStatus.value === "error"
-                          ? "bg-red-400"
-                          : "bg-gray-500",
-                  ].join(" ")}
-                />
-              </span>
-              <span class="text-xs text-gray-400 truncate">
-                {conductorStatus.value === "starting"
-                  ? (switchNotice.value
-                      ? "Switching identity - getting this Vault ready. Apps follow once it is."
-                      : (conductorMessage.value || "Starting..."))
-                  : conductorStatus.value === "error"
-                    ? "Holochain stopped"
-                    : conductorStatus.value === "ready" && !cellsReady.value
-                      ? "Starting up"
-                      : "Holochain"}
-              </span>
-            </div>
-            <DevicesChip ready={conductorStatus.value === "ready" && cellsReady.value} />
-            </div>
-            {conductorStatus.value === "error" && conductorMessage.value && (
-              <p class="mb-3 rounded-md border border-red-900/60 bg-red-950/40 px-2 py-1.5 text-[11px] leading-snug text-red-200 line-clamp-4">
-                {conductorMessage.value}
-              </p>
-            )}
-            <button
-              type="button"
-              class="mb-2 flex w-full items-center justify-center gap-2 rounded-lg border border-gray-700 px-3 py-2 text-xs text-gray-400 hover:bg-gray-800 hover:text-gray-300 transition-colors"
-              onClick$={() => {
-                relayError.value = null;
-                relayCodeInput.value = "";
-                relayCodeModal.value = true;
-              }}
-            >
-              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
-              </svg>
-              Approve a sign-in
-            </button>
-            <button
-              type="button"
-              data-testid="lock-vault"
-              class="flex w-full items-center justify-center gap-2 rounded-lg border border-gray-700 px-3 py-2 text-xs text-gray-400 hover:bg-gray-800 hover:text-gray-300 transition-colors"
-              onClick$={async () => {
-                // Cache is intentionally NOT cleared here. Signature metadata
-                // is the kind of public-by-design data that gets verified on
-                // the DHT, so persisting it across lock gives the same user
-                // an instant Overview/Sign It view on next unlock.
-                await invoke("lock_vault");
-                screen.value = "unlock";
-              }}
-            >
-              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-              </svg>
-              Lock Vault
-            </button>
-          </div>
-        </aside>
+        <SideMenu
+          connectionStatus={connectionStatus}
+          conductorStatus={conductorStatus}
+          cellsReady={cellsReady}
+          conductorMessage={conductorMessage}
+          switchNotice={switchNotice}
+          onApproveSignIn$={$(() => {
+            relayError.value = null;
+            relayCodeInput.value = "";
+            relayCodeModal.value = true;
+          })}
+          onLock$={lockVault}
+        />
 
         {/* Main content */}
         <main class="flex-1 overflow-y-auto">
