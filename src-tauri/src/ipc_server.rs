@@ -3171,6 +3171,7 @@ async fn sign_document_handler(
     let origin = extract_origin(&headers);
     track_request(&state.app_state, origin.as_deref(), "sign-document");
     let test_deny = test_deny_requested(&headers);
+    let test_dialog = test_dialog_requested(&headers);
     let keep_secs = (req.keep && may_keep(origin.as_deref())).then_some(KEEP_SECS);
 
     if req.job || keep_secs.is_some() {
@@ -3200,6 +3201,7 @@ async fn sign_document_handler(
                 req,
                 Some(task_job.clone()),
                 test_deny,
+                test_dialog,
                 keep_secs,
             )
             .await
@@ -3224,7 +3226,7 @@ async fn sign_document_handler(
     let op_name = if req.supersedes.is_some() { "amend" } else { "sign" };
     let op_label = req.label.clone();
     let op_origin = origin.clone();
-    let result = sign_document_core(state.clone(), origin, req, None, test_deny, None).await;
+    let result = sign_document_core(state.clone(), origin, req, None, test_deny, test_dialog, None).await;
     match &result {
         Ok(_) => emit_op_outcome(&state, op_name, &op_origin, op_label.as_deref(), true, None, None),
         Err((_, Json(e))) => emit_op_outcome(&state, op_name, &op_origin, op_label.as_deref(), false, Some(&e.error), e.description.as_deref()),
@@ -3238,6 +3240,8 @@ async fn sign_document_core(
     req: SignDocumentRequest,
     job_id: Option<String>,
     test_deny: bool,
+    // Dev harness only: show the real dialog and wait for its answer.
+    test_dialog: bool,
     // A kept request: how long it may wait for an unlock and for an answer.
     keep_secs: Option<u64>,
 ) -> Result<serde_json::Value, (StatusCode, Json<IpcError>)> {
@@ -3501,7 +3505,7 @@ async fn sign_document_core(
     // 6. Wait for user response (jobs can wait longer - nothing is held
     // open; a kept request waits as long as it is kept)
     let approval_budget = keep_secs.unwrap_or(if job_id.is_some() { 120 } else { 60 });
-    let approved = if auto_approve_enabled() {
+    let approved = if auto_approve_enabled() && !test_dialog {
         drop(rx);
         log::warn!(
             "AUTO-{} (dev): document-sign resolved headlessly",
