@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { detailOf, stateOf, type AgreementRow } from "./agreements";
+
+const NOW = Date.UTC(2027, 0, 7, 12);
+const DAY = 24 * 60 * 60 * 1000;
+
+const row = (over: Partial<AgreementRow>): AgreementRow => ({
+  key: "k",
+  hash: "h",
+  title: "Freelance web design",
+  state: "waiting",
+  parties: [
+    { role: "client", kind: "person", who: "did:me", state: "waiting", is_me: true },
+    { role: "contractor", kind: "person", who: "did:dana", state: "waiting", is_me: false },
+  ],
+  waiting_for_me: false,
+  made_by_me: true,
+  written_by_program: false,
+  problems: 0,
+  open_until: NOW + 10 * DAY,
+  ends_at: null,
+  updated_at: NOW,
+  ...over,
+});
+
+test("the state says what the person needs to know", () => {
+  assert.deepEqual(stateOf(row({ waiting_for_me: true }), NOW), { mark: "warn", label: "Waiting for you" });
+  const iSigned = row({ state: "partly_signed", parties: [{ ...row({}).parties[0], state: "signed" }, row({}).parties[1]] });
+  assert.deepEqual(stateOf(iSigned, NOW), { mark: "wait", label: "1 of 2 signed" });
+  assert.deepEqual(stateOf(row({ state: "in_force" }), NOW), { mark: "ok", label: "In force" });
+  assert.equal(stateOf(row({ state: "draft" }), NOW).label, "Draft");
+  assert.equal(stateOf(row({ state: "expired" }), NOW).label, "Ran out unsigned");
+  assert.match(stateOf(row({ state: "ended", ends_at: NOW - DAY }), NOW).label, /^Ended .*2027/);
+});
+
+test("the line under the title", () => {
+  assert.equal(detailOf(row({}), NOW), "With 1 other · open for 10 more days");
+  assert.equal(detailOf(row({ open_until: NOW + 1000 }), NOW), "With 1 other · open for 1 more day");
+  assert.equal(detailOf(row({ state: "draft", problems: 3 }), NOW), "With 1 other · not ready to send");
+  assert.equal(detailOf(row({ state: "draft", parties: [] }), NOW), "No parties yet · ready to send");
+  assert.equal(detailOf(row({ state: "declined" }), NOW), "With 1 other");
+});

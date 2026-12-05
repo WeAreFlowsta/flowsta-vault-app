@@ -3,6 +3,7 @@ mod activity_sync;
 mod backup;
 mod backup_lane;
 mod backup_sync;
+mod agreements;
 mod certificate;
 mod commands;
 mod conductor;
@@ -539,6 +540,12 @@ pub fn run() {
             device_registry::use_recovery_phrase_once,
             backup_sync::backups_kept_from_devices,
             connections_sync::connection_known_elsewhere,
+            agreements::agreements_list,
+            agreements::agreement_open,
+            agreements::agreement_check,
+            agreements::agreement_save_draft,
+            agreements::agreement_bring_in,
+            agreements::agreement_delete_draft,
             device_identity::attempt_account_reconcile,
             device_identity::update_pending_registration_email,
             relay_login::relay_claim,

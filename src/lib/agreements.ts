@@ -1,0 +1,93 @@
+/**
+ * Agreements as the Vault's Rust side hands them over (`agreements.rs`),
+ * and the few words each state is shown in.
+ */
+import type { Mark } from "~/components/ui/StateMark";
+
+export interface PartyRow {
+  role: string;
+  kind: "person" | "team" | "open";
+  who: string;
+  state: "waiting" | "signed" | "declined" | "held_open";
+  is_me: boolean;
+}
+
+export type AgreementState = "draft" | "waiting" | "partly_signed" | "in_force" | "declined" | "withdrawn" | "expired" | "ending" | "ended";
+
+export interface AgreementRow {
+  key: string;
+  hash: string | null;
+  title: string;
+  state: AgreementState;
+  parties: PartyRow[];
+  waiting_for_me: boolean;
+  made_by_me: boolean;
+  written_by_program: boolean;
+  problems: number;
+  open_until: number | null;
+  ends_at: number | null;
+  updated_at: number;
+}
+
+export interface Problem {
+  at: string;
+  says: string;
+}
+
+export interface CheckedText {
+  ok: boolean;
+  problems: Problem[];
+  to_give_back: string;
+  hash: string | null;
+  title: string | null;
+  before_sending: Problem[];
+}
+
+export interface Brought {
+  key: string | null;
+  draft: boolean;
+  checked: CheckedText;
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+
+const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+
+/** The state of an agreement in a few words, and the mark beside it. */
+export function stateOf(row: AgreementRow, now: number): { mark: Mark; label: string } {
+  const signed = row.parties.filter((p) => p.state === "signed").length;
+  switch (row.state) {
+    case "draft":
+      return { mark: "off", label: "Draft" };
+    case "waiting":
+    case "partly_signed":
+      if (row.waiting_for_me) return { mark: "warn", label: "Waiting for you" };
+      return { mark: "wait", label: `${signed} of ${row.parties.length} signed` };
+    case "in_force":
+      return { mark: "ok", label: "In force" };
+    case "ending":
+      return { mark: "wait", label: row.ends_at ? `Ends ${day(row.ends_at)}` : "Ending" };
+    case "declined":
+      return { mark: "off", label: "Declined" };
+    case "withdrawn":
+      return { mark: "off", label: "Withdrawn" };
+    case "expired":
+      return { mark: "off", label: "Ran out unsigned" };
+    case "ended":
+      return { mark: "off", label: row.ends_at ? `Ended ${day(row.ends_at)}` : "Ended" };
+  }
+  return { mark: "off", label: "" };
+}
+
+/** The line under the title: who it is with, and the date that matters next. */
+export function detailOf(row: AgreementRow, now: number): string {
+  const others = row.parties.filter((p) => !p.is_me).length;
+  const withWhom = row.parties.length === 0 ? "No parties yet" : others === 0 ? "Only you" : others === 1 ? "With 1 other" : `With ${others} others`;
+  if (row.state === "draft") return row.problems > 0 ? `${withWhom} · not ready to send` : `${withWhom} · ready to send`;
+  if ((row.state === "waiting" || row.state === "partly_signed") && row.open_until) {
+    const left = Math.ceil((row.open_until - now) / DAY);
+    return `${withWhom} · open for ${left <= 1 ? "1 more day" : `${left} more days`}`;
+  }
+  if (row.state === "in_force" && row.ends_at) return `${withWhom} · ends ${day(row.ends_at)}`;
+  return withWhom;
+}

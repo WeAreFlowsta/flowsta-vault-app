@@ -1,0 +1,197 @@
+import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
+import type { DocumentHead } from "@builder.io/qwik-city";
+import { invoke } from "@tauri-apps/api/core";
+import { Alert } from "~/components/ui/Alert";
+import { Button } from "~/components/ui/Button";
+import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { CopyButton } from "~/components/ui/CopyButton";
+import { StateMark } from "~/components/ui/StateMark";
+import {
+  detailOf,
+  stateOf,
+  type AgreementRow,
+  type Brought,
+} from "~/lib/agreements";
+
+/**
+ * Every agreement this identity holds: what is waiting for the person
+ * first, then the rest, newest first. Kept in the person's private data, so
+ * the list is the same on each of their devices.
+ */
+export default component$(() => {
+  const rows = useSignal<AgreementRow[]>([]);
+  const loading = useSignal(true);
+  const failed = useSignal<string | null>(null);
+  const brought = useSignal<Brought | null>(null);
+  const now = useSignal(0);
+
+  const load = $(async () => {
+    try {
+      rows.value = await invoke<AgreementRow[]>("agreements_list");
+      failed.value = null;
+    } catch (e) {
+      failed.value = String(e);
+    }
+    now.value = Date.now();
+    loading.value = false;
+  });
+
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(async () => {
+    await load();
+  });
+
+  const openFile = $(async (_: Event, input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      brought.value = await invoke<Brought>("agreement_bring_in", {
+        text: await file.text(),
+      });
+    } catch (e) {
+      failed.value = String(e);
+    }
+    await load();
+  });
+
+  const waiting = rows.value.filter((r) => r.waiting_for_me);
+  const rest = rows.value.filter((r) => !r.waiting_for_me);
+
+  return (
+    <div class="flex flex-col gap-5" data-testid="agreements-page">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="flex flex-col gap-1.5">
+          <h1 class="text-[32px] font-extrabold leading-tight text-fg">
+            Agreements
+          </h1>
+          <p class="text-[15px] text-fg-2">
+            What you have agreed with other people. What an agreement says stays
+            private to its parties.
+          </p>
+        </div>
+        <div class="shrink-0">
+          <input
+            id="agreement-file"
+            type="file"
+            accept=".flowsta-agreement,.json,application/json"
+            class="sr-only"
+            data-testid="agreement-file"
+            onChange$={openFile}
+          />
+          <Button
+            kind="secondary"
+            data-testid="agreement-open-file"
+            onClick$={() => document.getElementById("agreement-file")?.click()}
+          >
+            Open a file
+          </Button>
+        </div>
+      </div>
+
+      {failed.value && (
+        <Alert tone="warn" title="The agreements could not be read">
+          {failed.value}
+        </Alert>
+      )}
+
+      {brought.value && !brought.value.checked.ok && (
+        <Alert
+          tone="warn"
+          title="That file is not a valid agreement yet"
+          data-testid="agreement-not-valid"
+        >
+          <ul class="flex list-disc flex-col gap-1 pl-5">
+            {brought.value.checked.problems.map((p) => (
+              <li key={p.at + p.says}>
+                {p.at ? (
+                  <span class="font-mono text-[13px]">{p.at}</span>
+                ) : null}{" "}
+                {p.says}
+              </li>
+            ))}
+          </ul>
+          <div class="mt-3">
+            <CopyButton
+              text={brought.value.checked.to_give_back}
+              label="Copy this to give back to whoever wrote it"
+            />
+          </div>
+        </Alert>
+      )}
+      {brought.value && brought.value.checked.ok && (
+        <Alert
+          tone="info"
+          title={brought.value.draft ? "Opened as a draft" : "Agreement added"}
+          data-testid="agreement-brought-in"
+        >
+          {brought.value.draft
+            ? "It was written outside the Vault. Read the Vault's own summary before you send it."
+            : "It is in the list below, with the signatures the file carried."}
+        </Alert>
+      )}
+
+      {loading.value ? (
+        <Card>
+          <span class="text-sm text-fg-2">Loading…</span>
+        </Card>
+      ) : rows.value.length === 0 ? (
+        <Card data-testid="agreements-empty">
+          <span class="text-center text-sm text-fg-2">
+            No agreements yet. One that someone sends you shows up here, and so
+            does a file you open.
+          </span>
+        </Card>
+      ) : (
+        <>
+          {waiting.length > 0 && (
+            <Card data-testid="agreements-waiting">
+              <SectionLabel>Waiting for you</SectionLabel>
+              <div class="flex flex-col gap-2.5">
+                {waiting.map((row) => (
+                  <Row key={row.key} row={row} now={now.value} />
+                ))}
+              </div>
+            </Card>
+          )}
+          {rest.length > 0 && (
+            <Card data-testid="agreements-all">
+              {waiting.length > 0 && (
+                <SectionLabel>Everything else</SectionLabel>
+              )}
+              <div class="flex flex-col gap-2.5">
+                {rest.map((row) => (
+                  <Row key={row.key} row={row} now={now.value} />
+                ))}
+              </div>
+            </Card>
+          )}
+        </>
+      )}
+    </div>
+  );
+});
+
+const Row = component$<{ row: AgreementRow; now: number }>(({ row, now }) => {
+  const state = stateOf(row, now);
+  return (
+    <Inset data-testid="agreement-row">
+      <div class="flex items-center justify-between gap-4">
+        <div class="flex min-w-0 flex-col gap-0.5">
+          <span class="truncate text-[15px] font-bold text-fg">
+            {row.title}
+          </span>
+          <span class="truncate text-[13px] text-fg-2">
+            {detailOf(row, now)}
+            {row.written_by_program ? " · written by a program" : ""}
+          </span>
+        </div>
+        <StateMark mark={state.mark}>{state.label}</StateMark>
+      </div>
+    </Inset>
+  );
+});
+
+export const head: DocumentHead = {
+  title: "Agreements - Flowsta Vault",
+};
