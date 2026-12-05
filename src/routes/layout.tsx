@@ -831,7 +831,16 @@ export default component$(() => {
 
   // Listen for document-sign-request from IPC server (Sign It)
   // eslint-disable-next-line qwik/no-use-visible-task
-  useVisibleTask$(({ cleanup }) => {
+  useVisibleTask$(({ track, cleanup }) => {
+    // A request that was left waiting (a program asked while the person
+    // was away, or the window was reloaded) comes back on screen.
+    const s = track(() => screen.value);
+    if (s === "dashboard" && !pendingDocumentSign.value) {
+      invoke<Record<string, unknown> | null>("get_pending_document_sign")
+        .then((p) => { if (p && !pendingDocumentSign.value) pendingDocumentSign.value = p as unknown as NonNullable<typeof pendingDocumentSign.value>; })
+        .catch(() => {});
+    }
+
     const unlistenPromise = listen<{
       id: string;
       app_name: string;

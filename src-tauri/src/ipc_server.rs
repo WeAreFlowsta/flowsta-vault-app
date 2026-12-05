@@ -267,6 +267,40 @@ fn ask_person(
     payload: serde_json::Value,
     join_key: Option<String>,
 ) -> crate::requests::Pushed {
+    ask_person_for(state, kind, who, origin, payload, join_key, None)
+}
+
+/// How long a kept request waits for the person, and how long its answer
+/// is held for the program that asked: a day. Long enough for a request
+/// made in the evening to be answered the next morning; short enough that
+/// nothing old is ever signed by surprise.
+pub(crate) const KEEP_SECS: u64 = 24 * 60 * 60;
+
+/// May this caller leave a request waiting after it stops listening? A
+/// program on this computer may (the command-line tool, an AI working
+/// alone). A web page may not: it is there while its tab is, and a page
+/// that could park requests for a day could fill "Waiting for you".
+fn may_keep(origin: Option<&str>) -> bool {
+    origin.is_some_and(|o| !o.is_empty() && o != BROWSER_WITHOUT_ORIGIN && !is_browser_origin(o))
+}
+
+/// A kept request is signed only when the identity that answers is the one
+/// it was put to, and both are known.
+fn same_identity_as_asked(asked: Option<&str>, now: Option<&str>) -> bool {
+    matches!((asked, now), (Some(a), Some(b)) if a == b)
+}
+
+/// [`ask_person`], with `keep_secs` for a request that stays in "Waiting
+/// for you" through a lock and after its asker stops listening.
+fn ask_person_for(
+    state: &IpcState,
+    kind: RequestKind,
+    who: &str,
+    origin: &Option<String>,
+    payload: serde_json::Value,
+    join_key: Option<String>,
+    keep_secs: Option<u64>,
+) -> crate::requests::Pushed {
     let pushed = state.app_state.requests.push(
         crate::requests::NewRequest {
             kind,
@@ -274,8 +308,8 @@ fn ask_person(
             origin: origin.clone(),
             summary: payload,
             join_key,
-            keep: false,
-            keep_ms: 0,
+            keep: keep_secs.is_some(),
+            keep_ms: keep_secs.unwrap_or(0) * 1000,
         },
         crate::devices::now_ms(),
     );
@@ -2958,6 +2992,12 @@ struct SignDocumentRequest {
     /// progress via /op-status. The page polls; nothing is held open.
     #[serde(default)]
     job: bool,
+    /// Keep the request in "Waiting for you" for up to a day, through a
+    /// lock and after the asking program has gone, and hold the answer for
+    /// it to read with /op-status. Always a job. For programs on this
+    /// computer only; from a web page it is an ordinary request.
+    #[serde(default)]
+    keep: bool,
     /// Publish the signature to the Sign It network from THIS device's
     /// signing cell (web-delegated signing for upgraded accounts).
     /// Restricted to Flowsta origins and LINKED third-party apps; the
@@ -3131,8 +3171,9 @@ async fn sign_document_handler(
     let origin = extract_origin(&headers);
     track_request(&state.app_state, origin.as_deref(), "sign-document");
     let test_deny = test_deny_requested(&headers);
+    let keep_secs = (req.keep && may_keep(origin.as_deref())).then_some(KEEP_SECS);
 
-    if req.job {
+    if req.job || keep_secs.is_some() {
         // Identical request already in flight (double-submit / double-click)
         // → join its job instead of publishing twice.
         let fingerprint = format!(
@@ -3141,11 +3182,10 @@ async fn sign_document_handler(
             req.commit,
             req.supersedes.as_deref().unwrap_or("")
         );
-        let (job_id, joined) = state.op_jobs.create_or_join("sign", &fingerprint);
+        let (job_id, joined) = state.op_jobs.create_or_join_for("sign", &fingerprint, keep_secs);
+        let started = serde_json::json!({ "job_id": job_id, "kept": keep_secs.is_some(), "keep_secs": keep_secs });
         if joined {
-            return Ok(axum::response::IntoResponse::into_response(Json(
-                serde_json::json!({ "job_id": job_id }),
-            )));
+            return Ok(axum::response::IntoResponse::into_response(Json(started)));
         }
         let task_state = state.clone();
         let task_origin = origin.clone();
@@ -3160,6 +3200,7 @@ async fn sign_document_handler(
                 req,
                 Some(task_job.clone()),
                 test_deny,
+                keep_secs,
             )
             .await
             {
@@ -3177,15 +3218,13 @@ async fn sign_document_handler(
                 }
             }
         });
-        return Ok(axum::response::IntoResponse::into_response(Json(
-            serde_json::json!({ "job_id": job_id }),
-        )));
+        return Ok(axum::response::IntoResponse::into_response(Json(started)));
     }
 
     let op_name = if req.supersedes.is_some() { "amend" } else { "sign" };
     let op_label = req.label.clone();
     let op_origin = origin.clone();
-    let result = sign_document_core(state.clone(), origin, req, None, test_deny).await;
+    let result = sign_document_core(state.clone(), origin, req, None, test_deny, None).await;
     match &result {
         Ok(_) => emit_op_outcome(&state, op_name, &op_origin, op_label.as_deref(), true, None, None),
         Err((_, Json(e))) => emit_op_outcome(&state, op_name, &op_origin, op_label.as_deref(), false, Some(&e.error), e.description.as_deref()),
@@ -3199,6 +3238,8 @@ async fn sign_document_core(
     req: SignDocumentRequest,
     job_id: Option<String>,
     test_deny: bool,
+    // A kept request: how long it may wait for an unlock and for an answer.
+    keep_secs: Option<u64>,
 ) -> Result<serde_json::Value, (StatusCode, Json<IpcError>)> {
 
     // 1. Verify vault is unlocked. For Flowsta pages, surface the locked
@@ -3210,14 +3251,19 @@ async fn sign_document_core(
         let flowsta = is_flowsta_origin(origin.as_deref());
         if flowsta {
             raise_window(&state.app_handle);
+        }
+        // A kept request does not pull the window forward (the person may
+        // be away); the unlock screen says something is waiting.
+        if flowsta || keep_secs.is_some() {
             let _ = state.app_handle.emit(
                 "unlock-attention",
                 serde_json::json!({ "reason": "sign", "origin": origin }),
             );
         }
-        // Jobs hold nothing open, so they can politely wait longer.
-        let unlock_budget = if job_id.is_some() { 180 } else { 60 };
-        if !flowsta || !wait_for_unlock(&state.app_state, unlock_budget).await {
+        // Jobs hold nothing open, so they can politely wait longer; a kept
+        // request waits as long as it is kept.
+        let unlock_budget = keep_secs.unwrap_or(if job_id.is_some() { 180 } else { 60 });
+        if !(flowsta || keep_secs.is_some()) || !wait_for_unlock(&state.app_state, unlock_budget).await {
             let _ = state.app_handle.emit("unlock-attention-clear", serde_json::json!({}));
             return Err((
                 StatusCode::FORBIDDEN,
@@ -3447,10 +3493,14 @@ async fn sign_document_core(
     set_job_stage(&state, &job_id, "awaiting_approval");
     raise_window(&state.app_handle);
     // 5. Ask the person
-    let rx = ask_person(&state, RequestKind::DocumentSign, &app_name, &origin, event_payload, None).answer;
+    // A kept request can outlive a lock, and whoever unlocks next may be
+    // another identity: it is signed only by the identity it was put to.
+    let asked_as = keep_secs.and_then(|_| active_identity_for_gate(&state.app_state));
+    let rx = ask_person_for(&state, RequestKind::DocumentSign, &app_name, &origin, event_payload, None, keep_secs).answer;
 
-    // 6. Wait for user response (jobs can wait longer - nothing is held open)
-    let approval_budget = if job_id.is_some() { 120 } else { 60 };
+    // 6. Wait for user response (jobs can wait longer - nothing is held
+    // open; a kept request waits as long as it is kept)
+    let approval_budget = keep_secs.unwrap_or(if job_id.is_some() { 120 } else { 60 });
     let approved = if auto_approve_enabled() {
         drop(rx);
         log::warn!(
@@ -3491,6 +3541,15 @@ async fn sign_document_core(
 
     if approved {
         recheck_expected_identity_after_consent(&state)?;
+    }
+    if approved && keep_secs.is_some() && !same_identity_as_asked(asked_as.as_deref(), active_identity_for_gate(&state.app_state).as_deref()) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(IpcError {
+                error: "identity_mismatch".into(),
+                description: Some("This request was made to another identity than the one that answered it. Nothing was signed.".into()),
+            }),
+        ));
     }
     if !approved {
         return Err((
@@ -4429,6 +4488,8 @@ pub struct OpJobSnapshot {
 struct OpJob {
     snapshot: OpJobSnapshot,
     updated_at: i64,
+    /// How long the job is held after its last change.
+    ttl_secs: i64,
 }
 
 #[derive(Default)]
@@ -4451,13 +4512,21 @@ impl OpJobs {
     fn prune(inner: &mut OpJobsInner) {
         let now = unix_now();
         let jobs = &mut inner.jobs;
-        jobs.retain(|_, j| now - j.updated_at < JOB_TTL_SECS);
+        jobs.retain(|_, j| now - j.updated_at < j.ttl_secs);
         inner.active.retain(|_, id| jobs.contains_key(id));
     }
 
     /// Create a job - or, when an identical request is already in flight,
     /// join it. Returns (job_id, joined).
     pub fn create_or_join(&self, op: &str, fingerprint: &str) -> (String, bool) {
+        self.create_or_join_for(op, fingerprint, None)
+    }
+
+    /// [`OpJobs::create_or_join`] for a job that may be kept: it and its
+    /// answer are held `keep_secs` past its last change instead of ten
+    /// minutes, and its id is long enough that it cannot be guessed (the
+    /// id is all a program needs to read the answer).
+    pub fn create_or_join_for(&self, op: &str, fingerprint: &str, keep_secs: Option<u64>) -> (String, bool) {
         let mut inner = self.inner.lock().unwrap();
         Self::prune(&mut inner);
         if let Some(existing) = inner.active.get(fingerprint) {
@@ -4468,7 +4537,10 @@ impl OpJobs {
                 }
             }
         }
-        let job_id = format!("{}-{}-{:x}", op, unix_now(), rand::random::<u32>());
+        let job_id = match keep_secs {
+            Some(_) => format!("{}-{}-{:032x}", op, unix_now(), rand::random::<u128>()),
+            None => format!("{}-{}-{:x}", op, unix_now(), rand::random::<u32>()),
+        };
         inner.jobs.insert(
             job_id.clone(),
             OpJob {
@@ -4480,6 +4552,7 @@ impl OpJobs {
                     description: None,
                 },
                 updated_at: unix_now(),
+                ttl_secs: keep_secs.map(|s| s as i64).unwrap_or(JOB_TTL_SECS).max(JOB_TTL_SECS),
             },
         );
         inner.active.insert(fingerprint.to_string(), job_id.clone());
@@ -6859,6 +6932,50 @@ mod linked_app_tests {
         assert_eq!(own_link_index(&linked, Some("https://login.flowsta.com"), "k2", None), None, "no site of ours either");
         assert_eq!(own_link_index(&linked, None, "k2", None), None);
         assert_eq!(own_link_index(&linked, Some("https://old.example"), "k2", Some("wrong")), None);
+    }
+
+    #[test]
+    fn only_a_program_on_this_computer_may_leave_a_request_waiting() {
+        assert!(may_keep(Some("flowsta-cli://tool")));
+        assert!(may_keep(Some("tauri://localhost")));
+        assert!(may_keep(Some("http://tauri.localhost")));
+        assert!(!may_keep(Some("https://example.org")), "a web page");
+        assert!(!may_keep(Some("http://localhost:7331")), "http is a browser's origin");
+        assert!(!may_keep(Some(BROWSER_WITHOUT_ORIGIN)));
+        assert!(!may_keep(Some("")));
+        assert!(!may_keep(None));
+    }
+
+    #[test]
+    fn a_kept_request_is_signed_only_by_the_identity_it_was_put_to() {
+        assert!(same_identity_as_asked(Some("uhCAkA"), Some("uhCAkA")));
+        assert!(!same_identity_as_asked(Some("uhCAkA"), Some("uhCAkB")), "someone else unlocked");
+        assert!(!same_identity_as_asked(None, Some("uhCAkA")), "not known when asked");
+        assert!(!same_identity_as_asked(Some("uhCAkA"), None));
+    }
+
+    #[test]
+    fn a_kept_job_is_held_for_its_day_and_cannot_be_guessed() {
+        let jobs = OpJobs::default();
+        let (plain, _) = jobs.create_or_join("sign", "a");
+        let (kept, joined) = jobs.create_or_join_for("sign", "b", Some(KEEP_SECS));
+        assert!(!joined);
+        assert!(kept.len() >= plain.len() + 20, "a kept job's id is long: {kept}");
+        assert_eq!(jobs.create_or_join_for("sign", "b", Some(KEEP_SECS)), (kept.clone(), true), "asked twice: the same job");
+        {
+            let mut inner = jobs.inner.lock().unwrap();
+            // Eleven minutes on: the plain job is forgotten, the kept one is not.
+            for job in inner.jobs.values_mut() {
+                job.updated_at -= 11 * 60;
+            }
+            OpJobs::prune(&mut inner);
+            assert!(!inner.jobs.contains_key(&plain));
+            assert!(inner.jobs.contains_key(&kept));
+            // A day and a minute on: gone.
+            inner.jobs.get_mut(&kept).unwrap().updated_at -= KEEP_SECS as i64;
+            OpJobs::prune(&mut inner);
+            assert!(inner.jobs.is_empty());
+        }
     }
 
     #[test]
