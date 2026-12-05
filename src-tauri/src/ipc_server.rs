@@ -18,10 +18,8 @@
 //! - POST /backup/retrieve  → retrieve a specific app's backup
 //! - POST /backup/delete    → delete a specific app's backup
 
-use crate::commands::{
-    AppState, AuthRequestInfo, ConnectedSite, PendingDocumentSignRequest,
-    PendingLinkIdentityRequest, PendingManifestSignRequest,
-};
+use crate::commands::{AppState, AuthRequestInfo, ConnectedSite};
+use crate::requests::RequestKind;
 use crate::key_derivation::{
     base64_standard_encode, build_sorted_agent_pair_payload, construct_agent_pub_key_bytes,
     construct_agent_pub_key_string, decode_agent_pub_key_string, sign_with_device_seed,
@@ -253,6 +251,48 @@ fn extract_origin(headers: &HeaderMap) -> Option<String> {
         .keys()
         .any(|k| matches!(k.as_str(), "sec-fetch-site" | "sec-fetch-dest" | "sec-fetch-user"))
         .then(|| BROWSER_WITHOUT_ORIGIN.to_string())
+}
+
+/// Puts a request in front of the person: on the queue (requests.rs), and
+/// on screen if it is the oldest of its kind. One behind another of its kind
+/// is shown when that one is answered or its asker stops waiting.
+/// `payload` is what the dialog shows; the queue's id is added to it as "id".
+/// The caller waits on the returned `answer`; dropping it is how a request
+/// stops waiting (a timeout, or a headless run that answers by itself).
+fn ask_person(
+    state: &IpcState,
+    kind: RequestKind,
+    who: &str,
+    origin: &Option<String>,
+    payload: serde_json::Value,
+    join_key: Option<String>,
+) -> crate::requests::Pushed {
+    let pushed = state.app_state.requests.push(
+        crate::requests::NewRequest {
+            kind,
+            who: who.to_string(),
+            origin: origin.clone(),
+            summary: payload,
+            join_key,
+            keep: false,
+            keep_ms: 0,
+        },
+        crate::devices::now_ms(),
+    );
+    if !pushed.joined {
+        if let Some(head) = crate::commands::request_waiting(&state.app_state, kind) {
+            if head.get("id").and_then(|v| v.as_str()) == Some(pushed.id.as_str()) {
+                let _ = state.app_handle.emit(kind.event(), head);
+            }
+        }
+    }
+    pushed
+}
+
+/// A request stopped waiting without an answer: the next of its kind, if
+/// any, takes the screen.
+fn show_next(state: &IpcState, kind: RequestKind) {
+    crate::commands::show_request_waiting(&state.app_handle, &state.app_state, kind);
 }
 
 pub(crate) fn unix_now() -> i64 {
@@ -701,28 +741,14 @@ async fn sign_handler(
             .map(|b| b.len() * 3 / 4)
             .unwrap_or_default();
 
-        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-        let request_id = format!("rawsign-{}", unix_now());
-        {
-            let mut pending = state.app_state.pending_raw_sign.lock().unwrap();
-            *pending = Some(crate::commands::PendingRawSignRequest {
-                id: request_id.clone(),
-                app_name: app_name.clone(),
-                origin: origin.clone(),
-                sign_type: req.sign_type.clone(),
-                payload_bytes,
-                responder: tx,
-            });
-        }
         let event_payload = serde_json::json!({
-            "id": request_id,
             "app_name": app_name,
             "origin": origin,
             "sign_type": req.sign_type,
             "payload_bytes": payload_bytes,
         });
         let prior = raise_window(&state.app_handle);
-        let _ = state.app_handle.emit("raw-sign-request", event_payload);
+        let rx = ask_person(&state, RequestKind::RawSign, &app_name, &origin, event_payload, None).answer;
 
         let waited = tokio::time::timeout(std::time::Duration::from_secs(60), rx).await;
         restore_window(&state.app_handle, prior);
@@ -735,8 +761,7 @@ async fn sign_handler(
             }
             Ok(Err(_)) => false,
             Err(_) => {
-                let mut pending = state.app_state.pending_raw_sign.lock().unwrap();
-                *pending = None;
+                show_next(&state, RequestKind::RawSign);
                 // No answer is a timeout, as on every other dialog route; a
                 // denial is the person's answer. (Until 1.7.0 both were 403.)
                 return Err((
@@ -1182,40 +1207,24 @@ async fn authenticate_inner(
         // request takes that answer. A sign-in for anything else waits its
         // turn behind the one on screen; it used to answer that one "no" and
         // take its place.
-        let pushed = state.app_state.requests.push(
-            crate::requests::NewRequest {
-                kind: crate::requests::RequestKind::SignIn,
-                who: req.app_name.clone(),
-                origin: origin.clone(),
-                summary: serde_json::to_value(&info).unwrap_or(serde_json::json!({})),
-                join_key: Some(format!(
-                    "{}\n{}\n{}",
-                    origin.as_deref().unwrap_or(""),
-                    req.client_id.as_deref().unwrap_or(""),
-                    req.app_name
-                )),
-                keep: false,
-                keep_ms: 0,
-            },
-            crate::devices::now_ms(),
+        let prior = raise_window(&state.app_handle);
+        let pushed = ask_person(
+            &state,
+            RequestKind::SignIn,
+            &req.app_name,
+            &origin,
+            serde_json::to_value(&info).unwrap_or(serde_json::json!({})),
+            Some(format!(
+                "{}\n{}\n{}",
+                origin.as_deref().unwrap_or(""),
+                req.client_id.as_deref().unwrap_or(""),
+                req.app_name
+            )),
         );
-        let joined = pushed.joined;
-        let rx = pushed.answer;
-        if joined {
+        if pushed.joined {
             log::info!("[auth] the same sign-in again from {:?} - waiting on the dialog already open", origin);
         }
-
-        let prior = raise_window(&state.app_handle);
-        // The dialog shows the oldest sign-in waiting. If that is this one,
-        // show it; if another is on screen, this one is shown when that one
-        // is answered or its app stops waiting.
-        if !joined {
-            if let Some(head) = crate::commands::sign_in_waiting(&state.app_state) {
-                if head.id == pushed.id {
-                    let _ = state.app_handle.emit("auth-request", &head);
-                }
-            }
-        }
+        let rx = pushed.answer;
 
         // Wait for user response with 60s timeout. Whatever the answer, the
         // window goes back where it was: the person is returning to the app
@@ -1243,9 +1252,7 @@ async fn authenticate_inner(
                 // Timeout: this request is no longer waiting (the queue
                 // drops it once nobody waits on it). If another sign-in is
                 // waiting behind it, that one's dialog takes the screen.
-                if let Some(next) = crate::commands::sign_in_waiting(&state.app_state) {
-                    let _ = state.app_handle.emit("auth-request", &next);
-                }
+                show_next(&state, RequestKind::SignIn);
                 return Err((
                     StatusCode::REQUEST_TIMEOUT,
                     Json(IpcError {
@@ -1733,31 +1740,8 @@ async fn link_identity_handler(
     };
 
     // Always require user approval for identity linking
-    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-
-    let request_id = format!("link-{}", unix_now());
-
-    let pending = PendingLinkIdentityRequest {
-        id: request_id.clone(),
-        app_name: app_info.name.clone(),
-        organization_name: app_info.organization_name.clone(),
-        scopes: app_info.scopes.clone(),
-        description: app_info.description.clone(),
-        logo_url: app_info.logo_url.clone(),
-        origin: origin.clone(),
-        replacing_existing,
-        responder: tx,
-    };
-
-    // Store the pending request
-    {
-        let mut pending_link = state.app_state.pending_link_identity.lock().unwrap();
-        *pending_link = Some(pending);
-    }
-
-    // Emit Tauri event to show the approval dialog
+    // What the approval dialog shows
     let event_payload = serde_json::json!({
-        "id": request_id,
         "app_name": app_info.name,
         "organization_name": app_info.organization_name,
         "scopes": app_info.scopes,
@@ -1777,7 +1761,6 @@ async fn link_identity_handler(
     // linked-app surface (every /backup endpoint gates on a link) could
     // not be exercised by the matrix at all.
     let approved = if auto_approve_enabled() && !test_dialog_requested(&headers) {
-        let _ = state.app_state.pending_link_identity.lock().unwrap().take();
         let deny = test_deny_requested(&headers);
         log::warn!(
             "AUTO-{} (dev): link-identity resolved headlessly",
@@ -1786,7 +1769,7 @@ async fn link_identity_handler(
         !deny
     } else {
         let prior = raise_window(&state.app_handle);
-        let _ = state.app_handle.emit("link-identity-request", event_payload);
+        let rx = ask_person(&state, RequestKind::Link, &app_info.name, &origin, event_payload, None).answer;
 
         // Wait for user response with 60s timeout
         match tokio::time::timeout(std::time::Duration::from_secs(60), rx).await {
@@ -1810,8 +1793,7 @@ async fn link_identity_handler(
             Err(_) => {
                 // Timeout - clean up pending request and tuck Vault back.
                 restore_window(&state.app_handle, prior);
-                let mut pending_link = state.app_state.pending_link_identity.lock().unwrap();
-                *pending_link = None;
+                show_next(&state, RequestKind::Link);
                 return Err((
                     StatusCode::REQUEST_TIMEOUT,
                     Json(IpcError {
@@ -3439,29 +3421,10 @@ async fn sign_document_core(
         }
     }
 
-    // 4. Create oneshot channel for user approval
-    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-    let request_id = format!("sign-{}", unix_now());
-    let pending = PendingDocumentSignRequest {
-        id: request_id.clone(),
-        app_name: app_name.clone(),
-        file_hash: req.file_hash.clone(),
-        label: req.label.clone(),
-        origin: origin.clone(),
-        responder: tx,
-    };
-
-    // 5. Store pending request
-    {
-        let mut pending_sign = state.app_state.pending_document_sign.lock().unwrap();
-        *pending_sign = Some(pending);
-    }
-
-    // 6. Emit Tauri event to show approval dialog. `commit` tells the
-    // dialog this signature will be PUBLISHED to the Sign It network,
-    // not just returned to the calling app.
+    // 4. What the approval dialog shows. `commit` tells the dialog this
+    // signature will be PUBLISHED to the Sign It network, not just returned
+    // to the calling app.
     let event_payload = serde_json::json!({
-        "id": request_id,
         "app_name": app_name,
         "file_hash": req.file_hash,
         "label": req.label,
@@ -3481,12 +3444,13 @@ async fn sign_document_core(
     });
     set_job_stage(&state, &job_id, "awaiting_approval");
     raise_window(&state.app_handle);
-    let _ = state.app_handle.emit("document-sign-request", event_payload);
+    // 5. Ask the person
+    let rx = ask_person(&state, RequestKind::DocumentSign, &app_name, &origin, event_payload, None).answer;
 
-    // 7. Wait for user response (jobs can wait longer - nothing is held open)
+    // 6. Wait for user response (jobs can wait longer - nothing is held open)
     let approval_budget = if job_id.is_some() { 120 } else { 60 };
     let approved = if auto_approve_enabled() {
-        let _ = state.app_state.pending_document_sign.lock().unwrap().take();
+        drop(rx);
         log::warn!(
             "AUTO-{} (dev): document-sign resolved headlessly",
             if test_deny { "DENY" } else { "APPROVE" }
@@ -3510,9 +3474,8 @@ async fn sign_document_core(
             ));
         }
         Err(_) => {
-            // Timeout - clean up
-            let mut pending_sign = state.app_state.pending_document_sign.lock().unwrap();
-            *pending_sign = None;
+            // Timeout: the next request of this kind, if any, takes the screen.
+            show_next(&state, RequestKind::DocumentSign);
             return Err((
                 StatusCode::REQUEST_TIMEOUT,
                 Json(IpcError {
@@ -3956,33 +3919,25 @@ async fn profile_update_core(
     }
 
     // Per-action approval - no silent writes into the user's cell.
-    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-    let request_id = format!("profile-{}", unix_now());
-    {
-        let mut pending = state.app_state.pending_profile_update.lock().unwrap();
-        *pending = Some(crate::commands::PendingProfileUpdateRequest {
-            id: request_id.clone(),
-            origin: origin.clone(),
-            display_name: display_name.clone(),
-            picture_changed: picture.is_some() || reset_picture,
-            responder: tx,
-        });
-    }
     set_job_stage(&state, &job_id, "awaiting_approval");
     raise_window(&state.app_handle);
-    let _ = state.app_handle.emit(
-        "profile-update-request",
+    let rx = ask_person(
+        &state,
+        RequestKind::ProfileUpdate,
+        origin.as_deref().unwrap_or("Flowsta"),
+        &origin,
         serde_json::json!({
-            "id": request_id,
             "origin": origin,
             "display_name": display_name,
             "picture_changed": picture.is_some() || reset_picture,
             "picture_reset": reset_picture,
         }),
-    );
+        None,
+    )
+    .answer;
 
     let approved = if auto_approve_enabled() {
-        let _ = state.app_state.pending_profile_update.lock().unwrap().take();
+        drop(rx);
         log::warn!(
             "AUTO-{} (dev): profile update resolved headlessly",
             if test_deny { "DENY" } else { "APPROVE" }
@@ -4006,8 +3961,7 @@ async fn profile_update_core(
                 ));
             }
             Err(_) => {
-                let mut pending = state.app_state.pending_profile_update.lock().unwrap();
-                *pending = None;
+                show_next(&state, RequestKind::ProfileUpdate);
                 return Err((
                     StatusCode::REQUEST_TIMEOUT,
                     Json(IpcError {
@@ -4084,31 +4038,23 @@ async fn cell_op_approval(
     detail: Option<String>,
     test_deny: bool,
 ) -> Result<(), (StatusCode, Json<IpcError>)> {
-    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-    let request_id = format!("{}-{}", op, unix_now());
-    {
-        let mut pending = state.app_state.pending_cell_op.lock().unwrap();
-        *pending = Some(crate::commands::PendingCellOpRequest {
-            id: request_id.clone(),
-            origin: origin.clone(),
-            op: op.to_string(),
-            detail: detail.clone(),
-            responder: tx,
-        });
-    }
     raise_window(&state.app_handle);
-    let _ = state.app_handle.emit(
-        "cell-op-request",
+    let rx = ask_person(
+        state,
+        RequestKind::CellOp,
+        origin.as_deref().unwrap_or("Flowsta"),
+        &origin,
         serde_json::json!({
-            "id": request_id,
             "op": op,
             "origin": origin,
             "detail": detail,
         }),
-    );
+        None,
+    )
+    .answer;
 
     if auto_approve_enabled() {
-        let _ = state.app_state.pending_cell_op.lock().unwrap().take();
+        drop(rx);
         log::warn!(
             "AUTO-{} (dev): {} resolved headlessly",
             if test_deny { "DENY" } else { "APPROVE" },
@@ -4153,8 +4099,7 @@ async fn cell_op_approval(
             }),
         )),
         Err(_) => {
-            let mut pending = state.app_state.pending_cell_op.lock().unwrap();
-            *pending = None;
+            show_next(state, RequestKind::CellOp);
             Err((
                 StatusCode::REQUEST_TIMEOUT,
                 Json(IpcError {
@@ -6140,23 +6085,16 @@ async fn approve_and_sign_manifest(
         })
         .or_else(|| origin.clone())
         .unwrap_or_else(|| "Unknown app".to_string());
-    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-    let request_id = format!("manifest-{}", unix_now());
-    {
-        let mut pending = state.app_state.pending_manifest_sign.lock().unwrap();
-        *pending = Some(PendingManifestSignRequest {
-            id: request_id.clone(),
-            app_name: app_name.clone(),
-            origin: origin.clone(),
-            summary: summary.clone(),
-            responder: tx,
-        });
-    }
     let prior = raise_window(&state.app_handle);
-    let _ = state.app_handle.emit(
-        "manifest-sign-request",
-        serde_json::json!({ "id": request_id, "app_name": app_name, "origin": origin, "summary": summary }),
-    );
+    let rx = ask_person(
+        state,
+        RequestKind::Manifest,
+        &app_name,
+        &origin,
+        serde_json::json!({ "app_name": app_name, "origin": origin, "summary": summary }),
+        None,
+    )
+    .answer;
     // Reading a manifest takes longer than a byte count, and the person may
     // not be at the screen when the release tool asks: ten minutes (two were
     // not enough on 2026-10-25; the approval went to a dropped request).
@@ -6173,8 +6111,7 @@ async fn approve_and_sign_manifest(
         Err(_) => {
             // Nobody answered in time: said as a timeout, as on every
             // other dialog route, so a tool can tell it from a refusal.
-            let mut pending = state.app_state.pending_manifest_sign.lock().unwrap();
-            *pending = None;
+            show_next(state, RequestKind::Manifest);
             return Err((
                 StatusCode::REQUEST_TIMEOUT,
                 Json(IpcError { error: "timeout".into(), description: Some("No response in Flowsta Vault - request timed out. Please try again.".into()) }),

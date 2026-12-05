@@ -39,8 +39,24 @@ pub enum RequestKind {
     ProfileUpdate,
     CellOp,
     RawSign,
-    NodeManifest,
-    ReleaseManifest,
+    /// A node manifest or a release manifest: the summary says which.
+    Manifest,
+}
+
+impl RequestKind {
+    /// The event that puts this kind's dialog on screen.
+    pub fn event(self) -> &'static str {
+        match self {
+            RequestKind::SignIn => "auth-request",
+            RequestKind::RelaySignIn => "relay-claim-request",
+            RequestKind::Link => "link-identity-request",
+            RequestKind::DocumentSign => "document-sign-request",
+            RequestKind::ProfileUpdate => "profile-update-request",
+            RequestKind::CellOp => "cell-op-request",
+            RequestKind::RawSign => "raw-sign-request",
+            RequestKind::Manifest => "manifest-sign-request",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -407,7 +423,7 @@ mod tests {
     #[test]
     fn a_kept_request_outlives_its_asker_and_its_answer_is_read_later() {
         let q = RequestQueue::new();
-        let mut tool = ask(RequestKind::ReleaseManifest, "flowsta");
+        let mut tool = ask(RequestKind::Manifest, "flowsta");
         tool.keep = true;
         tool.keep_ms = 60_000;
         let a = q.push(tool, 1_000);
@@ -427,7 +443,7 @@ mod tests {
     #[test]
     fn a_kept_request_expires_and_says_so_before_it_goes() {
         let q = RequestQueue::new();
-        let mut tool = ask(RequestKind::ReleaseManifest, "flowsta");
+        let mut tool = ask(RequestKind::Manifest, "flowsta");
         tool.keep = true;
         tool.keep_ms = 10_000;
         let mut a = q.push(tool, 1_000);
@@ -471,7 +487,7 @@ mod tests {
     fn the_lock_answers_no_to_apps_waiting_and_leaves_what_was_kept() {
         let q = RequestQueue::new();
         let mut app = q.push(ask(RequestKind::SignIn, "app"), 1_000);
-        let mut kept = ask(RequestKind::ReleaseManifest, "tool");
+        let mut kept = ask(RequestKind::Manifest, "tool");
         kept.keep = true;
         kept.keep_ms = 60_000;
         let mut tool = q.push(kept, 1_001);
@@ -505,9 +521,9 @@ mod tests {
     #[test]
     fn the_view_is_what_the_front_end_reads() {
         let q = RequestQueue::new();
-        let a = q.push(ask(RequestKind::NodeManifest, "node tool"), 1_000);
+        let a = q.push(ask(RequestKind::Manifest, "node tool"), 1_000);
         let json = serde_json::to_value(q.status(&a.id, 1_001).unwrap()).unwrap();
-        assert_eq!(json["kind"], "node-manifest");
+        assert_eq!(json["kind"], "manifest");
         assert_eq!(json["state"], "waiting");
         assert_eq!(json["who"], "node tool");
         assert_eq!(json["live"], true);

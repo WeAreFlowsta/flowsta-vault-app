@@ -1313,63 +1313,80 @@ export default component$(() => {
   });
 
   const handleLinkIdentityResponse = $(async (approved: boolean) => {
+    // The request this dialog showed: the answer goes to it and no other,
+    // and the next one waiting (its event may arrive first) is left alone.
+    const id = pendingLinkIdentity.value?.id;
     try {
-      await invoke("respond_link_identity_request", { approved });
+      await invoke("respond_link_identity_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to link-identity request:", e);
     } finally {
-      pendingLinkIdentity.value = null;
+      if (pendingLinkIdentity.value?.id === id) pendingLinkIdentity.value = null;
     }
   });
 
   const handleDocumentSignResponse = $(async (approved: boolean) => {
+    // The request this dialog showed: the answer goes to it and no other,
+    // and the next one waiting (its event may arrive first) is left alone.
+    const id = pendingDocumentSign.value?.id;
     try {
-      await invoke("respond_document_sign_request", { approved });
+      await invoke("respond_document_sign_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to document-sign request:", e);
     } finally {
-      pendingDocumentSign.value = null;
+      if (pendingDocumentSign.value?.id === id) pendingDocumentSign.value = null;
     }
   });
 
   const handleProfileUpdateResponse = $(async (approved: boolean) => {
+    // The request this dialog showed: the answer goes to it and no other,
+    // and the next one waiting (its event may arrive first) is left alone.
+    const id = pendingProfileUpdate.value?.id;
     try {
-      await invoke("respond_profile_update_request", { approved });
+      await invoke("respond_profile_update_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to profile-update request:", e);
     } finally {
-      pendingProfileUpdate.value = null;
+      if (pendingProfileUpdate.value?.id === id) pendingProfileUpdate.value = null;
     }
   });
 
   const handleCellOpResponse = $(async (approved: boolean) => {
+    // The request this dialog showed: the answer goes to it and no other,
+    // and the next one waiting (its event may arrive first) is left alone.
+    const id = pendingCellOp.value?.id;
     try {
-      await invoke("respond_cell_op_request", { approved });
+      await invoke("respond_cell_op_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to operation request:", e);
     } finally {
-      pendingCellOp.value = null;
+      if (pendingCellOp.value?.id === id) pendingCellOp.value = null;
     }
   });
 
   const handleRawSignResponse = $(async (approved: boolean) => {
+    // The request this dialog showed: the answer goes to it and no other,
+    // and the next one waiting (its event may arrive first) is left alone.
+    const id = pendingRawSign.value?.id;
     try {
-      await invoke("respond_raw_sign_request", { approved });
+      await invoke("respond_raw_sign_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to sign request:", e);
     } finally {
-      pendingRawSign.value = null;
+      if (pendingRawSign.value?.id === id) pendingRawSign.value = null;
     }
   });
 
   const handleManifestSignResponse = $(async (approved: boolean) => {
+    // One dialog shows at a time; the answer goes to the request it showed.
+    const id = pendingReleaseSign.value?.id ?? pendingManifestSign.value?.id;
     try {
-      await invoke("respond_manifest_sign_request", { approved });
+      await invoke("respond_manifest_sign_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to manifest signing request:", e);
     } finally {
-      pendingManifestSign.value = null;
-      pendingReleaseSign.value = null;
+      if (pendingManifestSign.value?.id === id) pendingManifestSign.value = null;
+      if (pendingReleaseSign.value?.id === id) pendingReleaseSign.value = null;
     }
   });
 

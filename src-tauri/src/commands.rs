@@ -122,74 +122,6 @@ pub struct VerifiedAppInfo {
     pub allowed_origins: Vec<String>,
 }
 
-/// A pending identity link request awaiting user approval.
-/// Used by the POST /link-identity endpoint for third-party Holochain apps.
-pub struct PendingLinkIdentityRequest {
-    pub id: String,
-    pub app_name: String,
-    pub organization_name: Option<String>,
-    pub scopes: Vec<String>,
-    pub description: Option<String>,
-    pub logo_url: Option<String>,
-    pub origin: Option<String>,
-    pub replacing_existing: bool,
-    pub responder: tokio::sync::oneshot::Sender<bool>,
-}
-
-/// A pending document sign request awaiting user approval.
-/// Used by the POST /sign-document endpoint for Sign It.
-pub struct PendingDocumentSignRequest {
-    pub id: String,
-    pub app_name: String,
-    pub file_hash: String,
-    pub label: Option<String>,
-    pub origin: Option<String>,
-    pub responder: tokio::sync::oneshot::Sender<bool>,
-}
-
-/// Pending profile-update approval - the web dashboard delegating a
-/// profile write into this Vault (device-hosted accounts).
-pub struct PendingProfileUpdateRequest {
-    pub id: String,
-    pub origin: Option<String>,
-    pub display_name: Option<String>,
-    pub picture_changed: bool,
-    pub responder: tokio::sync::oneshot::Sender<bool>,
-}
-
-/// Pending approval for a web-delegated signature-management operation
-/// (revoke / thumbnail). `op` picks the dialog copy.
-pub struct PendingCellOpRequest {
-    pub id: String,
-    pub origin: Option<String>,
-    pub op: String,
-    pub detail: Option<String>,
-    pub responder: tokio::sync::oneshot::Sender<bool>,
-}
-
-/// A pending generic /sign request awaiting the person's approval (a linked
-/// app signing a payload of its own).
-pub struct PendingRawSignRequest {
-    pub id: String,
-    pub app_name: String,
-    pub origin: Option<String>,
-    pub sign_type: String,
-    pub payload_bytes: usize,
-    pub responder: tokio::sync::oneshot::Sender<bool>,
-}
-
-/// A pending /sign-node-manifest request: what the manifest says, shown to
-/// the person before the identity key signs it.
-pub struct PendingManifestSignRequest {
-    pub id: String,
-    pub app_name: String,
-    pub origin: Option<String>,
-    /// channel, sequence, generations (id, state, holochain, image digest),
-    /// agent digest, advisories: the dialog names every item.
-    pub summary: serde_json::Value,
-    pub responder: tokio::sync::oneshot::Sender<bool>,
-}
-
 /// A third-party app that has been linked via /link-identity.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LinkedThirdPartyApp {
@@ -234,20 +166,8 @@ pub struct AppState {
     pub identity_root: Mutex<std::path::PathBuf>,
     /// Sites that have connected via the IPC server (origin → info).
     pub connected_sites: Mutex<HashMap<String, ConnectedSite>>,
-    /// A pending /authenticate request waiting for user approval.
-    /// Everything waiting for the person (requests.rs). Sign-ins are on it;
-    /// the other kinds move from their slots below one at a time.
+    /// Everything waiting for the person, of every kind (requests.rs).
     pub requests: crate::requests::RequestQueue,
-    /// A pending /link-identity request waiting for user approval.
-    pub pending_link_identity: Mutex<Option<PendingLinkIdentityRequest>>,
-    /// A pending /sign-document request waiting for user approval.
-    pub pending_document_sign: Mutex<Option<PendingDocumentSignRequest>>,
-    pub pending_profile_update: Mutex<Option<PendingProfileUpdateRequest>>,
-    pub pending_cell_op: Mutex<Option<PendingCellOpRequest>>,
-    /// A pending generic /sign request waiting for user approval.
-    pub pending_raw_sign: Mutex<Option<PendingRawSignRequest>>,
-    /// A pending /sign-node-manifest request waiting for user approval.
-    pub pending_manifest_sign: Mutex<Option<PendingManifestSignRequest>>,
     /// Origins the user has chosen to auto-approve for /authenticate.
     pub approved_apps: Mutex<Vec<String>>,
     /// Third-party apps linked via /link-identity.
@@ -658,12 +578,6 @@ impl AppState {
             data_dir,
             connected_sites: Mutex::new(HashMap::new()),
             requests: crate::requests::RequestQueue::new(),
-            pending_link_identity: Mutex::new(None),
-            pending_document_sign: Mutex::new(None),
-            pending_profile_update: Mutex::new(None),
-            pending_cell_op: Mutex::new(None),
-            pending_raw_sign: Mutex::new(None),
-            pending_manifest_sign: Mutex::new(None),
             approved_apps: Mutex::new(approved_sites),
             linked_third_party_apps: Mutex::new(linked_apps),
             kept_conductor: Mutex::new(None),
@@ -1675,15 +1589,6 @@ fn lock_secrets(state: &Arc<AppState>, conductor_stays: bool) {
     // returns immediately instead of hanging (and can never be approved
     // against a now-locked vault). The calling app sees a clean denial.
     state.requests.decline_unkept(crate::devices::now_ms());
-    if let Some(req) = state.pending_document_sign.lock().unwrap().take() {
-        let _ = req.responder.send(false);
-    }
-    if let Some(req) = state.pending_profile_update.lock().unwrap().take() {
-        let _ = req.responder.send(false);
-    }
-    if let Some(req) = state.pending_cell_op.lock().unwrap().take() {
-        let _ = req.responder.send(false);
-    }
 
     // Remembered sites deliberately survive a lock (and a restart): the user
     // chose "remember", and unlocking again is what proves it is still them.
@@ -4933,30 +4838,60 @@ pub fn revoke_site(
     Ok(())
 }
 
-/// The sign-in the dialog shows now: the oldest one waiting.
-pub(crate) fn sign_in_waiting(state: &AppState) -> Option<AuthRequestInfo> {
-    let view = state.requests.head_of(crate::requests::RequestKind::SignIn, crate::devices::now_ms())?;
-    sign_in_info(&view)
+/// What the dialog for one kind of request shows now: the oldest one
+/// waiting, as the payload its event carries, with "id" the queue's id.
+pub(crate) fn request_waiting(state: &AppState, kind: crate::requests::RequestKind) -> Option<serde_json::Value> {
+    let view = state.requests.head_of(kind, crate::devices::now_ms())?;
+    Some(request_payload(&view))
 }
 
-fn sign_in_info(view: &crate::requests::RequestView) -> Option<AuthRequestInfo> {
-    let mut info: AuthRequestInfo = serde_json::from_value(view.summary.clone()).ok()?;
-    info.id = view.id.clone();
-    Some(info)
+fn request_payload(view: &crate::requests::RequestView) -> serde_json::Value {
+    let mut payload = view.summary.clone();
+    if let Some(map) = payload.as_object_mut() {
+        map.insert("id".into(), serde_json::Value::String(view.id.clone()));
+    }
+    payload
+}
+
+/// Puts the oldest waiting request of a kind on screen, if there is one.
+pub(crate) fn show_request_waiting(app: &tauri::AppHandle, state: &AppState, kind: crate::requests::RequestKind) {
+    use tauri::Emitter;
+    if let Some(next) = request_waiting(state, kind) {
+        let _ = app.emit(kind.event(), next);
+    }
+}
+
+/// The person's answer to the request a dialog showed. `id` names it, so the
+/// answer can never land on another request; without it the oldest waiting
+/// of the kind is answered. Returns what the dialog showed, or None when
+/// that request is no longer waiting. The next request of the kind, if any,
+/// goes on screen.
+fn answer_shown(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    kind: crate::requests::RequestKind,
+    id: Option<String>,
+    approved: bool,
+) -> Option<serde_json::Value> {
+    let now = crate::devices::now_ms();
+    let shown = match id {
+        Some(id) => state.requests.status(&id, now).filter(|v| v.kind == kind),
+        None => state.requests.head_of(kind, now),
+    };
+    let answered = shown
+        .and_then(|v| state.requests.answer(&v.id, approved, now).ok())
+        .map(|v| request_payload(&v));
+    show_request_waiting(app, state, kind);
+    answered
 }
 
 /// Get info about the current pending auth request (if any).
 #[tauri::command]
-pub fn get_pending_auth(
-    state: State<'_, Arc<AppState>>,
-) -> Option<AuthRequestInfo> {
-    sign_in_waiting(&state)
+pub fn get_pending_auth(state: State<'_, Arc<AppState>>) -> Option<serde_json::Value> {
+    request_waiting(&state, crate::requests::RequestKind::SignIn)
 }
 
-/// Respond to a pending auth request (approve or deny). `id` names the
-/// request the dialog showed, so the answer can never land on another one
-/// that took its place; without it (an older front end) the oldest sign-in
-/// waiting is answered.
+/// Respond to a pending auth request (approve or deny).
 #[tauri::command]
 pub fn respond_auth_request(
     approved: bool,
@@ -4965,16 +4900,8 @@ pub fn respond_auth_request(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    use tauri::Emitter;
-    let now = crate::devices::now_ms();
-    let shown = match id {
-        Some(id) => state.requests.status(&id, now).filter(|v| v.kind == crate::requests::RequestKind::SignIn),
-        None => state.requests.head_of(crate::requests::RequestKind::SignIn, now),
-    };
-    let answered = shown
-        .as_ref()
-        .and_then(|v| state.requests.answer(&v.id, approved, now).ok())
-        .and_then(|v| sign_in_info(&v));
+    let answered = answer_shown(&app, &state, crate::requests::RequestKind::SignIn, id, approved)
+        .and_then(|payload| serde_json::from_value::<AuthRequestInfo>(payload).ok());
 
     // If user chose to remember and approved, save the origin
     if let (Some(info), true) = (answered.as_ref(), approved && remember) {
@@ -4991,11 +4918,6 @@ pub fn respond_auth_request(
             state.activity.record("site_remembered", format!("Remembered {}", origin), Some("Sign-ins from this site no longer ask".into()), Some(origin), Some(info.app_name.clone()));
         }
     }
-
-    // Another sign-in may be waiting behind this one: its dialog is next.
-    if let Some(next) = sign_in_waiting(&state) {
-        let _ = app.emit("auth-request", &next);
-    }
     answered.map(|_| ()).ok_or_else(|| "No pending auth request".to_string())
 }
 
@@ -5008,127 +4930,61 @@ pub fn get_activity(limit: Option<usize>, state: State<'_, Arc<AppState>>) -> Ve
 
 /// Get info about the current pending link-identity request (if any).
 #[tauri::command]
-pub fn get_pending_link_identity(
-    state: State<'_, Arc<AppState>>,
-) -> Option<LinkIdentityRequestInfo> {
-    let pending = state.pending_link_identity.lock().unwrap();
-    pending.as_ref().map(|p| LinkIdentityRequestInfo {
-        id: p.id.clone(),
-        app_name: p.app_name.clone(),
-        origin: p.origin.clone(),
-    })
-}
-
-/// Serializable info about a pending link-identity request (without the channel sender).
-#[derive(Clone, Serialize)]
-pub struct LinkIdentityRequestInfo {
-    pub id: String,
-    pub app_name: String,
-    pub origin: Option<String>,
+pub fn get_pending_link_identity(state: State<'_, Arc<AppState>>) -> Option<serde_json::Value> {
+    request_waiting(&state, crate::requests::RequestKind::Link)
 }
 
 /// Respond to a pending link-identity request (approve or deny).
 #[tauri::command]
-pub fn respond_link_identity_request(
-    approved: bool,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    let mut pending = state.pending_link_identity.lock().unwrap();
-    let req = pending.take().ok_or("No pending link-identity request")?;
-
-    // Send the response - ignore error if receiver was dropped (timeout)
-    let _ = req.responder.send(approved);
-    Ok(())
+pub fn respond_link_identity_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    answer_shown(&app, &state, crate::requests::RequestKind::Link, id, approved)
+        .map(|_| ())
+        .ok_or_else(|| "No pending link-identity request".to_string())
 }
 
 /// Respond to a pending document-sign request (approve or deny).
 #[tauri::command]
-pub fn respond_document_sign_request(
-    approved: bool,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    let mut pending = state.pending_document_sign.lock().unwrap();
-    let req = pending.take().ok_or("No pending document-sign request")?;
-
-    let _ = req.responder.send(approved);
-    Ok(())
+pub fn respond_document_sign_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    answer_shown(&app, &state, crate::requests::RequestKind::DocumentSign, id, approved)
+        .map(|_| ())
+        .ok_or_else(|| "No pending document-sign request".to_string())
 }
 
 /// Respond to a pending profile-update approval dialog.
 #[tauri::command]
-pub fn respond_profile_update_request(
-    approved: bool,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    let mut pending = state.pending_profile_update.lock().unwrap();
-    let req = pending.take().ok_or("No pending profile-update request")?;
-
-    let _ = req.responder.send(approved);
-    Ok(())
+pub fn respond_profile_update_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    answer_shown(&app, &state, crate::requests::RequestKind::ProfileUpdate, id, approved)
+        .map(|_| ())
+        .ok_or_else(|| "No pending profile-update request".to_string())
 }
 
 /// Respond to a pending signature-management approval dialog.
 #[tauri::command]
-pub fn respond_cell_op_request(
-    approved: bool,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    let mut pending = state.pending_cell_op.lock().unwrap();
-    let req = pending.take().ok_or("No pending operation request")?;
-
-    let _ = req.responder.send(approved);
-    Ok(())
+pub fn respond_cell_op_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    answer_shown(&app, &state, crate::requests::RequestKind::CellOp, id, approved)
+        .map(|_| ())
+        .ok_or_else(|| "No pending operation request".to_string())
 }
 
 /// Respond to a pending generic /sign approval dialog.
 #[tauri::command]
-pub fn respond_raw_sign_request(
-    approved: bool,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    let mut pending = state.pending_raw_sign.lock().unwrap();
-    if let Some(req) = pending.take() {
-        let _ = req.responder.send(approved);
-    }
+pub fn respond_raw_sign_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    answer_shown(&app, &state, crate::requests::RequestKind::RawSign, id, approved);
     Ok(())
 }
 
-/// Respond to a pending node-manifest signing dialog.
+/// Respond to a pending manifest signing dialog (a node manifest or a
+/// release manifest).
 #[tauri::command]
-pub fn respond_manifest_sign_request(
-    approved: bool,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    let mut pending = state.pending_manifest_sign.lock().unwrap();
-    if let Some(req) = pending.take() {
-        let _ = req.responder.send(approved);
-    }
+pub fn respond_manifest_sign_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    answer_shown(&app, &state, crate::requests::RequestKind::Manifest, id, approved);
     Ok(())
 }
 
 /// Get the pending document-sign request info (for the approval dialog).
 #[tauri::command]
-pub fn get_pending_document_sign(
-    state: State<'_, Arc<AppState>>,
-) -> Option<DocumentSignRequestInfo> {
-    let pending = state.pending_document_sign.lock().unwrap();
-    pending.as_ref().map(|p| DocumentSignRequestInfo {
-        id: p.id.clone(),
-        app_name: p.app_name.clone(),
-        file_hash: p.file_hash.clone(),
-        label: p.label.clone(),
-        origin: p.origin.clone(),
-    })
-}
-
-/// Serializable info about a pending document-sign request (for frontend).
-#[derive(Clone, Serialize, Deserialize)]
-pub struct DocumentSignRequestInfo {
-    pub id: String,
-    pub app_name: String,
-    pub file_hash: String,
-    pub label: Option<String>,
-    pub origin: Option<String>,
+pub fn get_pending_document_sign(state: State<'_, Arc<AppState>>) -> Option<serde_json::Value> {
+    request_waiting(&state, crate::requests::RequestKind::DocumentSign)
 }
 
 /// Get all third-party apps that have been linked via /link-identity.
