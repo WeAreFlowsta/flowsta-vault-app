@@ -66,6 +66,20 @@ pub(crate) struct Kept {
     /// The link last made for it, for someone without a Vault.
     #[serde(default)]
     pub link: Option<Linked>,
+    /// The app that drafted it through the Vault, if one did.
+    #[serde(default)]
+    pub proposal: Option<Proposal>,
+}
+
+/// A draft an app handed to the Vault for its person to read and send. The
+/// app can ask later where it stands, by this id and no other way.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Proposal {
+    pub id: String,
+    /// The app's client id.
+    pub by: String,
+    /// The app's name as the person approved it when they connected it.
+    pub app: String,
 }
 
 /// A link made for an agreement: what it carried, so a later signature
@@ -149,6 +163,8 @@ pub struct Row {
     pub newer: Option<String>,
     pub made_by_me: bool,
     pub written_by_program: bool,
+    /// The name of the app that drafted it through the Vault, if one did.
+    pub drafted_by: Option<String>,
     /// How many things the check found wrong (a draft being written).
     pub problems: usize,
     pub open_until: Option<u64>,
@@ -259,7 +275,7 @@ pub(crate) fn from_delivery(text: &str, me: &str, held: &[Kept], blocked: &[Stri
         return None;
     }
     let request = maker != me && !dealt_with(held, &maker, me);
-    Some((Kept { key: file.agreement.hash, draft: false, document: file.document, signed: records, came: Came::Delivered, sent_at: None, sent: Vec::new(), request, link: None }, true))
+    Some((Kept { key: file.agreement.hash, draft: false, document: file.document, signed: records, came: Came::Delivered, sent_at: None, sent: Vec::new(), request, link: None, proposal: None }, true))
 }
 
 fn state_name(state: format::State) -> &'static str {
@@ -293,6 +309,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 newer: None,
                 made_by_me: kept.came == Came::Here,
                 written_by_program: kept.came == Came::Program,
+                drafted_by: kept.proposal.as_ref().map(|p| p.app.clone()),
                 problems: problems.len(),
                 open_until: None,
                 ends_at: None,
@@ -350,6 +367,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
         newer: None,
         made_by_me: kept.came == Came::Here || (me.is_some() && agreement.made_by.as_deref() == me),
         written_by_program: agreement.written_by_program,
+        drafted_by: kept.proposal.as_ref().map(|p| p.app.clone()),
         problems: if kept.draft { agreement.before_sending().len() } else { 0 },
         open_until: agreement.open_until.as_ref().map(|m| m.ms),
         ends_at: standing.ends_at,
@@ -423,9 +441,9 @@ pub(crate) fn kept_from_file(text: &str, draft_key: &str) -> Result<Kept, Vec<fo
         if let Some(map) = document.as_object_mut() {
             map.insert("written_by".into(), json!("program"));
         }
-        return Ok(Kept { key: draft_key.to_string(), draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None });
+        return Ok(Kept { key: draft_key.to_string(), draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None });
     }
-    Ok(Kept { key: file.agreement.hash, draft: false, document: file.document, signed: file.signed, came: Came::File, sent_at: None, sent: Vec::new(), request: false, link: None })
+    Ok(Kept { key: file.agreement.hash, draft: false, document: file.document, signed: file.signed, came: Came::File, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None })
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -562,7 +580,7 @@ pub(crate) fn draft_from_template(template: &Template, me: &str, title: &str, ot
 pub async fn agreement_new(template: String, title: String, other: String, text: String, state: State<'_, Arc<AppState>>) -> Result<String, String> {
     let me = me(&state).ok_or("Unlock your Vault first.")?;
     let template = TEMPLATES.iter().find(|t| t.id == template).ok_or("There is no such template.")?;
-    let kept = Kept { key: new_draft_key(), draft: true, document: draft_from_template(template, &me, &title, &other, &text), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None };
+    let kept = Kept { key: new_draft_key(), draft: true, document: draft_from_template(template, &me, &title, &other, &text), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None };
     keep(&state, &kept).await?;
     Ok(kept.key)
 }
@@ -660,7 +678,7 @@ pub async fn agreement_make_final(key: String, sign: bool, stated_name: Option<S
         }
         signed.push(signed_record(&agreement, format::Act::Sign, &me, now, username, clean(stated_name), None, &signer, certificate)?);
     }
-    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now), sent: Vec::new(), request: false, link: None };
+    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now), sent: Vec::new(), request: false, link: None, proposal: draft.proposal.clone() };
     keep(&state, &kept).await?;
     crate::sealed::sealed_delete_inner(&state, &draft_action).await?;
     Ok(Ok(kept.key))
@@ -743,7 +761,7 @@ pub async fn agreement_suggest_change(key: String, state: State<'_, Arc<AppState
     if kept.draft {
         return Err("A draft is edited as it is.".into());
     }
-    let draft = Kept { key: new_draft_key(), draft: true, document: next_version(&kept.document, &kept.key), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None };
+    let draft = Kept { key: new_draft_key(), draft: true, document: next_version(&kept.document, &kept.key), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None };
     keep(&state, &draft).await?;
     Ok(draft.key)
 }
@@ -808,7 +826,7 @@ pub async fn agreement_save_draft(key: Option<String>, document: Value, state: S
             Some(_) => return Err("This agreement was sent and can no longer be edited. Use \"Suggest a change\".".into()),
             None => return Err("This draft is no longer here.".into()),
         },
-        None => Kept { key: new_draft_key(), draft: true, document, signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None },
+        None => Kept { key: new_draft_key(), draft: true, document, signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None },
     };
     keep(&state, &kept).await?;
     Ok(kept.key)
@@ -861,6 +879,80 @@ pub async fn agreement_delete_draft(key: String, state: State<'_, Arc<AppState>>
     }
 }
 
+/// How many drafts of one app may wait unsent at a time.
+pub(crate) const MAX_WAITING_PROPOSALS: usize = 20;
+
+/// Why a proposal was not taken.
+#[derive(Debug, PartialEq)]
+pub(crate) enum NotTaken {
+    /// The document is not a valid agreement: what is wrong, in sentences.
+    Problems(Vec<ProblemOut>),
+    /// This app already has as many drafts waiting as it may.
+    TooMany,
+}
+
+/// The draft an app's proposal becomes. The document must pass the check
+/// whole: a person fixes their own half-written draft, a program is told
+/// what is wrong and sends it again. It is marked as written by a program,
+/// which the reading page says for as long as the agreement lives.
+pub(crate) fn proposed(document: &Value, by: &str, app: &str, held: &[Kept], id: String, draft_key: String) -> Result<Kept, NotTaken> {
+    let mut document = document.clone();
+    if let Some(map) = document.as_object_mut() {
+        map.insert("written_by".into(), json!("program"));
+        // A new version is made in the Vault, from the agreement it changes.
+        map.remove("replaces");
+    }
+    if let Err(problems) = format::check(&document) {
+        return Err(NotTaken::Problems(problems_out(&problems)));
+    }
+    let waiting = held.iter().filter(|k| k.draft && k.proposal.as_ref().is_some_and(|p| p.by == by)).count();
+    if waiting >= MAX_WAITING_PROPOSALS {
+        return Err(NotTaken::TooMany);
+    }
+    let proposal = Proposal { id, by: by.to_string(), app: app.chars().take(80).collect() };
+    Ok(Kept { key: draft_key, draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: Some(proposal) })
+}
+
+/// The agreement an app proposed, if this identity still holds it. Only
+/// the app that proposed it finds it.
+pub(crate) fn proposal_of<'a>(held: &'a [Kept], id: &str, by: &str) -> Option<&'a Kept> {
+    held.iter().find(|k| k.proposal.as_ref().is_some_and(|p| p.id == id && p.by == by))
+}
+
+/// Where a proposal stands, for the app that made it: a draft the person
+/// has not sent, or the agreement's state and who has answered.
+pub(crate) fn proposal_status(kept: &Kept, me: Option<&str>, now: u64) -> Value {
+    let row = row(kept, 0, me, now);
+    json!({
+        "state": row.state,
+        "title": row.title,
+        "hash": if kept.draft { None } else { row.hash },
+        "parties": row.parties.iter().map(|p| json!({ "role": p.role, "kind": p.kind, "who": p.who, "state": p.state })).collect::<Vec<_>>(),
+        "before_sending": if kept.draft { format::check(&kept.document).map(|a| problems_out(&a.before_sending())).unwrap_or_default() } else { Vec::new() },
+        "open_until": row.open_until,
+        "ends_at": row.ends_at,
+    })
+}
+
+/// Takes an app's proposal in as a draft and tells the page.
+pub(crate) async fn propose(state: &Arc<AppState>, document: &Value, by: &str, app: &str) -> Result<Result<Kept, NotTaken>, String> {
+    let held: Vec<Kept> = all(state).await?.into_iter().map(|(kept, _, _)| kept).collect();
+    let mut id = [0u8; 16];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut id);
+    let kept = match proposed(document, by, app, &held, hex::encode(id), new_draft_key()) {
+        Ok(kept) => kept,
+        Err(why) => return Ok(Err(why)),
+    };
+    keep(state, &kept).await?;
+    Ok(Ok(kept))
+}
+
+/// The agreement behind an app's proposal, as this identity holds it now.
+pub(crate) async fn proposal(state: &Arc<AppState>, id: &str, by: &str) -> Result<Option<Kept>, String> {
+    let held: Vec<Kept> = all(state).await?.into_iter().map(|(kept, _, _)| kept).collect();
+    Ok(proposal_of(&held, id, by).cloned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -901,7 +993,7 @@ mod tests {
     }
 
     fn kept(signed: Vec<Value>) -> Kept {
-        Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false, link: None }
+        Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None }
     }
 
     #[test]
@@ -929,13 +1021,13 @@ mod tests {
 
     #[test]
     fn a_draft_is_listed_whatever_the_check_says() {
-        let unfinished = Kept { key: "draft-1".into(), draft: true, document: json!({ "format": "flowsta.agreement.v1", "title": "  A loan  ", "blocks": [] }), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None };
+        let unfinished = Kept { key: "draft-1".into(), draft: true, document: json!({ "format": "flowsta.agreement.v1", "title": "  A loan  ", "blocks": [] }), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None };
         let r = row(&unfinished, 9, None, NOW);
         assert_eq!((r.state, r.title.as_str(), r.hash.is_none(), r.problems > 0), ("draft", "A loan", true, true));
         let nameless = Kept { document: json!({}), ..unfinished.clone() };
         assert_eq!(row(&nameless, 9, None, NOW).title, "Untitled");
         // A complete draft: still a draft until it is sent, with nothing missing.
-        let complete = Kept { key: "draft-2".into(), draft: true, document: document(), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None };
+        let complete = Kept { key: "draft-2".into(), draft: true, document: document(), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None };
         let r = row(&complete, 9, Some(&did(&ME)), NOW);
         assert_eq!((r.state, r.problems, r.waiting_for_me), ("draft", 0, false));
     }
@@ -997,7 +1089,7 @@ mod tests {
         let made = signed_record(&agreement, format::Act::Made, &me, NOW, None, None, None, &device(DEVICE), Some(certificate.clone())).unwrap();
         let signed = signed_record(&agreement, format::Act::Sign, &me, NOW, None, Some("Sam Example".into()), None, &device(DEVICE), Some(certificate)).unwrap();
         assert_eq!(signed["stated_name"], "Sam Example");
-        let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed: vec![made, signed], came: Came::Here, sent_at: Some(NOW), sent: Vec::new(), request: false, link: None };
+        let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed: vec![made, signed], came: Came::Here, sent_at: Some(NOW), sent: Vec::new(), request: false, link: None, proposal: None };
         let r = row(&kept, NOW, Some(&me), NOW);
         assert_eq!((r.state, r.waiting_for_me, r.made_by_me), ("partly_signed", false, true));
 
@@ -1078,7 +1170,7 @@ mod tests {
     fn delivered_records_are_added_to_the_ones_held_and_a_known_maker_is_no_request() {
         let (me, dana) = (did(&ME), did(&DANA));
         let made = sign(&ME, format::Act::Made, NOW - 5000);
-        let held = Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed: vec![made.clone()], came: Came::Here, sent_at: Some(NOW), sent: vec![Sent { to: dana.clone(), records: 1, ..Sent::default() }], request: false, link: None };
+        let held = Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed: vec![made.clone()], came: Came::Here, sent_at: Some(NOW), sent: vec![Sent { to: dana.clone(), records: 1, ..Sent::default() }], request: false, link: None, proposal: None };
 
         let danas = sign(&DANA, format::Act::Sign, NOW);
         let mut altered = danas.clone();
@@ -1196,5 +1288,47 @@ mod tests {
         let mut rows = vec![row(&open_first, NOW, Some(&me), NOW), row(&version(vec![made]), NOW, Some(&me), NOW)];
         link_versions(&mut rows);
         assert_eq!((rows[0].state, rows[0].waiting_for_me), ("replaced", false));
+    }
+
+    #[test]
+    fn an_apps_proposal_becomes_a_draft_only_it_can_follow() {
+        let kept = proposed(&document(), "app-1", "Drafting app", &[], "p1".into(), "draft-9".into()).unwrap();
+        assert!(kept.draft);
+        assert_eq!(kept.came, Came::Program);
+        assert_eq!(kept.document["written_by"], "program");
+        let shown = row(&kept, 0, None, 0);
+        assert_eq!(shown.drafted_by.as_deref(), Some("Drafting app"));
+        assert!(shown.written_by_program);
+        let held = vec![kept];
+        assert!(proposal_of(&held, "p1", "app-1").is_some());
+        assert!(proposal_of(&held, "p1", "app-2").is_none(), "another app does not find it");
+        assert!(proposal_of(&held, "p2", "app-1").is_none());
+        let status = proposal_status(&held[0], None, 0);
+        assert_eq!(status["state"], "draft");
+        assert!(status["hash"].is_null(), "a draft has no hash to stand on yet");
+    }
+
+    #[test]
+    fn a_proposal_that_is_not_an_agreement_is_handed_back() {
+        let mut wrong = document();
+        wrong["blocks"] = json!([]);
+        let Err(NotTaken::Problems(problems)) = proposed(&wrong, "app-1", "App", &[], "p".into(), "d".into()) else { panic!("it was taken") };
+        assert!(!problems.is_empty());
+        // A program cannot name the agreement its draft replaces.
+        let mut newer = document();
+        newer["replaces"] = json!("ab".repeat(32));
+        let kept = proposed(&newer, "app-1", "App", &[], "p".into(), "d".into()).unwrap();
+        assert!(kept.document.get("replaces").is_none());
+    }
+
+    #[test]
+    fn an_app_cannot_fill_the_drafts() {
+        let held: Vec<Kept> = (0..MAX_WAITING_PROPOSALS).map(|i| proposed(&document(), "app-1", "App", &[], format!("p{i}"), format!("d{i}")).unwrap()).collect();
+        assert_eq!(proposed(&document(), "app-1", "App", &held, "p".into(), "d".into()), Err(NotTaken::TooMany));
+        assert!(proposed(&document(), "app-2", "Other", &held, "p".into(), "d".into()).is_ok(), "another app is not held back by it");
+        // A draft the person sent no longer counts.
+        let mut sent = held.clone();
+        sent[0].draft = false;
+        assert!(proposed(&document(), "app-1", "App", &sent, "p".into(), "d".into()).is_ok());
     }
 }

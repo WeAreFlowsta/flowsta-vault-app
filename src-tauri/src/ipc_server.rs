@@ -2513,6 +2513,121 @@ async fn devices_handler(
     }))))
 }
 
+/// The linked app a request about agreements is from: its client id and
+/// the name its person approved. A locked Vault answers `vault_locked`:
+/// agreements are in the identity's private records.
+fn agreements_caller(state: &IpcState, headers: &HeaderMap, action: &str) -> Result<(String, String), axum::response::Response> {
+    let origin = extract_origin(headers);
+    track_request(&state.app_state, origin.as_deref(), action);
+    let Some(client_id) = origin_to_client_id(&state.app_state, origin.as_deref()) else {
+        return Err(axum::response::IntoResponse::into_response((
+            StatusCode::FORBIDDEN,
+            Json(IpcError { error: "not_linked".into(), description: Some("This origin is not a linked third-party app.".into()) }),
+        )));
+    };
+    if state.app_state.vault_config.lock().unwrap().is_none() {
+        return Err(locked_answer(crate::commands::apps_sync_while_locked(&state.app_state)));
+    }
+    let app_name = state
+        .app_state
+        .linked_third_party_apps
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|a| a.client_id.as_deref() == Some(client_id.as_str()))
+        .map(|a| a.app_name.clone())
+        .unwrap_or_else(|| "An app".to_string());
+    Ok((client_id, app_name))
+}
+
+fn agreements_error(status: StatusCode, error: &str, description: &str) -> axum::response::Response {
+    axum::response::IntoResponse::into_response((status, Json(IpcError { error: error.into(), description: Some(description.into()) })))
+}
+
+#[derive(Deserialize)]
+struct AgreementProposeRequest {
+    /// The agreement, as a document in the format `flowsta.agreement.v1`.
+    document: serde_json::Value,
+}
+
+/// POST /agreements/propose - a linked app hands the Vault an agreement it
+/// drafted. Nothing is signed and nothing is sent: it waits in the person's
+/// drafts, marked as written by a program and with the app's name, until
+/// the person reads it and sends it, or deletes it. A document that is not
+/// a valid agreement is not kept: 400 `not_valid` with `problems`, each a
+/// sentence. Answers `{ proposal, title, before_sending }`; `proposal` is
+/// the id the same app asks about later.
+async fn agreement_propose_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<AgreementProposeRequest>) -> axum::response::Response {
+    let (client_id, app_name) = match agreements_caller(&state, &headers, "agreement_propose") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let kept = match crate::agreements::propose(&state.app_state, &req.document, &client_id, &app_name).await {
+        Ok(Ok(kept)) => kept,
+        Ok(Err(crate::agreements::NotTaken::Problems(problems))) => {
+            return axum::response::IntoResponse::into_response((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "not_valid", "description": "This is not a valid agreement.", "problems": problems })),
+            ));
+        }
+        Ok(Err(crate::agreements::NotTaken::TooMany)) => {
+            return agreements_error(StatusCode::TOO_MANY_REQUESTS, "too_many_waiting", "This app already has as many drafts waiting in the Vault as it may. The person sends or deletes one first.");
+        }
+        Err(e) => return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    };
+    let _ = state.app_handle.emit("agreements-changed", serde_json::json!({}));
+    let me = crate::agreements::me(&state.app_state);
+    let status = crate::agreements::proposal_status(&kept, me.as_deref(), crate::agreements::now_ms());
+    axum::response::IntoResponse::into_response(Json(serde_json::json!({
+        "proposal": kept.proposal.as_ref().map(|p| p.id.clone()),
+        "title": status["title"],
+        "before_sending": status["before_sending"],
+    })))
+}
+
+/// The agreement behind `?proposal=<id>`, for the app that proposed it.
+async fn agreement_of_proposal(state: &IpcState, headers: &HeaderMap, query: &std::collections::HashMap<String, String>, action: &str) -> Result<crate::agreements::Kept, axum::response::Response> {
+    let (client_id, _) = agreements_caller(state, headers, action)?;
+    let id = query.get("proposal").map(String::as_str).unwrap_or_default();
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(agreements_error(StatusCode::BAD_REQUEST, "invalid_proposal", "Give the proposal id this app was answered with."));
+    }
+    match crate::agreements::proposal(&state.app_state, id, &client_id).await {
+        Ok(Some(kept)) => Ok(kept),
+        // Not this app's, never made, or the person deleted the draft: one answer.
+        Ok(None) => Err(agreements_error(StatusCode::NOT_FOUND, "not_found", "The Vault holds no agreement this app proposed under that id. The person may have deleted the draft.")),
+        Err(e) => Err(agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e)),
+    }
+}
+
+/// GET /agreements/status?proposal=<id> - where an agreement this app
+/// proposed stands: still a draft, or sent (waiting, partly signed, in
+/// force, ...), with each party's answer. An app reads only what it
+/// proposed; the person's other agreements are not listed to any app.
+async fn agreement_status_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, query: axum::extract::Query<std::collections::HashMap<String, String>>) -> axum::response::Response {
+    let kept = match agreement_of_proposal(&state, &headers, &query, "agreement_status").await {
+        Ok(kept) => kept,
+        Err(answer) => return answer,
+    };
+    let me = crate::agreements::me(&state.app_state);
+    axum::response::IntoResponse::into_response(Json(crate::agreements::proposal_status(&kept, me.as_deref(), crate::agreements::now_ms())))
+}
+
+/// GET /agreements/export?proposal=<id> - the agreement this app proposed,
+/// as an agreement file: the document as the person sent it and the signed
+/// records the Vault holds. A draft is exported too, with no records.
+async fn agreement_export_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, query: axum::extract::Query<std::collections::HashMap<String, String>>) -> axum::response::Response {
+    let kept = match agreement_of_proposal(&state, &headers, &query, "agreement_export").await {
+        Ok(kept) => kept,
+        Err(answer) => return answer,
+    };
+    axum::response::IntoResponse::into_response(Json(serde_json::json!({
+        "draft": kept.draft,
+        "name": crate::delivery::file_name(kept.document.get("title").and_then(|t| t.as_str()).unwrap_or_default()),
+        "file": crate::agreements::file_text(&kept),
+    })))
+}
+
 async fn backup_list_handler(
     State(state): State<Arc<IpcState>>,
     headers: HeaderMap,
@@ -7192,6 +7307,9 @@ pub async fn start_ipc_server(
         .route("/backup/limits", get(backup_limits_handler))
         .route("/backup/list", get(backup_list_handler))
         .route("/devices", get(devices_handler))
+        .route("/agreements/propose", post(agreement_propose_handler))
+        .route("/agreements/status", get(agreement_status_handler))
+        .route("/agreements/export", get(agreement_export_handler))
         .route("/backup/retrieve", post(backup_retrieve_handler))
         .route("/backup/delete", post(backup_delete_handler))
         .route("/app-secret", post(app_secret_handler))

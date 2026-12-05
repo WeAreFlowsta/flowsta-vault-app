@@ -42,6 +42,8 @@ export interface AgreementRow {
   newer: string | null;
   made_by_me: boolean;
   written_by_program: boolean;
+  /** The name of the app that drafted it through the Vault, if one did. */
+  drafted_by: string | null;
   problems: number;
   open_until: number | null;
   ends_at: number | null;

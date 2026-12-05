@@ -207,9 +207,11 @@ export const Reading = component$<{
           {row.made_by_me
             ? "Titled by you."
             : "Titled by its author, not by the Vault."}
-          {row.written_by_program
-            ? " Written by a program: read the summary below."
-            : ""}
+          {row.drafted_by
+            ? ` Drafted by ${row.drafted_by}: read the summary below.`
+            : row.written_by_program
+              ? " Written by a program: read the summary below."
+              : ""}
         </p>
       </div>
 

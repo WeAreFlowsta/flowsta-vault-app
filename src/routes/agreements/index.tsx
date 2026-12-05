@@ -305,7 +305,11 @@ const Row = component$<{
             </span>
             <span class="truncate text-[13px] text-fg-2">
               {detailOf(row, now)}
-              {row.written_by_program ? " · written by a program" : ""}
+              {row.drafted_by
+                ? ` · drafted by ${row.drafted_by}`
+                : row.written_by_program
+                  ? " · written by a program"
+                  : ""}
             </span>
           </div>
           <StateMark mark={state.mark}>{state.label}</StateMark>
