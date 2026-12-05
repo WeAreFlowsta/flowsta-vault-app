@@ -22,8 +22,8 @@ use crate::sealed::StoreSpec;
 use flowsta_agreements as format;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use serde_json::Value;
+use sha2::Sha256;
 use std::sync::Arc;
 
 /// The private record type of something waiting for the day's seal.
@@ -72,16 +72,9 @@ pub(crate) fn seal_key(identity_seed: &[u8; 32]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
-/// What is sealed for a signature on an agreement: the agreement and that
-/// one signature, so the seal proves both existed at its date.
-pub(crate) fn sealed_of_signature(agreement_hash: &str, signature: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(b"flowsta-sealed-signature:v1:");
-    hasher.update(agreement_hash.as_bytes());
-    hasher.update(b":");
-    hasher.update(hex::encode(signature).as_bytes());
-    hasher.finalize().into()
-}
+/// What is sealed for a signature on an agreement: worked out by the shared
+/// checker's own function, so a proof is checked the way it was made.
+pub(crate) use flowsta_agreements::sealed_of_signature;
 
 /// What this identity seals for an agreement it holds, if anything: its
 /// own signature, once the agreement has come into force, unless the
@@ -164,6 +157,13 @@ async fn store<T: Serialize>(state: &Arc<AppState>, entry_type: &str, id: String
     crate::sealed::sealed_store_spec(state, StoreSpec { entry_type: entry_type.to_string(), body, refs: Vec::new(), created_at: now, id: Some(id), updated_at: Some(now), deleted: false }, None).await.map(|_| ())
 }
 
+/// The seal this identity can show for an agreement, for its proof file.
+pub(crate) async fn shown_seal(state: &Arc<AppState>, about: &str, me: &str) -> Option<format::ShownSeal> {
+    let (thing, _) = records::<SealedThing>(state, SEAL_TYPE).await.ok()?.into_iter().find(|(thing, _)| thing.about == about)?;
+    let root: [u8; 32] = hex::decode(&thing.root).ok()?.try_into().ok()?;
+    Some(format::ShownSeal { signer: me.to_string(), root, sealed_at: thing.sealed_at, proof: format::SealProof::from_value(&thing.proof).ok()? })
+}
+
 /// Why the public record cannot be written yet.
 const NOT_YET: &str = "The public signing network this Vault is on does not take seals yet.";
 
@@ -232,15 +232,6 @@ mod tests {
         assert_ne!(seal_key(&[7; 32]), [7; 32]);
         // Pinned: a change here would orphan every proof already kept.
         assert_eq!(hex::encode(seal_key(&[7; 32])), "8db211dda32cf4d0a0794f19211ed64086e804eb7ca4f99a362000455632faf7");
-    }
-
-    #[test]
-    fn what_is_sealed_names_the_agreement_and_the_one_signature() {
-        let a = sealed_of_signature("aa", &[1, 2, 3]);
-        assert_eq!(a, sealed_of_signature("aa", &[1, 2, 3]));
-        assert_ne!(a, sealed_of_signature("ab", &[1, 2, 3]));
-        assert_ne!(a, sealed_of_signature("aa", &[1, 2, 4]));
-        assert_eq!(hex::encode(a), hex::encode(Sha256::digest(b"flowsta-sealed-signature:v1:aa:010203")));
     }
 
     #[test]

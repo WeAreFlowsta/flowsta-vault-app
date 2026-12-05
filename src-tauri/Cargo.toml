@@ -38,8 +38,8 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 # The certificate a device shows, and its checker. Pinned by commit.
 # One revision for both: flowsta-agreements uses flowsta-certificates, and
 # two revisions would be two different certificate types.
-flowsta-certificates = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "2a939ffbf64ce6976f9664c6f36e80cbbfe4c4a1" }
-flowsta-agreements = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "2a939ffbf64ce6976f9664c6f36e80cbbfe4c4a1" }
+flowsta-certificates = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "7c1b316d86a63dd87b793dd41012c6b221b10a84" }
+flowsta-agreements = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "7c1b316d86a63dd87b793dd41012c6b221b10a84" }
 
 # Master password vault encryption
 argon2 = "0.5"

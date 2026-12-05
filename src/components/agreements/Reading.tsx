@@ -20,6 +20,13 @@ import {
   type Detail,
   type Problem,
 } from "~/lib/agreements";
+import { whatChanged } from "~/lib/versions";
+
+/** The states in which a new version can be suggested. */
+const SUGGEST_IN = ["waiting", "partly_signed", "in_force", "ending"];
+
+/** The states in which there is something to prove. */
+const PROVE_IN = ["in_force", "ending", "ended", "replaced"];
 
 const PARTY_STATE = {
   waiting: "Waiting",
@@ -42,7 +49,8 @@ export const Reading = component$<{
   onBack$: QRL<() => void>;
   onChanged$: QRL<(key: string | null) => void>;
   onEdit$: QRL<() => void>;
-}>(({ detail, now, onBack$, onChanged$, onEdit$ }) => {
+  onSuggested$: QRL<(key: string) => void>;
+}>(({ detail, now, onBack$, onChanged$, onEdit$, onSuggested$ }) => {
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
   const missing = useSignal<Problem[]>([]);
@@ -50,6 +58,7 @@ export const Reading = component$<{
   const otherWays = useSignal(false);
   const link = useSignal<string | null>(null);
   const saved = useSignal(false);
+  const proved = useSignal(false);
   const { row, checked } = detail;
   const state = stateOf(row, now);
   const summary = checked.summary;
@@ -96,6 +105,21 @@ export const Reading = component$<{
       return row.key;
     }),
   );
+  const suggest = $(async () => {
+    busy.value = true;
+    failed.value = null;
+    try {
+      await onSuggested$(
+        await invoke<string>("agreement_suggest_change", { key: row.key }),
+      );
+    } catch (e) {
+      failed.value = String(e);
+    }
+    busy.value = false;
+  });
+  const changes = detail.before
+    ? whatChanged(detail.before, detail.document)
+    : null;
   const block = $(() =>
     run(async () => {
       await invoke("agreement_block_sender", { key: row.key });
@@ -128,6 +152,25 @@ export const Reading = component$<{
       if (!path) return;
       await invoke("agreement_save_file", { key: row.key, path });
       saved.value = true;
+    } catch (e) {
+      failed.value = String(e);
+    }
+  });
+  const saveProof = $(async () => {
+    failed.value = null;
+    proved.value = false;
+    try {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const name = await invoke<string>("agreement_file_name", {
+        key: row.key,
+      });
+      const path = await save({
+        defaultPath: name.replace(/\.flowsta-agreement$/, ".flowsta-proof"),
+        filters: [{ name: "Flowsta proof", extensions: ["flowsta-proof"] }],
+      });
+      if (!path) return;
+      await invoke("agreement_save_proof", { key: row.key, path });
+      proved.value = true;
     } catch (e) {
       failed.value = String(e);
     }
@@ -178,6 +221,60 @@ export const Reading = component$<{
         >
           {failed.value}
         </Alert>
+      )}
+
+      {row.newer && (
+        <Alert
+          tone="info"
+          title="There is a newer version of this agreement"
+          data-testid="agreement-newer"
+        >
+          {row.state === "replaced"
+            ? "This version was replaced. A signature is on one exact version and never moves to another."
+            : "This version stands until the newer one is signed."}
+          <div class="mt-3">
+            <Button
+              kind="secondary"
+              onClick$={() => onChanged$(row.newer)}
+              data-testid="agreement-open-newer"
+            >
+              Open the newer version
+            </Button>
+          </div>
+        </Alert>
+      )}
+
+      {row.replaces && (
+        <Card data-testid="agreement-changes">
+          <SectionLabel>What changed from the version before</SectionLabel>
+          {changes === null ? (
+            <p class="text-[15px] text-fg">
+              This is a new version of an agreement. The version before it is
+              not in this Vault, so what changed cannot be shown.
+            </p>
+          ) : changes.length === 0 ? (
+            <p class="text-[15px] text-fg">
+              Nothing in what it says. It was sent again as a new version.
+            </p>
+          ) : (
+            <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
+              {changes.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
+          {changes !== null && (
+            <div class="flex justify-end">
+              <Button
+                kind="quiet"
+                onClick$={() => onChanged$(row.replaces)}
+                data-testid="agreement-open-before"
+              >
+                See the version before
+              </Button>
+            </div>
+          )}
+        </Card>
       )}
 
       {row.request && (
@@ -449,13 +546,41 @@ export const Reading = component$<{
 
       {row.state !== "draft" && !row.request && (
         <div class="flex flex-col items-end gap-2.5">
-          <Button
-            kind="quiet"
-            onClick$={() => (otherWays.value = !otherWays.value)}
-            data-testid="agreement-other-ways"
-          >
-            Send another way
-          </Button>
+          <div class="flex flex-wrap justify-end gap-2.5">
+            {SUGGEST_IN.includes(row.state) && !row.newer && (
+              <Button
+                kind="quiet"
+                disabled={busy.value}
+                onClick$={suggest}
+                data-testid="agreement-suggest"
+              >
+                Suggest a change
+              </Button>
+            )}
+            {PROVE_IN.includes(row.state) && (
+              <Button
+                kind="quiet"
+                onClick$={saveProof}
+                data-testid="agreement-prove"
+              >
+                Prove this agreement
+              </Button>
+            )}
+            <Button
+              kind="quiet"
+              onClick$={() => (otherWays.value = !otherWays.value)}
+              data-testid="agreement-other-ways"
+            >
+              Send another way
+            </Button>
+          </div>
+          {proved.value && (
+            <span class="text-[13px] text-fg-2" data-testid="agreement-proved">
+              Saved. Whoever you hand it to can check it with no account. It
+              holds the whole agreement, so hand it only to someone who may read
+              it.
+            </span>
+          )}
           {otherWays.value && (
             <Card data-testid="agreement-other-ways-open">
               <Inset>

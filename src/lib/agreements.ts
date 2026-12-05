@@ -25,7 +25,7 @@ export const DELIVERY: Record<Delivery, string> = {
   no_vault: "No Vault answers for this identity: give them the file",
 };
 
-export type AgreementState = "draft" | "waiting" | "partly_signed" | "in_force" | "declined" | "withdrawn" | "expired" | "ending" | "ended";
+export type AgreementState = "draft" | "waiting" | "partly_signed" | "in_force" | "declined" | "withdrawn" | "expired" | "ending" | "ended" | "replaced";
 
 export interface AgreementRow {
   key: string;
@@ -36,6 +36,10 @@ export interface AgreementRow {
   waiting_for_me: boolean;
   /** From an identity this person has never dealt with. */
   request: boolean;
+  /** The hash of the version this one replaces. */
+  replaces: string | null;
+  /** The key of a newer version this identity holds. */
+  newer: string | null;
   made_by_me: boolean;
   written_by_program: boolean;
   problems: number;
@@ -86,6 +90,8 @@ export interface Detail {
   came: "here" | "program" | "file" | "delivered";
   /** Where my seal of it stands, once it is in force. */
   seal: { state: "waiting" | "sealed"; at: number } | null;
+  /** The version this one replaces, when it is held here. */
+  before: Json | null;
 }
 
 /** My seal of an agreement, in a sentence. */
@@ -154,6 +160,8 @@ export function stateOf(row: AgreementRow, now: number): { mark: Mark; label: st
       return { mark: "off", label: "Ran out unsigned" };
     case "ended":
       return { mark: "off", label: row.ends_at ? `Ended ${day(row.ends_at)}` : "Ended" };
+    case "replaced":
+      return { mark: "off", label: "Replaced by a newer version" };
   }
   return { mark: "off", label: "" };
 }

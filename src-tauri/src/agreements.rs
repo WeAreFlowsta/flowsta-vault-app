@@ -143,6 +143,10 @@ pub struct Row {
     pub waiting_for_me: bool,
     /// From an identity this person has never dealt with.
     pub request: bool,
+    /// The hash of the version this one replaces, if it is a new version.
+    pub replaces: Option<String>,
+    /// The key of a newer version this identity holds, if there is one.
+    pub newer: Option<String>,
     pub made_by_me: bool,
     pub written_by_program: bool,
     /// How many things the check found wrong (a draft being written).
@@ -285,6 +289,8 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 parties: Vec::new(),
                 waiting_for_me: false,
                 request: false,
+                replaces: None,
+                newer: None,
                 made_by_me: kept.came == Came::Here,
                 written_by_program: kept.came == Came::Program,
                 problems: problems.len(),
@@ -340,6 +346,8 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
         state: if kept.draft { "draft" } else { state_name(standing.state) },
         waiting_for_me: !kept.draft && open && parties.iter().any(|p| p.is_me && p.state == "waiting"),
         request: kept.request,
+        replaces: agreement.replaces.clone(),
+        newer: None,
         made_by_me: kept.came == Came::Here || (me.is_some() && agreement.made_by.as_deref() == me),
         written_by_program: agreement.written_by_program,
         problems: if kept.draft { agreement.before_sending().len() } else { 0 },
@@ -691,11 +699,63 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
     Ok(row(&kept, now, Some(&me), now))
 }
 
+/// Ties the versions of an agreement together. A version that a newer one
+/// replaces reads "replaced" while the newer one is open or has come into
+/// force: only one version is open for signing at a time, and a signature
+/// never moves from one version to another. A newer version that was
+/// declined, withdrawn or ran out leaves the older one as it stands.
+pub(crate) fn link_versions(rows: &mut [Row]) {
+    let newer: Vec<(String, String, &'static str)> = rows
+        .iter()
+        .filter(|row| row.state != "draft" && !row.request)
+        .filter_map(|row| row.replaces.clone().map(|hash| (hash, row.key.clone(), row.state)))
+        .collect();
+    for row in rows.iter_mut().filter(|row| row.state != "draft") {
+        let Some(hash) = row.hash.as_deref() else { continue };
+        let Some((_, key, state)) = newer.iter().find(|(replaced, _, state)| replaced == hash && !matches!(*state, "declined" | "withdrawn" | "expired")) else { continue };
+        row.newer = Some(key.clone());
+        if matches!(row.state, "waiting" | "partly_signed") || matches!(*state, "in_force" | "ending" | "ended") {
+            row.state = "replaced";
+            row.waiting_for_me = false;
+        }
+    }
+}
+
+/// What a new version starts from: the document as it stands, without who
+/// made it and when, pointing at the version it replaces.
+pub(crate) fn next_version(document: &Value, replaces: &str) -> Value {
+    let mut next = document.clone();
+    if let Some(map) = next.as_object_mut() {
+        for member in ["made_by", "made_at", "open_until", "written_by"] {
+            map.remove(member);
+        }
+        map.insert("replaces".into(), json!(replaces));
+    }
+    next
+}
+
+/// "Suggest a change": a draft of a new version, opened in the builder. It
+/// is this person's until they send it; the version it replaces stands
+/// until the new one is signed.
+#[tauri::command]
+pub async fn agreement_suggest_change(key: String, state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let Some((kept, _, _)) = find(&state, &key).await? else { return Err("This agreement is no longer here.".into()) };
+    if kept.draft {
+        return Err("A draft is edited as it is.".into());
+    }
+    let draft = Kept { key: new_draft_key(), draft: true, document: next_version(&kept.document, &kept.key), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None };
+    keep(&state, &draft).await?;
+    Ok(draft.key)
+}
+
 /// The list: what is waiting for this person first, then the newest.
 #[tauri::command]
 pub async fn agreements_list(state: State<'_, Arc<AppState>>) -> Result<Vec<Row>, String> {
     let (me, now) = (me(&state), now_ms());
     let mut rows: Vec<Row> = all(&state).await?.iter().map(|(kept, _, updated_at)| row(kept, *updated_at, me.as_deref(), now)).collect();
+    link_versions(&mut rows);
+    // Every version of one agreement is one row: the newest this identity holds.
+    rows.retain(|row| row.newer.is_none());
     rows.sort_by(|a, b| b.waiting_for_me.cmp(&a.waiting_for_me).then(b.updated_at.cmp(&a.updated_at)));
     Ok(rows)
 }
@@ -710,6 +770,8 @@ pub struct Detail {
     pub came: Came,
     /// Where this identity's seal of it stands, once it is in force.
     pub seal: Option<crate::seals::SealRow>,
+    /// The version this one replaces, when this identity holds it.
+    pub before: Option<Value>,
 }
 
 #[tauri::command]
@@ -717,7 +779,14 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
     let Some((kept, _, updated_at)) = find(&state, &key).await? else { return Ok(None) };
     let text = serde_json::to_string(&kept.document).map_err(|e| e.to_string())?;
     let seal = crate::seals::seal_of(&state, &kept.key).await;
-    Ok(Some(Detail { row: row(&kept, updated_at, me(&state).as_deref(), now_ms()), checked: check_text(&text), document: kept.document, came: kept.came, seal }))
+    let (me, now) = (me(&state), now_ms());
+    let held = all(&state).await?;
+    let mut rows: Vec<Row> = held.iter().map(|(kept, _, updated_at)| row(kept, *updated_at, me.as_deref(), now)).collect();
+    link_versions(&mut rows);
+    let Some(this) = rows.into_iter().find(|row| row.key == kept.key) else { return Ok(None) };
+    let before = this.replaces.as_ref().and_then(|hash| held.iter().find(|(kept, _, _)| !kept.draft && kept.key == *hash)).map(|(kept, _, _)| kept.document.clone());
+    let _ = updated_at;
+    Ok(Some(Detail { row: this, checked: check_text(&text), document: kept.document, came: kept.came, seal, before }))
 }
 
 /// Checks a text against the format without keeping anything.
@@ -1085,5 +1154,47 @@ mod tests {
         let private = Kept { key: format::check(&quiet).unwrap().hash, document: quiet, signed: records, ..whole.clone() };
         assert_eq!(row(&private, NOW, Some(&me), NOW).state, "in_force");
         assert_eq!(crate::seals::to_seal(&private, &me, NOW), None, "no public record was asked for");
+    }
+
+    #[test]
+    fn a_new_version_replaces_the_one_before_while_it_is_open_or_in_force() {
+        let me = did(&ME);
+        let first = kept(vec![sign(&ME, format::Act::Made, NOW - 5000), sign(&ME, format::Act::Sign, NOW - 4000), sign(&DANA, format::Act::Sign, NOW - 3000)]);
+        let second_doc = {
+            let mut next = next_version(&document(), &first.key);
+            next["title"] = json!("Freelance web design, with a fourth stage");
+            next["made_by"] = json!(me);
+            next["made_at"] = json!("2027-01-07T09:00:00Z");
+            next["open_until"] = json!("2027-02-06T09:00:00Z");
+            next
+        };
+        assert_eq!(second_doc["replaces"], json!(first.key));
+        let second_hash = format::check(&second_doc).expect("a new version passes the check").hash;
+        let version = |records: Vec<Value>| Kept { key: second_hash.clone(), document: second_doc.clone(), signed: records, ..first.clone() };
+        let listed = |second: &Kept| {
+            let mut rows = vec![row(&first, NOW, Some(&me), NOW), row(second, NOW, Some(&me), NOW)];
+            link_versions(&mut rows);
+            (rows[0].state, rows[0].newer.clone(), rows[1].state, rows[1].replaces.clone())
+        };
+
+        // Sent and still open: the first is in force and stands, and points at the newer one.
+        let made = sign_on(&second_doc, &ME, format::Act::Made, NOW - 100);
+        assert_eq!(listed(&version(vec![made.clone()])), ("in_force", Some(second_hash.clone()), "waiting", Some(first.key.clone())));
+        // Signed by both: the first is replaced.
+        let both = version(vec![made.clone(), sign_on(&second_doc, &ME, format::Act::Sign, NOW - 90), sign_on(&second_doc, &DANA, format::Act::Sign, NOW - 80)]);
+        assert_eq!(listed(&both).0, "replaced");
+        // Declined: the first stands as if nothing was suggested.
+        let declined = version(vec![made.clone(), sign_on(&second_doc, &DANA, format::Act::Decline, NOW - 80)]);
+        assert_eq!(listed(&declined), ("in_force", None, "declined", Some(first.key.clone())));
+        // A draft of a new version changes nothing for anyone.
+        let draft = Kept { key: "draft-9".into(), draft: true, signed: vec![], ..version(vec![]) };
+        assert_eq!(listed(&draft).0, "in_force");
+        assert_eq!(listed(&draft).1, None);
+
+        // A first version that was still open is closed by a newer one that was sent.
+        let open_first = kept(vec![sign(&ME, format::Act::Made, NOW - 5000)]);
+        let mut rows = vec![row(&open_first, NOW, Some(&me), NOW), row(&version(vec![made]), NOW, Some(&me), NOW)];
+        link_versions(&mut rows);
+        assert_eq!((rows[0].state, rows[0].waiting_for_me), ("replaced", false));
     }
 }

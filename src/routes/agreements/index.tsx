@@ -124,6 +124,10 @@ export default component$(() => {
         onBack$={() => open(null)}
         onChanged$={open}
         onEdit$={() => (editing.value = true)}
+        onSuggested$={async (key: string) => {
+          await open(key);
+          editing.value = true;
+        }}
       />
     );
 

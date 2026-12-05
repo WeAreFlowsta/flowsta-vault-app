@@ -482,6 +482,20 @@ pub async fn find_person(who: String, state: State<'_, Arc<AppState>>) -> Result
     Ok(Some(person))
 }
 
+/// "Prove this agreement": one file holding the document, every signed
+/// record this Vault holds and this identity's seal of it, written where
+/// the person picked. Whoever is handed it checks it with no account.
+#[tauri::command]
+pub async fn agreement_save_proof(key: String, path: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let Some((kept, _, _)) = agreements::find(&state, &key).await? else { return Err("This agreement is no longer here.".into()) };
+    if kept.draft {
+        return Err("A draft has nothing to prove yet.".into());
+    }
+    let me = agreements::me(&state).ok_or("Unlock your Vault first.")?;
+    let seals: Vec<format::ShownSeal> = crate::seals::shown_seal(&state, &kept.key, &me).await.into_iter().collect();
+    std::fs::write(&path, format::write_proof(&kept.document, &kept.signed, &seals)).map_err(|e| format!("The file could not be written: {e}"))
+}
+
 /// A blocked identity, for Settings.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Blocked {

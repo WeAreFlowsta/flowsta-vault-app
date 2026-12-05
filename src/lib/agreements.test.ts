@@ -16,6 +16,8 @@ const row = (over: Partial<AgreementRow>): AgreementRow => ({
   ],
   waiting_for_me: false,
   request: false,
+  replaces: null,
+  newer: null,
   made_by_me: true,
   written_by_program: false,
   problems: 0,
