@@ -5,6 +5,7 @@
  * The layout owns the state and hands it in.
  */
 import { component$, type QRL, type Signal } from "@builder.io/qwik";
+import { Logo } from "~/components/ui/Logo";
 import { Link, useLocation } from "@builder.io/qwik-city";
 import { DevicesChip } from "~/components/vault/DevicesChip";
 import { StatusIndicator, type ConnectionStatus } from "~/components/vault/StatusIndicator";
@@ -44,7 +45,7 @@ const Icon = component$<{ name: keyof typeof ICONS; size?: number; class?: strin
 ));
 
 const navItems: { label: string; href: string; icon: keyof typeof ICONS }[] = [
-  { label: "Overview", href: "/", icon: "home" },
+  { label: "Home", href: "/", icon: "home" },
   { label: "Signatures", href: "/sign-it/", icon: "sign" },
   { label: "Connections", href: "/identities/", icon: "link" },
   { label: "Your Data", href: "/your-data/", icon: "data" },
@@ -82,7 +83,7 @@ export const SideMenu = component$<SideMenuProps>(
     return (
       <aside class="v-menu flex w-60 shrink-0 flex-col gap-[22px] overflow-y-auto px-5 py-[26px] lg:w-64">
         <div class="flex items-center gap-2 px-2">
-          <img src="/logo-symbol.svg" alt="" width={30} height={30} class="h-[30px] w-[30px]" />
+          <Logo size={30} class="text-menu-fg" />
           <span class="text-[21px] font-medium text-menu-fg">Flowsta</span>
           <span class="rounded-md bg-menu-fg px-[7px] py-0.5 text-[11px] font-bold tracking-[0.08em] text-menu-on-accent">VAULT</span>
         </div>

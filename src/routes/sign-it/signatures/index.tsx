@@ -178,9 +178,15 @@ export default component$(() => {
                         height={48}
                         class="h-12 w-12 shrink-0 rounded-lg object-cover"
                       />
-                      <span class="min-w-0 flex-1 truncate font-mono text-sm text-fg-2">
-                        {sig.file_hash?.slice(0, 16)}...
-                      </span>
+                      {sig.fileName || sig.title ? (
+                        <span class="min-w-0 flex-1 truncate text-base font-bold text-fg">
+                          {sig.fileName || sig.title}
+                        </span>
+                      ) : (
+                        <span class="min-w-0 flex-1 truncate font-mono text-sm text-fg-2">
+                          {sig.file_hash?.slice(0, 16)}...
+                        </span>
+                      )}
                       <span class="ml-2 shrink-0 rounded-full border border-ok-line bg-ok-soft px-2 py-0.5 text-xs text-ok">Active</span>
                     </div>
                     <div class="flex flex-wrap items-center gap-2 text-xs text-fg-2">

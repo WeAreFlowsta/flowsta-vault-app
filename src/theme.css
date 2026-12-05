@@ -209,3 +209,13 @@
   outline: 2px solid var(--v-focus);
   outline-offset: 2px;
 }
+
+/* The Flowsta mark in the color of the text around it, so it shows on a
+   dark page and on a light one. The file is the shape only. */
+.v-logo {
+  display: inline-block;
+  flex-shrink: 0;
+  background: currentColor;
+  -webkit-mask: url("/logo-symbol.svg") center / contain no-repeat;
+  mask: url("/logo-symbol.svg") center / contain no-repeat;
+}

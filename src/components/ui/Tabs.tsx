@@ -9,10 +9,11 @@ interface TabsProps {
   active: number;
   onPick$?: QRL<(index: number) => void>;
   class?: string;
+  "data-testid"?: string;
 }
 
-export const Tabs = component$<TabsProps>(({ items, active, onPick$, class: extra = "" }) => (
-  <div class={`flex flex-wrap gap-2 ${extra}`}>
+export const Tabs = component$<TabsProps>(({ items, active, onPick$, class: extra = "", ...rest }) => (
+  <div data-testid={rest["data-testid"]} class={`flex flex-wrap gap-2 ${extra}`}>
     {items.map((item, i) => (
       <button
         key={item}

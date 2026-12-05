@@ -1,4 +1,5 @@
 import { component$, useSignal, useStore, useVisibleTask$, $, type QRL } from "@builder.io/qwik";
+import { Logo } from "~/components/ui/Logo";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import { GlassButton } from "~/components/common/GlassButton";
@@ -1051,7 +1052,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
       <div class="w-full max-w-lg">
         {/* Logo + VAULT badge */}
         <div class="mb-6 flex items-center justify-center">
-          <img src="/logo-symbol.svg" alt="Flowsta" width={44} height={44} class="h-11 w-11" />
+          <Logo size={44} label="Flowsta" class="text-fg" />
           <div class="ml-3 flex items-center justify-center rounded-full border border-control-line px-2.5 py-0.5">
             <span class="text-xs font-bold tracking-[0.12em] text-fg-2">
               VAULT

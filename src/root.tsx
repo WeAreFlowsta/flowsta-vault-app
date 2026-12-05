@@ -10,6 +10,7 @@ export default component$(() => {
       <head>
         <meta charset="utf-8" />
         <RouterHead />
+        <script src="/theme.js" />
         <script src="/unlock-feedback.js" />
       </head>
       <body lang="en" class="dark">

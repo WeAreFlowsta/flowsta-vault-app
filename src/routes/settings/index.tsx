@@ -9,6 +9,7 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Tabs } from "~/components/ui/Tabs";
 import { timeAgo } from "~/lib/activity";
+import { THEME_CHOICES, THEME_LABEL, chooseTheme, readTheme, type ThemeChoice } from "~/lib/theme";
 import { PasswordField } from "~/components/common/PasswordField";
 import { autoLockContext } from "~/lib/context";
 import { clearSignaturesCache } from "~/lib/signatures-cache";
@@ -51,6 +52,14 @@ export default component$(() => {
   const autoLockMinutes = useContext(autoLockContext);
 
   const activeTab = useSignal<"general" | "devices" | "about">("general");
+  const theme = useSignal<ThemeChoice>("dark");
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(() => { theme.value = readTheme(); });
+  const pickTheme = $((index: number) => {
+    const choice = THEME_CHOICES[index] ?? "dark";
+    theme.value = choice;
+    chooseTheme(choice);
+  });
   // The devices chip in the sidebar opens this page on its Devices tab.
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ cleanup }) => {
@@ -579,6 +588,19 @@ export default component$(() => {
               <option value="60" selected={autoLockMinutes.value === 60}>1 hour</option>
               <option value="0" selected={autoLockMinutes.value === 0}>Never</option>
             </select>
+          </Card>
+
+          {/* The look: dark, light, or the system's */}
+          <Card>
+            <div class="flex flex-wrap items-center justify-between gap-4">
+              <h3 class={CARD_TITLE}>Appearance</h3>
+              <Tabs
+                data-testid="theme-choice"
+                items={THEME_CHOICES.map((c) => THEME_LABEL[c])}
+                active={THEME_CHOICES.indexOf(theme.value)}
+                onPick$={pickTheme}
+              />
+            </div>
           </Card>
 
           {/* Start at login */}
