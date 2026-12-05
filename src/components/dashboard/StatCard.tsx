@@ -8,14 +8,14 @@ interface StatCardProps {
 
 export const StatCard = component$<StatCardProps>((props) => {
   return (
-    <div class="rounded-lg border border-gray-700 bg-gray-900 p-6">
-      <div class="mb-2 flex items-center gap-2 text-gray-400">
+    <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface px-[22px] py-5">
+      <div class="mb-2 flex items-center gap-2 text-fg-2">
         <Slot name="icon" />
         <span class="text-sm font-medium">{props.label}</span>
       </div>
-      <div class="text-3xl font-bold text-white">{props.value}</div>
+      <div class="text-3xl font-extrabold text-fg">{props.value}</div>
       {props.subtitle && (
-        <div class="mt-1 text-sm text-gray-400">{props.subtitle}</div>
+        <div class="mt-1 text-sm text-fg-2">{props.subtitle}</div>
       )}
     </div>
   );

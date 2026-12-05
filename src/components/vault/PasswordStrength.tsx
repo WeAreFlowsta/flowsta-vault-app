@@ -12,17 +12,17 @@ export const PasswordStrength = component$<Props>(({ password }) => {
   const check = checkVaultPassword(password);
 
   const barColor = !check.valid
-    ? "bg-red-500"
+    ? "bg-bad"
     : check.strength >= 3
-      ? "bg-green-500"
+      ? "bg-ok"
       : check.strength === 2
-        ? "bg-amber-400"
-        : "bg-yellow-500";
+        ? "bg-warn"
+        : "bg-warn";
   const textColor = !check.valid
-    ? "text-red-400"
+    ? "text-bad"
     : check.strength >= 3
-      ? "text-green-400"
-      : "text-amber-300";
+      ? "text-ok"
+      : "text-warn";
   // Filled segments: invalid = 1 (red), fair/good/strong = 1/2/3 of 3.
   const filled = check.valid ? check.strength : 1;
 
@@ -33,9 +33,9 @@ export const PasswordStrength = component$<Props>(({ password }) => {
           <div
             key={seg}
             class={{
-              "h-1 flex-1 rounded-full": true,
+              "h-1.5 flex-1 rounded-full": true,
               [barColor]: seg <= filled,
-              "bg-gray-700": seg > filled,
+              "bg-track": seg > filled,
             }}
           />
         ))}
@@ -43,7 +43,7 @@ export const PasswordStrength = component$<Props>(({ password }) => {
       {check.label && (
         <p class={["text-xs", textColor]}>
           {check.label}
-          {check.hint ? <span class="text-gray-500"> - {check.hint}</span> : null}
+          {check.hint ? <span class="text-fg-2"> - {check.hint}</span> : null}
         </p>
       )}
     </div>

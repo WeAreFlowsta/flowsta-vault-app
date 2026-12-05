@@ -15,19 +15,18 @@ export interface PasswordFieldProps {
   autoFocus?: boolean;
   disabled?: boolean;
   autocomplete?: "off" | "current-password" | "new-password";
-  /** "amber" = the setup/settings recipe; "blue" = the dashboard-card recipe. */
+  /** Kept for callers; both draw the same field since Vault 2.0. */
   variant?: "amber" | "blue";
   id?: string;
   /** For the UI tests: a stable name that does not change with the copy. */
   testId?: string;
 }
 
-const RECIPES = {
-  amber:
-    "w-full rounded-md border border-gray-600 bg-gray-900 py-3 pl-4 pr-11 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400",
-  blue:
-    "w-full rounded-md border border-white/10 bg-black/30 py-3 pl-4 pr-11 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500",
-};
+// One look now, from the theme tokens; the two names are kept so callers
+// need no change.
+const FIELD =
+  "min-h-[46px] w-full rounded-full border border-control-line bg-field py-2.5 pl-[18px] pr-12 text-[15px] text-fg placeholder:text-fg-2 placeholder:opacity-60 transition-colors focus:border-accent focus:outline-2 focus:outline-offset-2 focus:outline-focus disabled:opacity-50";
+const RECIPES = { amber: FIELD, blue: FIELD };
 
 export const PasswordField = component$<PasswordFieldProps>((props) => {
   const shown = useSignal(false);
@@ -50,7 +49,7 @@ export const PasswordField = component$<PasswordFieldProps>((props) => {
         tabIndex={-1}
         aria-label={shown.value ? "Hide password" : "Show password"}
         aria-pressed={shown.value}
-        class="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-gray-500 hover:text-gray-300 focus:outline-none focus-visible:text-amber-300"
+        class="absolute inset-y-0 right-1 flex w-11 items-center justify-center rounded-full text-fg-2 hover:text-fg focus:outline-none focus-visible:text-accent"
         onClick$={() => (shown.value = !shown.value)}
       >
         {shown.value ? (

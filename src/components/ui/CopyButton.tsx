@@ -15,9 +15,9 @@ export const CopyButton = component$<CopyButtonProps>((props) => {
       title={props.label ?? "Copy"}
       class={[
         // PillButton secondary look - kept in sync with ui/PillButton.tsx
-        "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium",
-        "border border-gray-600 bg-gray-700 text-gray-200",
-        "hover:border-gray-400 hover:text-white",
+        "v-focus inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium",
+        "border border-control-line bg-transparent text-fg",
+        "hover:border-accent",
         "transition-colors duration-200",
         props.class,
       ]
@@ -34,7 +34,7 @@ export const CopyButton = component$<CopyButtonProps>((props) => {
       {copied.value ? (
         <>
           <svg
-            class="h-3.5 w-3.5 text-green-400"
+            class="h-3.5 w-3.5 text-ok"
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"

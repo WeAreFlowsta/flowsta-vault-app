@@ -13,12 +13,12 @@ export const IdentityCard = component$<IdentityCardProps>((props) => {
     value.length > len ? value.slice(0, len) + "..." : value;
 
   return (
-    <div class="rounded-lg border border-gray-700 bg-gray-900 p-6">
+    <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface px-[22px] py-5">
       <div class="mb-4 flex items-center justify-between">
-        <h3 class="text-lg font-semibold text-white">Your Identity</h3>
+        <h3 class="text-lg font-extrabold text-fg">Your Identity</h3>
         <button
           type="button"
-          class="text-xs text-gray-400 hover:text-gray-300 transition-colors"
+          class="v-focus rounded text-xs font-bold text-link transition-colors hover:text-link-hover"
           onClick$={() => {
             showFull.value = !showFull.value;
           }}
@@ -29,9 +29,9 @@ export const IdentityCard = component$<IdentityCardProps>((props) => {
 
       {/* DID */}
       <div class="mb-4">
-        <label class="mb-1 block text-xs font-medium text-gray-400">DID</label>
+        <label class="mb-1 block text-xs font-bold uppercase tracking-[0.12em] text-label">DID</label>
         <div class="flex items-center gap-2">
-          <code class="flex-1 rounded bg-gray-900 px-3 py-2 text-sm text-sky-400 font-mono break-all">
+          <code class="flex-1 rounded-xl border border-inset-line bg-inset px-3 py-2 font-mono text-sm text-fg break-all">
             {showFull.value ? props.did : truncate(props.did)}
           </code>
           <CopyButton text={props.did} label="Copy DID" />
@@ -40,11 +40,11 @@ export const IdentityCard = component$<IdentityCardProps>((props) => {
 
       {/* Agent Public Key */}
       <div>
-        <label class="mb-1 block text-xs font-medium text-gray-400">
+        <label class="mb-1 block text-xs font-bold uppercase tracking-[0.12em] text-label">
           Agent Public Key
         </label>
         <div class="flex items-center gap-2">
-          <code class="flex-1 rounded bg-gray-900 px-3 py-2 text-sm text-gray-300 font-mono break-all">
+          <code class="flex-1 rounded-xl border border-inset-line bg-inset px-3 py-2 font-mono text-sm text-fg-2 break-all">
             {showFull.value
               ? props.agentPubKey
               : truncate(props.agentPubKey, 30)}

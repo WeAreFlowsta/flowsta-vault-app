@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { signaturesContext } from "~/lib/context";
 import { dedupeLinkedApps } from "~/lib/linked-apps";
 import { ActivityRow } from "~/components/vault/ActivityRow";
+import { Card, SectionLabel } from "~/components/ui/Card";
 import { buildFeed, dayLabel, timeOfDay, type ActivityLogEntry, type BackupStatsLike, type LinkedAppLike } from "~/lib/activity";
 
 /**
@@ -58,31 +59,35 @@ export default component$(() => {
   }
 
   return (
-    <div>
-      <h1 class="mb-1 text-2xl font-bold text-white">Activity</h1>
-      <p class="mb-6 text-sm text-gray-400">
-        What has happened in your Vault on any of your devices: sign-ins, what you shared, signatures, backups and changes. Kept on your devices only.
-      </p>
+    <div class="flex flex-col gap-5">
+      <div class="flex flex-col gap-1.5">
+        <h1 class="text-[32px] font-extrabold leading-tight text-fg">Activity</h1>
+        <p class="text-[15px] text-fg-2">
+          What has happened in your Vault on any of your devices: sign-ins, what you shared, signatures, backups and changes. Kept on your devices only.
+        </p>
+      </div>
 
       {loading.value ? (
-        <div class="rounded-xl border border-gray-700 bg-[#15203a] p-6 text-sm text-gray-500">Loading…</div>
+        <Card>
+          <span class="text-sm text-fg-2">Loading…</span>
+        </Card>
       ) : feed.length === 0 ? (
-        <div class="rounded-xl border border-gray-700 bg-[#15203a] p-6 text-center text-sm text-gray-500">
-          Nothing yet - sign in to an app, sign a file or connect an app and it shows up here.
-        </div>
+        <Card>
+          <span class="text-center text-sm text-fg-2">
+            Nothing yet - sign in to an app, sign a file or connect an app and it shows up here.
+          </span>
+        </Card>
       ) : (
-        <div class="space-y-6">
-          {groups.map((g) => (
-            <div key={g.day} class="rounded-xl border border-gray-700 bg-[#15203a] p-6">
-              <h2 class="mb-4 text-xs font-semibold uppercase tracking-wider text-gray-400">{g.day}</h2>
-              <div class="space-y-3">
-                {g.items.map((item) => (
-                  <ActivityRow key={item.key} item={item} when={timeOfDay(item.timestamp)} />
-                ))}
-              </div>
+        groups.map((g) => (
+          <Card key={g.day}>
+            <SectionLabel>{g.day}</SectionLabel>
+            <div class="flex flex-col gap-3.5">
+              {g.items.map((item) => (
+                <ActivityRow key={item.key} item={item} when={timeOfDay(item.timestamp)} />
+              ))}
             </div>
-          ))}
-        </div>
+          </Card>
+        ))
       )}
     </div>
   );

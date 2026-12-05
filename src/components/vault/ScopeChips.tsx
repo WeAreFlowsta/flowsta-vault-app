@@ -1,6 +1,6 @@
 import { component$, type QRL } from "@builder.io/qwik";
 
-/** What an app or site may see, as chips. Email carries its own state:
+/** What an app or site may see, as small labels. Email carries its own state:
  *  shared (with a way to stop) or merely asked for. */
 const LABELS: Record<string, string> = {
   display_name: "Name",
@@ -29,18 +29,18 @@ export const ScopeChips = component$<Props>(({ scopes, emailShared = false, stop
   return (
     <div class="mt-2 flex flex-wrap items-center gap-1.5">
       {others.map((scope) => (
-        <span key={scope} class="rounded-full border border-gray-700 bg-black/30 px-2 py-0.5 text-[11px] text-gray-300">
+        <span key={scope} class="rounded-full border border-inset-line bg-inset px-2.5 py-0.5 text-xs text-fg">
           {LABELS[scope] ?? scope}
         </span>
       ))}
       {emailShared ? (
-        <span class="flex items-center gap-1.5 rounded-full border border-pink-800/60 bg-pink-900/20 px-2 py-0.5 text-[11px] text-pink-200">
+        <span class="flex items-center gap-1.5 rounded-full border border-info-line bg-info-soft px-2.5 py-0.5 text-xs text-fg">
           Email shared
           {onStopSharing$ && (
             <button
               type="button"
               disabled={stopping}
-              class="rounded-full bg-pink-900/40 px-1.5 text-[10px] text-pink-100 hover:bg-pink-800/60 disabled:opacity-50"
+              class="v-focus rounded-full px-1.5 text-xs font-bold text-link hover:text-link-hover disabled:opacity-50"
               onClick$={onStopSharing$}
               title="Stop sharing your email with this app - removes Flowsta's copy for it too"
             >
@@ -49,7 +49,7 @@ export const ScopeChips = component$<Props>(({ scopes, emailShared = false, stop
           )}
         </span>
       ) : asksEmail ? (
-        <span class="rounded-full border border-gray-700 bg-black/30 px-2 py-0.5 text-[11px] text-gray-400" title="This app may ask for your email; you decide in the Vault when it does">
+        <span class="rounded-full border border-inset-line bg-inset px-2.5 py-0.5 text-xs text-fg-2" title="This app may ask for your email; you decide in the Vault when it does">
           Email · not shared
         </span>
       ) : null}

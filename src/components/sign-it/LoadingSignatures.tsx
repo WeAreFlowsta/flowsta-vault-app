@@ -39,8 +39,8 @@ export const LoadingSignatures = component$(() => {
 
   return (
     <div class="flex items-center justify-center gap-3 py-6">
-      <div class="h-4 w-4 animate-spin rounded-full border-2 border-amber-400 border-t-transparent" />
-      <p class="text-sm text-gray-500">{message.value}</p>
+      <div class="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+      <p class="text-sm text-fg-2">{message.value}</p>
     </div>
   );
 });

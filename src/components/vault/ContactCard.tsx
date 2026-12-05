@@ -48,19 +48,19 @@ export const ContactCard = component$(() => {
 
   const off = busy.value || !loaded.value || (!enabled.value && !deliverable.value);
   return (
-    <div class="rounded-lg border border-gray-700 bg-[#15203a] p-6">
+    <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface px-[22px] py-5">
       <div class="flex items-start justify-between gap-4">
         <div class="min-w-0">
-          <h3 class="text-lg font-semibold text-white">Messages through your page</h3>
-          <p class="mt-1 text-sm text-gray-400">
+          <h3 class="text-lg font-extrabold text-fg">Messages through your page</h3>
+          <p class="mt-1 text-sm text-fg-2">
             Let people write to you from your profile page. Messages reach you by email; your address is never shown to them.
           </p>
           {!deliverable.value && (
-            <p class="mt-2 text-xs text-gray-400">
+            <p class="mt-2 text-[13px] text-fg-2">
               Share your email with flowsta.com first so messages have somewhere to go.
             </p>
           )}
-          {note.value && <p class="mt-2 text-xs text-red-400">{note.value}</p>}
+          {note.value && <p class="mt-2 text-[13px] text-bad">{note.value}</p>}
         </div>
         <button
           type="button"
@@ -70,17 +70,17 @@ export const ContactCard = component$(() => {
           disabled={off}
           onClick$={toggle}
           class={{
-            "relative mt-1 inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full p-0 transition-colors": true,
-            "bg-amber-500": enabled.value,
-            "bg-gray-600": !enabled.value,
+            "v-focus relative mt-1 inline-flex h-7 w-12 flex-shrink-0 items-center rounded-full border p-0 transition-colors": true,
+            "border-transparent bg-accent": enabled.value,
+            "border-control-line bg-track": !enabled.value,
             "opacity-60": off,
           }}
         >
           <span
             class={{
-              "inline-block h-4 w-4 transform rounded-full bg-white transition-transform": true,
-              "translate-x-6": enabled.value,
-              "translate-x-1": !enabled.value,
+              "inline-block h-5 w-5 transform rounded-full transition-transform": true,
+              "translate-x-6 bg-on-accent": enabled.value,
+              "translate-x-1 bg-fg-2": !enabled.value,
             }}
           />
         </button>
