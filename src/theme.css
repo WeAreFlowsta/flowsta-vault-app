@@ -1,0 +1,192 @@
+/*
+ * The Vault 2.0 look: every color the app uses, named by what it is for.
+ *
+ * Dark is the default. Light is the same names with other values, chosen by
+ * data-theme="light" on <html>. A component uses the utilities at the bottom
+ * of this file (bg-surface, text-fg, border-line ...) and never a raw color,
+ * so one component works in both themes. scripts/check-style-tokens.mjs holds
+ * the count of raw colors per file and fails when it rises.
+ *
+ * The menu is navy in both themes, so its colors are fixed.
+ */
+
+:root,
+[data-theme="dark"] {
+  --v-page: #041624;
+  --v-page-bg:
+    radial-gradient(circle at 42% 18%, rgba(34, 211, 238, 0.2) 0%, rgba(34, 211, 238, 0) 38%),
+    radial-gradient(circle at 100% 0%, rgba(99, 102, 241, 0.4) 0%, rgba(99, 102, 241, 0) 42%),
+    radial-gradient(circle at 20% 100%, rgba(37, 99, 235, 0.26) 0%, rgba(37, 99, 235, 0) 46%), #041624;
+  --v-menu-bg: linear-gradient(90deg, rgba(2, 10, 18, 0.62) 0%, rgba(2, 10, 18, 0.28) 55%, rgba(2, 10, 18, 0) 100%);
+
+  --v-surface: rgba(8, 47, 73, 0.5);
+  --v-surface-line: #0c4a6e;
+  --v-surface-shadow: none;
+  --v-inset: rgba(4, 22, 36, 0.6);
+  --v-inset-line: #0c4a6e;
+  --v-raised: #062238;
+  --v-raised-line: #0c4a6e;
+  --v-raised-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  --v-selected: rgba(12, 74, 110, 0.6);
+  --v-selected-line: #22d3ee;
+
+  --v-fg: #ffffff;
+  --v-fg-2: #e0f2fe;
+  --v-label: #7dd3fc;
+  --v-line: #0c4a6e;
+
+  --v-accent: #22d3ee;
+  --v-accent-hover: #67e8f9;
+  --v-on-accent: #082f49;
+  --v-control-line: #0284c7;
+  --v-field: rgba(4, 22, 36, 0.6);
+  --v-link: #7dd3fc;
+  --v-link-hover: #bfdbfe;
+  --v-focus: #fbbf24;
+
+  --v-track: #0c4a6e;
+  --v-bar: linear-gradient(90deg, #22d3ee 0%, #3b82f6 100%);
+
+  --v-info: #38bdf8;
+  --v-info-soft: rgba(56, 189, 248, 0.1);
+  --v-info-line: #0369a1;
+  --v-ok: #34d399;
+  --v-ok-soft: rgba(52, 211, 153, 0.1);
+  --v-ok-line: #047857;
+  --v-warn: #fbbf24;
+  --v-warn-soft: rgba(251, 191, 36, 0.12);
+  --v-warn-line: #b45309;
+  --v-bad: #fca5a5;
+  --v-bad-soft: rgba(248, 113, 113, 0.12);
+  --v-bad-line: #b91c1c;
+}
+
+[data-theme="light"] {
+  --v-page: #f1f5f9;
+  --v-page-bg: #f1f5f9;
+  --v-menu-bg: radial-gradient(circle at 0% 100%, rgba(37, 99, 235, 0.38) 0%, rgba(37, 99, 235, 0) 60%), #082f49;
+
+  --v-surface: #ffffff;
+  --v-surface-line: #ffffff;
+  --v-surface-shadow: 0 10px 26px rgba(8, 47, 73, 0.08);
+  --v-inset: #f8fafc;
+  --v-inset-line: #e2e8f0;
+  --v-raised: #ffffff;
+  --v-raised-line: #e2e8f0;
+  --v-raised-shadow: 0 18px 44px rgba(8, 47, 73, 0.18);
+  --v-selected: #eff6ff;
+  --v-selected-line: #2563eb;
+
+  --v-fg: #0f172a;
+  --v-fg-2: #475569;
+  --v-label: #0369a1;
+  --v-line: #e2e8f0;
+
+  --v-accent: #2563eb;
+  --v-accent-hover: #1d4ed8;
+  --v-on-accent: #ffffff;
+  --v-control-line: #94a3b8;
+  --v-field: #ffffff;
+  --v-link: #1d4ed8;
+  --v-link-hover: #1e3a8a;
+  --v-focus: #b45309;
+
+  --v-track: #e2e8f0;
+  --v-bar: linear-gradient(90deg, #22d3ee 0%, #2563eb 100%);
+
+  --v-info: #0369a1;
+  --v-info-soft: #f0f9ff;
+  --v-info-line: #7dd3fc;
+  --v-ok: #047857;
+  --v-ok-soft: #ecfdf5;
+  --v-ok-line: #6ee7b7;
+  --v-warn: #92400e;
+  --v-warn-soft: #fffbeb;
+  --v-warn-line: #f59e0b;
+  --v-bad: #b91c1c;
+  --v-bad-soft: #fef2f2;
+  --v-bad-line: #fca5a5;
+}
+
+/* The menu: navy in both themes. */
+:root {
+  --v-menu-fg: #ffffff;
+  --v-menu-fg-2: #e0f2fe;
+  --v-menu-label: #7dd3fc;
+  --v-menu-line: #0284c7;
+  --v-menu-active: rgba(12, 74, 110, 0.6);
+  --v-menu-accent: #22d3ee;
+  --v-menu-on-accent: #082f49;
+}
+
+@theme inline {
+  --color-page: var(--v-page);
+  --color-surface: var(--v-surface);
+  --color-surface-line: var(--v-surface-line);
+  --color-inset: var(--v-inset);
+  --color-inset-line: var(--v-inset-line);
+  --color-raised: var(--v-raised);
+  --color-raised-line: var(--v-raised-line);
+  --color-selected: var(--v-selected);
+  --color-selected-line: var(--v-selected-line);
+
+  --color-fg: var(--v-fg);
+  --color-fg-2: var(--v-fg-2);
+  --color-label: var(--v-label);
+  --color-line: var(--v-line);
+
+  --color-accent: var(--v-accent);
+  --color-accent-hover: var(--v-accent-hover);
+  --color-on-accent: var(--v-on-accent);
+  --color-control-line: var(--v-control-line);
+  --color-field: var(--v-field);
+  --color-link: var(--v-link);
+  --color-link-hover: var(--v-link-hover);
+  --color-focus: var(--v-focus);
+  --color-track: var(--v-track);
+
+  --color-info: var(--v-info);
+  --color-info-soft: var(--v-info-soft);
+  --color-info-line: var(--v-info-line);
+  --color-ok: var(--v-ok);
+  --color-ok-soft: var(--v-ok-soft);
+  --color-ok-line: var(--v-ok-line);
+  --color-warn: var(--v-warn);
+  --color-warn-soft: var(--v-warn-soft);
+  --color-warn-line: var(--v-warn-line);
+  --color-bad: var(--v-bad);
+  --color-bad-soft: var(--v-bad-soft);
+  --color-bad-line: var(--v-bad-line);
+
+  --color-menu-fg: var(--v-menu-fg);
+  --color-menu-fg-2: var(--v-menu-fg-2);
+  --color-menu-label: var(--v-menu-label);
+  --color-menu-line: var(--v-menu-line);
+  --color-menu-active: var(--v-menu-active);
+  --color-menu-accent: var(--v-menu-accent);
+  --color-menu-on-accent: var(--v-menu-on-accent);
+}
+
+/* The few things a utility cannot say. */
+.v-page {
+  background: var(--v-page-bg);
+  color: var(--v-fg);
+}
+.v-menu {
+  background: var(--v-menu-bg);
+  color: var(--v-menu-fg);
+}
+.v-surface-shadow {
+  box-shadow: var(--v-surface-shadow);
+}
+.v-raised-shadow {
+  box-shadow: var(--v-raised-shadow);
+}
+.v-bar {
+  background: var(--v-bar);
+}
+/* One focus ring for everything that takes the keyboard. */
+.v-focus:focus-visible {
+  outline: 2px solid var(--v-focus);
+  outline-offset: 2px;
+}

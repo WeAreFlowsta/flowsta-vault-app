@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* Vault 2.0: the theme tokens. New code uses these; see the file. */
+@import "./theme.css";
 /* The font ships inside the app: nothing is fetched to show the Vault. */
 @import "@fontsource/m-plus-rounded-1c/latin-300.css";
 @import "@fontsource/m-plus-rounded-1c/latin-ext-300.css";
