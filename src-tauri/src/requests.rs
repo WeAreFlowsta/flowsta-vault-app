@@ -21,6 +21,11 @@
 //! challenge, a payload) stays with the handler that is waiting; a kept
 //! request carries what it needs in `summary`.
 //!
+//! Not on the queue: approving a sign-in on another device with a code. The
+//! person starts that one inside the Vault, nothing is waiting on the other
+//! end of a channel, and its challenge stays in `relay_login`. It is dropped
+//! at lock like everything here.
+//!
 //! Time is passed in, so every rule here is tested without waiting.
 
 use serde::Serialize;
@@ -33,7 +38,6 @@ use tokio::sync::oneshot;
 #[serde(rename_all = "kebab-case")]
 pub enum RequestKind {
     SignIn,
-    RelaySignIn,
     Link,
     DocumentSign,
     ProfileUpdate,
@@ -48,7 +52,6 @@ impl RequestKind {
     pub fn event(self) -> &'static str {
         match self {
             RequestKind::SignIn => "auth-request",
-            RequestKind::RelaySignIn => "relay-claim-request",
             RequestKind::Link => "link-identity-request",
             RequestKind::DocumentSign => "document-sign-request",
             RequestKind::ProfileUpdate => "profile-update-request",

@@ -1589,6 +1589,10 @@ fn lock_secrets(state: &Arc<AppState>, conductor_stays: bool) {
     // returns immediately instead of hanging (and can never be approved
     // against a now-locked vault). The calling app sees a clean denial.
     state.requests.decline_unkept(crate::devices::now_ms());
+    // A sign-in on another device that was claimed and not yet answered is
+    // dropped too: it was claimed as this identity, and whoever unlocks next
+    // may be another. It runs out by itself on the server.
+    *state.pending_relay_claim.lock().unwrap() = None;
 
     // Remembered sites deliberately survive a lock (and a restart): the user
     // chose "remember", and unlocking again is what proves it is still them.

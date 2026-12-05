@@ -202,6 +202,11 @@ pub struct Approval {
     pub approver_key: String,
     pub approver_signature: String,
     pub timestamp: u64,
+    /// The approving device's own certificate, so the new device's
+    /// certificate can carry the approval whole (certificate.rs). Absent
+    /// from a device that holds none yet, or runs an older Vault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_certificate: Option<flowsta_certificates::DeviceCertificate>,
 }
 
 /// This device approves a new device of the same identity.
@@ -217,6 +222,7 @@ pub(crate) fn approve_device(
         approver_key: agent_key_b64(approver_seed),
         approver_signature: base64_standard_encode(&sign_with_device_seed(approver_seed, message.as_bytes())),
         timestamp: now_ms,
+        approver_certificate: None,
     }
 }
 
@@ -468,6 +474,10 @@ pub async fn register_this_device(state: &Arc<AppState>, api_url: &str) -> Resul
                     issued_at,
                     if approval.is_some() { None } else { enrollment_seed.as_ref() },
                 );
+                let certificate = match approval.as_ref() {
+                    Some(approval) => crate::certificate::with_approval(certificate, approval),
+                    None => certificate,
+                };
                 crate::certificate::keep(state, &certificate);
             }
             // The same statement on identity 1.5, where readers need no API.

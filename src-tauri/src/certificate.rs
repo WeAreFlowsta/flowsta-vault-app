@@ -14,10 +14,11 @@
 //! new one is backed by more: the recovery phrase's signature, which is what
 //! an identity with an enrollment key in force requires.
 //!
-//! Not yet carried: the approval of the device that added this one with a
-//! code. That needs the approving device's own certificate to travel in the
-//! pairing, which it does not yet. Until then a device added with a code
-//! holds a certificate signed by the identity alone.
+//! A device added with a code carries the approval of the device that added
+//! it: that device's own certificate travels in the pairing with its
+//! signature. When the approving device holds no certificate yet (an older
+//! Vault), the new device's certificate is signed by the identity alone, and
+//! is replaced by a backed one when the phrase is next typed on it.
 
 use crate::commands::AppState;
 use crate::key_derivation::public_key_of_seed;
@@ -46,15 +47,40 @@ pub(crate) fn issue(
     }
 }
 
+/// The certificate with the approval of the device that added this one, when
+/// that device sent its own certificate and its signature is over this
+/// certificate's statement. Otherwise the certificate as it is.
+pub(crate) fn with_approval(certificate: DeviceCertificate, approval: &crate::device_registry::Approval) -> DeviceCertificate {
+    let (Some(approver), Ok(signature)) = (
+        approval.approver_certificate.clone(),
+        crate::commands::base64_standard_decode(&approval.approver_signature),
+    ) else {
+        return certificate;
+    };
+    let mut approved = certificate.clone();
+    approved.approval = Some(Box::new(flowsta_certificates::Approval { certificate: approver, signature }));
+    // Kept only if it holds: a certificate with a bad approval is refused by
+    // every checker, where the plain one is not.
+    match flowsta_certificates::check_certificate(&approved, &flowsta_certificates::NoRecords) {
+        Ok(_) => approved,
+        Err(e) => {
+            log::warn!("[certificate] the approval was not attached: {}", e);
+            certificate
+        }
+    }
+}
+
 /// Whether `new` should take the place of `old`: always when `old` is for
 /// another key or install (the device was set up again), otherwise only when
-/// `new` carries the recovery phrase's signature and `old` does not.
+/// `new` is backed by more: the recovery phrase's signature, or a device's
+/// approval where `old` had neither.
 fn replaces(old: &DeviceCertificate, new: &DeviceCertificate) -> bool {
     old.identity != new.identity
         || old.device_key != new.device_key
         || old.install_id != new.install_id
         || old.capabilities != new.capabilities
         || (old.enrollment_signature.is_none() && new.enrollment_signature.is_some())
+        || (old.enrollment_signature.is_none() && old.approval.is_none() && new.approval.is_some())
 }
 
 /// Keeps the certificate of a registration the account accepted.
@@ -138,6 +164,26 @@ mod tests {
         .unwrap();
         assert_eq!(verified.by, SignedBy::Device);
         assert!(!verified.removal_checked, "nothing was looked up, and the answer says so");
+    }
+
+    #[test]
+    fn a_device_added_with_a_code_carries_the_approval_of_the_device_that_added_it() {
+        const NEW: [u8; 32] = [6; 32];
+        let approver = issue(&IDENTITY, &DEVICE, "old-install", 1_000, Some(&PHRASE));
+        let mut approval = crate::device_registry::approve_device(&public_key_of_seed(&IDENTITY), &DEVICE, &public_key_of_seed(&NEW), "new-install", 2_000);
+        approval.approver_certificate = Some(approver.clone());
+        let plain = issue(&IDENTITY, &NEW, "new-install", 2_000, None);
+        let approved = with_approval(plain.clone(), &approval);
+        assert_eq!(approved.approval.as_ref().unwrap().certificate, approver);
+        assert!(flowsta_certificates::check_certificate(&approved, &NoRecords).is_ok());
+        assert!(replaces(&plain, &approved));
+
+        // An approval signed for another time or install does not attach.
+        let other = issue(&IDENTITY, &NEW, "new-install", 2_001, None);
+        assert!(with_approval(other, &approval).approval.is_none());
+        // Nor one from a device that sent no certificate (an older Vault).
+        approval.approver_certificate = None;
+        assert!(with_approval(plain, &approval).approval.is_none());
     }
 
     #[test]

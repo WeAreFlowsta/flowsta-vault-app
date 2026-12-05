@@ -778,6 +778,17 @@ export default component$(() => {
     if (track(() => screen.value) !== "unlock") unlockAttention.value = null;
   });
 
+  // A sign-in on another device that was claimed and not answered does not
+  // outlive the lock: the Vault dropped it (it was claimed as the identity
+  // that was unlocked then), so its dialog goes too.
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ track }) => {
+    if (track(() => screen.value) === "unlock") {
+      pendingRelayClaim.value = null;
+      relayCodeModal.value = false;
+    }
+  });
+
   // Listen for link-identity-request events from the IPC server
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ track, cleanup }) => {

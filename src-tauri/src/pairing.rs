@@ -748,13 +748,16 @@ pub(crate) async fn pair_approve_inner(state: &Arc<AppState>) -> Result<(), Stri
             .and_then(|k| k.as_slice().try_into().ok())
             .ok_or_else(|| PairError::Malformed.to_string())?;
         added_key = new_device;
-        let approval = crate::device_registry::approve_device(
+        let mut approval = crate::device_registry::approve_device(
             &crate::key_derivation::public_key_of_seed(&identity_seed),
             &approver_seed,
             &new_device,
             &met.intro.install_id,
             now_ms(),
         );
+        // This device's own certificate goes with its approval, so the new
+        // device's certificate can show who vouched for it.
+        approval.approver_certificate = crate::certificate::held(state);
         Handover::from_config(Some(cfg), approval).map_err(|gap| match gap {
             HandoverGap::Locked => "vault_locked".to_string(),
             HandoverGap::NeedsPhraseOnce => "needs_phrase_once".to_string(),
@@ -851,6 +854,7 @@ mod tests {
                 approver_key: "k".into(),
                 approver_signature: "s".into(),
                 timestamp: 7,
+                approver_certificate: None,
             },
         }
     }
