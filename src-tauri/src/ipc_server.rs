@@ -285,6 +285,7 @@ fn ask_person(
                 let _ = state.app_handle.emit(kind.event(), head);
             }
         }
+        crate::commands::requests_changed(&state.app_handle);
     }
     pushed
 }
@@ -293,6 +294,7 @@ fn ask_person(
 /// any, takes the screen.
 fn show_next(state: &IpcState, kind: RequestKind) {
     crate::commands::show_request_waiting(&state.app_handle, &state.app_state, kind);
+    crate::commands::requests_changed(&state.app_handle);
 }
 
 pub(crate) fn unix_now() -> i64 {

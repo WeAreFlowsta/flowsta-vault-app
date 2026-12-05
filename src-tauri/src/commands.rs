@@ -4882,7 +4882,36 @@ fn answer_shown(
         .and_then(|v| state.requests.answer(&v.id, approved, now).ok())
         .map(|v| request_payload(&v));
     show_request_waiting(app, state, kind);
+    requests_changed(app);
     answered
+}
+
+/// Tells the front end the list of what is waiting has changed, so "Waiting
+/// for you" reads it again.
+pub(crate) fn requests_changed(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let _ = app.emit("requests-changed", ());
+}
+
+/// Everything waiting for the person, oldest first ("Waiting for you").
+#[tauri::command]
+pub fn get_requests(state: State<'_, Arc<AppState>>) -> Vec<crate::requests::RequestView> {
+    state.requests.waiting(crate::devices::now_ms())
+}
+
+/// The person's answer to any request, by id. A sign-in answered here is not
+/// remembered; its dialog's own answer (`respond_auth_request`) carries that
+/// choice.
+#[tauri::command]
+pub fn answer_request(id: String, approved: bool, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let kind = state
+        .requests
+        .status(&id, crate::devices::now_ms())
+        .map(|v| v.kind)
+        .ok_or_else(|| "This request is no longer waiting".to_string())?;
+    answer_shown(&app, &state, kind, Some(id), approved)
+        .map(|_| ())
+        .ok_or_else(|| "This request is no longer waiting".to_string())
 }
 
 /// Get info about the current pending auth request (if any).

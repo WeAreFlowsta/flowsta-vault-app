@@ -8,7 +8,7 @@ import { component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
-import { Dialog } from "~/components/ui/Dialog";
+import { SignInRequest } from "~/components/requests/SignInRequest";
 import { Field } from "~/components/ui/Field";
 import { Seal } from "~/components/ui/Seal";
 import { StateMark } from "~/components/ui/StateMark";
@@ -20,11 +20,15 @@ export default component$(() => {
   const theme = useSignal<"dark" | "light">("dark");
   const tab = useSignal(1);
   const dialogOpen = useSignal(false);
+  const remember = useSignal(false);
 
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ track }) => {
     track(() => theme.value);
-    const asked = new URLSearchParams(location.search).get("theme");
+    const params = new URLSearchParams(location.search);
+    const asked = params.get("theme");
+    // ?dialog=1 opens the example request, so it can be seen in a screenshot.
+    if (params.get("dialog") === "1" && !document.documentElement.dataset.themeSet) dialogOpen.value = true;
     if (asked === "light" && theme.value === "dark" && !document.documentElement.dataset.themeSet) {
       theme.value = "light";
     }
@@ -144,22 +148,20 @@ export default component$(() => {
           </div>
         </Card>
         {dialogOpen.value && (
-          <Dialog title="Sign in to ProofPoll?" from="ProofPoll · proofpoll.com">
-            <div q:slot="mark" class="contents">
-              <Seal id="did:flowsta:example-c" size={48} label="Your identity" />
-            </div>
-            <Inset class="flex flex-col gap-1">
-              <span class="text-xs font-bold uppercase tracking-[0.12em] text-label">Shared</span>
-              <span class="text-[15px] text-fg">Your permanent ID and public key</span>
-            </Inset>
-            <span class="text-[13px] text-fg-2">Your private key never leaves your Vault.</span>
-            <div q:slot="actions" class="contents">
-              <Button onClick$={() => (dialogOpen.value = false)}>Deny</Button>
-              <Button kind="primary" onClick$={() => (dialogOpen.value = false)}>
-                Allow
-              </Button>
-            </div>
-          </Dialog>
+          <SignInRequest
+            request={{
+              id: "req-example",
+              app_name: "ProofPoll",
+              origin: "https://proofpoll.com",
+              reason: "Sign in to vote",
+              share_email: null,
+            }}
+            usedElsewhere
+            remember={remember}
+            onAnswer$={() => {
+              dialogOpen.value = false;
+            }}
+          />
         )}
 
         <Card>

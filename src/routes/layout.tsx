@@ -8,6 +8,7 @@ import { SetupWizard } from "~/components/vault/SetupWizard";
 import { UnlockScreen } from "~/components/vault/UnlockScreen";
 import { SideMenu } from "~/components/shell/SideMenu";
 import { TopBar } from "~/components/shell/TopBar";
+import { SignInRequest } from "~/components/requests/SignInRequest";
 import { MessageStack } from "~/components/shell/MessageStack";
 import type { ConnectionStatus } from "~/components/vault/StatusIndicator";
 import { connectionStatusContext, autoLockContext, signaturesContext, pendingSignPathsContext } from "~/lib/context";
@@ -1999,119 +2000,12 @@ export default component$(() => {
 
       {/* Auth approval dialog overlay */}
       {pendingAuth.value && activeRequest.value === "auth" && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" data-testid="auth-dialog">
-          <div class="mx-4 w-full max-w-sm rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-            <div class="mb-4 flex items-center gap-3">
-              <div class="flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/20">
-                <svg
-                  class="h-5 w-5 text-amber-400"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  stroke-width={2}
-                >
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
-                  />
-                </svg>
-              </div>
-              <div>
-                <h3 class="text-base font-semibold text-white">
-                  Sign-in request
-                </h3>
-                <p class="text-xs text-gray-400">
-                  {pendingAuth.value.app_name} wants to sign you in
-                </p>
-              </div>
-            </div>
-
-            <div class="mb-4 space-y-2 rounded-lg border border-gray-700 bg-gray-900 p-3">
-              <div>
-                <span class="text-xs text-gray-500">App Name</span>
-                <p class="text-sm font-medium text-white">
-                  {pendingAuth.value.app_name}
-                </p>
-              </div>
-              {pendingAuth.value.origin && (
-                <div>
-                  <span class="text-xs text-gray-500">Origin</span>
-                  <p class="text-sm text-gray-300">
-                    {pendingAuth.value.origin}
-                  </p>
-                </div>
-              )}
-              {pendingAuth.value.reason && (
-                <div>
-                  <span class="text-xs text-gray-500">Reason</span>
-                  <p class="text-sm text-gray-300">
-                    {pendingAuth.value.reason}
-                  </p>
-                </div>
-              )}
-              {usedElsewhere.value && (
-                <p class="text-xs text-sky-300">You already use this app on another of your devices.</p>
-              )}
-              {pendingAuth.value.share_email && (
-                <div>
-                  <span class="text-xs text-amber-300">Email shared</span>
-                  <p class="text-sm font-medium text-white">
-                    {pendingAuth.value.share_email}
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {pendingAuth.value.share_email ? (
-              <p class="mb-4 text-xs text-gray-400">
-                Allow shares your permanent ID, public key and email address.{" "}
-                {pendingAuth.value.app_name} receives the address as text it
-                can keep and use to contact you. You can stop sharing it in
-                Connections; that stops future access, it does not unsend.
-                Your private key never leaves your Vault.
-              </p>
-            ) : (
-              <p class="mb-4 text-xs text-gray-400">
-                Shares your permanent ID and public key.
-                {pendingAuth.value.email_unverified
-                  ? " The app also asked for your email, but yours isn't verified yet, so it won't be shared."
-                  : ""}{" "}
-                Your private key never leaves your Vault.
-              </p>
-            )}
-
-            <label class="mb-4 flex items-center gap-2 cursor-pointer">
-              <input data-testid="auth-remember"
-                type="checkbox"
-                checked={rememberApp.value}
-                onChange$={(e) => {
-                  rememberApp.value = (e.target as HTMLInputElement).checked;
-                }}
-                class="h-4 w-4 rounded border-gray-600 bg-gray-700 text-amber-500 focus:ring-amber-500 focus:ring-offset-0"
-              />
-              <span class="text-xs text-gray-400">
-                Approve this app without asking next time
-              </span>
-            </label>
-
-            <div class="flex gap-3">
-              <GlassButton testId="auth-deny"
-                variant="secondary"
-                class="flex-1"
-                onClick$={() => handleAuthResponse(false)}
-              >
-                Deny
-              </GlassButton>
-              <GlassButton testId="auth-allow"
-                class="flex-1"
-                onClick$={() => handleAuthResponse(true)}
-              >
-                Allow
-              </GlassButton>
-            </div>
-          </div>
-        </div>
+        <SignInRequest
+          request={pendingAuth.value}
+          usedElsewhere={usedElsewhere.value}
+          remember={rememberApp}
+          onAnswer$={handleAuthResponse}
+        />
       )}
 
       {/* Link-identity approval dialog overlay */}
