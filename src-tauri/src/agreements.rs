@@ -226,6 +226,22 @@ pub(crate) fn others(agreement: &format::Agreement, me: &str) -> Vec<String> {
     found
 }
 
+/// Everyone a copy goes to: the other people agreeing, the maker, and the
+/// witnesses, who read the agreement and are sent every change.
+pub(crate) fn reached(agreement: &format::Agreement, me: &str) -> Vec<String> {
+    let mut found = others(agreement, me);
+    for block in &agreement.blocks {
+        if let format::Block::Witnesses { who } = block {
+            for did in who {
+                if did != me && !found.contains(did) {
+                    found.push(did.clone());
+                }
+            }
+        }
+    }
+    found
+}
+
 /// How many of the records held are this identity's own.
 pub(crate) fn own_records(kept: &Kept, me: &str) -> usize {
     kept.signed.iter().filter(|record| record.get("signer").and_then(Value::as_str) == Some(me)).count()
@@ -241,7 +257,7 @@ pub(crate) fn sends_due(kept: &Kept, me: &str) -> Vec<String> {
     if mine == 0 {
         return Vec::new();
     }
-    others(&agreement, me)
+    reached(&agreement, me)
         .into_iter()
         .filter(|to| match kept.sent.iter().find(|sent| sent.to == *to) {
             Some(sent) => !sent.no_vault && sent.records < mine,
@@ -280,7 +296,7 @@ pub(crate) fn from_delivery(text: &str, me: &str, held: &[Kept], blocked: &[Stri
     }
     let records: Vec<Value> = file.signed.iter().filter(|record| format::check_signed(&file.agreement, record, &NoRecords).is_ok()).cloned().collect();
     let made = records.iter().any(|record| record.get("act").and_then(Value::as_str) == Some("made") && record.get("signer").and_then(Value::as_str) == Some(maker.as_str()));
-    let names_me = maker == me || others(&file.agreement, &maker).iter().any(|did| did == me);
+    let names_me = maker == me || reached(&file.agreement, &maker).iter().any(|did| did == me);
     if !made || !names_me {
         return None;
     }
@@ -1134,6 +1150,29 @@ mod tests {
         // What this Vault found by looking her up comes first.
         name_parties(&mut rows, &[(dana.clone(), "dana.k".to_string())].into_iter().collect());
         assert_eq!(name_of(&rows[0]).as_deref(), Some("@dana.k"));
+    }
+
+    #[test]
+    fn a_witness_is_sent_the_agreement_and_keeps_it_without_being_asked_to_sign() {
+        const WITNESS: [u8; 32] = [3; 32];
+        let (me, dana, witness) = (did(&ME), did(&DANA), did(&WITNESS));
+        let mut doc = document();
+        doc["blocks"].as_array_mut().unwrap().push(json!({ "block": "witnesses", "who": [witness] }));
+        doc["if_words_and_rules_disagree"] = json!("words");
+        let agreement = format::check(&doc).unwrap();
+        assert_eq!(others(&agreement, &me), [dana.clone()]);
+        assert_eq!(reached(&agreement, &me), [dana.clone(), witness.clone()]);
+
+        let mut made = format::Signed { act: format::Act::Made, party: me.clone(), signer: me.clone(), at: NOW - 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+        made.signature = SigningKey::from_bytes(&ME).sign(made.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+        let text = format::write_file(&doc, &[made.to_value()]);
+        // The witness's Vault keeps it; nothing waits for them.
+        let (kept, new) = from_delivery(&text, &witness, &[], &[]).unwrap();
+        assert!(new);
+        let r = row(&kept, 5, Some(&witness), NOW);
+        assert_eq!((r.state, r.waiting_for_me), ("waiting", false));
+        // Someone the agreement does not name keeps nothing.
+        assert!(from_delivery(&text, &did(&[4; 32]), &[], &[]).is_none());
     }
 
     #[test]
