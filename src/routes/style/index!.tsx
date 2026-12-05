@@ -8,6 +8,7 @@ import { component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Dialog } from "~/components/ui/Dialog";
 import { Field } from "~/components/ui/Field";
 import { Seal } from "~/components/ui/Seal";
 import { StateMark } from "~/components/ui/StateMark";
@@ -18,6 +19,7 @@ const SHOWN = import.meta.env.DEV || import.meta.env.VITE_STYLE_GUIDE === "1";
 export default component$(() => {
   const theme = useSignal<"dark" | "light">("dark");
   const tab = useSignal(1);
+  const dialogOpen = useSignal(false);
 
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ track }) => {
@@ -133,6 +135,32 @@ export default component$(() => {
             <StateMark mark="off">Ended</StateMark>
           </div>
         </Card>
+
+        <Card>
+          <SectionLabel>Dialog</SectionLabel>
+          <div class="flex flex-wrap items-center gap-3">
+            <Button onClick$={() => (dialogOpen.value = true)}>Show a request</Button>
+            <span class="text-[13px] text-fg-2">One at a time, never stacked. Answered yes or no; a click outside does nothing.</span>
+          </div>
+        </Card>
+        {dialogOpen.value && (
+          <Dialog title="Sign in to ProofPoll?" from="ProofPoll · proofpoll.com">
+            <div q:slot="mark" class="contents">
+              <Seal id="did:flowsta:example-c" size={48} label="Your identity" />
+            </div>
+            <Inset class="flex flex-col gap-1">
+              <span class="text-xs font-bold uppercase tracking-[0.12em] text-label">Shared</span>
+              <span class="text-[15px] text-fg">Your permanent ID and public key</span>
+            </Inset>
+            <span class="text-[13px] text-fg-2">Your private key never leaves your Vault.</span>
+            <div q:slot="actions" class="contents">
+              <Button onClick$={() => (dialogOpen.value = false)}>Deny</Button>
+              <Button kind="primary" onClick$={() => (dialogOpen.value = false)}>
+                Allow
+              </Button>
+            </div>
+          </Dialog>
+        )}
 
         <Card>
           <SectionLabel>Fields</SectionLabel>

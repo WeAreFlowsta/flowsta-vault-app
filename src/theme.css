@@ -27,6 +27,7 @@
   --v-raised: #062238;
   --v-raised-line: #0c4a6e;
   --v-raised-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  --v-scrim: rgba(2, 10, 18, 0.72);
   --v-selected: rgba(12, 74, 110, 0.6);
   --v-selected-line: #22d3ee;
 
@@ -74,6 +75,7 @@
   --v-raised: #ffffff;
   --v-raised-line: #e2e8f0;
   --v-raised-shadow: 0 18px 44px rgba(8, 47, 73, 0.18);
+  --v-scrim: rgba(8, 47, 73, 0.45);
   --v-selected: #eff6ff;
   --v-selected-line: #2563eb;
 
@@ -127,6 +129,7 @@
   --color-inset-line: var(--v-inset-line);
   --color-raised: var(--v-raised);
   --color-raised-line: var(--v-raised-line);
+  --color-scrim: var(--v-scrim);
   --color-selected: var(--v-selected);
   --color-selected-line: var(--v-selected-line);
 
