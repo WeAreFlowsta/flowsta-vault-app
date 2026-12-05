@@ -5,6 +5,7 @@ mod backup_lane;
 mod backup_sync;
 mod agreements;
 mod delivery;
+mod seals;
 mod certificate;
 mod commands;
 mod conductor;

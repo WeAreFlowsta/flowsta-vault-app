@@ -75,6 +75,16 @@ export interface Detail {
   document: unknown;
   checked: CheckedText;
   came: "here" | "program" | "file" | "delivered";
+  /** Where my seal of it stands, once it is in force. */
+  seal: { state: "waiting" | "sealed"; at: number } | null;
+}
+
+/** My seal of an agreement, in a sentence. */
+export function sealOf(seal: Detail["seal"]): string | null {
+  if (!seal) return null;
+  return seal.state === "sealed"
+    ? `Your seal is on the public record since ${day(seal.at)}.`
+    : "Your seal goes on the public record with the day's batch.";
 }
 
 export interface Template {

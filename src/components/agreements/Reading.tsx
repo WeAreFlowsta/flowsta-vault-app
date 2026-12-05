@@ -14,6 +14,7 @@ import { Field } from "~/components/ui/Field";
 import { StateMark } from "~/components/ui/StateMark";
 import {
   DELIVERY,
+  sealOf,
   shortDid,
   stateOf,
   type Detail,
@@ -287,6 +288,11 @@ export const Reading = component$<{
           )}
           <SectionLabel>How public it is</SectionLabel>
           <p class="text-[15px] text-fg">{summary.public}</p>
+          {sealOf(detail.seal) && (
+            <p class="text-[13px] text-fg-2" data-testid="agreement-seal">
+              {sealOf(detail.seal)}
+            </p>
+          )}
         </Card>
       )}
 

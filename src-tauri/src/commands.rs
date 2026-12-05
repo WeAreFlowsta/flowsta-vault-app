@@ -2558,6 +2558,12 @@ async fn devices_round(devices_state: &Arc<AppState>, devices_app: &tauri::AppHa
     // Agreements other people's Vaults have left for this identity, and
     // this identity's own that are still to be delivered.
     crate::delivery::round(devices_state, devices_app).await;
+    // What has come into force is queued for the day's seal.
+    match crate::seals::round(devices_state).await {
+        Ok(true) => { let _ = devices_app.emit("agreements-changed", serde_json::json!({})); }
+        Ok(false) => {}
+        Err(e) => log::info!("[seals] nothing sealed this round: {}", e),
+    }
     // Read at every round while setup is open: "Continue without it" ends
     // it at any round, and a round that is not complete says why it waits.
     {

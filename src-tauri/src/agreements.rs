@@ -708,13 +708,16 @@ pub struct Detail {
     pub document: Value,
     pub checked: CheckedText,
     pub came: Came,
+    /// Where this identity's seal of it stands, once it is in force.
+    pub seal: Option<crate::seals::SealRow>,
 }
 
 #[tauri::command]
 pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Result<Option<Detail>, String> {
     let Some((kept, _, updated_at)) = find(&state, &key).await? else { return Ok(None) };
     let text = serde_json::to_string(&kept.document).map_err(|e| e.to_string())?;
-    Ok(Some(Detail { row: row(&kept, updated_at, me(&state).as_deref(), now_ms()), checked: check_text(&text), document: kept.document, came: kept.came }))
+    let seal = crate::seals::seal_of(&state, &kept.key).await;
+    Ok(Some(Detail { row: row(&kept, updated_at, me(&state).as_deref(), now_ms()), checked: check_text(&text), document: kept.document, came: kept.came, seal }))
 }
 
 /// Checks a text against the format without keeping anything.
@@ -1058,5 +1061,29 @@ mod tests {
         assert!(row(&danas, NOW, Some(&dana), NOW).parties.iter().all(|p| p.delivery.is_none()));
         let request = Kept { request: true, ..kept(vec![made, sign(&DANA, format::Act::Decline, NOW)]) };
         assert!(sends_due(&request, &dana).is_empty());
+    }
+
+    #[test]
+    fn my_signature_is_sealed_once_the_agreement_is_in_force_unless_it_wants_no_public_record() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        let made = sign(&ME, format::Act::Made, NOW - 5000);
+        let mine = sign(&ME, format::Act::Sign, NOW - 4000);
+        let half = kept(vec![made.clone(), mine.clone()]);
+        assert_eq!(crate::seals::to_seal(&half, &me, NOW), None, "not in force yet");
+
+        let danas = sign(&DANA, format::Act::Sign, NOW - 3000);
+        let whole = kept(vec![made.clone(), mine.clone(), danas.clone()]);
+        let signature = |record: &Value| -> Vec<u8> { format::Signed::from_value(record).unwrap().signature };
+        let hash = format::check(&document()).unwrap().hash;
+        assert_eq!(crate::seals::to_seal(&whole, &me, NOW), Some(crate::seals::sealed_of_signature(&hash, &signature(&mine))));
+        assert_eq!(crate::seals::to_seal(&whole, &dana, NOW), Some(crate::seals::sealed_of_signature(&hash, &signature(&danas))), "each party seals its own signature");
+        assert_eq!(crate::seals::to_seal(&whole, &did(&[9; 32]), NOW), None, "nothing of a stranger's");
+
+        let mut quiet = document();
+        quiet["public"] = json!("none");
+        let records = vec![sign_on(&quiet, &ME, format::Act::Made, NOW - 5000), sign_on(&quiet, &ME, format::Act::Sign, NOW - 4000), sign_on(&quiet, &DANA, format::Act::Sign, NOW - 3000)];
+        let private = Kept { key: format::check(&quiet).unwrap().hash, document: quiet, signed: records, ..whole.clone() };
+        assert_eq!(row(&private, NOW, Some(&me), NOW).state, "in_force");
+        assert_eq!(crate::seals::to_seal(&private, &me, NOW), None, "no public record was asked for");
     }
 }

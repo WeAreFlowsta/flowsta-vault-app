@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { detailOf, stateOf, type AgreementRow } from "./agreements";
+import { DELIVERY, detailOf, sealOf, stateOf, type AgreementRow } from "./agreements";
 
 const NOW = Date.UTC(2027, 0, 7, 12);
 const DAY = 24 * 60 * 60 * 1000;
@@ -41,4 +41,14 @@ test("the line under the title", () => {
   assert.equal(detailOf(row({ state: "draft", problems: 3 }), NOW), "With 1 other · not ready to send");
   assert.equal(detailOf(row({ state: "draft", parties: [] }), NOW), "No parties yet · ready to send");
   assert.equal(detailOf(row({ state: "declined" }), NOW), "With 1 other");
+});
+
+test("a seal reads as waiting for the day's batch, then as on the public record", () => {
+  assert.equal(sealOf(null), null);
+  assert.match(sealOf({ state: "waiting", at: NOW })!, /day's batch/);
+  assert.match(sealOf({ state: "sealed", at: NOW })!, /^Your seal is on the public record since /);
+});
+
+test("every delivery state has its words", () => {
+  for (const state of ["not_sent", "sent", "delivered", "not_collected", "no_vault"] as const) assert.ok(DELIVERY[state].length > 0);
 });
