@@ -45,7 +45,7 @@ const Icon = component$<{ name: keyof typeof ICONS; size?: number; class?: strin
 
 const navItems: { label: string; href: string; icon: keyof typeof ICONS }[] = [
   { label: "Overview", href: "/", icon: "home" },
-  { label: "Sign It", href: "/sign-it/", icon: "sign" },
+  { label: "Signatures", href: "/sign-it/", icon: "sign" },
   { label: "Connections", href: "/identities/", icon: "link" },
   { label: "Your Data", href: "/your-data/", icon: "data" },
   { label: "Activity", href: "/activity/", icon: "clock" },

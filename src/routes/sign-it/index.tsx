@@ -31,7 +31,7 @@ declare const __API_URL__: string;
 
 // Shared select styling matching Settings auto-lock dropdown
 const selectClass =
-  "w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-2.5 text-sm text-gray-200 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400";
+  "v-focus w-full rounded-xl border border-control-line bg-field px-4 py-2.5 text-sm text-fg focus:border-accent focus:outline-none";
 
 function formatRelativeTime(timestampMs: number): string {
   const now = Date.now();
@@ -185,55 +185,20 @@ export default component$(() => {
   const amendTarget = useSignal<any | null>(null);
   const editThumbTarget = useSignal<any | null>(null);
 
-  // Phase 8: Sign quota (HMAC-signed local cache + online refresh)
+  // The signature allowance. Rust owns it: it refreshes from the server,
+  // falls back to the kept copy offline, answers whether a number of
+  // signatures fit, and counts each published signature itself.
   const quota = useSignal<SignQuotaState | null>(null);
   const quotaLoading = useSignal(true);
 
-  const refreshQuota = $(async () => {
-    // Try online first via the public quota-by-agent endpoint.
-    // Quota is keyed to the account's CURRENT agent key: the vault's own
-    // key for device-hosted accounts (post-migration the old web key stays
-    // only for signature attribution), the web account's key for
-    // custodial-linked vaults.
+  const refreshQuota = $(async (wanted = 0) => {
+    let answer: (SignQuotaState & { enough: boolean; refusal: string | null }) | null = null;
     try {
-      const id = await invoke<{ agent_pub_key: string; web_agent_pub_key: string | null; hosting_model: string | null }>("get_identity");
-      const agentKey = id?.hosting_model === "device-hosted"
-        ? id?.agent_pub_key
-        : (id?.web_agent_pub_key || id?.agent_pub_key);
-      if (agentKey) {
-        const apiUrl = __API_URL__;
-        const resp = await fetch(
-          `${apiUrl}/api/v1/sign-it/quota/by-agent?agent_pub_key=${encodeURIComponent(agentKey)}`,
-          { cache: "no-store" }
-        );
-        if (resp.ok) {
-          const fresh = await resp.json();
-          // Sync to HMAC-signed local cache
-          const cached = await invoke<SignQuotaState | null>("write_quota_cache", {
-            cache: {
-              tier: fresh.tier,
-              used: fresh.used,
-              limit: Number.isFinite(fresh.limit) ? fresh.limit : 0,
-              period_end: fresh.resets_at || null,
-              last_synced_at: Date.now(),
-              write_counter: 0,
-            },
-          });
-          quota.value = { ...(cached as any), source: "online" };
-          quotaLoading.value = false;
-          return;
-        }
-      }
-    } catch { /* offline - fall through to cache */ }
-
-    // Offline fallback: use HMAC-signed cache
-    try {
-      const cached = await invoke<SignQuotaState | null>("read_quota_cache");
-      if (cached) {
-        quota.value = { ...(cached as any), source: "cache" };
-      }
-    } catch { /* no cache yet */ }
+      answer = await invoke("sign_allowance", { wanted, apiUrl: __API_URL__ });
+      if (answer) quota.value = answer;
+    } catch { /* nothing known yet: signing is still allowed */ }
     quotaLoading.value = false;
+    return answer;
   });
 
   // Signals to receive file paths from Tauri drag-drop (bridges native event → Qwik reactivity)
@@ -437,9 +402,9 @@ export default component$(() => {
         let phash = null;
         let thumb: string | null = null;
         if (!analysisSkipped) {
-          try { report = await inv<IntegrityReport>("analyze_file", { path: filePath }); } catch {}
-          try { phash = await inv<any>("generate_perceptual_hash", { path: filePath }); } catch {}
-          try { thumb = await inv<string | null>("generate_thumbnail", { path: filePath }); } catch {}
+          try { report = await inv<IntegrityReport>("analyze_file", { path: filePath }); } catch { /* best effort: the file is signed without it */ }
+          try { phash = await inv<any>("generate_perceptual_hash", { path: filePath }); } catch { /* best effort: the file is signed without it */ }
+          try { thumb = await inv<string | null>("generate_thumbnail", { path: filePath }); } catch { /* best effort: the file is signed without it */ }
         }
 
         entries.push({ path: filePath, name, hash, integrityReport: report, perceptualHash: phash, thumbnail: thumb });
@@ -656,20 +621,14 @@ export default component$(() => {
 
 
   const handleSign = $(async () => {
-    // Phase 8: refresh quota first (online preferred, fallback to cache)
-    await refreshQuota();
-    const q = quota.value;
-
+    // Ask Rust whether these signatures fit before starting. It checks
+    // again for each one as it signs.
     const requested = isBatch.value ? fileEntries.value.length : 1;
-    if (q && Number.isFinite(q.limit)) {
-      const remaining = Math.max(0, q.limit - q.used);
-      if (requested > remaining) {
-        error.value = remaining === 0
-          ? `You've used all ${q.limit} signature${q.limit === 1 ? '' : 's'} for this period (${q.tier}). Upgrade at flowsta.com/dashboard/premium to keep signing.`
-          : `Batch of ${requested} exceeds your remaining quota (${remaining} of ${q.limit} on ${q.tier}). Upgrade or sign fewer files.`;
-        step.value = "ready";
-        return;
-      }
+    const allowance = await refreshQuota(requested);
+    if (allowance && !allowance.enough) {
+      error.value = allowance.refusal || "";
+      step.value = "ready";
+      return;
     }
 
     step.value = "signing";
@@ -695,18 +654,11 @@ export default component$(() => {
             perceptualHash: entry.perceptualHash || null,
             comment: metadata.comment.trim() || null,
             supersedes: null,
+            apiUrl: __API_URL__,
           });
           results.push({ ...result, fileName: entry.name, thumbnail: entry.thumbnail, success: true });
-          // Phase 8: increment local cache + update meter from cache (authoritative for display)
-          const updatedCache = await invoke<SignQuotaState | null>("increment_quota_used").catch(() => null);
-          if (updatedCache) {
-            quota.value = { ...(updatedCache as any), source: quota.value?.source || "cache" };
-          }
-          // Sync to server in background - meter already updated from cache
-          const apiUrl = __API_URL__;
-          invoke("sync_quota_to_server", { apiUrl, count: 1 }).catch((err) => {
-            console.warn("quota sync failed:", err);
-          });
+          const counted = (result as any).allowance;
+          if (counted) quota.value = counted;
         } catch (e) {
           results.push({ fileName: entry.name, file_hash: entry.hash, success: false, error: `${e}` });
         }
@@ -748,20 +700,13 @@ export default component$(() => {
           perceptualHash: perceptualHash.value || null,
           comment: metadata.comment.trim() || null,
           supersedes: null,
+          apiUrl: __API_URL__,
         });
 
         signResult.value = result;
         step.value = "done";
-        // Phase 8: increment local cache + update meter from cache
-        const updatedCache = await invoke<SignQuotaState | null>("increment_quota_used").catch(() => null);
-        if (updatedCache) {
-          quota.value = { ...(updatedCache as any), source: quota.value?.source || "cache" };
-        }
-        // Sync to server in background - meter already updated from cache
-        const apiUrl = __API_URL__;
-        invoke("sync_quota_to_server", { apiUrl, count: 1 }).catch((err) => {
-          console.warn("quota sync failed:", err);
-        });
+        const counted = (result as any).allowance;
+        if (counted) quota.value = counted;
         const enrichedResult = { ...result, fileName: fileName.value, thumbnail: thumbnailData.value, perceptual_hash: perceptualHash.value || null };
         // ADD to the shared store, never truncate it (views slice for display).
         recentSignatures.value = [
@@ -827,13 +772,20 @@ export default component$(() => {
     await sigStore.refresh();
   });
 
+  const onThumbnailSaved = $((actionHash: string, thumbnail: string) => {
+    recentSignatures.value = recentSignatures.value.map((s: any) =>
+      s.action_hash === actionHash ? { ...s, thumbnail } : s
+    );
+    persistSignaturesCache(recentSignatures.value);
+  });
+
   return (
     <div>
-      <h1 class="mb-6 text-2xl font-bold text-white">Sign It</h1>
+      <h1 class="mb-6 text-[28px] font-extrabold leading-tight text-fg sm:text-[36px]">Signatures</h1>
 
       {/* ── Sign a File section ────────────────────────────────── */}
-      <div class="mb-6 rounded-xl border border-gray-700 bg-[#15203a] p-6">
-        <h3 class="mb-4 text-sm font-semibold uppercase tracking-wider text-gray-500">
+      <div class="mb-6 v-surface-shadow rounded-3xl border border-surface-line bg-surface p-6">
+        <h3 class="mb-4 text-sm font-semibold uppercase tracking-wider text-label">
           Sign Files
         </h3>
 
@@ -844,13 +796,13 @@ export default component$(() => {
               class={[
                 "relative flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-8 transition-colors cursor-pointer",
                 isDragOver.value
-                  ? "border-amber-400 bg-amber-500/10"
-                  : "border-gray-600 hover:border-gray-500 hover:bg-white/[0.06]",
+                  ? "border-accent bg-selected"
+                  : "border-control-line hover:border-accent hover:bg-inset",
               ].join(" ")}
               onClick$={handleFilePick}
             >
               <svg
-                class="mb-3 h-10 w-10 text-gray-500"
+                class="mb-3 h-10 w-10 text-fg-2"
                 fill="none"
                 viewBox="0 0 24 24"
                 stroke="currentColor"
@@ -862,10 +814,10 @@ export default component$(() => {
                   d="M12 16.5V9.75m0 0l3 3m-3-3l-3 3M6.75 19.5a4.5 4.5 0 01-1.41-8.775 5.25 5.25 0 0110.338-2.32 3 3 0 013.438 3.168A3.75 3.75 0 0118 19.5H6.75z"
                 />
               </svg>
-              <p class="mb-1 text-sm text-gray-300">
+              <p class="mb-1 text-sm text-fg-2">
                 Drag and drop files here
               </p>
-              <p class="text-xs text-gray-500">or click to select files</p>
+              <p class="text-xs text-fg-2">or click to select files</p>
             </div>
 
             {/* File picker button (alternative) */}
@@ -882,26 +834,26 @@ export default component$(() => {
             {hashing.value && fileSize.value > PROGRESS_THRESHOLD ? (
               <div class="w-full max-w-md">
                 <div class="mb-2 flex items-center justify-between text-sm">
-                  <span class="truncate text-white">
+                  <span class="truncate text-fg">
                     {isBatch.value
                       ? <>Hashing <span class="font-medium">{fileName.value}</span> ({hashingProgress.value})</>
                       : <>Hashing <span class="font-medium">{fileName.value}</span></>}
                   </span>
-                  <span class="ml-2 shrink-0 font-mono text-gray-400">
+                  <span class="ml-2 shrink-0 font-mono text-fg-2">
                     {Math.round(hashProgress.value * 100)}%
                   </span>
                 </div>
-                <div class="mb-2 h-2 w-full overflow-hidden rounded-full bg-gray-700">
+                <div class="mb-2 h-2 w-full overflow-hidden rounded-full bg-track">
                   <div
-                    class="h-full bg-amber-400 transition-[width] duration-100 ease-linear"
+                    class="v-bar h-full transition-[width] duration-100 ease-linear"
                     style={`width: ${(hashProgress.value * 100).toFixed(1)}%`}
                   />
                 </div>
-                <div class="flex items-center justify-between text-xs text-gray-500">
+                <div class="flex items-center justify-between text-xs text-fg-2">
                   <span>{formatBytes(fileSize.value)} total</span>
                   <button
                     type="button"
-                    class="text-amber-400 hover:text-amber-300 transition-colors"
+                    class="text-link hover:text-link-hover transition-colors"
                     onClick$={async () => {
                       await invoke("cancel_hash");
                     }}
@@ -912,11 +864,11 @@ export default component$(() => {
               </div>
             ) : (
               <>
-                <div class="mb-3 h-8 w-8 animate-spin rounded-full border-2 border-amber-400 border-t-transparent" />
-                <p class="text-sm text-gray-300">
+                <div class="mb-3 h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+                <p class="text-sm text-fg-2">
                   {isBatch.value
-                    ? <>Analyzing files... <span class="font-medium text-white">{hashingProgress.value}</span></>
-                    : <>Analyzing <span class="font-medium text-white">{fileName.value}</span>...</>}
+                    ? <>Analyzing files... <span class="font-medium text-fg">{hashingProgress.value}</span></>
+                    : <>Analyzing <span class="font-medium text-fg">{fileName.value}</span>...</>}
                 </p>
               </>
             )}
@@ -926,24 +878,24 @@ export default component$(() => {
         {(step.value === "ready" || step.value === "signing") && isBatch.value && (
           <div>
             {/* Batch file list */}
-            <div class="mb-4 rounded-lg border border-gray-700 bg-white/[0.06] p-4">
+            <div class="mb-4 rounded-2xl border border-inset-line bg-inset p-4">
               <div class="flex items-center justify-between mb-3">
-                <p class="text-sm font-medium text-white">
+                <p class="text-sm font-medium text-fg">
                   {fileEntries.value.length} file{fileEntries.value.length !== 1 ? "s" : ""} ready to sign
                 </p>
-                <button class="text-xs text-gray-500 hover:text-gray-300" onClick$={resetForm}>Change</button>
+                <button class="text-xs text-fg-2 hover:text-fg" onClick$={resetForm}>Change</button>
               </div>
               <div class="space-y-2 max-h-48 overflow-y-auto">
                 {fileEntries.value.map((entry, i) => (
                   <div key={i} class="flex items-center gap-3">
-                    <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-amber-500/20">
-                      <svg class="h-3.5 w-3.5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
+                    <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-selected">
+                      <svg class="h-3.5 w-3.5 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
                         <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
                       </svg>
                     </div>
                     <div class="min-w-0 flex-1">
-                      <p class="truncate text-sm text-white">{entry.name}</p>
-                      <p class="truncate text-xs font-mono text-gray-500">{entry.hash.slice(0, 16)}...</p>
+                      <p class="truncate text-sm text-fg">{entry.name}</p>
+                      <p class="truncate text-xs font-mono text-fg-2">{entry.hash.slice(0, 16)}...</p>
                     </div>
                   </div>
                 ))}
@@ -954,8 +906,8 @@ export default component$(() => {
                 <details> until May 2026 user testing showed people walked
                 past it without expanding. */}
             <div class="mb-4">
-              <div class="rounded-lg border border-gray-700 bg-white/[0.06]">
-                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">
+              <div class="rounded-2xl border border-inset-line bg-inset">
+                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-label">
                   Content Rights (applied to all files)
                 </h3>
                 <div class="space-y-3 px-4 pb-4 pt-2">
@@ -964,8 +916,8 @@ export default component$(() => {
                     <p class="mt-2">Everything is stored permanently on Flowsta's tamper-proof network, built on Holochain. No one can change or delete it, not even us.</p>
                   </Callout>
                   <div>
-                    <label class="mb-1 block text-xs text-gray-500">AI Generation</label>
-                    <select style={{ colorScheme: "dark" }} class={selectClass} value={metadata.aiGeneration}
+                    <label class="mb-1 block text-xs text-fg-2">AI Generation</label>
+                    <select class={selectClass} value={metadata.aiGeneration}
                       onChange$={(e) => { metadata.aiGeneration = (e.target as HTMLSelectElement).value; }}>
                       <option value="">-- Not declared --</option>
                       <option value="none">No AI</option>
@@ -974,8 +926,8 @@ export default component$(() => {
                     </select>
                   </div>
                   <div>
-                    <label class="mb-1 block text-xs text-gray-500">License</label>
-                    <select style={{ colorScheme: "dark" }} class={selectClass} value={metadata.license}
+                    <label class="mb-1 block text-xs text-fg-2">License</label>
+                    <select class={selectClass} value={metadata.license}
                       onChange$={(e) => { metadata.license = (e.target as HTMLSelectElement).value; }}>
                       <option value="">-- Not declared --</option>
                       <option value="all-rights-reserved">Copyright protected</option>
@@ -990,8 +942,8 @@ export default component$(() => {
                     </select>
                   </div>
                   <div>
-                    <label class="mb-1 block text-xs text-gray-500">Commercial Licensing</label>
-                    <select style={{ colorScheme: "dark" }} class={selectClass} value={metadata.commercialLicensing}
+                    <label class="mb-1 block text-xs text-fg-2">Commercial Licensing</label>
+                    <select class={selectClass} value={metadata.commercialLicensing}
                       onChange$={(e) => {
                         metadata.commercialLicensing = (e.target as HTMLSelectElement).value;
                         if ((e.target as HTMLSelectElement).value === "open_to_licensing") metadata.contactPreference = "allow_contact_requests";
@@ -1002,8 +954,8 @@ export default component$(() => {
                     </select>
                   </div>
                   <div>
-                    <label class="mb-1 block text-xs text-gray-500">AI Training</label>
-                    <select style={{ colorScheme: "dark" }} class={selectClass} value={metadata.aiTraining}
+                    <label class="mb-1 block text-xs text-fg-2">AI Training</label>
+                    <select class={selectClass} value={metadata.aiTraining}
                       onChange$={(e) => {
                         metadata.aiTraining = (e.target as HTMLSelectElement).value;
                         if ((e.target as HTMLSelectElement).value === "requires_license") metadata.contactPreference = "allow_contact_requests";
@@ -1016,15 +968,15 @@ export default component$(() => {
                     </select>
                   </div>
                   <div>
-                    <label class="mb-1 block text-xs text-gray-500">Contact Preference</label>
-                    <select style={{ colorScheme: "dark" }} class={selectClass} value={metadata.contactPreference}
+                    <label class="mb-1 block text-xs text-fg-2">Contact Preference</label>
+                    <select class={selectClass} value={metadata.contactPreference}
                       onChange$={(e) => { metadata.contactPreference = (e.target as HTMLSelectElement).value; }}>
                       <option value="">-- Not declared --</option>
                       <option value="no_contact">Do not contact me</option>
                       <option value="allow_contact_requests">Allow contact requests</option>
                     </select>
                     {metadata.contactPreference === "allow_contact_requests" && (
-                      <p class="mt-1.5 text-xs text-gray-500">
+                      <p class="mt-1.5 text-xs text-fg-2">
                         Your email and contact details are never shared. Messages are relayed privately through Flowsta.
                       </p>
                     )}
@@ -1036,8 +988,8 @@ export default component$(() => {
             {/* Optional signer-declared note (applied to all batch files) -
                 boxed like Content Rights, guidance pulled into a callout. */}
             <div class="mb-4">
-              <div class="rounded-lg border border-gray-700 bg-white/[0.06]">
-                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">
+              <div class="rounded-2xl border border-inset-line bg-inset">
+                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-label">
                   Public Note (applied to all files)
                 </h3>
                 <div class="space-y-3 px-4 pb-4 pt-2">
@@ -1048,7 +1000,7 @@ export default component$(() => {
                   <div>
                     {metadata.comment.length > 0 && (
                       <div class="mb-1 flex justify-end">
-                        <span class="text-[10px] text-gray-500">{metadata.comment.length}/280</span>
+                        <span class="text-[10px] text-fg-2">{metadata.comment.length}/280</span>
                       </div>
                     )}
                     <textarea
@@ -1056,8 +1008,7 @@ export default component$(() => {
                       maxLength={280}
                       aria-label="Public note"
                       placeholder="Type the note or description here"
-                      style={{ colorScheme: "dark" }}
-                      class="w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-2.5 text-sm text-gray-200 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400 resize-y"
+                      class="v-focus w-full rounded-xl border border-control-line bg-field px-4 py-2.5 text-sm text-fg focus:border-accent focus:outline-none resize-y"
                       value={metadata.comment}
                       onInput$={(e) => { metadata.comment = (e.target as HTMLTextAreaElement).value; }}
                     />
@@ -1085,19 +1036,19 @@ export default component$(() => {
         {(step.value === "ready" || step.value === "signing") && !isBatch.value && (
           <div>
             {/* Single file info */}
-            <div class="mb-4 rounded-lg border border-gray-700 bg-white/[0.06] p-4">
+            <div class="mb-4 rounded-2xl border border-inset-line bg-inset p-4">
               <div class="flex items-center gap-3">
-                <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-500/20">
-                  <svg class="h-5 w-5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
+                <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-selected">
+                  <svg class="h-5 w-5 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
                     <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
                   </svg>
                 </div>
                 <div class="min-w-0 flex-1">
-                  <p class="truncate text-sm font-medium text-white">{fileName.value}</p>
-                  <p class="truncate text-xs font-mono text-gray-500">{fileHash.value}</p>
+                  <p class="truncate text-sm font-medium text-fg">{fileName.value}</p>
+                  <p class="truncate text-xs font-mono text-fg-2">{fileHash.value}</p>
                 </div>
                 <button
-                  class="text-xs text-gray-500 hover:text-gray-300"
+                  class="text-xs text-fg-2 hover:text-fg"
                   onClick$={resetForm}
                 >
                   Change
@@ -1114,8 +1065,8 @@ export default component$(() => {
                 (i) => i.severity === "Info"
               );
               return (
-                <div class="mb-4 rounded-lg border border-gray-700 bg-white/[0.06] p-4">
-                  <h4 class="mb-2 text-xs font-semibold uppercase tracking-wider text-gray-500">
+                <div class="mb-4 rounded-2xl border border-inset-line bg-inset p-4">
+                  <h4 class="mb-2 text-xs font-semibold uppercase tracking-wider text-label">
                     File Analysis
                   </h4>
 
@@ -1123,11 +1074,11 @@ export default component$(() => {
                   <div class="flex items-center gap-2 mb-2">
                     <span class={[
                       "h-2 w-2 rounded-full",
-                      warnings.length > 0 ? "bg-yellow-400" : "bg-green-400",
+                      warnings.length > 0 ? "bg-warn" : "bg-ok",
                     ].join(" ")} />
                     <span class={[
                       "text-sm",
-                      warnings.length > 0 ? "text-yellow-400" : "text-green-400",
+                      warnings.length > 0 ? "text-warn" : "text-ok",
                     ].join(" ")}>
                       {warnings.length > 0
                         ? `${warnings.length} concern${warnings.length > 1 ? "s" : ""} found`
@@ -1142,9 +1093,9 @@ export default component$(() => {
                         <div key={i} class="flex items-start gap-2">
                           <span class={[
                             "mt-1 h-2 w-2 shrink-0 rounded-full",
-                            issue.severity === "Critical" ? "bg-red-400" : "bg-yellow-400",
+                            issue.severity === "Critical" ? "bg-bad" : "bg-warn",
                           ].join(" ")} />
-                          <span class="text-xs text-gray-300">{issue.description}</span>
+                          <span class="text-xs text-fg-2">{issue.description}</span>
                         </div>
                       ))}
                     </div>
@@ -1153,14 +1104,14 @@ export default component$(() => {
                   {/* File contents (Info items - always shown) */}
                   {info.length > 0 && (
                     <details class="mt-1">
-                      <summary class="cursor-pointer text-xs text-gray-500 hover:text-gray-400">
+                      <summary class="cursor-pointer text-xs text-fg-2 hover:text-fg">
                         What's in this file ({info.length} item{info.length > 1 ? "s" : ""})
                       </summary>
                       <div class="mt-2 space-y-1.5">
                         {info.map((issue, i) => (
                           <div key={i} class="flex items-start gap-2">
-                            <span class="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-gray-500" />
-                            <span class="text-xs text-gray-400">{issue.description}</span>
+                            <span class="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-track" />
+                            <span class="text-xs text-fg-2">{issue.description}</span>
                           </div>
                         ))}
                       </div>
@@ -1175,15 +1126,15 @@ export default component$(() => {
                 steganography / metadata checks because they need the whole
                 file in RAM. */}
             {!isBatch.value && integrityReport.value === null && fileSize.value > ANALYSIS_LIMIT && (
-              <div class="mb-4 rounded-lg border border-gray-700 bg-white/[0.06] p-4">
-                <h4 class="mb-2 text-xs font-semibold uppercase tracking-wider text-gray-500">
+              <div class="mb-4 rounded-2xl border border-inset-line bg-inset p-4">
+                <h4 class="mb-2 text-xs font-semibold uppercase tracking-wider text-label">
                   File Analysis
                 </h4>
                 <div class="flex items-start gap-2">
-                  <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-gray-500" />
+                  <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-track" />
                   <div>
-                    <p class="text-sm text-gray-300">File analysis skipped</p>
-                    <p class="mt-0.5 text-xs text-gray-500">
+                    <p class="text-sm text-fg-2">File analysis skipped</p>
+                    <p class="mt-0.5 text-xs text-fg-2">
                       Hidden-content checks need to load the whole file into
                       memory, so we skip them for files over 500&nbsp;MB. Your{" "}
                       {formatBytes(fileSize.value)} file will still be hashed
@@ -1196,29 +1147,29 @@ export default component$(() => {
 
             {/* Existing signatures notice */}
             {existingSignatures.value.length > 0 && (
-              <div class="mb-4 rounded-lg border border-amber-700/50 bg-amber-900/20 p-4">
+              <div class="mb-4 rounded-lg border border-warn-line bg-warn-soft p-4">
                 <div class="flex items-start gap-3">
-                  <svg class="mt-0.5 h-4 w-4 shrink-0 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
+                  <svg class="mt-0.5 h-4 w-4 shrink-0 text-warn" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
                   </svg>
                   <div>
-                    <p class="text-sm text-amber-300">
+                    <p class="text-sm text-fg">
                       This file has been signed by {existingSignatures.value.length} other {existingSignatures.value.length === 1 ? "person" : "people"}
                     </p>
-                    <p class="mt-1 text-xs text-gray-400">
+                    <p class="mt-1 text-xs text-fg-2">
                       You can still sign it - this is normal for shared documents, contracts, and collaborations.
                     </p>
                     <details class="mt-2">
-                      <summary class="cursor-pointer text-xs text-amber-400/70 hover:text-amber-400">
+                      <summary class="cursor-pointer text-xs text-link hover:text-link-hover">
                         View existing signatures
                       </summary>
                       <div class="mt-2 space-y-1.5">
                         {existingSignatures.value.map((sig: any, i: number) => (
                           <div key={i} class="flex items-center justify-between text-xs">
-                            <span class="font-mono text-gray-400 truncate max-w-[200px]">
+                            <span class="font-mono text-fg-2 truncate max-w-[200px]">
                               {sig.signer_did || sig.signer || sig.agent_pub_key || "Unknown"}
                             </span>
-                            <span class="text-gray-500 whitespace-nowrap ml-2">
+                            <span class="text-fg-2 whitespace-nowrap ml-2">
                               {sig.signed_at ? new Date(sig.signed_at).toLocaleDateString() : ""}
                               {sig.intent ? ` · ${sig.intent}` : ""}
                             </span>
@@ -1235,8 +1186,8 @@ export default component$(() => {
                 Was a collapsed <details> until May 2026 user testing showed
                 people walked past it without expanding. */}
             <div class="mb-4">
-              <div class="rounded-lg border border-gray-700 bg-white/[0.06]">
-                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">
+              <div class="rounded-2xl border border-inset-line bg-inset">
+                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-label">
                   Content Rights
                 </h3>
                 <div class="space-y-3 px-4 pb-4 pt-2">
@@ -1245,9 +1196,8 @@ export default component$(() => {
                     <p class="mt-2">Everything is stored permanently on Flowsta's tamper-proof network, built on Holochain. No one can change or delete it, not even us.</p>
                   </Callout>
                   <div>
-                    <label class="mb-1 block text-xs text-gray-500">AI Generation</label>
+                    <label class="mb-1 block text-xs text-fg-2">AI Generation</label>
                     <select
-                      style={{ colorScheme: "dark" }}
                       class={selectClass}
                       value={metadata.aiGeneration}
                       onChange$={(e) => { metadata.aiGeneration = (e.target as HTMLSelectElement).value; }}
@@ -1259,9 +1209,8 @@ export default component$(() => {
                     </select>
                   </div>
                   <div>
-                    <label class="mb-1 block text-xs text-gray-500">License</label>
+                    <label class="mb-1 block text-xs text-fg-2">License</label>
                     <select
-                      style={{ colorScheme: "dark" }}
                       class={selectClass}
                       value={metadata.license}
                       onChange$={(e) => { metadata.license = (e.target as HTMLSelectElement).value; }}
@@ -1279,9 +1228,8 @@ export default component$(() => {
                     </select>
                   </div>
                   <div>
-                    <label class="mb-1 block text-xs text-gray-500">Commercial Licensing</label>
+                    <label class="mb-1 block text-xs text-fg-2">Commercial Licensing</label>
                     <select
-                      style={{ colorScheme: "dark" }}
                       class={selectClass}
                       value={metadata.commercialLicensing}
                       onChange$={(e) => {
@@ -1298,9 +1246,8 @@ export default component$(() => {
                     </select>
                   </div>
                   <div>
-                    <label class="mb-1 block text-xs text-gray-500">AI Training</label>
+                    <label class="mb-1 block text-xs text-fg-2">AI Training</label>
                     <select
-                      style={{ colorScheme: "dark" }}
                       class={selectClass}
                       value={metadata.aiTraining}
                       onChange$={(e) => {
@@ -1318,9 +1265,8 @@ export default component$(() => {
                     </select>
                   </div>
                   <div>
-                    <label class="mb-1 block text-xs text-gray-500">Contact Preference</label>
+                    <label class="mb-1 block text-xs text-fg-2">Contact Preference</label>
                     <select
-                      style={{ colorScheme: "dark" }}
                       class={selectClass}
                       value={metadata.contactPreference}
                       onChange$={(e) => { metadata.contactPreference = (e.target as HTMLSelectElement).value; }}
@@ -1330,7 +1276,7 @@ export default component$(() => {
                       <option value="allow_contact_requests">Allow contact requests</option>
                     </select>
                     {metadata.contactPreference === "allow_contact_requests" && (
-                      <p class="mt-1.5 text-xs text-gray-500">
+                      <p class="mt-1.5 text-xs text-fg-2">
                         Your email and contact details are never shared. Messages are relayed privately through Flowsta.
                       </p>
                     )}
@@ -1342,8 +1288,8 @@ export default component$(() => {
             {/* Optional signer-declared note - boxed like Content Rights, with
                 the guidance pulled up into a callout above the field. */}
             <div class="mb-4">
-              <div class="rounded-lg border border-gray-700 bg-white/[0.06]">
-                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">
+              <div class="rounded-2xl border border-inset-line bg-inset">
+                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-label">
                   Public Note
                 </h3>
                 <div class="space-y-3 px-4 pb-4 pt-2">
@@ -1354,7 +1300,7 @@ export default component$(() => {
                   <div>
                     {metadata.comment.length > 0 && (
                       <div class="mb-1 flex justify-end">
-                        <span class="text-[10px] text-gray-500">{metadata.comment.length}/280</span>
+                        <span class="text-[10px] text-fg-2">{metadata.comment.length}/280</span>
                       </div>
                     )}
                     <textarea
@@ -1362,8 +1308,7 @@ export default component$(() => {
                       maxLength={280}
                       aria-label="Public note"
                       placeholder="Type the note or description here"
-                      style={{ colorScheme: "dark" }}
-                      class="w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-2.5 text-sm text-gray-200 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400 resize-y"
+                      class="v-focus w-full rounded-xl border border-control-line bg-field px-4 py-2.5 text-sm text-fg focus:border-accent focus:outline-none resize-y"
                       value={metadata.comment}
                       onInput$={(e) => { metadata.comment = (e.target as HTMLTextAreaElement).value; }}
                     />
@@ -1391,28 +1336,28 @@ export default component$(() => {
         {step.value === "done" && isBatch.value && signResults.value.length > 0 && (
           <div>
             <div class="mb-4 flex flex-col items-center py-4">
-              <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-green-500/20">
-                <svg class="h-6 w-6 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
+              <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-ok-soft">
+                <svg class="h-6 w-6 text-ok" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
                   <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
                 </svg>
               </div>
-              <p class="text-lg font-semibold text-white">
+              <p class="text-lg font-semibold text-fg">
                 {signResults.value.filter((r: any) => r.success).length} of {signResults.value.length} files signed
               </p>
               {signResults.value.some((r: any) => !r.success) && (
-                <p class="text-xs text-red-400">{signResults.value.filter((r: any) => !r.success).length} failed</p>
+                <p class="text-xs text-bad">{signResults.value.filter((r: any) => !r.success).length} failed</p>
               )}
             </div>
 
-            <div class="mb-4 max-h-48 overflow-y-auto space-y-2 rounded-lg border border-gray-700 bg-white/[0.06] p-4">
+            <div class="mb-4 max-h-48 overflow-y-auto space-y-2 rounded-2xl border border-inset-line bg-inset p-4">
               {signResults.value.map((r: any, i: number) => (
                 <div key={i} class="flex items-center gap-2 text-xs">
                   {r.success ? (
-                    <span class="h-2 w-2 shrink-0 rounded-full bg-green-400" />
+                    <span class="h-2 w-2 shrink-0 rounded-full bg-ok" />
                   ) : (
-                    <span class="h-2 w-2 shrink-0 rounded-full bg-red-400" />
+                    <span class="h-2 w-2 shrink-0 rounded-full bg-bad" />
                   )}
-                  <span class="truncate text-gray-300">{r.fileName || r.file_hash?.slice(0, 16) + "..."}</span>
+                  <span class="truncate text-fg-2">{r.fileName || r.file_hash?.slice(0, 16) + "..."}</span>
                 </div>
               ))}
             </div>
@@ -1426,64 +1371,64 @@ export default component$(() => {
         {step.value === "done" && !isBatch.value && signResult.value && (
           <div>
             <div class="mb-4 flex flex-col items-center py-4">
-              <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-green-500/20">
-                <svg class="h-6 w-6 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
+              <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-ok-soft">
+                <svg class="h-6 w-6 text-ok" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
                   <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
                 </svg>
               </div>
-              <p class="text-lg font-semibold text-white">Signed</p>
-              <p class="text-xs text-gray-400">{fileName.value}</p>
+              <p class="text-lg font-semibold text-fg">Signed</p>
+              <p class="text-xs text-fg-2">{fileName.value}</p>
             </div>
 
-            <div class="mb-4 space-y-3 rounded-lg border border-gray-700 bg-white/[0.06] p-4">
+            <div class="mb-4 space-y-3 rounded-2xl border border-inset-line bg-inset p-4">
               <div>
                 <div class="mb-1 flex items-center justify-between">
-                  <span class="text-xs text-gray-500">File Hash</span>
+                  <span class="text-xs text-fg-2">File Hash</span>
                   <button
-                    class="text-xs text-amber-400 hover:text-amber-300"
+                    class="text-xs text-link hover:text-link-hover"
                     onClick$={() => navigator.clipboard.writeText(signResult.value!.file_hash)}
                   >
                     Copy
                   </button>
                 </div>
-                <p class="break-all text-xs font-mono text-gray-300">
+                <p class="break-all text-xs font-mono text-fg-2">
                   {signResult.value.file_hash}
                 </p>
               </div>
               <div>
                 <div class="mb-1 flex items-center justify-between">
-                  <span class="text-xs text-gray-500">Agent</span>
+                  <span class="text-xs text-fg-2">Agent</span>
                   <button
-                    class="text-xs text-amber-400 hover:text-amber-300"
+                    class="text-xs text-link hover:text-link-hover"
                     onClick$={() => navigator.clipboard.writeText(signResult.value!.agent_pub_key)}
                   >
                     Copy
                   </button>
                 </div>
-                <p class="break-all text-xs font-mono text-gray-300">
+                <p class="break-all text-xs font-mono text-fg-2">
                   {signResult.value.agent_pub_key}
                 </p>
               </div>
               {signResult.value.action_hash && (
                 <div>
                   <div class="mb-1 flex items-center justify-between">
-                    <span class="text-xs text-gray-500">DHT Action</span>
+                    <span class="text-xs text-fg-2">DHT Action</span>
                     <button
-                      class="text-xs text-amber-400 hover:text-amber-300"
+                      class="text-xs text-link hover:text-link-hover"
                       onClick$={() => navigator.clipboard.writeText(signResult.value!.action_hash!)}
                     >
                       Copy
                     </button>
                   </div>
-                  <p class="break-all text-xs font-mono text-gray-300">
+                  <p class="break-all text-xs font-mono text-fg-2">
                     {signResult.value.action_hash}
                   </p>
                 </div>
               )}
               {!signResult.value.action_hash && (
                 <div class="flex items-center gap-2">
-                  <span class="h-2 w-2 rounded-full bg-yellow-400" />
-                  <span class="text-xs text-yellow-400">Signed locally - not yet committed to DHT</span>
+                  <span class="h-2 w-2 rounded-full bg-warn" />
+                  <span class="text-xs text-warn">Signed locally - not yet committed to DHT</span>
                 </div>
               )}
             </div>
@@ -1495,8 +1440,8 @@ export default component$(() => {
         )}
 
         {error.value && (
-          <div class="mt-3 rounded-lg border border-red-800/50 bg-red-900/20 p-3">
-            <p class="text-xs text-red-400">{error.value}</p>
+          <div class="mt-3 rounded-lg border border-bad-line bg-bad-soft p-3">
+            <p class="text-xs text-fg">{error.value}</p>
           </div>
         )}
       </div>
@@ -1509,13 +1454,13 @@ export default component$(() => {
       {/* ── Recent Signatures section ─────────────────────────── */}
       <div>
         <div class="mb-4 flex items-center justify-between">
-          <h3 class="text-sm font-semibold uppercase tracking-wider text-gray-500">
+          <h3 class="text-sm font-semibold uppercase tracking-wider text-label">
             Recent Signatures
           </h3>
           {signaturesLoaded.value && recentSignatures.value.length > 0 && (
             <Link
               href="/sign-it/signatures/"
-              class="text-xs text-amber-400 hover:text-amber-300"
+              class="text-xs text-link hover:text-link-hover"
             >
               View all
             </Link>
@@ -1523,11 +1468,11 @@ export default component$(() => {
         </div>
 
         {!signaturesLoaded.value ? (
-          <div class="rounded-xl border border-gray-700 bg-[#15203a] p-6 flex items-center justify-center">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-6 flex items-center justify-center">
             <LoadingSignatures />
           </div>
         ) : recentSignatures.value.length === 0 ? (
-          <p class="rounded-xl border border-gray-700 bg-[#15203a] p-6 text-center text-sm text-gray-500">
+          <p class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-6 text-center text-sm text-fg-2">
             {restoredRecently.value
               ? "Syncing from the network - your signatures return in a few minutes."
               : "No signatures yet. Sign a file above to get started."}
@@ -1543,7 +1488,7 @@ export default component$(() => {
                 key={i}
                 data-testid="signature-row"
                 data-file-hash={sig.file_hash}
-                class="flex items-start gap-3 rounded-xl border border-gray-700 bg-[#15203a] p-3"
+                class="flex items-start gap-3 v-surface-shadow rounded-3xl border border-surface-line bg-surface p-3"
               >
                 <img
                   src={(sig as any).thumbnail || getDefaultThumbnail(sig)}
@@ -1554,49 +1499,49 @@ export default component$(() => {
                 />
                 <div class="min-w-0 flex-1">
                   {(sig as any).fileName ? (
-                    <p class="truncate text-sm text-white">
+                    <p class="truncate text-sm text-fg">
                       {(sig as any).fileName}
                     </p>
                   ) : (
-                    <p class="truncate text-xs font-mono text-gray-400">
+                    <p class="truncate text-xs font-mono text-fg-2">
                       {sig.file_hash?.slice(0, 16)}...
                     </p>
                   )}
-                  <div class="flex flex-wrap items-center gap-1.5 text-xs text-gray-500">
+                  <div class="flex flex-wrap items-center gap-1.5 text-xs text-fg-2">
                     {sig.signed_at && <span>{formatRelativeTime(sig.signed_at)}</span>}
-                    <span class="rounded-full bg-gray-700/50 px-2 py-0.5 text-gray-300">
+                    <span class="rounded-full border border-inset-line bg-inset px-2 py-0.5 text-fg">
                       {fileTypeLabel(sig.perceptual_hash?.hash_type)}
                     </span>
                     {sig.intent && (
-                      <span class="rounded-full bg-gray-700/50 px-2 py-0.5">{sig.intent}</span>
+                      <span class="rounded-full border border-inset-line bg-inset px-2 py-0.5">{sig.intent}</span>
                     )}
                     {(sig as any).ai_generation && (sig as any).ai_generation !== "None" && (
-                      <span class="rounded-full bg-amber-900/30 px-2 py-0.5 text-amber-400">
+                      <span class="rounded-full border border-warn-line bg-warn-soft px-2 py-0.5 text-warn">
                         {formatAiGeneration((sig as any).ai_generation)}
                       </span>
                     )}
                     {(sig as any).content_rights?.license && (
-                      <span class="rounded-full bg-sky-900/30 px-2 py-0.5 text-sky-400">
+                      <span class="rounded-full border border-info-line bg-info-soft px-2 py-0.5 text-info">
                         {formatLicense((sig as any).content_rights.license)}
                       </span>
                     )}
                     {(sig as any).expires_at && ((sig as any).expires_at > Date.now() ? (
-                      <span class="rounded-full bg-gray-700/50 px-2 py-0.5 text-gray-300">
+                      <span class="rounded-full border border-inset-line bg-inset px-2 py-0.5 text-fg">
                         Expires {new Date((sig as any).expires_at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
                       </span>
                     ) : (
-                      <span class="rounded-full bg-amber-900/30 px-2 py-0.5 text-amber-300">
+                      <span class="rounded-full border border-warn-line bg-warn-soft px-2 py-0.5 text-warn">
                         Expired {new Date((sig as any).expires_at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
                       </span>
                     ))}
                     {(sig as any).tags?.map((tag: string) => (
-                      <span key={tag} class="rounded-full bg-gray-700/30 px-2 py-0.5 text-gray-400">
+                      <span key={tag} class="rounded-full border border-inset-line bg-inset px-2 py-0.5 text-fg-2">
                         #{tag}
                       </span>
                     ))}
                   </div>
                   {(sig as any).comment && (
-                    <p class="mt-1 text-xs italic text-gray-400 line-clamp-2" title={(sig as any).comment}>
+                    <p class="mt-1 text-xs italic text-fg-2 line-clamp-2" title={(sig as any).comment}>
                       {(sig as any).comment}
                     </p>
                   )}
@@ -1631,12 +1576,7 @@ export default component$(() => {
 
       <EditThumbnailModal
         target={editThumbTarget}
-        onSaved$={$((actionHash: string, thumbnail: string) => {
-          recentSignatures.value = recentSignatures.value.map((s: any) =>
-            s.action_hash === actionHash ? { ...s, thumbnail } : s
-          );
-          persistSignaturesCache(recentSignatures.value);
-        })}
+        onSaved$={onThumbnailSaved}
       />
 
       <RevokeSignatureModal target={revokeTarget} onRevoked$={onRevoked} />

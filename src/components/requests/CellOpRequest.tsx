@@ -30,7 +30,7 @@ export const CellOpRequest = component$<{ request: CellOpRequestInfo; onAnswer$:
         </div>
         <p class="text-[13px] leading-relaxed text-fg-2">
           {revoke
-            ? "This publicly and permanently marks your signature as revoked on the Sign It network."
+            ? "This publicly and permanently marks your signature as revoked on the signing network."
             : "This attaches a new preview image to one of your published signatures."}
         </p>
         {revoke && request.detail && (

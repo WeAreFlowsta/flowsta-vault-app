@@ -42,9 +42,9 @@ function formatResetsAt(iso: string | null): string {
 export const SignQuotaMeter = component$<Props>(({ quota, loading }) => {
   if (loading) {
     return (
-      <div class="bg-gray-900 rounded-lg p-4 border border-gray-700 animate-pulse">
-        <div class="h-4 bg-gray-800 rounded w-1/3 mb-3"></div>
-        <div class="h-2 bg-gray-800 rounded w-full"></div>
+      <div class="animate-pulse rounded-[18px] border border-inset-line bg-inset px-4 py-3.5">
+        <div class="mb-3 h-4 w-1/3 rounded bg-track"></div>
+        <div class="h-2 w-full rounded bg-track"></div>
       </div>
     );
   }
@@ -56,43 +56,43 @@ export const SignQuotaMeter = component$<Props>(({ quota, loading }) => {
   const low = !isUnlimited && !exhausted && pct >= 75;
   const upgradeCta = upgradeLabel[quota.tier];
 
-  const barColor = exhausted ? "bg-red-500" : low ? "bg-amber-500" : "bg-green-500";
+  const barColor = exhausted ? "bg-bad" : low ? "bg-warn" : "v-bar";
   const containerColor = exhausted
-    ? "bg-red-900/10 border-red-500/40"
+    ? "bg-bad-soft border-bad-line"
     : low
-    ? "bg-amber-900/10 border-amber-500/40"
-    : "bg-gray-900 border-gray-700";
+    ? "bg-warn-soft border-warn-line"
+    : "bg-inset border-inset-line";
 
   return (
-    <div class={`rounded-lg p-4 border ${containerColor}`}>
+    <div class={`rounded-[18px] border px-4 py-3.5 ${containerColor}`}>
       <div class="flex items-center justify-between mb-2">
         <div>
-          <p class="text-sm text-gray-400">
-            Sign It quota - {tierLabel[quota.tier] || quota.tier}
+          <p class="text-sm text-fg-2">
+            Signature allowance - {tierLabel[quota.tier] || quota.tier}
             {quota.source === "cache" && (
-              <span class="ml-2 text-xs text-gray-500">(offline cache)</span>
+              <span class="ml-2 text-xs text-fg-2">(offline cache)</span>
             )}
           </p>
-          <p class="text-white font-semibold">
+          <p class="font-bold text-fg">
             {isUnlimited ? `${quota.used} signatures used` : `${quota.used} / ${quota.limit} signatures`}
           </p>
         </div>
         {quota.period_end && !isUnlimited && (
-          <div class="text-right text-xs text-gray-400">
+          <div class="text-right text-xs text-fg-2">
             Resets {formatResetsAt(quota.period_end)}
           </div>
         )}
       </div>
 
       {!isUnlimited && (
-        <div class="w-full bg-gray-800 rounded-full h-2 mb-3 overflow-hidden">
-          <div class={`h-full ${barColor} transition-all`} style={{ width: `${pct}%` }}></div>
+        <div class="mb-3 h-2 w-full overflow-hidden rounded-full bg-track">
+          <div class={`h-full rounded-full ${barColor} transition-all`} style={{ width: `${pct}%` }}></div>
         </div>
       )}
 
       {exhausted && (
         <div class="mt-2">
-          <p class="text-red-300 text-sm font-medium">
+          <p class="text-sm font-medium text-fg">
             You've used all {quota.limit} signature{quota.limit === 1 ? "" : "s"} for this period.
           </p>
           {upgradeCta && (
@@ -100,7 +100,7 @@ export const SignQuotaMeter = component$<Props>(({ quota, loading }) => {
               href={WEB_DASHBOARD}
               target="_blank"
               rel="noopener"
-              class="inline-block mt-2 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-md text-sm font-medium"
+              class="v-focus mt-2 inline-flex min-h-11 items-center rounded-full bg-accent px-[18px] text-sm font-bold text-on-accent transition-colors hover:bg-accent-hover"
             >
               {upgradeCta} →
             </a>
@@ -109,9 +109,9 @@ export const SignQuotaMeter = component$<Props>(({ quota, loading }) => {
       )}
 
       {low && !exhausted && upgradeCta && (
-        <p class="text-amber-300 text-xs mt-1">
+        <p class="mt-1 text-xs text-fg-2">
           Running low?{" "}
-          <a href={WEB_DASHBOARD} target="_blank" rel="noopener" class="underline hover:text-amber-200">
+          <a href={WEB_DASHBOARD} target="_blank" rel="noopener" class="font-bold text-link underline hover:text-link-hover">
             {upgradeCta}
           </a>
         </p>

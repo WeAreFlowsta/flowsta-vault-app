@@ -59,8 +59,8 @@ export const DocumentSignRequest = component$<{
       {request.commit
         ? request.amends
           ? "This publishes an updated signature that replaces an earlier one you made - the original stays visible in its history."
-          : "This will publish a signature from this device to the Sign It network - publicly verifiable, and it speaks as you."
-        : "This signs the file for the app that asked: the signature goes back to that app, not to the Sign It network, and it speaks as you."}
+          : "This will publish a signature from this device to the signing network - publicly verifiable, and it speaks as you."
+        : "This signs the file for the app that asked: the signature goes back to that app, not to the signing network, and it speaks as you."}
     </p>
 
     <div q:slot="actions" class="contents">

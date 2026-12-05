@@ -10,6 +10,11 @@ import { formatLicense, formatAiGeneration } from "~/lib/sign-it-labels";
 import { signaturesContext } from "~/lib/context";
 import { persistSignaturesCache } from "~/lib/signatures-cache";
 import { PillButton } from "~/components/ui/PillButton";
+import { Tabs } from "~/components/ui/Tabs";
+import { KIND_LABEL, kindsIn, pick, rowsFrom, type SignatureKind } from "~/lib/signature-rows";
+
+/** The search field shows once the list is longer than a glance. */
+const SEARCH_FROM = 7;
 
 function getDefaultThumbnail(sig: any): string {
   const hashType = sig.perceptual_hash?.hash_type;
@@ -62,6 +67,12 @@ export default component$(() => {
   const signatures = sigStore.signatures;
   const loaded = sigStore.loaded;
   const showRevoked = useSignal(false);
+  const search = useSignal("");
+  const kind = useSignal<SignatureKind | null>(null);
+  const pickKind = $((index: number) => {
+    const kinds = kindsIn(rowsFrom(signatures.value as any));
+    kind.value = index === 0 ? null : kinds[index - 1] ?? null;
+  });
 
   // Modal targets. Internal state (form values, in-flight flags, errors)
   // lives inside each shared modal component below.
@@ -78,6 +89,13 @@ export default component$(() => {
     await sigStore.refresh();
   });
 
+  const onThumbnailSaved = $((actionHash: string, thumbnail: string) => {
+    signatures.value = signatures.value.map((s) =>
+      s.action_hash === actionHash ? { ...s, thumbnail } : s
+    );
+    persistSignaturesCache(signatures.value);
+  });
+
   // No fetch task here - the layout's signaturesContext already owns the
   // fetch. We just consume the shared signal.
 
@@ -86,44 +104,72 @@ export default component$(() => {
       <div class="mb-6 flex items-center gap-3">
         <Link
           href="/sign-it/"
-          class="flex h-8 w-8 items-center justify-center rounded-full border border-gray-700 text-gray-400 hover:border-gray-600 hover:text-white transition-colors"
+          class="v-focus flex h-9 w-9 items-center justify-center rounded-full border border-control-line text-fg-2 transition-colors hover:border-accent hover:text-fg"
         >
           <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
             <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
           </svg>
         </Link>
-        <h1 class="text-2xl font-bold text-white">All Signatures</h1>
+        <h1 class="text-2xl font-extrabold text-fg">All Signatures</h1>
       </div>
 
       <div>
         {!loaded.value ? (
-          <div class="rounded-xl border border-gray-700 bg-[#15203a] p-6 flex items-center justify-center">
+          <div class="v-surface-shadow flex items-center justify-center rounded-3xl border border-surface-line bg-surface p-6">
             <LoadingSignatures />
           </div>
         ) : signatures.value.length === 0 ? (
-          <div class="rounded-xl border border-gray-700 bg-[#15203a] p-8 text-center">
-            <svg class="mx-auto mb-3 h-10 w-10 text-gray-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8 text-center">
+            <svg class="mx-auto mb-3 h-10 w-10 text-label" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
               <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
             </svg>
-            <p class="mb-1 text-sm text-gray-400">No signatures yet</p>
-            <p class="mb-4 text-xs text-gray-500">
+            <p class="mb-1 text-sm font-bold text-fg">No signatures yet</p>
+            <p class="mb-4 text-[13px] text-fg-2">
               Sign a file to get started.
             </p>
-            <Link href="/sign-it/">
+            <Link href="/sign-it/" class="inline-block">
               <GlassButton>Sign a File</GlassButton>
             </Link>
           </div>
         ) : (() => {
-          const active = signatures.value.filter((s: any) => !s.revoked && !s.superseded_by)
-            .sort((a: any, b: any) => (b.signed_at || 0) - (a.signed_at || 0));
-          const revoked = signatures.value.filter((s: any) => s.revoked)
-            .sort((a: any, b: any) => (b.signed_at || 0) - (a.signed_at || 0));
+          // One row per thing signed: a file with its amendments, an
+          // agreement or a team with every signature made on it.
+          const rows = rowsFrom(signatures.value as any);
+          const standing = rows.filter((row) => !row.revoked);
+          const kinds = kindsIn(standing);
+          const active = pick(standing, { kind: kind.value, query: search.value }).map((row) => row.current as any);
+          const revoked = rows.filter((row) => row.revoked).map((row) => row.current as any);
           return (
             <div>
+              {(kinds.length > 1 || standing.length >= SEARCH_FROM) && (
+                <div class="mb-4 flex flex-wrap items-center gap-3">
+                  {kinds.length > 1 && (
+                    <Tabs
+                      items={["All", ...kinds.map((k) => KIND_LABEL[k])]}
+                      active={kind.value ? kinds.indexOf(kind.value) + 1 : 0}
+                      onPick$={pickKind}
+                    />
+                  )}
+                  {standing.length >= SEARCH_FROM && (
+                    <input
+                      type="search"
+                      aria-label="Search signatures"
+                      placeholder="Search"
+                      data-testid="signatures-search"
+                      value={search.value}
+                      onInput$={(_, el) => { search.value = el.value; }}
+                      class="v-focus ml-auto min-h-11 w-full rounded-full border border-control-line bg-field px-4 text-sm text-fg placeholder:text-label sm:w-64"
+                    />
+                  )}
+                </div>
+              )}
+              {active.length === 0 && standing.length > 0 && (
+                <p class="py-6 text-center text-sm text-fg-2" data-testid="signatures-none-found">Nothing found.</p>
+              )}
               {/* Active signatures */}
               <div class="space-y-3">
                 {active.map((sig: any, i: number) => (
-                  <div key={i} class="rounded-xl border border-gray-700 bg-[#15203a] p-4">
+                  <div key={sig.action_hash || i} data-testid="signature-row" data-file-hash={sig.file_hash} class="v-surface-shadow rounded-3xl border border-surface-line bg-surface px-[22px] py-4">
                     <div class="flex items-center gap-3 mb-3 min-w-0">
                       <img
                         src={sig.thumbnail || getDefaultThumbnail(sig)}
@@ -132,39 +178,39 @@ export default component$(() => {
                         height={48}
                         class="h-12 w-12 shrink-0 rounded-lg object-cover"
                       />
-                      <span class="truncate text-sm font-mono text-gray-400 flex-1 min-w-0">
+                      <span class="min-w-0 flex-1 truncate font-mono text-sm text-fg-2">
                         {sig.file_hash?.slice(0, 16)}...
                       </span>
-                      <span class="ml-2 shrink-0 rounded-full bg-green-900/30 px-2 py-0.5 text-xs text-green-400">Active</span>
+                      <span class="ml-2 shrink-0 rounded-full border border-ok-line bg-ok-soft px-2 py-0.5 text-xs text-ok">Active</span>
                     </div>
-                    <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500">
-                      <span class="rounded-full bg-gray-700/50 px-2 py-0.5 text-gray-300">
+                    <div class="flex flex-wrap items-center gap-2 text-xs text-fg-2">
+                      <span class="rounded-full border border-inset-line bg-inset px-2 py-0.5 text-fg">
                         {fileTypeLabel(sig.perceptual_hash?.hash_type)}
                       </span>
                       {sig.intent && (
-                        <span class="rounded-full bg-gray-700/50 px-2 py-0.5">{sig.intent}</span>
+                        <span class="rounded-full border border-inset-line bg-inset px-2 py-0.5">{sig.intent}</span>
                       )}
                       {sig.ai_generation && sig.ai_generation !== "None" && (
-                        <span class="rounded-full bg-amber-900/30 px-2 py-0.5 text-amber-400">
+                        <span class="rounded-full border border-warn-line bg-warn-soft px-2 py-0.5 text-warn">
                           {formatAiGeneration(sig.ai_generation)}
                         </span>
                       )}
                       {sig.content_rights?.license && (
-                        <span class="rounded-full bg-sky-900/30 px-2 py-0.5 text-sky-400">
+                        <span class="rounded-full border border-info-line bg-info-soft px-2 py-0.5 text-info">
                           {formatLicense(sig.content_rights.license)}
                         </span>
                       )}
                       {sig.expires_at && (sig.expires_at > Date.now() ? (
-                        <span class="rounded-full bg-gray-700/50 px-2 py-0.5 text-gray-300">
+                        <span class="rounded-full border border-inset-line bg-inset px-2 py-0.5 text-fg">
                           Expires {new Date(sig.expires_at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
                         </span>
                       ) : (
-                        <span class="rounded-full bg-amber-900/30 px-2 py-0.5 text-amber-300">
+                        <span class="rounded-full border border-warn-line bg-warn-soft px-2 py-0.5 text-warn">
                           Expired {new Date(sig.expires_at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
                         </span>
                       ))}
                       {sig.tags?.map((tag: string) => (
-                        <span key={tag} class="rounded-full bg-gray-700/30 px-2 py-0.5 text-gray-400">
+                        <span key={tag} class="rounded-full border border-inset-line bg-inset px-2 py-0.5 text-fg-2">
                           #{tag}
                         </span>
                       ))}
@@ -194,7 +240,7 @@ export default component$(() => {
                       )}
                     </div>
                     {sig.comment && (
-                      <p class="mt-2 text-xs italic text-gray-400 line-clamp-2" title={sig.comment}>
+                      <p class="mt-2 text-xs italic text-fg-2 line-clamp-2" title={sig.comment}>
                         {sig.comment}
                       </p>
                     )}
@@ -207,7 +253,8 @@ export default component$(() => {
               {revoked.length > 0 && (
                 <div class="mt-4">
                   <button
-                    class="text-xs text-gray-500 hover:text-gray-400 transition-colors"
+                    type="button"
+                    class="v-focus text-[13px] font-bold text-link transition-colors hover:text-link-hover"
                     onClick$={() => { showRevoked.value = !showRevoked.value; }}
                   >
                     {showRevoked.value ? "Hide" : "Show"} revoked ({revoked.length})
@@ -215,14 +262,14 @@ export default component$(() => {
                   {showRevoked.value && (
                     <div class="mt-3 space-y-3">
                       {revoked.map((sig: any, i: number) => (
-                        <div key={i} class="rounded-xl border border-red-900/30 bg-[#15203a] p-4 opacity-60">
+                        <div key={i} class="rounded-3xl border border-bad-line bg-surface px-[22px] py-4 opacity-60">
                           <div class="flex items-center justify-between mb-2">
-                            <span class="truncate text-sm font-mono text-gray-500 line-through">
+                            <span class="truncate font-mono text-sm text-fg-2 line-through">
                               {sig.file_hash?.slice(0, 16)}...
                             </span>
-                            <span class="ml-3 shrink-0 rounded-full bg-red-900/30 px-2 py-0.5 text-xs text-red-400">Revoked</span>
+                            <span class="ml-3 shrink-0 rounded-full border border-bad-line bg-bad-soft px-2 py-0.5 text-xs text-bad">Revoked</span>
                           </div>
-                          <div class="flex flex-wrap gap-3 text-xs text-gray-600">
+                          <div class="flex flex-wrap gap-3 text-xs text-fg-2">
                             {sig.revocation_reason && (
                               <span>{sig.revocation_reason}</span>
                             )}
@@ -244,15 +291,7 @@ export default component$(() => {
         })()}
       </div>
 
-      <EditThumbnailModal
-        target={editThumbTarget}
-        onSaved$={$((actionHash: string, thumbnail: string) => {
-          signatures.value = signatures.value.map((s) =>
-            s.action_hash === actionHash ? { ...s, thumbnail } : s
-          );
-          persistSignaturesCache(signatures.value);
-        })}
-      />
+      <EditThumbnailModal target={editThumbTarget} onSaved$={onThumbnailSaved} />
 
       <RevokeSignatureModal target={revokeTarget} onRevoked$={onRevoked} />
       <AmendSignatureModal target={amendTarget} onAmended$={onAmended} />

@@ -23,7 +23,7 @@ import type { FeedItem } from "~/lib/activity";
 const SHOWN = import.meta.env.DEV || import.meta.env.VITE_STYLE_GUIDE === "1";
 
 const ROWS: FeedItem[] = [
-  { key: "a", icon: "signature", timestamp: 0, text: "You signed ", strong: "Lease 2027.pdf", detail: "Sign It" },
+  { key: "a", icon: "signature", timestamp: 0, text: "You signed ", strong: "Lease 2027.pdf", detail: "Signatures" },
   { key: "b", icon: "signin", timestamp: 0, text: "Signed in to ", strong: "ProofPoll", detail: "proofpoll.app" },
   { key: "c", icon: "backup", timestamp: 0, text: "Backup saved", detail: "3 files" },
   { key: "d", icon: "link", timestamp: 0, text: "Linked ", strong: "Your Own AI", detail: "desktop app" },

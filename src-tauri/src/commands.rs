@@ -6290,8 +6290,23 @@ pub async fn sign_file(
     // signature into a new chain entry.
     comment: Option<String>,
     supersedes: Option<String>,
+    api_url: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<serde_json::Value, String> {
+    // The allowance is checked here, not in the window: a signature the
+    // person has no room for is refused before anything is signed. The
+    // check reads the kept copy (the window refreshes it with
+    // `sign_allowance` before it starts). Amending a signature has never
+    // drawn on the allowance from this window, and still does not.
+    let counts = supersedes.is_none();
+    if counts {
+        if let Ok(Some(kept)) = crate::quota_cache::read(&state.identity_root()) {
+            if let Err(short) = crate::quota_cache::room(&kept, 1) {
+                return Err(short.message());
+            }
+        }
+    }
+
     // 1. Decode and validate file hash
     let hash_bytes =
         hex::decode(&file_hash).map_err(|_| "file_hash must be valid hex".to_string())?;
@@ -6374,8 +6389,27 @@ pub async fn sign_file(
         None
     };
 
+    // A published signature draws on the allowance: count it here and tell
+    // the server in the background, so the window never keeps the count.
+    let mut allowance = serde_json::Value::Null;
+    if counts && action_hash.is_some() {
+        match crate::quota_cache::increment_used(&state.identity_root()) {
+            Ok(Some(kept)) => allowance = allowance_view(&kept, false),
+            Ok(None) => {}
+            Err(e) => log::warn!("Quota cache increment failed (non-fatal): {}", e),
+        }
+        let sync_state = state.inner().clone();
+        let api_url = api_url.unwrap_or_else(default_api_url);
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = sync_quota_to_server_inner(&sync_state, api_url, 1, None).await {
+                log::warn!("Quota sync after a signature failed (non-fatal): {}", e);
+            }
+        });
+    }
+
     Ok(serde_json::json!({
         "success": true,
+        "allowance": allowance,
         "file_hash": file_hash,
         "signature": signature_b64,
         "agent_pub_key": agent_pub_key_str,
@@ -9017,18 +9051,8 @@ pub fn read_quota_cache(state: State<'_, Arc<AppState>>) -> Result<Option<crate:
     crate::quota_cache::read(&state.identity_root())
 }
 
-/// POST to the API's /quota/sync-by-agent with an Ed25519 signature.
-/// Called after each successful local sign so server-side quota stays accurate.
-/// Silently returns Ok(false) if the user hasn't linked a web account yet.
-#[tauri::command]
-pub async fn sync_quota_to_server(
-    state: State<'_, Arc<AppState>>,
-    api_url: String,
-    count: u32,
-) -> Result<bool, String> {
-    sync_quota_to_server_inner(state.inner(), api_url, count, None).await
-}
-
+/// POST to the API's /quota/sync-by-agent with an Ed25519 signature, after
+/// each published signature, so the server's count stays right.
 pub(crate) async fn sync_quota_to_server_inner(
     state: &Arc<AppState>,
     api_url: String,
@@ -9222,17 +9246,45 @@ fn urlencoding_encode(s: &str) -> String {
         .collect()
 }
 
-#[tauri::command]
-pub fn write_quota_cache(
-    state: State<'_, Arc<AppState>>,
-    cache: crate::quota_cache::QuotaCache,
-) -> Result<crate::quota_cache::QuotaCache, String> {
-    crate::quota_cache::write(&state.identity_root(), cache)
+fn default_api_url() -> String {
+    option_env!("FLOWSTA_API_URL")
+        .unwrap_or("https://auth-api.flowsta.com")
+        .to_string()
 }
 
+/// The allowance as the window shows it.
+fn allowance_view(kept: &crate::quota_cache::QuotaCache, fresh: bool) -> serde_json::Value {
+    serde_json::json!({
+        "tier": kept.tier,
+        "used": kept.used,
+        "limit": kept.limit,
+        "period_end": kept.period_end,
+        "left": crate::quota_cache::left(kept),
+        "source": if fresh { "online" } else { "cache" },
+    })
+}
+
+/// The signature allowance, refreshed from the server when it answers and
+/// read from the kept copy when it does not, with the answer to "do
+/// `wanted` more fit". `null` when nothing is known yet (signing is then
+/// allowed; the server still counts).
 #[tauri::command]
-pub fn increment_quota_used(state: State<'_, Arc<AppState>>) -> Result<Option<crate::quota_cache::QuotaCache>, String> {
-    crate::quota_cache::increment_used(&state.identity_root())
+pub async fn sign_allowance(
+    wanted: Option<u32>,
+    api_url: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let api_url = api_url.unwrap_or_else(default_api_url);
+    let asked_at = crate::devices::now_ms() as i64;
+    let Some((kept, _)) = current_sign_quota(state.inner(), &api_url, None).await else {
+        return Ok(serde_json::Value::Null);
+    };
+    let fresh = kept.last_synced_at >= asked_at;
+    let mut view = allowance_view(&kept, fresh);
+    let refused = crate::quota_cache::room(&kept, wanted.unwrap_or(0)).err();
+    view["enough"] = serde_json::json!(refused.is_none());
+    view["refusal"] = serde_json::json!(refused.map(|short| short.message()));
+    Ok(view)
 }
 
 

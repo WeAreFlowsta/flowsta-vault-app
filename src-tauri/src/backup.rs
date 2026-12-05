@@ -1148,7 +1148,7 @@ pub fn export_all_data_with_progress(
         // ── Sign It signatures ──────────────────────────────────────
         "sign_it": {
             "_readme": concat!(
-                "Every cryptographic signature you've created with Sign It, ",
+                "Every cryptographic signature you've made on a file, ",
                 "across every installed signing DNA version. Each signature ",
                 "includes the file hash, your Ed25519 signature (base64), the ",
                 "signing intent, content rights, AI disclosure, perceptual ",

@@ -161,8 +161,119 @@ mod tests {
     }
 }
 
+/// Not enough signatures left for what was asked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Short {
+    pub wanted: u32,
+    pub left: u32,
+    pub limit: u32,
+    pub tier: String,
+}
+
+impl Short {
+    /// The words the person reads.
+    pub fn message(&self) -> String {
+        if self.left == 0 {
+            format!(
+                "You've used all {} signature{} for this period ({}). Upgrade at flowsta.com/dashboard/premium to keep signing.",
+                self.limit,
+                if self.limit == 1 { "" } else { "s" },
+                self.tier
+            )
+        } else {
+            format!(
+                "Batch of {} exceeds your remaining quota ({} of {} on {}). Upgrade or sign fewer files.",
+                self.wanted, self.left, self.limit, self.tier
+            )
+        }
+    }
+}
+
+/// How many signatures are left this period. `None` when the plan has no
+/// limit (the API sends none, kept here as 0).
+pub fn left(cache: &QuotaCache) -> Option<u32> {
+    (cache.limit >= 1).then(|| cache.limit.saturating_sub(cache.used))
+}
+
+/// Whether `wanted` more signatures fit in what is left. This is the one
+/// place the rule lives: the window asks it before a batch, and the
+/// signing command asks it again for each signature, so the window cannot
+/// sign past the allowance by skipping its own check.
+pub fn room(cache: &QuotaCache, wanted: u32) -> Result<(), Short> {
+    match left(cache) {
+        Some(left) if wanted > left => Err(Short {
+            wanted,
+            left,
+            limit: cache.limit,
+            tier: cache.tier.clone(),
+        }),
+        _ => Ok(()),
+    }
+}
+
 pub fn increment_used(data_dir: &PathBuf) -> Result<Option<QuotaCache>, String> {
     let Some(mut cache) = read(data_dir)? else { return Ok(None); };
     cache.used = cache.used.saturating_add(1);
     Ok(Some(write(data_dir, cache)?))
+}
+
+#[cfg(test)]
+mod allowance_tests {
+    use super::*;
+
+    fn cache(used: u32, limit: u32) -> QuotaCache {
+        QuotaCache {
+            tier: "free".into(),
+            used,
+            limit,
+            period_end: None,
+            last_synced_at: 0,
+            write_counter: 0,
+        }
+    }
+
+    #[test]
+    fn a_signature_fits_while_any_are_left() {
+        assert_eq!(room(&cache(1, 2), 1), Ok(()));
+        assert_eq!(left(&cache(1, 2)), Some(1));
+    }
+
+    #[test]
+    fn none_left_is_refused_in_the_words_the_person_reads() {
+        let short = room(&cache(2, 2), 1).unwrap_err();
+        assert_eq!(short.left, 0);
+        assert_eq!(
+            short.message(),
+            "You've used all 2 signatures for this period (free). Upgrade at flowsta.com/dashboard/premium to keep signing."
+        );
+        assert!(room(&cache(1, 1), 1).unwrap_err().message().starts_with("You've used all 1 signature for"));
+    }
+
+    #[test]
+    fn a_batch_larger_than_what_is_left_is_refused_whole() {
+        let short = room(&cache(97, 100), 5).unwrap_err();
+        assert_eq!((short.wanted, short.left), (5, 3));
+        assert_eq!(
+            short.message(),
+            "Batch of 5 exceeds your remaining quota (3 of 100 on free). Upgrade or sign fewer files."
+        );
+        assert_eq!(room(&cache(97, 100), 3), Ok(()));
+    }
+
+    #[test]
+    fn a_plan_with_no_limit_always_fits() {
+        assert_eq!(left(&cache(5_000, 0)), None);
+        assert_eq!(room(&cache(5_000, 0), 10_000), Ok(()));
+    }
+
+    #[test]
+    fn more_used_than_the_limit_reads_as_none_left() {
+        assert_eq!(left(&cache(7, 2)), Some(0));
+        assert!(room(&cache(7, 2), 1).is_err());
+    }
+
+    #[test]
+    fn asking_for_none_always_fits() {
+        assert_eq!(room(&cache(2, 2), 0), Ok(()));
+    }
 }
