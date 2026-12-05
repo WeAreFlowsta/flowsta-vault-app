@@ -2032,12 +2032,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "flowsta-update-check"
+name = "flowsta-manifest"
 version = "0.1.0"
-source = "git+https://github.com/WeAreFlowsta/flowsta-update-check?rev=1e892e20aa577a3ece65945b3d8f0fd4b95532f6#1e892e20aa577a3ece65945b3d8f0fd4b95532f6"
+source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=fc1d132a2d41a52caa3b56bd266673adffa63592#fc1d132a2d41a52caa3b56bd266673adffa63592"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
+ "hex",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "flowsta-update-check"
+version = "0.2.0"
+source = "git+https://github.com/WeAreFlowsta/flowsta-update-check?rev=c119ae4a85ee26797f5616eb940525351826af74#c119ae4a85ee26797f5616eb940525351826af74"
+dependencies = [
+ "flowsta-manifest",
  "hex",
  "serde",
  "serde_json",
@@ -2060,6 +2071,7 @@ dependencies = [
  "flate2",
  "flowsta-certificates",
  "flowsta-hc-lines",
+ "flowsta-manifest",
  "flowsta-update-check",
  "futures",
  "hex",

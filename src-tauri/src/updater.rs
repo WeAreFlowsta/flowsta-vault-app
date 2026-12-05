@@ -256,7 +256,7 @@ async fn check_once(app: &tauri::AppHandle, data_dir: &Path) -> Result<String, S
         };
         read += 1;
         let installed = Installed { version, last_sequence: saved.last_sequence.get(channel).copied(), rollout_ticket };
-        match check(&manifest, &Trust { app: APP_ID, channel, signers: SIGNERS }, &installed) {
+        match check(&manifest, &Trust { app: APP_ID, channel, signers: SIGNERS, needed: 1 }, &installed) {
             Ok(r) => {
                 verified += 1;
                 if best.as_ref().map_or(true, |(_, b)| compare_versions(&r.version, &b.version) == std::cmp::Ordering::Greater) {

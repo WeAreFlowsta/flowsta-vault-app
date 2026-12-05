@@ -5956,38 +5956,6 @@ struct SignNodeManifestResponse {
     agent_pub_key: String,
 }
 
-/// Canonical JSON: object keys sorted, no whitespace. Written out by hand so
-/// it does not depend on serde_json's map type or features.
-pub(crate) fn canonical_json(v: &serde_json::Value, out: &mut String) {
-    match v {
-        serde_json::Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, k) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(k).unwrap_or_default());
-                out.push(':');
-                canonical_json(&map[*k], out);
-            }
-            out.push('}');
-        }
-        serde_json::Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                canonical_json(item, out);
-            }
-            out.push(']');
-        }
-        other => out.push_str(&serde_json::to_string(other).unwrap_or_default()),
-    }
-}
-
 /// The statement for a manifest body, plus the summary the dialog shows.
 pub(crate) fn node_manifest_statement(manifest: &serde_json::Value) -> Result<(String, serde_json::Value), String> {
     let obj = manifest.as_object().ok_or("manifest must be an object")?;
@@ -6001,13 +5969,9 @@ pub(crate) fn node_manifest_statement(manifest: &serde_json::Value) -> Result<(S
     let sequence = obj.get("sequence").and_then(|s| s.as_u64()).filter(|s| *s >= 1).ok_or("manifest.sequence must be a positive integer")?;
     let generations = obj.get("generations").and_then(|g| g.as_array()).filter(|g| !g.is_empty()).ok_or("manifest.generations missing")?;
     let agent_image = obj.get("agent").and_then(|a| a.get("image")).and_then(|i| i.as_str()).ok_or("manifest.agent.image missing")?;
-    let mut body = obj.clone();
-    body.remove("signature");
-    let mut canon = String::new();
-    canonical_json(&serde_json::Value::Object(body), &mut canon);
-    use sha2::{Digest, Sha256};
-    let hash = hex::encode(Sha256::digest(canon.as_bytes()));
-    let statement = format!("flowsta-node-manifest:v1:{}:{}:{}", channel, sequence, hash);
+    // The statement itself comes from the shared rule, the one every
+    // checker uses, so the signer and the checkers cannot drift apart.
+    let statement = flowsta_manifest::statement(flowsta_manifest::Kind::Node, manifest).map_err(|e| e.to_string())?;
     let digest_tail = |s: &str| s.rsplit("@sha256:").next().map(|d| d.chars().take(12).collect::<String>()).unwrap_or_default();
     let summary = serde_json::json!({
         "channel": channel,
@@ -6278,11 +6242,7 @@ pub(crate) fn release_manifest_statement(manifest: &serde_json::Value) -> Result
         let sha256 = p.get("sha256").and_then(|v| v.as_str()).filter(|h| is_sha256_hex(h)).ok_or(format!("manifest.parts[{}].sha256 must be 64 lowercase hex", i))?;
         part_rows.push(serde_json::json!({ "name": name, "target": target, "version": version, "size": size, "sha256": &sha256[..12] }));
     }
-    let mut canon = String::new();
-    canonical_json(&serde_json::Value::Object(body.clone()), &mut canon);
-    use sha2::{Digest, Sha256};
-    let hash = hex::encode(Sha256::digest(canon.as_bytes()));
-    let statement = format!("flowsta-release-manifest:v1:{}:{}:{}:{}", app, channel, sequence, hash);
+    let statement = flowsta_manifest::statement(flowsta_manifest::Kind::Release, manifest).map_err(|e| e.to_string())?;
     let summary = serde_json::json!({
         "kind": "release",
         "app": app,
@@ -6464,6 +6424,14 @@ mod node_manifest_tests {
         assert!(node_manifest_statement(&serde_json::json!({ "v": 1 })).is_err());
         assert!(node_manifest_statement(&serde_json::json!({ "channel": "Stable", "sequence": 1, "generations": [{}], "agent": { "image": "x" } })).is_err());
         assert!(node_manifest_statement(&serde_json::json!({ "channel": "stable", "sequence": 0, "generations": [{}], "agent": { "image": "x" } })).is_err());
+    }
+
+    #[test]
+    fn a_number_two_programs_could_write_differently_is_refused() {
+        // 2^53 + 1: JavaScript cannot hold it exactly, so a node's check
+        // would hash other bytes than the ones signed here.
+        let m = serde_json::json!({ "channel": "stable", "sequence": 1, "generations": [{}], "agent": { "image": "x" }, "big": 9007199254740993u64 });
+        assert!(node_manifest_statement(&m).unwrap_err().contains("manifest.big"));
     }
 }
 
