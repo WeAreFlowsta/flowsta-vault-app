@@ -10,7 +10,20 @@ export interface PartyRow {
   who: string;
   state: "waiting" | "signed" | "declined" | "held_open";
   is_me: boolean;
+  /** For another person, once there is something of mine to deliver to them. */
+  delivery: Delivery | null;
 }
+
+export type Delivery = "not_sent" | "sent" | "delivered" | "not_collected" | "no_vault";
+
+/** Where my copy for another person is, in a few words. */
+export const DELIVERY: Record<Delivery, string> = {
+  not_sent: "Not sent yet",
+  sent: "Sent, not collected yet",
+  delivered: "Delivered",
+  not_collected: "Not collected in 30 days",
+  no_vault: "No Vault answers for this identity: give them the file",
+};
 
 export type AgreementState = "draft" | "waiting" | "partly_signed" | "in_force" | "declined" | "withdrawn" | "expired" | "ending" | "ended";
 
@@ -21,6 +34,8 @@ export interface AgreementRow {
   state: AgreementState;
   parties: PartyRow[];
   waiting_for_me: boolean;
+  /** From an identity this person has never dealt with. */
+  request: boolean;
   made_by_me: boolean;
   written_by_program: boolean;
   problems: number;

@@ -4,6 +4,7 @@ mod backup;
 mod backup_lane;
 mod backup_sync;
 mod agreements;
+mod delivery;
 mod certificate;
 mod commands;
 mod conductor;
@@ -548,6 +549,10 @@ pub fn run() {
             agreements::agreement_delete_draft,
             agreements::agreement_make_final,
             agreements::agreement_act,
+            delivery::agreements_deliver_now,
+            delivery::blocked_identities,
+            delivery::agreement_block_sender,
+            delivery::unblock_identity,
             agreements::agreement_templates,
             agreements::agreement_new,
             device_identity::attempt_account_reconcile,

@@ -2555,6 +2555,9 @@ async fn devices_round(devices_state: &Arc<AppState>, devices_app: &tauri::AppHa
     // A reattach of the account that failed earlier is tried again when
     // its wait is over (a no-op otherwise).
     crate::device_identity::retry_reconcile_if_due(devices_state, option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com"), devices_app).await;
+    // Agreements other people's Vaults have left for this identity, and
+    // this identity's own that are still to be delivered.
+    crate::delivery::round(devices_state, devices_app).await;
     // Read at every round while setup is open: "Continue without it" ends
     // it at any round, and a round that is not complete says why it waits.
     {

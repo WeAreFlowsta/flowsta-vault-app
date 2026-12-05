@@ -7,6 +7,7 @@ import {
 } from "@builder.io/qwik";
 import type { DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
@@ -48,8 +49,22 @@ export default component$(() => {
   });
 
   // eslint-disable-next-line qwik/no-use-visible-task
-  useVisibleTask$(async () => {
+  useVisibleTask$(async ({ cleanup }) => {
     await load();
+    // Something was delivered, collected or signed by someone else: the
+    // list, and the agreement being read, show it without being reopened.
+    const unlisten = await listen("agreements-changed", async () => {
+      await load();
+      const key = reading.value?.row.key;
+      if (key) {
+        const fresh = await invoke<Detail | null>("agreement_open", {
+          key,
+        }).catch(() => null);
+        if (reading.value?.row.key === key) reading.value = fresh;
+      }
+    });
+    cleanup(unlisten);
+    void invoke("agreements_deliver_now").catch(() => {});
   });
 
   const openFile = $(async (_: Event, input: HTMLInputElement) => {
@@ -99,8 +114,9 @@ export default component$(() => {
       />
     );
 
-  const waiting = rows.value.filter((r) => r.waiting_for_me);
-  const rest = rows.value.filter((r) => !r.waiting_for_me);
+  const requests = rows.value.filter((r) => r.request);
+  const waiting = rows.value.filter((r) => r.waiting_for_me && !r.request);
+  const rest = rows.value.filter((r) => !r.waiting_for_me && !r.request);
 
   return (
     <div class="flex flex-col gap-5" data-testid="agreements-page">
@@ -212,11 +228,29 @@ export default component$(() => {
           )}
           {rest.length > 0 && (
             <Card data-testid="agreements-all">
-              {waiting.length > 0 && (
+              {(waiting.length > 0 || requests.length > 0) && (
                 <SectionLabel>Everything else</SectionLabel>
               )}
               <div class="flex flex-col gap-2.5">
                 {rest.map((row) => (
+                  <Row
+                    key={row.key}
+                    row={row}
+                    now={now.value}
+                    onOpen$={() => open(row.key)}
+                  />
+                ))}
+              </div>
+            </Card>
+          )}
+          {requests.length > 0 && (
+            <Card data-testid="agreements-requests">
+              <SectionLabel>Requests</SectionLabel>
+              <span class="text-[13px] text-fg-2">
+                From people you have not dealt with before.
+              </span>
+              <div class="flex flex-col gap-2.5">
+                {requests.map((row) => (
                   <Row
                     key={row.key}
                     row={row}

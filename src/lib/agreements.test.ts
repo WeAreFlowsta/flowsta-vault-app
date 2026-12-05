@@ -11,10 +11,11 @@ const row = (over: Partial<AgreementRow>): AgreementRow => ({
   title: "Freelance web design",
   state: "waiting",
   parties: [
-    { role: "client", kind: "person", who: "did:me", state: "waiting", is_me: true },
-    { role: "contractor", kind: "person", who: "did:dana", state: "waiting", is_me: false },
+    { role: "client", kind: "person", who: "did:me", state: "waiting", is_me: true, delivery: null },
+    { role: "contractor", kind: "person", who: "did:dana", state: "waiting", is_me: false, delivery: "sent" },
   ],
   waiting_for_me: false,
+  request: false,
   made_by_me: true,
   written_by_program: false,
   problems: 0,

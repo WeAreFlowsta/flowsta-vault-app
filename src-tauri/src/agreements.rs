@@ -56,6 +56,37 @@ pub(crate) struct Kept {
     /// When this Vault sent it, if it did.
     #[serde(default)]
     pub sent_at: Option<u64>,
+    /// What this identity has delivered to each of the others.
+    #[serde(default)]
+    pub sent: Vec<Sent>,
+    /// Delivered by an identity this person has never dealt with, and not
+    /// yet acted on: it waits under "Requests".
+    #[serde(default)]
+    pub request: bool,
+}
+
+/// What this identity has delivered of an agreement to one of the others.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub(crate) struct Sent {
+    pub to: String,
+    /// When it was last left in the mailbox.
+    #[serde(default)]
+    pub at: u64,
+    /// How many of this identity's own records the last send carried.
+    #[serde(default)]
+    pub records: usize,
+    /// The mailbox's receipt for a send that has not been collected yet.
+    #[serde(default)]
+    pub receipt: Option<String>,
+    /// When the other Vault first collected it.
+    #[serde(default)]
+    pub delivered_at: Option<u64>,
+    /// The last send waited its 30 days and was never collected.
+    #[serde(default)]
+    pub gone: bool,
+    /// No Vault answers for this identity: a link reaches them instead.
+    #[serde(default)]
+    pub no_vault: bool,
 }
 
 impl Kept {
@@ -79,6 +110,10 @@ pub struct PartyRow {
     /// "waiting", "signed", "declined" or "held_open".
     pub state: &'static str,
     pub is_me: bool,
+    /// For another person, once this identity has something to deliver:
+    /// "not_sent", "sent" (waiting in the mailbox), "delivered",
+    /// "not_collected" (30 days passed) or "no_vault".
+    pub delivery: Option<&'static str>,
 }
 
 /// One agreement as the list shows it.
@@ -94,6 +129,8 @@ pub struct Row {
     pub parties: Vec<PartyRow>,
     /// True when this identity is a party that has not answered yet.
     pub waiting_for_me: bool,
+    /// From an identity this person has never dealt with.
+    pub request: bool,
     pub made_by_me: bool,
     pub written_by_program: bool,
     /// How many things the check found wrong (a draft being written).
@@ -126,6 +163,89 @@ fn no_team_rule(_: &str, _: format::Act, _: &[&format::Checked]) -> Option<u64> 
     None
 }
 
+/// The text of the file another Vault opens: the document and every record held.
+pub(crate) fn file_text(kept: &Kept) -> String {
+    format::write_file(&kept.document, &kept.signed)
+}
+
+/// The other people of an agreement: every person who is a party, and its
+/// maker, without `me`.
+pub(crate) fn others(agreement: &format::Agreement, me: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let people = agreement.parties().into_iter().filter_map(|party| match party {
+        format::Party::Person(did) => Some(did.clone()),
+        _ => None,
+    });
+    for did in people.chain(agreement.made_by.clone()) {
+        if did != me && !found.contains(&did) {
+            found.push(did);
+        }
+    }
+    found
+}
+
+/// How many of the records held are this identity's own.
+pub(crate) fn own_records(kept: &Kept, me: &str) -> usize {
+    kept.signed.iter().filter(|record| record.get("signer").and_then(Value::as_str) == Some(me)).count()
+}
+
+/// Who still has to be sent this identity's latest records.
+pub(crate) fn sends_due(kept: &Kept, me: &str) -> Vec<String> {
+    if kept.draft || kept.request {
+        return Vec::new();
+    }
+    let Ok(agreement) = format::check(&kept.document) else { return Vec::new() };
+    let mine = own_records(kept, me);
+    if mine == 0 {
+        return Vec::new();
+    }
+    others(&agreement, me)
+        .into_iter()
+        .filter(|to| match kept.sent.iter().find(|sent| sent.to == *to) {
+            Some(sent) => !sent.no_vault && sent.records < mine,
+            None => true,
+        })
+        .collect()
+}
+
+/// True when this identity has dealt with `who` before: an agreement it
+/// holds, that is not itself a request, has them as its maker or a party.
+pub(crate) fn dealt_with(held: &[Kept], who: &str, me: &str) -> bool {
+    held.iter().filter(|kept| !kept.draft && !kept.request).any(|kept| match format::check(&kept.document) {
+        Ok(agreement) => others(&agreement, me).iter().any(|did| did == who),
+        Err(_) => false,
+    })
+}
+
+/// What a delivered file becomes, or `None` when it is not kept: it is not
+/// an agreement with its maker's own record, it does not name this
+/// identity, or its maker is blocked. Records are added to the ones held,
+/// never taken away. The second value is true when the agreement is new here.
+pub(crate) fn from_delivery(text: &str, me: &str, held: &[Kept], blocked: &[String]) -> Option<(Kept, bool)> {
+    let file = format::read_file(text).ok()?;
+    let maker = file.agreement.made_by.clone()?;
+    if blocked.contains(&maker) {
+        return None;
+    }
+    if let Some(have) = held.iter().find(|kept| kept.key == file.agreement.hash && !kept.draft) {
+        let mut signed = have.signed.clone();
+        for record in &file.signed {
+            if !signed.contains(record) && format::check_signed(&file.agreement, record, &NoRecords).is_ok() {
+                signed.push(record.clone());
+            }
+        }
+        return Some((Kept { signed, ..have.clone() }, false));
+    }
+    let records: Vec<Value> = file.signed.iter().filter(|record| format::check_signed(&file.agreement, record, &NoRecords).is_ok()).cloned().collect();
+    let made = records.iter().any(|record| record.get("act").and_then(Value::as_str) == Some("made") && record.get("signer").and_then(Value::as_str) == Some(maker.as_str()));
+    let names_me = maker == me || others(&file.agreement, &maker).iter().any(|did| did == me);
+    if !made || !names_me {
+        return None;
+    }
+    let request = maker != me && !dealt_with(held, &maker, me);
+    Some((Kept { key: file.agreement.hash, draft: false, document: file.document, signed: records, came: Came::Delivered, sent_at: None, sent: Vec::new(), request }, true))
+}
+
 fn state_name(state: format::State) -> &'static str {
     match state {
         format::State::Waiting => "waiting",
@@ -152,6 +272,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 state: "draft",
                 parties: Vec::new(),
                 waiting_for_me: false,
+                request: false,
                 made_by_me: kept.came == Came::Here,
                 written_by_program: kept.came == Came::Program,
                 problems: problems.len(),
@@ -162,6 +283,19 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
         }
     };
     let standing = format::standing(&agreement, &checked(&agreement, &kept.signed), now, &no_team_rule);
+    let delivery: Vec<(String, &'static str)> = match me {
+        Some(me) if own_records(kept, me) > 0 => others(&agreement, me).into_iter().map(|to| {
+            let state = match kept.sent.iter().find(|sent| sent.to == to) {
+                Some(sent) if sent.delivered_at.is_some() => "delivered",
+                Some(sent) if sent.no_vault => "no_vault",
+                Some(sent) if sent.gone => "not_collected",
+                Some(sent) if sent.receipt.is_some() => "sent",
+                _ => "not_sent",
+            };
+            (to, state)
+        }).collect(),
+        _ => Vec::new(),
+    };
     let parties: Vec<PartyRow> = standing
         .parties
         .iter()
@@ -175,6 +309,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 role: agreement.roles_of(party).join(", "),
                 kind,
                 is_me: kind == "person" && me == Some(who.as_str()),
+                delivery: delivery.iter().find(|(to, _)| *to == who).map(|(_, state)| *state),
                 who,
                 state: match state {
                     format::PartyState::Waiting => "waiting",
@@ -192,6 +327,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
         title: agreement.title.clone(),
         state: if kept.draft { "draft" } else { state_name(standing.state) },
         waiting_for_me: !kept.draft && open && parties.iter().any(|p| p.is_me && p.state == "waiting"),
+        request: kept.request,
         made_by_me: kept.came == Came::Here || (me.is_some() && agreement.made_by.as_deref() == me),
         written_by_program: agreement.written_by_program,
         problems: if kept.draft { agreement.before_sending().len() } else { 0 },
@@ -267,12 +403,12 @@ pub(crate) fn kept_from_file(text: &str, draft_key: &str) -> Result<Kept, Vec<fo
         if let Some(map) = document.as_object_mut() {
             map.insert("written_by".into(), json!("program"));
         }
-        return Ok(Kept { key: draft_key.to_string(), draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None });
+        return Ok(Kept { key: draft_key.to_string(), draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false });
     }
-    Ok(Kept { key: file.agreement.hash, draft: false, document: file.document, signed: file.signed, came: Came::File, sent_at: None })
+    Ok(Kept { key: file.agreement.hash, draft: false, document: file.document, signed: file.signed, came: Came::File, sent_at: None, sent: Vec::new(), request: false })
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
@@ -283,12 +419,12 @@ fn new_draft_key() -> String {
     format!("draft-{}", hex::encode(bytes))
 }
 
-fn me(state: &AppState) -> Option<String> {
+pub(crate) fn me(state: &AppState) -> Option<String> {
     state.vault_config.lock().unwrap().as_ref().map(|c| c.did.clone())
 }
 
 /// Every agreement this identity holds, with the record's hash and time.
-async fn all(state: &Arc<AppState>) -> Result<Vec<(Kept, String, u64)>, String> {
+pub(crate) async fn all(state: &Arc<AppState>) -> Result<Vec<(Kept, String, u64)>, String> {
     Ok(crate::sealed::sealed_list_inner(state)
         .await?
         .into_iter()
@@ -297,7 +433,7 @@ async fn all(state: &Arc<AppState>) -> Result<Vec<(Kept, String, u64)>, String> 
         .collect())
 }
 
-async fn find(state: &Arc<AppState>, key: &str) -> Result<Option<(Kept, String, u64)>, String> {
+pub(crate) async fn find(state: &Arc<AppState>, key: &str) -> Result<Option<(Kept, String, u64)>, String> {
     Ok(all(state).await?.into_iter().find(|(kept, _, _)| kept.key == key))
 }
 
@@ -406,7 +542,7 @@ pub(crate) fn draft_from_template(template: &Template, me: &str, title: &str, ot
 pub async fn agreement_new(template: String, title: String, other: String, text: String, state: State<'_, Arc<AppState>>) -> Result<String, String> {
     let me = me(&state).ok_or("Unlock your Vault first.")?;
     let template = TEMPLATES.iter().find(|t| t.id == template).ok_or("There is no such template.")?;
-    let kept = Kept { key: new_draft_key(), draft: true, document: draft_from_template(template, &me, &title, &other, &text), signed: Vec::new(), came: Came::Here, sent_at: None };
+    let kept = Kept { key: new_draft_key(), draft: true, document: draft_from_template(template, &me, &title, &other, &text), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false };
     keep(&state, &kept).await?;
     Ok(kept.key)
 }
@@ -450,12 +586,13 @@ pub(crate) fn signed_record(
     act: format::Act,
     me: &str,
     at: u64,
+    username: Option<String>,
     stated_name: Option<String>,
     note: Option<String>,
     sign: &dyn Fn(&[u8]) -> Option<([u8; 32], Vec<u8>)>,
     certificate: Option<flowsta_certificates::DeviceCertificate>,
 ) -> Result<Value, String> {
-    let mut signed = format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username: None, stated_name, note, device_key: None, certificate: None, signature: Vec::new() };
+    let mut signed = format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username, stated_name, note, device_key: None, certificate: None, signature: Vec::new() };
     let (device_key, signature) = sign(signed.statement(&agreement.hash).as_bytes()).ok_or("Unlock your Vault to sign.")?;
     signed.signature = signature;
     if format::did_key(me) != Some(device_key) {
@@ -465,6 +602,11 @@ pub(crate) fn signed_record(
     let record = signed.to_value();
     format::check_signed(agreement, &record, &NoRecords)?;
     Ok(record)
+}
+
+/// This identity's username, as its records carry it.
+fn my_username(state: &AppState) -> Option<String> {
+    clean(state.vault_config.lock().unwrap().as_ref().and_then(|c| c.web_username.clone())).filter(|name| name.chars().count() <= 64)
 }
 
 fn clean(text: Option<String>) -> Option<String> {
@@ -488,16 +630,17 @@ pub async fn agreement_make_final(key: String, sign: bool, stated_name: Option<S
         Err(problems) => return Ok(Err(problems_out(&problems))),
     };
     let certificate = crate::certificate::held(&state);
+    let username = my_username(&state);
     let signer = |message: &[u8]| crate::device_registry::sign_as_device(message);
-    let mut signed = vec![signed_record(&agreement, format::Act::Made, &me, now, None, None, &signer, certificate.clone())?];
+    let mut signed = vec![signed_record(&agreement, format::Act::Made, &me, now, username.clone(), None, None, &signer, certificate.clone())?];
     if sign {
         let blocking = agreement.before_signing();
         if !blocking.is_empty() {
             return Ok(Err(problems_out(&blocking)));
         }
-        signed.push(signed_record(&agreement, format::Act::Sign, &me, now, clean(stated_name), None, &signer, certificate)?);
+        signed.push(signed_record(&agreement, format::Act::Sign, &me, now, username, clean(stated_name), None, &signer, certificate)?);
     }
-    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now) };
+    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now), sent: Vec::new(), request: false };
     keep(&state, &kept).await?;
     crate::sealed::sealed_delete_inner(&state, &draft_action).await?;
     Ok(Ok(kept.key))
@@ -529,8 +672,9 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
             _ => "This agreement is no longer open.".to_string(),
         });
     }
-    let record = signed_record(&agreement, act, &me, now, clean(stated_name), clean(note), &|message| crate::device_registry::sign_as_device(message), crate::certificate::held(&state))?;
+    let record = signed_record(&agreement, act, &me, now, my_username(&state), clean(stated_name), clean(note), &|message| crate::device_registry::sign_as_device(message), crate::certificate::held(&state))?;
     kept.signed.push(record);
+    kept.request = false;
     keep(&state, &kept).await?;
     Ok(row(&kept, now, Some(&me), now))
 }
@@ -580,7 +724,7 @@ pub async fn agreement_save_draft(key: Option<String>, document: Value, state: S
             Some(_) => return Err("This agreement was sent and can no longer be edited. Use \"Suggest a change\".".into()),
             None => return Err("This draft is no longer here.".into()),
         },
-        None => Kept { key: new_draft_key(), draft: true, document, signed: Vec::new(), came: Came::Here, sent_at: None },
+        None => Kept { key: new_draft_key(), draft: true, document, signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false },
     };
     keep(&state, &kept).await?;
     Ok(kept.key)
@@ -673,7 +817,7 @@ mod tests {
     }
 
     fn kept(signed: Vec<Value>) -> Kept {
-        Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None }
+        Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false }
     }
 
     #[test]
@@ -701,13 +845,13 @@ mod tests {
 
     #[test]
     fn a_draft_is_listed_whatever_the_check_says() {
-        let unfinished = Kept { key: "draft-1".into(), draft: true, document: json!({ "format": "flowsta.agreement.v1", "title": "  A loan  ", "blocks": [] }), signed: vec![], came: Came::Here, sent_at: None };
+        let unfinished = Kept { key: "draft-1".into(), draft: true, document: json!({ "format": "flowsta.agreement.v1", "title": "  A loan  ", "blocks": [] }), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false };
         let r = row(&unfinished, 9, None, NOW);
         assert_eq!((r.state, r.title.as_str(), r.hash.is_none(), r.problems > 0), ("draft", "A loan", true, true));
         let nameless = Kept { document: json!({}), ..unfinished.clone() };
         assert_eq!(row(&nameless, 9, None, NOW).title, "Untitled");
         // A complete draft: still a draft until it is sent, with nothing missing.
-        let complete = Kept { key: "draft-2".into(), draft: true, document: document(), signed: vec![], came: Came::Here, sent_at: None };
+        let complete = Kept { key: "draft-2".into(), draft: true, document: document(), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false };
         let r = row(&complete, 9, Some(&did(&ME)), NOW);
         assert_eq!((r.state, r.problems, r.waiting_for_me), ("draft", 0, false));
     }
@@ -766,21 +910,21 @@ mod tests {
         // A device signs with its certificate; the record is the one anyone checks.
         const DEVICE: [u8; 32] = [7; 32];
         let certificate = crate::certificate::issue(&ME, &DEVICE, "install-1", NOW - 1000, None);
-        let made = signed_record(&agreement, format::Act::Made, &me, NOW, None, None, &device(DEVICE), Some(certificate.clone())).unwrap();
-        let signed = signed_record(&agreement, format::Act::Sign, &me, NOW, Some("Sam Example".into()), None, &device(DEVICE), Some(certificate)).unwrap();
+        let made = signed_record(&agreement, format::Act::Made, &me, NOW, None, None, None, &device(DEVICE), Some(certificate.clone())).unwrap();
+        let signed = signed_record(&agreement, format::Act::Sign, &me, NOW, None, Some("Sam Example".into()), None, &device(DEVICE), Some(certificate)).unwrap();
         assert_eq!(signed["stated_name"], "Sam Example");
-        let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed: vec![made, signed], came: Came::Here, sent_at: Some(NOW) };
+        let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed: vec![made, signed], came: Came::Here, sent_at: Some(NOW), sent: Vec::new(), request: false };
         let r = row(&kept, NOW, Some(&me), NOW);
         assert_eq!((r.state, r.waiting_for_me, r.made_by_me), ("partly_signed", false, true));
 
         // With no certificate a device cannot sign; the identity's own key needs none.
-        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, &device(DEVICE), None).unwrap_err().contains("not finished registering"));
-        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, &device(ME), None).is_ok());
+        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, None, &device(DEVICE), None).unwrap_err().contains("not finished registering"));
+        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, None, &device(ME), None).is_ok());
         // Locked: nothing signs.
-        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, &|_| None, None).unwrap_err().contains("Unlock"));
+        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, None, &|_| None, None).unwrap_err().contains("Unlock"));
         // Not a party: refused here, before anything is kept.
         let stranger = did(&[9; 32]);
-        assert!(signed_record(&agreement, format::Act::Sign, &stranger, NOW, None, None, &device([9; 32]), None).unwrap_err().contains("not a party"));
+        assert!(signed_record(&agreement, format::Act::Sign, &stranger, NOW, None, None, None, &device([9; 32]), None).unwrap_err().contains("not a party"));
     }
 
     #[test]
@@ -810,5 +954,97 @@ mod tests {
         assert!(summary["enforced"].as_array().unwrap().iter().any(|line| line == "It is in force once all 2 parties have signed."));
         assert_eq!(summary["written"][0]["text"], "Dana delivers the site design in three stages.");
         assert!(summary["public"].as_str().unwrap().starts_with("Private, with public proof of the date."));
+    }
+
+    fn sign_on(document: &Value, seed: &[u8; 32], act: format::Act, at: u64) -> Value {
+        let hash = format::check(document).unwrap().hash;
+        let signer = did(seed);
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
+        signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
+        signed.to_value()
+    }
+
+    #[test]
+    fn a_delivered_agreement_is_kept_when_it_is_its_makers_and_names_me() {
+        let dana = did(&DANA);
+        let made = sign(&ME, format::Act::Made, NOW - 5000);
+        let file = format::write_file(&document(), &[made.clone()]);
+
+        let (kept, new) = from_delivery(&file, &dana, &[], &[]).expect("kept");
+        assert!(new);
+        assert_eq!((kept.came, kept.draft, kept.signed.len()), (Came::Delivered, false, 1));
+        assert!(kept.request, "from an identity Dana has never dealt with");
+        let listed = row(&kept, NOW, Some(&dana), NOW);
+        assert!(listed.request && listed.waiting_for_me);
+
+        // Not its maker's: no `made` record, or one signed by somebody else.
+        assert!(from_delivery(&format::write_file(&document(), &[sign(&DANA, format::Act::Sign, NOW)]), &dana, &[], &[]).is_none());
+        let mut forged = made.clone();
+        forged["signature"] = sign(&DANA, format::Act::Sign, NOW)["signature"].clone();
+        assert!(from_delivery(&format::write_file(&document(), &[forged]), &dana, &[], &[]).is_none());
+        // Not for this identity.
+        assert!(from_delivery(&file, &did(&[9; 32]), &[], &[]).is_none());
+        // From a blocked identity.
+        assert!(from_delivery(&file, &dana, &[], &[did(&ME)]).is_none());
+        // The document alone, as a program writes it, is not mail.
+        assert!(from_delivery(&document().to_string(), &dana, &[], &[]).is_none());
+    }
+
+    #[test]
+    fn delivered_records_are_added_to_the_ones_held_and_a_known_maker_is_no_request() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        let made = sign(&ME, format::Act::Made, NOW - 5000);
+        let held = Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed: vec![made.clone()], came: Came::Here, sent_at: Some(NOW), sent: vec![Sent { to: dana.clone(), records: 1, ..Sent::default() }], request: false };
+
+        let danas = sign(&DANA, format::Act::Sign, NOW);
+        let mut altered = danas.clone();
+        altered["at"] = json!(NOW + 1);
+        let file = format::write_file(&document(), &[made.clone(), danas.clone(), altered]);
+        let (merged, new) = from_delivery(&file, &me, &[held.clone()], &[]).expect("kept");
+        assert!(!new);
+        assert_eq!(merged.signed, vec![made.clone(), danas], "the record that does not check is left out");
+        assert_eq!((merged.came, merged.sent.len()), (Came::Here, 1), "what was held stays as it was");
+
+        // Dana holds that agreement; a second one from the same maker is no request.
+        let danas_copy = Kept { came: Came::Delivered, sent: Vec::new(), ..held.clone() };
+        let mut second = document();
+        second["title"] = json!("A second job");
+        let file = format::write_file(&second, &[sign_on(&second, &ME, format::Act::Made, NOW)]);
+        assert!(!from_delivery(&file, &dana, &[danas_copy.clone()], &[]).unwrap().0.request);
+        // A request Dana has not acted on is not "dealt with".
+        let unanswered = Kept { request: true, ..danas_copy };
+        assert!(from_delivery(&file, &dana, &[unanswered], &[]).unwrap().0.request);
+    }
+
+    #[test]
+    fn my_records_are_sent_to_the_others_once_each() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        let made = sign(&ME, format::Act::Made, NOW - 5000);
+        let mut mine = kept(vec![made.clone()]);
+        assert_eq!(sends_due(&mine, &me), vec![dana.clone()]);
+        assert_eq!(row(&mine, NOW, Some(&me), NOW).parties.iter().map(|p| p.delivery).collect::<Vec<_>>(), vec![None, Some("not_sent")]);
+
+        mine.sent = vec![Sent { to: dana.clone(), records: 1, receipt: Some("r".into()), ..Sent::default() }];
+        assert!(sends_due(&mine, &me).is_empty());
+        assert_eq!(row(&mine, NOW, Some(&me), NOW).parties[1].delivery, Some("sent"));
+        mine.sent[0].delivered_at = Some(NOW);
+        assert_eq!(row(&mine, NOW, Some(&me), NOW).parties[1].delivery, Some("delivered"));
+
+        // Dana's signature arriving sends nothing; my own does.
+        mine.signed.push(sign(&DANA, format::Act::Sign, NOW));
+        assert!(sends_due(&mine, &me).is_empty());
+        mine.signed.push(sign(&ME, format::Act::Sign, NOW));
+        assert_eq!(sends_due(&mine, &me), vec![dana.clone()]);
+
+        mine.sent[0] = Sent { to: dana.clone(), no_vault: true, ..Sent::default() };
+        assert!(sends_due(&mine, &me).is_empty(), "nobody answers for that identity: a link, not the mailbox");
+        assert_eq!(row(&mine, NOW, Some(&me), NOW).parties[1].delivery, Some("no_vault"));
+
+        // Dana, who has done nothing yet, has nothing to send; nor does a request.
+        let danas = kept(vec![made.clone()]);
+        assert!(sends_due(&danas, &dana).is_empty());
+        assert!(row(&danas, NOW, Some(&dana), NOW).parties.iter().all(|p| p.delivery.is_none()));
+        let request = Kept { request: true, ..kept(vec![made, sign(&DANA, format::Act::Decline, NOW)]) };
+        assert!(sends_due(&request, &dana).is_empty());
     }
 }

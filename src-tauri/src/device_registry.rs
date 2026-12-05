@@ -101,6 +101,12 @@ pub(crate) fn sign_as_device(message: &[u8]) -> Option<([u8; 32], Vec<u8>)> {
     Some((key.verifying_key().to_bytes(), key.sign(message).to_bytes().to_vec()))
 }
 
+/// This device's public key, while the Vault is unlocked.
+pub(crate) fn device_public() -> Option<[u8; 32]> {
+    let slot = DEVICE_SIGNER.lock().unwrap();
+    Some(ed25519_dalek::SigningKey::from_bytes(slot.as_ref()?).verifying_key().to_bytes())
+}
+
 /// The enrollment seed, held in memory from the moment the recovery phrase
 /// is typed until this device has registered with it (or the vault locks).
 /// Never written to disk.

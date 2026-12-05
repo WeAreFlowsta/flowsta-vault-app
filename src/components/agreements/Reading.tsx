@@ -12,7 +12,7 @@ import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { Field } from "~/components/ui/Field";
 import { StateMark } from "~/components/ui/StateMark";
-import { stateOf, type Detail, type Problem } from "~/lib/agreements";
+import { DELIVERY, stateOf, type Detail, type Problem } from "~/lib/agreements";
 
 const PARTY_STATE = {
   waiting: "Waiting",
@@ -55,6 +55,9 @@ export const Reading = component$<{
     missing.value = [];
     try {
       await onChanged$(await work());
+      // What was just made or signed goes to the others now, not at the
+      // next minute; the page hears "agreements-changed" when it has.
+      void invoke("agreements_deliver_now").catch(() => {});
     } catch (e) {
       failed.value = String(e);
     }
@@ -83,6 +86,12 @@ export const Reading = component$<{
         note: null,
       });
       return row.key;
+    }),
+  );
+  const block = $(() =>
+    run(async () => {
+      await invoke("agreement_block_sender", { key: row.key });
+      return null;
     }),
   );
   const deleteDraft = $(() =>
@@ -130,6 +139,28 @@ export const Reading = component$<{
           data-testid="agreement-failed"
         >
           {failed.value}
+        </Alert>
+      )}
+
+      {row.request && (
+        <Alert
+          tone="info"
+          title="From someone you have not dealt with before"
+          data-testid="agreement-request"
+        >
+          This identity has not agreed anything with you before. If you do not
+          know them you can block them: nothing they send reaches you again, and
+          they are not told.
+          <div class="mt-3">
+            <Button
+              kind="secondary"
+              disabled={busy.value}
+              data-testid="agreement-block"
+              onClick$={block}
+            >
+              Block this identity
+            </Button>
+          </div>
         </Alert>
       )}
 
@@ -187,6 +218,7 @@ export const Reading = component$<{
                     </span>
                     <span class="truncate text-[13px] text-fg-2">
                       {p.role.replace(/_/g, " ")}
+                      {p.delivery ? ` · ${DELIVERY[p.delivery]}` : ""}
                     </span>
                   </div>
                   <StateMark mark={PARTY_MARK[p.state]}>
