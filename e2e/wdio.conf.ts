@@ -11,7 +11,21 @@ import { resolve } from "node:path";
 import { SevereServiceError } from "webdriverio";
 
 const here = resolve(import.meta.dirname ?? ".");
-export const SHOTS = resolve(here, "shots");
+/** The look the run is made in: VAULT_E2E_THEME=light (or system) for the
+ *  light one; anything else leaves the app's own choice (dark). The light
+ *  run's pictures go to their own folder so the two can be laid side by side. */
+const THEME = ["light", "system"].includes(process.env.VAULT_E2E_THEME ?? "") ? (process.env.VAULT_E2E_THEME as string) : "";
+export const SHOTS = resolve(here, THEME ? `shots-${THEME}` : "shots");
+/** Put the app in the run's look. The choice lives in the window's own
+ *  storage, so it is set again before each test (a spec may start a fresh
+ *  profile); setting it twice changes nothing. */
+async function applyTheme() {
+  if (!THEME) return;
+  await browser.execute((theme: string) => {
+    try { localStorage.setItem("vault-theme", theme); } catch { /* no storage */ }
+    (window as unknown as { __vaultApplyTheme?: () => void }).__vaultApplyTheme?.();
+  }, THEME);
+}
 const PROFILE = resolve(here, "profile");
 const launcher = resolve(here, "launch-app.sh");
 
@@ -196,9 +210,11 @@ export const config: WebdriverIO.Config = {
   },
   before: async function () {
     activateWindow();
+    await applyTheme();
   },
   beforeTest: async function () {
     activateWindow();
+    await applyTheme();
   },
   onComplete() {
     idleInhibitor?.kill();

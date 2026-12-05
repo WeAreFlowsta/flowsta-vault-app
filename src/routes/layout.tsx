@@ -25,13 +25,18 @@ import { Dialog } from "~/components/ui/Dialog";
 import { Button } from "~/components/ui/Button";
 import Callout from "~/components/dashboard/Callout";
 
-// UI tests: @wdio/tauri-service waits up to 5 s for this before every
-// element lookup (it reads window states through it). Without it each lookup
-// paid the full 5 s - most of a suite's run time. Inert outside the driver.
-try {
-  const w = typeof window !== "undefined" ? (window as unknown as Record<string, unknown>) : null;
-  if (w && !w.__wdio_original_core__) w.__wdio_original_core__ = { invoke };
-} catch { /* not in a webview */ }
+/** UI tests: @wdio/tauri-service waits up to 5 s for this before every
+ *  element lookup (it reads window states through it). Without it each lookup
+ *  pays the full 5 s - most of a suite's run time. Inert outside the driver.
+ *  Called from the layout's first task, not at the top of this file: the
+ *  bundler splits a component's parts into their own files, and code at the
+ *  top of this one then never runs. */
+function giveTheDriverInvoke() {
+  try {
+    const w = window as unknown as Record<string, unknown>;
+    if (!w.__wdio_original_core__) w.__wdio_original_core__ = { invoke };
+  } catch { /* not in a webview */ }
+}
 
 type AppScreen = "loading" | "setup" | "unlock" | "dashboard";
 
@@ -63,6 +68,7 @@ export default component$(() => {
   const SWITCH_NOTICE_KEY = "flowsta_vault_switch_notice";
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(() => {
+    giveTheDriverInvoke();
     try {
       const carried = sessionStorage.getItem(SWITCH_NOTICE_KEY);
       if (carried) {

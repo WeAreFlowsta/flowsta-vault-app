@@ -59,4 +59,5 @@ src-tauri/vendor/
 
 # UI tests
 /e2e/shots
+/e2e/shots-*
 /e2e/profile
