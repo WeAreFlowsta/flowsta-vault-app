@@ -83,6 +83,48 @@ export default component$(() => {
     await load();
   });
 
+  // Files opened from outside or dropped on the window: each is brought
+  // in; one valid file opens straight to its reading page.
+  const takeFiles = $(async () => {
+    const files = await invoke<{ name: string; text: string | null }[]>(
+      "take_pending_agreement_files",
+    ).catch(() => []);
+    if (files.length === 0) return;
+    let last: Brought | null = null;
+    for (const file of files) {
+      if (file.text === null) {
+        failed.value = `${file.name} could not be read, or is too large to be an agreement.`;
+        continue;
+      }
+      try {
+        last = await invoke<Brought>("agreement_bring_in", { text: file.text });
+      } catch (e) {
+        failed.value = String(e);
+      }
+    }
+    making.value = false;
+    editing.value = false;
+    if (files.length === 1 && last?.key) {
+      brought.value = null;
+      reading.value = await invoke<Detail | null>("agreement_open", {
+        key: last.key,
+      }).catch(() => null);
+    } else {
+      reading.value = null;
+      brought.value = last;
+    }
+    await load();
+  });
+
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ cleanup }) => {
+    void takeFiles();
+    const unlisten = listen("agreement-files-requested", () => {
+      void takeFiles();
+    });
+    cleanup(() => void unlisten.then((u) => u()));
+  });
+
   const open = $(async (key: string | null) => {
     making.value = false;
     editing.value = false;

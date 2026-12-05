@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Flowsta Vault
+GenericName=Open a Flowsta agreement
+Comment=Open a Flowsta agreement in your Vault
+Exec=flowsta-vault %F
+Icon=flowsta-vault
+Terminal=false
+Categories=Utility;Security;
+StartupWMClass=flowsta-vault
+NoDisplay=true
+# The one file type the Vault opens by default: a Flowsta agreement. The
+# type is declared in /usr/share/mime/packages/flowsta-vault-agreement.xml.
+MimeType=application/x-flowsta-agreement;

@@ -11,6 +11,19 @@
   -->
   <key>CFBundleDocumentTypes</key>
   <array>
+    <!-- A Flowsta agreement: the one type the Vault owns and opens by default. -->
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Flowsta agreement</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.flowsta.agreement</string>
+      </array>
+    </dict>
     <dict>
       <key>CFBundleTypeName</key>
       <string>Any file</string>
@@ -22,6 +35,30 @@
       <array>
         <string>public.data</string>
       </array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.flowsta.agreement</string>
+      <key>UTTypeDescription</key>
+      <string>Flowsta agreement</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.json</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>flowsta-agreement</string>
+        </array>
+        <key>public.mime-type</key>
+        <array>
+          <string>application/x-flowsta-agreement</string>
+        </array>
+      </dict>
     </dict>
   </array>
 </dict>

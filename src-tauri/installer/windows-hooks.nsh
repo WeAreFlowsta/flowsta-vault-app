@@ -15,8 +15,15 @@
   WriteRegStr HKCU "Software\Classes\*\shell\FlowstaVaultSign" "" "Sign It with Flowsta Vault"
   WriteRegStr HKCU "Software\Classes\*\shell\FlowstaVaultSign" "Icon" "$INSTDIR\${MAINBINARYNAME}.exe"
   WriteRegStr HKCU "Software\Classes\*\shell\FlowstaVaultSign\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+  ; A Flowsta agreement opens the Vault.
+  WriteRegStr HKCU "Software\Classes\.flowsta-agreement" "" "FlowstaVault.Agreement"
+  WriteRegStr HKCU "Software\Classes\FlowstaVault.Agreement" "" "Flowsta agreement"
+  WriteRegStr HKCU "Software\Classes\FlowstaVault.Agreement\DefaultIcon" "" "$INSTDIR\${MAINBINARYNAME}.exe,0"
+  WriteRegStr HKCU "Software\Classes\FlowstaVault.Agreement\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   DeleteRegKey HKCU "Software\Classes\*\shell\FlowstaVaultSign"
+  DeleteRegKey HKCU "Software\Classes\FlowstaVault.Agreement"
+  DeleteRegValue HKCU "Software\Classes\.flowsta-agreement" ""
 !macroend

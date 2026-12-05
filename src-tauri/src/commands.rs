@@ -222,6 +222,9 @@ pub struct AppState {
     /// ("Sign with Flowsta Vault" right-click) before the frontend was ready
     /// to handle them. Drained by `take_pending_sign_paths`.
     pub pending_sign_paths: Mutex<Vec<std::path::PathBuf>>,
+    /// Agreement files opened from outside (a double click, a drop on the
+    /// window) that the Agreements page has not taken yet.
+    pub pending_agreement_paths: Mutex<Vec<std::path::PathBuf>>,
     /// A relay-login code that arrived via flowsta:// while the vault was
     /// locked or before the frontend mounted - drained by
     /// `take_pending_relay_code`.
@@ -597,6 +600,7 @@ impl AppState {
             backup_key_identity: Mutex::new(None),
             linked_web_agent_key: Mutex::new(None),
             pending_sign_paths: Mutex::new(Vec::new()),
+            pending_agreement_paths: Mutex::new(Vec::new()),
             pending_relay_code: Mutex::new(None),
             recent_claims: Mutex::new(Vec::new()),
             pending_relay_claim: Mutex::new(None),
@@ -6178,6 +6182,61 @@ pub fn take_pending_sign_paths(state: State<'_, Arc<AppState>>) -> Vec<String> {
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     paths
+}
+
+/// True for a file with the agreement extension: it opens in Agreements,
+/// where any other file is offered for signing.
+pub fn is_agreement_path(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("flowsta-agreement"))
+}
+
+/// Files handed in from outside, parted: the agreements, and the rest.
+pub fn part_agreement_paths(paths: Vec<std::path::PathBuf>) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    paths.into_iter().partition(|p| is_agreement_path(p))
+}
+
+/// Whether agreement files wait to be opened: the layout goes to the
+/// Agreements page, which takes them.
+#[tauri::command]
+pub fn has_pending_agreement_files(state: State<'_, Arc<AppState>>) -> bool {
+    !state.pending_agreement_paths.lock().unwrap().is_empty()
+}
+
+/// One agreement file as it was read from disk.
+#[derive(serde::Serialize)]
+pub struct AgreementFileRead {
+    pub name: String,
+    /// The file's text, or nothing when it could not be read or is too
+    /// large to be an agreement.
+    pub text: Option<String>,
+}
+
+/// Reads an agreement file whole, if it is no larger than the format lets one be.
+pub fn read_agreement_file(path: &std::path::Path) -> AgreementFileRead {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let small = std::fs::metadata(path).map(|m| m.is_file() && m.len() <= flowsta_agreements::MAX_FILE_BYTES as u64).unwrap_or(false);
+    AgreementFileRead { name, text: small.then(|| std::fs::read_to_string(path).ok()).flatten() }
+}
+
+/// Takes the agreement files that wait, each read from disk.
+#[tauri::command]
+pub fn take_pending_agreement_files(state: State<'_, Arc<AppState>>) -> Vec<AgreementFileRead> {
+    let paths: Vec<std::path::PathBuf> = state.pending_agreement_paths.lock().unwrap().drain(..).collect();
+    paths.iter().map(|p| read_agreement_file(p)).collect()
+}
+
+/// Files dropped anywhere on the window: the agreements among them are
+/// queued for the Agreements page. Says how many were.
+#[tauri::command]
+pub fn agreement_files_dropped(paths: Vec<String>, state: State<'_, Arc<AppState>>, app: tauri::AppHandle) -> usize {
+    use tauri::Emitter;
+    let (agreements, _) = part_agreement_paths(paths.into_iter().map(std::path::PathBuf::from).filter(|p| p.is_file()).collect());
+    let count = agreements.len();
+    if count > 0 {
+        state.pending_agreement_paths.lock().unwrap().extend(agreements);
+        let _ = app.emit("agreement-files-requested", ());
+    }
+    count
 }
 
 /// Filter a list of incoming OS args / Apple Event URLs down to existing

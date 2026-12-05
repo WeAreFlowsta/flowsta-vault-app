@@ -1291,6 +1291,31 @@ mod tests {
     }
 
     #[test]
+    fn an_agreement_file_from_outside_goes_to_agreements() {
+        use crate::commands::{is_agreement_path, part_agreement_paths, read_agreement_file};
+        use std::path::PathBuf;
+        assert!(is_agreement_path(std::path::Path::new("/tmp/Loan.flowsta-agreement")));
+        assert!(is_agreement_path(std::path::Path::new("C:\\Users\\a\\Loan.FLOWSTA-AGREEMENT")));
+        assert!(!is_agreement_path(std::path::Path::new("/tmp/Loan.pdf")));
+        assert!(!is_agreement_path(std::path::Path::new("/tmp/flowsta-agreement")));
+        let (agreements, rest) = part_agreement_paths(vec![PathBuf::from("a.pdf"), PathBuf::from("b.flowsta-agreement"), PathBuf::from("c.json")]);
+        assert_eq!(agreements, [PathBuf::from("b.flowsta-agreement")]);
+        assert_eq!(rest, [PathBuf::from("a.pdf"), PathBuf::from("c.json")]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("Loan.flowsta-agreement");
+        std::fs::write(&good, document().to_string()).unwrap();
+        let read = read_agreement_file(&good);
+        assert_eq!(read.name, "Loan.flowsta-agreement");
+        assert!(check_text(&read.text.unwrap()).ok);
+        // Too large to be an agreement: not read into memory at all.
+        let large = dir.path().join("Large.flowsta-agreement");
+        std::fs::write(&large, vec![b' '; format::MAX_FILE_BYTES + 1]).unwrap();
+        assert!(read_agreement_file(&large).text.is_none());
+        assert!(read_agreement_file(&dir.path().join("gone.flowsta-agreement")).text.is_none());
+    }
+
+    #[test]
     fn an_apps_proposal_becomes_a_draft_only_it_can_follow() {
         let kept = proposed(&document(), "app-1", "Drafting app", &[], "p1".into(), "draft-9".into()).unwrap();
         assert!(kept.draft);

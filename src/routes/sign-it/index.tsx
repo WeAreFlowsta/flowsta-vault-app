@@ -231,7 +231,10 @@ export default component$(() => {
         isDragOver.value = true;
       } else if (event.payload.type === "drop") {
         isDragOver.value = false;
-        const paths = (event.payload as any).paths as string[];
+        // An agreement dropped here opens in Agreements (the layout takes it).
+        const paths = ((event.payload as any).paths as string[]).filter(
+          (p) => !p.toLowerCase().endsWith(".flowsta-agreement"),
+        );
         if (paths?.length > 0 && step.value === "idle") {
           if (paths.length === 1) {
             droppedFilePath.value = paths[0];

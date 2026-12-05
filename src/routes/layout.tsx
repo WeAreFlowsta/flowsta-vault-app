@@ -2,6 +2,7 @@ import { component$, useSignal, useStore, useVisibleTask$, useContextProvider, $
 import { useLocation, useNavigate } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-shell";
 import { SetupWizard } from "~/components/vault/SetupWizard";
@@ -1303,6 +1304,35 @@ export default component$(() => {
 
     const unlistenPromise = listen("sign-files-requested", () => { drain(); });
     cleanup(() => { unlistenPromise.then((u) => u()); });
+  });
+
+  // An agreement file opened from outside (a double click in the file
+  // explorer, a second start of the Vault with the file) or dropped
+  // anywhere on the window: go to Agreements, which takes it.
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(async ({ track, cleanup }) => {
+    const scr = track(() => screen.value);
+    if (scr !== "dashboard") return;
+    const go = async () => {
+      if (loc.url.pathname !== "/agreements/") await nav("/agreements/");
+    };
+    if (await invoke<boolean>("has_pending_agreement_files").catch(() => false))
+      await go();
+    const unlistenFiles = listen("agreement-files-requested", () => {
+      void go();
+    });
+    const unlistenDrop = getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type !== "drop") return;
+      const paths = event.payload.paths.filter((p) =>
+        p.toLowerCase().endsWith(".flowsta-agreement"),
+      );
+      if (paths.length > 0)
+        void invoke("agreement_files_dropped", { paths }).catch(() => {});
+    });
+    cleanup(() => {
+      void unlistenFiles.then((u) => u());
+      void unlistenDrop.then((u) => u());
+    });
   });
 
   const handleAuthResponse = $(async (approved: boolean) => {

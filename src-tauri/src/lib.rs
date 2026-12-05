@@ -86,17 +86,19 @@ fn enqueue_sign_paths(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
     if paths.is_empty() {
         return;
     }
-    let count = paths.len();
     let state = app.state::<Arc<AppState>>();
-    {
-        let mut queue = state.pending_sign_paths.lock().unwrap();
-        queue.extend(paths);
+    // An agreement opens in Agreements; any other file is offered for signing.
+    let (agreements, paths) = commands::part_agreement_paths(paths);
+    if !agreements.is_empty() {
+        log::info!("Queued {} agreement file(s) opened from outside", agreements.len());
+        state.pending_agreement_paths.lock().unwrap().extend(agreements);
+        let _ = app.emit("agreement-files-requested", ());
     }
-    log::info!(
-        "Queued {} file(s) from OS file-explorer integration",
-        count,
-    );
-    let _ = app.emit("sign-files-requested", ());
+    if !paths.is_empty() {
+        log::info!("Queued {} file(s) from OS file-explorer integration", paths.len());
+        state.pending_sign_paths.lock().unwrap().extend(paths);
+        let _ = app.emit("sign-files-requested", ());
+    }
     // Bring the window to the front so the user sees the new flow.
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -297,8 +299,9 @@ pub fn run() {
             let startup_paths = commands::extract_sign_paths_from_args(startup_rest);
             if !startup_paths.is_empty() {
                 let count = startup_paths.len();
-                let mut queue = app_state.pending_sign_paths.lock().unwrap();
-                queue.extend(startup_paths);
+                let (agreements, to_sign) = commands::part_agreement_paths(startup_paths);
+                app_state.pending_agreement_paths.lock().unwrap().extend(agreements);
+                app_state.pending_sign_paths.lock().unwrap().extend(to_sign);
                 log::info!("Queued {} file(s) from launch args", count);
             }
 
@@ -623,6 +626,9 @@ pub fn run() {
             commands::cancel_hash,
             commands::get_file_size,
             commands::take_pending_sign_paths,
+            commands::has_pending_agreement_files,
+            commands::take_pending_agreement_files,
+            commands::agreement_files_dropped,
             commands::analyze_file,
             commands::generate_perceptual_hash,
             commands::generate_thumbnail,
