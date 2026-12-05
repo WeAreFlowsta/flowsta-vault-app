@@ -13,6 +13,7 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { StateMark } from "~/components/ui/StateMark";
+import { Builder } from "~/components/agreements/Builder";
 import { NewAgreement } from "~/components/agreements/NewAgreement";
 import { Reading } from "~/components/agreements/Reading";
 import {
@@ -36,6 +37,7 @@ export default component$(() => {
   const now = useSignal(0);
   const reading = useSignal<Detail | null>(null);
   const making = useSignal(false);
+  const editing = useSignal(false);
 
   const load = $(async () => {
     try {
@@ -83,6 +85,7 @@ export default component$(() => {
 
   const open = $(async (key: string | null) => {
     making.value = false;
+    editing.value = false;
     brought.value = null;
     try {
       reading.value = key
@@ -99,6 +102,15 @@ export default component$(() => {
     return (
       <NewAgreement onCancel$={() => (making.value = false)} onMade$={open} />
     );
+  if (reading.value && editing.value && reading.value.row.state === "draft")
+    return (
+      <Builder
+        key={reading.value.row.key + reading.value.row.updated_at}
+        detail={reading.value}
+        onCancel$={() => (editing.value = false)}
+        onSaved$={open}
+      />
+    );
   if (reading.value)
     return (
       <Reading
@@ -111,6 +123,7 @@ export default component$(() => {
         now={now.value}
         onBack$={() => open(null)}
         onChanged$={open}
+        onEdit$={() => (editing.value = true)}
       />
     );
 

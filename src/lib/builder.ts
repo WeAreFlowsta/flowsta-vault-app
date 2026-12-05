@@ -1,0 +1,295 @@
+/**
+ * The builder's own picture of a draft agreement, and the way to and from
+ * the document in the public format. The builder edits the parts it knows;
+ * everything else in a document is carried through untouched, so a draft a
+ * program wrote loses nothing by being opened here.
+ */
+
+export type PersonRow =
+  | { role: string; kind: "person"; who: string; wrapped?: boolean }
+  | { role: string; kind: "open"; who: string }
+  /** A party the builder does not edit (a team): kept as written. */
+  | { role: string; kind: "other"; who: Json };
+
+export type Section =
+  | { kind: "words"; heading: string; text: string }
+  | { kind: "dates"; from: DateField; until: DateField }
+  | { kind: "review"; everyDays: string }
+  | { kind: "ending"; who: string[]; noticeDays: string; needed: Json | undefined }
+  /** A section the builder does not edit yet: kept as written. */
+  | { kind: "other"; block: { [member: string]: Json } };
+
+/** A date as the person picks it, and the moment it came from if unchanged. */
+export interface DateField {
+  date: string;
+  moment: string | null;
+}
+
+export interface Draft {
+  title: string;
+  /** "sealed" (the default), "none" or "open". */
+  public: "sealed" | "none" | "open";
+  /** Which wins if the words and the rules disagree. */
+  wins: "words" | "rules";
+  people: PersonRow[];
+  sections: Section[];
+}
+
+import type { Json } from "./agreements";
+
+type Doc = { [member: string]: Json };
+
+const isObject = (v: unknown): v is { [member: string]: Json } =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const text = (v: unknown): string => (typeof v === "string" ? v : "");
+
+const dateOf = (v: unknown): DateField => {
+  const moment = typeof v === "string" ? v : null;
+  return { date: moment ? moment.slice(0, 10) : "", moment };
+};
+
+/** The offset of the person's own clock on that day, as "+02:00". */
+export function offsetOn(date: string, time: string): string {
+  const minutes = -new Date(`${date}T${time}`).getTimezoneOffset();
+  if (!Number.isFinite(minutes) || minutes === 0) return "Z";
+  const sign = minutes < 0 ? "-" : "+";
+  const abs = Math.abs(minutes);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${sign}${two(Math.floor(abs / 60))}:${two(abs % 60)}`;
+}
+
+/** The moment a picked date stands for: the start of the day, or its end. */
+export function momentOf(field: DateField, end: boolean): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(field.date)) return null;
+  if (field.moment && field.moment.slice(0, 10) === field.date)
+    return field.moment;
+  const time = end ? "23:59:59" : "00:00:00";
+  return `${field.date}T${time}${offsetOn(field.date, time)}`;
+}
+
+/** A role's name as the format takes it: "The Client" becomes "the_client". */
+export function roleName(typed: string): string {
+  const name = typed
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .replace(/^[0-9]+/, "")
+    .slice(0, 40);
+  return name;
+}
+
+export function fromDocument(document: unknown): Draft {
+  const doc: Doc = isObject(document) ? document : {};
+  const blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
+  const people: PersonRow[] = [];
+  const sections: Section[] = [];
+  for (const block of blocks) {
+    if (!isObject(block)) continue;
+    switch (block.block) {
+      case "parties": {
+        const roles = isObject(block.roles) ? block.roles : {};
+        for (const [role, holders] of Object.entries(roles)) {
+          for (const holder of Array.isArray(holders) ? holders : []) {
+            if (typeof holder === "string")
+              people.push({ role, kind: "person", who: holder });
+            else if (isObject(holder) && typeof holder.person === "string")
+              people.push({
+                role,
+                kind: "person",
+                who: holder.person,
+                wrapped: true,
+              });
+            else if (isObject(holder) && typeof holder.open === "string")
+              people.push({ role, kind: "open", who: holder.open });
+            else people.push({ role, kind: "other", who: holder });
+          }
+        }
+        break;
+      }
+      case "clause":
+        sections.push({
+          kind: "words",
+          heading: text(block.heading),
+          text: text(block.text),
+        });
+        break;
+      case "dates":
+        sections.push({
+          kind: "dates",
+          from: dateOf(block.from),
+          until: dateOf(block.until),
+        });
+        break;
+      case "review":
+        sections.push({
+          kind: "review",
+          everyDays: String(block.every_days ?? ""),
+        });
+        break;
+      case "ending":
+        sections.push({
+          kind: "ending",
+          who: Array.isArray(block.who)
+            ? block.who.filter((w): w is string => typeof w === "string")
+            : [],
+          noticeDays: String(block.notice_days ?? "0"),
+          needed: block.needed,
+        });
+        break;
+      default:
+        sections.push({ kind: "other", block });
+    }
+  }
+  return {
+    title: text(doc.title),
+    public: doc.public === "none" || doc.public === "open" ? doc.public : "sealed",
+    wins: doc.if_words_and_rules_disagree === "rules" ? "rules" : "words",
+    people,
+    sections,
+  };
+}
+
+const whole = (typed: string): number | null =>
+  /^\d{1,5}$/.test(typed.trim()) ? Number(typed.trim()) : null;
+
+const RULES = ["dates", "review", "ending", "ais", "witnesses", "changing"];
+
+/** True when what the draft will write has both words and rules, so it must say which wins. */
+export const needsWins = (draft: Draft): boolean => {
+  const kinds = sectionBlocks(draft, rolesOf(draft)).map((b) => String(b.block));
+  return (
+    kinds.some((k) => RULES.includes(k)) &&
+    kinds.some((k) => !RULES.includes(k))
+  );
+};
+
+/** The blocks the draft's sections write; an empty section writes nothing. */
+function sectionBlocks(draft: Draft, roles: string[]): { [member: string]: Json }[] {
+  const blocks: { [member: string]: Json }[] = [];
+  for (const s of draft.sections) {
+    switch (s.kind) {
+      case "words": {
+        if (!s.text.trim()) break;
+        const clause: { [member: string]: Json } = { block: "clause" };
+        if (s.heading.trim()) clause.heading = s.heading.trim();
+        clause.text = s.text.trim();
+        blocks.push(clause);
+        break;
+      }
+      case "dates": {
+        const dates: { [member: string]: Json } = { block: "dates" };
+        const from = momentOf(s.from, false);
+        const until = momentOf(s.until, true);
+        if (from) dates.from = from;
+        if (until) dates.until = until;
+        if (from || until) blocks.push(dates);
+        break;
+      }
+      case "review": {
+        const days = whole(s.everyDays);
+        if (days !== null) blocks.push({ block: "review", every_days: days });
+        break;
+      }
+      case "ending": {
+        const who = s.who.map(roleName).filter((r) => roles.includes(r));
+        if (who.length === 0) break;
+        const ending: { [member: string]: Json } = { block: "ending", who };
+        if (s.needed !== undefined) ending.needed = s.needed;
+        ending.notice_days = whole(s.noticeDays) ?? 0;
+        blocks.push(ending);
+        break;
+      }
+      case "other":
+        blocks.push(s.block);
+    }
+  }
+  return blocks;
+}
+
+/**
+ * The document for a draft. `base` is the document it was opened from:
+ * members the builder does not show (who made it, attachments, a cover)
+ * are kept, and so is the order of signing if the parties block had one.
+ */
+export function toDocument(draft: Draft, base: unknown): Doc {
+  const kept: Doc = isObject(base) ? { ...base } : {};
+  const oldParties = (Array.isArray(kept.blocks) ? kept.blocks : []).find(
+    (b) => isObject(b) && b.block === "parties",
+  ) as { [member: string]: Json } | undefined;
+
+  const roles: { [role: string]: Json[] } = {};
+  for (const row of draft.people) {
+    const role = roleName(row.role);
+    if (!role) continue;
+    const holder =
+      row.kind === "person"
+        ? row.wrapped
+          ? { person: row.who.trim() }
+          : row.who.trim()
+        : row.kind === "open"
+          ? { open: row.who.trim() || "The other party" }
+          : row.who;
+    if (row.kind === "person" && !row.who.trim()) continue;
+    (roles[role] ??= []).push(holder);
+  }
+  const blocks: { [member: string]: Json }[] = [];
+  if (Object.keys(roles).length > 0) {
+    const parties: { [member: string]: Json } = { block: "parties", roles };
+    const order = oldParties?.signing_order;
+    if (Array.isArray(order) && order.every((r) => typeof r === "string" && r in roles))
+      parties.signing_order = order;
+    blocks.push(parties);
+  }
+  blocks.push(...sectionBlocks(draft, Object.keys(roles)));
+  kept.format = "flowsta.agreement.v1";
+  kept.title = draft.title.trim();
+  kept.blocks = blocks;
+  if (draft.public === "sealed") delete kept.public;
+  else kept.public = draft.public;
+  if (needsWins(draft)) kept.if_words_and_rules_disagree = draft.wins;
+  else delete kept.if_words_and_rules_disagree;
+  return kept;
+}
+
+/** The roles of a draft, once each, in the order the people are listed. */
+export function rolesOf(draft: Draft): string[] {
+  const found: string[] = [];
+  for (const row of draft.people) {
+    const role = roleName(row.role);
+    if (role && !found.includes(role)) found.push(role);
+  }
+  return found;
+}
+
+/** A section moved one place up or down. */
+export function moved<T>(list: T[], index: number, by: -1 | 1): T[] {
+  const to = index + by;
+  if (to < 0 || to >= list.length) return list;
+  const next = [...list];
+  [next[index], next[to]] = [next[to], next[index]];
+  return next;
+}
+
+export const SECTION_NAMES: Record<Section["kind"], string> = {
+  words: "Words",
+  dates: "Dates",
+  review: "A review",
+  ending: "Ending it",
+  other: "Another section",
+};
+
+/** A new, empty section of a kind. */
+export function newSection(kind: "words" | "dates" | "review" | "ending", draft: Draft): Section {
+  switch (kind) {
+    case "words":
+      return { kind, heading: "", text: "" };
+    case "dates":
+      return { kind, from: { date: "", moment: null }, until: { date: "", moment: null } };
+    case "review":
+      return { kind, everyDays: "365" };
+    case "ending":
+      return { kind, who: rolesOf(draft), noticeDays: "30", needed: undefined };
+  }
+}

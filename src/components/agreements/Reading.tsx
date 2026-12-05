@@ -41,7 +41,8 @@ export const Reading = component$<{
   now: number;
   onBack$: QRL<() => void>;
   onChanged$: QRL<(key: string | null) => void>;
-}>(({ detail, now, onBack$, onChanged$ }) => {
+  onEdit$: QRL<() => void>;
+}>(({ detail, now, onBack$, onChanged$, onEdit$ }) => {
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
   const missing = useSignal<Problem[]>([]);
@@ -377,6 +378,13 @@ export const Reading = component$<{
               data-testid="agreement-delete-draft"
             >
               Delete draft
+            </Button>
+            <Button
+              disabled={busy.value}
+              onClick$={onEdit$}
+              data-testid="agreement-edit-draft"
+            >
+              Edit
             </Button>
             <Button
               disabled={busy.value || !checked.ok}

@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { fromDocument, moved, momentOf, needsWins, newSection, roleName, rolesOf, toDocument } from "./builder";
+
+const ME = "did:flowsta:uhCAkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const DANA = "did:flowsta:uhCAkBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+
+const document = () => ({
+  format: "flowsta.agreement.v1",
+  title: "Freelance web design",
+  made_by: ME,
+  attachments: [{ name: "brief.pdf", sha256: "a".repeat(64) }],
+  if_words_and_rules_disagree: "rules",
+  blocks: [
+    { block: "parties", roles: { client: [ME], contractor: [{ person: DANA }], helper: [{ open: "A designer" }], backer: [{ team: "b".repeat(64) }] }, signing_order: ["client", "contractor"] },
+    { block: "clause", heading: "The work", text: "Dana delivers the site design." },
+    { block: "dates", from: "2027-01-10T09:00:00+02:00", until: "2027-06-30T17:00:00+02:00" },
+    { block: "review", every_days: 90 },
+    { block: "ending", who: ["client", "contractor"], needed: 1, notice_days: 14 },
+    { block: "ais", named: [{ name: "Scribe", answers_to: ME, may: "Draft the weekly notes.", until: "2027-06-30T17:00:00Z" }] },
+    { block: "payment", text: "Paid in three parts." },
+  ],
+});
+
+test("a document opened in the builder and saved untouched is the same document", () => {
+  const doc = document();
+  assert.deepEqual(toDocument(fromDocument(doc), doc), doc);
+});
+
+test("the builder shows people, words and rules, and carries the rest through", () => {
+  const draft = fromDocument(document());
+  assert.equal(draft.title, "Freelance web design");
+  assert.equal(draft.public, "sealed");
+  assert.equal(draft.wins, "rules");
+  assert.deepEqual(draft.people.map((p) => [p.role, p.kind]), [["client", "person"], ["contractor", "person"], ["helper", "open"], ["backer", "other"]]);
+  assert.deepEqual(draft.sections.map((s) => s.kind), ["words", "dates", "review", "ending", "other", "other"]);
+  assert.deepEqual(rolesOf(draft), ["client", "contractor", "helper", "backer"]);
+});
+
+test("an edit changes what it touches and nothing else", () => {
+  const doc = document();
+  const draft = fromDocument(doc);
+  draft.title = "  Web design, phase two ";
+  draft.public = "none";
+  const words = draft.sections[0];
+  if (words.kind === "words") words.text = "Dana delivers it in three stages.";
+  const dates = draft.sections[1];
+  if (dates.kind === "dates") dates.until = { ...dates.until, date: "2027-07-31" };
+  const out = toDocument(draft, doc) as any;
+  assert.equal(out.title, "Web design, phase two");
+  assert.equal(out.public, "none");
+  assert.equal(out.made_by, ME);
+  assert.deepEqual(out.attachments, doc.attachments);
+  assert.equal(out.blocks[1].text, "Dana delivers it in three stages.");
+  assert.equal(out.blocks[2].from, "2027-01-10T09:00:00+02:00", "a date left alone keeps its moment");
+  assert.match(out.blocks[2].until, /^2027-07-31T23:59:59(Z|[+-]\d\d:\d\d)$/, "a date picked ends with its day");
+  assert.deepEqual(out.blocks[5], doc.blocks[5]);
+});
+
+test("what is left empty is left out, and an ending names only roles that exist", () => {
+  const draft = fromDocument({ title: "A loan", blocks: [] });
+  draft.people = [
+    { role: "Lender", kind: "person", who: ME },
+    { role: "The Borrower!", kind: "open", who: "" },
+    { role: "", kind: "person", who: DANA },
+    { role: "witness", kind: "person", who: "  " },
+  ];
+  draft.sections = [newSection("words", draft), newSection("dates", draft), { kind: "review", everyDays: "soon" }, { kind: "ending", who: ["lender", "nobody"], noticeDays: "", needed: undefined }];
+  const out = toDocument(draft, {}) as any;
+  assert.deepEqual(out.blocks, [
+    { block: "parties", roles: { lender: [ME], the_borrower: [{ open: "The other party" }] } },
+    { block: "ending", who: ["lender"], notice_days: 0 },
+  ]);
+  assert.equal(out.format, "flowsta.agreement.v1");
+  assert.equal("if_words_and_rules_disagree" in out, false, "rules alone: nothing to disagree with");
+  assert.equal("public" in out, false, "sealed is the default and is not written");
+});
+
+test("a draft with words and rules says which wins", () => {
+  const draft = fromDocument({ title: "x", blocks: [{ block: "parties", roles: { a: [ME] } }] });
+  assert.equal(needsWins(draft), false);
+  draft.sections = [{ kind: "words", heading: "", text: "Something." }];
+  assert.equal(needsWins(draft), false);
+  draft.sections.push({ kind: "review", everyDays: "30" });
+  assert.equal(needsWins(draft), true);
+  assert.equal((toDocument(draft, {}) as any).if_words_and_rules_disagree, "words");
+  draft.wins = "rules";
+  assert.equal((toDocument(draft, {}) as any).if_words_and_rules_disagree, "rules");
+});
+
+test("a role's name is put in the format's form", () => {
+  assert.equal(roleName("The Client"), "the_client");
+  assert.equal(roleName("  2nd  signer "), "nd_signer");
+  assert.equal(roleName("contractor"), "contractor");
+  assert.equal(roleName("!!!"), "");
+  assert.equal(roleName("a".repeat(60)).length, 40);
+});
+
+test("a section moves one place and stops at the ends", () => {
+  assert.deepEqual(moved(["a", "b", "c"], 0, 1), ["b", "a", "c"]);
+  assert.deepEqual(moved(["a", "b", "c"], 2, -1), ["a", "c", "b"]);
+  assert.deepEqual(moved(["a", "b", "c"], 0, -1), ["a", "b", "c"]);
+  assert.deepEqual(moved(["a", "b", "c"], 2, 1), ["a", "b", "c"]);
+});
+
+test("a date that is not a date is no moment", () => {
+  assert.equal(momentOf({ date: "", moment: null }, false), null);
+  assert.equal(momentOf({ date: "next week", moment: null }, false), null);
+  assert.match(momentOf({ date: "2027-03-01", moment: null }, false)!, /^2027-03-01T00:00:00(Z|[+-]\d\d:\d\d)$/);
+});

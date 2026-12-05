@@ -70,9 +70,18 @@ export interface Summary {
   notes: string[];
 }
 
+/** Any JSON value: a document as it was written. */
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | Json[]
+  | { [member: string]: Json };
+
 export interface Detail {
   row: AgreementRow;
-  document: unknown;
+  document: Json;
   checked: CheckedText;
   came: "here" | "program" | "file" | "delivered";
   /** Where my seal of it stands, once it is in force. */
