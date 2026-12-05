@@ -1047,13 +1047,13 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
   const circleLabels = FLOW_LABELS[flow.value];
 
   return (
-    <div class="flex min-h-screen items-center justify-center bg-gray-900 p-8">
+    <div class="v-page flex min-h-screen items-center justify-center p-8">
       <div class="w-full max-w-lg">
         {/* Logo + VAULT badge */}
         <div class="mb-6 flex items-center justify-center">
-          <img src="/logo-dark.svg" alt="Flowsta" class="h-10" />
-          <div class="ml-2 rounded-md bg-white px-2 py-0.5 flex items-center justify-center">
-            <span class="text-xs font-bold tracking-wider text-gray-900">
+          <img src="/logo-symbol.svg" alt="Flowsta" width={44} height={44} class="h-11 w-11" />
+          <div class="ml-3 flex items-center justify-center rounded-full border border-control-line px-2.5 py-0.5">
+            <span class="text-xs font-bold tracking-[0.12em] text-fg-2">
               VAULT
             </span>
           </div>
@@ -1066,12 +1066,12 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               <div class="flex flex-col items-center gap-1">
                 <div
                   class={[
-                    "flex h-8 w-8 items-center justify-center rounded-full text-sm font-semibold transition-colors",
+                    "flex h-8 w-8 items-center justify-center rounded-full border text-sm font-bold transition-colors",
                     currentCircle === i
-                      ? "bg-sky-500 text-white"
+                      ? "border-transparent bg-accent text-on-accent"
                       : currentCircle > i
-                        ? "bg-green-600 text-white"
-                        : "bg-gray-700 text-gray-400",
+                        ? "border-ok-line bg-ok-soft text-ok"
+                        : "border-inset-line bg-inset text-fg-2",
                   ].join(" ")}
                 >
                   {currentCircle > i ? (
@@ -1082,17 +1082,17 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                     i + 1
                   )}
                 </div>
-                <span class="text-[10px] text-gray-500">{label}</span>
+                <span class="text-[10px] text-fg-2">{label}</span>
               </div>
-              {i < 2 && <div class="mb-4 h-px w-8 bg-gray-700" />}
+              {i < 2 && <div class="mb-4 h-px w-8 bg-track" />}
             </div>
           ))}
         </div>
 
         {/* ── Step 0: Choose path ── */}
         {step.value === "choose" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 data-testid="wizard-welcome" class="mb-6 text-2xl font-bold text-white">{props.mode === "add" ? "Add another identity" : "Welcome to Flowsta Vault"}</h2>
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 data-testid="wizard-welcome" class="mb-6 text-2xl font-bold text-fg">{props.mode === "add" ? "Add another identity" : "Welcome to Flowsta Vault"}</h2>
 
             <div class="flex flex-col gap-3">
               <GlassButton testId="wizard-create" onClick$={() => { error.value = ""; flow.value = "create"; step.value = "create-form"; }}>
@@ -1103,7 +1103,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </GlassButton>
             </div>
 
-            <p class="mt-4 text-sm text-gray-400">
+            <p class="mt-4 text-sm text-fg-2">
               {props.mode === "add"
                 ? "A second identity gets its own keys, records and apps on this device. One is unlocked at a time; you choose which at unlock."
                 : "Your identity is created here and lives on your own device, never on a server. Nobody else, including Flowsta, can sign in as you."}
@@ -1123,11 +1123,11 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                 them as a plain link so the choice above stays a choice of
                 two. Same shape carries to a phone screen. */}
             {props.mode !== "add" && (
-            <div class="mt-6 border-t border-gray-700 pt-4 text-sm text-gray-400">
+            <div class="mt-6 border-t border-line pt-4 text-sm text-fg-2">
               Created your Flowsta account on flowsta.com before July 2026?{" "}
               <button
                 type="button"
-                class="text-amber-300 underline decoration-amber-300/40 underline-offset-2 hover:text-amber-200"
+                class="text-link underline underline-offset-2 hover:text-link-hover"
                 onClick$={() => { error.value = ""; flow.value = "move"; step.value = "signin"; }}
                 >
                 Move it into this Vault
@@ -1139,22 +1139,22 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── An identity that already exists: two ways in, same result ── */}
         {step.value === "existing" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="text-2xl font-bold text-white">Set up this device</h2>
-            <p class="mb-6 text-sm text-gray-400">with your Flowsta identity</p>
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="text-2xl font-bold text-fg">Set up this device</h2>
+            <p class="mb-6 text-sm text-fg-2">with your Flowsta identity</p>
 
             <div class="flex flex-col gap-4">
               <div>
                 <GlassButton class="w-full" onClick$={() => { error.value = ""; flow.value = "restore"; step.value = "restore-phrase"; }}>
                   Use my recovery phrase
                 </GlassButton>
-                <p class="mt-1 text-center text-xs text-gray-400">Your 24 words</p>
+                <p class="mt-1 text-center text-xs text-fg-2">Your 24 words</p>
               </div>
               <div>
                 <GlassButton class="w-full" variant="secondary" onClick$={() => { error.value = ""; flow.value = "pair"; step.value = "pair-password"; }}>
                   Use another device
                 </GlassButton>
-                <p class="mt-1 text-center text-xs text-gray-400">One that already has your Vault</p>
+                <p class="mt-1 text-center text-xs text-fg-2">One that already has your Vault</p>
               </div>
             </div>
 
@@ -1167,12 +1167,12 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         )}
 
         {step.value === "pair-password" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">Choose a password for this Vault</h2>
-            <p class="mb-4 text-sm text-gray-400">It unlocks your Vault on this device.</p>
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">Choose a password for this Vault</h2>
+            <p class="mb-4 text-sm text-fg-2">It unlocks your Vault on this device.</p>
 
             <div class="mb-4">
-              <label class="mb-1 block text-xs font-medium text-gray-400">Password for this Vault</label>
+              <label class="mb-1 block text-xs font-medium text-fg-2">Password for this Vault</label>
               <PasswordField
                 class="mb-2"
                 placeholder="At least 10 characters"
@@ -1183,7 +1183,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               <PasswordStrength password={pairPassword.value} />
             </div>
             <div class="mb-4">
-              <label class="mb-1 block text-xs font-medium text-gray-400">Confirm password</label>
+              <label class="mb-1 block text-xs font-medium text-fg-2">Confirm password</label>
               <PasswordField
                 placeholder="Repeat your password"
                 autocomplete="new-password"
@@ -1192,7 +1192,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               />
             </div>
 
-            {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
+            {error.value && <p class="mb-4 text-sm text-bad">{error.value}</p>}
 
             <div class="flex justify-between">
               <GlassButton variant="secondary" onClick$={() => { error.value = ""; step.value = "existing"; }}>
@@ -1209,20 +1209,20 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         )}
 
         {step.value === "pair-code" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-3 text-2xl font-bold text-white">Type this code on your other device</h2>
-            <ol class="mb-6 list-decimal space-y-1 pl-5 text-sm text-gray-300">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-3 text-2xl font-bold text-fg">Type this code on your other device</h2>
+            <ol class="mb-6 list-decimal space-y-1 pl-5 text-sm text-fg">
               <li>Open Flowsta Vault on the device that already has your identity.</li>
-              <li>Go to <span class="text-white">Settings</span>, then the <span class="text-white">Devices</span> tab.</li>
-              <li>Choose <span class="text-white">Add a device</span> and type this code.</li>
+              <li>Go to <span class="font-bold text-fg">Settings</span>, then the <span class="font-bold text-fg">Devices</span> tab.</li>
+              <li>Choose <span class="font-bold text-fg">Add a device</span> and type this code.</li>
             </ol>
 
             {pairCode.value ? (
               <>
-                <p class="mb-4 select-all rounded-lg bg-gray-900 py-5 text-center font-mono text-3xl tracking-widest text-white">
+                <p class="mb-4 select-all rounded-[18px] border border-inset-line bg-inset py-5 text-center font-mono text-3xl tracking-widest text-fg">
                   {pairCode.value}
                 </p>
-                <p class="mb-6 flex items-center justify-center gap-2 text-sm text-sky-300">
+                <p class="mb-6 flex items-center justify-center gap-2 text-sm text-fg-2">
                   <svg class="h-4 w-4 shrink-0 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
                     <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
@@ -1231,7 +1231,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                 </p>
               </>
             ) : (
-              <p class="mb-6 text-sm text-red-400">{error.value}</p>
+              <p class="mb-6 text-sm text-bad">{error.value}</p>
             )}
 
             <div class="flex justify-between">
@@ -1249,36 +1249,36 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Create 1: Account details (B2/B3) ── */}
         {step.value === "create-form" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">Your details</h2>
-            <p class="mb-6 text-sm text-gray-400">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">Your details</h2>
+            <p class="mb-6 text-sm text-fg-2">
               Your keys are made on this device and never leave it. Flowsta
               receives only your public key and email.
             </p>
 
             <form preventdefault:submit onSubmit$={handleCreateForm}>
               <div class="mb-4">
-                <label class="mb-1 block text-xs font-medium text-gray-400">Email</label>
+                <label class="mb-1 block text-xs font-medium text-fg-2">Email</label>
                 <input
                   type="email"
                   name="email"
                   autocomplete="email"
-                  class="w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-3 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  class="w-full v-focus min-h-12 rounded-full border border-control-line bg-field px-[18px] py-3 text-sm text-fg placeholder:text-fg-2"
                   placeholder="you@example.com"
                   value={createEmail.value}
                   data-testid="create-email"
                   autoFocus
                   onInput$={(e) => { createEmail.value = (e.target as HTMLInputElement).value; error.value = ""; }}
                 />
-                <p class="mt-1 text-xs text-gray-400">Used to verify your Flowsta identity and for notices about it - and shared with apps only when you choose to.</p>
+                <p class="mt-1 text-xs text-fg-2">Used to verify your Flowsta identity and for notices about it - and shared with apps only when you choose to.</p>
               </div>
 
               <div class="mb-4">
-                <label class="mb-1 block text-xs font-medium text-gray-400">Confirm email</label>
+                <label class="mb-1 block text-xs font-medium text-fg-2">Confirm email</label>
                 <input
                   type="email"
                   autocomplete="off"
-                  class="w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-3 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  class="w-full v-focus min-h-12 rounded-full border border-control-line bg-field px-[18px] py-3 text-sm text-fg placeholder:text-fg-2"
                   placeholder="Repeat your email"
                   value={createEmail2.value}
                   data-testid="create-email2"
@@ -1288,10 +1288,10 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </div>
 
               <div class="mb-4">
-                <label class="mb-1 block text-xs font-medium text-gray-400">Display name (optional)</label>
+                <label class="mb-1 block text-xs font-medium text-fg-2">Display name (optional)</label>
                 <input
                   type="text"
-                  class="w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-3 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  class="w-full v-focus min-h-12 rounded-full border border-control-line bg-field px-[18px] py-3 text-sm text-fg placeholder:text-fg-2"
                   placeholder="How you appear to others"
                   value={createDisplayName.value}
                   data-testid="create-name"
@@ -1300,7 +1300,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </div>
 
               <div class="mb-4">
-                <label class="mb-1 block text-xs font-medium text-gray-400">Password for this Vault</label>
+                <label class="mb-1 block text-xs font-medium text-fg-2">Password for this Vault</label>
                 <PasswordField
                   class="mb-2"
                   placeholder="At least 10 characters"
@@ -1313,7 +1313,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </div>
 
               <div class="mb-4">
-                <label class="mb-1 block text-xs font-medium text-gray-400">Confirm password</label>
+                <label class="mb-1 block text-xs font-medium text-fg-2">Confirm password</label>
                 <PasswordField
                   placeholder="Repeat your password"
                   autocomplete="new-password"
@@ -1321,12 +1321,12 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                   testId="create-password2"
                   onInput$={(v) => { createPassword2.value = v; error.value = ""; }}
                 />
-                <p class="mt-1 text-xs text-gray-400">
+                <p class="mt-1 text-xs text-fg-2">
                   You use this password to unlock your Vault on this device.
                 </p>
               </div>
 
-              {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
+              {error.value && <p class="mb-4 text-sm text-bad">{error.value}</p>}
 
               <div class="flex justify-between">
                 <GlassButton variant="secondary" onClick$={() => { error.value = ""; step.value = "choose"; }}>
@@ -1346,16 +1346,16 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Create 2: Recovery phrase (B4) ── */}
         {step.value === "create-phrase" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">{phraseSaved.value ? "Check your recovery phrase" : "Write down your recovery phrase"}</h2>
-            <p class="mb-2 text-sm text-gray-400">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">{phraseSaved.value ? "Check your recovery phrase" : "Write down your recovery phrase"}</h2>
+            <p class="mb-2 text-sm text-fg-2">
             These 24 words let you bring your identity to another device, or get it back on this device if it's deleted.
             </p>
-            <p class="mb-4 text-sm text-gray-400">
+            <p class="mb-4 text-sm text-fg-2">
             Write them down and keep them somewhere safe - please don't keep them only on this device in case it's lost or deleted.
             </p>
-            <div class="mb-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
-              <p class="text-xs text-amber-300">
+            <div class="mb-4 rounded-[18px] border border-warn-line bg-warn-soft p-3">
+              <p class="text-xs text-fg">
                 Flowsta never sees this phrase and <strong>cannot recover it for you</strong>.
                 Without it, your identity cannot be accessed or restored again.
               </p>
@@ -1363,11 +1363,11 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
             {!phraseSaved.value && (
             <>
-            <div class="mb-4 grid grid-cols-3 gap-2 rounded-md bg-gray-900 p-4">
+            <div class="mb-4 grid grid-cols-3 gap-2 rounded-[18px] border border-inset-line bg-inset p-4">
               {newMnemonic.value.split(" ").map((word, i) => (
                 <div key={i} class="flex items-baseline gap-1.5">
-                  <span class="w-5 text-right font-mono text-[10px] text-gray-500">{i + 1}.</span>
-                  <span data-testid="phrase-word" class="font-mono text-sm text-white">{word}</span>
+                  <span class="w-5 text-right font-mono text-[10px] text-fg-2">{i + 1}.</span>
+                  <span data-testid="phrase-word" class="font-mono text-sm text-fg">{word}</span>
                 </div>
               ))}
             </div>
@@ -1377,7 +1377,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
             <div class="mb-4 flex items-center gap-3">
               <button
                 type="button"
-                class="text-xs text-amber-400 hover:text-amber-300 transition-colors"
+                class="text-xs text-link hover:text-link-hover transition-colors"
                 onClick$={async () => {
                   try {
                     await navigator.clipboard.writeText(newMnemonic.value);
@@ -1392,12 +1392,12 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </button>
               <button
                 type="button"
-                class="text-xs text-amber-400 hover:text-amber-300 transition-colors"
+                class="text-xs text-link hover:text-link-hover transition-colors"
                 onClick$={downloadPhrase}
               >
                 {downloaded.value ? "Downloaded ✓" : "Download as file"}
               </button>
-              <span class="text-[10px] text-gray-500">
+              <span class="text-[10px] text-fg-2">
                 Paste into a password manager. Clear your clipboard afterward.
               </span>
             </div>
@@ -1410,17 +1410,17 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </GlassButton>
             ) : (
               <div>
-                <p class="mb-3 text-sm text-gray-400">
+                <p class="mb-3 text-sm text-fg-2">
                   Type these words from what you wrote down:
                 </p>
                 <div class="mb-4 flex flex-col gap-3">
                   {verifyIndices.value.map((i) => (
                     <div key={i} class="flex items-center gap-3">
-                      <span class="w-20 text-xs text-gray-400">Word #{i + 1}</span>
+                      <span class="w-20 text-xs text-fg-2">Word #{i + 1}</span>
                       <input
                         type="text"
                         autoComplete="off"
-                        class="flex-1 rounded-md border border-gray-600 bg-gray-900 px-3 py-2 text-sm font-mono text-white focus:border-amber-400 focus:outline-none"
+                        class="flex-1 v-focus rounded-full border border-control-line bg-field px-4 py-2 text-sm font-mono text-fg"
                         value={verifyWords[i] ?? ""}
                         data-testid="verify-word"
                         data-word={i}
@@ -1430,7 +1430,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                   ))}
                 </div>
 
-                {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
+                {error.value && <p class="mb-4 text-sm text-bad">{error.value}</p>}
 
                 <div class="flex justify-between">
                   <GlassButton variant="secondary" onClick$={() => { phraseSaved.value = false; error.value = ""; }}>
@@ -1448,21 +1448,21 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
             )}
 
             {error.value && !phraseSaved.value && (
-              <p class="mt-4 text-sm text-red-400">{error.value}</p>
+              <p class="mt-4 text-sm text-bad">{error.value}</p>
             )}
           </div>
         )}
 
         {/* ── Restore from phrase (B6) ── */}
         {step.value === "restore-phrase" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">{props.mode === "add" ? "Add an identity with its recovery phrase" : "Restore with your recovery phrase"}</h2>
-            <p class="mb-4 text-sm text-gray-400">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">{props.mode === "add" ? "Add an identity with its recovery phrase" : "Restore with your recovery phrase"}</h2>
+            <p class="mb-4 text-sm text-fg-2">
             Enter your 24 words. They set up your identity on this device; your username, records and signatures return from the network. Then choose a password for this Vault.
             </p>
 
             <textarea
-              class="mb-4 w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-3 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400 resize-none"
+              class="mb-4 w-full v-focus rounded-[18px] border border-control-line bg-field px-4 py-3 text-sm text-fg placeholder:text-fg-2 resize-none"
               rows={4}
               placeholder="word1 word2 word3 ... word24"
               value={mnemonic.value}
@@ -1470,7 +1470,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
             />
 
             <div class="mb-4">
-              <label class="mb-1 block text-xs font-medium text-gray-400">Password for this Vault</label>
+              <label class="mb-1 block text-xs font-medium text-fg-2">Password for this Vault</label>
               <PasswordField
                 class="mb-2"
                 placeholder="At least 10 characters"
@@ -1481,7 +1481,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               <PasswordStrength password={restorePassword.value} />
             </div>
             <div class="mb-4">
-              <label class="mb-1 block text-xs font-medium text-gray-400">Confirm password</label>
+              <label class="mb-1 block text-xs font-medium text-fg-2">Confirm password</label>
               <PasswordField
                 placeholder="Repeat your password"
                 autocomplete="new-password"
@@ -1490,17 +1490,17 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               />
             </div>
 
-            {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
+            {error.value && <p class="mb-4 text-sm text-bad">{error.value}</p>}
 
             {/* Phrase-first upgrade: no Vault identity for this phrase, but
                 it may be a flowsta.com account's recovery phrase - the
                 phrase alone proves ownership and starts the upgrade. */}
             {phraseUpgradeOffer.value && (
-              <div class="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4">
-                <p class="mb-1 text-sm font-semibold text-white">
+              <div class="mb-4 rounded-[18px] border border-warn-line bg-warn-soft p-4">
+                <p class="mb-1 text-sm font-semibold text-fg">
                   These words belong to a flowsta.com account
                 </p>
-                <p class="mb-3 text-xs text-gray-300">
+                <p class="mb-3 text-xs text-fg">
                   That account was made before the Vault. It can move into
                   this Vault now, and your identity and signatures come with it.
                 </p>
@@ -1530,22 +1530,22 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Step 1: Sign In ── */}
         {step.value === "signin" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">
               Sign in to your flowsta.com account
               </h2>
-              <p class="mb-6 text-sm text-gray-400">
+              <p class="mb-6 text-sm text-fg-2">
               Your account moves into this Vault. Afterward you sign in everywhere by approving here.
               </p>
 
             <form preventdefault:submit onSubmit$={handleSignIn}>
               <div class="mb-4">
-                <label class="mb-1 block text-xs font-medium text-gray-400">
+                <label class="mb-1 block text-xs font-medium text-fg-2">
                   Email or username
                   </label>
                 <input
                   type="text"
-                  class="w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-3 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  class="w-full v-focus min-h-12 rounded-full border border-control-line bg-field px-[18px] py-3 text-sm text-fg placeholder:text-fg-2"
                   placeholder="you@example.com"
                   value={email.value}
                   autoFocus
@@ -1557,7 +1557,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </div>
 
               <div class="mb-4">
-                <label class="mb-1 block text-xs font-medium text-gray-400">
+                <label class="mb-1 block text-xs font-medium text-fg-2">
                   Password
                 </label>
                 <PasswordField
@@ -1571,19 +1571,19 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                 />
               </div>
 
-              <p class="mb-4 text-xs text-gray-500">
+              <p class="mb-4 text-xs text-fg-2">
                 This password becomes the password for this Vault.
               </p>
 
               {error.value && (
-                <p class="mb-4 text-sm text-red-400">{error.value}</p>
+                <p class="mb-4 text-sm text-bad">{error.value}</p>
               )}
 
               <div class="flex items-center justify-between">
                 <button
                   type="button"
                   onClick$={() => { error.value = ""; step.value = "create-form"; }}
-                  class="text-xs text-amber-400 hover:text-amber-300 transition-colors"
+                  class="text-xs text-link hover:text-link-hover transition-colors"
                 >
                   Don't have an account?
                 </button>
@@ -1601,7 +1601,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
             </form>
 
             <button
-              class="mt-4 text-xs text-gray-500 hover:text-gray-400"
+              class="mt-4 text-xs text-fg-2 hover:text-fg"
               onClick$={() => { error.value = ""; step.value = "choose"; }}
             >
               ← Other options
@@ -1611,11 +1611,11 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Step 1b: 2FA ── */}
         {step.value === "twofa" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">
               Enter your 2FA code
               </h2>
-            <p class="mb-6 text-sm text-gray-400">
+            <p class="mb-6 text-sm text-fg-2">
               Enter the 6-digit code from your authenticator app.
             </p>
 
@@ -1625,7 +1625,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                   type="text"
                   inputMode="numeric"
                   maxLength={6}
-                  class="w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-3 text-center text-lg font-mono tracking-[0.5em] text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  class="w-full v-focus min-h-12 rounded-full border border-control-line bg-field px-4 py-3 text-center text-lg font-mono tracking-[0.5em] text-fg placeholder:text-fg-2"
                   placeholder="000000"
                   value={tfaCode.value}
                   autoFocus
@@ -1637,7 +1637,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </div>
 
               {error.value && (
-                <p class="mb-4 text-sm text-red-400">{error.value}</p>
+                <p class="mb-4 text-sm text-bad">{error.value}</p>
               )}
 
               <div class="flex justify-between">
@@ -1664,19 +1664,19 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Step 2a: No Recovery Phrase ── */}
         {step.value === "no-phrase" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">
               Set up a recovery phrase first
               </h2>
-              <p class="mb-4 text-sm text-gray-400">
+              <p class="mb-4 text-sm text-fg-2">
               Your account has no recovery phrase yet. Create one on flowsta.com, then come back.
               </p>
-            <p class="mb-6 text-sm text-gray-400">
+            <p class="mb-6 text-sm text-fg-2">
               The phrase makes your keys and is the way back in if you ever lose this device.
             </p>
 
             {error.value && (
-              <p class="mb-4 text-sm text-red-400">{error.value}</p>
+              <p class="mb-4 text-sm text-bad">{error.value}</p>
             )}
 
             <div class="flex flex-col gap-3">
@@ -1695,7 +1695,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                 {loading.value ? "Checking..." : "I've set it up - check again"}
               </GlassButton>
               <button
-                class="text-xs text-gray-500 hover:text-gray-400"
+                class="text-xs text-fg-2 hover:text-fg"
                 onClick$={() => {
                   error.value = "";
                   step.value = "signin";
@@ -1709,19 +1709,19 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Step 2b: Recovery Phrase Entry ── */}
         {step.value === "phrase" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">
               Enter your recovery phrase
               </h2>
-              <p class="mb-4 text-sm text-gray-400">
+              <p class="mb-4 text-sm text-fg-2">
               The 24 words you saved on flowsta.com. They prove the account is yours and become its key on this device.
               </p>
-              <p class="mb-4 text-xs text-gray-500">
+              <p class="mb-4 text-xs text-fg-2">
               The words never leave this device.
               </p>
 
             <textarea
-              class="mb-2 w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-3 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400 resize-none"
+              class="mb-2 w-full v-focus rounded-[18px] border border-control-line bg-field px-4 py-3 text-sm text-fg placeholder:text-fg-2 resize-none"
               rows={4}
               placeholder="word1 word2 word3 ... word24"
               value={mnemonic.value}
@@ -1732,12 +1732,12 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               }}
             />
 
-            <p class="mb-4 text-xs text-gray-500">
+            <p class="mb-4 text-xs text-fg-2">
               You can find this in your{" "}
               <button
                 type="button"
                 onClick$={() => open(WEB_PHRASE_URL)}
-                class="text-amber-400 hover:text-amber-300 transition-colors"
+                class="text-link hover:text-link-hover transition-colors"
               >
                 Flowsta web dashboard
               </button>
@@ -1745,7 +1745,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
             </p>
 
             {error.value && (
-              <p class="mb-4 text-sm text-red-400">{error.value}</p>
+              <p class="mb-4 text-sm text-bad">{error.value}</p>
             )}
 
             <div class="flex justify-between">
@@ -1772,18 +1772,18 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Upgrade offer: shown right after a custodial sign-in ── */}
         {step.value === "upgrade-offer" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">Move your account into this Vault</h2>
-            <p class="mb-4 text-sm text-gray-400">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">Move your account into this Vault</h2>
+            <p class="mb-4 text-sm text-fg-2">
             Today your keys and personal data live on Flowsta's servers. After the move they live here, and only you can unlock them.
             </p>
-            <ul class="mb-6 list-disc space-y-1 pl-5 text-xs text-gray-400">
+            <ul class="mb-6 list-disc space-y-1 pl-5 text-xs text-fg-2">
               <li>Your personal data moves into this Vault, encrypted.</li>
               <li>You keep the same identity, username, and signatures.</li>
               <li>You sign in by approving in the Vault instead of typing a password.</li>
             </ul>
 
-            {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
+            {error.value && <p class="mb-4 text-sm text-bad">{error.value}</p>}
 
             <div class="flex flex-col gap-3">
               <GlassButton
@@ -1808,7 +1808,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </GlassButton>
               <button
                 type="button"
-                class="text-xs text-gray-500 transition-colors hover:text-gray-300"
+                class="text-xs text-fg-2 transition-colors hover:text-fg"
                 onClick$={() => {
                   error.value = "";
                   step.value = "signin";
@@ -1818,7 +1818,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </button>
             </div>
 
-            <p class="mt-6 text-xs text-gray-500">
+            <p class="mt-6 text-xs text-fg-2">
               The move takes a few minutes. Only the way you sign in changes.
             </p>
           </div>
@@ -1826,15 +1826,15 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Upgrade: choose how to set up the recovery phrase ── */}
         {step.value === "migrate-choose" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">Do you have your recovery phrase?</h2>
-            <p class="mb-6 text-sm text-gray-400">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">Do you have your recovery phrase?</h2>
+            <p class="mb-6 text-sm text-fg-2">
               It becomes the only key to your account. {hasWebPhrase.value
               ? "Enter the one you saved, or create a new one."
               : "We will create one for you to save."}
             </p>
 
-            {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
+            {error.value && <p class="mb-4 text-sm text-bad">{error.value}</p>}
 
             <div class="flex flex-col gap-3">
               {hasWebPhrase.value && (
@@ -1858,7 +1858,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </GlassButton>
               <button
                 type="button"
-                class="mt-1 text-xs text-gray-500 transition-colors hover:text-gray-300"
+                class="mt-1 text-xs text-fg-2 transition-colors hover:text-fg"
                 onClick$={() => { error.value = ""; step.value = "upgrade-offer"; }}
               >
                 Back
@@ -1866,7 +1866,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
             </div>
 
             {hasWebPhrase.value && (
-              <p class="mt-6 text-xs text-gray-500">
+              <p class="mt-6 text-xs text-fg-2">
                 A new phrase replaces the old one, which stops working.
                 Choose this only if you no longer have it.
               </p>
@@ -1876,13 +1876,13 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Upgrade: enter the existing recovery phrase ── */}
         {step.value === "migrate-phrase" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">Enter your recovery phrase</h2>
-            <p class="mb-4 text-sm text-gray-400">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">Enter your recovery phrase</h2>
+            <p class="mb-4 text-sm text-fg-2">
             Your 24 words become the key to your account in this Vault. They are checked against your account before anything changes.
             </p>
             <textarea
-              class="mb-2 w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-3 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400 resize-none"
+              class="mb-2 w-full v-focus rounded-[18px] border border-control-line bg-field px-4 py-3 text-sm text-fg placeholder:text-fg-2 resize-none"
               rows={4}
               placeholder="word1 word2 word3 ... word24"
               value={mnemonic.value}
@@ -1894,14 +1894,14 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
             <button
               type="button"
-              class="mb-4 text-xs text-amber-400 hover:text-amber-300 transition-colors"
+              class="mb-4 text-xs text-link hover:text-link-hover transition-colors"
               disabled={loading.value}
               onClick$={startMigrationCeremony}
             >
               I lost it - make a new one
             </button>
 
-            {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
+            {error.value && <p class="mb-4 text-sm text-bad">{error.value}</p>}
 
             <div class="flex justify-between">
               <GlassButton
@@ -1922,16 +1922,16 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Upgrade: new-phrase ceremony (no phrase yet / lost phrase) ── */}
         {step.value === "migrate-ceremony" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">{phraseSaved.value ? "Check your recovery phrase" : "Write down your new recovery phrase"}</h2>
-            <p class="mb-2 text-sm text-gray-400">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">{phraseSaved.value ? "Check your recovery phrase" : "Write down your new recovery phrase"}</h2>
+            <p class="mb-2 text-sm text-fg-2">
             These 24 words replace your old recovery phrase. They let you bring your identity to another device, or get it back on this device if it's deleted.
             </p>
-            <p class="mb-4 text-sm text-gray-400">
+            <p class="mb-4 text-sm text-fg-2">
             Write them down and keep them somewhere safe - please don't keep them only on this device in case it's lost or deleted.
             </p>
-            <div class="mb-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
-              <p class="text-xs text-amber-300">
+            <div class="mb-4 rounded-[18px] border border-warn-line bg-warn-soft p-3">
+              <p class="text-xs text-fg">
                 After the move this phrase is the <strong>only</strong> way to
                 recover your identity. Flowsta cannot recover it for you.
               </p>
@@ -1939,11 +1939,11 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
             {!phraseSaved.value && (
             <>
-            <div class="mb-4 grid grid-cols-3 gap-2 rounded-md bg-gray-900 p-4">
+            <div class="mb-4 grid grid-cols-3 gap-2 rounded-[18px] border border-inset-line bg-inset p-4">
               {newMnemonic.value.split(" ").map((word, i) => (
                 <div key={i} class="flex items-baseline gap-1.5">
-                  <span class="w-5 text-right font-mono text-[10px] text-gray-500">{i + 1}.</span>
-                  <span data-testid="phrase-word" class="font-mono text-sm text-white">{word}</span>
+                  <span class="w-5 text-right font-mono text-[10px] text-fg-2">{i + 1}.</span>
+                  <span data-testid="phrase-word" class="font-mono text-sm text-fg">{word}</span>
                 </div>
               ))}
             </div>
@@ -1951,7 +1951,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
             <div class="mb-4 flex items-center gap-3">
               <button
                 type="button"
-                class="text-xs text-amber-400 hover:text-amber-300 transition-colors"
+                class="text-xs text-link hover:text-link-hover transition-colors"
                 onClick$={async () => {
                   try {
                     await navigator.clipboard.writeText(newMnemonic.value);
@@ -1966,12 +1966,12 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </button>
               <button
                 type="button"
-                class="text-xs text-amber-400 hover:text-amber-300 transition-colors"
+                class="text-xs text-link hover:text-link-hover transition-colors"
                 onClick$={downloadPhrase}
               >
                 {downloaded.value ? "Downloaded ✓" : "Download as file"}
               </button>
-              <span class="text-[10px] text-gray-500">
+              <span class="text-[10px] text-fg-2">
                 Paste into a password manager. Clear your clipboard afterward.
               </span>
             </div>
@@ -1984,17 +1984,17 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </GlassButton>
             ) : (
               <div>
-                <p class="mb-3 text-sm text-gray-400">
+                <p class="mb-3 text-sm text-fg-2">
                   Type these words from what you wrote down:
                 </p>
                 <div class="mb-4 flex flex-col gap-3">
                   {verifyIndices.value.map((i) => (
                     <div key={i} class="flex items-center gap-3">
-                      <span class="w-20 text-xs text-gray-400">Word #{i + 1}</span>
+                      <span class="w-20 text-xs text-fg-2">Word #{i + 1}</span>
                       <input
                         type="text"
                         autoComplete="off"
-                        class="flex-1 rounded-md border border-gray-600 bg-gray-900 px-3 py-2 text-sm font-mono text-white focus:border-amber-400 focus:outline-none"
+                        class="flex-1 v-focus rounded-full border border-control-line bg-field px-4 py-2 text-sm font-mono text-fg"
                         value={verifyWords[i] ?? ""}
                         data-testid="verify-word"
                         data-word={i}
@@ -2004,7 +2004,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                   ))}
                 </div>
 
-                {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
+                {error.value && <p class="mb-4 text-sm text-bad">{error.value}</p>}
 
                 <div class="flex justify-between">
                   <GlassButton variant="secondary" onClick$={() => { phraseSaved.value = false; error.value = ""; }}>
@@ -2021,37 +2021,37 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
             )}
 
             {error.value && !phraseSaved.value && (
-              <p class="mt-4 text-sm text-red-400">{error.value}</p>
+              <p class="mt-4 text-sm text-bad">{error.value}</p>
             )}
           </div>
         )}
 
         {/* ── Upgrade: explicit consent before anything changes ── */}
         {step.value === "migrate-confirm" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8">
-            <h2 class="mb-2 text-2xl font-bold text-white">Ready to move your account</h2>
-            <p class="mb-4 text-sm text-gray-400">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
+            <h2 class="mb-2 text-2xl font-bold text-fg">Ready to move your account</h2>
+            <p class="mb-4 text-sm text-fg-2">
               Four steps, in order. Your account doesn't change until the
               last one succeeds:
             </p>
-            <ol class="mb-4 list-decimal space-y-1 pl-5 text-xs text-gray-400">
+            <ol class="mb-4 list-decimal space-y-1 pl-5 text-xs text-fg-2">
               <li>Your account data downloads to this device and is decrypted here - nowhere else.</li>
               <li>It's re-encrypted so only your recovery phrase can unlock it.</li>
               <li>An encrypted backup of everything is saved on this device.</li>
               <li>Sign-in switches from your password to this Vault.</li>
             </ol>
-            <div class="mb-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
-              <p class="text-xs text-amber-300">
+            <div class="mb-4 rounded-[18px] border border-warn-line bg-warn-soft p-3">
+              <p class="text-xs text-fg">
                 Afterward your password only unlocks this Vault. Every browser
                 and device signs in through the Vault instead.
               </p>
             </div>
-            <p class="mb-4 text-xs text-gray-500">
+            <p class="mb-4 text-xs text-fg-2">
               If the move is interrupted, nothing is lost. Your account stays
               as it is until the last step completes, and you can run it again.
             </p>
 
-            {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
+            {error.value && <p class="mb-4 text-sm text-bad">{error.value}</p>}
 
             <div class="flex justify-between">
               <GlassButton
@@ -2072,61 +2072,61 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Upgrade complete ── */}
         {step.value === "migrate-done" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8 text-center">
-            <div class="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-full bg-green-600/20">
-              <svg class="h-6 w-6 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8 text-center">
+            <div class="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-full bg-ok-soft">
+              <svg class="h-6 w-6 text-ok" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
                 <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
               </svg>
             </div>
-            <h2 class="mb-2 text-xl font-bold text-white">This Vault Is Your Account Now</h2>
-            <p class="mb-3 text-sm text-gray-400">
+            <h2 class="mb-2 text-xl font-bold text-fg">This Vault Is Your Account Now</h2>
+            <p class="mb-3 text-sm text-fg-2">
               Your identity, data and sign-in all moved here.
               {usedPhraseDoor.value
                 ? " The vault password you chose unlocks this Vault - sign-ins everywhere else are approved from it."
                 : " Your old password now only unlocks this Vault - sign-ins everywhere else are approved from it."}
             </p>
-            <p class="mb-6 text-xs text-amber-300">
+            <p class="mb-6 text-xs font-bold text-warn">
               Your recovery phrase is now the one key to your account. No one
               - including Flowsta - can recover it for you, so keep the
               phrase somewhere safe.
             </p>
 
-            <div class="mb-6 rounded-lg bg-gray-900 p-4 text-left">
+            <div class="mb-6 rounded-[18px] border border-inset-line bg-inset p-4 text-left">
               {migSummary.email && (
                 <div class="mb-3">
-                  <span class="text-xs font-medium text-gray-400">Account</span>
-                  <p class="text-sm text-white">{migSummary.email}</p>
+                  <span class="text-xs font-medium text-fg-2">Account</span>
+                  <p class="text-sm text-fg">{migSummary.email}</p>
                 </div>
               )}
               <div class="mb-3">
-                <span class="text-xs font-medium text-gray-400">Moved to this device</span>
-                <p class="text-sm text-white">
+                <span class="text-xs font-medium text-fg-2">Moved to this device</span>
+                <p class="text-sm text-fg">
                   {migSummary.recordsMigrated} records
                   {migSummary.totpMoved ? " · 2FA settings" : ""}
                   {" · encrypted local backup"}
                 </p>
                 {migSummary.totpSkipped && (
-                  <p class="mt-1 text-xs text-gray-400">
+                  <p class="mt-1 text-xs text-fg-2">
                     Your old 2FA settings couldn't be carried over - that's
                     fine: approving sign-ins from this Vault replaces 2FA.
                   </p>
                 )}
               </div>
               <button
-                class="text-xs text-gray-500 hover:text-gray-400"
+                class="text-xs text-fg-2 hover:text-fg"
                 onClick$={() => { showTechDetails.value = !showTechDetails.value; }}
               >
                 {showTechDetails.value ? "Hide" : "Show"} technical details
               </button>
               {showTechDetails.value && (
-                <div class="mt-3 space-y-3 border-t border-gray-800 pt-3">
+                <div class="mt-3 space-y-3 border-t border-line pt-3">
                   <div>
-                    <span class="text-xs font-medium text-gray-400">DID (unchanged)</span>
-                    <p class="font-mono text-sm text-sky-400 break-all">{migSummary.did}</p>
+                    <span class="text-xs font-medium text-fg-2">DID (unchanged)</span>
+                    <p class="font-mono text-sm text-fg break-all">{migSummary.did}</p>
                   </div>
                   <div>
-                    <span class="text-xs font-medium text-gray-400">Device Agent Key</span>
-                    <p class="font-mono text-sm text-gray-300 break-all">{result.agentPubKey}</p>
+                    <span class="text-xs font-medium text-fg-2">Device Agent Key</span>
+                    <p class="font-mono text-sm text-fg break-all">{result.agentPubKey}</p>
                   </div>
                 </div>
               )}
@@ -2140,17 +2140,17 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Step 3a: Progress ── */}
         {step.value === "progress" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8 text-center">
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8 text-center">
             <div class="mb-4 inline-flex h-12 w-12 items-center justify-center">
-              <svg class="h-8 w-8 animate-spin text-amber-400" fill="none" viewBox="0 0 24 24">
+              <svg class="h-8 w-8 animate-spin text-accent" fill="none" viewBox="0 0 24 24">
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
               </svg>
             </div>
-            <h2 class="mb-2 text-xl font-bold text-white">Setting up your Vault...</h2>
-            <p class="text-sm text-gray-400">{progressMessage.value}</p>
+            <h2 class="mb-2 text-xl font-bold text-fg">Setting up your Vault...</h2>
+            <p class="text-sm text-fg-2">{progressMessage.value}</p>
             {migrating.value && (
-              <p class="mt-4 text-xs text-gray-500">
+              <p class="mt-4 text-xs text-fg-2">
                 Your account does not change until the last step succeeds.
                 If this is interrupted, run the move again.
               </p>
@@ -2160,25 +2160,25 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {/* ── Step 3b: Done ── */}
         {step.value === "done" && (
-          <div class="rounded-lg border border-gray-700 bg-gray-800 p-8 text-center">
-            <div class="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-full bg-green-600/20">
-              <svg class="h-6 w-6 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
+          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8 text-center">
+            <div class="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-full bg-ok-soft">
+              <svg class="h-6 w-6 text-ok" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
                 <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
               </svg>
             </div>
-            <h2 data-testid="wizard-done" class="mb-2 text-xl font-bold text-white">Your Vault is ready</h2>
-            <p class="mb-6 text-sm text-gray-400">
+            <h2 data-testid="wizard-done" class="mb-2 text-xl font-bold text-fg">Your Vault is ready</h2>
+            <p class="mb-6 text-sm text-fg-2">
             Your identity lives on your own device, not on a server. Sign in to Flowsta apps and websites by approving here.
             </p>
 
-            <div class="mb-6 rounded-lg bg-gray-900 p-4 text-left">
+            <div class="mb-6 rounded-[18px] border border-inset-line bg-inset p-4 text-left">
               {/* Show the email used to sign in - prefer webUser.email if it looks like an email, otherwise use the sign-in input */}
               {(webUser.email.includes("@") ? webUser.email : email.value) && (
                 <div class="mb-3">
-                  <span class="text-xs font-medium text-gray-400">
+                  <span class="text-xs font-medium text-fg-2">
                     Email
                   </span>
-                  <p class="text-sm text-white">
+                  <p class="text-sm text-fg">
                     {webUser.email.includes("@") ? webUser.email : email.value}
                   </p>
                 </div>
@@ -2186,25 +2186,25 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
               {/* Technical details toggle */}
               <button
-                class="text-xs text-gray-500 hover:text-gray-400"
+                class="text-xs text-fg-2 hover:text-fg"
                 onClick$={() => { showTechDetails.value = !showTechDetails.value; }}
               >
                 {showTechDetails.value ? "Hide" : "Show"} technical details
               </button>
 
               {showTechDetails.value && (
-                <div class="mt-3 space-y-3 border-t border-gray-800 pt-3">
+                <div class="mt-3 space-y-3 border-t border-line pt-3">
                   <div>
-                    <span class="text-xs font-medium text-gray-400">DID</span>
-                    <p class="font-mono text-sm text-sky-400 break-all">
+                    <span class="text-xs font-medium text-fg-2">DID</span>
+                    <p class="font-mono text-sm text-fg break-all">
                       {result.did}
                     </p>
                   </div>
                   <div>
-                    <span class="text-xs font-medium text-gray-400">
+                    <span class="text-xs font-medium text-fg-2">
                       Device Agent Key
                     </span>
-                    <p class="font-mono text-sm text-gray-300 break-all">
+                    <p class="font-mono text-sm text-fg break-all">
                       {result.agentPubKey}
                     </p>
                   </div>
@@ -2213,22 +2213,22 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
             </div>
 
             {createdOffline.value && (
-            <div class="mb-4 rounded-lg border border-sky-800/50 bg-sky-950/30 p-4 text-left">
-              <p class="mb-1 text-sm font-semibold text-sky-200">
+            <div class="mb-4 rounded-[18px] border border-info-line bg-info-soft p-4 text-left">
+              <p class="mb-1 text-sm font-semibold text-fg">
                 Created offline
               </p>
-              <p class="text-xs text-gray-400">
+              <p class="text-xs text-fg-2">
                 Your identity works now. Your Flowsta account and email attach
                 by themselves when Flowsta is reachable. Nothing to do.
               </p>
             </div>
           )}
           {restoredOffline.value && (
-            <div class="mb-4 rounded-lg border border-sky-800/50 bg-sky-950/30 p-4 text-left">
-              <p class="mb-1 text-sm font-semibold text-sky-200">
+            <div class="mb-4 rounded-[18px] border border-info-line bg-info-soft p-4 text-left">
+              <p class="mb-1 text-sm font-semibold text-fg">
                 Restored offline
               </p>
-              <p class="text-xs text-gray-400">
+              <p class="text-xs text-fg-2">
                 Your records return as this device syncs. Any username, display
                 name and picture on your Flowsta account come back when Flowsta
                 is reachable.
@@ -2236,21 +2236,21 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
             </div>
           )}
           {pairedFromDevice.value && (
-            <div class="mb-4 rounded-lg border border-sky-800/50 bg-sky-950/30 p-4 text-left">
-              <p class="mb-1 text-sm font-semibold text-sky-200">
+            <div class="mb-4 rounded-[18px] border border-info-line bg-info-soft p-4 text-left">
+              <p class="mb-1 text-sm font-semibold text-fg">
                 This device is now one of your devices
               </p>
-              <p class="text-xs text-gray-400">
+              <p class="text-xs text-fg-2">
                 Your private data arrives from your other device while both are on.
               </p>
             </div>
           )}
           {restoredFromPhrase.value && !restoreImportResult.value && (
-              <div class="mb-6 rounded-lg border border-sky-800/50 bg-sky-950/30 p-4 text-left">
+              <div class="mb-6 rounded-[18px] border border-info-line bg-info-soft p-4 text-left">
                 {otherDevice.value === null ? (
                   <div class="mb-3" data-testid="other-device-question">
-                    <p class="mb-1 text-sm font-semibold text-sky-200">Do you have Flowsta Vault on another device with this identity?</p>
-                    <p class="mb-3 text-xs text-gray-400">Not sure? Choose Yes. You can continue without it at any time.</p>
+                    <p class="mb-1 text-sm font-semibold text-fg">Do you have Flowsta Vault on another device with this identity?</p>
+                    <p class="mb-3 text-xs text-fg-2">Not sure? Choose Yes. You can continue without it at any time.</p>
                     <div class="flex flex-wrap items-center gap-2">
                       <GlassButton variant="secondary" class="text-sm" testId="other-device-no" onClick$={() => answerOtherDevice(false)}>No, only here</GlassButton>
                       <GlassButton class="text-sm" testId="other-device-yes" onClick$={() => answerOtherDevice(true)}>Yes, on another device</GlassButton>
@@ -2266,7 +2266,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                       : names.length > 0 ? `Found ${names.join(", ")}.` : "Looking for your other devices";
                     return (
                       <div class="mb-3" data-testid="other-device-status">
-                        <p class="mb-1 flex items-center gap-2 text-sm font-semibold text-sky-200">
+                        <p class="mb-1 flex items-center gap-2 text-sm font-semibold text-fg">
                           {!arrived && (
                             <svg class="h-4 w-4 shrink-0 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                               <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
@@ -2275,31 +2275,31 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                           )}
                           <span>{title}</span>
                         </p>
-                        {!arrived && <p class="text-sm text-gray-300">Open Flowsta Vault on your other device and leave it running.</p>}
+                        {!arrived && <p class="text-sm text-fg">Open Flowsta Vault on your other device and leave it running.</p>}
                       </div>
                     );
                   })()
                 ) : (
-                  <p class="mb-3 text-sm font-semibold text-sky-200" data-testid="other-device-only">Set up as your only device.</p>
+                  <p class="mb-3 text-sm font-semibold text-fg" data-testid="other-device-only">Set up as your only device.</p>
                 )}
                 {!showImportLink.value ? (
                   <button
                     type="button"
-                    class="text-xs text-gray-400 underline decoration-gray-600 underline-offset-2 hover:text-gray-200"
+                    class="text-xs text-link underline underline-offset-2 hover:text-link-hover"
                     onClick$={() => { showImportLink.value = true; }}
                   >
                     Lost your only device? Restore from an export file
                   </button>
                 ) : (
-                  <p class="mb-3 text-xs text-gray-400">
+                  <p class="mb-3 text-xs text-fg-2">
                     If you kept a Vault export file, import it now. Your private records and app backups come back from it.
                   </p>
                 )}
                 {restoreImportError.value && (
-                  <p class="mb-3 text-sm text-red-300">{restoreImportError.value}</p>
+                  <p class="mb-3 text-sm text-bad">{restoreImportError.value}</p>
                 )}
                 {restoreImporting.value ? (
-                  <p class="flex items-center gap-2 text-sm text-sky-300">
+                  <p class="flex items-center gap-2 text-sm text-fg-2">
                     <svg class="h-4 w-4 shrink-0 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
                       <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
@@ -2310,7 +2310,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                   <div class="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end">
                     {showImportLink.value && (
                       <button
-                        class="rounded-full border border-gray-600 px-5 py-2 text-sm text-gray-300 hover:border-gray-400 hover:text-white"
+                        class="v-focus min-h-11 rounded-full border border-control-line px-[18px] text-[15px] font-medium text-fg transition-colors hover:border-accent"
                         onClick$={importExportNow}
                       >
                         Import an export file
@@ -2322,11 +2322,11 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
               </div>
             )}
             {restoredFromPhrase.value && restoreImportResult.value && (
-              <div class="mb-6 rounded-lg border border-sky-800/50 bg-sky-950/30 p-4 text-left">
-                <p class="mb-1 text-sm font-medium text-sky-300">
+              <div class="mb-6 rounded-[18px] border border-info-line bg-info-soft p-4 text-left">
+                <p class="mb-1 text-sm font-medium text-fg-2">
                   {summarizeRestoreImport(restoreImportResult.value).title}
                 </p>
-                <p class="text-sm text-gray-400">
+                <p class="text-sm text-fg-2">
                   {summarizeRestoreImport(restoreImportResult.value).body}
                 </p>
               </div>

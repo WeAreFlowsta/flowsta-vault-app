@@ -709,7 +709,7 @@ export default component$(() => {
                       <span
                         class={`text-fg-2 text-xs transition-transform duration-200 ${isExpanded ? "rotate-90" : ""} ${fromDevice ? "invisible" : ""}`}
                       >
-                        &#9654;
+                        {"\u25B6"}
                       </span>
                       <div class="min-w-0">
                         <p class="text-[17px] font-extrabold text-fg">

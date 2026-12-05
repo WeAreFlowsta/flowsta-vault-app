@@ -20,7 +20,9 @@ import { MessageStack } from "~/components/shell/MessageStack";
 import type { ConnectionStatus } from "~/components/vault/StatusIndicator";
 import { connectionStatusContext, autoLockContext, signaturesContext, pendingSignPathsContext } from "~/lib/context";
 import { dropCarriedOriginals, hydrateSignaturesCache, oneCopyPerOriginal, persistSignaturesCache, setActiveSignatureAgent } from "~/lib/signatures-cache";
-import { GlassButton } from "~/components/common/GlassButton";
+import { Caution, Row } from "~/components/requests/Row";
+import { Dialog } from "~/components/ui/Dialog";
+import { Button } from "~/components/ui/Button";
 import Callout from "~/components/dashboard/Callout";
 
 // UI tests: @wdio/tauri-service waits up to 5 s for this before every
@@ -1444,11 +1446,11 @@ export default component$(() => {
 
   if (screen.value === "loading") {
     return (
-      <div class="flex min-h-screen items-center justify-center bg-gray-900">
+      <div class="v-page flex min-h-screen items-center justify-center">
         <div class="text-center">
           <div class="mb-4 inline-flex h-12 w-12 items-center justify-center">
             <svg
-              class="h-8 w-8 animate-spin text-amber-400"
+              class="h-8 w-8 animate-spin text-accent"
               fill="none"
               viewBox="0 0 24 24"
             >
@@ -1467,7 +1469,7 @@ export default component$(() => {
               />
             </svg>
           </div>
-          <p class="text-sm text-gray-400">Loading Flowsta Vault...</p>
+          <p class="text-sm text-fg-2">Loading Flowsta Vault...</p>
         </div>
       </div>
     );
@@ -1639,143 +1641,104 @@ export default component$(() => {
 
       {/* Relay login: enter-code modal */}
       {relayCodeModal.value && !pendingRelayClaim.value && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" data-testid="relay-code-modal">
-          <div class="mx-4 w-full max-w-sm rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-            <h3 class="mb-1 text-base font-semibold text-white">
-              Approve a sign-in
-            </h3>
-            <p class="mb-4 text-xs text-gray-400">
-              Signing in on a phone or another browser? Enter the code it
-              shows you.
-            </p>
-            <input
-              type="text"
-              value={relayCodeInput.value}
-              placeholder="XXXX-XXXX"
-              autoCapitalize="characters"
-              autoCorrect="off"
-              spellcheck={false}
-              maxLength={9}
-              class="mb-3 w-full rounded-lg border border-gray-600 bg-gray-900 px-4 py-3 text-center font-mono text-lg tracking-widest text-white placeholder-gray-600 focus:border-amber-400 focus:outline-none"
-              onInput$={(_, el) => {
-                relayCodeInput.value = el.value;
+        <Dialog data-testid="relay-code-modal" title="Approve a sign-in">
+          <p class="text-sm leading-relaxed text-fg-2">
+            Signing in on a phone or another browser? Enter the code it
+            shows you.
+          </p>
+          <input
+            type="text"
+            value={relayCodeInput.value}
+            placeholder="XXXX-XXXX"
+            aria-label="Code"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellcheck={false}
+            maxLength={9}
+            class="v-focus w-full rounded-[14px] border border-control-line bg-field px-4 py-3 text-center font-mono text-lg tracking-widest text-fg placeholder:text-label"
+            onInput$={(_, el) => {
+              relayCodeInput.value = el.value;
+            }}
+            onKeyDown$={(e) => {
+              if (e.key === "Enter" && relayCodeInput.value.trim() && !relayBusy.value) {
+                startRelayClaim(relayCodeInput.value);
+              }
+            }}
+          />
+          {relayError.value && (
+            <p class="text-[13px] text-bad">{relayError.value}</p>
+          )}
+          <div q:slot="actions" class="contents">
+            <Button
+              onClick$={() => {
+                relayCodeModal.value = false;
+                relayError.value = null;
               }}
-              onKeyDown$={(e) => {
-                if (e.key === "Enter" && relayCodeInput.value.trim() && !relayBusy.value) {
-                  startRelayClaim(relayCodeInput.value);
-                }
-              }}
-            />
-            {relayError.value && (
-              <p class="mb-3 text-xs text-red-300">{relayError.value}</p>
-            )}
-            <div class="flex gap-3">
-              <GlassButton
-                variant="secondary"
-                class="flex-1"
-                onClick$={() => {
-                  relayCodeModal.value = false;
-                  relayError.value = null;
-                }}
-              >
-                Cancel
-              </GlassButton>
-              <GlassButton
-                class="flex-1"
-                disabled={relayBusy.value || !relayCodeInput.value.trim()}
-                onClick$={() => startRelayClaim(relayCodeInput.value)}
-              >
-                {relayBusy.value ? "Checking…" : "Continue"}
-              </GlassButton>
-            </div>
+            >
+              Cancel
+            </Button>
+            <Button
+              kind="primary"
+              disabled={relayBusy.value || !relayCodeInput.value.trim()}
+              onClick$={() => startRelayClaim(relayCodeInput.value)}
+            >
+              {relayBusy.value ? "Checking…" : "Continue"}
+            </Button>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* Relay login: approval dialog. Deliberately NO remember
           option - every cross-device sign-in is reviewed. */}
       {pendingRelayClaim.value && activeRequest.value === "relay-claim" && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" data-testid="relay-dialog">
-          <div class="mx-4 w-full max-w-sm rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-            <div class="mb-4 flex items-center gap-3">
-              <div class="flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/20">
-                <svg
-                  class="h-5 w-5 text-amber-400"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  stroke-width={2}
-                >
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"
-                  />
-                </svg>
-              </div>
-              <div>
-                <h3 class="text-base font-semibold text-white">
-                  {relayFromLink.value ? "Approve this sign-in?" : "Sign in on another device?"}
-                </h3>
-                <p class="text-xs text-gray-400">
-                  {relayFromLink.value ? "A browser on this computer is waiting" : "A sign-in is waiting for your approval"}
-                </p>
-              </div>
-            </div>
-
-            <div class="mb-4 space-y-2 rounded-lg border border-gray-700 bg-gray-900 p-3">
-              <div>
-                <span class="text-xs text-gray-500">Signs you in to</span>
-                <p class="text-sm font-medium text-white">
-                  {pendingRelayClaim.value.app_name}
-                </p>
-              </div>
-              <div>
-                <span class="text-xs text-gray-500">Where</span>
-                <p class="text-sm text-gray-300">
-                  {pendingRelayClaim.value.ua_family || "A browser"}
-                  {pendingRelayClaim.value.ip_prefix
-                    ? ` near ${pendingRelayClaim.value.ip_prefix}.x.x`
-                    : ""}
-                </p>
-              </div>
-              {pendingRelayClaim.value.share_email && (
-                <div>
-                  <span class="text-xs text-amber-300">Email shared</span>
-                  <p class="text-sm font-medium text-white">
-                    {pendingRelayClaim.value.share_email}
-                  </p>
-                  <p class="mt-0.5 text-xs text-gray-400">
-                    {pendingRelayClaim.value.app_name} receives it as text it can
-                    keep and use to contact you.
-                  </p>
-                </div>
-              )}
-            </div>
-
-            <p class="mb-4 text-xs text-amber-200/90">
-              {relayFromLink.value
-                ? "Only approve if you just started this sign-in. If you didn't, deny it."
-                : "Only approve if YOU just requested this on your other device. If someone asked you to enter a code for them, deny it - that is a scam."}
-            </p>
-
-            <div class="flex gap-3">
-              <GlassButton testId="relay-deny"
-                variant="secondary"
-                class="flex-1"
-                onClick$={() => handleRelayResponse(false)}
-              >
-                Deny
-              </GlassButton>
-              <GlassButton testId="relay-allow"
-                class="flex-1"
-                onClick$={() => handleRelayResponse(true)}
-              >
-                Approve
-              </GlassButton>
-            </div>
+        <Dialog
+          data-testid="relay-dialog"
+          title={relayFromLink.value ? "Approve this sign-in?" : "Sign in on another device?"}
+          from={relayFromLink.value ? "A browser on this computer is waiting" : "A sign-in is waiting for your approval"}
+        >
+          <div q:slot="mark" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-selected text-accent">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"
+              />
+            </svg>
           </div>
-        </div>
+          <div class="flex flex-col gap-3 rounded-[18px] border border-inset-line bg-inset px-4 py-3.5">
+            <Row label="Signs you in to" value={pendingRelayClaim.value.app_name} strong />
+            <Row
+              label="Where"
+              value={`${pendingRelayClaim.value.ua_family || "A browser"}${
+                pendingRelayClaim.value.ip_prefix ? ` near ${pendingRelayClaim.value.ip_prefix}.x.x` : ""
+              }`}
+            />
+            {pendingRelayClaim.value.share_email && (
+              <div class="flex flex-col gap-0.5">
+                <Row label="Email shared" value={pendingRelayClaim.value.share_email} strong />
+                <p class="text-[13px] text-fg-2">
+                  {pendingRelayClaim.value.app_name} receives it as text it can
+                  keep and use to contact you.
+                </p>
+              </div>
+            )}
+          </div>
+
+          <Caution>
+            {relayFromLink.value
+              ? "Only approve if you just started this sign-in. If you didn't, deny it."
+              : "Only approve if YOU just requested this on your other device. If someone asked you to enter a code for them, deny it - that is a scam."}
+          </Caution>
+
+          <div q:slot="actions" class="contents">
+            <Button data-testid="relay-deny" onClick$={() => handleRelayResponse(false)}>
+              Deny
+            </Button>
+            <Button data-testid="relay-allow" kind="primary" onClick$={() => handleRelayResponse(true)}>
+              Approve
+            </Button>
+          </div>
+        </Dialog>
       )}
 
       <MessageStack

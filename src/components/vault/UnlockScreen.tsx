@@ -149,25 +149,25 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
   });
 
   return (
-    <div class="flex min-h-screen items-center justify-center bg-gray-900 p-8">
+    <div class="v-page flex min-h-screen items-center justify-center p-8">
       <div class="w-full max-w-sm">
         <div class="mb-8 text-center">
           {/* Logo + VAULT badge */}
           <div class="mb-6 flex items-center justify-center">
-            <img src="/logo-dark.svg" alt="Flowsta" class="h-10" />
-            <div class="ml-2 rounded-md bg-white px-2 py-0.5 flex items-center justify-center">
-              <span class="text-xs font-bold tracking-wider text-gray-900">
+            <img src="/logo-symbol.svg" alt="Flowsta" width={44} height={44} class="h-11 w-11" />
+            <div class="ml-3 flex items-center justify-center rounded-full border border-control-line px-2.5 py-0.5">
+              <span class="text-xs font-bold tracking-[0.12em] text-fg-2">
                 VAULT
               </span>
             </div>
           </div>
           {displayEmail.value ? (
-            <p class="mt-1 text-sm text-gray-400">
+            <p class="mt-1 text-sm text-fg-2">
               Welcome back,{" "}
-              <span class="text-gray-300">{displayEmail.value}</span>
+              <span class="text-fg">{displayEmail.value}</span>
             </p>
           ) : (
-            <p class="mt-1 text-sm text-gray-400">
+            <p class="mt-1 text-sm text-fg-2">
               Enter your Flowsta password to unlock
             </p>
           )}
@@ -180,8 +180,8 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
         )}
 
         {identities.value.length > 1 && (
-          <div class="mb-4 rounded-lg border border-gray-700 bg-gray-800 p-3">
-            <p class="mb-2 px-1 text-xs font-medium uppercase tracking-wide text-gray-500">
+          <div class="v-surface-shadow mb-4 rounded-3xl border border-surface-line bg-surface p-3">
+            <p class="mb-2 px-2 pt-1 text-xs font-bold uppercase tracking-[0.12em] text-label">
               Identities in your Vault
             </p>
             <div class="flex flex-col gap-1">
@@ -194,10 +194,10 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
                   data-testid="identity-row"
                   data-name={e.label?.display_name ?? ""}
                   class={[
-                    "flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition-colors",
+                    "v-focus flex w-full items-center gap-3 rounded-[18px] border px-3 py-2 text-left transition-colors",
                     e.active
-                      ? "bg-sky-500/15 ring-1 ring-sky-500/60"
-                      : "hover:bg-gray-700/60",
+                      ? "border-selected-line bg-selected"
+                      : "border-transparent hover:bg-inset",
                   ].join(" ")}
                 >
                   {e.label?.profile_picture ? (
@@ -209,18 +209,18 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
                       class="h-8 w-8 shrink-0 rounded-full object-cover"
                     />
                   ) : (
-                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gray-700 text-sm font-semibold text-gray-200">
+                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-inset-line bg-inset text-sm font-semibold text-fg">
                       {identityTitle(e).replace(/^@/, "").charAt(0).toUpperCase()}
                     </span>
                   )}
                   <span class="min-w-0 flex-1">
-                    <span class="block truncate text-sm text-white">{identityTitle(e)}</span>
+                    <span class="block truncate text-sm text-fg">{identityTitle(e)}</span>
                     {identitySubtitle(e) && (
-                      <span class="block truncate text-xs text-gray-400">{identitySubtitle(e)}</span>
+                      <span class="block truncate text-xs text-fg-2">{identitySubtitle(e)}</span>
                     )}
                   </span>
                   {e.active && (
-                    <span class="text-xs text-sky-300">Unlocking</span>
+                    <span class="text-xs font-bold text-fg-2">Unlocking</span>
                   )}
                 </button>
               ))}
@@ -228,18 +228,18 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
           </div>
         )}
 
-        <div class="rounded-lg border border-gray-700 bg-gray-800 p-6">
+        <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-6">
           {removed.value && (
-            <div class="rounded-md border border-amber-700/60 bg-amber-950/30 p-4 text-left">
-              <p class="mb-1 text-sm font-semibold text-amber-200">This device was removed</p>
-              <p class="mb-4 text-sm text-gray-300">
+            <div class="rounded-[18px] border border-warn-line bg-warn-soft p-4 text-left">
+              <p class="mb-1 text-sm font-bold text-fg">This device was removed</p>
+              <p class="mb-4 text-sm text-fg">
                 It no longer signs in or syncs for this identity. What it holds stays here until you choose.
               </p>
               <div class="flex flex-col gap-2">
                 <GlassButton class="w-full" onClick$={props.onResetVault$}>
                   Add this device back
                 </GlassButton>
-                <p class="text-center text-xs text-gray-400">
+                <p class="text-center text-xs text-fg-2">
                   Sets it up again with your recovery phrase or another device. Your data returns from your other devices.
                 </p>
                 <GlassButton class="w-full" variant="danger" onClick$={props.onResetVault$}>
@@ -265,7 +265,7 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
 
             {error.value && (
               <div class="mb-4">
-                <p class="text-sm text-red-400">{error.value}</p>
+                <p class="text-sm text-bad">{error.value}</p>
               </div>
             )}
 
@@ -282,34 +282,34 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
           </form>
 
           {showForgotConfirm.value && (
-            <div class="mt-4 rounded-md border border-red-900/50 bg-red-950/20 p-4 text-left">
-              <p class="text-sm text-gray-200">
+            <div class="mt-4 rounded-[18px] border border-bad-line bg-bad-soft p-4 text-left">
+              <p class="text-sm text-fg">
                 {identities.value.length > 1
                   ? `This removes ${identityTitle(identities.value.find((e) => e.active) || identities.value[0])} from this device. Its recovery phrase brings it back. Your other identities stay.`
                   : "This removes your identity from this device. Your recovery phrase brings back your identity and signatures; your private data and app backups come back only from a data export."}
               </p>
-              <div class="mt-3 flex gap-3">
-                <GlassButton variant="danger" onClick$={props.onResetVault$}>
-                  Remove and re-enter the phrase
-                </GlassButton>
+              <div class="mt-3 flex flex-wrap justify-end gap-3">
                 <GlassButton variant="secondary" onClick$={() => { showForgotConfirm.value = false; }}>
                   Cancel
+                </GlassButton>
+                <GlassButton variant="danger" onClick$={props.onResetVault$}>
+                  Remove and re-enter the phrase
                 </GlassButton>
               </div>
             </div>
           )}
           {stillSyncing.value && (
-            <div class="mt-4 flex items-center justify-between gap-3 rounded-md border border-gray-700 bg-gray-900/40 px-3 py-2">
+            <div class="mt-4 flex items-center justify-between gap-3 rounded-[18px] border border-inset-line bg-inset px-3 py-2">
               <div>
-                <p class="flex items-center gap-2 text-xs text-gray-300">
-                  <span class="h-2 w-2 shrink-0 rounded-full bg-green-400" />
+                <p class="flex items-center gap-2 text-xs text-fg">
+                  <span class="h-2 w-2 shrink-0 rounded-full bg-ok" />
                   Locked - still syncing
                 </p>
-                <p class="mt-1 pl-4 text-xs text-gray-500">Your apps' backups keep passing between your devices.</p>
+                <p class="mt-1 pl-4 text-xs text-fg-2">Your apps' backups keep passing between your devices.</p>
               </div>
               <button
                 type="button"
-                class="text-xs text-gray-400 underline decoration-gray-600 underline-offset-2 hover:text-gray-200"
+                class="v-focus shrink-0 rounded text-xs text-link underline underline-offset-2 hover:text-link-hover"
                 onClick$={async () => { await invoke("stop_syncing").catch(() => {}); stillSyncing.value = false; }}
               >
                 Lock and stop syncing
@@ -319,7 +319,7 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
           <div class="mt-4 flex flex-col items-center gap-2 text-center">
             <button
               type="button"
-              class="text-xs text-gray-500 hover:text-gray-400 transition-colors"
+              class="v-focus rounded text-xs text-fg-2 underline-offset-2 transition-colors hover:text-fg hover:underline"
               onClick$={() => { showForgotConfirm.value = true; }}
             >
               Forgot password? Re-enter recovery phrase
@@ -327,7 +327,7 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
             {props.onAddIdentity$ && (
               <button
                 type="button"
-                class="text-xs text-gray-500 hover:text-gray-400 transition-colors"
+                class="v-focus rounded text-xs text-fg-2 underline-offset-2 transition-colors hover:text-fg hover:underline"
                 data-testid="identity-add"
                 onClick$={props.onAddIdentity$}
               >

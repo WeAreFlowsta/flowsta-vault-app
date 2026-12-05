@@ -1,6 +1,8 @@
 import { component$, useSignal, $, type QRL, type Signal } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { GlassButton } from "~/components/common/GlassButton";
+import { Dialog } from "~/components/ui/Dialog";
+import { Inset } from "~/components/ui/Card";
 
 /**
  * Revoke confirmation modal. Shared between the recent-signatures list
@@ -53,46 +55,35 @@ export default component$<Props>(({ target, onRevoked$ }) => {
 
   if (!target.value) return null;
   return (
-    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div class="mx-4 w-full max-w-sm rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-        <h3 class="mb-2 text-base font-semibold text-white">Revoke Signature</h3>
-        <p class="mb-4 text-xs text-gray-400">
-          This will publicly mark this signature as revoked. The original record stays on the DHT but verifiers will see it as revoked.
+    <Dialog title="Revoke Signature">
+      <p class="text-[13px] leading-relaxed text-fg-2">
+        This will publicly mark this signature as revoked. The original record stays on the DHT but verifiers will see it as revoked.
+      </p>
+      <Inset>
+        <p class="truncate font-mono text-xs text-fg-2">
+          {target.value.file_hash?.slice(0, 24)}...
         </p>
-        <div class="mb-4 rounded-lg border border-gray-700 bg-gray-900 p-3">
-          <p class="truncate text-xs font-mono text-gray-400">
-            {target.value.file_hash?.slice(0, 24)}...
-          </p>
-        </div>
-        <div class="mb-4">
-          <label class="mb-1 block text-xs text-gray-500">Reason (optional)</label>
+      </Inset>
+        <div>
+          <label class="mb-1.5 block text-[13px] font-bold text-fg-2">Reason (optional)</label>
           <input
             type="text"
             maxLength={280}
             placeholder="e.g. Replaced with updated version"
-            class="w-full rounded-md border border-gray-600 bg-gray-900 px-3 py-2 text-sm text-gray-200 placeholder-gray-600 focus:border-amber-400 focus:outline-none"
-            style={{ colorScheme: "dark" }}
+            class="v-focus min-h-11 w-full rounded-full border border-control-line bg-field px-4 text-sm text-fg placeholder:text-fg-2"
             value={reason.value}
             onInput$={(e) => { reason.value = (e.target as HTMLInputElement).value; }}
           />
         </div>
         {error.value && (
-          <div class="mb-3 rounded-lg border border-red-800/50 bg-red-900/20 p-2">
-            <p class="text-xs text-red-400">{error.value}</p>
+          <div class="rounded-[18px] border border-bad-line bg-bad-soft px-4 py-3">
+            <p class="text-[13px] text-fg">{error.value}</p>
           </div>
         )}
-        <div class="flex gap-3">
-          <GlassButton variant="secondary" class="flex-1" onClick$={close}>Cancel</GlassButton>
-          <GlassButton
-            variant="danger"
-            class="flex-1"
-            disabled={submitting.value}
-            onClick$={handleRevoke}
-          >
-            {submitting.value ? "Revoking..." : "Revoke"}
-          </GlassButton>
-        </div>
-      </div>
-    </div>
+      <GlassButton q:slot="actions" variant="secondary" onClick$={close}>Cancel</GlassButton>
+      <GlassButton q:slot="actions" variant="danger" disabled={submitting.value} onClick$={handleRevoke}>
+        {submitting.value ? "Revoking..." : "Revoke"}
+      </GlassButton>
+    </Dialog>
   );
 });

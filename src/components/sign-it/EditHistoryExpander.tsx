@@ -139,10 +139,10 @@ export default component$<Props>(({ current, allSigs }) => {
   const historicalVersions = chain.slice(0, -1); // exclude current
 
   return (
-    <div class="mt-2 border-t border-slate-700/40 pt-2">
+    <div class="mt-2 border-t border-line pt-2">
       <button
         type="button"
-        class="text-[11px] text-slate-500 hover:text-slate-300 transition-colors inline-flex items-center gap-1"
+        class="v-focus text-[11px] text-fg-2 hover:text-fg transition-colors inline-flex items-center gap-1"
         // Stop propagation: some surfaces (profile signature card) wrap
         // the whole row in an <a>; without this the click would navigate
         // instead of toggling.
@@ -153,30 +153,30 @@ export default component$<Props>(({ current, allSigs }) => {
         Edit history ({chain.length} versions)
       </button>
       {expanded.value && (
-        <ol class="mt-2 space-y-2 pl-3 border-l border-slate-700/40">
+        <ol class="mt-2 space-y-2 pl-3 border-l border-line">
           {historicalVersions.map((version, i) => {
             const next = chain[i + 1];
             const diffs = diffSummary(version, next);
             return (
-              <li key={version.action_hash || i} class="text-[11px] text-slate-500">
-                <div class="text-slate-400">
+              <li key={version.action_hash || i} class="text-[11px] text-fg-2">
+                <div class="text-fg">
                   v{i + 1} · {formatDateTime(version.signed_at)}
                 </div>
                 {version.comment && (
-                  <div class="mt-0.5 italic text-slate-500">{version.comment}</div>
+                  <div class="mt-0.5 italic text-fg-2">{version.comment}</div>
                 )}
                 {diffs.length > 0 && (
                   <div class="mt-0.5">
-                    <span class="text-slate-600">Changed in next version: </span>
+                    <span class="text-label">Changed in next version: </span>
                     {diffs.join(" · ")}
                   </div>
                 )}
               </li>
             );
           })}
-          <li class="text-[11px] text-slate-500">
-            <div class="text-slate-400">
-              v{chain.length} · {formatDateTime(current.signed_at)} <span class="text-slate-600">(current)</span>
+          <li class="text-[11px] text-fg-2">
+            <div class="text-fg">
+              v{chain.length} · {formatDateTime(current.signed_at)} <span class="text-label">(current)</span>
             </div>
           </li>
         </ol>

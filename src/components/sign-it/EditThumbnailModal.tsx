@@ -1,6 +1,7 @@
 import { component$, useSignal, $, type QRL, type Signal } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { GlassButton } from "~/components/common/GlassButton";
+import { Dialog } from "~/components/ui/Dialog";
 import ImageCropper from "~/components/sign-it/ImageCropper";
 
 /**
@@ -103,16 +104,28 @@ export default component$<Props>(({ target, onSaved$ }) => {
     }
   });
 
+  // Closing while a save is in flight leaves the publish running.
+  const closeKeepPublishing = $(() => {
+    target.value = null;
+    image.value = null;
+    canvas.value = null;
+  });
+  const chooseAnother = $(() => {
+    image.value = null;
+    canvas.value = null;
+  });
+  const onCropped = $((c: HTMLCanvasElement) => {
+    canvas.value = c;
+  });
+
   if (!target.value) return null;
   return (
-    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div class="mx-4 w-full max-w-md rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-        <h3 class="mb-4 text-base font-semibold text-white">Edit Thumbnail</h3>
+    <Dialog title="Edit Thumbnail" wide>
 
         {!image.value ? (
           <label
             for="thumbnail-file-input"
-            class="flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-gray-600 p-10 transition-colors cursor-pointer hover:border-gray-500"
+            class="flex cursor-pointer flex-col items-center justify-center rounded-[18px] border-2 border-dashed border-control-line bg-inset p-10 transition-colors hover:border-accent"
           >
             <input
               id="thumbnail-file-input"
@@ -121,10 +134,10 @@ export default component$<Props>(({ target, onSaved$ }) => {
               class="hidden"
               onChange$={handleFileChosen}
             />
-            <svg class="mb-3 h-10 w-10 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
+            <svg class="mb-3 h-10 w-10 text-fg-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
               <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M3.75 21h16.5A2.25 2.25 0 0022.5 18.75V5.25A2.25 2.25 0 0020.25 3H3.75A2.25 2.25 0 001.5 5.25v13.5A2.25 2.25 0 003.75 21z" />
             </svg>
-            <p class="text-sm text-gray-400">Click to choose a thumbnail image</p>
+            <p class="text-sm text-fg-2">Click to choose a thumbnail image</p>
           </label>
         ) : (
           <div>
@@ -132,11 +145,12 @@ export default component$<Props>(({ target, onSaved$ }) => {
               imageSrc={image.value}
               cropShape="square"
               outputSize={128}
-              onCropComplete$={(c) => { canvas.value = c; }}
+              onCropComplete$={onCropped}
             />
             <button
-              class="mt-2 text-xs text-amber-500 hover:text-amber-400 transition-colors"
-              onClick$={() => { image.value = null; canvas.value = null; }}
+              type="button"
+              class="v-focus mt-2 text-[13px] font-bold text-link transition-colors hover:text-link-hover"
+              onClick$={chooseAnother}
             >
               Choose a different image
             </button>
@@ -144,40 +158,35 @@ export default component$<Props>(({ target, onSaved$ }) => {
         )}
 
         {error.value && (
-          <div class="mt-3 rounded-lg border border-red-800/50 bg-red-900/20 p-2">
-            <p class="text-xs text-red-400">{error.value}</p>
+          <div class="rounded-[18px] border border-bad-line bg-bad-soft px-4 py-3">
+            <p class="text-[13px] text-fg">{error.value}</p>
           </div>
         )}
 
         {saving.value && (
-          <p class="mt-3 text-xs text-gray-400">
+          <p class="text-[13px] leading-relaxed text-fg-2">
             Publishing to your signing network - on a fresh Vault this can
             take a minute or two. You can close this window; the thumbnail
             appears when it lands.
           </p>
         )}
 
-        <div class="mt-4 flex gap-3">
-          <GlassButton
-            variant="secondary"
-            class="flex-1"
-            onClick$={saving.value
-              ? $(() => { target.value = null; image.value = null; canvas.value = null; })
-              : reset}
-          >
-            {saving.value ? "Close - keep publishing" : "Cancel"}
-          </GlassButton>
-          {image.value && (
-            <GlassButton
-              class="flex-1"
-              disabled={saving.value || !canvas.value}
-              onClick$={handleSave}
-            >
-              {saving.value ? "Publishing…" : "Save Thumbnail"}
-            </GlassButton>
-          )}
-        </div>
-      </div>
-    </div>
+      <GlassButton
+        q:slot="actions"
+        variant="secondary"
+        onClick$={saving.value ? closeKeepPublishing : reset}
+      >
+        {saving.value ? "Close - keep publishing" : "Cancel"}
+      </GlassButton>
+      {image.value && (
+        <GlassButton
+          q:slot="actions"
+          disabled={saving.value || !canvas.value}
+          onClick$={handleSave}
+        >
+          {saving.value ? "Publishing…" : "Save Thumbnail"}
+        </GlassButton>
+      )}
+    </Dialog>
   );
 });

@@ -238,7 +238,7 @@ export default component$<ImageCropperProps>((props) => {
         />
       </div>
 
-      <p class="text-xs text-gray-400 text-center">
+      <p class="text-xs text-fg-2 text-center">
         Drag to position • Drag corners or sides to resize • Scroll or pinch to zoom in
       </p>
     </div>

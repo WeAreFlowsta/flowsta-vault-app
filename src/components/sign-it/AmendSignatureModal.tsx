@@ -1,6 +1,8 @@
 import { component$, useStore, useSignal, useTask$, $, type QRL, type Signal } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { GlassButton } from "~/components/common/GlassButton";
+import { Dialog } from "~/components/ui/Dialog";
+import { Inset } from "~/components/ui/Card";
 
 /**
  * Amend a signature - creates a new signature with `supersedes` pointing
@@ -23,7 +25,7 @@ interface Props {
 }
 
 const selectClass =
-  "w-full rounded-md border border-gray-600 bg-gray-800 px-3 py-2 text-sm text-gray-200 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400";
+  "v-focus min-h-11 w-full rounded-[14px] border border-control-line bg-field px-3 py-2 text-sm text-fg";
 
 export default component$<Props>(({ target, onAmended$ }) => {
   const form = useStore({
@@ -136,22 +138,20 @@ export default component$<Props>(({ target, onAmended$ }) => {
 
   if (!target.value) return null;
   return (
-    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm overflow-y-auto py-8">
-      <div class="mx-4 w-full max-w-md rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-        <h3 class="mb-2 text-base font-semibold text-white">Amend Signature</h3>
-        <p class="mb-4 text-xs text-gray-400">
-          This creates a new signature replacing your previous one. The original stays permanently on the public DHT - amending doesn't delete history.
+    <Dialog title="Amend Signature" wide>
+      <p class="text-[13px] leading-relaxed text-fg-2">
+        This creates a new signature replacing your previous one. The original stays permanently on the public DHT - amending doesn't delete history.
+      </p>
+      <Inset>
+        <p class="truncate font-mono text-xs text-fg-2">
+          {target.value.file_hash?.slice(0, 24)}...
         </p>
-        <div class="mb-4 rounded-lg border border-gray-700 bg-gray-900 p-3">
-          <p class="truncate text-xs font-mono text-gray-400">
-            {target.value.file_hash?.slice(0, 24)}...
-          </p>
-        </div>
+      </Inset>
 
         <div class="space-y-3">
           <div>
-            <label class="mb-1 block text-xs text-gray-500">AI Generation</label>
-            <select style={{ colorScheme: "dark" }} class={selectClass} value={form.aiGeneration}
+            <label class="mb-1.5 block text-[13px] font-bold text-fg-2">AI Generation</label>
+            <select class={selectClass} value={form.aiGeneration}
               onChange$={(e) => { form.aiGeneration = (e.target as HTMLSelectElement).value; }}>
               <option value="">-- Not declared --</option>
               <option value="none">No AI</option>
@@ -160,8 +160,8 @@ export default component$<Props>(({ target, onAmended$ }) => {
             </select>
           </div>
           <div>
-            <label class="mb-1 block text-xs text-gray-500">License</label>
-            <select style={{ colorScheme: "dark" }} class={selectClass} value={form.license}
+            <label class="mb-1.5 block text-[13px] font-bold text-fg-2">License</label>
+            <select class={selectClass} value={form.license}
               onChange$={(e) => { form.license = (e.target as HTMLSelectElement).value; }}>
               <option value="">-- Not declared --</option>
               <option value="all-rights-reserved">Copyright protected</option>
@@ -176,8 +176,8 @@ export default component$<Props>(({ target, onAmended$ }) => {
             </select>
           </div>
           <div>
-            <label class="mb-1 block text-xs text-gray-500">Commercial Licensing</label>
-            <select style={{ colorScheme: "dark" }} class={selectClass} value={form.commercialLicensing}
+            <label class="mb-1.5 block text-[13px] font-bold text-fg-2">Commercial Licensing</label>
+            <select class={selectClass} value={form.commercialLicensing}
               onChange$={(e) => {
                 form.commercialLicensing = (e.target as HTMLSelectElement).value;
                 if ((e.target as HTMLSelectElement).value === "open_to_licensing") form.contactPreference = "allow_contact_requests";
@@ -188,8 +188,8 @@ export default component$<Props>(({ target, onAmended$ }) => {
             </select>
           </div>
           <div>
-            <label class="mb-1 block text-xs text-gray-500">AI Training</label>
-            <select style={{ colorScheme: "dark" }} class={selectClass} value={form.aiTraining}
+            <label class="mb-1.5 block text-[13px] font-bold text-fg-2">AI Training</label>
+            <select class={selectClass} value={form.aiTraining}
               onChange$={(e) => {
                 form.aiTraining = (e.target as HTMLSelectElement).value;
                 if ((e.target as HTMLSelectElement).value === "requires_license") form.contactPreference = "allow_contact_requests";
@@ -202,8 +202,8 @@ export default component$<Props>(({ target, onAmended$ }) => {
             </select>
           </div>
           <div>
-            <label class="mb-1 block text-xs text-gray-500">Contact Preference</label>
-            <select style={{ colorScheme: "dark" }} class={selectClass} value={form.contactPreference}
+            <label class="mb-1.5 block text-[13px] font-bold text-fg-2">Contact Preference</label>
+            <select class={selectClass} value={form.contactPreference}
               onChange$={(e) => { form.contactPreference = (e.target as HTMLSelectElement).value; }}>
               <option value="">-- Not declared --</option>
               <option value="no_contact">Do not contact me</option>
@@ -211,18 +211,17 @@ export default component$<Props>(({ target, onAmended$ }) => {
             </select>
           </div>
           <div>
-            <label class="mb-1 flex items-baseline justify-between text-xs text-gray-500">
+            <label class="mb-1.5 flex items-baseline justify-between text-[13px] font-bold text-fg-2">
               <span>Note (optional)</span>
               {form.comment.length > 0 && (
-                <span class="text-[10px] text-gray-500">{form.comment.length}/280</span>
+                <span class="text-[11px] font-normal text-fg-2">{form.comment.length}/280</span>
               )}
             </label>
             <textarea
               rows={2}
               maxLength={280}
               placeholder="Add a note about this amendment"
-              style={{ colorScheme: "dark" }}
-              class="w-full rounded-md border border-gray-600 bg-gray-800 px-3 py-2 text-sm text-gray-200 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400 resize-y"
+              class="v-focus w-full resize-y rounded-[14px] border border-control-line bg-field px-3 py-2 text-sm text-fg placeholder:text-fg-2"
               value={form.comment}
               onInput$={(e) => { form.comment = (e.target as HTMLTextAreaElement).value; }}
             />
@@ -230,22 +229,15 @@ export default component$<Props>(({ target, onAmended$ }) => {
         </div>
 
         {error.value && (
-          <div class="mt-3 rounded-lg border border-red-800/50 bg-red-900/20 p-2">
-            <p class="text-xs text-red-400">{error.value}</p>
+          <div class="rounded-[18px] border border-bad-line bg-bad-soft px-4 py-3">
+            <p class="text-[13px] text-fg">{error.value}</p>
           </div>
         )}
 
-        <div class="mt-4 flex gap-3">
-          <GlassButton variant="secondary" class="flex-1" onClick$={close}>Cancel</GlassButton>
-          <GlassButton
-            class="flex-1"
-            disabled={submitting.value}
-            onClick$={handleAmend}
-          >
-            {submitting.value ? "Saving..." : "Save Amendment"}
-          </GlassButton>
-        </div>
-      </div>
-    </div>
+      <GlassButton q:slot="actions" variant="secondary" onClick$={close}>Cancel</GlassButton>
+      <GlassButton q:slot="actions" disabled={submitting.value} onClick$={handleAmend}>
+        {submitting.value ? "Saving..." : "Save Amendment"}
+      </GlassButton>
+    </Dialog>
   );
 });
