@@ -100,6 +100,8 @@ export interface Detail {
   cost: Cost | null;
   /** The maker: the username they gave, or their short identity. */
   maker_name: string | null;
+  /** The attached files I have checked a copy of, by SHA-256. */
+  seen: string[];
 }
 
 /** What a signature on an agreement costs the person signing. */

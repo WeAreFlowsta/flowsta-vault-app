@@ -76,6 +76,9 @@ pub(crate) struct Kept {
     /// Those keys have been reported to the API.
     #[serde(default)]
     pub count_reported: bool,
+    /// The attached files this person has checked a copy of, by SHA-256.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<String>,
 }
 
 /// A draft an app handed to the Vault for its person to read and send. The
@@ -301,7 +304,7 @@ pub(crate) fn from_delivery(text: &str, me: &str, held: &[Kept], blocked: &[Stri
         return None;
     }
     let request = maker != me && !dealt_with(held, &maker, me);
-    Some((Kept { key: file.agreement.hash, draft: false, document: file.document, signed: records, came: Came::Delivered, sent_at: None, sent: Vec::new(), request, link: None, proposal: None, counted: Vec::new(), count_reported: false }, true))
+    Some((Kept { key: file.agreement.hash, draft: false, document: file.document, signed: records, came: Came::Delivered, sent_at: None, sent: Vec::new(), request, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() }, true))
 }
 
 fn state_name(state: format::State) -> &'static str {
@@ -469,9 +472,9 @@ pub(crate) fn kept_from_file(text: &str, draft_key: &str) -> Result<Kept, Vec<fo
         if let Some(map) = document.as_object_mut() {
             map.insert("written_by".into(), json!("program"));
         }
-        return Ok(Kept { key: draft_key.to_string(), draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false });
+        return Ok(Kept { key: draft_key.to_string(), draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() });
     }
-    Ok(Kept { key: file.agreement.hash, draft: false, document: file.document, signed: file.signed, came: Came::File, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false })
+    Ok(Kept { key: file.agreement.hash, draft: false, document: file.document, signed: file.signed, came: Came::File, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() })
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -608,7 +611,7 @@ pub(crate) fn draft_from_template(template: &Template, me: &str, title: &str, ot
 pub async fn agreement_new(template: String, title: String, other: String, text: String, state: State<'_, Arc<AppState>>) -> Result<String, String> {
     let me = me(&state).ok_or("Unlock your Vault first.")?;
     let template = TEMPLATES.iter().find(|t| t.id == template).ok_or("There is no such template.")?;
-    let kept = Kept { key: new_draft_key(), draft: true, document: draft_from_template(template, &me, &title, &other, &text), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
+    let kept = Kept { key: new_draft_key(), draft: true, document: draft_from_template(template, &me, &title, &other, &text), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() };
     keep(&state, &kept).await?;
     Ok(kept.key)
 }
@@ -715,7 +718,7 @@ pub async fn agreement_make_final(key: String, sign: bool, stated_name: Option<S
         }
         signed.push(signed_record(&agreement, format::Act::Sign, &me, now, username, clean(stated_name), None, false, &signer, certificate)?);
     }
-    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now), sent: Vec::new(), request: false, link: None, proposal: draft.proposal.clone(), counted: Vec::new(), count_reported: false };
+    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now), sent: Vec::new(), request: false, link: None, proposal: draft.proposal.clone(), counted: Vec::new(), count_reported: false, seen: Vec::new() };
     keep(&state, &kept).await?;
     crate::sealed::sealed_delete_inner(&state, &draft_action).await?;
     Ok(Ok(kept.key))
@@ -746,6 +749,12 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
             format::Act::End => "Only an agreement that is in force can be ended.".into(),
             _ => "This agreement is no longer open.".to_string(),
         });
+    }
+    if act == format::Act::Sign {
+        let left = attachments_left(&agreement, &kept.seen);
+        if !left.is_empty() {
+            return Err(format!("Check your copy of each attached file before you sign. Still to check: {}.", left.join(", ")));
+        }
     }
     // A signature draws on the signer's own allowance, or on the maker's
     // cover when they have none left; with neither, it waits for an upgrade
@@ -813,7 +822,7 @@ pub async fn agreement_suggest_change(key: String, state: State<'_, Arc<AppState
     if kept.draft {
         return Err("A draft is edited as it is.".into());
     }
-    let draft = Kept { key: new_draft_key(), draft: true, document: next_version(&kept.document, &kept.key), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
+    let draft = Kept { key: new_draft_key(), draft: true, document: next_version(&kept.document, &kept.key), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() };
     keep(&state, &draft).await?;
     Ok(draft.key)
 }
@@ -858,6 +867,49 @@ pub struct Detail {
     /// The maker as the page names them: the username they gave when they
     /// made it, or the short form of their identity.
     pub maker_name: Option<String>,
+    /// The attached files this person has checked a copy of, by SHA-256.
+    pub seen: Vec<String>,
+}
+
+/// The attached files this person has not checked a copy of yet, by name.
+pub(crate) fn attachments_left(agreement: &format::Agreement, seen: &[String]) -> Vec<String> {
+    agreement.attachments.iter().filter(|a| !seen.contains(&a.sha256)).map(|a| a.name.clone()).collect()
+}
+
+/// The SHA-256 of a file, read in pieces.
+fn file_sha256(path: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("The file could not be read: {e}"))?;
+    let (mut hasher, mut piece) = (Sha256::new(), vec![0u8; 1 << 16]);
+    loop {
+        let n = file.read(&mut piece).map_err(|e| format!("The file could not be read: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&piece[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// "Check my copy": true when the file the person picked is, byte for byte,
+/// the file the agreement names. The agreement carries a file's name and
+/// fingerprint, never the file; a signer checks the copy they were given
+/// before they sign.
+#[tauri::command]
+pub async fn agreement_check_attachment(key: String, name: String, path: String, state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+    let Some((mut kept, _, _)) = find(&state, &key).await? else { return Err("This agreement is no longer here.".into()) };
+    let agreement = format::check(&kept.document).map_err(|_| "This agreement no longer passes the check.".to_string())?;
+    let Some(attached) = agreement.attachments.iter().find(|a| a.name == name) else { return Err("The agreement names no such file.".into()) };
+    let found = tokio::task::spawn_blocking(move || file_sha256(&path)).await.map_err(|e| e.to_string())??;
+    if found != attached.sha256 {
+        return Ok(false);
+    }
+    if !kept.seen.contains(&found) {
+        kept.seen.push(found);
+        keep(&state, &kept).await?;
+    }
+    Ok(true)
 }
 
 /// The maker's name as their own `made` record gives it, or their short identity.
@@ -913,7 +965,7 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
             }
         }
     }
-    Ok(Some(Detail { row: this, checked: check_text(&text), document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
+    Ok(Some(Detail { row: this, checked: check_text(&text), seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
 }
 
 /// Checks a text against the format without keeping anything.
@@ -935,7 +987,7 @@ pub async fn agreement_save_draft(key: Option<String>, document: Value, state: S
             Some(_) => return Err("This agreement was sent and can no longer be edited. Use \"Suggest a change\".".into()),
             None => return Err("This draft is no longer here.".into()),
         },
-        None => Kept { key: new_draft_key(), draft: true, document, signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false },
+        None => Kept { key: new_draft_key(), draft: true, document, signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() },
     };
     keep(&state, &kept).await?;
     Ok(kept.key)
@@ -1019,7 +1071,7 @@ pub(crate) fn proposed(document: &Value, by: &str, app: &str, held: &[Kept], id:
         return Err(NotTaken::TooMany);
     }
     let proposal = Proposal { id, by: by.to_string(), app: app.chars().take(80).collect() };
-    Ok(Kept { key: draft_key, draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: Some(proposal), counted: Vec::new(), count_reported: false })
+    Ok(Kept { key: draft_key, draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: Some(proposal), counted: Vec::new(), count_reported: false, seen: Vec::new() })
 }
 
 /// The agreement an app proposed, if this identity still holds it. Only
@@ -1102,7 +1154,7 @@ mod tests {
     }
 
     fn kept(signed: Vec<Value>) -> Kept {
-        Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false }
+        Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() }
     }
 
     #[test]
@@ -1176,14 +1228,31 @@ mod tests {
     }
 
     #[test]
+    fn an_attached_file_is_checked_by_its_fingerprint_before_signing() {
+        let dir = std::env::temp_dir().join(format!("flowsta-attachment-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("brief.pdf");
+        std::fs::write(&path, b"the brief").unwrap();
+        let fingerprint = file_sha256(path.to_str().unwrap()).unwrap();
+        assert_eq!(fingerprint, hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"the brief")));
+        let mut doc = document();
+        doc["attachments"] = json!([{ "name": "brief.pdf", "sha256": fingerprint }, { "name": "terms.pdf", "sha256": "a".repeat(64) }]);
+        let agreement = format::check(&doc).unwrap();
+        assert_eq!(attachments_left(&agreement, &[]), ["brief.pdf", "terms.pdf"]);
+        assert_eq!(attachments_left(&agreement, &[fingerprint]), ["terms.pdf"]);
+        assert!(attachments_left(&format::check(&document()).unwrap(), &[]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_draft_is_listed_whatever_the_check_says() {
-        let unfinished = Kept { key: "draft-1".into(), draft: true, document: json!({ "format": "flowsta.agreement.v1", "title": "  A loan  ", "blocks": [] }), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
+        let unfinished = Kept { key: "draft-1".into(), draft: true, document: json!({ "format": "flowsta.agreement.v1", "title": "  A loan  ", "blocks": [] }), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() };
         let r = row(&unfinished, 9, None, NOW);
         assert_eq!((r.state, r.title.as_str(), r.hash.is_none(), r.problems > 0), ("draft", "A loan", true, true));
         let nameless = Kept { document: json!({}), ..unfinished.clone() };
         assert_eq!(row(&nameless, 9, None, NOW).title, "Untitled");
         // A complete draft: still a draft until it is sent, with nothing missing.
-        let complete = Kept { key: "draft-2".into(), draft: true, document: document(), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
+        let complete = Kept { key: "draft-2".into(), draft: true, document: document(), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() };
         let r = row(&complete, 9, Some(&did(&ME)), NOW);
         assert_eq!((r.state, r.problems, r.waiting_for_me), ("draft", 0, false));
     }
@@ -1245,7 +1314,7 @@ mod tests {
         let made = signed_record(&agreement, format::Act::Made, &me, NOW, None, None, None, false, &device(DEVICE), Some(certificate.clone())).unwrap();
         let signed = signed_record(&agreement, format::Act::Sign, &me, NOW, None, Some("Sam Example".into()), None, false, &device(DEVICE), Some(certificate)).unwrap();
         assert_eq!(signed["stated_name"], "Sam Example");
-        let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed: vec![made, signed], came: Came::Here, sent_at: Some(NOW), sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
+        let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed: vec![made, signed], came: Came::Here, sent_at: Some(NOW), sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() };
         let r = row(&kept, NOW, Some(&me), NOW);
         assert_eq!((r.state, r.waiting_for_me, r.made_by_me), ("partly_signed", false, true));
 
@@ -1326,7 +1395,7 @@ mod tests {
     fn delivered_records_are_added_to_the_ones_held_and_a_known_maker_is_no_request() {
         let (me, dana) = (did(&ME), did(&DANA));
         let made = sign(&ME, format::Act::Made, NOW - 5000);
-        let held = Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed: vec![made.clone()], came: Came::Here, sent_at: Some(NOW), sent: vec![Sent { to: dana.clone(), records: 1, ..Sent::default() }], request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
+        let held = Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed: vec![made.clone()], came: Came::Here, sent_at: Some(NOW), sent: vec![Sent { to: dana.clone(), records: 1, ..Sent::default() }], request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new() };
 
         let danas = sign(&DANA, format::Act::Sign, NOW);
         let mut altered = danas.clone();

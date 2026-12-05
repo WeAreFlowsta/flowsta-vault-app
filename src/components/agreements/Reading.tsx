@@ -69,6 +69,29 @@ export const Reading = component$<{
   const me = row.parties.find((p) => p.is_me);
   const open = row.state === "waiting" || row.state === "partly_signed";
   const heldOpen = row.parties.some((p) => p.state === "held_open");
+  // The attached files I have checked my copy of, and the one that did not match.
+  const seen = useSignal<string[]>(detail.seen);
+  const notTheFile = useSignal<string | null>(null);
+  const toCheck = (summary?.attachments ?? []).filter(
+    (a) => !seen.value.includes(a.sha256),
+  );
+  const checkCopy = $(async (name: string, sha256: string) => {
+    const { open: pick } = await import("@tauri-apps/plugin-dialog");
+    const path = await pick({ multiple: false, title: `Your copy of ${name}` });
+    if (typeof path !== "string") return;
+    notTheFile.value = null;
+    try {
+      const same = await invoke<boolean>("agreement_check_attachment", {
+        key: row.key,
+        name,
+        path,
+      });
+      if (same) seen.value = [...seen.value, sha256];
+      else notTheFile.value = name;
+    } catch (e) {
+      failed.value = String(e);
+    }
+  });
 
   const run = $(async (work: () => Promise<string | null>) => {
     busy.value = true;
@@ -419,11 +442,37 @@ export const Reading = component$<{
               <>
                 <SectionLabel>Attached files</SectionLabel>
                 {summary.attachments.map((a) => (
-                  <div key={a.name} class="flex flex-col">
-                    <span class="text-[15px] font-bold text-fg">{a.name}</span>
-                    <span class="break-all font-mono text-[12px] text-fg-2">
-                      {a.sha256}
-                    </span>
+                  <div
+                    key={a.name}
+                    class="flex flex-wrap items-center justify-between gap-2.5"
+                  >
+                    <div class="flex min-w-0 flex-col">
+                      <span class="text-[15px] font-bold text-fg">
+                        {a.name}
+                      </span>
+                      <span class="break-all font-mono text-[12px] text-fg-2">
+                        {a.sha256}
+                      </span>
+                      {notTheFile.value === a.name && (
+                        <span
+                          class="text-[13px] text-fg"
+                          data-testid="agreement-attachment-differs"
+                        >
+                          That is a different file from the one this agreement
+                          names.
+                        </span>
+                      )}
+                    </div>
+                    {seen.value.includes(a.sha256) ? (
+                      <StateMark mark="ok">Your copy matches</StateMark>
+                    ) : (
+                      <Button
+                        onClick$={() => checkCopy(a.name, a.sha256)}
+                        data-testid="agreement-attachment-check"
+                      >
+                        Check my copy
+                      </Button>
+                    )}
                   </div>
                 ))}
               </>
@@ -552,6 +601,14 @@ export const Reading = component$<{
               </a>
             </Alert>
           )}
+          {toCheck.length > 0 && (
+            <p
+              class="text-right text-[13px] text-fg-2"
+              data-testid="agreement-attachments-left"
+            >
+              Check your copy of each attached file before you sign.
+            </p>
+          )}
           {cost && (
             <p
               class="text-right text-[13px] text-fg-2"
@@ -570,7 +627,7 @@ export const Reading = component$<{
             </Button>
             <Button
               kind="primary"
-              disabled={busy.value || heldOpen || !!out}
+              disabled={busy.value || heldOpen || !!out || toCheck.length > 0}
               onClick$={() => act("sign")}
               data-testid="agreement-sign"
             >
