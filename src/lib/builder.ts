@@ -31,6 +31,8 @@ export interface Draft {
   public: "sealed" | "none" | "open";
   /** Which wins if the words and the rules disagree. */
   wins: "words" | "rules";
+  /** "I cover everyone's signatures on this agreement" (a paid plan). */
+  coverEveryone: boolean;
   people: PersonRow[];
   sections: Section[];
 }
@@ -146,6 +148,7 @@ export function fromDocument(document: unknown): Draft {
     title: text(doc.title),
     public: doc.public === "none" || doc.public === "open" ? doc.public : "sealed",
     wins: doc.if_words_and_rules_disagree === "rules" ? "rules" : "words",
+    coverEveryone: isObject(doc.cover) && doc.cover.when === "always",
     people,
     sections,
   };
@@ -248,6 +251,11 @@ export function toDocument(draft: Draft, base: unknown): Doc {
   kept.blocks = blocks;
   if (draft.public === "sealed") delete kept.public;
   else kept.public = draft.public;
+  // The cover is the Vault's to write when the agreement is sent, from
+  // what its maker has free. A draft only says whether everyone is covered.
+  const others = Math.max(1, Object.values(roles).flat().length - 1);
+  if (draft.coverEveryone) kept.cover = { when: "always", up_to: others };
+  else delete kept.cover;
   if (needsWins(draft)) kept.if_words_and_rules_disagree = draft.wins;
   else delete kept.if_words_and_rules_disagree;
   return kept;

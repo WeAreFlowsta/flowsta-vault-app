@@ -19,6 +19,8 @@ import {
   stateOf,
   type Detail,
   type Problem,
+  costLine,
+  outLine,
 } from "~/lib/agreements";
 import { whatChanged } from "~/lib/versions";
 
@@ -60,6 +62,8 @@ export const Reading = component$<{
   const saved = useSignal(false);
   const proved = useSignal(false);
   const { row, checked } = detail;
+  const cost = costLine(detail.cost, detail.maker_name);
+  const out = outLine(detail.cost, detail.maker_name);
   const state = stateOf(row, now);
   const summary = checked.summary;
   const me = row.parties.find((p) => p.is_me);
@@ -469,6 +473,27 @@ export const Reading = component$<{
               counts until they are named and you have approved that version.
             </p>
           )}
+          {out && (
+            <Alert tone="warn" title={out.title} data-testid="agreement-out">
+              You can send it without signing yet. {out.says}{" "}
+              <a
+                href="https://flowsta.com/dashboard/premium"
+                target="_blank"
+                rel="noopener"
+                class="font-bold text-link underline hover:text-link-hover"
+              >
+                Upgrade
+              </a>
+            </Alert>
+          )}
+          {cost && !heldOpen && (
+            <p
+              class="text-right text-[13px] text-fg-2"
+              data-testid="agreement-cost"
+            >
+              {cost}
+            </p>
+          )}
           <div class="flex flex-wrap justify-end gap-2.5">
             <Button
               kind="quiet"
@@ -494,7 +519,7 @@ export const Reading = component$<{
             </Button>
             <Button
               kind="primary"
-              disabled={busy.value || !checked.ok || heldOpen}
+              disabled={busy.value || !checked.ok || heldOpen || !!out}
               onClick$={() => makeFinal(true)}
               data-testid="agreement-sign-and-send"
             >
@@ -513,6 +538,27 @@ export const Reading = component$<{
             autocomplete="name"
             data-testid="agreement-stated-name"
           />
+          {out && (
+            <Alert tone="warn" title={out.title} data-testid="agreement-out">
+              {out.says}{" "}
+              <a
+                href="https://flowsta.com/dashboard/premium"
+                target="_blank"
+                rel="noopener"
+                class="font-bold text-link underline hover:text-link-hover"
+              >
+                Upgrade
+              </a>
+            </Alert>
+          )}
+          {cost && (
+            <p
+              class="text-right text-[13px] text-fg-2"
+              data-testid="agreement-cost"
+            >
+              {cost}
+            </p>
+          )}
           <div class="flex flex-wrap justify-end gap-2.5">
             <Button
               disabled={busy.value}
@@ -523,7 +569,7 @@ export const Reading = component$<{
             </Button>
             <Button
               kind="primary"
-              disabled={busy.value || heldOpen}
+              disabled={busy.value || heldOpen || !!out}
               onClick$={() => act("sign")}
               data-testid="agreement-sign"
             >

@@ -38,7 +38,7 @@ const SEAL_BYTES: usize = 48;
 const BLOCKED_TYPE: &str = "blocked-identity";
 const B64: base64::engine::general_purpose::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
-fn api_url() -> &'static str {
+pub(crate) fn api_url() -> &'static str {
     option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com")
 }
 

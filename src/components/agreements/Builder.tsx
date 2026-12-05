@@ -14,6 +14,7 @@ import {
   isBrowser,
   useSignal,
   useStore,
+  useVisibleTask$,
   useTask$,
   type QRL,
 } from "@builder.io/qwik";
@@ -52,6 +53,14 @@ export const Builder = component$<{
   onSaved$: QRL<(key: string) => void>;
 }>(({ detail, onCancel$, onSaved$ }) => {
   const draft = useStore<Draft>(fromDocument(detail.document), { deep: true });
+  // "I cover everyone" is offered on a paid plan only.
+  const canCover = useSignal(false);
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(async () => {
+    canCover.value = await invoke<boolean>(
+      "agreement_can_cover_everyone",
+    ).catch(() => false);
+  });
   // What is typed for each person: a username, an identity, or nothing.
   const typed = useStore<{ list: string[] }>({
     list: fromDocument(detail.document).people.map((p) =>
@@ -200,6 +209,28 @@ export const Builder = component$<{
                 </option>
               </select>
             </label>
+            {canCover.value && (
+              <label class="flex flex-col gap-1.5">
+                <span class="text-[13px] font-bold text-fg-2">
+                  Who pays for the signatures
+                </span>
+                <select
+                  class={PICK}
+                  value={draft.coverEveryone ? "me" : "each"}
+                  onChange$={(_, el) =>
+                    (draft.coverEveryone = el.value === "me")
+                  }
+                  data-testid="builder-cover"
+                >
+                  <option value="each" selected={!draft.coverEveryone}>
+                    Each person their own; yours covers anyone who has run out
+                  </option>
+                  <option value="me" selected={draft.coverEveryone}>
+                    I cover everyone's signatures on this agreement
+                  </option>
+                </select>
+              </label>
+            )}
           </Card>
 
           <Card data-testid="builder-people">

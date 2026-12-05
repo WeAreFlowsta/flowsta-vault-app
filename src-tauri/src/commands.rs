@@ -2568,6 +2568,12 @@ async fn devices_round(devices_state: &Arc<AppState>, devices_app: &tauri::AppHa
         Ok(false) => {}
         Err(e) => log::info!("[seals] nothing sealed this round: {}", e),
     }
+    // A signature on an agreement counts once the agreement is in force.
+    match crate::allowance::round(devices_state).await {
+        Ok(true) => { let _ = devices_app.emit("agreements-changed", serde_json::json!({})); }
+        Ok(false) => {}
+        Err(e) => log::info!("[allowance] nothing counted this round: {}", e),
+    }
     // Read at every round while setup is open: "Continue without it" ends
     // it at any round, and a round that is not complete says why it waits.
     {

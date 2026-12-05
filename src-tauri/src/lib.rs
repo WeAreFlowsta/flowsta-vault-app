@@ -4,6 +4,7 @@ mod backup;
 mod backup_lane;
 mod backup_sync;
 mod agreements;
+mod allowance;
 mod delivery;
 mod seals;
 mod certificate;
@@ -626,6 +627,7 @@ pub fn run() {
             commands::cancel_hash,
             commands::get_file_size,
             commands::take_pending_sign_paths,
+            allowance::agreement_can_cover_everyone,
             commands::has_pending_agreement_files,
             commands::take_pending_agreement_files,
             commands::agreement_files_dropped,

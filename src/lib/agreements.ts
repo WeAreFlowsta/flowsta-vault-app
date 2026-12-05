@@ -94,6 +94,50 @@ export interface Detail {
   seal: { state: "waiting" | "sealed"; at: number } | null;
   /** The version this one replaces, when it is held here. */
   before: Json | null;
+  /** What signing it costs me, while I can still sign it. */
+  cost: Cost | null;
+  /** The maker: the username they gave, or their short identity. */
+  maker_name: string | null;
+}
+
+/** What a signature on an agreement costs the person signing. */
+export type Cost =
+  | { kind: "own"; left: number | null; limit: number }
+  | { kind: "covered"; by: string; marked: boolean }
+  | {
+      kind: "out";
+      maker: string;
+      i_am_the_maker: boolean;
+      limit: number;
+      period_end: string | null;
+    };
+
+/** The line under the Sign button: which allowance the signature draws on. */
+export function costLine(cost: Cost | null, maker: string | null): string | null {
+  if (!cost) return null;
+  if (cost.kind === "covered") return `Covered by ${maker ?? "its maker"}.`;
+  if (cost.kind === "own")
+    return cost.left === null
+      ? "Counts as 1 signature, when everyone has signed."
+      : `Uses 1 of your ${cost.left} signature${cost.left === 1 ? "" : "s"} left this month, when everyone has signed.`;
+  return null;
+}
+
+/** What someone who is out of signatures is told, and from when they can sign. */
+export function outLine(
+  cost: Cost | null,
+  maker: string | null,
+): { title: string; says: string } | null {
+  if (cost?.kind !== "out") return null;
+  const from = cost.period_end
+    ? ` or sign from ${new Date(cost.period_end).toLocaleDateString(undefined, { day: "numeric", month: "long" })}`
+    : "";
+  return {
+    title: "You have used this month's signatures",
+    says: cost.i_am_the_maker
+      ? `Upgrade to sign now,${from || " or sign next month"}.`
+      : `${maker ?? "The maker"} has none set aside for you. Upgrade to sign now,${from || " or sign next month"}.`,
+  };
 }
 
 /** My seal of an agreement, in a sentence. */

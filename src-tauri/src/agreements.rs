@@ -69,6 +69,13 @@ pub(crate) struct Kept {
     /// The app that drafted it through the Vault, if one did.
     #[serde(default)]
     pub proposal: Option<Proposal>,
+    /// The keys of the signatures this identity has counted on its
+    /// allowance for this agreement (allowance.rs), on any of its devices.
+    #[serde(default)]
+    pub counted: Vec<String>,
+    /// Those keys have been reported to the API.
+    #[serde(default)]
+    pub count_reported: bool,
 }
 
 /// A draft an app handed to the Vault for its person to read and send. The
@@ -275,7 +282,7 @@ pub(crate) fn from_delivery(text: &str, me: &str, held: &[Kept], blocked: &[Stri
         return None;
     }
     let request = maker != me && !dealt_with(held, &maker, me);
-    Some((Kept { key: file.agreement.hash, draft: false, document: file.document, signed: records, came: Came::Delivered, sent_at: None, sent: Vec::new(), request, link: None, proposal: None }, true))
+    Some((Kept { key: file.agreement.hash, draft: false, document: file.document, signed: records, came: Came::Delivered, sent_at: None, sent: Vec::new(), request, link: None, proposal: None, counted: Vec::new(), count_reported: false }, true))
 }
 
 fn state_name(state: format::State) -> &'static str {
@@ -441,9 +448,9 @@ pub(crate) fn kept_from_file(text: &str, draft_key: &str) -> Result<Kept, Vec<fo
         if let Some(map) = document.as_object_mut() {
             map.insert("written_by".into(), json!("program"));
         }
-        return Ok(Kept { key: draft_key.to_string(), draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None });
+        return Ok(Kept { key: draft_key.to_string(), draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false });
     }
-    Ok(Kept { key: file.agreement.hash, draft: false, document: file.document, signed: file.signed, came: Came::File, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None })
+    Ok(Kept { key: file.agreement.hash, draft: false, document: file.document, signed: file.signed, came: Came::File, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false })
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -580,7 +587,7 @@ pub(crate) fn draft_from_template(template: &Template, me: &str, title: &str, ot
 pub async fn agreement_new(template: String, title: String, other: String, text: String, state: State<'_, Arc<AppState>>) -> Result<String, String> {
     let me = me(&state).ok_or("Unlock your Vault first.")?;
     let template = TEMPLATES.iter().find(|t| t.id == template).ok_or("There is no such template.")?;
-    let kept = Kept { key: new_draft_key(), draft: true, document: draft_from_template(template, &me, &title, &other, &text), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None };
+    let kept = Kept { key: new_draft_key(), draft: true, document: draft_from_template(template, &me, &title, &other, &text), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
     keep(&state, &kept).await?;
     Ok(kept.key)
 }
@@ -627,10 +634,11 @@ pub(crate) fn signed_record(
     username: Option<String>,
     stated_name: Option<String>,
     note: Option<String>,
+    covered: bool,
     sign: &dyn Fn(&[u8]) -> Option<([u8; 32], Vec<u8>)>,
     certificate: Option<flowsta_certificates::DeviceCertificate>,
 ) -> Result<Value, String> {
-    let mut signed = format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username, stated_name, note, device_key: None, certificate: None, signature: Vec::new() };
+    let mut signed = format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username, stated_name, note, covered, device_key: None, certificate: None, signature: Vec::new() };
     let (device_key, signature) = sign(signed.statement(&agreement.hash).as_bytes()).ok_or("Unlock your Vault to sign.")?;
     signed.signature = signature;
     if format::did_key(me) != Some(device_key) {
@@ -663,22 +671,30 @@ pub async fn agreement_make_final(key: String, sign: bool, stated_name: Option<S
         return Err("This agreement was already sent.".into());
     }
     let now = now_ms();
-    let (document, agreement) = match final_document(&draft.document, &me, now) {
+    let (cache, reserved) = crate::allowance::now(&state, &me).await?;
+    let with_cover = match with_cover(&draft.document, &me, now, cache.as_ref(), reserved) {
+        Ok(document) => document,
+        Err(why) => return Ok(Err(vec![ProblemOut { at: String::new(), says: why }])),
+    };
+    let (document, agreement) = match final_document(&with_cover, &me, now) {
         Ok(done) => done,
         Err(problems) => return Ok(Err(problems_out(&problems))),
     };
     let certificate = crate::certificate::held(&state);
     let username = my_username(&state);
     let signer = |message: &[u8]| crate::device_registry::sign_as_device(message);
-    let mut signed = vec![signed_record(&agreement, format::Act::Made, &me, now, username.clone(), None, None, &signer, certificate.clone())?];
+    let mut signed = vec![signed_record(&agreement, format::Act::Made, &me, now, username.clone(), None, None, false, &signer, certificate.clone())?];
     if sign {
         let blocking = agreement.before_signing();
         if !blocking.is_empty() {
             return Ok(Err(problems_out(&blocking)));
         }
-        signed.push(signed_record(&agreement, format::Act::Sign, &me, now, username, clean(stated_name), None, &signer, certificate)?);
+        if let crate::allowance::Cost::Out { period_end, .. } = crate::allowance::cost_to_sign(&agreement, &me, cache.as_ref(), reserved) {
+            return Ok(Err(vec![ProblemOut { at: String::new(), says: crate::allowance::out_message("", true, period_end.as_deref()) }]));
+        }
+        signed.push(signed_record(&agreement, format::Act::Sign, &me, now, username, clean(stated_name), None, false, &signer, certificate)?);
     }
-    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now), sent: Vec::new(), request: false, link: None, proposal: draft.proposal.clone() };
+    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now), sent: Vec::new(), request: false, link: None, proposal: draft.proposal.clone(), counted: Vec::new(), count_reported: false };
     keep(&state, &kept).await?;
     crate::sealed::sealed_delete_inner(&state, &draft_action).await?;
     Ok(Ok(kept.key))
@@ -710,7 +726,22 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
             _ => "This agreement is no longer open.".to_string(),
         });
     }
-    let record = signed_record(&agreement, act, &me, now, my_username(&state), clean(stated_name), clean(note), &|message| crate::device_registry::sign_as_device(message), crate::certificate::held(&state))?;
+    // A signature draws on the signer's own allowance, or on the maker's
+    // cover when they have none left; with neither, it waits for an upgrade
+    // or the next month.
+    let mut covered = false;
+    if act == format::Act::Sign {
+        let (cache, reserved) = crate::allowance::now(&state, &me).await?;
+        match crate::allowance::cost_to_sign(&agreement, &me, cache.as_ref(), reserved) {
+            crate::allowance::Cost::Out { i_am_the_maker, period_end, .. } => {
+                let maker = maker_name(&agreement, &kept.signed).unwrap_or_default();
+                return Err(crate::allowance::out_message(&maker, i_am_the_maker, period_end.as_deref()));
+            }
+            crate::allowance::Cost::Covered { marked, .. } => covered = marked,
+            crate::allowance::Cost::Own { .. } => {}
+        }
+    }
+    let record = signed_record(&agreement, act, &me, now, my_username(&state), clean(stated_name), clean(note), covered, &|message| crate::device_registry::sign_as_device(message), crate::certificate::held(&state))?;
     kept.signed.push(record);
     kept.request = false;
     keep(&state, &kept).await?;
@@ -761,7 +792,7 @@ pub async fn agreement_suggest_change(key: String, state: State<'_, Arc<AppState
     if kept.draft {
         return Err("A draft is edited as it is.".into());
     }
-    let draft = Kept { key: new_draft_key(), draft: true, document: next_version(&kept.document, &kept.key), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None };
+    let draft = Kept { key: new_draft_key(), draft: true, document: next_version(&kept.document, &kept.key), signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
     keep(&state, &draft).await?;
     Ok(draft.key)
 }
@@ -790,6 +821,38 @@ pub struct Detail {
     pub seal: Option<crate::seals::SealRow>,
     /// The version this one replaces, when this identity holds it.
     pub before: Option<Value>,
+    /// What signing it costs this person, while they can still sign it.
+    pub cost: Option<crate::allowance::Cost>,
+    /// The maker as the page names them: the username they gave when they
+    /// made it, or the short form of their identity.
+    pub maker_name: Option<String>,
+}
+
+/// The maker's name as their own `made` record gives it, or their short identity.
+pub(crate) fn maker_name(agreement: &format::Agreement, signed: &[Value]) -> Option<String> {
+    let maker = agreement.made_by.as_deref()?;
+    let given = checked(agreement, signed).into_iter().find(|c| c.signed.act == format::Act::Made && c.signed.signer == maker).and_then(|c| c.signed.username);
+    Some(given.map(|name| format!("@{name}")).unwrap_or_else(|| format::short(maker)))
+}
+
+/// The cover this maker's draft gets when it is sent: asked for in the
+/// draft ("I cover everyone"), or the one every agreement gets when the
+/// maker has signatures free (for a signer who has run out).
+pub(crate) fn with_cover(draft: &Value, maker: &str, now: u64, cache: Option<&crate::quota_cache::QuotaCache>, reserved: u32) -> Result<Value, String> {
+    let mut document = draft.clone();
+    let for_everyone = document.get("cover").and_then(|c| c.get("when")).and_then(Value::as_str) == Some("always");
+    if let Some(map) = document.as_object_mut() {
+        map.remove("cover");
+    }
+    // Who is agreeing, read from the document as it will be sent.
+    let Ok((_, agreement)) = final_document(&document, maker, now) else { return Ok(document) };
+    let parties = agreement.parties();
+    let own = parties.iter().any(|p| matches!(p, format::Party::Person(did) if did == maker)) as u32;
+    let others = parties.len() as u32 - own;
+    if let Some((everyone, up_to)) = crate::allowance::cover_to_write(for_everyone, others, own, cache, reserved)? {
+        document["cover"] = json!({ "when": if everyone { "always" } else { "signer_is_out" }, "up_to": up_to });
+    }
+    Ok(document)
 }
 
 #[tauri::command]
@@ -804,7 +867,20 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
     let Some(this) = rows.into_iter().find(|row| row.key == kept.key) else { return Ok(None) };
     let before = this.replaces.as_ref().and_then(|hash| held.iter().find(|(kept, _, _)| !kept.draft && kept.key == *hash)).map(|(kept, _, _)| kept.document.clone());
     let _ = updated_at;
-    Ok(Some(Detail { row: this, checked: check_text(&text), document: kept.document, came: kept.came, seal, before }))
+    // What signing costs, for the maker of a draft and for a party who has not answered.
+    let (mut cost, mut maker) = (None, None);
+    if let Some(me) = me.as_deref() {
+        let as_sent = if kept.draft { final_document(&kept.document, me, now).ok().map(|(_, agreement)| agreement) } else { format::check(&kept.document).ok() };
+        if let Some(agreement) = as_sent {
+            maker = maker_name(&agreement, &kept.signed);
+            if kept.draft || this.waiting_for_me {
+                let cache = crate::quota_cache::read(&state.identity_root()).ok().flatten();
+                let kepts: Vec<Kept> = held.iter().map(|(kept, _, _)| kept.clone()).collect();
+                cost = Some(crate::allowance::cost_to_sign(&agreement, me, cache.as_ref(), crate::allowance::reserved(&kepts, me, now)));
+            }
+        }
+    }
+    Ok(Some(Detail { row: this, checked: check_text(&text), document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
 }
 
 /// Checks a text against the format without keeping anything.
@@ -826,7 +902,7 @@ pub async fn agreement_save_draft(key: Option<String>, document: Value, state: S
             Some(_) => return Err("This agreement was sent and can no longer be edited. Use \"Suggest a change\".".into()),
             None => return Err("This draft is no longer here.".into()),
         },
-        None => Kept { key: new_draft_key(), draft: true, document, signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None },
+        None => Kept { key: new_draft_key(), draft: true, document, signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false },
     };
     keep(&state, &kept).await?;
     Ok(kept.key)
@@ -910,7 +986,7 @@ pub(crate) fn proposed(document: &Value, by: &str, app: &str, held: &[Kept], id:
         return Err(NotTaken::TooMany);
     }
     let proposal = Proposal { id, by: by.to_string(), app: app.chars().take(80).collect() };
-    Ok(Kept { key: draft_key, draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: Some(proposal) })
+    Ok(Kept { key: draft_key, draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: Some(proposal), counted: Vec::new(), count_reported: false })
 }
 
 /// The agreement an app proposed, if this identity still holds it. Only
@@ -987,13 +1063,13 @@ mod tests {
     fn sign(seed: &[u8; 32], act: format::Act, at: u64) -> Value {
         let hash = format::check(&document()).unwrap().hash;
         let signer = did(seed);
-        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }
 
     fn kept(signed: Vec<Value>) -> Kept {
-        Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None }
+        Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false }
     }
 
     #[test]
@@ -1021,13 +1097,13 @@ mod tests {
 
     #[test]
     fn a_draft_is_listed_whatever_the_check_says() {
-        let unfinished = Kept { key: "draft-1".into(), draft: true, document: json!({ "format": "flowsta.agreement.v1", "title": "  A loan  ", "blocks": [] }), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None };
+        let unfinished = Kept { key: "draft-1".into(), draft: true, document: json!({ "format": "flowsta.agreement.v1", "title": "  A loan  ", "blocks": [] }), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
         let r = row(&unfinished, 9, None, NOW);
         assert_eq!((r.state, r.title.as_str(), r.hash.is_none(), r.problems > 0), ("draft", "A loan", true, true));
         let nameless = Kept { document: json!({}), ..unfinished.clone() };
         assert_eq!(row(&nameless, 9, None, NOW).title, "Untitled");
         // A complete draft: still a draft until it is sent, with nothing missing.
-        let complete = Kept { key: "draft-2".into(), draft: true, document: document(), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None };
+        let complete = Kept { key: "draft-2".into(), draft: true, document: document(), signed: vec![], came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
         let r = row(&complete, 9, Some(&did(&ME)), NOW);
         assert_eq!((r.state, r.problems, r.waiting_for_me), ("draft", 0, false));
     }
@@ -1086,21 +1162,21 @@ mod tests {
         // A device signs with its certificate; the record is the one anyone checks.
         const DEVICE: [u8; 32] = [7; 32];
         let certificate = crate::certificate::issue(&ME, &DEVICE, "install-1", NOW - 1000, None);
-        let made = signed_record(&agreement, format::Act::Made, &me, NOW, None, None, None, &device(DEVICE), Some(certificate.clone())).unwrap();
-        let signed = signed_record(&agreement, format::Act::Sign, &me, NOW, None, Some("Sam Example".into()), None, &device(DEVICE), Some(certificate)).unwrap();
+        let made = signed_record(&agreement, format::Act::Made, &me, NOW, None, None, None, false, &device(DEVICE), Some(certificate.clone())).unwrap();
+        let signed = signed_record(&agreement, format::Act::Sign, &me, NOW, None, Some("Sam Example".into()), None, false, &device(DEVICE), Some(certificate)).unwrap();
         assert_eq!(signed["stated_name"], "Sam Example");
-        let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed: vec![made, signed], came: Came::Here, sent_at: Some(NOW), sent: Vec::new(), request: false, link: None, proposal: None };
+        let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed: vec![made, signed], came: Came::Here, sent_at: Some(NOW), sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
         let r = row(&kept, NOW, Some(&me), NOW);
         assert_eq!((r.state, r.waiting_for_me, r.made_by_me), ("partly_signed", false, true));
 
         // With no certificate a device cannot sign; the identity's own key needs none.
-        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, None, &device(DEVICE), None).unwrap_err().contains("not finished registering"));
-        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, None, &device(ME), None).is_ok());
+        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, None, false, &device(DEVICE), None).unwrap_err().contains("not finished registering"));
+        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, None, false, &device(ME), None).is_ok());
         // Locked: nothing signs.
-        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, None, &|_| None, None).unwrap_err().contains("Unlock"));
+        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, None, false, &|_| None, None).unwrap_err().contains("Unlock"));
         // Not a party: refused here, before anything is kept.
         let stranger = did(&[9; 32]);
-        assert!(signed_record(&agreement, format::Act::Sign, &stranger, NOW, None, None, None, &device([9; 32]), None).unwrap_err().contains("not a party"));
+        assert!(signed_record(&agreement, format::Act::Sign, &stranger, NOW, None, None, None, false, &device([9; 32]), None).unwrap_err().contains("not a party"));
     }
 
     #[test]
@@ -1135,7 +1211,7 @@ mod tests {
     fn sign_on(document: &Value, seed: &[u8; 32], act: format::Act, at: u64) -> Value {
         let hash = format::check(document).unwrap().hash;
         let signer = did(seed);
-        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }
@@ -1170,7 +1246,7 @@ mod tests {
     fn delivered_records_are_added_to_the_ones_held_and_a_known_maker_is_no_request() {
         let (me, dana) = (did(&ME), did(&DANA));
         let made = sign(&ME, format::Act::Made, NOW - 5000);
-        let held = Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed: vec![made.clone()], came: Came::Here, sent_at: Some(NOW), sent: vec![Sent { to: dana.clone(), records: 1, ..Sent::default() }], request: false, link: None, proposal: None };
+        let held = Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed: vec![made.clone()], came: Came::Here, sent_at: Some(NOW), sent: vec![Sent { to: dana.clone(), records: 1, ..Sent::default() }], request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false };
 
         let danas = sign(&DANA, format::Act::Sign, NOW);
         let mut altered = danas.clone();
@@ -1288,6 +1364,30 @@ mod tests {
         let mut rows = vec![row(&open_first, NOW, Some(&me), NOW), row(&version(vec![made]), NOW, Some(&me), NOW)];
         link_versions(&mut rows);
         assert_eq!((rows[0].state, rows[0].waiting_for_me), ("replaced", false));
+    }
+
+    #[test]
+    fn a_draft_gets_its_cover_when_it_is_sent() {
+        use crate::quota_cache::QuotaCache;
+        let cache = |used, limit, tier: &str| QuotaCache { tier: tier.into(), used, limit, period_end: None, last_synced_at: 0, write_counter: 0 };
+        let me = did(&ME);
+        let mut draft = document();
+        for member in ["made_by", "made_at", "open_until"] {
+            draft.as_object_mut().unwrap().remove(member);
+        }
+        // Two free signatures, one for the maker: a cover of one for a signer who has run out.
+        let sent = with_cover(&draft, &me, NOW, Some(&cache(0, 2, "free")), 0).unwrap();
+        assert_eq!(sent["cover"], json!({ "when": "signer_is_out", "up_to": 1 }));
+        assert!(final_document(&sent, &me, NOW).is_ok());
+        // None spare: no cover, and nothing refused.
+        assert!(with_cover(&draft, &me, NOW, Some(&cache(1, 2, "free")), 0).unwrap().get("cover").is_none());
+        // "I cover everyone" from the builder: kept on a paid plan, said plainly on a free one.
+        draft["cover"] = json!({ "when": "always", "up_to": 1 });
+        assert_eq!(with_cover(&draft, &me, NOW, Some(&cache(0, 100, "premium")), 0).unwrap()["cover"], json!({ "when": "always", "up_to": 1 }));
+        assert!(with_cover(&draft, &me, NOW, Some(&cache(0, 2, "free")), 0).unwrap_err().contains("paid plan"));
+        // A cover a program wrote into a draft is never taken as written.
+        draft["cover"] = json!({ "when": "signer_is_out", "up_to": 500 });
+        assert_eq!(with_cover(&draft, &me, NOW, Some(&cache(0, 2, "free")), 0).unwrap()["cover"]["up_to"], 1);
     }
 
     #[test]

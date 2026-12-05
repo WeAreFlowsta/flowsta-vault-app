@@ -108,3 +108,16 @@ test("a date that is not a date is no moment", () => {
   assert.equal(momentOf({ date: "next week", moment: null }, false), null);
   assert.match(momentOf({ date: "2027-03-01", moment: null }, false)!, /^2027-03-01T00:00:00(Z|[+-]\d\d:\d\d)$/);
 });
+
+test("covering everyone is the draft's to say; any other cover is the Vault's to write", () => {
+  const draft = fromDocument(document());
+  assert.equal(draft.coverEveryone, false);
+  draft.coverEveryone = true;
+  const out = toDocument(draft, document()) as any;
+  // Four people in the document: three besides the maker.
+  assert.deepEqual(out.cover, { when: "always", up_to: 3 });
+  assert.equal(fromDocument(out).coverEveryone, true);
+  // A cover for a signer who has run out is not kept from a draft: the Vault writes it at sending.
+  const programs = { ...document(), cover: { when: "signer_is_out", up_to: 500 } };
+  assert.equal("cover" in toDocument(fromDocument(programs), programs), false);
+});

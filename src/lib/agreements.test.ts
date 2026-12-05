@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DELIVERY, detailOf, sealOf, stateOf, type AgreementRow } from "./agreements";
+import { DELIVERY, costLine, detailOf, outLine, sealOf, stateOf, type AgreementRow } from "./agreements";
 
 const NOW = Date.UTC(2027, 0, 7, 12);
 const DAY = 24 * 60 * 60 * 1000;
@@ -54,4 +54,17 @@ test("a seal reads as waiting for the day's batch, then as on the public record"
 
 test("every delivery state has its words", () => {
   for (const state of ["not_sent", "sent", "delivered", "not_collected", "no_vault"] as const) assert.ok(DELIVERY[state].length > 0);
+});
+
+test("the line by the Sign button says which allowance the signature draws on", () => {
+  assert.equal(costLine({ kind: "own", left: 2, limit: 2 }, "@dana"), "Uses 1 of your 2 signatures left this month, when everyone has signed.");
+  assert.equal(costLine({ kind: "own", left: 1, limit: 2 }, "@dana"), "Uses 1 of your 1 signature left this month, when everyone has signed.");
+  assert.equal(costLine({ kind: "own", left: null, limit: 0 }, null), "Counts as 1 signature, when everyone has signed.");
+  assert.equal(costLine({ kind: "covered", by: "did:x", marked: true }, "@dana"), "Covered by @dana.");
+  assert.equal(costLine(null, null), null);
+  const out = { kind: "out" as const, maker: "did:x", i_am_the_maker: false, limit: 2, period_end: null };
+  assert.equal(costLine(out, "@dana"), null);
+  assert.equal(outLine(out, "@dana")?.says, "@dana has none set aside for you. Upgrade to sign now, or sign next month.");
+  assert.equal(outLine({ ...out, i_am_the_maker: true }, null)?.says, "Upgrade to sign now, or sign next month.");
+  assert.equal(outLine({ kind: "own", left: 2, limit: 2 }, null), null);
 });
