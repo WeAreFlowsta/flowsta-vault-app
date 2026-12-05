@@ -92,6 +92,49 @@ pub(crate) fn read_mail(plain: &[u8]) -> Mail {
     }
 }
 
+/// Where the page that opens a link lives. What follows the `#` (the id
+/// the sealed copy is kept under, and the key to it) never leaves the
+/// browser: a `#` part is not sent to any server.
+const LINK_PAGE: &str = "https://flowsta.com/agreement";
+/// A link is made again once the one held is this old (it works for 30 days).
+const LINK_FRESH_MS: u64 = 20 * 24 * 60 * 60 * 1000;
+const URL64: base64::engine::general_purpose::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+/// Seals a file for a link: AES-256-GCM under a new key, the 12-byte
+/// nonce first. A browser opens it with its own built-in AES-GCM.
+pub(crate) fn seal_link(plain: &[u8]) -> Result<([u8; 32], Vec<u8>), String> {
+    use aes_gcm::aead::Aead;
+    use rand::RngCore;
+    let (mut key, mut nonce) = ([0u8; 32], [0u8; 12]);
+    rand::rngs::OsRng.fill_bytes(&mut key);
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let cipher = <aes_gcm::Aes256Gcm as aes_gcm::KeyInit>::new_from_slice(&key).map_err(|e| e.to_string())?;
+    let sealed = cipher.encrypt(aes_gcm::Nonce::from_slice(&nonce), plain).map_err(|_| "The link could not be made.".to_string())?;
+    Ok((key, [nonce.as_slice(), &sealed].concat()))
+}
+
+/// Opens what a link holds.
+pub(crate) fn open_link(key: &[u8; 32], sealed: &[u8]) -> Option<Vec<u8>> {
+    use aes_gcm::aead::Aead;
+    if sealed.len() < 12 + 16 {
+        return None;
+    }
+    let cipher = <aes_gcm::Aes256Gcm as aes_gcm::KeyInit>::new_from_slice(key).ok()?;
+    cipher.decrypt(aes_gcm::Nonce::from_slice(&sealed[..12]), &sealed[12..]).ok()
+}
+
+/// The link for an id and a key.
+pub(crate) fn link_url(id: &str, key: &[u8; 32]) -> String {
+    format!("{LINK_PAGE}#{id}.{}", URL64.encode(key))
+}
+
+/// The id and key a link carries.
+pub(crate) fn read_link(url: &str) -> Option<(String, [u8; 32])> {
+    let (id, key) = url.split_once('#')?.1.split_once('.')?;
+    let key: [u8; 32] = URL64.decode(key).ok()?.try_into().ok()?;
+    (id.len() >= 16 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')).then(|| (id.to_string(), key))
+}
+
 /// What a device signs to read (`waiting`) or clear (`taken`) its
 /// identity's mail. The API writes the same line (`collectMessage`).
 pub(crate) fn collect_message(action: &str, identity: &str, device: &str, at: u64, ids: &[String]) -> String {
@@ -344,6 +387,55 @@ pub async fn agreements_deliver_now(app: tauri::AppHandle, state: State<'_, Arc<
     Ok(())
 }
 
+/// A link to an agreement, for someone who has no Vault: a sealed copy is
+/// kept by Flowsta for 30 days under a random id, and the key to it is in
+/// the link alone. Whoever holds the link can read the agreement.
+#[tauri::command]
+pub async fn agreement_link(key: String, state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let Some((mut kept, _, _)) = agreements::find(&state, &key).await? else { return Err("This agreement is no longer here.".into()) };
+    if kept.draft {
+        return Err("A draft is sent before a link to it can be made.".into());
+    }
+    let now = agreements::now_ms();
+    if let Some(link) = kept.link.as_ref().filter(|link| link.records == kept.signed.len() && now.saturating_sub(link.at) < LINK_FRESH_MS) {
+        return Ok(link.url.clone());
+    }
+    let (link_key, sealed) = seal_link(agreements::file_text(&kept).as_bytes())?;
+    let answer = Api::new()?.post("link", json!({ "body": B64.encode(sealed) })).await.map_err(|why| {
+        if why.starts_with("api_unreachable") { "The link could not be made: Flowsta could not be reached. Try again when you are online, or save the file and send that.".to_string() } else { format!("The link could not be made ({why}).") }
+    })?;
+    let id = answer.get("id").and_then(Value::as_str).ok_or("The link could not be made.")?;
+    let url = link_url(id, &link_key);
+    kept.link = Some(agreements::Linked { url: url.clone(), at: now, records: kept.signed.len() });
+    agreements::keep(&state, &kept).await?;
+    Ok(url)
+}
+
+/// The name a saved agreement file is offered under.
+pub(crate) fn file_name(title: &str) -> String {
+    let name: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { ' ' }).collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect::<String>();
+    format!("{}.flowsta-agreement", if name.is_empty() { "Agreement" } else { name.trim() })
+}
+
+/// The file's suggested name, before the person picks where to save it.
+#[tauri::command]
+pub async fn agreement_file_name(key: String, state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let Some((kept, _, _)) = agreements::find(&state, &key).await? else { return Err("This agreement is no longer here.".into()) };
+    Ok(file_name(kept.document.get("title").and_then(Value::as_str).unwrap_or("")))
+}
+
+/// Writes the agreement, with every record held, to the place the person
+/// picked. They send the file themselves; no server takes part.
+#[tauri::command]
+pub async fn agreement_save_file(key: String, path: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let Some((kept, _, _)) = agreements::find(&state, &key).await? else { return Err("This agreement is no longer here.".into()) };
+    if kept.draft {
+        return Err("A draft is sent before it is saved as a file for someone else.".into());
+    }
+    std::fs::write(&path, agreements::file_text(&kept)).map_err(|e| format!("The file could not be written: {e}"))
+}
+
 /// A blocked identity, for Settings.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Blocked {
@@ -415,6 +507,37 @@ mod tests {
             collect_message("taken", &identity, &device, 1_800_000_000_000, &["a".into(), "b".into()]),
             format!("flowsta-mail:v1:taken:{identity}:{device}:1800000000000:{}", hex::encode(Sha256::digest(b"a,b")))
         );
+    }
+
+    #[test]
+    fn a_link_carries_the_only_key_to_what_it_points_at() {
+        let (key, sealed) = seal_link(b"the file").unwrap();
+        assert_eq!(sealed.len(), 12 + b"the file".len() + 16, "nonce, text, tag");
+        assert_eq!(open_link(&key, &sealed).as_deref(), Some(&b"the file"[..]));
+        assert_eq!(open_link(&[0u8; 32], &sealed), None);
+        assert_eq!(open_link(&key, &sealed[..20]), None);
+
+        let url = link_url("token-0123456789abcdef", &key);
+        assert!(url.starts_with("https://flowsta.com/agreement#token-0123456789abcdef."));
+        assert_eq!(read_link(&url), Some(("token-0123456789abcdef".to_string(), key)));
+        assert_eq!(read_link("https://flowsta.com/agreement"), None);
+        assert_eq!(read_link("https://flowsta.com/agreement#short.AAAA"), None);
+
+        // A vector a browser's AES-GCM must open the same way: key 32 x 0x11,
+        // nonce 12 x 0x22, text "flowsta".
+        use aes_gcm::aead::Aead;
+        let cipher = <aes_gcm::Aes256Gcm as aes_gcm::KeyInit>::new_from_slice(&[0x11; 32]).unwrap();
+        let fixed = [[0x22u8; 12].as_slice(), &cipher.encrypt(aes_gcm::Nonce::from_slice(&[0x22; 12]), &b"flowsta"[..]).unwrap()].concat();
+        assert_eq!(open_link(&[0x11; 32], &fixed).as_deref(), Some(&b"flowsta"[..]));
+        assert_eq!(hex::encode(&fixed), "222222222222222222222222719b683eb3bbfe9170030ef49ec435a997c636b3b93551");
+    }
+
+    #[test]
+    fn a_saved_file_is_named_after_the_agreement() {
+        assert_eq!(file_name("Freelance web design"), "Freelance web design.flowsta-agreement");
+        assert_eq!(file_name("  a/b\\c: \"loan\"  "), "a b c loan.flowsta-agreement");
+        assert_eq!(file_name("../../etc"), "etc.flowsta-agreement");
+        assert_eq!(file_name(""), "Agreement.flowsta-agreement");
     }
 
     #[test]

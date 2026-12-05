@@ -42,6 +42,9 @@ export const Reading = component$<{
   const failed = useSignal<string | null>(null);
   const missing = useSignal<Problem[]>([]);
   const statedName = useSignal("");
+  const otherWays = useSignal(false);
+  const link = useSignal<string | null>(null);
+  const saved = useSignal(false);
   const { row, checked } = detail;
   const state = stateOf(row, now);
   const summary = checked.summary;
@@ -94,6 +97,36 @@ export const Reading = component$<{
       return null;
     }),
   );
+  const makeLink = $(async () => {
+    busy.value = true;
+    failed.value = null;
+    try {
+      link.value = await invoke<string>("agreement_link", { key: row.key });
+    } catch (e) {
+      failed.value = String(e);
+    }
+    busy.value = false;
+  });
+  const saveFile = $(async () => {
+    failed.value = null;
+    saved.value = false;
+    try {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const path = await save({
+        defaultPath: await invoke<string>("agreement_file_name", {
+          key: row.key,
+        }),
+        filters: [
+          { name: "Flowsta agreement", extensions: ["flowsta-agreement"] },
+        ],
+      });
+      if (!path) return;
+      await invoke("agreement_save_file", { key: row.key, path });
+      saved.value = true;
+    } catch (e) {
+      failed.value = String(e);
+    }
+  });
   const deleteDraft = $(() =>
     run(async () => {
       await invoke("agreement_delete_draft", { key: row.key });
@@ -394,6 +427,53 @@ export const Reading = component$<{
           >
             Withdraw this agreement
           </Button>
+        </div>
+      )}
+
+      {row.state !== "draft" && !row.request && (
+        <div class="flex flex-col items-end gap-2.5">
+          <Button
+            kind="quiet"
+            onClick$={() => (otherWays.value = !otherWays.value)}
+            data-testid="agreement-other-ways"
+          >
+            Send another way
+          </Button>
+          {otherWays.value && (
+            <Card data-testid="agreement-other-ways-open">
+              <Inset>
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                  <span class="min-w-0 flex-1 text-[13px] text-fg-2">
+                    A link, for someone without Flowsta Vault. Anyone who holds
+                    the link can read this agreement. It works for 30 days.
+                  </span>
+                  {link.value ? (
+                    <CopyButton text={link.value} label="Copy the link" />
+                  ) : (
+                    <Button
+                      disabled={busy.value}
+                      onClick$={makeLink}
+                      data-testid="agreement-make-link"
+                    >
+                      Make a link
+                    </Button>
+                  )}
+                </div>
+              </Inset>
+              <Inset>
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                  <span class="min-w-0 flex-1 text-[13px] text-fg-2">
+                    {saved.value
+                      ? "Saved. Send the file yourself; the other person opens it in their Vault."
+                      : "A file you send yourself. No server takes part."}
+                  </span>
+                  <Button onClick$={saveFile} data-testid="agreement-save-file">
+                    Save as a file
+                  </Button>
+                </div>
+              </Inset>
+            </Card>
+          )}
         </div>
       )}
 
