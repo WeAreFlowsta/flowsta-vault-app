@@ -9,6 +9,13 @@ import { UnlockScreen } from "~/components/vault/UnlockScreen";
 import { SideMenu } from "~/components/shell/SideMenu";
 import { TopBar } from "~/components/shell/TopBar";
 import { SignInRequest } from "~/components/requests/SignInRequest";
+import { CellOpRequest } from "~/components/requests/CellOpRequest";
+import { DocumentSignRequest } from "~/components/requests/DocumentSignRequest";
+import { LinkRequest } from "~/components/requests/LinkRequest";
+import { NodeManifestRequest } from "~/components/requests/NodeManifestRequest";
+import { ProfileUpdateRequest } from "~/components/requests/ProfileUpdateRequest";
+import { RawSignRequest } from "~/components/requests/RawSignRequest";
+import { ReleaseManifestRequest, type ReleaseManifestSign } from "~/components/requests/ReleaseManifestRequest";
 import { MessageStack } from "~/components/shell/MessageStack";
 import type { ConnectionStatus } from "~/components/vault/StatusIndicator";
 import { connectionStatusContext, autoLockContext, signaturesContext, pendingSignPathsContext } from "~/lib/context";
@@ -25,31 +32,6 @@ try {
 } catch { /* not in a webview */ }
 
 type AppScreen = "loading" | "setup" | "unlock" | "dashboard";
-
-/** A /sign-release-manifest request: what every install of an app on a channel updates to. */
-interface ReleaseManifestSign {
-  id: string;
-  app_name: string;
-  origin: string | null;
-  summary: {
-    kind: "release";
-    app: string;
-    channel: string;
-    sequence: number;
-    issued_at: string;
-    version: string;
-    from_version: string | null;
-    notes_url: string;
-    lines: string[];
-    changes_line: boolean;
-    rollout_percent: number;
-    files: { platform: string; kind: string; name: string; size: number; sha256: string }[];
-    kit: { line: string; target: string; sidecar: string; sha256: string }[];
-    /** Further downloads the release needs beside the app itself. */
-    parts?: { name: string; target: string; version: string; size: number; sha256: string }[];
-    statement: string;
-  };
-}
 
 declare const __API_URL__: string;
 declare const __WEB_URL__: string;
@@ -1635,215 +1617,17 @@ export default component$(() => {
 
       {/* Generic /sign approval dialog */}
       {pendingRawSign.value && activeRequest.value === "raw-sign" && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" data-testid="raw-sign-dialog">
-          <div class="mx-4 w-full max-w-sm rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-            <div class="mb-4 flex items-center gap-3">
-              <div class="flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/20">
-                <svg class="h-5 w-5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                </svg>
-              </div>
-              <div>
-                <h3 class="text-base font-semibold text-white">Signing Request</h3>
-                <p class="text-xs text-gray-400">A linked app wants a signature</p>
-              </div>
-            </div>
-            <div class="mb-4 space-y-2 rounded-lg border border-gray-700 bg-gray-900 p-3">
-              <div>
-                <span class="text-xs text-gray-500">App</span>
-                <p class="text-sm font-medium text-white">{pendingRawSign.value.app_name}</p>
-              </div>
-              <div>
-                <span class="text-xs text-gray-500">What</span>
-                <p class="text-sm text-gray-300">
-                  Sign {pendingRawSign.value.payload_bytes > 0 ? `${pendingRawSign.value.payload_bytes} bytes of data` : "data"} with your identity key
-                </p>
-              </div>
-            </div>
-            <p class="mb-4 text-xs text-amber-200/90">
-              Only approve if you expect this app to be signing something
-              right now. A signature made with your key speaks as you.
-            </p>
-            <div class="flex gap-3">
-              <GlassButton testId="raw-sign-deny" variant="secondary" class="flex-1" onClick$={() => handleRawSignResponse(false)}>
-                Deny
-              </GlassButton>
-              <GlassButton testId="raw-sign-approve" class="flex-1" onClick$={() => handleRawSignResponse(true)}>
-                Approve
-              </GlassButton>
-            </div>
-          </div>
-        </div>
+        <RawSignRequest request={pendingRawSign.value} onAnswer$={handleRawSignResponse} />
       )}
 
       {/* Node manifest signing: every item the manifest carries, then sign */}
       {pendingManifestSign.value && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div class="w-full max-w-lg rounded-2xl border border-gray-700 bg-gray-800 p-6 shadow-2xl">
-            <div class="mb-4 flex items-start gap-3">
-              <div class="rounded-full bg-amber-500/20 p-2">
-                <svg class="h-5 w-5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                </svg>
-              </div>
-              <div>
-                <h3 class="text-base font-semibold text-white">Publish a node manifest</h3>
-                <p class="text-xs text-gray-400">
-                  {pendingManifestSign.value.app_name} asks you to sign what every node on the{" "}
-                  <span class="font-medium text-gray-200">{pendingManifestSign.value.summary.channel}</span> channel will run
-                </p>
-              </div>
-            </div>
-            <div class="mb-4 max-h-[50vh] space-y-3 overflow-y-auto rounded-lg border border-gray-700 bg-gray-900 p-3 text-sm">
-              <div class="flex justify-between">
-                <span class="text-xs text-gray-500">Channel · sequence</span>
-                <span class="font-mono text-gray-200">
-                  {pendingManifestSign.value.summary.channel} #{pendingManifestSign.value.summary.sequence}
-                </span>
-              </div>
-              {pendingManifestSign.value.summary.generations.map((g) => (
-                <div key={g.id} class="rounded-md border border-gray-700/70 p-2">
-                  <div class="flex justify-between">
-                    <span class="font-medium text-white">{g.id}</span>
-                    <span class={g.state === "serving" ? "text-emerald-300" : g.state === "retired" ? "text-rose-300" : "text-amber-300"}>{g.state}</span>
-                  </div>
-                  <p class="text-xs text-gray-400">
-                    Holochain {g.holochain} · conductor image <span class="font-mono">{g.image_digest}</span>
-                  </p>
-                  <p class="text-xs text-gray-400">
-                    DNAs: {g.dnas.length ? g.dnas.join(", ") : "none"}
-                  </p>
-                </div>
-              ))}
-              <p class="text-xs text-gray-400">
-                Agent image <span class="font-mono">{pendingManifestSign.value.summary.agent_digest}</span>
-              </p>
-              {pendingManifestSign.value.summary.advisories.length > 0 && (
-                <div>
-                  <span class="text-xs text-gray-500">Advisories</span>
-                  {pendingManifestSign.value.summary.advisories.map((a) => (
-                    <p key={a.id} class="text-xs text-gray-300">
-                      <span class={a.severity === "security" ? "text-rose-300" : "text-gray-400"}>[{a.severity} · {a.action}]</span> {a.text}
-                    </p>
-                  ))}
-                </div>
-              )}
-              <p class="break-all font-mono text-[10px] text-gray-500">{pendingManifestSign.value.summary.statement}</p>
-            </div>
-            <p class="mb-4 text-xs text-amber-200/90">
-              Approve only if the channel, sequence and digests match what the release tool just printed. Every node on this channel will act on it.
-            </p>
-            <div class="flex gap-3">
-              <GlassButton variant="secondary" class="flex-1" onClick$={() => handleManifestSignResponse(false)}>
-                Deny
-              </GlassButton>
-              <GlassButton class="flex-1" onClick$={() => handleManifestSignResponse(true)}>
-                Sign and publish
-              </GlassButton>
-            </div>
-          </div>
-        </div>
+        <NodeManifestRequest request={pendingManifestSign.value} onAnswer$={handleManifestSignResponse} />
       )}
 
       {/* Release manifest signing: the version and every file, then sign */}
       {pendingReleaseSign.value && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" data-testid="release-manifest-dialog">
-          <div class="w-full max-w-lg rounded-2xl border border-gray-700 bg-gray-800 p-6 shadow-2xl">
-            <div class="mb-4 flex items-start gap-3">
-              <div class="rounded-full bg-amber-500/20 p-2">
-                <svg class="h-5 w-5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                </svg>
-              </div>
-              <div>
-                <h3 class="text-base font-semibold text-white">Publish a release</h3>
-                <p class="text-xs text-gray-400">
-                  {pendingReleaseSign.value.app_name} asks you to sign what every install of{" "}
-                  <span class="font-mono text-gray-200">{pendingReleaseSign.value.summary.app}</span> on the{" "}
-                  <span class="font-medium text-gray-200">{pendingReleaseSign.value.summary.channel}</span> channel updates to
-                </p>
-              </div>
-            </div>
-            <div
-              class="mb-4 max-h-[50vh] space-y-3 overflow-y-auto rounded-lg border border-gray-700 bg-gray-900 p-3 text-sm"
-              data-testid="release-sign-details"
-              onScroll$={(_, el) => { if (el.scrollTop + el.clientHeight >= el.scrollHeight - 8) releaseRead.value = true; }}
-            >
-              <div class="flex justify-between">
-                <span class="text-xs text-gray-500">Version</span>
-                <span class="font-mono text-gray-200">
-                  {pendingReleaseSign.value.summary.version}
-                  {pendingReleaseSign.value.summary.from_version ? ` (from ${pendingReleaseSign.value.summary.from_version} or later)` : ""}
-                </span>
-              </div>
-              <div class="flex justify-between">
-                <span class="text-xs text-gray-500">Channel · sequence</span>
-                <span class="font-mono text-gray-200">
-                  {pendingReleaseSign.value.summary.channel} #{pendingReleaseSign.value.summary.sequence}
-                </span>
-              </div>
-              {pendingReleaseSign.value.summary.lines.length > 0 && (
-                <div class="flex justify-between">
-                  <span class="text-xs text-gray-500">Holochain</span>
-                  <span class="text-gray-200">{pendingReleaseSign.value.summary.lines.join(", ")}</span>
-                </div>
-              )}
-              {pendingReleaseSign.value.summary.changes_line && (
-                <p class="text-xs text-amber-200">This release moves people's data to another Holochain line; its first start says so.</p>
-              )}
-              <div class="flex justify-between">
-                <span class="text-xs text-gray-500">Rollout</span>
-                <span class="text-gray-200">{pendingReleaseSign.value.summary.rollout_percent}% of installs</span>
-              </div>
-              <div>
-                <span class="text-xs text-gray-500">Files</span>
-                {pendingReleaseSign.value.summary.files.map((f) => (
-                  <div key={f.platform + f.kind + f.name} class="mt-1 rounded-md border border-gray-700/70 p-2">
-                    <p class="break-all text-xs text-gray-200">{f.name}</p>
-                    <p class="text-xs text-gray-400">
-                      {f.platform} · {f.kind} · {(f.size / 1048576).toFixed(1)} MB · <span class="font-mono">{f.sha256}</span>
-                    </p>
-                  </div>
-                ))}
-              </div>
-              {pendingReleaseSign.value.summary.kit.length > 0 && (
-                <div>
-                  <span class="text-xs text-gray-500">Holochain programs it carries</span>
-                  {pendingReleaseSign.value.summary.kit.map((k) => (
-                    <p key={k.line + k.target + k.sidecar} class="text-xs text-gray-400">
-                      {k.sidecar} · {k.target} · <span class="font-mono">{k.sha256}</span>
-                    </p>
-                  ))}
-                </div>
-              )}
-              {(pendingReleaseSign.value.summary.parts ?? []).length > 0 && (
-                <div data-testid="release-sign-parts">
-                  <span class="text-xs text-gray-500">Other downloads this version needs</span>
-                  {(pendingReleaseSign.value.summary.parts ?? []).map((p) => (
-                    <p key={p.name + p.target} class="text-xs text-gray-400">
-                      {p.name} {p.version} · {p.target} · {(p.size / 1048576).toFixed(1)} MB · <span class="font-mono">{p.sha256}</span>
-                    </p>
-                  ))}
-                </div>
-              )}
-              <p class="break-all font-mono text-[10px] text-gray-500">{pendingReleaseSign.value.summary.statement}</p>
-            </div>
-            <p class="mb-4 text-xs text-amber-200/90">
-              Approve only if the app, version, channel and file hashes match what the release tool just printed. Every install on this channel will update to it.
-            </p>
-            {!releaseRead.value && (
-              <p class="mb-3 text-xs text-gray-300" data-testid="release-sign-scroll-first">The list above continues. Scroll to its end to sign.</p>
-            )}
-            <div class="flex gap-3">
-              <GlassButton variant="secondary" class="flex-1" testId="release-sign-deny" onClick$={() => handleManifestSignResponse(false)}>
-                Deny
-              </GlassButton>
-              <GlassButton class="flex-1" testId="release-sign-approve" disabled={!releaseRead.value} onClick$={() => handleManifestSignResponse(true)}>
-                Sign and publish
-              </GlassButton>
-            </div>
-          </div>
-        </div>
+        <ReleaseManifestRequest request={pendingReleaseSign.value} read={releaseRead} onAnswer$={handleManifestSignResponse} />
       )}
 
       {/* Relay login: enter-code modal */}
@@ -2010,304 +1794,24 @@ export default component$(() => {
 
       {/* Link-identity approval dialog overlay */}
       {pendingLinkIdentity.value && activeRequest.value === "link" && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" data-testid="link-dialog">
-          <div class="mx-4 w-full max-w-sm rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-            <div class="mb-4 flex items-center gap-3">
-              <div class="flex h-10 w-10 items-center justify-center rounded-full bg-blue-500/20">
-                <svg
-                  class="h-5 w-5 text-sky-400"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  stroke-width={2}
-                >
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
-                  />
-                </svg>
-              </div>
-              <div>
-                {/* A website is named by its address, which it cannot choose; the app it asks to connect as comes second. A desktop app is named by its verified name. */}
-                <h3 class="text-base font-semibold text-white" data-testid="link-title">
-                  {/^https?:\/\//.test(pendingLinkIdentity.value.origin ?? "") && !/^https?:\/\/tauri\.localhost/i.test(pendingLinkIdentity.value.origin ?? "")
-                    ? `${(pendingLinkIdentity.value.origin ?? "").replace(/^https?:\/\//, "")} wants to connect as ${pendingLinkIdentity.value.app_name}`
-                    : `Connect ${pendingLinkIdentity.value.app_name}?`}
-                </h3>
-                {pendingLinkIdentity.value.organization_name && (
-                  <p class="text-xs text-gray-400">
-                    by {pendingLinkIdentity.value.organization_name}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {pendingLinkIdentity.value.origin && (
-              <div class="mb-3">
-                <span class="text-xs text-gray-500">From</span>
-                <p class="break-all text-sm text-gray-300">
-                  {pendingLinkIdentity.value.origin}
-                </p>
-              </div>
-            )}
-
-            {pendingLinkIdentity.value.already_linked_from && (
-              <p class="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-300" data-testid="link-elsewhere-warning">
-                {pendingLinkIdentity.value.app_name} is already connected from {pendingLinkIdentity.value.already_linked_from}. This request comes from somewhere else. Allow it only if you started it.
-              </p>
-            )}
-            {pendingLinkIdentity.value.origin && pendingLinkIdentity.value.origin_registered === null && (
-              <p class="mb-3 text-xs text-gray-400" data-testid="link-origin-unverified">
-                The maker of {pendingLinkIdentity.value.app_name} has not said where it connects from, so this address is not checked.
-              </p>
-            )}
-            {pendingLinkIdentity.value.description && (
-              <p class="mb-3 text-xs text-gray-400">{pendingLinkIdentity.value.description}</p>
-            )}
-
-            {pendingLinkIdentity.value.replacing_existing && (
-              <p class="mb-3 text-xs text-amber-400">
-                This app updated what it asks for. Approving updates your existing connection.
-              </p>
-            )}
-            {linkUsedElsewhere.value && (
-              <p class="mb-3 text-xs text-sky-300" data-testid="link-used-elsewhere">You already use this app on another of your devices.</p>
-            )}
-
-            {pendingLinkIdentity.value.scopes && pendingLinkIdentity.value.scopes.length > 0 && (
-              <div class="mb-4 rounded-lg border border-gray-700 bg-gray-900 p-3">
-                <p class="mb-2 text-xs font-medium text-gray-400">
-                  It can use:
-                </p>
-                <ul class="space-y-1.5">
-                  {pendingLinkIdentity.value.scopes.filter((s) => s !== "openid").map((scope) => {
-                    const labels: Record<string, { label: string; elevated?: boolean }> = {
-                      did: { label: "Your permanent ID" },
-                      public_key: { label: "Public key" },
-                      email: { label: "Email address" },
-                      display_name: { label: "Display name" },
-                      username: { label: "Username" },
-                      profile_picture: { label: "Profile picture" },
-                      holochain: { label: "Your identity key, to sign in and back up as you" },
-                    };
-                    const info = labels[scope] || { label: scope };
-                    return (
-                      <li
-                        key={scope}
-                        class={[
-                          "flex items-start gap-2 text-xs",
-                          info.elevated ? "text-amber-400" : "text-gray-300",
-                        ].join(" ")}
-                      >
-                        <span class={info.elevated ? "text-amber-500" : "text-green-500"}>
-                          {info.elevated ? "\u26A0" : "\u2713"}
-                        </span>
-                        <span>
-                          {info.label}
-                          {scope === "email" && (
-                            <span class="block text-gray-500">
-                              {userProfile.email
-                                ? `${userProfile.email} - the app receives it as text it can keep, once you sign in to it.`
-                                : "Shared once you sign in to the app, if your email is verified."}
-                            </span>
-                          )}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
-
-            <p class="mb-4 text-xs text-gray-500">
-              Your private key never leaves your Vault.
-            </p>
-
-            <div class="flex gap-3">
-              <GlassButton testId="link-deny"
-                variant="secondary"
-                class="flex-1"
-                onClick$={() => handleLinkIdentityResponse(false)}
-              >
-                Deny
-              </GlassButton>
-              <GlassButton testId="link-allow"
-                class="flex-1"
-                onClick$={() => handleLinkIdentityResponse(true)}
-              >
-                {pendingLinkIdentity.value.replacing_existing ? 'Update' : 'Allow'}
-              </GlassButton>
-            </div>
-          </div>
-        </div>
+        <LinkRequest
+          request={pendingLinkIdentity.value}
+          usedElsewhere={linkUsedElsewhere.value}
+          email={userProfile.email}
+          onAnswer$={handleLinkIdentityResponse}
+        />
       )}
 
       {pendingCellOp.value && activeRequest.value === "cell-op" && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div class="mx-4 w-full max-w-sm rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-            <h3 class="mb-1 text-base font-semibold text-white">
-              {pendingCellOp.value.op === "revoke" ? "Revoke Signature" : "Update Thumbnail"}
-            </h3>
-            <p class="mb-3 text-xs text-gray-400">
-              {pendingCellOp.value.origin || "A Flowsta page"}
-            </p>
-            <p class="mb-4 text-xs text-gray-400">
-              {pendingCellOp.value.op === "revoke"
-                ? "This publicly and permanently marks your signature as revoked on the Sign It network."
-                : "This attaches a new preview image to one of your published signatures."}
-            </p>
-            {pendingCellOp.value.op === "revoke" && pendingCellOp.value.detail && (
-              <div class="mb-4 rounded-lg border border-gray-700 bg-gray-900 p-3">
-                <span class="text-xs text-gray-500">Reason: </span>
-                <span class="text-xs text-white">{pendingCellOp.value.detail}</span>
-              </div>
-            )}
-            <div class="flex gap-3">
-              <GlassButton
-                variant="secondary"
-                class="flex-1"
-                onClick$={() => handleCellOpResponse(false)}
-              >
-                Deny
-              </GlassButton>
-              <GlassButton class="flex-1" onClick$={() => handleCellOpResponse(true)}>
-                {pendingCellOp.value.op === "revoke" ? "Revoke" : "Update"}
-              </GlassButton>
-            </div>
-          </div>
-        </div>
+        <CellOpRequest request={pendingCellOp.value} onAnswer$={handleCellOpResponse} />
       )}
 
       {pendingProfileUpdate.value && activeRequest.value === "profile" && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div class="mx-4 w-full max-w-sm rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-            <h3 class="mb-1 text-base font-semibold text-white">Update Your Profile</h3>
-            <p class="mb-4 text-xs text-gray-400">
-              {pendingProfileUpdate.value.origin || "A Flowsta page"} wants to update
-              the profile stored in your Vault.
-            </p>
-            <div class="mb-4 space-y-2 rounded-lg border border-gray-700 bg-gray-900 p-3">
-              {pendingProfileUpdate.value.display_name && (
-                <div class="flex justify-between">
-                  <span class="text-xs text-gray-500">New display name</span>
-                  <span class="text-xs text-white truncate max-w-[200px]">
-                    {pendingProfileUpdate.value.display_name}
-                  </span>
-                </div>
-              )}
-              {pendingProfileUpdate.value.picture_changed && (
-                <div class="flex justify-between">
-                  <span class="text-xs text-gray-500">Profile picture</span>
-                  <span class="text-xs text-white">{pendingProfileUpdate.value.picture_reset ? "back to the default" : "will be replaced"}</span>
-                </div>
-              )}
-            </div>
-            <div class="flex gap-3">
-              <GlassButton
-                variant="secondary"
-                class="flex-1"
-                onClick$={() => handleProfileUpdateResponse(false)}
-              >
-                Deny
-              </GlassButton>
-              <GlassButton class="flex-1" onClick$={() => handleProfileUpdateResponse(true)}>
-                Update
-              </GlassButton>
-            </div>
-          </div>
-        </div>
+        <ProfileUpdateRequest request={pendingProfileUpdate.value} onAnswer$={handleProfileUpdateResponse} />
       )}
 
       {pendingDocumentSign.value && activeRequest.value === "document-sign" && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div class="mx-4 w-full max-w-sm rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-            <div class="mb-4 flex items-center gap-3">
-              <div class="flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/20">
-                <svg class="h-5 w-5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
-                </svg>
-              </div>
-              <div>
-                <h3 class="text-base font-semibold text-white">Sign Document</h3>
-                <p class="text-xs text-gray-400">
-                  {pendingDocumentSign.value.app_name}
-                </p>
-              </div>
-            </div>
-
-            <div class="mb-4 space-y-2 rounded-lg border border-gray-700 bg-gray-900 p-3">
-              {pendingDocumentSign.value.label && (
-                <div class="flex justify-between">
-                  <span class="text-xs text-gray-500">File</span>
-                  <span class="text-xs text-white truncate max-w-[200px]">
-                    {pendingDocumentSign.value.label}
-                  </span>
-                </div>
-              )}
-              <div class="flex justify-between">
-                <span class="text-xs text-gray-500">Hash</span>
-                <span class="text-xs font-mono text-gray-300 truncate max-w-[200px]">
-                  {pendingDocumentSign.value.file_hash.slice(0, 16)}...
-                </span>
-              </div>
-              {pendingDocumentSign.value.origin && (
-                <div class="flex justify-between">
-                  <span class="text-xs text-gray-500">From</span>
-                  <span class="text-xs text-gray-300 truncate max-w-[200px]">
-                    {pendingDocumentSign.value.origin}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {pendingDocumentSign.value.commit && pendingDocumentSign.value.sponsored_by && (
-              <p class="mb-2 text-xs text-emerald-400">
-                Sponsored by {pendingDocumentSign.value.sponsored_by} - this
-                signature doesn't use your personal quota.
-              </p>
-            )}
-            {pendingDocumentSign.value.commit && pendingDocumentSign.value.sponsor_exhausted && (
-              <p class="mb-2 text-xs text-amber-400">
-                {pendingDocumentSign.value.app_name}'s signing pool is used up
-                for this period - this signature will use your personal quota.
-              </p>
-            )}
-            {pendingDocumentSign.value.commit &&
-              !pendingDocumentSign.value.sponsored_by &&
-              typeof pendingDocumentSign.value.quota_remaining === 'number' && (
-                <p class="mb-2 text-xs text-gray-400">
-                  {pendingDocumentSign.value.quota_remaining <= 1
-                    ? 'This uses your last remaining signature for this period.'
-                    : `This uses 1 of your ${pendingDocumentSign.value.quota_remaining} remaining signatures for this period.`}
-                </p>
-              )}
-            <p class="mb-4 text-xs text-gray-400">
-              {pendingDocumentSign.value.commit
-                ? pendingDocumentSign.value.amends
-                  ? 'This publishes an updated signature that replaces an earlier one you made - the original stays visible in its history.'
-                  : 'This will publish a signature from this device to the Sign It network - publicly verifiable, and it speaks as you.'
-                : 'This signs the file for the app that asked: the signature goes back to that app, not to the Sign It network, and it speaks as you.'}
-            </p>
-
-            <div class="flex gap-3">
-              <GlassButton
-                variant="secondary"
-                class="flex-1"
-                onClick$={() => handleDocumentSignResponse(false)}
-              >
-                Deny
-              </GlassButton>
-              <GlassButton
-                class="flex-1"
-                testId="sign-approve"
-                onClick$={() => handleDocumentSignResponse(true)}
-              >
-                {pendingDocumentSign.value.commit ? 'Sign & publish' : 'Sign'}
-              </GlassButton>
-            </div>
-          </div>
-        </div>
+        <DocumentSignRequest request={pendingDocumentSign.value} onAnswer$={handleDocumentSignResponse} />
       )}
     </div>
   );

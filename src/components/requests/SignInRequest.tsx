@@ -9,6 +9,7 @@ import { ToneIcon } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Inset } from "~/components/ui/Card";
 import { Dialog } from "~/components/ui/Dialog";
+import { Row } from "./Row";
 
 export interface SignInRequestInfo {
   id: string;
@@ -29,13 +30,6 @@ interface Props {
   remember: Signal<boolean>;
   onAnswer$: QRL<(approved: boolean) => void>;
 }
-
-const Row = component$<{ label: string; value: string; strong?: boolean }>(({ label, value, strong = false }) => (
-  <div class="flex flex-col gap-0.5">
-    <span class="text-xs font-bold uppercase tracking-[0.12em] text-label">{label}</span>
-    <span class={`text-[15px] [overflow-wrap:anywhere] ${strong ? "font-bold text-fg" : "text-fg-2"}`}>{value}</span>
-  </div>
-));
 
 export const SignInRequest = component$<Props>(({ request, usedElsewhere, remember, onAnswer$ }) => (
   <Dialog data-testid="auth-dialog" title="Sign-in request" from={`${request.app_name} wants to sign you in`}>

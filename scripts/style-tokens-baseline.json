@@ -30,7 +30,7 @@
   "routes/activity/index.tsx": 11,
   "routes/identities/index.tsx": 95,
   "routes/index.tsx": 163,
-  "routes/layout.tsx": 168,
+  "routes/layout.tsx": 32,
   "routes/settings/index.tsx": 110,
   "routes/sign-it/index.tsx": 169,
   "routes/sign-it/signatures/index.tsx": 40,

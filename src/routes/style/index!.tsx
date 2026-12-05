@@ -4,10 +4,17 @@
  * shows only in `npm run dev`, or in a build made with VITE_STYLE_GUIDE=1.
  * The "!" in the file name keeps the app's layout (menu, lock screen) off it.
  */
-import { component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
+import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { CellOpRequest } from "~/components/requests/CellOpRequest";
+import { DocumentSignRequest } from "~/components/requests/DocumentSignRequest";
+import { LinkRequest } from "~/components/requests/LinkRequest";
+import { NodeManifestRequest } from "~/components/requests/NodeManifestRequest";
+import { ProfileUpdateRequest } from "~/components/requests/ProfileUpdateRequest";
+import { RawSignRequest } from "~/components/requests/RawSignRequest";
+import { ReleaseManifestRequest } from "~/components/requests/ReleaseManifestRequest";
 import { SignInRequest } from "~/components/requests/SignInRequest";
 import { Field } from "~/components/ui/Field";
 import { Seal } from "~/components/ui/Seal";
@@ -19,7 +26,8 @@ const SHOWN = import.meta.env.DEV || import.meta.env.VITE_STYLE_GUIDE === "1";
 export default component$(() => {
   const theme = useSignal<"dark" | "light">("dark");
   const tab = useSignal(1);
-  const dialogOpen = useSignal(false);
+  const dialog = useSignal<string | null>(null);
+  const releaseRead = useSignal(false);
   const remember = useSignal(false);
 
   // eslint-disable-next-line qwik/no-use-visible-task
@@ -27,13 +35,18 @@ export default component$(() => {
     track(() => theme.value);
     const params = new URLSearchParams(location.search);
     const asked = params.get("theme");
-    // ?dialog=1 opens the example request, so it can be seen in a screenshot.
-    if (params.get("dialog") === "1" && !document.documentElement.dataset.themeSet) dialogOpen.value = true;
+    // ?dialog=<name> opens an example request, so it can be seen in a screenshot.
+    const which = params.get("dialog");
+    if (which && !document.documentElement.dataset.themeSet) dialog.value = which === "1" ? "signin" : which;
     if (asked === "light" && theme.value === "dark" && !document.documentElement.dataset.themeSet) {
       theme.value = "light";
     }
     document.documentElement.dataset.themeSet = "1";
     document.documentElement.dataset.theme = theme.value;
+  });
+
+  const close = $(() => {
+    dialog.value = null;
   });
 
   if (!SHOWN) {
@@ -143,11 +156,11 @@ export default component$(() => {
         <Card>
           <SectionLabel>Dialog</SectionLabel>
           <div class="flex flex-wrap items-center gap-3">
-            <Button onClick$={() => (dialogOpen.value = true)}>Show a request</Button>
+            <Button onClick$={() => (dialog.value = "signin")}>Show a request</Button>
             <span class="text-[13px] text-fg-2">One at a time, never stacked. Answered yes or no; a click outside does nothing.</span>
           </div>
         </Card>
-        {dialogOpen.value && (
+        {dialog.value === "signin" && (
           <SignInRequest
             request={{
               id: "req-example",
@@ -158,9 +171,112 @@ export default component$(() => {
             }}
             usedElsewhere
             remember={remember}
-            onAnswer$={() => {
-              dialogOpen.value = false;
+            onAnswer$={close}
+          />
+        )}
+        {dialog.value === "link" && (
+          <LinkRequest
+            request={{
+              id: "req-example",
+              app_name: "ProofPoll",
+              origin: "https://proofpoll.com",
+              organization_name: "Flowsta",
+              scopes: ["openid", "did", "public_key", "email", "holochain"],
+              description: "Polls where every vote is signed by the person who cast it.",
+              logo_url: null,
+              replacing_existing: false,
+              origin_registered: null,
+              already_linked_from: "proofpoll://app",
             }}
+            usedElsewhere
+            email="sam@example.com"
+            onAnswer$={close}
+          />
+        )}
+        {dialog.value === "cell-op" && (
+          <CellOpRequest
+            request={{ id: "req-example", op: "revoke", origin: "https://flowsta.com", detail: "Signed the wrong draft" }}
+            onAnswer$={close}
+          />
+        )}
+        {dialog.value === "profile" && (
+          <ProfileUpdateRequest
+            request={{ id: "req-example", origin: "https://flowsta.com", display_name: "Sam Rivera", picture_changed: true }}
+            onAnswer$={close}
+          />
+        )}
+        {dialog.value === "document-sign" && (
+          <DocumentSignRequest
+            request={{
+              id: "req-example",
+              app_name: "Flowsta",
+              file_hash: "9f2c4a7be01d55aa3c0e7718b6d2f4a19f2c4a7be01d55aa3c0e7718b6d2f4a1",
+              label: "Freelance web design agreement.pdf",
+              origin: "https://flowsta.com",
+              commit: true,
+              quota_remaining: 2,
+            }}
+            onAnswer$={close}
+          />
+        )}
+        {dialog.value === "raw-sign" && (
+          <RawSignRequest
+            request={{ id: "req-example", app_name: "Your Own AI", origin: "yoai://app", sign_type: "raw", payload_bytes: 512 }}
+            onAnswer$={close}
+          />
+        )}
+        {dialog.value === "node-manifest" && (
+          <NodeManifestRequest
+            request={{
+              id: "req-example",
+              app_name: "Node release tool",
+              origin: null,
+              summary: {
+                channel: "stable",
+                sequence: 12,
+                issued_at: "2026-12-05T03:00:00Z",
+                generations: [
+                  { id: "hc-0.7", state: "serving", holochain: "0.7.1", image_digest: "sha256:" + "a1b2c3d4".repeat(8), dnas: ["identity v1.7", "sign-it v1.6"] },
+                  { id: "hc-0.6", state: "draining", holochain: "0.6.1", image_digest: "sha256:" + "e5f60718".repeat(8), dnas: ["identity v1.5"] },
+                ],
+                agent_digest: "sha256:" + "0f1e2d3c".repeat(8),
+                advisories: [{ id: "a1", severity: "security", action: "update", text: "Update the node agent before December 20." }],
+                statement: "flowsta-node-manifest:v1:stable:12:" + "9c".repeat(32),
+              },
+            }}
+            onAnswer$={close}
+          />
+        )}
+        {dialog.value === "release-manifest" && (
+          <ReleaseManifestRequest
+            request={{
+              id: "req-example",
+              app_name: "Release tool",
+              origin: null,
+              summary: {
+                kind: "release",
+                app: "com.flowsta.vault",
+                channel: "beta",
+                sequence: 3,
+                issued_at: "2026-12-05T03:00:00Z",
+                version: "2.0.0-beta.1",
+                from_version: "1.8.0",
+                notes_url: "https://flowsta.com/vault/releases",
+                lines: ["0.6", "0.7"],
+                changes_line: true,
+                rollout_percent: 100,
+                files: [
+                  { platform: "darwin-aarch64", kind: "app-tarball", name: "Flowsta.Vault_aarch64.app.tar.gz", size: 123400000, sha256: "a".repeat(64) },
+                  { platform: "windows-x86_64", kind: "nsis", name: "Flowsta.Vault_2.0.0-beta.1_x64-setup.exe", size: 65400000, sha256: "b".repeat(64) },
+                  { platform: "linux-x86_64", kind: "appimage", name: "Flowsta.Vault_2.0.0-beta.1_amd64.AppImage", size: 98700000, sha256: "c".repeat(64) },
+                ],
+                kit: [{ line: "0.7", target: "x86_64-pc-windows-msvc", sidecar: "vault-holochain-07", sha256: "d".repeat(64) }],
+                parts: [{ name: "projects-helper", target: "linux-x86_64", version: "0.4.3", size: 73000000, sha256: "e".repeat(64) }],
+                statement: "flowsta-release-manifest:v1:com.flowsta.vault:beta:3:" + "7b".repeat(32),
+              },
+            }}
+            read={releaseRead}
+            onAnswer$={close}
           />
         )}
 

@@ -12,6 +12,8 @@
 
 :root,
 [data-theme="dark"] {
+  /* The browser's own parts (scrollbars, checkboxes) follow the theme. */
+  color-scheme: dark;
   --v-page: #041624;
   --v-page-bg:
     radial-gradient(circle at 42% 18%, rgba(34, 211, 238, 0.2) 0%, rgba(34, 211, 238, 0) 38%),
@@ -63,6 +65,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --v-page: #f1f5f9;
   --v-page-bg: #f1f5f9;
   --v-menu-bg: radial-gradient(circle at 0% 100%, rgba(37, 99, 235, 0.38) 0%, rgba(37, 99, 235, 0) 60%), #082f49;

@@ -21,10 +21,12 @@ interface DialogProps {
   from?: string;
   /** Wider for a dialog that shows a document or a list. */
   wide?: boolean;
+  /** A test id on the title itself, for a title a test reads. */
+  titleTestId?: string;
   "data-testid"?: string;
 }
 
-export const Dialog = component$<DialogProps>(({ title, from, wide = false, ...rest }) => (
+export const Dialog = component$<DialogProps>(({ title, from, wide = false, titleTestId, ...rest }) => (
   <div
     data-testid={rest["data-testid"]}
     class="fixed inset-0 z-50 flex items-center justify-center bg-scrim px-4 py-6 backdrop-blur-sm"
@@ -40,7 +42,7 @@ export const Dialog = component$<DialogProps>(({ title, from, wide = false, ...r
       <div class="flex items-center gap-3.5">
         <Slot name="mark" />
         <div class="flex min-w-0 flex-col gap-0.5">
-          <h2 class="text-xl font-extrabold leading-tight text-fg">{title}</h2>
+          <h2 data-testid={titleTestId} class="text-xl font-extrabold leading-tight text-fg [overflow-wrap:anywhere]">{title}</h2>
           {from && <span class="text-sm text-fg-2 [overflow-wrap:anywhere]">{from}</span>}
         </div>
       </div>
