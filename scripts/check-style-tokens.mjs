@@ -23,7 +23,7 @@ const LITERAL = /#[0-9a-fA-F]{3,8}\b|rgba?\(/g;
 
 // Where a raw color is right: the token file itself, and the seal and the
 // logo, whose colors are the drawing.
-const ALLOWED = new Set(['theme.css', 'components/ui/Seal.tsx']);
+const ALLOWED = new Set(['theme.css', 'components/ui/Seal.tsx', 'lib/seal.ts']);
 
 const counts = {};
 (function walk(dir) {

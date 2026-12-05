@@ -9,6 +9,7 @@ import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
+import { Seal } from "~/components/ui/Seal";
 import { StateMark } from "~/components/ui/StateMark";
 import { Tabs } from "~/components/ui/Tabs";
 
@@ -49,6 +50,21 @@ export default component$(() => {
             }}
           />
         </div>
+
+        <Card>
+          <SectionLabel>The seal</SectionLabel>
+          <div class="flex flex-wrap items-center gap-6">
+            <Seal id="did:flowsta:uhCAkExfGdNq8BKJ07due4XwN7yKmQXKnkALCiB2kXdzOWvYHA2tC" size={132} devices={2} label="Sam Rivera, two devices in sync" />
+            <Seal id="did:flowsta:uhCAkExfGdNq8BKJ07due4XwN7yKmQXKnkALCiB2kXdzOWvYHA2tC" size={132} locked label="Sam Rivera, locked" />
+            {["a", "b", "c", "d", "e", "f", "g", "h"].map((k) => (
+              <Seal key={k} id={`did:flowsta:example-${k}`} size={56} devices={1} label={`Example identity ${k}`} />
+            ))}
+            <Seal id="did:flowsta:example-a" size={30} label="Example identity a, small" />
+          </div>
+          <span class="text-[13px] text-fg-2">
+            Drawn from the permanent ID by the rule in src/lib/seal.ts: the same ID gives the same seal everywhere. A padlock when locked; a green dot for each device in sync.
+          </span>
+        </Card>
 
         <Card>
           <SectionLabel>Buttons</SectionLabel>
