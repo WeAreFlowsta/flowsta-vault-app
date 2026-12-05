@@ -102,6 +102,22 @@ export interface Detail {
   maker_name: string | null;
   /** The attached files I have checked a copy of, by SHA-256. */
   seen: string[];
+  /** Where its review stands, when it asks for one and is in force. */
+  review: {
+    asked_at: number | null;
+    next_at: number;
+    waits_for_me: boolean;
+    looked: [string, number][];
+  } | null;
+}
+
+/** The review of an agreement, in a sentence. */
+export function reviewLine(review: Detail["review"]): string | null {
+  if (!review) return null;
+  if (review.asked_at === null)
+    return `Everyone is asked to look at it again on ${day(review.next_at)}.`;
+  const n = review.looked.length;
+  return `Everyone was asked to look at it again on ${day(review.asked_at)}. ${n === 0 ? "Nobody has yet" : n === 1 ? "1 person has" : `${n} people have`}. Next on ${day(review.next_at)}.`;
 }
 
 /** What a signature on an agreement costs the person signing. */

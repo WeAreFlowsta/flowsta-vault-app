@@ -20,6 +20,7 @@ import {
   type Detail,
   type Problem,
   costLine,
+  reviewLine,
   outLine,
 } from "~/lib/agreements";
 import { whatChanged } from "~/lib/versions";
@@ -121,7 +122,7 @@ export const Reading = component$<{
       return done.Ok ?? row.key;
     }),
   );
-  const act = $((what: "sign" | "decline" | "withdraw" | "end") =>
+  const act = $((what: "sign" | "decline" | "withdraw" | "end" | "review") =>
     run(async () => {
       await invoke("agreement_act", {
         key: row.key,
@@ -724,6 +725,32 @@ export const Reading = component$<{
           )}
         </div>
       )}
+
+      {detail.review &&
+        (detail.review.waits_for_me ? (
+          <Alert
+            tone="info"
+            title="Time to look at this again"
+            data-testid="agreement-review-due"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2.5">
+              <span class="min-w-0 flex-1">
+                {reviewLine(detail.review)} It stays in force either way.
+              </span>
+              <Button
+                disabled={busy.value}
+                onClick$={() => act("review")}
+                data-testid="agreement-review"
+              >
+                I have looked at it again
+              </Button>
+            </div>
+          </Alert>
+        ) : (
+          <p class="text-[13px] text-fg-2" data-testid="agreement-review-line">
+            {reviewLine(detail.review)}
+          </p>
+        ))}
 
       {row.state === "in_force" && me && (
         <div class="flex justify-end">

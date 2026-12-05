@@ -742,11 +742,14 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
     let allowed = match act {
         format::Act::Sign | format::Act::Decline | format::Act::Withdraw => open,
         format::Act::End => in_force,
+        // Looking at it again is for an agreement that asks for it.
+        format::Act::Review => in_force && agreement.blocks.iter().any(|b| matches!(b, format::Block::Review { .. })),
         format::Act::Made => false,
     };
     if !allowed {
         return Err(match act {
             format::Act::End => "Only an agreement that is in force can be ended.".into(),
+            format::Act::Review => "Only an agreement that is in force and asks for a review can be looked at again.".into(),
             _ => "This agreement is no longer open.".to_string(),
         });
     }
@@ -869,6 +872,37 @@ pub struct Detail {
     pub maker_name: Option<String>,
     /// The attached files this person has checked a copy of, by SHA-256.
     pub seen: Vec<String>,
+    /// Where its review stands, when it asks for one and is in force.
+    pub review: Option<ReviewOut>,
+}
+
+/// The review of an agreement, as its page shows it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ReviewOut {
+    /// When everyone was last asked to look at it again, if they have been.
+    pub asked_at: Option<u64>,
+    pub next_at: u64,
+    /// True when this person is asked and has not looked since.
+    pub waits_for_me: bool,
+    /// The people who have looked since they were asked, and when.
+    pub looked: Vec<(String, u64)>,
+}
+
+pub(crate) fn review_out(kept: &Kept, me: Option<&str>, now: u64) -> Option<ReviewOut> {
+    if kept.draft {
+        return None;
+    }
+    let agreement = format::check(&kept.document).ok()?;
+    let records = checked(&agreement, &kept.signed);
+    let standing = format::standing(&agreement, &records, now, &no_team_rule);
+    let review = format::review(&agreement, &records, &standing, now)?;
+    let looked: Vec<(String, u64)> = review.looked.iter().filter_map(|(party, at)| match (party, at) {
+        (format::Party::Person(did), Some(at)) => Some((did.clone(), *at)),
+        _ => None,
+    }).collect();
+    let i_am_a_party = me.is_some_and(|me| review.looked.iter().any(|(party, _)| matches!(party, format::Party::Person(did) if did == me)));
+    let waits_for_me = review.asked_at.is_some() && i_am_a_party && !looked.iter().any(|(did, _)| Some(did.as_str()) == me);
+    Some(ReviewOut { asked_at: review.asked_at, next_at: review.next_at, waits_for_me, looked })
 }
 
 /// The attached files this person has not checked a copy of yet, by name.
@@ -965,7 +999,8 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
             }
         }
     }
-    Ok(Some(Detail { row: this, checked: check_text(&text), seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
+    let review = review_out(&kept, me.as_deref(), now);
+    Ok(Some(Detail { row: this, review, checked: check_text(&text), seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
 }
 
 /// Checks a text against the format without keeping anything.
@@ -1242,6 +1277,37 @@ mod tests {
         assert_eq!(attachments_left(&agreement, &[fingerprint]), ["terms.pdf"]);
         assert!(attachments_left(&format::check(&document()).unwrap(), &[]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_review_waits_for_me_once_asked_until_i_have_looked() {
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let me = did(&ME);
+        let mut doc = document();
+        doc["blocks"].as_array_mut().unwrap().push(json!({ "block": "review", "every_days": 30 }));
+        doc["if_words_and_rules_disagree"] = json!("words");
+        let hash = format::check(&doc).unwrap().hash;
+        let rec = |seed: &[u8; 32], act: format::Act, at: u64| {
+            let signer = did(seed);
+            let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+            signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
+            signed.to_value()
+        };
+        let with = |signed: Vec<Value>| Kept { key: hash.clone(), document: doc.clone(), signed, ..kept(vec![]) };
+        let both = vec![rec(&ME, format::Act::Sign, NOW), rec(&DANA, format::Act::Sign, NOW)];
+        // Not in force yet: no review.
+        assert_eq!(review_out(&with(both[..1].to_vec()), Some(&me), NOW), None);
+        // First period: nobody is asked.
+        let first = review_out(&with(both.clone()), Some(&me), NOW + DAY).unwrap();
+        assert_eq!((first.asked_at, first.next_at, first.waits_for_me), (None, NOW + 30 * DAY, false));
+        // Asked: it waits for me until my own record says I looked.
+        assert!(review_out(&with(both.clone()), Some(&me), NOW + 31 * DAY).unwrap().waits_for_me);
+        let mut looked = both.clone();
+        looked.push(rec(&ME, format::Act::Review, NOW + 31 * DAY));
+        let after = review_out(&with(looked), Some(&me), NOW + 32 * DAY).unwrap();
+        assert_eq!((after.waits_for_me, after.looked), (false, vec![(me.clone(), NOW + 31 * DAY)]));
+        // Someone who is not agreeing (a witness) is never asked.
+        assert!(!review_out(&with(both), Some(&did(&[7; 32])), NOW + 31 * DAY).unwrap().waits_for_me);
     }
 
     #[test]
