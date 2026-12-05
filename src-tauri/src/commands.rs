@@ -63,8 +63,9 @@ pub struct ConnectedSite {
     pub client_id: Option<String>,
 }
 
-/// Serializable info about a pending auth request (without the channel sender).
-#[derive(Clone, Serialize)]
+/// What the sign-in dialog shows. Held in the request queue as the request's
+/// summary (requests.rs), with `id` the queue's id.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AuthRequestInfo {
     pub id: String,
     pub app_name: String,
@@ -98,33 +99,6 @@ pub struct EmailGrant {
     /// False = filed locally while offline; retried on the next sign-in.
     #[serde(default)]
     pub synced: bool,
-}
-
-/// A pending authentication request awaiting user approval.
-pub struct PendingAuthRequest {
-    pub info: AuthRequestInfo,
-    /// The base64-encoded challenge to sign (read by ipc_server).
-    #[allow(dead_code)]
-    pub challenge: Option<String>,
-    pub responder: tokio::sync::oneshot::Sender<bool>,
-    /// Further requests from the same app and origin that arrived while this
-    /// dialog was open: they take the same answer (one sign-in, one question).
-    pub followers: Vec<tokio::sync::oneshot::Sender<bool>>,
-}
-
-impl PendingAuthRequest {
-    /// Give every waiting request the answer.
-    pub fn answer(self, approved: bool) {
-        let _ = self.responder.send(approved);
-        for f in self.followers {
-            let _ = f.send(approved);
-        }
-    }
-
-    /// Nobody is waiting for the answer any more (every request timed out).
-    pub fn abandoned(&self) -> bool {
-        self.responder.is_closed() && self.followers.iter().all(|f| f.is_closed())
-    }
 }
 
 /// API-verified app info returned by /api/v1/apps/verify.
@@ -261,7 +235,9 @@ pub struct AppState {
     /// Sites that have connected via the IPC server (origin → info).
     pub connected_sites: Mutex<HashMap<String, ConnectedSite>>,
     /// A pending /authenticate request waiting for user approval.
-    pub pending_auth: Mutex<Option<PendingAuthRequest>>,
+    /// Everything waiting for the person (requests.rs). Sign-ins are on it;
+    /// the other kinds move from their slots below one at a time.
+    pub requests: crate::requests::RequestQueue,
     /// A pending /link-identity request waiting for user approval.
     pub pending_link_identity: Mutex<Option<PendingLinkIdentityRequest>>,
     /// A pending /sign-document request waiting for user approval.
@@ -681,7 +657,7 @@ impl AppState {
             identity_root: Mutex::new(root),
             data_dir,
             connected_sites: Mutex::new(HashMap::new()),
-            pending_auth: Mutex::new(None),
+            requests: crate::requests::RequestQueue::new(),
             pending_link_identity: Mutex::new(None),
             pending_document_sign: Mutex::new(None),
             pending_profile_update: Mutex::new(None),
@@ -1698,9 +1674,7 @@ fn lock_secrets(state: &Arc<AppState>, conductor_stays: bool) {
     // Cancel any open approval dialog: deny the waiting IPC request so it
     // returns immediately instead of hanging (and can never be approved
     // against a now-locked vault). The calling app sees a clean denial.
-    if let Some(req) = state.pending_auth.lock().unwrap().take() {
-        req.answer(false);
-    }
+    state.requests.decline_unkept(crate::devices::now_ms());
     if let Some(req) = state.pending_document_sign.lock().unwrap().take() {
         let _ = req.responder.send(false);
     }
@@ -4959,29 +4933,53 @@ pub fn revoke_site(
     Ok(())
 }
 
+/// The sign-in the dialog shows now: the oldest one waiting.
+pub(crate) fn sign_in_waiting(state: &AppState) -> Option<AuthRequestInfo> {
+    let view = state.requests.head_of(crate::requests::RequestKind::SignIn, crate::devices::now_ms())?;
+    sign_in_info(&view)
+}
+
+fn sign_in_info(view: &crate::requests::RequestView) -> Option<AuthRequestInfo> {
+    let mut info: AuthRequestInfo = serde_json::from_value(view.summary.clone()).ok()?;
+    info.id = view.id.clone();
+    Some(info)
+}
+
 /// Get info about the current pending auth request (if any).
 #[tauri::command]
 pub fn get_pending_auth(
     state: State<'_, Arc<AppState>>,
 ) -> Option<AuthRequestInfo> {
-    let pending = state.pending_auth.lock().unwrap();
-    pending.as_ref().map(|p| p.info.clone())
+    sign_in_waiting(&state)
 }
 
-/// Respond to a pending auth request (approve or deny).
+/// Respond to a pending auth request (approve or deny). `id` names the
+/// request the dialog showed, so the answer can never land on another one
+/// that took its place; without it (an older front end) the oldest sign-in
+/// waiting is answered.
 #[tauri::command]
 pub fn respond_auth_request(
     approved: bool,
     remember: bool,
+    id: Option<String>,
+    app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let mut pending = state.pending_auth.lock().unwrap();
-    let req = pending.take().ok_or("No pending auth request")?;
+    use tauri::Emitter;
+    let now = crate::devices::now_ms();
+    let shown = match id {
+        Some(id) => state.requests.status(&id, now).filter(|v| v.kind == crate::requests::RequestKind::SignIn),
+        None => state.requests.head_of(crate::requests::RequestKind::SignIn, now),
+    };
+    let answered = shown
+        .as_ref()
+        .and_then(|v| state.requests.answer(&v.id, approved, now).ok())
+        .and_then(|v| sign_in_info(&v));
 
     // If user chose to remember and approved, save the origin
-    if approved && remember {
+    if let (Some(info), true) = (answered.as_ref(), approved && remember) {
         let mut newly = None;
-        if let Some(ref origin) = req.info.origin {
+        if let Some(ref origin) = info.origin {
             let mut apps = state.approved_apps.lock().unwrap();
             if !apps.contains(origin) {
                 apps.push(origin.clone());
@@ -4990,13 +4988,15 @@ pub fn respond_auth_request(
         }
         state.save_approved_sites();
         if let Some(origin) = newly {
-            state.activity.record("site_remembered", format!("Remembered {}", origin), Some("Sign-ins from this site no longer ask".into()), Some(origin), Some(req.info.app_name.clone()));
+            state.activity.record("site_remembered", format!("Remembered {}", origin), Some("Sign-ins from this site no longer ask".into()), Some(origin), Some(info.app_name.clone()));
         }
     }
 
-    // Send the response - ignore error if receiver was dropped (timeout)
-    req.answer(approved);
-    Ok(())
+    // Another sign-in may be waiting behind this one: its dialog is next.
+    if let Some(next) = sign_in_waiting(&state) {
+        let _ = app.emit("auth-request", &next);
+    }
+    answered.map(|_| ()).ok_or_else(|| "No pending auth request".to_string())
 }
 
 /// The Vault's activity log, newest first.
@@ -9860,47 +9860,6 @@ mod password_policy_tests {
     #[test]
     fn rejects_two_class_under_sixteen() {
         assert!(validate_vault_password("lowerUPPERlow").is_err()); // 2 classes, 13 chars
-    }
-}
-
-#[cfg(test)]
-mod pending_auth_tests {
-    use super::{AuthRequestInfo, PendingAuthRequest};
-
-    fn pending() -> (PendingAuthRequest, tokio::sync::oneshot::Receiver<bool>) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let info = AuthRequestInfo {
-            id: "auth-1".into(),
-            app_name: "Flowsta".into(),
-            origin: Some("https://login.flowsta.com".into()),
-            reason: Some("Sign in to flowsta.com".into()),
-            client_id: Some("fsk_914a064f6d696fa482d28afdabeb8a1a5b0e9b228e2a94597bad417722a40904".into()),
-            scopes: vec![],
-            share_email: None,
-            email_unverified: false,
-        };
-        (PendingAuthRequest { info, challenge: None, responder: tx, followers: Vec::new() }, rx)
-    }
-
-    #[test]
-    fn one_answer_reaches_every_request_waiting_on_the_dialog() {
-        let (mut open, mut first) = pending();
-        let (tx, mut second) = tokio::sync::oneshot::channel();
-        open.followers.push(tx);
-        open.answer(true);
-        assert_eq!(first.try_recv(), Ok(true));
-        assert_eq!(second.try_recv(), Ok(true));
-    }
-
-    #[test]
-    fn abandoned_only_when_no_request_still_waits() {
-        let (mut open, first) = pending();
-        let (tx, second) = tokio::sync::oneshot::channel::<bool>();
-        open.followers.push(tx);
-        drop(first);
-        assert!(!open.abandoned(), "the second request still waits");
-        drop(second);
-        assert!(open.abandoned());
     }
 }
 

@@ -1295,16 +1295,20 @@ export default component$(() => {
   });
 
   const handleAuthResponse = $(async (approved: boolean) => {
+    // The request this dialog showed: the answer goes to it and no other.
+    const id = pendingAuth.value?.id;
+    const remember = approved && rememberApp.value;
     try {
-      await invoke("respond_auth_request", {
-        approved,
-        remember: approved && rememberApp.value,
-      });
+      await invoke("respond_auth_request", { approved, remember, id });
     } catch (e) {
       console.error("Failed to respond to auth request:", e);
     } finally {
-      pendingAuth.value = null;
-      rememberApp.value = false;
+      // The next sign-in waiting may already be here (its event arrives
+      // while this one is answered): clear only the one just answered.
+      if (pendingAuth.value?.id === id) {
+        pendingAuth.value = null;
+        rememberApp.value = false;
+      }
     }
   });
 

@@ -34,6 +34,8 @@ mod instance_guard;
 #[cfg(test)]
 mod spawn_guard;
 mod relay_login;
+#[allow(dead_code)] // moved onto one request kind at a time; see requests.rs
+mod requests;
 mod sealed;
 mod signing_07;
 mod signing_v16;

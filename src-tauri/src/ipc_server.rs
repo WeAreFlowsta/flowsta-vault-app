@@ -19,7 +19,7 @@
 //! - POST /backup/delete    → delete a specific app's backup
 
 use crate::commands::{
-    AppState, AuthRequestInfo, ConnectedSite, PendingAuthRequest, PendingDocumentSignRequest,
+    AppState, AuthRequestInfo, ConnectedSite, PendingDocumentSignRequest,
     PendingLinkIdentityRequest, PendingManifestSignRequest,
 };
 use crate::key_derivation::{
@@ -1167,13 +1167,8 @@ async fn authenticate_inner(
         );
         true
     } else {
-        // Create oneshot channel for approval dialog
-        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-
-        let request_id = format!("auth-{}", unix_now());
-
         let info = AuthRequestInfo {
-            id: request_id.clone(),
+            id: String::new(), // the queue's id, set where the request is read
             app_name: req.app_name.clone(),
             origin: origin.clone(),
             reason: req.reason.clone(),
@@ -1182,47 +1177,44 @@ async fn authenticate_inner(
             share_email: share_email.clone(),
             email_unverified,
         };
-        // A dialog already open for the same app from the same origin is the
-        // same question (a page that sent its sign-in twice): this request
-        // takes that answer. Replacing it dropped the first request's channel
-        // and that page failed while the dialog stayed up (Windows,
-        // 2026-10-16). A dialog for anything else is answered no first.
-        let joined = {
-            let mut pending_auth = state.app_state.pending_auth.lock().unwrap();
-            match pending_auth.as_mut() {
-                Some(open)
-                    if !open.abandoned()
-                        && open.info.origin == info.origin
-                        && open.info.client_id == info.client_id
-                        && open.info.app_name == info.app_name =>
-                {
-                    open.followers.push(tx);
-                    true
-                }
-                _ => {
-                    if let Some(previous) = pending_auth.take() {
-                        previous.answer(false);
-                    }
-                    *pending_auth = Some(PendingAuthRequest {
-                        info: info.clone(),
-                        challenge: req.challenge.clone(),
-                        responder: tx,
-                        followers: Vec::new(),
-                    });
-                    false
-                }
-            }
-        };
+        // A sign-in already waiting for the same app from the same origin is
+        // the same question (a page that sent its sign-in twice): this
+        // request takes that answer. A sign-in for anything else waits its
+        // turn behind the one on screen; it used to answer that one "no" and
+        // take its place.
+        let pushed = state.app_state.requests.push(
+            crate::requests::NewRequest {
+                kind: crate::requests::RequestKind::SignIn,
+                who: req.app_name.clone(),
+                origin: origin.clone(),
+                summary: serde_json::to_value(&info).unwrap_or(serde_json::json!({})),
+                join_key: Some(format!(
+                    "{}\n{}\n{}",
+                    origin.as_deref().unwrap_or(""),
+                    req.client_id.as_deref().unwrap_or(""),
+                    req.app_name
+                )),
+                keep: false,
+                keep_ms: 0,
+            },
+            crate::devices::now_ms(),
+        );
+        let joined = pushed.joined;
+        let rx = pushed.answer;
         if joined {
             log::info!("[auth] the same sign-in again from {:?} - waiting on the dialog already open", origin);
         }
 
-        // Emit Tauri event to show the approval dialog
-        let event_payload = serde_json::to_value(&info).unwrap_or(serde_json::json!({}));
-
         let prior = raise_window(&state.app_handle);
+        // The dialog shows the oldest sign-in waiting. If that is this one,
+        // show it; if another is on screen, this one is shown when that one
+        // is answered or its app stops waiting.
         if !joined {
-            let _ = state.app_handle.emit("auth-request", event_payload);
+            if let Some(head) = crate::commands::sign_in_waiting(&state.app_state) {
+                if head.id == pushed.id {
+                    let _ = state.app_handle.emit("auth-request", &head);
+                }
+            }
         }
 
         // Wait for user response with 60s timeout. Whatever the answer, the
@@ -1248,11 +1240,11 @@ async fn authenticate_inner(
                 ));
             }
             Err(_) => {
-                // Timeout - clean up the pending request once no request is
-                // waiting on it (a later one may have joined it, or replaced it).
-                let mut pending_auth = state.app_state.pending_auth.lock().unwrap();
-                if pending_auth.as_ref().map(|p| p.abandoned()).unwrap_or(false) {
-                    *pending_auth = None;
+                // Timeout: this request is no longer waiting (the queue
+                // drops it once nobody waits on it). If another sign-in is
+                // waiting behind it, that one's dialog takes the screen.
+                if let Some(next) = crate::commands::sign_in_waiting(&state.app_state) {
+                    let _ = state.app_handle.emit("auth-request", &next);
                 }
                 return Err((
                     StatusCode::REQUEST_TIMEOUT,

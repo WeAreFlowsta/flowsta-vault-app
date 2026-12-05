@@ -1,0 +1,516 @@
+//! The kept queue of requests: everything that is waiting for the person.
+//!
+//! Before Vault 2.0 each kind of request (a sign-in, a link, a file to sign,
+//! a manifest ...) had one slot. A second request of the same kind answered
+//! the first "no" and took its place, nothing was kept once the asking
+//! program stopped waiting, and nothing could be listed. This queue replaces
+//! the slots:
+//!
+//! - any number of requests wait at once, each with an id, oldest first;
+//! - "Waiting for you" on Home is `waiting()`, and the dialog shows one
+//!   request at a time, the oldest first;
+//! - the same question asked twice (a page that sent its sign-in twice)
+//!   joins the request already waiting and takes its answer;
+//! - a request whose asker has stopped waiting is dropped, unless it was
+//!   pushed with `keep`: a kept request (the command-line tool, an AI working
+//!   alone) stays until it is answered or its time runs out, and the asker
+//!   reads the answer later with `status` and removes it with `collect`.
+//!
+//! The queue holds only what the dialog shows (`RequestView`) and the
+//! channels the answer goes down. What a handler needs to act on a yes (a
+//! challenge, a payload) stays with the handler that is waiting; a kept
+//! request carries what it needs in `summary`.
+//!
+//! Time is passed in, so every rule here is tested without waiting.
+
+use serde::Serialize;
+use std::sync::Mutex;
+use tokio::sync::oneshot;
+
+/// What kind of thing is being asked. The text form is what the front end
+/// and the command-line tool see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestKind {
+    SignIn,
+    RelaySignIn,
+    Link,
+    DocumentSign,
+    ProfileUpdate,
+    CellOp,
+    RawSign,
+    NodeManifest,
+    ReleaseManifest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestState {
+    Waiting,
+    Approved,
+    Declined,
+    /// Its time ran out before the person answered.
+    Expired,
+}
+
+/// What the Vault shows for one request. Never holds a secret.
+#[derive(Clone, Debug, Serialize)]
+pub struct RequestView {
+    pub id: String,
+    pub kind: RequestKind,
+    /// The app, site or program that asked, as the Vault names it.
+    pub who: String,
+    pub origin: Option<String>,
+    /// The Vault's own summary of what is asked, for the dialog. Never a
+    /// summary supplied by the asker.
+    pub summary: serde_json::Value,
+    pub created_ms: u64,
+    pub state: RequestState,
+    pub answered_ms: Option<u64>,
+    /// Kept after its asker stops waiting.
+    pub kept: bool,
+    /// Somebody is still waiting on the answer.
+    pub live: bool,
+}
+
+pub struct NewRequest {
+    pub kind: RequestKind,
+    pub who: String,
+    pub origin: Option<String>,
+    pub summary: serde_json::Value,
+    /// Two requests of the same kind with the same key are the same
+    /// question: the second joins the first. None never joins.
+    pub join_key: Option<String>,
+    /// Stay in the queue after the asker stops waiting.
+    pub keep: bool,
+    /// How long a kept request may wait, and how long its answer is held
+    /// for the asker to read. Ignored unless `keep`.
+    pub keep_ms: u64,
+}
+
+pub struct Pushed {
+    pub id: String,
+    /// The answer: true for yes. Closed without a value if the request is
+    /// removed unanswered.
+    pub answer: oneshot::Receiver<bool>,
+    /// This request joined one that was already waiting; no new dialog.
+    pub joined: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AnswerError {
+    /// No request with this id (never existed, or already removed).
+    NotFound,
+    /// Already answered or expired.
+    NotWaiting,
+}
+
+struct Entry {
+    view: RequestView,
+    join_key: Option<String>,
+    keep_until_ms: u64,
+    waiters: Vec<oneshot::Sender<bool>>,
+}
+
+impl Entry {
+    fn live(&self) -> bool {
+        self.waiters.iter().any(|w| !w.is_closed())
+    }
+    fn view(&self) -> RequestView {
+        let mut v = self.view.clone();
+        v.live = self.live();
+        v
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    next: u64,
+    entries: Vec<Entry>,
+}
+
+#[derive(Default)]
+pub struct RequestQueue {
+    inner: Mutex<Inner>,
+}
+
+impl RequestQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a request, or joins the same question already waiting.
+    pub fn push(&self, new: NewRequest, now_ms: u64) -> Pushed {
+        let (tx, rx) = oneshot::channel();
+        let mut inner = self.inner.lock().unwrap();
+        Self::sweep_locked(&mut inner, now_ms);
+
+        if let Some(key) = new.join_key.as_deref() {
+            if let Some(open) = inner.entries.iter_mut().find(|e| {
+                e.view.state == RequestState::Waiting
+                    && e.view.kind == new.kind
+                    && e.join_key.as_deref() == Some(key)
+                    && (e.live() || e.view.kept)
+            }) {
+                open.waiters.push(tx);
+                return Pushed { id: open.view.id.clone(), answer: rx, joined: true };
+            }
+        }
+
+        inner.next += 1;
+        let id = format!("req-{}-{}", now_ms, inner.next);
+        inner.entries.push(Entry {
+            view: RequestView {
+                id: id.clone(),
+                kind: new.kind,
+                who: new.who,
+                origin: new.origin,
+                summary: new.summary,
+                created_ms: now_ms,
+                state: RequestState::Waiting,
+                answered_ms: None,
+                kept: new.keep,
+                live: true,
+            },
+            join_key: new.join_key,
+            keep_until_ms: if new.keep { now_ms.saturating_add(new.keep_ms) } else { 0 },
+            waiters: vec![tx],
+        });
+        Pushed { id, answer: rx, joined: false }
+    }
+
+    /// Every request waiting for the person, oldest first.
+    pub fn waiting(&self, now_ms: u64) -> Vec<RequestView> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::sweep_locked(&mut inner, now_ms);
+        inner.entries.iter().filter(|e| e.view.state == RequestState::Waiting).map(Entry::view).collect()
+    }
+
+    /// The request the dialog shows now: the oldest one waiting.
+    pub fn head(&self, now_ms: u64) -> Option<RequestView> {
+        self.waiting(now_ms).into_iter().next()
+    }
+
+    /// The oldest request of one kind that is waiting.
+    pub fn head_of(&self, kind: RequestKind, now_ms: u64) -> Option<RequestView> {
+        self.waiting(now_ms).into_iter().find(|v| v.kind == kind)
+    }
+
+    /// One request by id, waiting or answered (a kept request's asker reads
+    /// its answer here).
+    pub fn status(&self, id: &str, now_ms: u64) -> Option<RequestView> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::sweep_locked(&mut inner, now_ms);
+        inner.entries.iter().find(|e| e.view.id == id).map(Entry::view)
+    }
+
+    /// The person's answer. Everyone waiting on the request gets it. A kept
+    /// request stays, answered, until `collect` or its time runs out; any
+    /// other is removed.
+    pub fn answer(&self, id: &str, approved: bool, now_ms: u64) -> Result<RequestView, AnswerError> {
+        let mut inner = self.inner.lock().unwrap();
+        let at = inner.entries.iter().position(|e| e.view.id == id).ok_or(AnswerError::NotFound)?;
+        if inner.entries[at].view.state != RequestState::Waiting {
+            return Err(AnswerError::NotWaiting);
+        }
+        let entry = &mut inner.entries[at];
+        entry.view.state = if approved { RequestState::Approved } else { RequestState::Declined };
+        entry.view.answered_ms = Some(now_ms);
+        for waiter in entry.waiters.drain(..) {
+            let _ = waiter.send(approved);
+        }
+        let view = entry.view();
+        if !view.kept {
+            inner.entries.remove(at);
+        }
+        Ok(view)
+    }
+
+    /// A kept request's asker has read the answer: remove it. Returns it.
+    pub fn collect(&self, id: &str) -> Option<RequestView> {
+        let mut inner = self.inner.lock().unwrap();
+        let at = inner.entries.iter().position(|e| e.view.id == id && e.view.state != RequestState::Waiting)?;
+        Some(inner.entries.remove(at).view())
+    }
+
+    /// Answers no to everything waiting and forgets it all. For a switch of
+    /// identity: what was asked of one identity is never answered by another.
+    pub fn decline_all(&self, now_ms: u64) -> usize {
+        let mut inner = self.inner.lock().unwrap();
+        let mut n = 0;
+        for mut entry in inner.entries.drain(..) {
+            if entry.view.state == RequestState::Waiting {
+                n += 1;
+                entry.view.answered_ms = Some(now_ms);
+                for waiter in entry.waiters.drain(..) {
+                    let _ = waiter.send(false);
+                }
+            }
+        }
+        n
+    }
+
+    /// Answers no to every waiting request whose asker is waiting right now,
+    /// and leaves kept ones. For the lock: an app that is waiting gets a clean
+    /// no at once, and what a tool left for later is still there after the
+    /// unlock.
+    pub fn decline_unkept(&self, now_ms: u64) -> usize {
+        let mut inner = self.inner.lock().unwrap();
+        let mut n = 0;
+        inner.entries.retain_mut(|entry| {
+            if entry.view.kept || entry.view.state != RequestState::Waiting {
+                return true;
+            }
+            n += 1;
+            entry.view.answered_ms = Some(now_ms);
+            for waiter in entry.waiters.drain(..) {
+                let _ = waiter.send(false);
+            }
+            false
+        });
+        n
+    }
+
+    /// Drops what nobody is waiting for: a request whose asker left (unless
+    /// kept), and a kept request past its time. Called by every read.
+    fn sweep_locked(inner: &mut Inner, now_ms: u64) {
+        for entry in inner.entries.iter_mut() {
+            if entry.view.kept && entry.view.state == RequestState::Waiting && now_ms >= entry.keep_until_ms {
+                entry.view.state = RequestState::Expired;
+                entry.view.answered_ms = Some(now_ms);
+                // Dropping the senders closes the channel: a waiter sees "no answer".
+                entry.waiters.clear();
+                // The asker gets the same time again to read that it expired.
+                entry.keep_until_ms = now_ms.saturating_add(entry.keep_until_ms.saturating_sub(entry.view.created_ms));
+            }
+        }
+        inner.entries.retain(|e| match (e.view.kept, e.view.state) {
+            (false, RequestState::Waiting) => e.live(),
+            (false, _) => false,
+            (true, RequestState::Waiting) => true,
+            (true, _) => now_ms < e.keep_until_ms.max(e.view.answered_ms.unwrap_or(0)),
+        });
+    }
+
+    /// Runs the sweep with nothing else: for a timer, so a request whose
+    /// asker left stops showing without waiting for the next read.
+    pub fn sweep(&self, now_ms: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        Self::sweep_locked(&mut inner, now_ms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(kind: RequestKind, who: &str) -> NewRequest {
+        NewRequest {
+            kind,
+            who: who.into(),
+            origin: Some(format!("https://{}.example", who)),
+            summary: serde_json::json!({ "what": who }),
+            join_key: None,
+            keep: false,
+            keep_ms: 0,
+        }
+    }
+
+    #[test]
+    fn two_requests_of_one_kind_both_wait_oldest_first() {
+        // The slot this replaces answered the first "no" when the second came.
+        let q = RequestQueue::new();
+        let mut a = q.push(ask(RequestKind::SignIn, "one"), 1_000);
+        let mut b = q.push(ask(RequestKind::SignIn, "two"), 1_001);
+        let waiting = q.waiting(1_002);
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[0].who, "one");
+        assert_eq!(q.head(1_002).unwrap().id, a.id);
+        assert!(a.answer.try_recv().is_err(), "the first is still unanswered");
+        assert!(b.answer.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_answer_reaches_its_own_request_and_the_next_becomes_the_head() {
+        let q = RequestQueue::new();
+        let mut a = q.push(ask(RequestKind::SignIn, "one"), 1_000);
+        let mut b = q.push(ask(RequestKind::DocumentSign, "two"), 1_001);
+        let view = q.answer(&a.id, true, 1_005).unwrap();
+        assert_eq!(view.state, RequestState::Approved);
+        assert_eq!(a.answer.try_recv(), Ok(true));
+        assert!(b.answer.try_recv().is_err());
+        assert_eq!(q.head(1_006).unwrap().id, b.id);
+        q.answer(&b.id, false, 1_007).unwrap();
+        assert_eq!(b.answer.try_recv(), Ok(false));
+        assert!(q.waiting(1_008).is_empty());
+    }
+
+    #[test]
+    fn the_same_question_twice_takes_one_answer() {
+        let q = RequestQueue::new();
+        let mut first = ask(RequestKind::SignIn, "page");
+        first.join_key = Some("page|client".into());
+        let mut again = ask(RequestKind::SignIn, "page");
+        again.join_key = Some("page|client".into());
+        let mut a = q.push(first, 1_000);
+        let mut b = q.push(again, 1_001);
+        assert!(!a.joined);
+        assert!(b.joined);
+        assert_eq!(a.id, b.id);
+        assert_eq!(q.waiting(1_002).len(), 1);
+        q.answer(&a.id, true, 1_003).unwrap();
+        assert_eq!(a.answer.try_recv(), Ok(true));
+        assert_eq!(b.answer.try_recv(), Ok(true));
+    }
+
+    #[test]
+    fn the_same_key_on_another_kind_does_not_join() {
+        let q = RequestQueue::new();
+        let mut a = ask(RequestKind::SignIn, "page");
+        a.join_key = Some("k".into());
+        let mut b = ask(RequestKind::Link, "page");
+        b.join_key = Some("k".into());
+        let _first = q.push(a, 1_000);
+        let second = q.push(b, 1_001);
+        assert!(!second.joined);
+        assert_eq!(q.waiting(1_002).len(), 2);
+    }
+
+    #[test]
+    fn a_request_whose_asker_left_is_dropped() {
+        let q = RequestQueue::new();
+        let a = q.push(ask(RequestKind::SignIn, "gone"), 1_000);
+        let _b = q.push(ask(RequestKind::SignIn, "here"), 1_001);
+        let id = a.id.clone();
+        drop(a); // the asking program timed out
+        let waiting = q.waiting(1_002);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].who, "here");
+        assert!(matches!(q.answer(&id, true, 1_003), Err(AnswerError::NotFound)));
+    }
+
+    #[test]
+    fn a_joined_request_lives_while_any_asker_waits() {
+        let q = RequestQueue::new();
+        let mut one = ask(RequestKind::SignIn, "page");
+        one.join_key = Some("k".into());
+        let mut two = ask(RequestKind::SignIn, "page");
+        two.join_key = Some("k".into());
+        let a = q.push(one, 1_000);
+        let mut b = q.push(two, 1_001);
+        drop(a);
+        assert_eq!(q.waiting(1_002).len(), 1);
+        q.answer(&b.id, true, 1_003).unwrap();
+        assert_eq!(b.answer.try_recv(), Ok(true));
+    }
+
+    #[test]
+    fn a_kept_request_outlives_its_asker_and_its_answer_is_read_later() {
+        let q = RequestQueue::new();
+        let mut tool = ask(RequestKind::ReleaseManifest, "flowsta");
+        tool.keep = true;
+        tool.keep_ms = 60_000;
+        let a = q.push(tool, 1_000);
+        let id = a.id.clone();
+        drop(a); // the tool printed "waiting in Flowsta Vault" and exited
+        let waiting = q.waiting(5_000);
+        assert_eq!(waiting.len(), 1);
+        assert!(!waiting[0].live);
+        assert!(waiting[0].kept);
+        q.answer(&id, true, 6_000).unwrap();
+        assert!(q.waiting(6_001).is_empty(), "answered: no longer waiting for the person");
+        assert_eq!(q.status(&id, 6_002).unwrap().state, RequestState::Approved);
+        assert_eq!(q.collect(&id).unwrap().state, RequestState::Approved);
+        assert!(q.status(&id, 6_003).is_none());
+    }
+
+    #[test]
+    fn a_kept_request_expires_and_says_so_before_it_goes() {
+        let q = RequestQueue::new();
+        let mut tool = ask(RequestKind::ReleaseManifest, "flowsta");
+        tool.keep = true;
+        tool.keep_ms = 10_000;
+        let mut a = q.push(tool, 1_000);
+        assert_eq!(q.waiting(10_999).len(), 1);
+        assert!(q.waiting(11_000).is_empty());
+        assert_eq!(q.status(&a.id, 11_001).unwrap().state, RequestState::Expired);
+        assert!(matches!(a.answer.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+        assert!(matches!(q.answer(&a.id, true, 11_002), Err(AnswerError::NotWaiting)));
+        assert!(q.status(&a.id, 21_001).is_none(), "gone after the same time again");
+    }
+
+    #[test]
+    fn answering_twice_is_refused() {
+        let q = RequestQueue::new();
+        let mut kept = ask(RequestKind::RawSign, "tool");
+        kept.keep = true;
+        kept.keep_ms = 60_000;
+        let a = q.push(kept, 1_000);
+        q.answer(&a.id, false, 1_001).unwrap();
+        assert!(matches!(q.answer(&a.id, true, 1_002), Err(AnswerError::NotWaiting)));
+        assert!(matches!(q.answer("req-0-0", true, 1_002), Err(AnswerError::NotFound)));
+        assert_eq!(q.status(&a.id, 1_003).unwrap().state, RequestState::Declined, "the first answer stands");
+    }
+
+    #[test]
+    fn a_switch_of_identity_answers_no_to_everything() {
+        let q = RequestQueue::new();
+        let mut a = q.push(ask(RequestKind::SignIn, "one"), 1_000);
+        let mut kept = ask(RequestKind::RawSign, "tool");
+        kept.keep = true;
+        kept.keep_ms = 60_000;
+        let mut b = q.push(kept, 1_001);
+        assert_eq!(q.decline_all(1_002), 2);
+        assert_eq!(a.answer.try_recv(), Ok(false));
+        assert_eq!(b.answer.try_recv(), Ok(false));
+        assert!(q.waiting(1_003).is_empty());
+        assert!(q.status(&b.id, 1_003).is_none());
+    }
+
+    #[test]
+    fn the_lock_answers_no_to_apps_waiting_and_leaves_what_was_kept() {
+        let q = RequestQueue::new();
+        let mut app = q.push(ask(RequestKind::SignIn, "app"), 1_000);
+        let mut kept = ask(RequestKind::ReleaseManifest, "tool");
+        kept.keep = true;
+        kept.keep_ms = 60_000;
+        let mut tool = q.push(kept, 1_001);
+        assert_eq!(q.decline_unkept(1_002), 1);
+        assert_eq!(app.answer.try_recv(), Ok(false));
+        assert!(tool.answer.try_recv().is_err(), "still unanswered");
+        let waiting = q.waiting(1_003);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].who, "tool");
+    }
+
+    #[test]
+    fn the_oldest_of_one_kind() {
+        let q = RequestQueue::new();
+        let _a = q.push(ask(RequestKind::Link, "link"), 1_000);
+        let b = q.push(ask(RequestKind::SignIn, "first"), 1_001);
+        let _c = q.push(ask(RequestKind::SignIn, "second"), 1_002);
+        assert_eq!(q.head_of(RequestKind::SignIn, 1_003).unwrap().id, b.id);
+        assert!(q.head_of(RequestKind::RawSign, 1_003).is_none());
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let q = RequestQueue::new();
+        let a = q.push(ask(RequestKind::SignIn, "one"), 1_000);
+        q.answer(&a.id, true, 1_000).unwrap();
+        let b = q.push(ask(RequestKind::SignIn, "one"), 1_000);
+        assert_ne!(a.id, b.id);
+    }
+
+    #[test]
+    fn the_view_is_what_the_front_end_reads() {
+        let q = RequestQueue::new();
+        let a = q.push(ask(RequestKind::NodeManifest, "node tool"), 1_000);
+        let json = serde_json::to_value(q.status(&a.id, 1_001).unwrap()).unwrap();
+        assert_eq!(json["kind"], "node-manifest");
+        assert_eq!(json["state"], "waiting");
+        assert_eq!(json["who"], "node tool");
+        assert_eq!(json["live"], true);
+        assert_eq!(json["summary"]["what"], "node tool");
+    }
+}
