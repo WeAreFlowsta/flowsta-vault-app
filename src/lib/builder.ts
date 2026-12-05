@@ -16,8 +16,28 @@ export type Section =
   | { kind: "dates"; from: DateField; until: DateField }
   | { kind: "review"; everyDays: string }
   | { kind: "ending"; who: string[]; noticeDays: string; needed: Json | undefined }
+  | {
+      kind: "changing";
+      who: string[];
+      needed: Json | undefined;
+      /** Who can make it stricter, kept as written. */
+      toTighten: Json | undefined;
+    }
+  | { kind: "witnesses"; who: string[] }
+  | { kind: "ais"; named: AiRow[] }
   /** A section the builder does not edit yet: kept as written. */
   | { kind: "other"; block: { [member: string]: Json } };
+
+/** One AI named in an agreement: what it may do, for whom, and until when. */
+export interface AiRow {
+  name: string;
+  /** The AI's own identity, if it has one. */
+  ai: string;
+  /** The party who answers for it. */
+  answersTo: string;
+  may: string;
+  until: DateField;
+}
 
 /** A date as the person picks it, and the moment it came from if unchanged. */
 export interface DateField {
@@ -140,6 +160,38 @@ export function fromDocument(document: unknown): Draft {
           needed: block.needed,
         });
         break;
+      case "changing":
+        sections.push({
+          kind: "changing",
+          who: Array.isArray(block.who)
+            ? block.who.filter((w): w is string => typeof w === "string")
+            : [],
+          needed: block.needed,
+          toTighten: block.to_tighten,
+        });
+        break;
+      case "witnesses":
+        sections.push({
+          kind: "witnesses",
+          who: Array.isArray(block.who)
+            ? block.who.filter((w): w is string => typeof w === "string")
+            : [],
+        });
+        break;
+      case "ais":
+        sections.push({
+          kind: "ais",
+          named: (Array.isArray(block.named) ? block.named : [])
+            .filter(isObject)
+            .map((ai) => ({
+              name: text(ai.name),
+              ai: text(ai.ai),
+              answersTo: text(ai.answers_to),
+              may: text(ai.may),
+              until: dateOf(ai.until),
+            })),
+        });
+        break;
       default:
         sections.push({ kind: "other", block });
     }
@@ -202,6 +254,37 @@ function sectionBlocks(draft: Draft, roles: string[]): { [member: string]: Json 
         if (s.needed !== undefined) ending.needed = s.needed;
         ending.notice_days = whole(s.noticeDays) ?? 0;
         blocks.push(ending);
+        break;
+      }
+      case "changing": {
+        const who = s.who.map(roleName).filter((r) => roles.includes(r));
+        if (who.length === 0) break;
+        const changing: { [member: string]: Json } = { block: "changing", who };
+        if (s.needed !== undefined) changing.needed = s.needed;
+        if (s.toTighten !== undefined) changing.to_tighten = s.toTighten;
+        blocks.push(changing);
+        break;
+      }
+      case "witnesses": {
+        const who = s.who.map((w) => w.trim()).filter((w) => w);
+        if (who.length > 0) blocks.push({ block: "witnesses", who });
+        break;
+      }
+      case "ais": {
+        const named: Json[] = [];
+        for (const row of s.named) {
+          // A row nothing was typed in writes nothing; a row begun is
+          // written as it is, and the check says what it still lacks.
+          if (!row.name.trim() && !row.may.trim()) continue;
+          const ai: { [member: string]: Json } = { name: row.name.trim() };
+          if (row.ai.trim()) ai.ai = row.ai.trim();
+          if (row.answersTo) ai.answers_to = row.answersTo;
+          ai.may = row.may.trim();
+          const until = momentOf(row.until, true);
+          if (until) ai.until = until;
+          named.push(ai);
+        }
+        if (named.length > 0) blocks.push({ block: "ais", named });
         break;
       }
       case "other":
@@ -285,11 +368,26 @@ export const SECTION_NAMES: Record<Section["kind"], string> = {
   dates: "Dates",
   review: "A review",
   ending: "Ending it",
+  changing: "Changing it",
+  witnesses: "Witnesses",
+  ais: "AIs named in it",
   other: "Another section",
 };
 
+export const newAi = (): AiRow => ({
+  name: "",
+  ai: "",
+  answersTo: "",
+  may: "",
+  until: { date: "", moment: null },
+});
+
+/** How many of the people in the roles it takes, as the builder's pick shows it. */
+export const neededPick = (needed: Json | undefined): string =>
+  needed === undefined || needed === "all" ? "all" : String(needed);
+
 /** A new, empty section of a kind. */
-export function newSection(kind: "words" | "dates" | "review" | "ending", draft: Draft): Section {
+export function newSection(kind: Exclude<Section["kind"], "other">, draft: Draft): Section {
   switch (kind) {
     case "words":
       return { kind, heading: "", text: "" };
@@ -299,5 +397,11 @@ export function newSection(kind: "words" | "dates" | "review" | "ending", draft:
       return { kind, everyDays: "365" };
     case "ending":
       return { kind, who: rolesOf(draft), noticeDays: "30", needed: undefined };
+    case "changing":
+      return { kind, who: rolesOf(draft), needed: undefined, toTighten: undefined };
+    case "witnesses":
+      return { kind, who: [""] };
+    case "ais":
+      return { kind, named: [newAi()] };
   }
 }

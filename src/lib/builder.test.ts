@@ -33,7 +33,7 @@ test("the builder shows people, words and rules, and carries the rest through", 
   assert.equal(draft.public, "sealed");
   assert.equal(draft.wins, "rules");
   assert.deepEqual(draft.people.map((p) => [p.role, p.kind]), [["client", "person"], ["contractor", "person"], ["helper", "open"], ["backer", "other"]]);
-  assert.deepEqual(draft.sections.map((s) => s.kind), ["words", "dates", "review", "ending", "other", "other"]);
+  assert.deepEqual(draft.sections.map((s) => s.kind), ["words", "dates", "review", "ending", "ais", "other"]);
   assert.deepEqual(rolesOf(draft), ["client", "contractor", "helper", "backer"]);
 });
 
@@ -120,4 +120,32 @@ test("covering everyone is the draft's to say; any other cover is the Vault's to
   // A cover for a signer who has run out is not kept from a draft: the Vault writes it at sending.
   const programs = { ...document(), cover: { when: "signer_is_out", up_to: 500 } };
   assert.equal("cover" in toDocument(fromDocument(programs), programs), false);
+});
+
+test("changing, witnesses and AIs are written as the format takes them, and an empty one is left out", () => {
+  const draft = fromDocument({ format: "flowsta.agreement.v1", title: "A loan", blocks: [{ block: "parties", roles: { lender: [ME], borrower: [DANA] } }] });
+  draft.sections = [newSection("changing", draft), newSection("witnesses", draft), newSection("ais", draft)];
+  // Nothing typed in the witnesses and the AI: only the changing rule is written.
+  assert.deepEqual((toDocument(draft, {}) as any).blocks.slice(1), [{ block: "changing", who: ["lender", "borrower"] }]);
+
+  const [changing, witnesses, ais] = draft.sections;
+  if (changing.kind === "changing") {
+    changing.who = ["lender", "nobody"];
+    changing.needed = 1;
+  }
+  if (witnesses.kind === "witnesses") witnesses.who = [` ${DANA} `, ""];
+  if (ais.kind === "ais") ais.named = [{ name: " Scribe ", ai: "", answersTo: ME, may: "Draft the weekly notes.", until: { date: "2027-06-30", moment: null } }, { name: "", ai: "", answersTo: "", may: "", until: { date: "", moment: null } }];
+  const out = (toDocument(draft, {}) as any).blocks.slice(1);
+  assert.deepEqual(out[0], { block: "changing", who: ["lender"], needed: 1 });
+  assert.deepEqual(out[1], { block: "witnesses", who: [DANA] });
+  assert.equal(out[2].named.length, 1);
+  assert.deepEqual(Object.keys(out[2].named[0]), ["name", "answers_to", "may", "until"]);
+  assert.match(out[2].named[0].until, /^2027-06-30T23:59:59/);
+  assert.equal(needsWins(draft), false, "rules alone need no word on which wins");
+});
+
+test("a changing rule a program wrote keeps what the builder does not show", () => {
+  const block = { block: "changing", who: ["lender", "borrower"], needed: "all", to_tighten: { who: ["lender"], needed: 1 } };
+  const doc = { format: "flowsta.agreement.v1", title: "A loan", blocks: [{ block: "parties", roles: { lender: [ME], borrower: [DANA] } }, block] };
+  assert.deepEqual(toDocument(fromDocument(doc), doc), doc);
 });
