@@ -7,6 +7,9 @@ import { GlassButton } from "~/components/common/GlassButton";
 import { dedupeLinkedApps } from "~/lib/linked-apps";
 import { sanitizeImageUrl } from "~/lib/safe-url";
 import { ScopeChips } from "~/components/vault/ScopeChips";
+import { Alert } from "~/components/ui/Alert";
+import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { StateMark } from "~/components/ui/StateMark";
 
 declare const __API_URL__: string;
 
@@ -325,186 +328,133 @@ export default component$(() => {
 
   if (loading.value) {
     return (
-      <div>
-        <div class="mb-6 h-8 w-48 animate-pulse rounded bg-gray-700" />
-        <div class="space-y-4">
-          {[1, 2].map((i) => (
-            <div key={i} class="animate-pulse rounded-lg border border-gray-700 bg-[#15203a] p-6">
-              <div class="mb-3 h-4 w-32 rounded bg-gray-700" />
-              <div class="h-4 w-full rounded bg-gray-700" />
-            </div>
-          ))}
-        </div>
+      <div class="flex flex-col gap-5">
+        <div class="h-9 w-48 animate-pulse rounded-full bg-track" />
+        {[1, 2].map((i) => (
+          <Card key={i} class="animate-pulse">
+            <div class="h-4 w-32 rounded-full bg-track" />
+            <div class="h-4 w-full rounded-full bg-track" />
+          </Card>
+        ))}
       </div>
     );
   }
 
+  const connectedCount = dedupedApps.value.length + trustedSites.value.length + webSites.value.length;
+
   return (
-    <div>
-      <h1 class="mb-1 text-2xl font-bold text-white">Connections</h1>
-      <p class="mb-6 text-sm text-gray-400">
-        Apps and sites that can use your identity. Disconnect anything you no
-        longer use.
-      </p>
+    <div class="flex flex-col gap-5">
+      <div class="flex flex-col gap-1.5">
+        <h1 class="text-[32px] font-extrabold leading-tight text-fg">Connections</h1>
+        <p class="text-[15px] text-fg-2">
+          Apps and sites that can use your identity. Disconnect anything you no
+          longer use.
+        </p>
+      </div>
 
       {/* Sync-mode vaults companion a web account and need the link flow;
           for everyone else the page needs no preamble - the list IS the page. */}
       {!deviceHosted.value && (
-      <div class="mb-6 rounded-lg border border-gray-700 bg-[#15203a] p-6">
-        <div class="mb-3 flex items-center gap-2">
-          <svg class="h-5 w-5 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582m15.686 0A11.953 11.953 0 0112 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0121 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0112 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 013 12c0-1.605.42-3.113 1.157-4.418" />
-          </svg>
-          <h3 class="text-lg font-semibold text-white">Flowsta Web Account</h3>
-        </div>
+        <Card>
+          <SectionLabel>Flowsta Web Account</SectionLabel>
 
-        {linkStatus.value === "success" && linkedWebKey.value ? (
-          <div class="rounded-lg border border-green-700/50 bg-green-900/20 p-4">
-            <div class="mb-2 flex items-center gap-2">
-              <svg class="h-4 w-4 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              <span class="text-sm font-medium text-green-400">Linked</span>
-            </div>
-            <div>
-              <label class="mb-1 block text-xs text-gray-400">Web Agent Key</label>
-              <div class="flex items-start gap-2">
-                <code class="flex-1 break-all rounded bg-gray-900 px-2 py-1 font-mono text-xs text-gray-300">
-                  {linkedWebKey.value}
-                </code>
-                <CopyButton text={linkedWebKey.value} label="Copy" />
+          {linkStatus.value === "success" && linkedWebKey.value ? (
+            <Inset class="flex flex-col gap-2.5">
+              <StateMark>Linked</StateMark>
+              <div class="flex flex-col gap-1">
+                <span class="text-xs font-bold uppercase tracking-[0.12em] text-label">Web Agent Key</span>
+                <div class="flex flex-wrap items-start gap-2">
+                  <code class="min-w-0 flex-1 break-all rounded-xl bg-field px-3 py-2 font-mono text-xs text-fg-2">
+                    {linkedWebKey.value}
+                  </code>
+                  <CopyButton text={linkedWebKey.value} label="Copy" />
+                </div>
               </div>
-            </div>
-          </div>
-        ) : linkStatus.value === "linking" ? (
-          <div class="flex items-center gap-3 rounded-lg border border-gray-700 bg-black/30 p-4">
-            <div class="h-5 w-5 animate-spin rounded-full border-2 border-gray-600 border-t-amber-400" />
-            <div>
-              <p class="text-sm text-gray-300">Linking with web account...</p>
-              <p class="text-xs text-gray-500">Signing key pair and submitting to DHT</p>
-            </div>
-          </div>
-        ) : (
-          <div>
-            {linkStatus.value === "error" && linkMessage.value && (
-              <div class="mb-3 rounded-lg border border-red-700/50 bg-red-900/20 p-3">
-                <span class="text-xs text-red-400">{linkMessage.value}</span>
+            </Inset>
+          ) : linkStatus.value === "linking" ? (
+            <Inset class="flex items-center gap-3">
+              <div class="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-track border-t-accent" />
+              <div class="flex flex-col gap-0.5">
+                <p class="text-[15px] text-fg">Linking with web account...</p>
+                <p class="text-[13px] text-fg-2">Signing key pair and submitting to DHT</p>
               </div>
-            )}
-            <div class="flex items-center justify-between rounded-lg border border-dashed border-gray-600 bg-black/30 p-4">
-              <div>
-                <p class="text-sm text-gray-400">Not linked yet</p>
-                <p class="text-xs text-gray-500">
-                  Requires a Flowsta web account with the same recovery phrase
-                </p>
-              </div>
-              <GlassButton class="shrink-0" onClick$={handleLinkWebAccount}>
-                Link Now
-              </GlassButton>
-            </div>
-          </div>
-        )}
-      </div>
+            </Inset>
+          ) : (
+            <>
+              {linkStatus.value === "error" && linkMessage.value && <Alert tone="bad" title={linkMessage.value} />}
+              <Inset class="flex flex-wrap items-center gap-3.5">
+                <div class="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
+                  <p class="text-[17px] font-extrabold text-fg">Not linked yet</p>
+                  <p class="text-[13px] text-fg-2">
+                    Requires a Flowsta web account with the same recovery phrase
+                  </p>
+                </div>
+                <GlassButton class="shrink-0" onClick$={handleLinkWebAccount}>
+                  Link Now
+                </GlassButton>
+              </Inset>
+            </>
+          )}
+        </Card>
       )}
 
       {/* Apps & Sites list */}
-      <div class="rounded-lg border border-gray-700 bg-[#15203a] p-6">
-        <div class="mb-4 flex items-center justify-between">
-          <h3 class="text-lg font-semibold text-white">Apps & Sites</h3>
-          <span class="text-xs text-gray-500">
-            {dedupedApps.value.length + trustedSites.value.length + webSites.value.length} connected
-          </span>
+      <Card>
+        <div class="flex items-baseline justify-between gap-3">
+          <SectionLabel>Apps & Sites</SectionLabel>
+          <span class="text-[13px] text-fg-2">{connectedCount} connected</span>
         </div>
 
         {linkedApps.value.length === 0 && trustedSites.value.length === 0 && webSites.value.length === 0 ? (
-          <div class="rounded-lg border border-dashed border-gray-600 bg-black/30 p-8 text-center">
-            <svg class="mx-auto mb-3 h-8 w-8 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
+          <Inset class="flex flex-col items-center gap-1 py-8 text-center">
+            <svg aria-hidden="true" class="mb-2 h-8 w-8 text-label" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
               <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
             </svg>
-            <p class="text-sm text-gray-500">No apps or sites connected yet.</p>
-            <p class="mt-1 text-xs text-gray-600">
+            <p class="text-[15px] text-fg">No apps or sites connected yet.</p>
+            <p class="text-[13px] text-fg-2">
               Apps using the Flowsta SDK will appear here when they connect.
             </p>
-          </div>
+          </Inset>
         ) : (
-          <div class="space-y-2">
+          <>
             {/* Identity-linked apps first (one row per app, installs collapsed) */}
             {dedupedApps.value.map((app) => {
               const scopes = (app.client_id ? appScopes.value[app.client_id] : null) ?? [];
               const deviceCount = app.agent_keys.length;
               const grant = app.client_id ? emailGrants.value.find((g) => g.client_id === app.client_id) : undefined;
+              const asking = confirmingDisconnect.value === app.agent_keys[0];
               return (
+                // A plain element with the Inset look: it carries the app's
+                // name as an attribute, which Inset does not pass on.
                 <div
                   key={`app-${app.client_id ?? app.app_name}`}
-                  class="rounded-lg border border-violet-800/50 bg-violet-900/10 px-4 py-3"
+                  class="flex flex-col gap-3 rounded-[18px] border border-inset-line bg-inset px-4 py-3.5"
                   data-testid="linked-app"
                   data-app-name={app.app_name}
                 >
-                  <div class="flex items-center justify-between gap-3">
-                    <div class="min-w-0 flex-1">
-                      <div class="flex items-center gap-2">
-                        <div class="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-violet-900/50 text-xs text-violet-400">
-                          {app.app_name.charAt(0).toUpperCase()}
-                        </div>
-                        <span class="text-sm font-medium text-white">{app.app_name}</span>
-                        <span class="rounded-full border border-violet-800 bg-violet-900/20 px-2 py-0.5 text-[10px] font-medium text-violet-400">
-                          App
-                        </span>
-                      </div>
-                      <div class="mt-1 flex items-center gap-3 text-xs text-gray-500">
+                  <div class="flex flex-wrap items-center gap-3.5">
+                    <div aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-[15px] font-extrabold text-on-accent">
+                      {app.app_name.charAt(0).toUpperCase()}
+                    </div>
+                    <div class="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
+                      <span class="text-[17px] font-extrabold text-fg [overflow-wrap:anywhere]">{app.app_name}</span>
+                      <div class="flex flex-wrap items-center gap-x-1.5 text-[13px] text-fg-2">
+                        <span>App</span>
+                        <span aria-hidden="true">·</span>
                         <span>Linked {new Date(app.linked_at * 1000).toLocaleDateString()}</span>
+                        <span aria-hidden="true">·</span>
                         {deviceCount > 1 ? (
                           <span>{deviceCount} devices</span>
                         ) : (
-                          <code class="truncate font-mono">
+                          <code class="truncate font-mono text-xs">
                             {app.agent_keys[0].substring(0, 8)}...{app.agent_keys[0].substring(app.agent_keys[0].length - 6)}
                           </code>
                         )}
                       </div>
-                      <ScopeChips
-                        scopes={scopes}
-                        emailShared={!!grant}
-                        stopping={!!grant && revokingGrant.value === grant.client_id}
-                        onStopSharing$={grant ? $(() => handleRevokeEmailGrant(grant.client_id)) : undefined}
-                      />
-                      {(app.client_id ? sitesOfApp.value[app.client_id] : undefined)?.map((site) => (
-                        <div key={site.origin} class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500" data-testid="app-origin">
-                          <span class="font-mono text-gray-400">{site.origin.replace(/^https?:\/\//, "")}</span>
-                          {site.has_authenticated && (
-                            <button
-                              type="button"
-                              class={["rounded-full px-2 py-0.5 text-[10px] font-medium", site.trusted ? "bg-green-900/30 text-green-400 hover:bg-green-900/50" : "bg-gray-700/50 text-gray-400 hover:bg-gray-700"].join(" ")}
-                              title={site.trusted ? "Ask before each sign-in" : "Sign in without asking"}
-                              onClick$={() => handleToggleTrust(site.origin, !site.trusted)}
-                            >
-                              {site.trusted ? "Signs you in without asking" : "Asks before each sign-in"}
-                            </button>
-                          )}
-                          <span>{site.request_count} request{site.request_count !== 1 ? "s" : ""} · last {timeAgo(site.last_request)}</span>
-                        </div>
-                      ))}
                     </div>
-                    {confirmingDisconnect.value === app.agent_keys[0] ? (
-                      <div class="flex flex-col items-end gap-2" data-testid="disconnect-confirm">
-                        <p class="max-w-[22rem] text-right text-xs text-gray-300">
-                          Disconnect {app.app_name}? It is signed out on every device. What is already in the app stays there.
-                        </p>
-                        <div class="flex gap-2">
-                          <GlassButton variant="secondary" testId="disconnect-app-cancel" onClick$={() => { confirmingDisconnect.value = null; }}>
-                            Cancel
-                          </GlassButton>
-                          <GlassButton
-                            variant="danger"
-                            testId="disconnect-app-confirm"
-                            onClick$={() => handleDisconnectApp(app.agent_keys, app.client_id ?? null)}
-                          >
-                            Disconnect
-                          </GlassButton>
-                        </div>
-                      </div>
-                    ) : (
+                    {!asking && (
                       <GlassButton
-                        variant="danger"
+                        variant="secondary"
                         testId="disconnect-app"
                         onClick$={() => { confirmingDisconnect.value = app.agent_keys[0]; }}
                       >
@@ -512,6 +462,47 @@ export default component$(() => {
                       </GlassButton>
                     )}
                   </div>
+                  <ScopeChips
+                    scopes={scopes}
+                    emailShared={!!grant}
+                    stopping={!!grant && revokingGrant.value === grant.client_id}
+                    onStopSharing$={grant ? $(() => handleRevokeEmailGrant(grant.client_id)) : undefined}
+                  />
+                  {(app.client_id ? sitesOfApp.value[app.client_id] : undefined)?.map((site) => (
+                    <div key={site.origin} class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] text-fg-2" data-testid="app-origin">
+                      <span class="font-mono text-xs text-fg [overflow-wrap:anywhere]">{site.origin.replace(/^https?:\/\//, "")}</span>
+                      {site.has_authenticated && (
+                        <button
+                          type="button"
+                          class={[
+                            "v-focus min-h-8 rounded-full border px-3 text-xs font-medium transition-colors hover:border-accent",
+                            site.trusted ? "border-ok-line bg-ok-soft text-ok" : "border-control-line bg-transparent text-fg",
+                          ].join(" ")}
+                          title={site.trusted ? "Ask before each sign-in" : "Sign in without asking"}
+                          onClick$={() => handleToggleTrust(site.origin, !site.trusted)}
+                        >
+                          {site.trusted ? "Signs you in without asking" : "Asks before each sign-in"}
+                        </button>
+                      )}
+                      <span>{site.request_count} request{site.request_count !== 1 ? "s" : ""} · last {timeAgo(site.last_request)}</span>
+                    </div>
+                  ))}
+                  {asking && (
+                    <div class="flex flex-wrap items-center justify-end gap-2.5" data-testid="disconnect-confirm">
+                      <p class="min-w-0 flex-1 basis-64 text-[15px] text-fg">
+                        <span class="font-extrabold">Disconnect {app.app_name}?</span> It is signed out on every device. What is already in the app stays there.
+                      </p>
+                      <GlassButton variant="secondary" testId="disconnect-app-cancel" onClick$={() => { confirmingDisconnect.value = null; }}>
+                        Cancel
+                      </GlassButton>
+                      <GlassButton
+                        testId="disconnect-app-confirm"
+                        onClick$={() => handleDisconnectApp(app.agent_keys, app.client_id ?? null)}
+                      >
+                        Disconnect
+                      </GlassButton>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -520,155 +511,123 @@ export default component$(() => {
                 sign-ins. Sites that merely contacted the Vault are traffic,
                 listed in the collapsed card at the bottom. */}
             {trustedSites.value.map((site) => (
-              <div
-                key={`site-${site.origin}`}
-                class={[
-                  "flex items-center justify-between rounded-lg border px-4 py-3",
-                  site.trusted
-                    ? "border-green-800/50 bg-green-900/10"
-                    : "border-gray-700 bg-black/30",
-                ].join(" ")}
-              >
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2">
-                    <div class="flex h-6 w-6 items-center justify-center rounded bg-gray-700 text-xs text-gray-400">
-                      {(() => {
-                        try {
-                          return new URL(site.origin).hostname.charAt(0).toUpperCase();
-                        } catch {
-                          return "?";
-                        }
-                      })()}
-                    </div>
-                    <span class="truncate text-sm font-medium text-white">
-                      {site.origin}
-                    </span>
-                    {site.trusted && (
-                      <span class="flex items-center gap-1 rounded-full bg-green-900/30 px-2 py-0.5 text-[10px] font-medium text-green-400">
-                        <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2.5}>
-                          <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                        </svg>
-                        Trusted
-                      </span>
-                    )}
-                  </div>
-                  <div class="mt-1 flex items-center gap-3 text-xs text-gray-500">
+              <Inset key={`site-${site.origin}`} class="flex flex-wrap items-center gap-3.5">
+                <div aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-[15px] font-extrabold text-on-accent">
+                  {(() => {
+                    try {
+                      return new URL(site.origin).hostname.charAt(0).toUpperCase();
+                    } catch {
+                      return "?";
+                    }
+                  })()}
+                </div>
+                <div class="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
+                  <span class="text-[17px] font-extrabold text-fg [overflow-wrap:anywhere]">{site.origin}</span>
+                  <div class="flex flex-wrap items-center gap-x-1.5 text-[13px] text-fg-2">
                     <span>{site.request_count} request{site.request_count !== 1 ? "s" : ""}</span>
+                    <span aria-hidden="true">·</span>
                     <span>Last: {timeAgo(site.last_request)}</span>
-                    <span class="rounded bg-gray-700 px-1.5 py-0.5 text-[10px] text-gray-400">
-                      {site.last_action}
-                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{site.last_action}</span>
                   </div>
                 </div>
-                <div class="ml-4 flex items-center gap-2">
-                  {site.has_authenticated && (
-                    <button
-                      type="button"
-                      title={site.trusted ? "Revoke auto-approve" : "Auto-approve authentication"}
-                      class={[
-                        "flex h-8 w-8 items-center justify-center rounded-full transition-all",
-                        site.trusted
-                          ? "bg-green-900/30 text-green-400 hover:bg-green-900/50"
-                          : "bg-gray-700/50 text-gray-500 hover:bg-gray-700 hover:text-gray-300",
-                      ].join(" ")}
-                      onClick$={() => handleToggleTrust(site.origin, !site.trusted)}
-                    >
-                      <svg class="h-4 w-4" fill={site.trusted ? "currentColor" : "none"} viewBox="0 0 24 24" stroke="currentColor" stroke-width={site.trusted ? 0 : 2}>
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                      </svg>
-                    </button>
-                  )}
-                  <GlassButton
-                    variant="danger"
-                    onClick$={() => handleRevokeSite(site.origin)}
+                {site.trusted && <StateMark>Trusted</StateMark>}
+                {site.has_authenticated && (
+                  <button
+                    type="button"
+                    title={site.trusted ? "Revoke auto-approve" : "Auto-approve authentication"}
+                    aria-label={site.trusted ? "Revoke auto-approve" : "Auto-approve authentication"}
+                    aria-pressed={site.trusted}
+                    class={[
+                      "v-focus flex h-11 w-11 shrink-0 items-center justify-center rounded-full border transition-colors hover:border-accent",
+                      site.trusted ? "border-ok-line bg-ok-soft text-ok" : "border-control-line bg-transparent text-fg-2",
+                    ].join(" ")}
+                    onClick$={() => handleToggleTrust(site.origin, !site.trusted)}
                   >
-                    Disconnect
-                  </GlassButton>
-                </div>
-              </div>
+                    <svg aria-hidden="true" class="h-5 w-5" fill={site.trusted ? "currentColor" : "none"} viewBox="0 0 24 24" stroke="currentColor" stroke-width={site.trusted ? 0 : 2}>
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                    </svg>
+                  </button>
+                )}
+                <GlassButton variant="secondary" onClick$={() => handleRevokeSite(site.origin)}>
+                  Disconnect
+                </GlassButton>
+              </Inset>
             ))}
 
             {/* Web sign-ins (OAuth grants) - server-authoritative */}
-            {webSites.value.map((site: any) => (
-              <div
-                key={`web-${site.id}`}
-                class="flex items-center justify-between rounded-lg border border-blue-800/50 bg-blue-900/10 px-4 py-3"
-              >
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2">
+            {webSites.value.map((site: any) => {
+              const grant = site.clientId ? emailGrants.value.find((g) => g.client_id === site.clientId) : undefined;
+              const asking = confirmingDisconnect.value === site.id;
+              return (
+                <Inset key={`web-${site.id}`} class="flex flex-col gap-3">
+                  <div class="flex flex-wrap items-center gap-3.5">
                     {sanitizeImageUrl(site.logoUrl) ? (
-                      <img src={sanitizeImageUrl(site.logoUrl)!} alt="" width={24} height={24} class="h-6 w-6 shrink-0 rounded" />
+                      <img src={sanitizeImageUrl(site.logoUrl)!} alt="" width={44} height={44} class="h-11 w-11 shrink-0 rounded-full object-cover" />
                     ) : (
-                      <div class="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-blue-900/50 text-xs text-blue-400">
+                      <div aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-[15px] font-extrabold text-on-accent">
                         {(site.appName || site.clientId || "?").charAt(0).toUpperCase()}
                       </div>
                     )}
-                    <span class="truncate text-sm font-medium text-white">
-                      {site.appName || site.clientId || "Web sign-in"}
-                    </span>
-                    <span class="rounded-full border border-blue-800 bg-blue-900/20 px-2 py-0.5 text-[10px] font-medium text-blue-400">
-                      Web
-                    </span>
-                  </div>
-                  <div class="mt-1 flex items-center gap-3 text-xs text-gray-500">
-                    {site.firstConnectedAt && (
-                      <span>
-                        Connected {new Date(site.firstConnectedAt).toLocaleDateString()}
+                    <div class="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
+                      <span class="text-[17px] font-extrabold text-fg [overflow-wrap:anywhere]">
+                        {site.appName || site.clientId || "Web sign-in"}
                       </span>
+                      <div class="flex flex-wrap items-center gap-x-1.5 text-[13px] text-fg-2">
+                        <span>Web</span>
+                        {site.firstConnectedAt && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>Connected {new Date(site.firstConnectedAt).toLocaleDateString()}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {!asking && (
+                      <GlassButton
+                        variant="secondary"
+                        disabled={revokingWebId.value === site.id}
+                        onClick$={() => { confirmingDisconnect.value = site.id; }}
+                      >
+                        {revokingWebId.value === site.id ? "…" : "Disconnect"}
+                      </GlassButton>
                     )}
                   </div>
-                  {(() => {
-                    const grant = site.clientId ? emailGrants.value.find((g) => g.client_id === site.clientId) : undefined;
-                    return (
-                      <ScopeChips
-                        scopes={Array.isArray(site.permissions) ? site.permissions : []}
-                        emailShared={!!grant}
-                        stopping={!!grant && revokingGrant.value === grant.client_id}
-                        onStopSharing$={grant ? $(() => handleRevokeEmailGrant(grant.client_id)) : undefined}
-                      />
-                    );
-                  })()}
-                </div>
-                {confirmingDisconnect.value === site.id ? (
-                  <div class="flex flex-col items-end gap-2" data-testid="disconnect-confirm">
-                    <p class="max-w-[22rem] text-right text-xs text-gray-300">
-                      Disconnect {site.appName || "this site"}? It signs you out there. What it already has stays with it.
-                    </p>
-                    <div class="flex gap-2">
+                  <ScopeChips
+                    scopes={Array.isArray(site.permissions) ? site.permissions : []}
+                    emailShared={!!grant}
+                    stopping={!!grant && revokingGrant.value === grant.client_id}
+                    onStopSharing$={grant ? $(() => handleRevokeEmailGrant(grant.client_id)) : undefined}
+                  />
+                  {asking && (
+                    <div class="flex flex-wrap items-center justify-end gap-2.5" data-testid="disconnect-confirm">
+                      <p class="min-w-0 flex-1 basis-64 text-[15px] text-fg">
+                        <span class="font-extrabold">Disconnect {site.appName || "this site"}?</span> It signs you out there. What it already has stays with it.
+                      </p>
                       <GlassButton variant="secondary" onClick$={() => { confirmingDisconnect.value = null; }}>
                         Cancel
                       </GlassButton>
                       <GlassButton
-                        variant="danger"
                         disabled={revokingWebId.value === site.id}
                         onClick$={() => disconnectWebSite(site.id, site.appName || "this site")}
                       >
                         {revokingWebId.value === site.id ? "…" : "Disconnect"}
                       </GlassButton>
                     </div>
-                  </div>
-                ) : (
-                  <GlassButton
-                    variant="danger"
-                    disabled={revokingWebId.value === site.id}
-                    onClick$={() => { confirmingDisconnect.value = site.id; }}
-                  >
-                    {revokingWebId.value === site.id ? "…" : "Disconnect"}
-                  </GlassButton>
-                )}
-              </div>
-            ))}
-          </div>
+                  )}
+                </Inset>
+              );
+            })}
+          </>
         )}
 
         {webSitesState.value === "unavailable" && (
-          <p class="mt-3 text-xs text-gray-500">
+          <p class="text-[13px] text-fg-2">
             Web sign-ins couldn't be loaded right now - manage them anytime at
             flowsta.com under Connected Sites.
           </p>
         )}
-      </div>
-
+      </Card>
 
       {/* Email grants whose app has no row above (asked through the Vault,
           never linked or signed in on the web) */}
@@ -680,23 +639,23 @@ export default component$(() => {
         const orphans = emailGrants.value.filter((g) => !listed.has(g.client_id));
         if (orphans.length === 0) return null;
         return (
-          <div class="mt-6 rounded-lg border border-gray-700 bg-[#15203a] p-6">
-            <h3 class="mb-1 text-lg font-semibold text-white">Also shared your email with</h3>
-            <p class="mb-4 text-xs text-gray-500">Apps that asked through the Vault but are not connected here.</p>
-            <div class="space-y-2">
-              {orphans.map((g) => (
-                <div key={`grant-${g.client_id}`} class="flex items-center justify-between rounded-lg border border-gray-700 bg-black/30 px-4 py-3">
-                  <div class="min-w-0 flex-1">
-                    <span class="truncate text-sm font-medium text-white">{g.app_name}</span>
-                    <div class="mt-1 text-xs text-gray-500">Since {new Date(g.granted_at * 1000).toLocaleDateString()}</div>
-                  </div>
-                  <GlassButton variant="danger" disabled={revokingGrant.value === g.client_id} onClick$={() => handleRevokeEmailGrant(g.client_id)}>
-                    {revokingGrant.value === g.client_id ? "Stopping…" : "Stop sharing"}
-                  </GlassButton>
-                </div>
-              ))}
+          <Card>
+            <div class="flex flex-col gap-1">
+              <SectionLabel>Also shared your email with</SectionLabel>
+              <p class="text-[13px] text-fg-2">Apps that asked through the Vault but are not connected here.</p>
             </div>
-          </div>
+            {orphans.map((g) => (
+              <Inset key={`grant-${g.client_id}`} class="flex flex-wrap items-center gap-3.5">
+                <div class="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
+                  <span class="text-[17px] font-extrabold text-fg [overflow-wrap:anywhere]">{g.app_name}</span>
+                  <span class="text-[13px] text-fg-2">Since {new Date(g.granted_at * 1000).toLocaleDateString()}</span>
+                </div>
+                <GlassButton variant="secondary" disabled={revokingGrant.value === g.client_id} onClick$={() => handleRevokeEmailGrant(g.client_id)}>
+                  {revokingGrant.value === g.client_id ? "Stopping…" : "Stop sharing"}
+                </GlassButton>
+              </Inset>
+            ))}
+          </Card>
         );
       })()}
     </div>

@@ -5,7 +5,9 @@ import { DevicesTab } from "~/components/vault/DevicesTab";
 import type { DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { GlassButton } from "~/components/common/GlassButton";
-import { PillButton } from "~/components/ui/PillButton";
+import { Button } from "~/components/ui/Button";
+import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Tabs } from "~/components/ui/Tabs";
 import { timeAgo } from "~/lib/activity";
 import { PasswordField } from "~/components/common/PasswordField";
 import { autoLockContext } from "~/lib/context";
@@ -31,6 +33,19 @@ interface EmailChangeState {
 }
 
 declare const __APP_VERSION__: string;
+
+const TABS = ["general", "devices", "about"] as const;
+
+// Whole class strings: Tailwind only emits the classes it can read literally.
+const CARD_TITLE = "text-xl font-extrabold leading-tight text-fg";
+const CARD_TEXT = "text-[15px] leading-normal text-fg-2";
+const FIELD_LABEL = "mb-1.5 block text-[13px] font-bold text-fg-2";
+const HINT = "mt-1.5 text-xs text-fg-2";
+const INPUT =
+  "v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg placeholder:text-fg-2 placeholder:opacity-60 disabled:opacity-50";
+const DANGER_CARD = "border-bad-line! bg-bad-soft!";
+const SWITCH = "v-focus relative mt-1 inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full p-0 transition-colors";
+const SWITCH_KNOB = "inline-block h-4 w-4 transform rounded-full transition-transform";
 
 export default component$(() => {
   const autoLockMinutes = useContext(autoLockContext);
@@ -306,56 +321,35 @@ export default component$(() => {
     }
   });
 
-  const TAB_LABELS: Record<string, string> = {
-    general: "General",
-    devices: "Devices",
-    about: "About",
-  };
-
   return (
-    <div>
-      <h1 class="mb-6 text-2xl font-bold text-white">Settings</h1>
+    <div class="flex flex-col gap-5">
+      <h1 class="text-[28px] font-extrabold leading-tight text-fg sm:text-4xl">Settings</h1>
 
-      {/* Tabs */}
-      <div class="mb-6 border-b border-gray-700">
-        <div class="flex gap-6">
-          {(["general", "devices", "about"] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              class={[
-                "pb-3 text-sm font-medium transition-colors border-b-2",
-                activeTab.value === tab
-                  ? "border-amber-400 text-amber-400"
-                  : "border-transparent text-gray-400 hover:text-gray-300",
-              ].join(" ")}
-              onClick$={() => {
-                activeTab.value = tab;
-              }}
-            >
-              {TAB_LABELS[tab]}
-            </button>
-          ))}
-        </div>
-      </div>
+      <Tabs
+        items={["General", "Devices", "About"]}
+        active={TABS.indexOf(activeTab.value)}
+        onPick$={(i) => {
+          activeTab.value = TABS[i] ?? "general";
+        }}
+      />
 
       {/* General tab */}
       {activeTab.value === "general" && (
-        <div class="space-y-6">
+        <div class="flex flex-col gap-5">
           {/* Change password */}
-          <div class="rounded-lg border border-gray-700 bg-[#15203a] p-6">
-            <h3 class="mb-2 text-lg font-semibold text-white">
+          <Card>
+            <h3 class={CARD_TITLE}>
               Change Password
             </h3>
-            <p class="mb-4 text-sm text-gray-400">
+            <p class={CARD_TEXT}>
               Your password protects this vault on this device. Changing it
               happens entirely locally - no server is involved - and your
               Vault briefly restarts its network connection to apply it.
             </p>
 
-            <div class="max-w-md space-y-4">
+            <div class="flex max-w-md flex-col gap-4">
               <div>
-                <label class="mb-1 block text-sm font-medium text-gray-300">
+                <label class={FIELD_LABEL}>
                   Current password
                 </label>
                 <PasswordField
@@ -369,7 +363,7 @@ export default component$(() => {
                 />
               </div>
               <div>
-                <label class="mb-1 block text-sm font-medium text-gray-300">
+                <label class={FIELD_LABEL}>
                   New password
                 </label>
                 <PasswordField
@@ -384,13 +378,13 @@ export default component$(() => {
                 />
                 <PasswordStrength password={newPassword.value} />
                 {newPassword.value.length > 0 && !notSameAsOld && (
-                  <p class="mt-1 text-xs text-gray-500">
+                  <p class={HINT}>
                     Must be different from your current password.
                   </p>
                 )}
               </div>
               <div>
-                <label class="mb-1 block text-sm font-medium text-gray-300">
+                <label class={FIELD_LABEL}>
                   Confirm new password
                 </label>
                 <PasswordField
@@ -403,7 +397,7 @@ export default component$(() => {
                   }}
                 />
                 {confirmPassword.value.length > 0 && !passwordsMatch && (
-                  <p class="mt-1 text-xs text-gray-500">
+                  <p class={HINT}>
                     Passwords don't match.
                   </p>
                 )}
@@ -416,26 +410,28 @@ export default component$(() => {
                 <Callout intent="success">{changeSuccess.value}</Callout>
               )}
 
-              <GlassButton
-                variant="primary"
-                disabled={!canSubmit}
-                onClick$={handleChangePassword}
-              >
-                {changing.value ? "Changing..." : "Change Password"}
-              </GlassButton>
+              <div class="flex justify-end">
+                <Button
+                  kind="primary"
+                  disabled={!canSubmit}
+                  onClick$={handleChangePassword}
+                >
+                  {changing.value ? "Changing..." : "Change Password"}
+                </Button>
+              </div>
 
-              <p class="text-xs text-gray-500">
+              <p class="text-xs text-fg-2">
                 Your recovery phrase is unaffected - it can always restore
                 this identity, whatever the password.
               </p>
             </div>
-          </div>
+          </Card>
 
           {/* Change email - device-hosted identities only */}
           {identityHosting.value === "device-hosted" && (
-            <div class="rounded-lg border border-gray-700 bg-[#15203a] p-6">
-              <h3 class="mb-2 text-lg font-semibold text-white">Change Email</h3>
-              <p class="mb-4 text-sm text-gray-400">
+            <Card>
+              <h3 class={CARD_TITLE}>Change Email</h3>
+              <p class={CARD_TEXT}>
                 Flowsta keeps only a fingerprint of your email; this Vault holds
                 the address itself. Changing it asks Flowsta to send a link to
                 the new address - the change takes effect when you click it,
@@ -443,122 +439,124 @@ export default component$(() => {
                 next time they ask.
               </p>
 
-              <div class="max-w-md space-y-4">
+              <div class="flex max-w-md flex-col gap-4">
                 {currentEmail.value && (
-                  <p class="text-sm text-gray-300">
-                    Current email: <span class="font-medium text-white">{currentEmail.value}</span>
+                  <p class="text-sm text-fg-2">
+                    Current email: <span class="font-bold text-fg">{currentEmail.value}</span>
                   </p>
                 )}
 
                 {pendingEmail.value ? (
-                  <div class="space-y-3">
+                  <div class="flex flex-col gap-3">
                     <Callout intent="info">
                       Waiting for you to confirm <span class="font-medium">{pendingEmail.value}</span> -
                       click the link in the email we sent there. Links last 72 hours.
                     </Callout>
-                    <div class="flex flex-wrap gap-2">
-                      <GlassButton variant="secondary" disabled={emailBusy.value} onClick$={() => checkEmailChange(false)}>
-                        Check now
-                      </GlassButton>
-                      <GlassButton variant="secondary" disabled={emailBusy.value} onClick$={handleCancelEmailChange}>
+                    <div class="flex flex-wrap justify-end gap-2">
+                      <Button disabled={emailBusy.value} onClick$={handleCancelEmailChange}>
                         Cancel change
-                      </GlassButton>
+                      </Button>
+                      <Button disabled={emailBusy.value} onClick$={() => checkEmailChange(false)}>
+                        Check now
+                      </Button>
                     </div>
                   </div>
                 ) : (
                   <>
                     <div>
-                      <label class="mb-1 block text-sm font-medium text-gray-300">New email</label>
+                      <label class={FIELD_LABEL}>New email</label>
                       <input
                         type="email"
                         autocomplete="email"
-                        class="w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-3 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+                        class={INPUT}
                         placeholder="you@example.com"
                         value={newEmail.value}
                         onInput$={(e) => { newEmail.value = (e.target as HTMLInputElement).value; emailError.value = ""; }}
                       />
                       {newEmail.value.length > 0 && !emailDiffers && (
-                        <p class="mt-1 text-xs text-gray-500">That is already the email on this account.</p>
+                        <p class={HINT}>That is already the email on this account.</p>
                       )}
                     </div>
                     <div>
-                      <label class="mb-1 block text-sm font-medium text-gray-300">Confirm new email</label>
+                      <label class={FIELD_LABEL}>Confirm new email</label>
                       <input
                         type="email"
                         autocomplete="off"
-                        class="w-full rounded-md border border-gray-600 bg-gray-900 px-4 py-3 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+                        class={INPUT}
                         placeholder="Repeat your new email"
                         value={newEmail2.value}
                         onInput$={(e) => { newEmail2.value = (e.target as HTMLInputElement).value; emailError.value = ""; }}
                         onPaste$={(e) => e.preventDefault()}
                       />
                       {newEmail2.value.length > 0 && !emailsAgree && (
-                        <p class="mt-1 text-xs text-gray-500">Email addresses don't match.</p>
+                        <p class={HINT}>Email addresses don't match.</p>
                       )}
                     </div>
-                    <GlassButton variant="primary" disabled={!canRequestEmail} onClick$={handleRequestEmailChange}>
-                      {emailBusy.value ? "Sending..." : "Send Confirmation Link"}
-                    </GlassButton>
+                    <div class="flex justify-end">
+                      <Button kind="primary" disabled={!canRequestEmail} onClick$={handleRequestEmailChange}>
+                        {emailBusy.value ? "Sending..." : "Send Confirmation Link"}
+                      </Button>
+                    </div>
                   </>
                 )}
 
                 {emailError.value && <Callout intent="danger">{emailError.value}</Callout>}
                 {emailNotice.value && <Callout intent="success">{emailNotice.value}</Callout>}
 
-                <p class="text-xs text-gray-500">
+                <p class="text-xs text-fg-2">
                   Your username, recovery phrase and everything in this Vault stay
                   the same. Only your email changes: the address Flowsta reaches
                   you at, and the one you share with apps when you choose to.
                 </p>
               </div>
-            </div>
+            </Card>
           )}
 
           {/* Messages through the public profile page - device-hosted only */}
           {identityHosting.value === "device-hosted" && <ContactCard />}
 
           {/* Privacy: who knocked */}
-          <div class="rounded-lg border border-gray-700 bg-[#15203a] p-6">
-            <h3 class="mb-2 text-lg font-semibold text-white">Sites that tried to reach this Vault</h3>
-            <p class="mb-4 text-sm text-gray-400">
+          <Card>
+            <h3 class={CARD_TITLE}>Sites that tried to reach this Vault</h3>
+            <p class={CARD_TEXT}>
               Your Vault listens on this device, so any page open in your browser can knock on its door. Nothing is
               answered without your approval. This is who knocked without holding any permission - Flowsta's own pages
               and the sites you connected are not listed here.
             </p>
             {knockingSites.value.length === 0 ? (
-              <p class="text-sm text-gray-500">No one, so far.</p>
+              <p class="text-sm text-fg-2">No one, so far.</p>
             ) : (
-              <div class="space-y-2">
+              <div class="flex flex-col gap-2.5">
                 {knockingSites.value.map((site) => (
-                  <div key={site.origin} class="flex items-center justify-between rounded-lg border border-gray-700 bg-black/30 px-4 py-2.5">
+                  <Inset key={site.origin} class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                     <div class="min-w-0 flex-1">
-                      <span class="truncate text-sm text-gray-300">{site.origin}</span>
-                      <div class="mt-0.5 flex items-center gap-3 text-xs text-gray-500">
+                      <span class="block truncate text-[15px] font-bold text-fg">{site.origin}</span>
+                      <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fg-2">
                         <span>{site.request_count} request{site.request_count !== 1 ? "s" : ""}</span>
                         <span>Last: {timeAgo(site.last_request)}</span>
-                        <span class="rounded bg-gray-700 px-1.5 py-0.5 text-[10px] text-gray-400">{site.last_action}</span>
+                        <span class="rounded-full border border-line px-2 py-0.5 text-[11px] text-fg-2">{site.last_action}</span>
                       </div>
                     </div>
-                    <div class="ml-4 flex items-center gap-2">
+                    <div class="flex items-center gap-2">
                       {site.has_authenticated && (
-                        <PillButton accent="green" title="Trust this site to sign you in without asking" onClick$={() => trustKnocking(site.origin)}>
+                        <Button title="Trust this site to sign you in without asking" onClick$={() => trustKnocking(site.origin)}>
                           Trust
-                        </PillButton>
+                        </Button>
                       )}
-                      <PillButton accent="red" title="Forget this site" onClick$={() => clearKnocking(site.origin)}>
+                      <Button title="Forget this site" onClick$={() => clearKnocking(site.origin)}>
                         Clear
-                      </PillButton>
+                      </Button>
                     </div>
-                  </div>
+                  </Inset>
                 ))}
               </div>
             )}
-          </div>
+          </Card>
 
           {/* Auto-lock */}
-          <div class="rounded-lg border border-gray-700 bg-[#15203a] p-6">
-            <h3 class="mb-2 text-lg font-semibold text-white">Auto-Lock</h3>
-            <p class="mb-4 text-sm text-gray-400">
+          <Card>
+            <h3 class={CARD_TITLE}>Auto-Lock</h3>
+            <p class={CARD_TEXT}>
               Automatically lock the vault after a period of inactivity.
             </p>
 
@@ -573,8 +571,7 @@ export default component$(() => {
                   console.error("Failed to save auto-lock setting:", err);
                 }
               }}
-              style={{ colorScheme: "dark" }}
-              class="rounded-md border border-gray-600 bg-gray-800 px-4 py-2.5 text-sm text-gray-200 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+              class="v-focus min-h-11 self-start rounded-full border border-control-line bg-field px-[18px] text-[15px] text-fg"
             >
               <option value="5" selected={autoLockMinutes.value === 5}>5 minutes</option>
               <option value="15" selected={autoLockMinutes.value === 15}>15 minutes</option>
@@ -582,14 +579,14 @@ export default component$(() => {
               <option value="60" selected={autoLockMinutes.value === 60}>1 hour</option>
               <option value="0" selected={autoLockMinutes.value === 0}>Never</option>
             </select>
-          </div>
+          </Card>
 
           {/* Start at login */}
-          <div class="rounded-lg border border-gray-700 bg-[#15203a] p-6">
+          <Card>
             <div class="flex items-start justify-between gap-4">
-              <div>
-                <h3 class="mb-2 text-lg font-semibold text-white">Start at Login</h3>
-                <p class="text-sm text-gray-400">
+              <div class="flex flex-col gap-2">
+                <h3 class={CARD_TITLE}>Start at Login</h3>
+                <p class={CARD_TEXT}>
                   Open Flowsta Vault automatically when you sign in to this
                   device, so it's ready the moment a Flowsta app or website
                   needs it. It starts in the background, locked - nothing
@@ -599,143 +596,156 @@ export default component$(() => {
               <button
                 type="button"
                 role="switch"
+                aria-label="Start at Login"
                 aria-checked={autostartEnabled.value}
                 disabled={autostartBusy.value}
                 onClick$={toggleAutostart}
                 class={{
-                  "relative mt-1 inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full p-0 transition-colors": true,
-                  "bg-amber-500": autostartEnabled.value,
-                  "bg-gray-600": !autostartEnabled.value,
+                  [SWITCH]: true,
+                  "bg-accent": autostartEnabled.value,
+                  "bg-track": !autostartEnabled.value,
                   "opacity-60": autostartBusy.value,
                 }}
               >
                 <span
                   class={{
-                    "inline-block h-4 w-4 transform rounded-full bg-white transition-transform": true,
-                    "translate-x-6": autostartEnabled.value,
-                    "translate-x-1": !autostartEnabled.value,
+                    [SWITCH_KNOB]: true,
+                    "translate-x-6 bg-on-accent": autostartEnabled.value,
+                    "translate-x-1 bg-fg": !autostartEnabled.value,
                   }}
                 />
               </button>
             </div>
-          </div>
+          </Card>
 
           {/* Updates */}
           {updates.value && (
-            <div class="rounded-lg border border-gray-700 bg-[#15203a] p-6">
+            <Card>
               <div class="flex items-start justify-between gap-4">
-                <div>
-                  <h3 class="mb-2 text-lg font-semibold text-white">Updates</h3>
-                  <p class="text-sm text-gray-400">
+                <div class="flex flex-col gap-2">
+                  <h3 class={CARD_TITLE}>Updates</h3>
+                  <p class={CARD_TEXT}>
                     Keep Flowsta Vault up to date automatically. A new version
                     downloads in the background and installs when you restart
                     the Vault or quit it.
                   </p>
-                  <p class="mt-2 text-xs text-gray-500">This is version {updates.value.version}.</p>
+                  <p class="text-xs text-fg-2">This is version {updates.value.version}.</p>
                   {!updates.value.can_update && !updates.value.notice && (
-                    <p class="mt-2 text-sm text-amber-200/90">
+                    <p class="text-sm text-warn">
                       This copy was not installed from a package the Vault can replace, so it does not update itself. New versions are at flowsta.com.
                     </p>
                   )}
-                  {updates.value.notice && <p class="mt-2 text-sm text-amber-200/90">{updates.value.notice}</p>}
+                  {updates.value.notice && <p class="text-sm text-warn">{updates.value.notice}</p>}
                 </div>
                 <button
                   type="button"
                   role="switch"
+                  aria-label="Updates"
                   aria-checked={updates.value.auto}
                   disabled={updatesBusy.value}
                   onClick$={() => setUpdates(!updates.value!.auto)}
                   class={{
-                    "relative mt-1 inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full p-0 transition-colors": true,
-                    "bg-amber-500": updates.value.auto,
-                    "bg-gray-600": !updates.value.auto,
+                    [SWITCH]: true,
+                    "bg-accent": updates.value.auto,
+                    "bg-track": !updates.value.auto,
                     "opacity-60": updatesBusy.value,
                   }}
                 >
                   <span
                     class={{
-                      "inline-block h-4 w-4 transform rounded-full bg-white transition-transform": true,
-                      "translate-x-6": updates.value.auto,
-                      "translate-x-1": !updates.value.auto,
+                      [SWITCH_KNOB]: true,
+                      "translate-x-6 bg-on-accent": updates.value.auto,
+                      "translate-x-1 bg-fg": !updates.value.auto,
                     }}
                   />
                 </button>
               </div>
-            </div>
+            </Card>
           )}
 
           {/* Remove this identity - only when others remain on the device */}
           {identityCount.value > 1 && (
-            <div class="rounded-lg border border-red-900/50 bg-red-950/20 p-6">
-              <h3 class="mb-2 text-lg font-semibold text-white">Remove this identity from this device</h3>
-              <p class="mb-4 text-sm text-gray-400">
+            <Card class={DANGER_CARD}>
+              <h3 class={CARD_TITLE}>Remove this identity from this device</h3>
+              <p class={CARD_TEXT}>
                 Removes this identity's keys, private data, app links and saved backups
                 from this device. Your other {identityCount.value - 1 === 1 ? "identity stays" : `${identityCount.value - 1} identities stay`}, and the Vault opens on the unlock screen
                 with them. Its recovery phrase brings this identity back; its private data and
                 app backups come back only from a data export.
               </p>
               {!showRemoveConfirm.value ? (
-                <GlassButton variant="danger" onClick$={() => { showRemoveConfirm.value = true; }}>
-                  Remove this identity
-                </GlassButton>
+                <div class="flex justify-end">
+                  <GlassButton variant="danger" onClick$={() => { showRemoveConfirm.value = true; }}>
+                    Remove this identity
+                  </GlassButton>
+                </div>
               ) : (
-                <div>
-                  <p class="mb-3 text-sm font-medium text-red-400">
+                <div class="flex flex-col gap-3">
+                  <p class="text-sm font-bold text-bad">
                     This removes the identity you are signed in as from this device. It cannot be
                     undone here; the recovery phrase and a data export bring it back.
                   </p>
-                  <div class="flex gap-3">
+                  <div class="flex flex-wrap justify-end gap-2">
+                    <Button onClick$={() => { showRemoveConfirm.value = false; }}>
+                      Cancel
+                    </Button>
                     <GlassButton variant="danger" disabled={removing.value} onClick$={handleRemoveIdentity}>
                       {removing.value ? "Removing..." : "Yes, remove this identity"}
-                    </GlassButton>
-                    <GlassButton variant="secondary" onClick$={() => { showRemoveConfirm.value = false; }}>
-                      Cancel
                     </GlassButton>
                   </div>
                 </div>
               )}
-            </div>
+            </Card>
           )}
 
           {/* Erase everything on this device */}
-          <div class="rounded-lg border border-red-900/50 bg-red-950/20 p-6">
-            <h3 class="mb-2 text-lg font-semibold text-white">Erase everything on this device</h3>
-            <p class="mb-3 text-sm text-gray-400">
+          <Card class={DANGER_CARD}>
+            <h3 class={CARD_TITLE}>Erase everything on this device</h3>
+            <p class={CARD_TEXT}>
               Erases {identityCount.value > 1 ? `all ${identityCount.value} identities` : "everything"} stored on this device - identity keys,
               network data, private data, and every connected app's
               links and saved backups. Your Flowsta account is not affected.
             </p>
-            <p class="mb-4 text-sm text-gray-400">
+            <p class={CARD_TEXT}>
               Two things bring your account back afterward:
-              <span class="text-gray-200"> your recovery phrase</span> restores
+              <span class="font-bold text-fg"> your recovery phrase</span> restores
               your identity and signatures, and
-              <span class="text-gray-200"> a data export</span> restores your
+              <span class="font-bold text-fg"> a data export</span> restores your
               private data and your apps' backups. Before you reset, make sure
               you have your recovery phrase, and export your data from
-              <a href="/your-data/" class="text-amber-400 hover:text-amber-300"> Your Data → Export All Data</a>
+              <a href="/your-data/" class="font-bold text-link hover:text-link-hover"> Your Data → Export All Data</a>
               (save the file somewhere outside this app). Without both, your
               private data and app backups can't be recovered.
             </p>
 
             {!showResetConfirm.value ? (
-              <GlassButton
-                variant="danger"
-                onClick$={() => {
-                  showResetConfirm.value = true;
-                }}
-              >
-                Erase everything
-              </GlassButton>
+              <div class="flex justify-end">
+                <GlassButton
+                  variant="danger"
+                  onClick$={() => {
+                    showResetConfirm.value = true;
+                  }}
+                >
+                  Erase everything
+                </GlassButton>
+              </div>
             ) : (
-              <div>
-                <p class="mb-3 text-sm font-medium text-red-400">
+              <div class="flex flex-col gap-3">
+                <p class="text-sm font-bold text-bad">
                   This permanently erases {identityCount.value > 1 ? `all ${identityCount.value} identities on this device` : "this device"} - private data,
                   connected apps, and their backups - and cannot be undone.
                   Your recovery phrase restores your identity and signatures;
                   your private data and app backups come back only from a data
                   export. Make sure you have both before you continue.
                 </p>
-                <div class="flex gap-3">
+                <div class="flex flex-wrap justify-end gap-2">
+                  <Button
+                    onClick$={() => {
+                      showResetConfirm.value = false;
+                    }}
+                  >
+                    Cancel
+                  </Button>
                   <GlassButton
                     variant="danger"
                     disabled={resetting.value}
@@ -743,18 +753,10 @@ export default component$(() => {
                   >
                     {resetting.value ? "Erasing..." : "Yes, erase everything"}
                   </GlassButton>
-                  <GlassButton
-                    variant="secondary"
-                    onClick$={() => {
-                      showResetConfirm.value = false;
-                    }}
-                  >
-                    Cancel
-                  </GlassButton>
                 </div>
               </div>
             )}
-          </div>
+          </Card>
         </div>
       )}
 
@@ -762,49 +764,49 @@ export default component$(() => {
 
       {/* About tab */}
       {activeTab.value === "about" && (
-        <div class="rounded-lg border border-gray-700 bg-[#15203a] p-6">
-          <h3 class="mb-4 text-lg font-semibold text-white">
+        <Card>
+          <h3 class={CARD_TITLE}>
             About Flowsta Vault
           </h3>
 
-          <div class="space-y-3 text-sm">
-            <div class="flex justify-between">
-              <span class="text-gray-400">Version</span>
-              <span class="text-white">{__APP_VERSION__}</span>
+          <div class="flex flex-col gap-2.5 text-[15px]">
+            <div class="flex justify-between gap-4">
+              <span class="text-fg-2">Version</span>
+              <span class="font-bold text-fg">{__APP_VERSION__}</span>
             </div>
-            <div class="flex justify-between">
-              <span class="text-gray-400">Framework</span>
-              <span class="text-white">Tauri v2</span>
+            <div class="flex justify-between gap-4">
+              <span class="text-fg-2">Framework</span>
+              <span class="font-bold text-fg">Tauri v2</span>
             </div>
-            <div class="flex justify-between">
-              <span class="text-gray-400">Network</span>
-              <span class="text-white">Holochain 0.6.1</span>
+            <div class="flex justify-between gap-4">
+              <span class="text-fg-2">Network</span>
+              <span class="font-bold text-fg">Holochain 0.6.1</span>
             </div>
-            <div class="flex justify-between">
-              <span class="text-gray-400">Encryption</span>
-              <span class="text-white">AES-256-GCM + Argon2id</span>
+            <div class="flex justify-between gap-4">
+              <span class="text-fg-2">Encryption</span>
+              <span class="font-bold text-fg">AES-256-GCM + Argon2id</span>
             </div>
           </div>
 
-          <div class="mt-6 space-y-3 rounded-lg border border-sky-800/50 bg-sky-900/10 p-5">
-            <h4 class="text-sm font-semibold text-sky-300">
-              How your identity stays safe
+          <Inset class="flex flex-col gap-3">
+            <h4>
+              <SectionLabel>How your identity stays safe</SectionLabel>
             </h4>
-            <p class="text-sm leading-relaxed text-gray-300">
-              Your <span class="text-white font-medium">recovery phrase</span> is
+            <p class="text-sm leading-relaxed text-fg-2">
+              Your <span class="font-bold text-fg">recovery phrase</span> is
               the root of your identity. During setup, your Vault used it to
               derive your{" "}
-              <span class="text-white font-medium">device key</span> - the
+              <span class="font-bold text-fg">device key</span> - the
               cryptographic identity that signs as you - along with the keys
               that encrypt your data. The same phrase always re-creates the
               same identity, which is how it can restore you on another device.
             </p>
-            <p class="text-sm leading-relaxed text-gray-300">
+            <p class="text-sm leading-relaxed text-fg-2">
               The phrase itself is never saved - not to disk, and not kept
               after setup. Only the keys it derived stay on this device, locked
               behind your password with strong encryption.
             </p>
-            <p class="text-sm leading-relaxed text-gray-300">
+            <p class="text-sm leading-relaxed text-fg-2">
               So even if someone reached this device, they would still need
               your password to unlock anything - and they would never find your
               recovery phrase, because it isn't here. That is also why the
@@ -812,8 +814,8 @@ export default component$(() => {
               identity, and no one, including Flowsta, can bring it back for
               you.
             </p>
-          </div>
-        </div>
+          </Inset>
+        </Card>
       )}
     </div>
   );

@@ -6,6 +6,11 @@ import { open } from "@tauri-apps/plugin-shell";
 import { listen } from "@tauri-apps/api/event";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { PillButton } from "~/components/ui/PillButton";
+import { Button } from "~/components/ui/Button";
+import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Dialog } from "~/components/ui/Dialog";
+import { Seal } from "~/components/ui/Seal";
+import { WaitingForYou } from "~/components/home/WaitingForYou";
 import { GlassButton } from "~/components/common/GlassButton";
 import Callout from "~/components/dashboard/Callout";
 import ImageCropper from "~/components/sign-it/ImageCropper";
@@ -594,16 +599,16 @@ export default component$(() => {
   if (loading.value) {
     return (
       <div>
-        <div class="mb-6 animate-pulse rounded-lg border border-gray-700 bg-[#15203a] p-6">
-          <div class="mb-3 h-4 w-24 rounded bg-gray-700" />
-          <div class="mb-2 h-4 w-full rounded bg-gray-700" />
-          <div class="h-4 w-3/4 rounded bg-gray-700" />
+        <div class="mb-6 animate-pulse rounded-[28px] border border-surface-line bg-surface p-6">
+          <div class="mb-3 h-4 w-24 rounded bg-track" />
+          <div class="mb-2 h-4 w-full rounded bg-track" />
+          <div class="h-4 w-3/4 rounded bg-track" />
         </div>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {[1, 2, 3, 4].map((i) => (
-            <div key={i} class="animate-pulse rounded-lg border border-gray-700 bg-[#15203a] p-4">
-              <div class="mb-2 h-3 w-20 rounded bg-gray-700" />
-              <div class="h-6 w-12 rounded bg-gray-700" />
+            <div key={i} class="animate-pulse rounded-3xl border border-surface-line bg-surface p-4">
+              <div class="mb-2 h-3 w-20 rounded bg-track" />
+              <div class="h-6 w-12 rounded bg-track" />
             </div>
           ))}
         </div>
@@ -657,8 +662,133 @@ export default component$(() => {
   const words = card ? cardWords(card) : null;
   const emailView = { webEmail: identity.value?.web_email ?? null, joined, settingUp: settingUp.value, known: setupKnown.value };
 
+  // The public profile, read once for the top of the page (the seal, the
+  // name, the username) and for the card that holds the link.
+  const web = __WEB_URL__.replace(/^https?:\/\//, "");
+  const deviceHosted = id.hosting_model === "device-hosted";
+  const needsVerify = deviceHosted && (id.email_verified === false || usernameNeedsVerify.value);
+  const createdMs = id.created_at > 1e12 ? id.created_at : id.created_at * 1000;
+  const since = deviceHosted
+    ? new Date(createdMs).toLocaleDateString("en-US", { month: "long", year: "numeric" })
+    : null;
+  const profileSigCount = sigStore.loaded.value
+    ? sigStore.signatures.value.filter((sg: any) => !sg.superseded_by).length
+    : 0;
+  const pencil = (
+    <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
+      <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897l12.682-12.682z" />
+    </svg>
+  );
+  const TEXT_INPUT = "v-focus rounded-full border border-control-line bg-field px-[18px] py-2.5 text-sm text-fg placeholder:text-fg-2";
+
   return (
     <div>
+      {/* Who you are: the identity's seal, drawn from its permanent ID, with
+          the name and the username beside it. The name and the picture edit
+          in place; the link and the permanent ID are in the card further
+          down. */}
+      <section class="v-surface-shadow mb-6 flex flex-wrap items-center gap-5 rounded-[28px] border border-surface-line bg-surface px-7 py-6" data-testid="home-hero">
+        <Seal
+          id={id.did}
+          size={96}
+          label={`The seal of ${id.display_name || (id.web_username ? `@${id.web_username}` : "this identity")}`}
+        />
+        <div class="min-w-0 flex-1">
+          {nameEditing.value ? (
+            <div class="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={nameInput.value}
+                placeholder="Your name"
+                maxLength={80}
+                autoFocus
+                class={`min-w-0 flex-1 ${TEXT_INPUT}`}
+                onInput$={(_, el) => {
+                  nameInput.value = el.value;
+                }}
+                onKeyDown$={(e) => {
+                  if ((e as KeyboardEvent).key === "Enter") saveDisplayName();
+                }}
+              />
+              <Button
+                kind="quiet"
+                disabled={nameBusy.value}
+                onClick$={() => {
+                  nameEditing.value = false;
+                  nameError.value = "";
+                }}
+              >
+                Cancel
+              </Button>
+              <GlassButton
+                disabled={nameBusy.value || nameInput.value.trim().length === 0}
+                onClick$={saveDisplayName}
+              >
+                {nameBusy.value ? "Saving…" : "Save"}
+              </GlassButton>
+            </div>
+          ) : (
+            <h1 class="m-0">
+              <button
+                type="button"
+                class="v-focus group flex max-w-full items-center gap-2 rounded text-left"
+                title={id.display_name ? "Edit your name" : "Add your name"}
+                onClick$={() => {
+                  nameInput.value = id.display_name || "";
+                  nameError.value = "";
+                  nameEditing.value = true;
+                }}
+              >
+                <span class={`truncate text-4xl font-extrabold leading-tight ${id.display_name ? "text-fg" : "text-fg-2"}`}>
+                  {id.display_name || "Add your name"}
+                </span>
+                <span class="shrink-0 text-fg-2 opacity-70 transition-opacity group-hover:opacity-100">{pencil}</span>
+              </button>
+            </h1>
+          )}
+          {nameError.value && (
+            <p class="mt-1 text-xs text-bad">{nameError.value}</p>
+          )}
+          {id.web_username && !nameEditing.value && (
+            <p class="mt-1 truncate text-[15px] text-fg-2">@{id.web_username}</p>
+          )}
+          {since && !nameEditing.value && (
+            <p class="mt-0.5 text-sm text-fg-2">
+              On Flowsta since {since}
+              {profileSigCount > 0 ? ` · ${profileSigCount} signature${profileSigCount === 1 ? "" : "s"}` : ""}
+            </p>
+          )}
+        </div>
+        <label class="relative h-16 w-16 shrink-0 cursor-pointer" title="Change picture">
+          <input type="file" accept="image/*" class="hidden" onChange$={handleAvatarChosen} />
+          {id.profile_picture ? (
+            <img
+              src={id.profile_picture}
+              alt="Profile"
+              width={64}
+              height={64}
+              class="h-16 w-16 rounded-full border border-control-line object-cover"
+            />
+          ) : id.display_name || id.web_username ? (
+            <div class="flex h-16 w-16 items-center justify-center rounded-full bg-accent text-2xl font-medium text-on-accent">
+              {(id.display_name || id.web_username || "U").charAt(0).toUpperCase()}
+            </div>
+          ) : (
+            <div class="flex h-16 w-16 items-center justify-center rounded-full border border-dashed border-control-line bg-inset text-fg-2">
+              <svg class="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.6}>
+                <circle cx="12" cy="8" r="4" />
+                <path stroke-linecap="round" d="M4 21c0-4 3.6-7 8-7s8 3 8 7" />
+              </svg>
+            </div>
+          )}
+          <span class="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border border-raised-line bg-raised text-fg">
+            {pencil}
+          </span>
+        </label>
+      </section>
+
+      <WaitingForYou />
+
       {/* The card stays exactly as long as the round says this device is
           being set up. It used to stay while the email was missing too,
           waiting for the other device's profile record to bring it; an
@@ -692,15 +822,15 @@ export default component$(() => {
                 spellcheck={false}
                 placeholder="Your 24-word recovery phrase"
                 data-testid="same-key-phrase"
-                class="w-full rounded-md border border-gray-600 bg-gray-900 px-3 py-2 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none"
+                class="v-focus w-full rounded-2xl border border-control-line bg-field px-4 py-2.5 text-sm text-fg placeholder:text-fg-2"
                 value={ownKeyPhrase.value}
                 onInput$={(_, el) => { ownKeyPhrase.value = el.value; ownKeyNote.value = ""; }}
               />
             </div>
           )}
-          {ownKeyNote.value && <p class="mb-3 text-xs text-red-300" data-testid="same-key-note">{ownKeyNote.value}</p>}
+          {ownKeyNote.value && <p class="mb-3 text-xs text-bad" data-testid="same-key-note">{ownKeyNote.value}</p>}
           <div class="flex items-center justify-end gap-3">
-            {ownKeyBusy.value && <span class="text-xs text-gray-400" data-testid="same-key-busy">This takes a minute or two. You can keep using Flowsta Vault.</span>}
+            {ownKeyBusy.value && <span class="text-xs text-fg-2" data-testid="same-key-busy">This takes a minute or two. You can keep using Flowsta Vault.</span>}
             <GlassButton
               variant="warning"
               class="text-sm"
@@ -734,7 +864,7 @@ export default component$(() => {
           <div data-card={card.kind}>
             {card.kind === "ask" ? (
               <>
-                <p class="mb-3 text-xs text-gray-400" data-testid="other-device-hint">{words.line}</p>
+                <p class="mb-3 text-xs text-fg-2" data-testid="other-device-hint">{words.line}</p>
                 <div class="flex flex-wrap items-center justify-end gap-3">
                   <GlassButton variant="secondary" class="text-sm" testId="other-device-no" onClick$={() => answerOtherDevice(false)}>No, only here</GlassButton>
                   <GlassButton variant="primary" class="text-sm" testId="other-device-yes" onClick$={() => answerOtherDevice(true)}>Yes, on another device</GlassButton>
@@ -766,12 +896,12 @@ export default component$(() => {
                     <div class="mt-3 space-y-2" data-testid="setup-progress">
                       {rows.map((r) => (
                         <div key={r.label}>
-                          <div class="flex justify-between text-xs text-gray-300">
+                          <div class="flex justify-between text-xs text-fg">
                             <span>{r.label}</span>
                             <span class="tabular-nums">{r.text}</span>
                           </div>
-                          <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-700">
-                            <div class="h-full rounded-full bg-sky-400 transition-all" style={{ width: `${r.of > 0 ? Math.round((r.done / r.of) * 100) : 0}%` }} />
+                          <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-track">
+                            <div class="v-bar h-full rounded-full transition-all" style={{ width: `${r.of > 0 ? Math.round((r.done / r.of) * 100) : 0}%` }} />
                           </div>
                         </div>
                       ))}
@@ -780,7 +910,7 @@ export default component$(() => {
                 })()}
                 {words.canContinue && (
                   <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
-                    {words.lostHint ? <p class="text-xs text-gray-400" data-testid="continue-hint">{CONTINUE_HINT}</p> : <span />}
+                    {words.lostHint ? <p class="text-xs text-fg-2" data-testid="continue-hint">{CONTINUE_HINT}</p> : <span />}
                     <GlassButton variant="secondary" class="text-sm" testId="continue-without" disabled={continuing.value} onClick$={continueWithout}>Continue without it</GlassButton>
                   </div>
                 )}
@@ -832,7 +962,7 @@ export default component$(() => {
                 type="email"
                 autocomplete="email"
                 placeholder="Your account email"
-                class="w-full rounded-md border border-gray-600 bg-gray-900 px-3 py-2 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none"
+                class="v-focus w-full rounded-2xl border border-control-line bg-field px-4 py-2.5 text-sm text-fg placeholder:text-fg-2"
                 value={confirmEmailInput.value}
                 onInput$={(_, el) => { confirmEmailInput.value = el.value; confirmEmailNote.value = ""; }}
               />
@@ -840,11 +970,11 @@ export default component$(() => {
                 type="email"
                 autocomplete="off"
                 placeholder="Repeat your email"
-                class="w-full rounded-md border border-gray-600 bg-gray-900 px-3 py-2 text-sm text-white placeholder-gray-500 focus:border-amber-400 focus:outline-none"
+                class="v-focus w-full rounded-2xl border border-control-line bg-field px-4 py-2.5 text-sm text-fg placeholder:text-fg-2"
                 value={confirmEmailInput2.value}
                 onInput$={(_, el) => { confirmEmailInput2.value = el.value; confirmEmailNote.value = ""; }}
               />
-              {confirmEmailNote.value && <p class="text-xs text-red-300">{confirmEmailNote.value}</p>}
+              {confirmEmailNote.value && <p class="text-xs text-bad">{confirmEmailNote.value}</p>}
             </div>
             <GlassButton type="submit" disabled={confirmEmailBusy.value || !confirmEmailInput.value}>
               {confirmEmailBusy.value ? "Checking…" : "Confirm"}
@@ -859,28 +989,21 @@ export default component$(() => {
           writes so an app launched too early can't claim an empty slot
           the export was about to fill. */}
       {restoreChoicePending.value && (
-        <div class="mb-6 rounded-lg border border-amber-700/60 bg-amber-950/30 p-5">
-          <p class="mb-1 text-sm font-semibold text-amber-200">
-            Restore your app backups, or start fresh?
-          </p>
-          <p class="mb-4 text-sm text-gray-300">
+        <Callout intent="warning" title="Restore your app backups, or start fresh?" class="mb-6">
+          <p class="mb-3">
             If you kept a Vault export file, import it now - your private
             records, app backups and email come back before you open your
             apps.
           </p>
-          <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
-            <button
-              class="rounded-full border border-gray-600 px-5 py-2 text-sm text-gray-300 hover:border-gray-400 hover:text-white disabled:opacity-50"
-              disabled={resolvingChoice.value}
-              onClick$={startFresh}
-            >
+          <div class="flex flex-wrap items-center justify-end gap-3">
+            <Button disabled={resolvingChoice.value} onClick$={startFresh}>
               Start fresh
-            </button>
+            </Button>
             <GlassButton onClick$={() => (window.location.href = "/your-data/#restore")}>
               Import
             </GlassButton>
           </div>
-        </div>
+        </Callout>
       )}
 
       {/* Account upgrade: a vault from the custodial-linked era (or an
@@ -901,18 +1024,21 @@ export default component$(() => {
           only the account-layer conveniences are still detached. Clears
           itself when the reconcile task lands (profile-synced refetch). */}
       {(id?.pending_reconcile || id?.pending_registration) && (
-        <div class="mb-6 rounded-lg border border-sky-800/50 bg-sky-950/30 p-4">
-          <p class="mb-1 text-sm font-semibold text-sky-200">
-            {id?.pending_registration
+        <Callout
+          intent="info"
+          class="mb-6"
+          title={
+            id?.pending_registration
               ? "Created offline - your identity is active on the Flowsta network"
               : connectionStatus.value === "online"
                 // Flowsta answers now: the account is being read, which
                 // takes a moment. "Restored offline" beside a green
                 // "Online" read as a contradiction (Eric, 11-18).
                 ? "Reattaching your Flowsta account - your identity is active on the Flowsta network"
-                : "Restored offline - your identity is active on the Flowsta network"}
-          </p>
-          <p class="text-xs text-gray-400">
+                : "Restored offline - your identity is active on the Flowsta network"
+          }
+        >
+          <p class="text-xs">
             {sigCount > 0
               ? `✓ ${sigCount} record${sigCount === 1 ? "" : "s"} found via community nodes - the network itself confirms this identity.`
               : sigsLoaded
@@ -927,8 +1053,8 @@ export default component$(() => {
               : "Any username, display name and picture on your Flowsta account come back when Flowsta is reachable."}
           </p>
           {id?.registration_conflict && (
-            <div class="mt-3 border-t border-sky-800/50 pt-3">
-              <p class="mb-2 text-xs text-amber-300">
+            <div class="mt-3 border-t border-info-line pt-3">
+              <p class="mb-2 text-xs text-warn">
                 That email already belongs to another Flowsta account. Use a
                 different address - or if that account is yours, restore it
                 with its recovery phrase instead.
@@ -943,7 +1069,7 @@ export default component$(() => {
                     conflictNote.value = "";
                   }}
                   placeholder="you@example.com"
-                  class="min-w-[12rem] flex-1 rounded-md border border-white/10 bg-black/30 px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  class={`min-w-[12rem] flex-1 ${TEXT_INPUT}`}
                 />
                 <input
                   type="email"
@@ -955,7 +1081,7 @@ export default component$(() => {
                   }}
                   onPaste$={(e) => e.preventDefault()}
                   placeholder="Repeat your email"
-                  class="min-w-[12rem] flex-1 rounded-md border border-white/10 bg-black/30 px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  class={`min-w-[12rem] flex-1 ${TEXT_INPUT}`}
                 />
                 <PillButton
                   accent="sky"
@@ -966,11 +1092,11 @@ export default component$(() => {
                 </PillButton>
               </div>
               {conflictNote.value && (
-                <p class="mt-2 text-xs text-red-400">{conflictNote.value}</p>
+                <p class="mt-2 text-xs text-bad">{conflictNote.value}</p>
               )}
             </div>
           )}
-        </div>
+        </Callout>
       )}
 
       {/* Stats Grid */}
@@ -978,22 +1104,22 @@ export default component$(() => {
         {/* Signatures */}
         <Link
           href="/sign-it/"
-          class="rounded-xl border border-white/10 bg-white/[0.06] p-5 transition-colors hover:border-white/20 hover:bg-white/[0.1]"
+          class="v-surface-shadow v-focus rounded-3xl border border-surface-line bg-surface p-5 transition-colors hover:border-accent"
         >
-          <div class="mb-3 flex items-center gap-2 text-gray-400">
+          <div class="mb-3 flex items-center gap-2 text-fg-2">
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
               <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" />
             </svg>
             <span class="text-sm font-medium">Signatures</span>
           </div>
-          <p data-testid="signatures-count" data-loaded={sigsLoaded ? "1" : "0"} class="text-3xl font-bold text-white">
+          <p data-testid="signatures-count" data-loaded={sigsLoaded ? "1" : "0"} class="text-3xl font-extrabold text-fg">
             {sigsLoaded ? (
               sigCount
             ) : (
-              <span class="inline-block h-7 w-10 animate-pulse rounded bg-gray-700 align-middle" />
+              <span class="inline-block h-7 w-10 animate-pulse rounded bg-track align-middle" />
             )}
           </p>
-          <p class="mt-1 text-xs text-gray-500">
+          <p class="mt-1 text-xs text-fg-2">
             {!sigsLoaded
               ? "Syncing - first load takes a few minutes"
               : sigCount === 0
@@ -1011,18 +1137,18 @@ export default component$(() => {
         {/* Connected Apps */}
         <Link
           href="/identities/"
-          class="rounded-xl border border-white/10 bg-white/[0.06] p-5 transition-colors hover:border-white/20 hover:bg-white/[0.1]"
+          class="v-surface-shadow v-focus rounded-3xl border border-surface-line bg-surface p-5 transition-colors hover:border-accent"
         >
-          <div class="mb-3 flex items-center gap-2 text-gray-400">
+          <div class="mb-3 flex items-center gap-2 text-fg-2">
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
               <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
             </svg>
             <span class="text-sm font-medium">Connected Apps</span>
           </div>
-          <p class="text-3xl font-bold text-white">
+          <p class="text-3xl font-extrabold text-fg">
             {connectedApps.value.length}
           </p>
-          <p class="mt-1 text-xs text-gray-500">
+          <p class="mt-1 text-xs text-fg-2">
             {connectedApps.value.length === 0
               ? "No apps linked yet"
               : connectedApps.value.map((a) => a.app_name).join(", ")}
@@ -1032,9 +1158,9 @@ export default component$(() => {
         {/* Backups */}
         <Link
           href="/your-data/"
-          class="rounded-xl border border-white/10 bg-white/[0.06] p-5 transition-colors hover:border-white/20 hover:bg-white/[0.1]"
+          class="v-surface-shadow v-focus rounded-3xl border border-surface-line bg-surface p-5 transition-colors hover:border-accent"
         >
-          <div class="mb-3 flex items-center gap-2 text-gray-400">
+          <div class="mb-3 flex items-center gap-2 text-fg-2">
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
               <path stroke-linecap="round" stroke-linejoin="round" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
             </svg>
@@ -1049,21 +1175,21 @@ export default component$(() => {
             const total = backupsTotal(stats ? stats.total_backups : null, keptLoaded.value ? kept : null);
             if (total === null) {
               return (
-                <p data-testid="backups-count" data-loaded="0" class="text-3xl font-bold text-white">
-                  <span class="inline-block h-7 w-10 animate-pulse rounded bg-gray-700 align-middle" />
+                <p data-testid="backups-count" data-loaded="0" class="text-3xl font-extrabold text-fg">
+                  <span class="inline-block h-7 w-10 animate-pulse rounded bg-track align-middle" />
                 </p>
               );
             }
             return (
               <>
-                <p data-testid="backups-count" data-loaded="1" class="text-3xl font-bold text-white">{total.toLocaleString()}</p>
-                <p class="mt-1 text-xs text-gray-500">
+                <p data-testid="backups-count" data-loaded="1" class="text-3xl font-extrabold text-fg">{total.toLocaleString()}</p>
+                <p class="mt-1 text-xs text-fg-2">
                   {total > 0 && stats
                     ? `${formatBytes(stats.total_size)} across ${stats.app_count} app${stats.app_count !== 1 ? "s" : ""}`
                     : "No backups yet"}
                 </p>
                 {kept > 0 && (
-                  <p class="mt-0.5 text-xs text-gray-500" data-testid="backups-kept">
+                  <p class="mt-0.5 text-xs text-fg-2" data-testid="backups-kept">
                     {made > 0 ? `${made.toLocaleString()} made here, ` : ""}
                     {kept.toLocaleString()} from {from}
                   </p>
@@ -1072,7 +1198,7 @@ export default component$(() => {
             );
           })()}
           {stats && stats.apps.length > 0 && (
-            <p class="mt-0.5 text-xs italic text-gray-600">
+            <p class="mt-0.5 text-xs italic text-fg-2">
               Last backup {timeAgo(Math.max(...stats.apps.map((a) => a.last_backup_at)))}
             </p>
           )}
@@ -1081,16 +1207,16 @@ export default component$(() => {
         {/* Plan */}
         <button
           type="button"
-          class="rounded-xl border border-white/10 bg-white/[0.06] p-5 text-left transition-colors hover:border-white/20 hover:bg-white/[0.1]"
+          class="v-surface-shadow v-focus rounded-3xl border border-surface-line bg-surface p-5 text-left transition-colors hover:border-accent"
           onClick$={() => open(`${__WEB_URL__}/dashboard/premium/`)}
         >
-          <div class="mb-3 flex items-center gap-2 text-gray-400">
+          <div class="mb-3 flex items-center gap-2 text-fg-2">
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
               <path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
             </svg>
             <span class="text-sm font-medium">Plan</span>
           </div>
-          <p class="text-3xl font-bold text-white">
+          <p class="text-3xl font-extrabold text-fg">
             {planInfo.value
               ? planInfo.value.tier === "free"
                 ? "Free"
@@ -1098,14 +1224,14 @@ export default component$(() => {
                   planInfo.value.tier.slice(1).replace("_", " ")
               : "-"}
           </p>
-          <p class="mt-1 text-sm text-gray-400">
+          <p class="mt-1 text-sm text-fg-2">
             {planInfo.value
               ? `${planInfo.value.used} of ${planInfo.value.limit} signs used this month`
               : connectionStatus.value === "online"
                 ? "Checking your plan..."
                 : "Plan status unavailable offline"}
           </p>
-          <p class="mt-0.5 text-xs text-sky-400">
+          <p class="mt-0.5 text-xs text-link">
             {planInfo.value && planInfo.value.tier !== "free"
               ? "Manage plan →"
               : "Upgrade →"}
@@ -1113,140 +1239,28 @@ export default component$(() => {
         </button>
       </div>
 
-      {/* Public profile - a miniature of the public page: what you edit is
-          what people see. Three things (picture, name, link) edit in place;
-          the only pills are Copy link and Change. Email lives in Settings and
-          shows here only while it blocks the username. The permanent ID is
-          one quiet footer line, in full - the length of the identity key is
+      {/* Public profile: the link people open, and the permanent ID under
+          it. The picture and the name are at the top of the page. The only
+          pills are Copy link and Change. Email lives in Settings and shows
+          here only while it blocks the username. The permanent ID is one
+          quiet footer line, in full - the length of the identity key is
           the argument for a username, never something to hide. */}
-      {(() => {
-        const web = __WEB_URL__.replace(/^https?:\/\//, "");
-        const deviceHosted = id.hosting_model === "device-hosted";
-        const needsVerify = deviceHosted && (id.email_verified === false || usernameNeedsVerify.value);
-        const createdMs = id.created_at > 1e12 ? id.created_at : id.created_at * 1000;
-        const since = deviceHosted
-          ? new Date(createdMs).toLocaleDateString("en-US", { month: "long", year: "numeric" })
-          : null;
-        const sigCount = sigStore.loaded.value
-          ? sigStore.signatures.value.filter((sg: any) => !sg.superseded_by).length
-          : 0;
-        const pencil = (
-          <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-            <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897l12.682-12.682z" />
-          </svg>
-        );
-        return (
-      <div class="mb-6 rounded-lg border border-gray-700 bg-[#15203a] p-6">
-        {/* Who you are: picture + name, both edit in place */}
-        <div class="mb-5 flex items-center gap-4">
-          <label class="relative h-20 w-20 shrink-0 cursor-pointer" title="Change picture">
-            <input type="file" accept="image/*" class="hidden" onChange$={handleAvatarChosen} />
-            {id.profile_picture ? (
-              <img
-                src={id.profile_picture}
-                alt="Profile"
-                width={80}
-                height={80}
-                class="h-20 w-20 rounded-full border border-gray-600 object-cover"
-              />
-            ) : id.display_name || id.web_username ? (
-              <div class="flex h-20 w-20 items-center justify-center rounded-full bg-blue-600 text-3xl font-medium text-white">
-                {(id.display_name || id.web_username || "U").charAt(0).toUpperCase()}
-              </div>
-            ) : (
-              <div class="flex h-20 w-20 items-center justify-center rounded-full border border-dashed border-gray-500 bg-black/30 text-gray-400">
-                <svg class="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.6}>
-                  <circle cx="12" cy="8" r="4" />
-                  <path stroke-linecap="round" d="M4 21c0-4 3.6-7 8-7s8 3 8 7" />
-                </svg>
-              </div>
-            )}
-            <span class="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-[#15203a] bg-white text-gray-900">
-              {pencil}
-            </span>
-          </label>
-          <div class="min-w-0 flex-1">
-            {nameEditing.value ? (
-              <div class="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={nameInput.value}
-                  placeholder="Your name"
-                  maxLength={80}
-                  autoFocus
-                  class="min-w-0 flex-1 rounded-md border border-white/10 bg-black/30 px-4 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  onInput$={(_, el) => {
-                    nameInput.value = el.value;
-                  }}
-                  onKeyDown$={(e) => {
-                    if ((e as KeyboardEvent).key === "Enter") saveDisplayName();
-                  }}
-                />
-                <button
-                  type="button"
-                  class="px-3 py-2 text-sm text-gray-400 transition-colors hover:text-gray-200"
-                  disabled={nameBusy.value}
-                  onClick$={() => {
-                    nameEditing.value = false;
-                    nameError.value = "";
-                  }}
-                >
-                  Cancel
-                </button>
-                <GlassButton
-                  disabled={nameBusy.value || nameInput.value.trim().length === 0}
-                  onClick$={saveDisplayName}
-                >
-                  {nameBusy.value ? "Saving…" : "Save"}
-                </GlassButton>
-              </div>
-            ) : (
-              <button
-                type="button"
-                class="group flex max-w-full items-center gap-2 text-left"
-                title={id.display_name ? "Edit your name" : "Add your name"}
-                onClick$={() => {
-                  nameInput.value = id.display_name || "";
-                  nameError.value = "";
-                  nameEditing.value = true;
-                }}
-              >
-                <span class={`truncate text-2xl font-semibold ${id.display_name ? "text-white" : "text-gray-500"}`}>
-                  {id.display_name || "Add your name"}
-                </span>
-                <span class="shrink-0 text-gray-500 opacity-70 transition-opacity group-hover:opacity-100">{pencil}</span>
-              </button>
-            )}
-            {nameError.value && (
-              <p class="mt-1 text-xs text-red-400">{nameError.value}</p>
-            )}
-            {id.web_username && !nameEditing.value && (
-              <p class="mt-0.5 truncate text-base text-gray-400">@{id.web_username}</p>
-            )}
-            {since && !nameEditing.value && (
-              <p class="mt-0.5 text-sm text-gray-400">
-                On Flowsta since {since}
-                {sigCount > 0 ? ` · ${sigCount} signature${sigCount === 1 ? "" : "s"}` : ""}
-              </p>
-            )}
-          </div>
-        </div>
-
+      <Card class="mb-6">
         {/* Your link: the hero once a username exists; before that, one
             callout for both remaining steps (verify the email, then pick). */}
         {id.web_username && !usernameEditing.value ? (
-          <div class="flex items-center justify-between gap-3 rounded-md border border-white/10 bg-black/30 px-4 py-3">
+          <Inset class="flex flex-wrap items-center justify-between gap-3">
             <button
               type="button"
-              class="group flex min-w-0 items-center gap-2 text-left font-mono text-lg"
+              class="v-focus group flex min-w-0 items-center gap-2 rounded text-left font-mono text-lg"
               title="Open your page"
               onClick$={() => open(`${__WEB_URL__}/${id.web_username}`)}
             >
               <span class="truncate">
-                <span class="text-gray-500">{web}/</span>
-                <span class="font-semibold text-white group-hover:underline">{id.web_username}</span>
+                <span class="text-fg-2">{web}/</span>
+                <span class="font-semibold text-fg group-hover:underline">{id.web_username}</span>
               </span>
-              <svg class="h-3.5 w-3.5 shrink-0 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
+              <svg class="h-3.5 w-3.5 shrink-0 text-fg-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
                 <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
               </svg>
             </button>
@@ -1266,7 +1280,7 @@ export default component$(() => {
                 Change
               </PillButton>
             </div>
-          </div>
+          </Inset>
         ) : (
           <>
             {needsVerify && !usernameEditing.value && (id.web_email || !identity.value?.joined_existing) ? (
@@ -1287,7 +1301,7 @@ export default component$(() => {
                       placeholder="Your account email"
                       value={resendEmailInput.value}
                       onInput$={(_, el) => { resendEmailInput.value = el.value; resendNote.value = ""; }}
-                      class="w-full max-w-xs rounded-md border border-white/10 bg-black/30 px-3 py-1.5 text-sm text-white placeholder-gray-500 focus:border-sky-500 focus:outline-none"
+                      class={`w-full max-w-xs ${TEXT_INPUT}`}
                     />
                     <input
                       type="email"
@@ -1296,18 +1310,18 @@ export default component$(() => {
                       value={resendEmailInput2.value}
                       onInput$={(_, el) => { resendEmailInput2.value = el.value; resendNote.value = ""; }}
                       onPaste$={(e) => e.preventDefault()}
-                      class="w-full max-w-xs rounded-md border border-white/10 bg-black/30 px-3 py-1.5 text-sm text-white placeholder-gray-500 focus:border-sky-500 focus:outline-none"
+                      class={`w-full max-w-xs ${TEXT_INPUT}`}
                     />
                   </div>
                 )}
-                {resendNote.value && <p class="mt-2 text-xs text-gray-400">{resendNote.value}</p>}
-                <p class="mt-2 text-xs text-gray-400">
+                {resendNote.value && <p class="mt-2 text-xs text-fg-2">{resendNote.value}</p>}
+                <p class="mt-2 text-xs text-fg-2">
                   Already clicked it?{" "}
-                  <button type="button" class="text-sky-400 hover:text-sky-300" disabled={verifyChecking.value} onClick$={checkVerified}>
+                  <button type="button" class="v-focus rounded font-bold text-link hover:text-link-hover" disabled={verifyChecking.value} onClick$={checkVerified}>
                     {verifyChecking.value ? "Checking…" : "Check again"}
                   </button>
                   {" "}· Wrong address?{" "}
-                  <Link href="/settings/" class="text-sky-400 hover:text-sky-300">Change it in Settings</Link>
+                  <Link href="/settings/" class="font-bold text-link hover:text-link-hover">Change it in Settings</Link>
                 </p>
               </Callout>
             ) : (
@@ -1318,16 +1332,16 @@ export default component$(() => {
               // already has arrives a moment later and the title changes.
               <Callout intent="info" title={id.web_username ? "Change your username" : "Pick your username"}>
                 <p>Your page lives at {web}/yourname. Choose it once; change it anytime.</p>
-                <div class="mt-3 flex items-center gap-2">
-                  <div class="flex min-w-0 flex-1 items-center rounded-md border border-white/10 bg-black/30 pl-3 focus-within:ring-2 focus-within:ring-blue-500">
-                    <span class="shrink-0 font-mono text-sm text-gray-500">{web}/</span>
+                <div class="mt-3 flex flex-wrap items-center gap-2">
+                  <div class="flex min-w-0 flex-1 items-center rounded-full border border-control-line bg-field pl-[18px] focus-within:border-accent">
+                    <span class="shrink-0 font-mono text-sm text-fg-2">{web}/</span>
                     <input
                       type="text"
                       value={usernameInput.value}
                       placeholder="yourname"
                       maxLength={30}
                       autoFocus={usernameEditing.value}
-                      class="min-w-0 flex-1 bg-transparent px-2 py-2 font-mono text-sm text-white placeholder-gray-500 focus:outline-none"
+                      class="min-w-0 flex-1 rounded-r-full bg-transparent px-2 py-2.5 font-mono text-sm text-fg placeholder:text-fg-2 focus:outline-none"
                       onInput$={(_, el) => {
                         usernameInput.value = el.value;
                       }}
@@ -1337,9 +1351,8 @@ export default component$(() => {
                     />
                   </div>
                   {usernameEditing.value && (
-                    <button
-                      type="button"
-                      class="px-3 py-2 text-sm text-gray-400 transition-colors hover:text-gray-200"
+                    <Button
+                      kind="quiet"
                       disabled={usernameBusy.value}
                       onClick$={() => {
                         usernameEditing.value = false;
@@ -1347,7 +1360,7 @@ export default component$(() => {
                       }}
                     >
                       Cancel
-                    </button>
+                    </Button>
                   )}
                   <GlassButton
                     disabled={usernameBusy.value || usernameInput.value.trim().length === 0}
@@ -1356,14 +1369,14 @@ export default component$(() => {
                     {usernameBusy.value ? "Saving…" : "Save"}
                   </GlassButton>
                 </div>
-                <p class="mt-2 text-xs text-gray-400">8 characters or more on the free plan. Shorter names come with Pro.</p>
-                {usernameError.value && <p class="mt-2 text-sm text-red-400">{usernameError.value}</p>}
+                <p class="mt-2 text-xs text-fg-2">8 characters or more on the free plan. Shorter names come with Pro.</p>
+                {usernameError.value && <p class="mt-2 text-sm text-bad">{usernameError.value}</p>}
               </Callout>
             )}
             {!id.web_username && (
-              <p class="mt-3 text-sm leading-relaxed text-gray-400">
+              <p class="text-sm leading-relaxed text-fg-2">
                 Until you pick one, your page is{" "}
-                <span class="break-all font-mono text-gray-300">{web}/{id.agent_pub_key}</span>
+                <span class="break-all font-mono text-fg">{web}/{id.agent_pub_key}</span>
                 {" "}- your identity's key. It works, but nobody will remember it.
               </p>
             )}
@@ -1372,72 +1385,65 @@ export default component$(() => {
 
         {/* Permanent ID - in full, one quiet line. Copy takes the whole
             thing; the DID document link lives on Your Data. */}
-        <div class="mt-4 border-t border-gray-700/60 pt-3">
+        <div class="border-t border-line pt-3">
           <div class="flex items-start gap-2">
-            <span class="mt-1 shrink-0 text-xs font-medium text-gray-400">Permanent ID</span>
-            <code class="mt-0.5 min-w-0 flex-1 break-all font-mono text-[11px] leading-relaxed text-gray-300">
+            <span class="mt-1 shrink-0 text-xs font-bold text-fg-2">Permanent ID</span>
+            <code class="mt-0.5 min-w-0 flex-1 break-all font-mono text-[11px] leading-relaxed text-fg">
               {id.did}
             </code>
             <CopyButton text={id.did} label="Copy your permanent ID" />
           </div>
-          <p class="mt-1.5 text-xs leading-relaxed text-gray-400">
+          <p class="mt-1.5 text-xs leading-relaxed text-fg-2">
             Your username is how people find you. Your permanent ID is how your signatures and sign-ins prove they came from you. It never changes, and anyone can check it without asking Flowsta.
           </p>
         </div>
-      </div>
-        );
-      })()}
+      </Card>
       {/* Avatar cropper - opens when a picture is picked */}
       {avatarImage.value && (
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div class="mx-4 w-full max-w-md rounded-xl border border-gray-600 bg-gray-800 p-6 shadow-2xl">
-            <h3 class="mb-4 text-base font-semibold text-white">Change Profile Picture</h3>
-            <ImageCropper
-              imageSrc={avatarImage.value}
-              cropShape="circle"
-              outputSize={300}
-              onCropComplete$={(c) => {
-                avatarCanvas.value = c;
+        <Dialog title="Change Profile Picture">
+          <ImageCropper
+            imageSrc={avatarImage.value}
+            cropShape="circle"
+            outputSize={300}
+            onCropComplete$={(c) => {
+              avatarCanvas.value = c;
+            }}
+          />
+          {avatarError.value && (
+            <p class="text-xs text-bad">{avatarError.value}</p>
+          )}
+          <div q:slot="actions" class="contents">
+            <Button
+              onClick$={() => {
+                avatarImage.value = null;
+                avatarCanvas.value = null;
+                avatarError.value = "";
               }}
-            />
-            {avatarError.value && (
-              <p class="mt-3 text-xs text-red-400">{avatarError.value}</p>
-            )}
-            <div class="mt-4 flex gap-3">
-              <GlassButton
-                variant="secondary"
-                class="flex-1"
-                onClick$={() => {
-                  avatarImage.value = null;
-                  avatarCanvas.value = null;
-                  avatarError.value = "";
-                }}
-              >
-                Cancel
-              </GlassButton>
-              <GlassButton
-                class="flex-1"
-                disabled={avatarBusy.value || !avatarCanvas.value}
-                onClick$={saveAvatar}
-              >
-                {avatarBusy.value ? "Saving…" : "Save"}
-              </GlassButton>
-            </div>
+            >
+              Cancel
+            </Button>
+            <Button
+              kind="primary"
+              disabled={avatarBusy.value || !avatarCanvas.value}
+              onClick$={saveAvatar}
+            >
+              {avatarBusy.value ? "Saving…" : "Save"}
+            </Button>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* Recent Activity - the latest three; the Activity page has everything. */}
-      <div class="mb-6 rounded-lg border border-gray-700 bg-[#15203a] p-6">
-        <div class="mb-4 flex items-center justify-between">
-          <h3 class="text-lg font-semibold text-white">Recent Activity</h3>
-          <Link href="/activity/" class="text-sm text-amber-400 hover:text-amber-300">
+      <Card class="mb-6">
+        <div class="flex items-center justify-between gap-3">
+          <SectionLabel>Recent Activity</SectionLabel>
+          <Link href="/activity/" class="v-focus rounded text-sm font-bold text-link hover:text-link-hover">
             See all activity →
           </Link>
         </div>
 
         {recentActivitiesTop.length === 0 ? (
-          <p class="py-4 text-center text-sm text-gray-500">
+          <p class="py-4 text-center text-sm text-fg-2">
             No activity yet - sign in to an app, sign a file or connect an app to see it here.
           </p>
         ) : (
@@ -1447,7 +1453,7 @@ export default component$(() => {
             ))}
           </div>
         )}
-      </div>
+      </Card>
 
     </div>
   );

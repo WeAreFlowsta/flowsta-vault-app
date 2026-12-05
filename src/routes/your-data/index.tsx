@@ -7,6 +7,7 @@ import { GlassButton } from "~/components/common/GlassButton";
 import { dedupeLinkedApps } from "~/lib/linked-apps";
 import Callout from "~/components/dashboard/Callout";
 import { PillButton } from "~/components/ui/PillButton";
+import { Card, Inset } from "~/components/ui/Card";
 
 interface BackupAppSummary {
   client_id: string;
@@ -82,22 +83,22 @@ function OperationProgress({
     ? Math.round((progress!.current! / progress!.total!) * 100)
     : null;
   return (
-    <div class="mt-4">
-      <div class="mb-2 flex items-center gap-2 text-xs text-gray-400">
-        <div class="h-3 w-3 shrink-0 animate-spin rounded-full border border-gray-600 border-t-amber-400"></div>
+    <div>
+      <div class="mb-2 flex items-center gap-2 text-[13px] text-fg-2">
+        <div class="h-3 w-3 shrink-0 animate-spin rounded-full border border-line border-t-accent"></div>
         <span>
           {stage}
           {hasCounts ? ` (${progress!.current}/${progress!.total})` : ""}
         </span>
       </div>
-      <div class="h-1.5 overflow-hidden rounded-full bg-gray-700">
+      <div class="h-2.5 overflow-hidden rounded-full bg-track">
         {pct !== null ? (
           <div
-            class="h-full rounded-full bg-amber-400 transition-all"
+            class="v-bar h-full rounded-full transition-all"
             style={{ width: `${pct}%` }}
           ></div>
         ) : (
-          <div class="h-full w-full animate-pulse rounded-full bg-amber-400/40"></div>
+          <div class="v-bar h-full w-full animate-pulse rounded-full opacity-40"></div>
         )}
       </div>
     </div>
@@ -527,7 +528,7 @@ export default component$(() => {
   if (loading.value) {
     return (
       <div class="flex items-center justify-center py-12">
-        <div class="h-8 w-8 animate-spin rounded-full border-2 border-gray-600 border-t-amber-400"></div>
+        <div class="h-8 w-8 animate-spin rounded-full border-2 border-line border-t-accent"></div>
       </div>
     );
   }
@@ -535,39 +536,42 @@ export default component$(() => {
   const id = identity.value;
 
   return (
-    <div>
-      <h1 class="mb-6 text-2xl font-bold text-white">Your Data</h1>
+    <div class="flex flex-col gap-5">
+      <div class="flex flex-col gap-1.5">
+        <h1 class="text-[32px] font-extrabold leading-tight text-fg">Your Data</h1>
+        <p class="text-[15px] text-fg-2">What this Vault holds for you, and how to take a copy with you.</p>
+      </div>
 
       {/* Identity Summary */}
-      <div class="mb-6 rounded-xl border border-gray-700 bg-[#15203a] p-6">
-        <h3 class="mb-4 text-lg font-semibold text-white">Identity</h3>
+      <Card>
+        <h2 class="text-xl font-extrabold text-fg">Identity</h2>
         {id && (
-          <div class="space-y-3 text-sm">
+          <div class="flex flex-col gap-3 text-[15px]">
             {id.display_name && (
               <div class="flex items-center justify-between">
-                <span class="text-gray-400">Name</span>
-                <span class="text-white">{id.display_name}</span>
+                <span class="text-fg-2">Name</span>
+                <span class="text-fg">{id.display_name}</span>
               </div>
             )}
             {id.web_email && (
               <div class="flex items-center justify-between">
-                <span class="text-gray-400">Email</span>
-                <span class="text-white">{id.web_email}</span>
+                <span class="text-fg-2">Email</span>
+                <span class="text-fg">{id.web_email}</span>
               </div>
             )}
             {id.web_username && (
               <div class="flex items-center justify-between gap-4">
-                <span class="shrink-0 text-gray-400">Username</span>
+                <span class="shrink-0 text-fg-2">Username</span>
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="truncate text-white">@{id.web_username}</span>
+                  <span class="truncate text-fg">@{id.web_username}</span>
                   <CopyButton text={id.web_username} />
                 </div>
               </div>
             )}
             <div class="flex items-center justify-between gap-4">
-              <span class="shrink-0 text-gray-400">Permanent ID (DID)</span>
+              <span class="shrink-0 text-fg-2">Permanent ID (DID)</span>
               <div class="flex items-center gap-2 min-w-0">
-                <span class="truncate font-mono text-xs text-white">
+                <span class="truncate font-mono text-[13px] text-fg">
                   {id.did}
                 </span>
                 <CopyButton text={id.did} />
@@ -576,46 +580,46 @@ export default component$(() => {
                 </PillButton>
               </div>
             </div>
-            <p class="rounded-lg border border-gray-700/60 bg-black/20 px-3 py-2 text-xs leading-relaxed text-gray-400">
+            <p class="rounded-[18px] border border-inset-line bg-inset px-4 py-3 text-[13px] leading-relaxed text-fg-2">
               Your username is how people find you. Your permanent ID is how your signatures and sign-ins prove they came from you. It never changes, and anyone can check it without asking Flowsta.
             </p>
             <div class="flex items-center justify-between">
-              <span class="text-gray-400">Vault Created</span>
-              <span class="text-white">{formatDate(id.created_at)}</span>
+              <span class="text-fg-2">Vault Created</span>
+              <span class="text-fg">{formatDate(id.created_at)}</span>
             </div>
             <div class="flex items-center justify-between">
-              <span class="text-gray-400">Linked Apps</span>
-              <span class="text-white">{linkedAppsCount.value}</span>
+              <span class="text-fg-2">Linked Apps</span>
+              <span class="text-fg">{linkedAppsCount.value}</span>
             </div>
           </div>
         )}
-      </div>
+      </Card>
 
       {/* Private Records */}
-      <div class="mb-6 rounded-xl border border-gray-700 bg-[#15203a] p-6">
-        <div class="mb-2 flex items-center justify-between">
-          <h3 class="text-lg font-semibold text-white">Private Records</h3>
+      <Card>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-xl font-extrabold text-fg">Private Records</h2>
           {sealedTotal.value > 0 && (
-            <span class="text-sm text-gray-400">
+            <span class="text-sm text-fg-2">
               {sealedTotal.value} record{sealedTotal.value !== 1 ? "s" : ""}
             </span>
           )}
         </div>
-        <p class="mb-4 text-sm text-gray-400">
+        <p class="text-[15px] leading-relaxed text-fg-2">
           Your profile, activity and app records, encrypted and kept only on
           this device - never on a server. Your export file is what keeps them
           safe if this device is lost.
         </p>
         {sealedStatus.value === "loading" ? (
-          <div class="flex items-center gap-3 rounded-lg border border-gray-800 bg-black/30 p-4">
-            <div class="h-4 w-4 animate-spin rounded-full border-2 border-gray-600 border-t-amber-400"></div>
-            <p class="text-sm text-gray-400">
+          <div class="flex items-center gap-3 rounded-[18px] border border-inset-line bg-inset px-4 py-3.5">
+            <div class="h-4 w-4 animate-spin rounded-full border-2 border-line border-t-accent"></div>
+            <p class="text-sm text-fg-2">
               Reading your records from this device...
             </p>
           </div>
         ) : sealedStatus.value === "error" ? (
-          <div class="flex items-center justify-between rounded-lg border border-gray-800 bg-black/30 p-4">
-            <p class="text-sm text-gray-400">
+          <div class="flex flex-wrap items-center justify-between gap-3 rounded-[18px] border border-inset-line bg-inset px-4 py-3.5">
+            <p class="text-sm text-fg-2">
               Couldn't reach your local node to read them - it may still be
               starting.
             </p>
@@ -624,29 +628,29 @@ export default component$(() => {
             </PillButton>
           </div>
         ) : sealedTotal.value === 0 ? (
-          <p class="rounded-lg border border-gray-800 bg-black/30 p-4 text-sm text-gray-400">
-            No private records yet.
-          </p>
+          <Inset>
+            <p class="text-sm text-fg-2">No private records yet.</p>
+          </Inset>
         ) : (
-          <div class="space-y-2 text-sm">
+          <div class="flex flex-col gap-2 text-[15px]">
             {Object.entries(sealedCounts.value)
               .filter(([, count]) => count > 0)
               .map(([type, count]) => (
                 <div key={type} class="flex items-center justify-between">
-                  <span class="text-gray-400">{formatEntryType(type)}</span>
-                  <span class="text-white">{count}</span>
+                  <span class="text-fg-2">{formatEntryType(type)}</span>
+                  <span class="text-fg">{count}</span>
                 </div>
               ))}
           </div>
         )}
-      </div>
+      </Card>
 
       {/* App Backups */}
-      <div class="mb-6 rounded-xl border border-gray-700 bg-[#15203a] p-6">
-        <div class="mb-4 flex items-center justify-between">
-          <h3 class="text-lg font-semibold text-white">App Backups</h3>
+      <Card>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-xl font-extrabold text-fg">App Backups</h2>
           {backupStats.value.app_count > 0 && (
-            <span class="text-sm text-gray-400">
+            <span class="text-sm text-fg-2">
               {backupStats.value.app_count} app
               {backupStats.value.app_count !== 1 ? "s" : ""} &middot;{" "}
               {formatBytes(backupStats.value.total_size)}
@@ -655,8 +659,8 @@ export default component$(() => {
         </div>
 
         {backupStats.value.apps.length === 0 ? (
-          <div class="rounded-lg border border-gray-800 bg-black/30 p-8 text-center">
-            <div class="mb-2 text-3xl text-gray-600">
+          <div class="rounded-[18px] border border-inset-line bg-inset p-8 text-center">
+            <div class="mb-2 text-3xl text-label">
               <svg
                 class="mx-auto h-10 w-10"
                 fill="none"
@@ -671,13 +675,13 @@ export default component$(() => {
                 />
               </svg>
             </div>
-            <p class="text-sm text-gray-400">
+            <p class="text-sm text-fg-2">
               No app backups yet. Connected Holochain apps can store data
               backups in your vault for safekeeping.
             </p>
           </div>
         ) : (
-          <div class="space-y-3">
+          <div class="flex flex-col gap-3">
             {backupStats.value.apps.map((app) => {
               // A copy kept of backups made on another device: one row,
               // named for that device, in every export, not opened or
@@ -692,28 +696,28 @@ export default component$(() => {
               return (
                 <div
                   key={`${app.client_id}:${app.from_device ?? "here"}`}
-                  class="rounded-lg border border-gray-700 bg-black/30 overflow-hidden"
+                  class="overflow-hidden rounded-[18px] border border-inset-line bg-inset"
                 >
                   {/* App header row */}
-                  <div class="flex items-center justify-between p-4">
+                  <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
                     <button
                       type="button"
-                      class="flex items-center gap-3 text-left min-w-0 flex-1"
+                      class="v-focus flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-xl text-left"
                       disabled={!!fromDevice}
                       onClick$={() => { if (!fromDevice) toggleExpand(app.client_id); }}
                     >
                       <span
-                        class={`text-gray-500 text-xs transition-transform duration-200 ${isExpanded ? "rotate-90" : ""} ${fromDevice ? "invisible" : ""}`}
+                        class={`text-fg-2 text-xs transition-transform duration-200 ${isExpanded ? "rotate-90" : ""} ${fromDevice ? "invisible" : ""}`}
                       >
                         &#9654;
                       </span>
                       <div class="min-w-0">
-                        <p class="font-medium text-white">
+                        <p class="text-[17px] font-extrabold text-fg">
                           {isMigrationSnapshot
                             ? "Flowsta Account - migration snapshot"
                             : app.app_name}
                         </p>
-                        <p class="mt-0.5 text-xs text-gray-400">
+                        <p class="mt-0.5 text-[13px] text-fg-2">
                           {isMigrationSnapshot ? (
                             <>
                               Your account exactly as it arrived on this
@@ -744,7 +748,7 @@ export default component$(() => {
 
                     {fromDevice ? null : deleteConfirm.value === app.client_id ? (
                       <div class="flex items-center gap-2 shrink-0">
-                        <span class="text-xs text-red-400">Delete all?</span>
+                        <span class="text-[13px] text-bad">Delete all?</span>
                         <PillButton variant="danger" disabled={deleting.value}
                           onClick$={() => handleDeleteAllBackups(app.client_id)}
                         >
@@ -771,13 +775,13 @@ export default component$(() => {
 
                   {/* Expanded: individual backups */}
                   {isExpanded && (
-                    <div class="border-t border-gray-700 bg-black/30">
+                    <div class="border-t border-inset-line">
                       {loadingBackups.value ? (
                         <div class="flex items-center justify-center py-4">
-                          <div class="h-5 w-5 animate-spin rounded-full border-2 border-gray-600 border-t-amber-400"></div>
+                          <div class="h-5 w-5 animate-spin rounded-full border-2 border-line border-t-accent"></div>
                         </div>
                       ) : appBackups.value.length === 0 ? (
-                        <p class="px-4 py-3 text-xs text-gray-500">No backups found.</p>
+                        <p class="px-4 py-3 text-[13px] text-fg-2">No backups found.</p>
                       ) : (
                         (() => {
                           // Per-object apps: state objects (manifest, keys)
@@ -810,17 +814,17 @@ export default component$(() => {
                             return (
                               <div
                                 key={labelKey}
-                                class="flex items-center justify-between px-4 py-3 pl-11"
+                                class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 pl-11"
                               >
                                 <div class="min-w-0">
-                                  <p class="text-sm text-white">{rowTitle}</p>
-                                  <p class="text-xs text-gray-500">
+                                  <p class="text-[15px] text-fg">{rowTitle}</p>
+                                  <p class="text-[13px] text-fg-2">
                                     {formatDateTime(backup.created_at)} &middot;{" "}
                                     {formatBytes(backup.data_size)}
                                     {summaryLabel && (
                                       <>
                                         {" "}&middot;{" "}
-                                        <span class="text-gray-400">{summaryLabel}</span>
+                                        <span class="text-fg-2">{summaryLabel}</span>
                                       </>
                                     )}
                                   </p>
@@ -829,7 +833,7 @@ export default component$(() => {
                                 <div class="flex items-center gap-2 shrink-0">
                                   {isDeleteConfirm ? (
                                     <>
-                                      <span class="text-xs text-red-400">Delete?</span>
+                                      <span class="text-[13px] text-bad">Delete?</span>
                                       <PillButton variant="danger" disabled={deletingSingle.value}
                                         onClick$={() => handleDeleteSingle(backup.client_id, backup.label)}
                                       >
@@ -865,10 +869,10 @@ export default component$(() => {
                           };
 
                           return (
-                            <div class="divide-y divide-gray-800">
+                            <div class="divide-y divide-inset-line">
                               {others.map(renderRow)}
                               {convs.length > 0 && (
-                                <p class="px-4 py-2 pl-11 text-[11px] uppercase tracking-wide text-gray-500">
+                                <p class="px-4 py-2 pl-11 text-xs font-bold uppercase tracking-[0.12em] text-label">
                                   Conversations ({convs.length}) &middot; newest
                                   first &middot; each backed up as it grows
                                 </p>
@@ -877,7 +881,7 @@ export default component$(() => {
                               {convs.length > convVisible.value && (
                                 <button
                                   type="button"
-                                  class="w-full px-4 py-3 pl-11 text-left text-xs text-amber-400 hover:text-amber-300"
+                                  class="v-focus min-h-11 w-full px-4 py-3 pl-11 text-left text-[13px] font-bold text-link hover:text-link-hover"
                                   onClick$={() => {
                                     convVisible.value += 100;
                                   }}
@@ -897,19 +901,19 @@ export default component$(() => {
             })}
           </div>
         )}
-      </div>
+      </Card>
 
       {/* Export */}
-      <div class="mb-6 rounded-xl border border-gray-700 bg-[#15203a] p-6">
-        <h3 class="mb-2 text-lg font-semibold text-white">Export Data</h3>
-        <p class="mb-4 text-sm text-gray-400">
+      <Card>
+        <h2 class="text-xl font-extrabold text-fg">Export Data</h2>
+        <p class="text-[15px] leading-relaxed text-fg-2">
           Download a complete copy of your Vault: identity keys, private
           records, connected apps and app backups, as readable JSON you own.
           Your recovery phrase restores your identity; this file restores
           your data.
         </p>
 
-        <div class="mb-4">
+        <div>
           <Callout intent="warning" title="This file contains your private keys">
             <p>
               Anyone with it can sign as you. Store it somewhere safe and never
@@ -919,7 +923,7 @@ export default component$(() => {
         </div>
 
         {exportSuccess.value && (
-          <div class="mb-4">
+          <div>
             <Callout intent="success">
               <p>
                 Export saved
@@ -937,19 +941,18 @@ export default component$(() => {
         )}
 
         {exportError.value && (
-          <div class="mb-4">
+          <div>
             <Callout intent="warning" title="Export didn't complete">
               <p>{exportError.value}</p>
             </Callout>
           </div>
         )}
 
-        <GlassButton
-          onClick$={handleExport}
-          disabled={exporting.value}
-        >
-          {exporting.value ? "Exporting..." : "Export"}
-        </GlassButton>
+        <div class="flex justify-end">
+          <GlassButton onClick$={handleExport} disabled={exporting.value}>
+            {exporting.value ? "Exporting..." : "Export"}
+          </GlassButton>
+        </div>
         {exporting.value && (
           <>
             <OperationProgress
@@ -958,7 +961,8 @@ export default component$(() => {
             />
             {exportProgress.value?.can_skip && (
               <button
-                class="mt-2 text-xs text-gray-400 underline hover:text-gray-200"
+                type="button"
+                class="v-focus self-start rounded text-[13px] font-bold text-link underline hover:text-link-hover"
                 onClick$={() => invoke("export_skip_signatures")}
               >
                 Finish without signatures (they stay safe on the network)
@@ -966,12 +970,13 @@ export default component$(() => {
             )}
           </>
         )}
-      </div>
+      </Card>
 
       {/* Restore from export */}
-      <div id="restore" class="rounded-xl border border-gray-700 bg-[#15203a] p-6">
-        <h3 class="mb-2 text-lg font-semibold text-white">Import Data</h3>
-        <p class="mb-4 text-sm text-gray-400">
+      <div id="restore">
+      <Card>
+        <h2 class="text-xl font-extrabold text-fg">Import Data</h2>
+        <p class="text-[15px] leading-relaxed text-fg-2">
           Bring your private records and app backups back from an export
           file - after a reset, or on a new device once your recovery phrase
           has restored your identity. Only your own exports work, and records
@@ -979,7 +984,7 @@ export default component$(() => {
         </p>
 
         {importError.value && (
-          <div class="mb-4">
+          <div>
             <Callout intent="warning" title="Import didn't complete">
               <p>{importError.value}</p>
             </Callout>
@@ -1010,7 +1015,7 @@ export default component$(() => {
             const emailLine = importEmailLine(r.email_status);
             if (r.backups_failed > 0) {
               return (
-                <div class="mb-4">
+                <div>
                   <Callout intent="warning" title="Import was incomplete">
                     <p>
                       {failedLine} Restored {restored}
@@ -1025,7 +1030,7 @@ export default component$(() => {
             if (restored === 0 && skipped === 0) {
               const emailBack = r.email_status === "restored";
               return (
-                <div class="mb-4">
+                <div>
                   <Callout
                     intent={emailBack ? "success" : "info"}
                     title={emailBack ? "Your email is back" : "Nothing to bring back"}
@@ -1046,7 +1051,7 @@ export default component$(() => {
               // problem (the wrong-order recovery case), a green "all done"
               // would mask it. State what happened and point at the recourse.
               return (
-                <div class="mb-4">
+                <div>
                   <Callout intent="info" title="Nothing was changed">
                     <p>
                       Every backup in that export already exists in this
@@ -1061,7 +1066,7 @@ export default component$(() => {
               );
             }
             return (
-              <div class="mb-4">
+              <div>
                 <Callout intent="success">
                   <p>
                     {`Restored ${r.sealed_restored} private record${
@@ -1077,30 +1082,33 @@ export default component$(() => {
             );
           })()}
 
-        <GlassButton onClick$={handleImport} disabled={importing.value}>
-          {importing.value ? "Importing..." : "Import"}
-        </GlassButton>
-        <label class="mt-3 flex cursor-pointer items-start gap-2 text-xs text-gray-400">
-          <input
-            type="checkbox"
-            class="mt-0.5"
-            checked={importOverwrite.value}
-            onChange$={(_, el) => (importOverwrite.value = el.checked)}
-          />
-          <span>
-            <span class="text-gray-300">
-              Also replace backups I already have.
-            </span>{" "}
-            An import normally only adds what's missing. Check this when a
-            backup here is wrong and the file holds the good copy.
-          </span>
-        </label>
+        <div class="flex flex-wrap items-start justify-between gap-4">
+          <label class="flex min-w-0 flex-1 basis-72 cursor-pointer items-start gap-2.5 text-[13px] leading-relaxed text-fg-2">
+            <input
+              type="checkbox"
+              class="v-focus mt-0.5 h-5 w-5 shrink-0 rounded accent-accent"
+              checked={importOverwrite.value}
+              onChange$={(_, el) => (importOverwrite.value = el.checked)}
+            />
+            <span>
+              <span class="font-bold text-fg">
+                Also replace backups I already have.
+              </span>{" "}
+              An import normally only adds what's missing. Check this when a
+              backup here is wrong and the file holds the good copy.
+            </span>
+          </label>
+          <GlassButton onClick$={handleImport} disabled={importing.value}>
+            {importing.value ? "Importing..." : "Import"}
+          </GlassButton>
+        </div>
         {importing.value && (
           <OperationProgress
             progress={importProgress.value}
             fallback="Reading the export file..."
           />
         )}
+      </Card>
       </div>
     </div>
   );

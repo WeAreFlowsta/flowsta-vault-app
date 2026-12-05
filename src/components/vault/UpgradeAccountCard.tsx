@@ -1,7 +1,9 @@
 import { $, component$, useSignal, useStore, useVisibleTask$, type QRL } from "@builder.io/qwik";
 import { PasswordField } from "~/components/common/PasswordField";
 import { invoke } from "@tauri-apps/api/core";
-import { GlassButton } from "~/components/common/GlassButton";
+import { Button } from "~/components/ui/Button";
+import { Card } from "~/components/ui/Card";
+import { Dialog } from "~/components/ui/Dialog";
 
 declare const __API_URL__: string;
 
@@ -13,6 +15,17 @@ interface UpgradeAccountCardProps {
   /** Called after a completed upgrade (the world changed - refetch). */
   onUpgraded$: QRL<() => void>;
 }
+
+// Whole class strings: Tailwind only emits the classes it can read literally.
+const TITLE = "text-xl font-extrabold leading-tight text-fg";
+const TEXT = "text-[15px] leading-normal text-fg-2";
+const NOTE = "text-[13px] text-fg-2";
+const ERROR = "text-sm text-bad";
+const INPUT =
+  "v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg placeholder:text-fg-2 placeholder:opacity-60";
+const AREA =
+  "v-focus w-full resize-none rounded-2xl border border-control-line bg-field px-[18px] py-3 text-[15px] text-fg placeholder:text-fg-2 placeholder:opacity-60";
+const ACTIONS = "flex flex-wrap justify-between gap-2";
 
 type FlowStep = "card" | "phrase" | "password" | "twofa" | "confirm" | "progress" | "done";
 
@@ -228,54 +241,52 @@ export const UpgradeAccountCard = component$<UpgradeAccountCardProps>((props) =>
   // full-screen, non-dismissable overlay keeps the user here until it's done.
   if (step.value === "progress") {
     return (
-      <div class="fixed inset-0 z-50 flex items-center justify-center bg-[#0b1220]/95 p-6">
-        <div class="w-full max-w-md rounded-lg border border-amber-500/30 bg-[#15203a] p-8 text-center">
-          <div class="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-amber-400 border-t-transparent" />
-          <h3 class="mb-2 text-lg font-semibold text-white">Upgrading your account</h3>
-          <p class="mb-2 text-sm text-white">{progressMessage.value}</p>
-          <p class="text-xs text-gray-400">
-            This takes a few minutes and your Vault restarts once along the
-            way. Please keep Vault open and don't navigate away until it
-            finishes.
-          </p>
-        </div>
-      </div>
+      <Dialog title="Upgrading your account">
+        <div q:slot="mark" class="h-8 w-8 shrink-0 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+        <p class="text-[15px] text-fg">{progressMessage.value}</p>
+        <p class={NOTE}>
+          This takes a few minutes and your Vault restarts once along the
+          way. Please keep Vault open and don't navigate away until it
+          finishes.
+        </p>
+      </Dialog>
     );
   }
 
   return (
-    <div class="mb-6 rounded-lg border border-amber-500/30 bg-amber-500/10 p-6">
+    <Card class="mb-6">
       {/* ── Entry card ── */}
       {step.value === "card" && (
         <>
-          <h3 class="mb-1 text-lg font-semibold text-white">Upgrade your account to this Vault</h3>
-          <p class="mb-4 text-sm text-gray-300">
+          <h3 class={TITLE}>Upgrade your account to this Vault</h3>
+          <p class={TEXT}>
             Your Flowsta account still lives on Flowsta's servers. Upgrading
             moves it into this Vault - your data on this device, sign-ins
             approved here, no password. Your identity, username, and
             signatures stay exactly as they are.
           </p>
-          <GlassButton
+          <Button
+            kind="primary"
             onClick$={() => {
               error.value = "";
               step.value = "phrase";
             }}
           >
             Upgrade to this device
-          </GlassButton>
+          </Button>
         </>
       )}
 
       {/* ── Phrase door ── */}
       {step.value === "phrase" && (
         <>
-          <h3 class="mb-1 text-lg font-semibold text-white">Enter your recovery phrase</h3>
-          <p class="mb-4 text-sm text-gray-300">
+          <h3 class={TITLE}>Enter your recovery phrase</h3>
+          <p class={TEXT}>
             The 24-word phrase this Vault was created from proves the account
             is yours and seeds its encryption. It never leaves this device.
           </p>
           <textarea
-            class="mb-4 w-full resize-none rounded-md border border-white/10 bg-black/30 px-4 py-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            class={AREA}
             rows={3}
             placeholder="word1 word2 word3 ... word24"
             value={mnemonic.value}
@@ -284,20 +295,20 @@ export const UpgradeAccountCard = component$<UpgradeAccountCardProps>((props) =>
               error.value = "";
             }}
           />
-          {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
-          <div class="flex justify-between">
-            <GlassButton
-              variant="secondary"
+          {error.value && <p class={ERROR}>{error.value}</p>}
+          <div class={ACTIONS}>
+            <Button
+              kind="secondary"
               onClick$={() => {
                 error.value = "";
                 step.value = "card";
               }}
             >
               Back
-            </GlassButton>
-            <GlassButton disabled={loading.value || !mnemonic.value.trim()} onClick$={startPhraseDoor}>
+            </Button>
+            <Button kind="primary" disabled={loading.value || !mnemonic.value.trim()} onClick$={startPhraseDoor}>
               {loading.value ? "Verifying..." : "Continue"}
-            </GlassButton>
+            </Button>
           </div>
         </>
       )}
@@ -305,14 +316,14 @@ export const UpgradeAccountCard = component$<UpgradeAccountCardProps>((props) =>
       {/* ── Password fallback door ── */}
       {step.value === "password" && (
         <>
-          <h3 class="mb-1 text-lg font-semibold text-white">Sign in to your account</h3>
-          <p class="mb-4 text-sm text-gray-300">
+          <h3 class={TITLE}>Sign in to your account</h3>
+          <p class={TEXT}>
             Sign in once with your Flowsta email and password to authorize the
             upgrade. Your phrase from the previous step still seeds the vault.
           </p>
           <input
             type="email"
-            class="mb-3 w-full rounded-md border border-white/10 bg-black/30 px-4 py-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            class={INPUT}
             placeholder="you@example.com"
             value={email.value}
             onInput$={(e) => {
@@ -321,7 +332,6 @@ export const UpgradeAccountCard = component$<UpgradeAccountCardProps>((props) =>
             }}
           />
           <PasswordField
-            class="mb-4"
             variant="blue"
             placeholder="Your Flowsta password"
             autocomplete="current-password"
@@ -331,23 +341,24 @@ export const UpgradeAccountCard = component$<UpgradeAccountCardProps>((props) =>
               error.value = "";
             }}
           />
-          {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
-          <div class="flex justify-between">
-            <GlassButton
-              variant="secondary"
+          {error.value && <p class={ERROR}>{error.value}</p>}
+          <div class={ACTIONS}>
+            <Button
+              kind="secondary"
               onClick$={() => {
                 error.value = "";
                 step.value = "phrase";
               }}
             >
               Back
-            </GlassButton>
-            <GlassButton
+            </Button>
+            <Button
+            kind="primary"
               disabled={loading.value || !email.value.trim() || !password.value}
               onClick$={passwordSignIn}
             >
               {loading.value ? "Signing in..." : "Sign in"}
-            </GlassButton>
+            </Button>
           </div>
         </>
       )}
@@ -355,13 +366,13 @@ export const UpgradeAccountCard = component$<UpgradeAccountCardProps>((props) =>
       {/* ── 2FA ── */}
       {step.value === "twofa" && (
         <>
-          <h3 class="mb-1 text-lg font-semibold text-white">Two-factor code</h3>
-          <p class="mb-4 text-sm text-gray-300">Enter the 6-digit code from your authenticator app.</p>
+          <h3 class={TITLE}>Two-factor code</h3>
+          <p class={TEXT}>Enter the 6-digit code from your authenticator app.</p>
           <input
             type="text"
             inputMode="numeric"
             maxLength={8}
-            class="mb-4 w-full rounded-md border border-white/10 bg-black/30 px-4 py-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            class={INPUT}
             placeholder="123456"
             value={twofaCode.value}
             onInput$={(e) => {
@@ -369,20 +380,20 @@ export const UpgradeAccountCard = component$<UpgradeAccountCardProps>((props) =>
               error.value = "";
             }}
           />
-          {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
-          <div class="flex justify-between">
-            <GlassButton
-              variant="secondary"
+          {error.value && <p class={ERROR}>{error.value}</p>}
+          <div class={ACTIONS}>
+            <Button
+              kind="secondary"
               onClick$={() => {
                 error.value = "";
                 step.value = "password";
               }}
             >
               Back
-            </GlassButton>
-            <GlassButton disabled={loading.value || !twofaCode.value.trim()} onClick$={twofaSignIn}>
+            </Button>
+            <Button kind="primary" disabled={loading.value || !twofaCode.value.trim()} onClick$={twofaSignIn}>
               {loading.value ? "Verifying..." : "Continue"}
-            </GlassButton>
+            </Button>
           </div>
         </>
       )}
@@ -390,31 +401,31 @@ export const UpgradeAccountCard = component$<UpgradeAccountCardProps>((props) =>
       {/* ── Consent ── */}
       {step.value === "confirm" && (
         <>
-          <h3 class="mb-1 text-lg font-semibold text-white">Ready to upgrade</h3>
-          <ul class="mb-4 list-disc space-y-1 pl-5 text-sm text-gray-300">
+          <h3 class={TITLE}>Ready to upgrade</h3>
+          <ul class="list-disc space-y-1 pl-5 text-[15px] text-fg-2">
             <li>Your personal data moves into this Vault's encrypted private cell.</li>
             <li>Your identity, signatures, and username stay exactly as they are.</li>
             <li>Sign-in switches from your password to this Vault.</li>
             <li>Your recovery phrase becomes the one key to your account - keep it safe.</li>
           </ul>
-          <p class="mb-4 text-xs text-gray-400">
+          <p class={NOTE}>
             Nothing changes until the final step, and everything before it can
             be safely retried. Your Vault restarts once along the way.
           </p>
-          {error.value && <p class="mb-4 text-sm text-red-400">{error.value}</p>}
-          <div class="flex justify-between">
-            <GlassButton
-              variant="secondary"
+          {error.value && <p class={ERROR}>{error.value}</p>}
+          <div class={ACTIONS}>
+            <Button
+              kind="secondary"
               onClick$={() => {
                 error.value = "";
                 step.value = "phrase";
               }}
             >
               Back
-            </GlassButton>
-            <GlassButton disabled={loading.value} onClick$={runUpgrade}>
+            </Button>
+            <Button kind="primary" disabled={loading.value} onClick$={runUpgrade}>
               {loading.value ? "Upgrading..." : "Upgrade my account"}
-            </GlassButton>
+            </Button>
           </div>
         </>
       )}
@@ -424,26 +435,26 @@ export const UpgradeAccountCard = component$<UpgradeAccountCardProps>((props) =>
 
       {/* ── Done ── */}
       {step.value === "done" && (
-        <div class="text-center">
-          <h3 class="mb-2 text-lg font-semibold text-white">This Vault is your account now</h3>
-          <p class="mb-1 text-sm text-gray-300">
+        <div class="flex flex-col items-center gap-3 text-center">
+          <h3 class={TITLE}>This Vault is your account now</h3>
+          <p class={TEXT}>
             {summary.records} records moved{summary.email ? ` · ${summary.email}` : ""}. Sign-ins
             everywhere are approved from this Vault; your password no longer
             signs you in anywhere.
           </p>
           {summary.totpSkipped && (
-            <p class="mb-2 text-xs text-gray-400">
+            <p class={NOTE}>
               Your old 2FA settings couldn't be carried over - that's fine:
               approving sign-ins from this Vault replaces 2FA.
             </p>
           )}
-          <p class="mb-4 text-xs text-amber-300">
+          <p class="text-[13px] font-bold text-warn">
             Your recovery phrase is now the one key to your account - no one,
             including Flowsta, can recover it for you.
           </p>
-          <GlassButton onClick$={props.onUpgraded$}>Continue</GlassButton>
+          <Button kind="primary" onClick$={props.onUpgraded$}>Continue</Button>
         </div>
       )}
-    </div>
+    </Card>
   );
 });
