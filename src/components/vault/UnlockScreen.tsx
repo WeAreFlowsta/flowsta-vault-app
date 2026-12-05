@@ -6,7 +6,7 @@ import {
   type QRL,
 } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
-import { Logo } from "~/components/ui/Logo";
+import { VaultLogo } from "~/components/ui/Logo";
 import { GlassButton } from "~/components/common/GlassButton";
 import { PasswordField } from "~/components/common/PasswordField";
 import Callout from "~/components/dashboard/Callout";
@@ -154,14 +154,7 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
       <div class="w-full max-w-sm">
         <div class="mb-8 text-center">
           {/* Logo + VAULT badge */}
-          <div class="mb-6 flex items-center justify-center">
-            <Logo size={44} label="Flowsta" class="text-fg" />
-            <div class="ml-3 flex items-center justify-center rounded-full border border-control-line px-2.5 py-0.5">
-              <span class="text-xs font-bold tracking-[0.12em] text-fg-2">
-                VAULT
-              </span>
-            </div>
-          </div>
+          <VaultLogo class="mb-6 justify-center" />
           {displayEmail.value ? (
             <p class="mt-1 text-sm text-fg-2">
               Welcome back,{" "}

@@ -5,7 +5,7 @@
  * The layout owns the state and hands it in.
  */
 import { component$, type QRL, type Signal } from "@builder.io/qwik";
-import { Logo } from "~/components/ui/Logo";
+import { VaultLogo } from "~/components/ui/Logo";
 import { Link, useLocation } from "@builder.io/qwik-city";
 import { DevicesChip } from "~/components/vault/DevicesChip";
 import { StatusIndicator, type ConnectionStatus } from "~/components/vault/StatusIndicator";
@@ -82,11 +82,7 @@ export const SideMenu = component$<SideMenuProps>(
             : "bg-menu-off";
     return (
       <aside class="v-menu flex w-60 shrink-0 flex-col gap-[22px] overflow-y-auto px-5 py-[26px] lg:w-64">
-        <div class="flex items-center gap-2 px-2">
-          <Logo size={30} class="text-menu-fg" />
-          <span class="text-[21px] font-medium text-menu-fg">Flowsta</span>
-          <span class="rounded-md bg-menu-fg px-[7px] py-0.5 text-[11px] font-bold tracking-[0.08em] text-menu-on-accent">VAULT</span>
-        </div>
+        <VaultLogo size={34} menu class="px-2" />
 
         <nav aria-label="Main" class="flex flex-col gap-1">
           {navItems.map((item) => {

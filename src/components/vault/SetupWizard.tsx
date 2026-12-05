@@ -1,5 +1,5 @@
 import { component$, useSignal, useStore, useVisibleTask$, $, type QRL } from "@builder.io/qwik";
-import { Logo } from "~/components/ui/Logo";
+import { VaultLogo } from "~/components/ui/Logo";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import { GlassButton } from "~/components/common/GlassButton";
@@ -1051,14 +1051,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
     <div class="v-page flex min-h-screen items-center justify-center p-8">
       <div class="w-full max-w-lg">
         {/* Logo + VAULT badge */}
-        <div class="mb-6 flex items-center justify-center">
-          <Logo size={44} label="Flowsta" class="text-fg" />
-          <div class="ml-3 flex items-center justify-center rounded-full border border-control-line px-2.5 py-0.5">
-            <span class="text-xs font-bold tracking-[0.12em] text-fg-2">
-              VAULT
-            </span>
-          </div>
-        </div>
+        <VaultLogo class="mb-6 justify-center" />
 
         {/* Step indicators */}
         <div class="mb-8 flex items-center justify-center gap-2">
@@ -1093,7 +1086,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Step 0: Choose path ── */}
         {step.value === "choose" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 data-testid="wizard-welcome" class="mb-6 text-2xl font-bold text-fg">{props.mode === "add" ? "Add another identity" : "Welcome to Flowsta Vault"}</h2>
+            <h2 data-testid="wizard-welcome" class="mb-6 text-2xl font-bold text-brand">{props.mode === "add" ? "Add another identity" : "Welcome to Flowsta Vault"}</h2>
 
             <div class="flex flex-col gap-3">
               <GlassButton testId="wizard-create" onClick$={() => { error.value = ""; flow.value = "create"; step.value = "create-form"; }}>
@@ -1141,7 +1134,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── An identity that already exists: two ways in, same result ── */}
         {step.value === "existing" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="text-2xl font-bold text-fg">Set up this device</h2>
+            <h2 class="text-2xl font-bold text-brand">Set up this device</h2>
             <p class="mb-6 text-sm text-fg-2">with your Flowsta identity</p>
 
             <div class="flex flex-col gap-4">
@@ -1169,7 +1162,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {step.value === "pair-password" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">Choose a password for this Vault</h2>
+            <h2 class="mb-2 text-2xl font-bold text-brand">Choose a password for this Vault</h2>
             <p class="mb-4 text-sm text-fg-2">It unlocks your Vault on this device.</p>
 
             <div class="mb-4">
@@ -1211,7 +1204,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
 
         {step.value === "pair-code" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-3 text-2xl font-bold text-fg">Type this code on your other device</h2>
+            <h2 class="mb-3 text-2xl font-bold text-brand">Type this code on your other device</h2>
             <ol class="mb-6 list-decimal space-y-1 pl-5 text-sm text-fg">
               <li>Open Flowsta Vault on the device that already has your identity.</li>
               <li>Go to <span class="font-bold text-fg">Settings</span>, then the <span class="font-bold text-fg">Devices</span> tab.</li>
@@ -1251,7 +1244,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Create 1: Account details (B2/B3) ── */}
         {step.value === "create-form" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">Your details</h2>
+            <h2 class="mb-2 text-2xl font-bold text-brand">Your details</h2>
             <p class="mb-6 text-sm text-fg-2">
               Your keys are made on this device and never leave it. Flowsta
               receives only your public key and email.
@@ -1348,7 +1341,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Create 2: Recovery phrase (B4) ── */}
         {step.value === "create-phrase" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">{phraseSaved.value ? "Check your recovery phrase" : "Write down your recovery phrase"}</h2>
+            <h2 class="mb-2 text-2xl font-bold text-brand">{phraseSaved.value ? "Check your recovery phrase" : "Write down your recovery phrase"}</h2>
             <p class="mb-2 text-sm text-fg-2">
             These 24 words let you bring your identity to another device, or get it back on this device if it's deleted.
             </p>
@@ -1457,7 +1450,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Restore from phrase (B6) ── */}
         {step.value === "restore-phrase" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">{props.mode === "add" ? "Add an identity with its recovery phrase" : "Restore with your recovery phrase"}</h2>
+            <h2 class="mb-2 text-2xl font-bold text-brand">{props.mode === "add" ? "Add an identity with its recovery phrase" : "Restore with your recovery phrase"}</h2>
             <p class="mb-4 text-sm text-fg-2">
             Enter your 24 words. They set up your identity on this device; your username, records and signatures return from the network. Then choose a password for this Vault.
             </p>
@@ -1532,7 +1525,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Step 1: Sign In ── */}
         {step.value === "signin" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">
+            <h2 class="mb-2 text-2xl font-bold text-brand">
               Sign in to your flowsta.com account
               </h2>
               <p class="mb-6 text-sm text-fg-2">
@@ -1613,7 +1606,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Step 1b: 2FA ── */}
         {step.value === "twofa" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">
+            <h2 class="mb-2 text-2xl font-bold text-brand">
               Enter your 2FA code
               </h2>
             <p class="mb-6 text-sm text-fg-2">
@@ -1666,7 +1659,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Step 2a: No Recovery Phrase ── */}
         {step.value === "no-phrase" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">
+            <h2 class="mb-2 text-2xl font-bold text-brand">
               Set up a recovery phrase first
               </h2>
               <p class="mb-4 text-sm text-fg-2">
@@ -1711,7 +1704,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Step 2b: Recovery Phrase Entry ── */}
         {step.value === "phrase" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">
+            <h2 class="mb-2 text-2xl font-bold text-brand">
               Enter your recovery phrase
               </h2>
               <p class="mb-4 text-sm text-fg-2">
@@ -1774,7 +1767,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Upgrade offer: shown right after a custodial sign-in ── */}
         {step.value === "upgrade-offer" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">Move your account into this Vault</h2>
+            <h2 class="mb-2 text-2xl font-bold text-brand">Move your account into this Vault</h2>
             <p class="mb-4 text-sm text-fg-2">
             Today your keys and personal data live on Flowsta's servers. After the move they live here, and only you can unlock them.
             </p>
@@ -1828,7 +1821,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Upgrade: choose how to set up the recovery phrase ── */}
         {step.value === "migrate-choose" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">Do you have your recovery phrase?</h2>
+            <h2 class="mb-2 text-2xl font-bold text-brand">Do you have your recovery phrase?</h2>
             <p class="mb-6 text-sm text-fg-2">
               It becomes the only key to your account. {hasWebPhrase.value
               ? "Enter the one you saved, or create a new one."
@@ -1878,7 +1871,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Upgrade: enter the existing recovery phrase ── */}
         {step.value === "migrate-phrase" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">Enter your recovery phrase</h2>
+            <h2 class="mb-2 text-2xl font-bold text-brand">Enter your recovery phrase</h2>
             <p class="mb-4 text-sm text-fg-2">
             Your 24 words become the key to your account in this Vault. They are checked against your account before anything changes.
             </p>
@@ -1924,7 +1917,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Upgrade: new-phrase ceremony (no phrase yet / lost phrase) ── */}
         {step.value === "migrate-ceremony" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">{phraseSaved.value ? "Check your recovery phrase" : "Write down your new recovery phrase"}</h2>
+            <h2 class="mb-2 text-2xl font-bold text-brand">{phraseSaved.value ? "Check your recovery phrase" : "Write down your new recovery phrase"}</h2>
             <p class="mb-2 text-sm text-fg-2">
             These 24 words replace your old recovery phrase. They let you bring your identity to another device, or get it back on this device if it's deleted.
             </p>
@@ -2030,7 +2023,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {/* ── Upgrade: explicit consent before anything changes ── */}
         {step.value === "migrate-confirm" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
-            <h2 class="mb-2 text-2xl font-bold text-fg">Ready to move your account</h2>
+            <h2 class="mb-2 text-2xl font-bold text-brand">Ready to move your account</h2>
             <p class="mb-4 text-sm text-fg-2">
               Four steps, in order. Your account doesn't change until the
               last one succeeds:
@@ -2079,7 +2072,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                 <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
               </svg>
             </div>
-            <h2 class="mb-2 text-xl font-bold text-fg">This Vault Is Your Account Now</h2>
+            <h2 class="mb-2 text-xl font-bold text-brand">This Vault Is Your Account Now</h2>
             <p class="mb-3 text-sm text-fg-2">
               Your identity, data and sign-in all moved here.
               {usedPhraseDoor.value
@@ -2148,7 +2141,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
               </svg>
             </div>
-            <h2 class="mb-2 text-xl font-bold text-fg">Setting up your Vault...</h2>
+            <h2 class="mb-2 text-xl font-bold text-brand">Setting up your Vault...</h2>
             <p class="text-sm text-fg-2">{progressMessage.value}</p>
             {migrating.value && (
               <p class="mt-4 text-xs text-fg-2">
@@ -2167,7 +2160,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                 <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
               </svg>
             </div>
-            <h2 data-testid="wizard-done" class="mb-2 text-xl font-bold text-fg">Your Vault is ready</h2>
+            <h2 data-testid="wizard-done" class="mb-2 text-xl font-bold text-brand">Your Vault is ready</h2>
             <p class="mb-6 text-sm text-fg-2">
             Your identity lives on your own device, not on a server. Sign in to Flowsta apps and websites by approving here.
             </p>
