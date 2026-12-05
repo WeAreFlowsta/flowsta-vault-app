@@ -320,6 +320,221 @@ pub(crate) async fn keep(state: &Arc<AppState>, kept: &Kept) -> Result<(), Strin
     }
 }
 
+/// A template: blocks already arranged, to fill in a few fields.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Template {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
+    /// The role of whoever starts it, then the other party's.
+    pub roles: [&'static str; 2],
+    /// A first written clause to start from.
+    pub starts_with: &'static str,
+    /// Days of notice to end it; `None` for no ending block.
+    pub notice_days: Option<u32>,
+}
+
+pub(crate) const TEMPLATES: [Template; 5] = [
+    Template { id: "blank", name: "Blank", about: "Two parties and whatever you write.", roles: ["first_party", "second_party"], starts_with: "", notice_days: None },
+    Template {
+        id: "loan",
+        name: "A loan between friends",
+        about: "Who lends, who borrows, and how it is repaid. The Vault records the promise; it does not move or enforce money.",
+        roles: ["lender", "borrower"],
+        starts_with: "The lender lends the borrower [amount]. The borrower repays it by [date], in [how many] parts.",
+        notice_days: None,
+    },
+    Template {
+        id: "contractor",
+        name: "Work for a client",
+        about: "What is delivered, by when, and how either side can end it.",
+        roles: ["client", "contractor"],
+        starts_with: "The contractor delivers [what] by [date]. The client pays [amount] on delivery.",
+        notice_days: Some(14),
+    },
+    Template {
+        id: "confidentiality",
+        name: "Keeping something confidential",
+        about: "One side shares something; the other agrees to keep it to themselves.",
+        roles: ["discloser", "recipient"],
+        starts_with: "The recipient keeps what the discloser shares about [subject] to themselves, and uses it only for [purpose].",
+        notice_days: None,
+    },
+    Template {
+        id: "consent",
+        name: "Consent",
+        about: "One side agrees to something the other asks, and can take it back.",
+        roles: ["asking", "consenting"],
+        starts_with: "The consenting party agrees that the asking party may [what], until they say otherwise.",
+        notice_days: Some(0),
+    },
+];
+
+#[tauri::command]
+pub fn agreement_templates() -> Vec<Template> {
+    TEMPLATES.to_vec()
+}
+
+/// A draft from a template: this identity in the first role, the other
+/// party in the second (a place held open when their identity is not known
+/// yet), and the clause as typed.
+pub(crate) fn draft_from_template(template: &Template, me: &str, title: &str, other: &str, text: &str) -> Value {
+    let other = other.trim();
+    let other_party = if other.is_empty() { json!({ "open": "The other party" }) } else { json!(other) };
+    let (mine, theirs) = (template.roles[0], template.roles[1]);
+    let mut roles = serde_json::Map::new();
+    roles.insert(mine.to_string(), json!([me]));
+    roles.insert(theirs.to_string(), json!([other_party]));
+    let mut blocks = vec![json!({ "block": "parties", "roles": roles })];
+    if let Some(notice_days) = template.notice_days {
+        blocks.push(json!({ "block": "ending", "who": [mine, theirs], "notice_days": notice_days }));
+    }
+    let text = if text.trim().is_empty() { template.starts_with } else { text.trim() };
+    if !text.is_empty() {
+        blocks.push(json!({ "block": "clause", "text": text }));
+    }
+    let title = if title.trim().is_empty() { template.name } else { title.trim() };
+    let mut document = json!({ "format": format::FORMAT, "title": title, "blocks": blocks });
+    if template.notice_days.is_some() && !text.is_empty() {
+        document["if_words_and_rules_disagree"] = json!("words");
+    }
+    document
+}
+
+/// Starts a draft from a template and keeps it.
+#[tauri::command]
+pub async fn agreement_new(template: String, title: String, other: String, text: String, state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let me = me(&state).ok_or("Unlock your Vault first.")?;
+    let template = TEMPLATES.iter().find(|t| t.id == template).ok_or("There is no such template.")?;
+    let kept = Kept { key: new_draft_key(), draft: true, document: draft_from_template(template, &me, &title, &other, &text), signed: Vec::new(), came: Came::Here, sent_at: None };
+    keep(&state, &kept).await?;
+    Ok(kept.key)
+}
+
+/// A moment written as the format wants it, to the whole minute.
+fn moment_text(ms: u64) -> String {
+    // "2027-01-10 09:00 UTC" -> "2027-01-10T09:00:00Z"
+    let utc = format::utc_text(ms);
+    format!("{}T{}:00Z", &utc[..10], &utc[11..16])
+}
+
+/// How long an agreement can be signed for when its maker set no date.
+const OPEN_FOR_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// A draft made final: who made it, when, and until when it can be signed
+/// are filled in where the draft left them out. The document is then fixed,
+/// and its hash is what every signature is over.
+pub(crate) fn final_document(draft: &Value, maker: &str, now: u64) -> Result<(Value, format::Agreement), Vec<format::Problem>> {
+    let mut document = draft.clone();
+    if let Some(map) = document.as_object_mut() {
+        map.entry("made_by").or_insert_with(|| json!(maker));
+        map.entry("made_at").or_insert_with(|| json!(moment_text(now)));
+        map.entry("open_until").or_insert_with(|| json!(moment_text(now + OPEN_FOR_MS)));
+    }
+    let agreement = format::check(&document)?;
+    let mut problems = agreement.before_sending();
+    if agreement.made_by.as_deref() != Some(maker) {
+        problems.push(format::Problem { at: "made_by".into(), says: "names someone else. An agreement is sent by whoever made it.".into() });
+    }
+    if agreement.open_until.as_ref().is_some_and(|until| until.ms <= now) {
+        problems.push(format::Problem { at: "open_until".into(), says: "has already passed.".into() });
+    }
+    if problems.is_empty() { Ok((document, agreement)) } else { Err(problems) }
+}
+
+/// One record about an agreement, signed by this device for the identity
+/// `me`, and checked here as anyone else will check it: nothing is kept
+/// that another party's Vault would refuse.
+pub(crate) fn signed_record(
+    agreement: &format::Agreement,
+    act: format::Act,
+    me: &str,
+    at: u64,
+    stated_name: Option<String>,
+    note: Option<String>,
+    sign: &dyn Fn(&[u8]) -> Option<([u8; 32], Vec<u8>)>,
+    certificate: Option<flowsta_certificates::DeviceCertificate>,
+) -> Result<Value, String> {
+    let mut signed = format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username: None, stated_name, note, device_key: None, certificate: None, signature: Vec::new() };
+    let (device_key, signature) = sign(signed.statement(&agreement.hash).as_bytes()).ok_or("Unlock your Vault to sign.")?;
+    signed.signature = signature;
+    if format::did_key(me) != Some(device_key) {
+        signed.device_key = Some(device_key);
+        signed.certificate = Some(certificate.ok_or("This device has not finished registering with your identity yet. Try again in a minute.")?);
+    }
+    let record = signed.to_value();
+    format::check_signed(agreement, &record, &NoRecords)?;
+    Ok(record)
+}
+
+fn clean(text: Option<String>) -> Option<String> {
+    text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// Makes a draft final, with the maker's record that it is theirs, and
+/// signs it too when asked ("Sign and send"; without, "Send without signing
+/// yet"). The draft is replaced by the agreement, kept under its hash.
+/// Delivering it to the other parties is its own step.
+#[tauri::command]
+pub async fn agreement_make_final(key: String, sign: bool, stated_name: Option<String>, state: State<'_, Arc<AppState>>) -> Result<Result<String, Vec<ProblemOut>>, String> {
+    let me = me(&state).ok_or("Unlock your Vault first.")?;
+    let Some((draft, draft_action, _)) = find(&state, &key).await? else { return Err("This draft is no longer here.".into()) };
+    if !draft.draft {
+        return Err("This agreement was already sent.".into());
+    }
+    let now = now_ms();
+    let (document, agreement) = match final_document(&draft.document, &me, now) {
+        Ok(done) => done,
+        Err(problems) => return Ok(Err(problems_out(&problems))),
+    };
+    let certificate = crate::certificate::held(&state);
+    let signer = |message: &[u8]| crate::device_registry::sign_as_device(message);
+    let mut signed = vec![signed_record(&agreement, format::Act::Made, &me, now, None, None, &signer, certificate.clone())?];
+    if sign {
+        let blocking = agreement.before_signing();
+        if !blocking.is_empty() {
+            return Ok(Err(problems_out(&blocking)));
+        }
+        signed.push(signed_record(&agreement, format::Act::Sign, &me, now, clean(stated_name), None, &signer, certificate)?);
+    }
+    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now) };
+    keep(&state, &kept).await?;
+    crate::sealed::sealed_delete_inner(&state, &draft_action).await?;
+    Ok(Ok(kept.key))
+}
+
+/// Sign, decline, withdraw or end an agreement this identity holds. The
+/// record is added to the ones kept; the page reads the new state back.
+#[tauri::command]
+pub async fn agreement_act(key: String, act: String, stated_name: Option<String>, note: Option<String>, state: State<'_, Arc<AppState>>) -> Result<Row, String> {
+    let me = me(&state).ok_or("Unlock your Vault first.")?;
+    let act = format::Act::parse(&act).filter(|act| *act != format::Act::Made).ok_or("Not something that can be done to an agreement.")?;
+    let Some((mut kept, _, _)) = find(&state, &key).await? else { return Err("This agreement is no longer here.".into()) };
+    if kept.draft {
+        return Err("A draft is sent before anything else can be done with it.".into());
+    }
+    let agreement = format::check(&kept.document).map_err(|_| "This agreement no longer passes the check.".to_string())?;
+    let now = now_ms();
+    let standing = format::standing(&agreement, &checked(&agreement, &kept.signed), now, &no_team_rule).state;
+    let open = matches!(standing, format::State::Waiting | format::State::PartlySigned);
+    let in_force = matches!(standing, format::State::InForce | format::State::Ending);
+    let allowed = match act {
+        format::Act::Sign | format::Act::Decline | format::Act::Withdraw => open,
+        format::Act::End => in_force,
+        format::Act::Made => false,
+    };
+    if !allowed {
+        return Err(match act {
+            format::Act::End => "Only an agreement that is in force can be ended.".into(),
+            _ => "This agreement is no longer open.".to_string(),
+        });
+    }
+    let record = signed_record(&agreement, act, &me, now, clean(stated_name), clean(note), &|message| crate::device_registry::sign_as_device(message), crate::certificate::held(&state))?;
+    kept.signed.push(record);
+    keep(&state, &kept).await?;
+    Ok(row(&kept, now, Some(&me), now))
+}
+
 /// The list: what is waiting for this person first, then the newest.
 #[tauri::command]
 pub async fn agreements_list(state: State<'_, Arc<AppState>>) -> Result<Vec<Row>, String> {
@@ -517,6 +732,74 @@ mod tests {
         assert!(!checked.ok && checked.problems.len() >= 2);
         assert!(checked.to_give_back.starts_with("This is not yet a valid Flowsta agreement") && checked.to_give_back.contains("- title: "));
         assert!(kept_from_file("not json", "draft-9").is_err());
+    }
+
+    fn device(seed: [u8; 32]) -> impl Fn(&[u8]) -> Option<([u8; 32], Vec<u8>)> {
+        move |message| {
+            let key = SigningKey::from_bytes(&seed);
+            Some((key.verifying_key().to_bytes(), key.sign(message).to_bytes().to_vec()))
+        }
+    }
+
+    #[test]
+    fn a_draft_is_made_final_and_signed_by_this_device() {
+        let me = did(&ME);
+        let draft = json!({
+            "format": "flowsta.agreement.v1",
+            "title": "A loan between friends",
+            "blocks": [
+                { "block": "parties", "roles": { "lender": [did(&ME)], "borrower": [did(&DANA)] } },
+                { "block": "clause", "text": "The borrower repays 200 in four parts." }
+            ]
+        });
+        let (document, agreement) = final_document(&draft, &me, NOW).unwrap();
+        assert_eq!((document["made_by"].as_str(), document["made_at"].as_str(), document["open_until"].as_str()), (Some(me.as_str()), Some("2027-01-07T12:00:00Z"), Some("2027-02-06T12:00:00Z")));
+        // Someone else named as the maker, or a date already past, is said and nothing is made.
+        let mut theirs = draft.clone();
+        theirs["made_by"] = json!(did(&DANA));
+        assert!(final_document(&theirs, &me, NOW).unwrap_err()[0].says.contains("names someone else"));
+        let mut past = draft.clone();
+        past["made_at"] = json!("2026-01-01T00:00:00Z");
+        past["open_until"] = json!("2026-02-01T00:00:00Z");
+        assert!(final_document(&past, &me, NOW).unwrap_err()[0].says.contains("already passed"));
+
+        // A device signs with its certificate; the record is the one anyone checks.
+        const DEVICE: [u8; 32] = [7; 32];
+        let certificate = crate::certificate::issue(&ME, &DEVICE, "install-1", NOW - 1000, None);
+        let made = signed_record(&agreement, format::Act::Made, &me, NOW, None, None, &device(DEVICE), Some(certificate.clone())).unwrap();
+        let signed = signed_record(&agreement, format::Act::Sign, &me, NOW, Some("Sam Example".into()), None, &device(DEVICE), Some(certificate)).unwrap();
+        assert_eq!(signed["stated_name"], "Sam Example");
+        let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed: vec![made, signed], came: Came::Here, sent_at: Some(NOW) };
+        let r = row(&kept, NOW, Some(&me), NOW);
+        assert_eq!((r.state, r.waiting_for_me, r.made_by_me), ("partly_signed", false, true));
+
+        // With no certificate a device cannot sign; the identity's own key needs none.
+        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, &device(DEVICE), None).unwrap_err().contains("not finished registering"));
+        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, &device(ME), None).is_ok());
+        // Locked: nothing signs.
+        assert!(signed_record(&agreement, format::Act::Sign, &me, NOW, None, None, &|_| None, None).unwrap_err().contains("Unlock"));
+        // Not a party: refused here, before anything is kept.
+        let stranger = did(&[9; 32]);
+        assert!(signed_record(&agreement, format::Act::Sign, &stranger, NOW, None, None, &device([9; 32]), None).unwrap_err().contains("not a party"));
+    }
+
+    #[test]
+    fn every_template_makes_a_draft_that_passes_the_check() {
+        let me = did(&ME);
+        for template in &TEMPLATES {
+            // With the other party known: it can be made final and signed.
+            let draft = draft_from_template(template, &me, "", &did(&DANA), if template.id == "blank" { "We agree to meet on Fridays." } else { "" });
+            let (_, agreement) = final_document(&draft, &me, NOW).unwrap_or_else(|p| panic!("{}: {:?}", template.id, p));
+            assert!(agreement.before_signing().is_empty(), "{}", template.id);
+            assert_eq!(agreement.title, template.name);
+            // With nobody named yet: a draft with a place held open.
+            let open = draft_from_template(template, &me, "Mine", "  ", "");
+            let agreement = format::check(&open).unwrap_or_else(|p| panic!("{}: {:?}", template.id, p));
+            assert!(agreement.before_signing().iter().any(|p| p.says.contains("held open")), "{}", template.id);
+        }
+        // What is typed as the other party is checked like any identity.
+        let wrong = draft_from_template(&TEMPLATES[0], &me, "", "@dana", "x");
+        assert!(format::check(&wrong).unwrap_err()[0].says.contains("must be a Flowsta identity"));
     }
 
     #[test]

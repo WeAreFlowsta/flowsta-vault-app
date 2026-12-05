@@ -40,7 +40,35 @@ export interface CheckedText {
   to_give_back: string;
   hash: string | null;
   title: string | null;
+  summary: Summary | null;
   before_sending: Problem[];
+}
+
+/** The Vault's own summary of an agreement, and the author's words kept apart. */
+export interface Summary {
+  which_wins: string[];
+  enforced: string[];
+  ais: string[];
+  public: string;
+  written: { heading: string | null; text: string }[];
+  attachments: { name: string; sha256: string }[];
+  notes: string[];
+}
+
+export interface Detail {
+  row: AgreementRow;
+  document: unknown;
+  checked: CheckedText;
+  came: "here" | "program" | "file" | "delivered";
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  about: string;
+  roles: [string, string];
+  starts_with: string;
+  notice_days: number | null;
 }
 
 export interface Brought {

@@ -1,0 +1,145 @@
+/**
+ * Starting an agreement: pick a template, name the other party (or leave
+ * their place open), and write the first clause. It opens as a draft.
+ */
+import {
+  $,
+  component$,
+  useSignal,
+  useVisibleTask$,
+  type QRL,
+} from "@builder.io/qwik";
+import { invoke } from "@tauri-apps/api/core";
+import { Alert } from "~/components/ui/Alert";
+import { Button } from "~/components/ui/Button";
+import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Field } from "~/components/ui/Field";
+import type { Template } from "~/lib/agreements";
+
+export const NewAgreement = component$<{
+  onCancel$: QRL<() => void>;
+  onMade$: QRL<(key: string) => void>;
+}>(({ onCancel$, onMade$ }) => {
+  const templates = useSignal<Template[]>([]);
+  const chosen = useSignal("blank");
+  const title = useSignal("");
+  const other = useSignal("");
+  const text = useSignal("");
+  const busy = useSignal(false);
+  const failed = useSignal<string | null>(null);
+
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(async () => {
+    templates.value = await invoke<Template[]>("agreement_templates").catch(
+      () => [],
+    );
+  });
+
+  const choose = $((t: Template) => {
+    chosen.value = t.id;
+    text.value = t.starts_with;
+  });
+
+  const make = $(async () => {
+    busy.value = true;
+    failed.value = null;
+    try {
+      await onMade$(
+        await invoke<string>("agreement_new", {
+          template: chosen.value,
+          title: title.value,
+          other: other.value,
+          text: text.value,
+        }),
+      );
+    } catch (e) {
+      failed.value = String(e);
+    }
+    busy.value = false;
+  });
+
+  return (
+    <div class="flex flex-col gap-5" data-testid="agreement-new">
+      <div class="flex flex-col gap-1.5">
+        <h1 class="text-[32px] font-extrabold leading-tight text-fg">
+          New agreement
+        </h1>
+        <p class="text-[15px] text-fg-2">
+          It opens as a draft. Nothing is sent until you send it.
+        </p>
+      </div>
+      {failed.value && (
+        <Alert tone="warn" title="The draft could not be made">
+          {failed.value}
+        </Alert>
+      )}
+      <Card>
+        <SectionLabel>Start from</SectionLabel>
+        <div class="grid gap-2.5 sm:grid-cols-2">
+          {templates.value.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              class="v-focus rounded-[18px] text-left"
+              onClick$={() => choose(t)}
+              data-testid={`agreement-template-${t.id}`}
+              aria-pressed={chosen.value === t.id}
+            >
+              <Inset selected={chosen.value === t.id} class="h-full">
+                <div class="flex flex-col gap-0.5">
+                  <span class="text-[15px] font-bold text-fg">{t.name}</span>
+                  <span class="text-[13px] text-fg-2">{t.about}</span>
+                </div>
+              </Inset>
+            </button>
+          ))}
+        </div>
+      </Card>
+      <Card>
+        <Field
+          label="Title"
+          value={title.value}
+          onInput$={(v) => (title.value = v)}
+          data-testid="agreement-new-title"
+        />
+        <Field
+          label="The other party's identity (leave empty if they have none yet)"
+          value={other.value}
+          mono
+          placeholder="did:flowsta:..."
+          onInput$={(v) => (other.value = v)}
+          data-testid="agreement-new-other"
+        />
+        <label class="flex flex-col gap-1.5">
+          <span class="text-[13px] font-bold text-fg-2">
+            What you are agreeing
+          </span>
+          <textarea
+            rows={6}
+            value={text.value}
+            onInput$={(_, el) => (text.value = el.value)}
+            data-testid="agreement-new-text"
+            class="v-focus w-full rounded-[18px] border border-control-line bg-field px-[18px] py-3 text-base text-fg placeholder:text-fg-2"
+          />
+        </label>
+        <div class="flex flex-wrap justify-end gap-2.5">
+          <Button
+            disabled={busy.value}
+            onClick$={onCancel$}
+            data-testid="agreement-new-cancel"
+          >
+            Cancel
+          </Button>
+          <Button
+            kind="primary"
+            disabled={busy.value}
+            onClick$={make}
+            data-testid="agreement-new-make"
+          >
+            Make the draft
+          </Button>
+        </div>
+      </Card>
+    </div>
+  );
+});

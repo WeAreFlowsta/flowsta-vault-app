@@ -1,0 +1,382 @@
+/**
+ * One agreement, read on a full page. Two parts that are never mixed: what
+ * the Vault enforces, in the Vault's own words (written from the document's
+ * blocks by the checker), and what the author wrote. Which of the two wins
+ * comes first. Below them, what this person can do with it now.
+ */
+import { $, component$, useSignal, type QRL } from "@builder.io/qwik";
+import { invoke } from "@tauri-apps/api/core";
+import { Alert } from "~/components/ui/Alert";
+import { Button } from "~/components/ui/Button";
+import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { CopyButton } from "~/components/ui/CopyButton";
+import { Field } from "~/components/ui/Field";
+import { StateMark } from "~/components/ui/StateMark";
+import { stateOf, type Detail, type Problem } from "~/lib/agreements";
+
+const PARTY_STATE = {
+  waiting: "Waiting",
+  signed: "Signed",
+  declined: "Declined",
+  held_open: "Not named yet",
+} as const;
+const PARTY_MARK = {
+  waiting: "wait",
+  signed: "ok",
+  declined: "off",
+  held_open: "warn",
+} as const;
+
+const short = (who: string) => {
+  const key = who.replace("did:flowsta:", "");
+  return key.length <= 16 ? key : `${key.slice(0, 9)}...${key.slice(-6)}`;
+};
+
+export const Reading = component$<{
+  detail: Detail;
+  now: number;
+  onBack$: QRL<() => void>;
+  onChanged$: QRL<(key: string | null) => void>;
+}>(({ detail, now, onBack$, onChanged$ }) => {
+  const busy = useSignal(false);
+  const failed = useSignal<string | null>(null);
+  const missing = useSignal<Problem[]>([]);
+  const statedName = useSignal("");
+  const { row, checked } = detail;
+  const state = stateOf(row, now);
+  const summary = checked.summary;
+  const me = row.parties.find((p) => p.is_me);
+  const open = row.state === "waiting" || row.state === "partly_signed";
+  const heldOpen = row.parties.some((p) => p.state === "held_open");
+
+  const run = $(async (work: () => Promise<string | null>) => {
+    busy.value = true;
+    failed.value = null;
+    missing.value = [];
+    try {
+      await onChanged$(await work());
+    } catch (e) {
+      failed.value = String(e);
+    }
+    busy.value = false;
+  });
+
+  const makeFinal = $((sign: boolean) =>
+    run(async () => {
+      const done = await invoke<{ Ok?: string; Err?: Problem[] }>(
+        "agreement_make_final",
+        { key: row.key, sign, statedName: statedName.value || null },
+      );
+      if (done.Err) {
+        missing.value = done.Err;
+        return row.key;
+      }
+      return done.Ok ?? row.key;
+    }),
+  );
+  const act = $((what: "sign" | "decline" | "withdraw" | "end") =>
+    run(async () => {
+      await invoke("agreement_act", {
+        key: row.key,
+        act: what,
+        statedName: what === "sign" ? statedName.value || null : null,
+        note: null,
+      });
+      return row.key;
+    }),
+  );
+  const deleteDraft = $(() =>
+    run(async () => {
+      await invoke("agreement_delete_draft", { key: row.key });
+      return null;
+    }),
+  );
+
+  return (
+    <div class="flex flex-col gap-5" data-testid="agreement-reading">
+      <div class="flex flex-col gap-2">
+        <div>
+          <Button
+            kind="quiet"
+            onClick$={onBack$}
+            data-testid="agreement-back"
+            class="-ml-3"
+          >
+            All agreements
+          </Button>
+        </div>
+        <div class="flex flex-wrap items-start justify-between gap-4">
+          <h1 class="min-w-0 break-words text-[32px] font-extrabold leading-tight text-fg">
+            {row.title}
+          </h1>
+          <StateMark mark={state.mark} class="mt-3">
+            {state.label}
+          </StateMark>
+        </div>
+        <p class="text-[15px] text-fg-2">
+          {row.made_by_me
+            ? "Titled by you."
+            : "Titled by its author, not by the Vault."}
+          {row.written_by_program
+            ? " Written by a program: read the summary below."
+            : ""}
+        </p>
+      </div>
+
+      {failed.value && (
+        <Alert
+          tone="warn"
+          title="That did not work"
+          data-testid="agreement-failed"
+        >
+          {failed.value}
+        </Alert>
+      )}
+
+      {!checked.ok && (
+        <Alert
+          tone="warn"
+          title="This draft is not a valid agreement yet"
+          data-testid="agreement-problems"
+        >
+          <ul class="flex list-disc flex-col gap-1 pl-5">
+            {checked.problems.map((p) => (
+              <li key={p.at + p.says}>
+                {p.at ? (
+                  <span class="font-mono text-[13px]">{p.at}</span>
+                ) : null}{" "}
+                {p.says}
+              </li>
+            ))}
+          </ul>
+          <div class="mt-3">
+            <CopyButton
+              text={checked.to_give_back}
+              label="Copy this to give back to whoever wrote it"
+            />
+          </div>
+        </Alert>
+      )}
+
+      {summary && summary.which_wins.length > 0 && (
+        <Alert
+          tone="info"
+          title={summary.which_wins[0]}
+          data-testid="agreement-which-wins"
+        >
+          {summary.which_wins.slice(1).join(" ")}
+        </Alert>
+      )}
+
+      {row.parties.length > 0 && (
+        <Card data-testid="agreement-parties">
+          <SectionLabel>Who is agreeing</SectionLabel>
+          <div class="flex flex-col gap-2.5">
+            {row.parties.map((p) => (
+              <Inset key={p.role + p.who} selected={p.is_me}>
+                <div class="flex items-center justify-between gap-4">
+                  <div class="flex min-w-0 flex-col gap-0.5">
+                    <span class="truncate text-[15px] font-bold text-fg">
+                      {p.is_me
+                        ? "You"
+                        : p.kind === "open"
+                          ? p.who
+                          : p.kind === "team"
+                            ? `A team (${p.who.slice(0, 8)})`
+                            : short(p.who)}
+                    </span>
+                    <span class="truncate text-[13px] text-fg-2">
+                      {p.role.replace(/_/g, " ")}
+                    </span>
+                  </div>
+                  <StateMark mark={PARTY_MARK[p.state]}>
+                    {PARTY_STATE[p.state]}
+                  </StateMark>
+                </div>
+              </Inset>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {summary && (
+        <Card data-testid="agreement-enforced">
+          <SectionLabel>What the Vault enforces</SectionLabel>
+          <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
+            {summary.enforced.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          {summary.ais.length > 0 && (
+            <>
+              <SectionLabel>AIs named in it</SectionLabel>
+              <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
+                {summary.ais.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          <SectionLabel>How public it is</SectionLabel>
+          <p class="text-[15px] text-fg">{summary.public}</p>
+        </Card>
+      )}
+
+      {summary &&
+        (summary.written.length > 0 || summary.attachments.length > 0) && (
+          <Card data-testid="agreement-written">
+            <SectionLabel>What the author wrote</SectionLabel>
+            {summary.written.map((w, i) => (
+              <div key={i} class="flex flex-col gap-1">
+                {w.heading && (
+                  <span class="text-[15px] font-bold text-fg">{w.heading}</span>
+                )}
+                <p class="whitespace-pre-wrap break-words text-[15px] text-fg">
+                  {w.text}
+                </p>
+              </div>
+            ))}
+            {summary.attachments.length > 0 && (
+              <>
+                <SectionLabel>Attached files</SectionLabel>
+                {summary.attachments.map((a) => (
+                  <div key={a.name} class="flex flex-col">
+                    <span class="text-[15px] font-bold text-fg">{a.name}</span>
+                    <span class="break-all font-mono text-[12px] text-fg-2">
+                      {a.sha256}
+                    </span>
+                  </div>
+                ))}
+              </>
+            )}
+          </Card>
+        )}
+
+      {summary && summary.notes.length > 0 && (
+        <Alert
+          tone="info"
+          title="About this document"
+          data-testid="agreement-notes"
+        >
+          {summary.notes.join(" ")}
+        </Alert>
+      )}
+
+      {missing.value.length > 0 && (
+        <Alert
+          tone="warn"
+          title="Not ready yet"
+          data-testid="agreement-missing"
+        >
+          <ul class="flex list-disc flex-col gap-1 pl-5">
+            {missing.value.map((p) => (
+              <li key={p.at + p.says}>
+                {p.at} {p.says}
+              </li>
+            ))}
+          </ul>
+        </Alert>
+      )}
+
+      {row.state === "draft" && (
+        <Card data-testid="agreement-draft-actions">
+          {checked.ok && !heldOpen && (
+            <Field
+              label="Your name as you state it (optional)"
+              value={statedName.value}
+              onInput$={(v) => (statedName.value = v)}
+              autocomplete="name"
+              data-testid="agreement-stated-name"
+            />
+          )}
+          {heldOpen && (
+            <p class="text-sm text-fg-2">
+              A party is not named yet. You can send it now; nobody's signature
+              counts until they are named and you have approved that version.
+            </p>
+          )}
+          <div class="flex flex-wrap justify-end gap-2.5">
+            <Button
+              kind="quiet"
+              disabled={busy.value}
+              onClick$={deleteDraft}
+              data-testid="agreement-delete-draft"
+            >
+              Delete draft
+            </Button>
+            <Button
+              disabled={busy.value || !checked.ok}
+              onClick$={() => makeFinal(false)}
+              data-testid="agreement-send-unsigned"
+            >
+              Send without signing yet
+            </Button>
+            <Button
+              kind="primary"
+              disabled={busy.value || !checked.ok || heldOpen}
+              onClick$={() => makeFinal(true)}
+              data-testid="agreement-sign-and-send"
+            >
+              Sign and send
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {open && me?.state === "waiting" && (
+        <Card data-testid="agreement-sign-actions">
+          <Field
+            label="Your name as you state it (optional)"
+            value={statedName.value}
+            onInput$={(v) => (statedName.value = v)}
+            autocomplete="name"
+            data-testid="agreement-stated-name"
+          />
+          <div class="flex flex-wrap justify-end gap-2.5">
+            <Button
+              disabled={busy.value}
+              onClick$={() => act("decline")}
+              data-testid="agreement-decline"
+            >
+              Decline
+            </Button>
+            <Button
+              kind="primary"
+              disabled={busy.value || heldOpen}
+              onClick$={() => act("sign")}
+              data-testid="agreement-sign"
+            >
+              Sign
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {open && row.made_by_me && (
+        <div class="flex justify-end">
+          <Button
+            kind="quiet"
+            disabled={busy.value}
+            onClick$={() => act("withdraw")}
+            data-testid="agreement-withdraw"
+          >
+            Withdraw this agreement
+          </Button>
+        </div>
+      )}
+
+      {row.state === "in_force" && me && (
+        <div class="flex justify-end">
+          <Button
+            kind="quiet"
+            disabled={busy.value}
+            onClick$={() => act("end")}
+            data-testid="agreement-end"
+          >
+            End this agreement
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+});

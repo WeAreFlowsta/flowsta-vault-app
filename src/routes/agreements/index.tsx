@@ -1,4 +1,10 @@
-import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
+import {
+  $,
+  component$,
+  useSignal,
+  useVisibleTask$,
+  type QRL,
+} from "@builder.io/qwik";
 import type { DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
@@ -6,11 +12,14 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { StateMark } from "~/components/ui/StateMark";
+import { NewAgreement } from "~/components/agreements/NewAgreement";
+import { Reading } from "~/components/agreements/Reading";
 import {
   detailOf,
   stateOf,
   type AgreementRow,
   type Brought,
+  type Detail,
 } from "~/lib/agreements";
 
 /**
@@ -24,6 +33,8 @@ export default component$(() => {
   const failed = useSignal<string | null>(null);
   const brought = useSignal<Brought | null>(null);
   const now = useSignal(0);
+  const reading = useSignal<Detail | null>(null);
+  const making = useSignal(false);
 
   const load = $(async () => {
     try {
@@ -55,6 +66,39 @@ export default component$(() => {
     await load();
   });
 
+  const open = $(async (key: string | null) => {
+    making.value = false;
+    brought.value = null;
+    try {
+      reading.value = key
+        ? await invoke<Detail | null>("agreement_open", { key })
+        : null;
+    } catch (e) {
+      failed.value = String(e);
+      reading.value = null;
+    }
+    await load();
+  });
+
+  if (making.value)
+    return (
+      <NewAgreement onCancel$={() => (making.value = false)} onMade$={open} />
+    );
+  if (reading.value)
+    return (
+      <Reading
+        key={
+          reading.value.row.key +
+          reading.value.row.state +
+          reading.value.row.updated_at
+        }
+        detail={reading.value}
+        now={now.value}
+        onBack$={() => open(null)}
+        onChanged$={open}
+      />
+    );
+
   const waiting = rows.value.filter((r) => r.waiting_for_me);
   const rest = rows.value.filter((r) => !r.waiting_for_me);
 
@@ -85,6 +129,13 @@ export default component$(() => {
             onClick$={() => document.getElementById("agreement-file")?.click()}
           >
             Open a file
+          </Button>
+          <Button
+            kind="primary"
+            data-testid="agreement-new-open"
+            onClick$={() => (making.value = true)}
+          >
+            New agreement
           </Button>
         </div>
       </div>
@@ -149,7 +200,12 @@ export default component$(() => {
               <SectionLabel>Waiting for you</SectionLabel>
               <div class="flex flex-col gap-2.5">
                 {waiting.map((row) => (
-                  <Row key={row.key} row={row} now={now.value} />
+                  <Row
+                    key={row.key}
+                    row={row}
+                    now={now.value}
+                    onOpen$={() => open(row.key)}
+                  />
                 ))}
               </div>
             </Card>
@@ -161,7 +217,12 @@ export default component$(() => {
               )}
               <div class="flex flex-col gap-2.5">
                 {rest.map((row) => (
-                  <Row key={row.key} row={row} now={now.value} />
+                  <Row
+                    key={row.key}
+                    row={row}
+                    now={now.value}
+                    onOpen$={() => open(row.key)}
+                  />
                 ))}
               </div>
             </Card>
@@ -172,23 +233,34 @@ export default component$(() => {
   );
 });
 
-const Row = component$<{ row: AgreementRow; now: number }>(({ row, now }) => {
+const Row = component$<{
+  row: AgreementRow;
+  now: number;
+  onOpen$: QRL<() => void>;
+}>(({ row, now, onOpen$ }) => {
   const state = stateOf(row, now);
   return (
-    <Inset data-testid="agreement-row">
-      <div class="flex items-center justify-between gap-4">
-        <div class="flex min-w-0 flex-col gap-0.5">
-          <span class="truncate text-[15px] font-bold text-fg">
-            {row.title}
-          </span>
-          <span class="truncate text-[13px] text-fg-2">
-            {detailOf(row, now)}
-            {row.written_by_program ? " · written by a program" : ""}
-          </span>
+    <button
+      type="button"
+      class="v-focus rounded-[18px] text-left"
+      onClick$={onOpen$}
+      data-testid="agreement-row"
+    >
+      <Inset>
+        <div class="flex items-center justify-between gap-4">
+          <div class="flex min-w-0 flex-col gap-0.5">
+            <span class="truncate text-[15px] font-bold text-fg">
+              {row.title}
+            </span>
+            <span class="truncate text-[13px] text-fg-2">
+              {detailOf(row, now)}
+              {row.written_by_program ? " · written by a program" : ""}
+            </span>
+          </div>
+          <StateMark mark={state.mark}>{state.label}</StateMark>
         </div>
-        <StateMark mark={state.mark}>{state.label}</StateMark>
-      </div>
-    </Inset>
+      </Inset>
+    </button>
   );
 });
 
