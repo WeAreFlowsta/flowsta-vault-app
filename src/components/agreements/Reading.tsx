@@ -355,10 +355,11 @@ export const Reading = component$<{
                           ? p.who
                           : p.kind === "team"
                             ? `A team (${p.who.slice(0, 8)})`
-                            : short(p.who)}
+                            : (p.name ?? short(p.who))}
                     </span>
                     <span class="truncate text-[13px] text-fg-2">
                       {p.role.replace(/_/g, " ")}
+                      {p.name && !p.is_me ? ` · ${short(p.who)}` : ""}
                       {p.delivery ? ` · ${DELIVERY[p.delivery]}` : ""}
                     </span>
                   </div>

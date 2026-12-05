@@ -8,6 +8,8 @@ export interface PartyRow {
   role: string;
   kind: "person" | "team" | "open";
   who: string;
+  /** "@username" for a person, when this Vault found one or their record gives one. */
+  name: string | null;
   state: "waiting" | "signed" | "declined" | "held_open";
   is_me: boolean;
   /** For another person, once there is something of mine to deliver to them. */

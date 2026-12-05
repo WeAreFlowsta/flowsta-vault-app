@@ -140,6 +140,9 @@ pub struct PartyRow {
     pub kind: &'static str,
     /// The identity, the team's id, or the label of a place held open.
     pub who: String,
+    /// For a person: "@username", from this Vault's own lookup of them, or
+    /// else the name their own signed record gives. `None` when neither.
+    pub name: Option<String>,
     /// "waiting", "signed", "declined" or "held_open".
     pub state: &'static str,
     pub is_me: bool,
@@ -324,7 +327,8 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
             }
         }
     };
-    let standing = format::standing(&agreement, &checked(&agreement, &kept.signed), now, &no_team_rule);
+    let records = checked(&agreement, &kept.signed);
+    let standing = format::standing(&agreement, &records, now, &no_team_rule);
     let delivery: Vec<(String, &'static str)> = match me {
         Some(me) if own_records(kept, me) > 0 => others(&agreement, me).into_iter().map(|to| {
             let state = match kept.sent.iter().find(|sent| sent.to == to) {
@@ -352,6 +356,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 kind,
                 is_me: kind == "person" && me == Some(who.as_str()),
                 delivery: delivery.iter().find(|(to, _)| *to == who).map(|(_, state)| *state),
+                name: if kind == "person" { records.iter().filter(|c| c.signed.signer == who).find_map(|c| c.signed.username.as_ref()).map(|name| format!("@{name}")) } else { None },
                 who,
                 state: match state {
                     format::PartyState::Waiting => "waiting",
@@ -797,12 +802,23 @@ pub async fn agreement_suggest_change(key: String, state: State<'_, Arc<AppState
     Ok(draft.key)
 }
 
+/// Names this Vault found by looking a person up come before the name a
+/// record gives: the lookup was this Vault's own, the record's is a claim.
+pub(crate) fn name_parties(rows: &mut [Row], found: &std::collections::HashMap<String, String>) {
+    for party in rows.iter_mut().flat_map(|row| row.parties.iter_mut()).filter(|party| party.kind == "person") {
+        if let Some(name) = found.get(&party.who) {
+            party.name = Some(format!("@{name}"));
+        }
+    }
+}
+
 /// The list: what is waiting for this person first, then the newest.
 #[tauri::command]
 pub async fn agreements_list(state: State<'_, Arc<AppState>>) -> Result<Vec<Row>, String> {
     let (me, now) = (me(&state), now_ms());
     let mut rows: Vec<Row> = all(&state).await?.iter().map(|(kept, _, updated_at)| row(kept, *updated_at, me.as_deref(), now)).collect();
     link_versions(&mut rows);
+    name_parties(&mut rows, &crate::delivery::found_names(&state.identity_root()));
     // Every version of one agreement is one row: the newest this identity holds.
     rows.retain(|row| row.newer.is_none());
     rows.sort_by(|a, b| b.waiting_for_me.cmp(&a.waiting_for_me).then(b.updated_at.cmp(&a.updated_at)));
@@ -864,6 +880,7 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
     let held = all(&state).await?;
     let mut rows: Vec<Row> = held.iter().map(|(kept, _, updated_at)| row(kept, *updated_at, me.as_deref(), now)).collect();
     link_versions(&mut rows);
+    name_parties(&mut rows, &crate::delivery::found_names(&state.identity_root()));
     let Some(this) = rows.into_iter().find(|row| row.key == kept.key) else { return Ok(None) };
     let before = this.replaces.as_ref().and_then(|hash| held.iter().find(|(kept, _, _)| !kept.draft && kept.key == *hash)).map(|(kept, _, _)| kept.document.clone());
     let _ = updated_at;
@@ -1093,6 +1110,30 @@ mod tests {
         forged["at"] = json!(NOW - 400);
         let with_forged = row(&kept(vec![sign(&ME, format::Act::Sign, NOW - 1000), forged]), 5, Some(&me), NOW);
         assert_eq!(with_forged.state, "partly_signed");
+    }
+
+    #[test]
+    fn a_party_is_named_by_this_vaults_lookup_first_then_by_their_own_record() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        let named = |name: &str| {
+            let hash = format::check(&document()).unwrap().hash;
+            let mut signed = format::Signed { act: format::Act::Sign, party: dana.clone(), signer: dana.clone(), at: NOW - 500, username: Some(name.into()), stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+            signed.signature = SigningKey::from_bytes(&DANA).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
+            signed.to_value()
+        };
+        let name_of = |row: &Row| row.parties.iter().find(|p| p.who == dana).and_then(|p| p.name.clone());
+        // Nobody has said: no name, and the page falls back to the short identity.
+        assert_eq!(name_of(&row(&kept(vec![]), 5, Some(&me), NOW)), None);
+        // Her own signed record gives one.
+        let mut rows = vec![row(&kept(vec![named("dana")]), 5, Some(&me), NOW)];
+        assert_eq!(name_of(&rows[0]).as_deref(), Some("@dana"));
+        // A name changed after signing is not her record: nothing is shown from it.
+        let mut changed = named("dana");
+        changed["username"] = json!("acme");
+        assert_eq!(name_of(&row(&kept(vec![changed]), 5, Some(&me), NOW)), None);
+        // What this Vault found by looking her up comes first.
+        name_parties(&mut rows, &[(dana.clone(), "dana.k".to_string())].into_iter().collect());
+        assert_eq!(name_of(&rows[0]).as_deref(), Some("@dana.k"));
     }
 
     #[test]

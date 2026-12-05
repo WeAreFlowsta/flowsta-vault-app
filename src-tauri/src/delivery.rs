@@ -453,6 +453,36 @@ pub struct Person {
     pub is_me: bool,
 }
 
+/// The usernames this Vault has found by looking people up, by identity.
+/// Public facts, kept so a party is named before they have signed anything.
+fn found_path(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("people_found.json")
+}
+
+pub(crate) fn found_names(root: &std::path::Path) -> std::collections::HashMap<String, String> {
+    std::fs::read_to_string(found_path(root)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// Keeps the newest 500; a lookup that fails to be kept changes nothing else.
+pub(crate) fn remember_found(root: &std::path::Path, did: &str, username: &str) {
+    if username.is_empty() || username.chars().count() > 64 {
+        return;
+    }
+    let mut names = found_names(root);
+    if names.get(did).map(String::as_str) == Some(username) {
+        return;
+    }
+    if names.len() >= 500 && !names.contains_key(did) {
+        if let Some(first) = names.keys().next().cloned() {
+            names.remove(&first);
+        }
+    }
+    names.insert(did.to_string(), username.to_string());
+    if let Ok(text) = serde_json::to_string(&names) {
+        let _ = std::fs::write(found_path(root), text);
+    }
+}
+
 /// Finds a person by username or identity. `None` when nobody answers to it.
 #[tauri::command]
 pub async fn find_person(who: String, state: State<'_, Arc<AppState>>) -> Result<Option<Person>, String> {
@@ -473,6 +503,9 @@ pub async fn find_person(who: String, state: State<'_, Arc<AppState>>) -> Result
     let mut person: Person = resp.json().await.map_err(|_| "They could not be looked up just now.".to_string())?;
     if format::did_key(&person.did).is_none() {
         return Err("They could not be looked up just now.".into());
+    }
+    if let Some(username) = person.username.as_deref() {
+        remember_found(&state.identity_root(), &person.did, username);
     }
     if let Some(me) = agreements::me(&state) {
         let held: Vec<Kept> = agreements::all(&state).await?.into_iter().map(|(kept, _, _)| kept).collect();
