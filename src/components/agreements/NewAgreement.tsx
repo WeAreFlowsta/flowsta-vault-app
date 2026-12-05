@@ -14,7 +14,7 @@ import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
-import type { Template } from "~/lib/agreements";
+import { shortDid, type Person, type Template } from "~/lib/agreements";
 
 export const NewAgreement = component$<{
   onCancel$: QRL<() => void>;
@@ -24,6 +24,7 @@ export const NewAgreement = component$<{
   const chosen = useSignal("blank");
   const title = useSignal("");
   const other = useSignal("");
+  const person = useSignal<Person | null>(null);
   const text = useSignal("");
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
@@ -40,18 +41,56 @@ export const NewAgreement = component$<{
     text.value = t.starts_with;
   });
 
+  // The other person, from a username or an identity. A pasted identity
+  // stands by itself when Flowsta cannot be reached.
+  const find = $(async (): Promise<string | null> => {
+    const typed = other.value.trim();
+    if (!typed) return "";
+    if (person.value && typed === (person.value.username ?? person.value.did))
+      return person.value.did;
+    const pasted = typed.startsWith("did:flowsta:");
+    try {
+      const found = await invoke<Person | null>("find_person", { who: typed });
+      if (found?.is_me) {
+        failed.value = "That is you. Name the other person.";
+        return null;
+      }
+      person.value = found;
+      if (found) {
+        other.value = found.username ?? found.did;
+        return found.did;
+      }
+      if (pasted) return typed;
+      failed.value = `Nobody has the username ${typed.replace(/^@/, "")}.`;
+      return null;
+    } catch (e) {
+      if (pasted) return typed;
+      failed.value = String(e);
+      return null;
+    }
+  });
+
+  const look = $(async () => {
+    busy.value = true;
+    failed.value = null;
+    await find();
+    busy.value = false;
+  });
+
   const make = $(async () => {
     busy.value = true;
     failed.value = null;
     try {
-      await onMade$(
-        await invoke<string>("agreement_new", {
-          template: chosen.value,
-          title: title.value,
-          other: other.value,
-          text: text.value,
-        }),
-      );
+      const did = await find();
+      if (did !== null)
+        await onMade$(
+          await invoke<string>("agreement_new", {
+            template: chosen.value,
+            title: title.value,
+            other: did,
+            text: text.value,
+          }),
+        );
     } catch (e) {
       failed.value = String(e);
     }
@@ -102,14 +141,64 @@ export const NewAgreement = component$<{
           onInput$={(v) => (title.value = v)}
           data-testid="agreement-new-title"
         />
-        <Field
-          label="The other party's identity (leave empty if they have none yet)"
-          value={other.value}
-          mono
-          placeholder="did:flowsta:..."
-          onInput$={(v) => (other.value = v)}
-          data-testid="agreement-new-other"
-        />
+        <div class="flex flex-wrap items-end gap-2.5">
+          <div class="min-w-0 flex-1">
+            <Field
+              label="The other person: their username or identity (leave empty if they have none yet)"
+              value={other.value}
+              placeholder="username or did:flowsta:..."
+              onInput$={(v) => {
+                other.value = v;
+                person.value = null;
+              }}
+              data-testid="agreement-new-other"
+            />
+          </div>
+          <Button
+            disabled={busy.value || !other.value.trim()}
+            onClick$={look}
+            data-testid="agreement-new-find"
+          >
+            Find
+          </Button>
+        </div>
+        {person.value && (
+          <Inset data-testid="agreement-new-person">
+            <div class="flex items-center gap-3.5">
+              {person.value.profile_picture && (
+                <img
+                  src={person.value.profile_picture}
+                  width={44}
+                  height={44}
+                  alt=""
+                  class="h-11 w-11 shrink-0 rounded-full"
+                />
+              )}
+              <div class="flex min-w-0 flex-col gap-0.5">
+                <span class="truncate text-[15px] font-bold text-fg">
+                  {person.value.display_name ??
+                    (person.value.username
+                      ? `@${person.value.username}`
+                      : shortDid(person.value.did))}
+                </span>
+                <span class="truncate text-[13px] text-fg-2">
+                  {person.value.display_name && person.value.username
+                    ? `@${person.value.username} · `
+                    : ""}
+                  {shortDid(person.value.did)}
+                </span>
+                <span class="text-[13px] text-fg-2">
+                  {person.value.known
+                    ? "You have agreed with this person before."
+                    : "You have never dealt with this identity."}
+                  {person.value.has_vault
+                    ? ""
+                    : " No Vault answers for them yet: you can send them a link."}
+                </span>
+              </div>
+            </div>
+          </Inset>
+        )}
         <label class="flex flex-col gap-1.5">
           <span class="text-[13px] font-bold text-fg-2">
             What you are agreeing

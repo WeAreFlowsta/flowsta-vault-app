@@ -86,6 +86,23 @@ export interface Template {
   notice_days: number | null;
 }
 
+/** A person's public card, and what this Vault knows of them. */
+export interface Person {
+  did: string;
+  username: string | null;
+  display_name: string | null;
+  profile_picture: string | null;
+  has_vault: boolean;
+  known: boolean;
+  is_me: boolean;
+}
+
+/** An identity in its short form. */
+export const shortDid = (who: string) => {
+  const key = who.replace("did:flowsta:", "");
+  return key.length <= 16 ? key : `${key.slice(0, 9)}...${key.slice(-6)}`;
+};
+
 export interface Brought {
   key: string | null;
   draft: boolean;

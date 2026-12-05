@@ -229,7 +229,7 @@ async fn send_due(api: &Api, kept: &mut Kept, me: &str) -> bool {
                 entry.gone = false;
                 changed = true;
             }
-            Err(why) if why == "unknown_identity" => {
+            Err(why) if why == "unknown_identity" || why == "no_vault" => {
                 entry.no_vault = true;
                 changed = true;
             }
@@ -434,6 +434,52 @@ pub async fn agreement_save_file(key: String, path: String, state: State<'_, Arc
         return Err("A draft is sent before it is saved as a file for someone else.".into());
     }
     std::fs::write(&path, agreements::file_text(&kept)).map_err(|e| format!("The file could not be written: {e}"))
+}
+
+/// Who an agreement would go to, shown before it is made and sent: the
+/// person's public card, and what this Vault itself knows of them.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Person {
+    pub did: String,
+    pub username: Option<String>,
+    pub display_name: Option<String>,
+    pub profile_picture: Option<String>,
+    /// False when no Vault answers for them: a link reaches them instead.
+    pub has_vault: bool,
+    /// True when this identity holds an agreement with them already.
+    #[serde(default)]
+    pub known: bool,
+    #[serde(default)]
+    pub is_me: bool,
+}
+
+/// Finds a person by username or identity. `None` when nobody answers to it.
+#[tauri::command]
+pub async fn find_person(who: String, state: State<'_, Arc<AppState>>) -> Result<Option<Person>, String> {
+    let who = who.trim().to_string();
+    if who.is_empty() || who.chars().count() > 200 {
+        return Ok(None);
+    }
+    let api = Api::new()?;
+    let mut url = reqwest::Url::parse(&format!("{}/auth/mail/person", api.base)).map_err(|e| e.to_string())?;
+    url.path_segments_mut().map_err(|_| "bad address".to_string())?.push(&who);
+    let resp = api.http.get(url).send().await.map_err(|_| "Flowsta could not be reached to look them up. You can paste their identity (did:flowsta:...) instead.".to_string())?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        return Err("They could not be looked up just now. Try again in a minute.".into());
+    }
+    let mut person: Person = resp.json().await.map_err(|_| "They could not be looked up just now.".to_string())?;
+    if format::did_key(&person.did).is_none() {
+        return Err("They could not be looked up just now.".into());
+    }
+    if let Some(me) = agreements::me(&state) {
+        let held: Vec<Kept> = agreements::all(&state).await?.into_iter().map(|(kept, _, _)| kept).collect();
+        person.known = agreements::dealt_with(&held, &person.did, &me);
+        person.is_me = person.did == me;
+    }
+    Ok(Some(person))
 }
 
 /// A blocked identity, for Settings.

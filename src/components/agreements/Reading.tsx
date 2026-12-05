@@ -12,7 +12,13 @@ import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { Field } from "~/components/ui/Field";
 import { StateMark } from "~/components/ui/StateMark";
-import { DELIVERY, stateOf, type Detail, type Problem } from "~/lib/agreements";
+import {
+  DELIVERY,
+  shortDid,
+  stateOf,
+  type Detail,
+  type Problem,
+} from "~/lib/agreements";
 
 const PARTY_STATE = {
   waiting: "Waiting",
@@ -27,10 +33,7 @@ const PARTY_MARK = {
   held_open: "warn",
 } as const;
 
-const short = (who: string) => {
-  const key = who.replace("did:flowsta:", "");
-  return key.length <= 16 ? key : `${key.slice(0, 9)}...${key.slice(-6)}`;
-};
+const short = shortDid;
 
 export const Reading = component$<{
   detail: Detail;

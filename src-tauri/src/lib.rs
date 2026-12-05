@@ -551,6 +551,7 @@ pub fn run() {
             agreements::agreement_act,
             delivery::agreements_deliver_now,
             delivery::agreement_link,
+            delivery::find_person,
             delivery::agreement_file_name,
             delivery::agreement_save_file,
             delivery::blocked_identities,
