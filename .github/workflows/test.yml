@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, hc-lines]
+    branches: [main, hc-lines, vault-2]
     paths:
       - "src-tauri/**"
       - ".github/workflows/test.yml"
