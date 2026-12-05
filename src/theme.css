@@ -122,6 +122,13 @@
   --v-menu-active: rgba(12, 74, 110, 0.6);
   --v-menu-accent: #22d3ee;
   --v-menu-on-accent: #082f49;
+  /* The status lights in the menu. */
+  --v-menu-ok: #34d399;
+  --v-menu-busy: #38bdf8;
+  --v-menu-warn: #fbbf24;
+  --v-menu-bad: #f87171;
+  --v-menu-off: #64748b;
+  --v-menu-bad-soft: rgba(248, 113, 113, 0.14);
 }
 
 @theme inline {
@@ -171,6 +178,12 @@
   --color-menu-active: var(--v-menu-active);
   --color-menu-accent: var(--v-menu-accent);
   --color-menu-on-accent: var(--v-menu-on-accent);
+  --color-menu-ok: var(--v-menu-ok);
+  --color-menu-busy: var(--v-menu-busy);
+  --color-menu-warn: var(--v-menu-warn);
+  --color-menu-bad: var(--v-menu-bad);
+  --color-menu-off: var(--v-menu-off);
+  --color-menu-bad-soft: var(--v-menu-bad-soft);
 }
 
 /* The few things a utility cannot say. */

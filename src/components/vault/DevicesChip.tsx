@@ -9,7 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { DeviceRow, DevicesProgress } from "~/components/vault/DevicesTab";
 import { chip, knownDevices, type OtherDevice, type RowColor } from "~/lib/device-rules";
 
-const DOT: Record<RowColor, string> = { green: "bg-green-400", grey: "bg-gray-500", amber: "bg-amber-400" };
+const DOT: Record<RowColor, string> = { green: "bg-menu-ok", grey: "bg-menu-off", amber: "bg-menu-warn" };
 
 /** What the chip needs beside the list: whether this device joined an
  *  identity that existed, and the person's answer about another device. */
@@ -81,7 +81,7 @@ export const DevicesChip = component$<{ ready: boolean }>((props) => {
   return (
     <button
       type="button"
-      class="flex shrink-0 items-center gap-2 text-left"
+      class="v-focus flex min-h-6 shrink-0 items-center gap-2 rounded text-left"
       title={summary.title}
       data-testid="devices-chip"
       onClick$={async () => {
@@ -91,7 +91,7 @@ export const DevicesChip = component$<{ ready: boolean }>((props) => {
       }}
     >
       <span class={`h-2.5 w-2.5 shrink-0 rounded-full ${summary.color}`} />
-      <span class="text-xs text-gray-400 hover:text-gray-200">{summary.label}</span>
+      <span class="whitespace-nowrap text-[13px] text-menu-fg-2 hover:text-menu-fg">{summary.label}</span>
     </button>
   );
 });

@@ -10,9 +10,9 @@ const statusConfig: Record<
   ConnectionStatus,
   { color: string; label: string; pulse: boolean }
 > = {
-  online: { color: "bg-green-400", label: "Online", pulse: true },
-  "dht-only": { color: "bg-amber-400", label: "DHT Only", pulse: false },
-  offline: { color: "bg-red-400", label: "Offline", pulse: false },
+  online: { color: "bg-menu-ok", label: "Online", pulse: true },
+  "dht-only": { color: "bg-menu-warn", label: "DHT Only", pulse: false },
+  offline: { color: "bg-menu-bad", label: "Offline", pulse: false },
 };
 
 export const StatusIndicator = component$<StatusIndicatorProps>((props) => {
@@ -30,7 +30,7 @@ export const StatusIndicator = component$<StatusIndicatorProps>((props) => {
           class={`relative inline-flex h-2.5 w-2.5 rounded-full ${config.color}`}
         />
       </span>
-      <span class="text-xs text-gray-400">{config.label}</span>
+      <span class="text-[13px] text-menu-fg-2">{config.label}</span>
     </div>
   );
 });

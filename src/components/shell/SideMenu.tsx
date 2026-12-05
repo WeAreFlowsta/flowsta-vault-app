@@ -1,8 +1,8 @@
 /**
- * The menu down the left side of the unlocked Vault: the pages, then the
- * three lights (online, Holochain, devices), "Approve a sign-in" and
- * "Lock Vault". Moved out of routes/layout.tsx unchanged (Vault 2.0, the
- * layout split); the layout still owns the state and hands it in.
+ * The menu down the left side of the unlocked Vault: the logo, the pages,
+ * then the three lights (online, Holochain, devices), "Approve a sign-in"
+ * and "Lock Vault". Navy in both themes (the menu tokens in src/theme.css).
+ * The layout owns the state and hands it in.
  */
 import { component$, type QRL, type Signal } from "@builder.io/qwik";
 import { Link, useLocation } from "@builder.io/qwik-city";
@@ -11,13 +11,45 @@ import { StatusIndicator, type ConnectionStatus } from "~/components/vault/Statu
 
 declare const __APP_VERSION__: string;
 
-const navItems = [
-  { label: "Overview", href: "/", icon: "🏠" },
-  { label: "Sign It", href: "/sign-it/", icon: "✍️" },
-  { label: "Connections", href: "/identities/", icon: "🌐" },
-  { label: "Your Data", href: "/your-data/", icon: "🔐" },
-  { label: "Activity", href: "/activity/", icon: "🕒" },
-  { label: "Settings", href: "/settings/", icon: "⚙️" },
+const ICONS = {
+  home: ["M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"],
+  sign: ["M4 20h4l10-10-4-4L4 16z", "M13 7l4 4"],
+  link: [
+    "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1",
+    "M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  ],
+  data: ["M5 13a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z", "M8 11V8a4 4 0 0 1 8 0v3"],
+  clock: ["M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z", "M12 8v4l3 2"],
+  sliders: ["M4 7h10", "M18 7h2", "M14 7a2 2 0 1 0 4 0 2 2 0 0 0-4 0z", "M4 17h2", "M10 17h10", "M6 17a2 2 0 1 0 4 0 2 2 0 0 0-4 0z"],
+  shield: ["M12 3l7 3v6c0 4.500-3 7.500-7 9-4-1.500-7-4.500-7-9V6z"],
+} as const;
+
+const Icon = component$<{ name: keyof typeof ICONS; size?: number; class?: string }>(({ name, size = 20, class: extra = "" }) => (
+  <svg
+    aria-hidden="true"
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    class={`shrink-0 ${extra}`}
+  >
+    {ICONS[name].map((d) => (
+      <path key={d} d={d} />
+    ))}
+  </svg>
+));
+
+const navItems: { label: string; href: string; icon: keyof typeof ICONS }[] = [
+  { label: "Overview", href: "/", icon: "home" },
+  { label: "Sign It", href: "/sign-it/", icon: "sign" },
+  { label: "Connections", href: "/identities/", icon: "link" },
+  { label: "Your Data", href: "/your-data/", icon: "data" },
+  { label: "Activity", href: "/activity/", icon: "clock" },
+  { label: "Settings", href: "/settings/", icon: "sliders" },
 ];
 
 interface SideMenuProps {
@@ -30,113 +62,103 @@ interface SideMenuProps {
   onLock$: QRL<() => void>;
 }
 
+const MENU_BUTTON =
+  "v-focus flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full border border-menu-line bg-transparent px-4 text-sm font-medium text-menu-fg transition-colors hover:border-menu-accent";
+
 export const SideMenu = component$<SideMenuProps>(
   ({ connectionStatus, conductorStatus, cellsReady, conductorMessage, switchNotice, onApproveSignIn$, onLock$ }) => {
     const loc = useLocation();
+    const ready = conductorStatus.value === "ready" && cellsReady.value;
+    const light =
+      conductorStatus.value === "ready"
+        ? ready
+          ? "bg-menu-ok"
+          : "bg-menu-busy"
+        : conductorStatus.value === "starting"
+          ? "bg-menu-busy"
+          : conductorStatus.value === "error"
+            ? "bg-menu-bad"
+            : "bg-menu-off";
     return (
-      <aside class="flex w-64 lg:w-72 flex-col bg-gray-900">
-        {/* Navigation */}
-        <nav class="flex-1 px-4 pt-5 sm:px-6 lg:px-8">
-          {navItems.map((item) => {
-            const isActive =
-              item.href === "/"
-                ? loc.url.pathname === "/"
-                : loc.url.pathname.startsWith(item.href);
+      <aside class="v-menu flex w-60 shrink-0 flex-col gap-[22px] overflow-y-auto px-5 py-[26px] lg:w-64">
+        <div class="flex items-center gap-2 px-2">
+          <img src="/logo-symbol.svg" alt="" width={30} height={30} class="h-[30px] w-[30px]" />
+          <span class="text-[21px] font-medium text-menu-fg">Flowsta</span>
+          <span class="rounded-md bg-menu-fg px-[7px] py-0.5 text-[11px] font-bold tracking-[0.08em] text-menu-on-accent">VAULT</span>
+        </div>
 
+        <nav aria-label="Main" class="flex flex-col gap-1">
+          {navItems.map((item) => {
+            const isActive = item.href === "/" ? loc.url.pathname === "/" : loc.url.pathname.startsWith(item.href);
             return (
               <Link
                 key={item.href}
                 href={item.href}
+                aria-current={isActive ? "page" : undefined}
                 class={[
-                  "mb-2 flex items-center rounded-full px-4 py-3 text-sm font-medium transition-colors relative",
+                  "v-focus flex min-h-[46px] items-center gap-3 rounded-full px-3 text-[15px] transition-colors",
                   isActive
-                    ? "text-white"
-                    : "text-gray-300 hover:bg-gray-800 hover:text-white",
+                    ? "border border-menu-line bg-menu-active font-bold text-menu-fg"
+                    : "border border-transparent font-medium text-menu-fg-2 hover:bg-menu-active hover:text-menu-fg",
                 ].join(" ")}
               >
-                {isActive && (
-                  <span class="absolute left-2 h-1.5 w-1.5 rounded-full bg-current" />
-                )}
-                <span class="mr-3 text-xl">{item.icon}</span>
-                {item.label}
+                <Icon name={item.icon} class={isActive ? "text-menu-accent" : ""} />
+                <span>{item.label}</span>
               </Link>
             );
           })}
         </nav>
 
-        {/* Status + Lock */}
-        <div class="px-4 py-4 sm:px-6 lg:px-8">
-          <div class="mb-2 flex items-center justify-between">
+        <div class="flex-1" />
+
+        <div class="flex flex-col gap-2.5 px-1">
+          <div class="flex items-center justify-between gap-2 px-2">
             <StatusIndicator status={connectionStatus.value} />
-            <span class="text-xs text-gray-500">v{__APP_VERSION__}</span>
+            <span class="text-xs text-menu-label">v{__APP_VERSION__}</span>
           </div>
-          <div class="mb-3 flex items-center justify-between gap-2">
-          <div
-            class="flex min-w-0 items-center gap-2"
-            title={conductorStatus.value === "ready" && !cellsReady.value
-              ? "Still starting - your records answer a few minutes after opening or switching identity. What you see meanwhile is what this device last saw."
-              : (conductorMessage.value || undefined)}
-            data-testid="holochain-status"
-            data-cells-ready={cellsReady.value ? "1" : "0"}
-          >
-            <span class="relative flex h-2.5 w-2.5 shrink-0">
-              {(conductorStatus.value === "starting" || conductorStatus.value === "ready") && (
-                <span class={[
-                  "absolute inline-flex h-full w-full animate-ping rounded-full opacity-75",
-                  conductorStatus.value === "ready" && cellsReady.value ? "bg-green-400" : "bg-blue-400",
-                ].join(" ")} />
-              )}
-              <span
-                class={[
-                  "relative inline-flex h-2.5 w-2.5 rounded-full",
-                  conductorStatus.value === "ready"
-                    ? (cellsReady.value ? "bg-green-400" : "bg-blue-400")
-                    : conductorStatus.value === "starting"
-                      ? "bg-blue-400"
-                      : conductorStatus.value === "error"
-                        ? "bg-red-400"
-                        : "bg-gray-500",
-                ].join(" ")}
-              />
-            </span>
-            <span class="text-xs text-gray-400 truncate">
-              {conductorStatus.value === "starting"
-                ? (switchNotice.value
+          {/* One light to a line: the words beside each can be long. */}
+          <div class="flex flex-col items-start gap-2.5 px-2">
+            <div
+              class="flex max-w-full min-w-0 items-center gap-2"
+              title={
+                conductorStatus.value === "ready" && !cellsReady.value
+                  ? "Still starting - your records answer a few minutes after opening or switching identity. What you see meanwhile is what this device last saw."
+                  : conductorMessage.value || undefined
+              }
+              data-testid="holochain-status"
+              data-cells-ready={cellsReady.value ? "1" : "0"}
+            >
+              <span class="relative flex h-2.5 w-2.5 shrink-0">
+                {(conductorStatus.value === "starting" || conductorStatus.value === "ready") && (
+                  <span class={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 ${light}`} />
+                )}
+                <span class={`relative inline-flex h-2.5 w-2.5 rounded-full ${light}`} />
+              </span>
+              <span class="truncate text-[13px] text-menu-fg-2">
+                {conductorStatus.value === "starting"
+                  ? switchNotice.value
                     ? "Switching identity - getting this Vault ready. Apps follow once it is."
-                    : (conductorMessage.value || "Starting..."))
-                : conductorStatus.value === "error"
-                  ? "Holochain stopped"
-                  : conductorStatus.value === "ready" && !cellsReady.value
-                    ? "Starting up"
-                    : "Holochain"}
-            </span>
-          </div>
-          <DevicesChip ready={conductorStatus.value === "ready" && cellsReady.value} />
+                    : conductorMessage.value || "Starting..."
+                  : conductorStatus.value === "error"
+                    ? "Holochain stopped"
+                    : conductorStatus.value === "ready" && !cellsReady.value
+                      ? "Starting up"
+                      : "Holochain"}
+              </span>
+            </div>
+            <DevicesChip ready={ready} />
           </div>
           {conductorStatus.value === "error" && conductorMessage.value && (
-            <p class="mb-3 rounded-md border border-red-900/60 bg-red-950/40 px-2 py-1.5 text-[11px] leading-snug text-red-200 line-clamp-4">
+            <p class="line-clamp-4 rounded-xl border border-menu-bad bg-menu-bad-soft px-3 py-2 text-xs leading-snug text-menu-fg">
               {conductorMessage.value}
             </p>
           )}
-          <button
-            type="button"
-            class="mb-2 flex w-full items-center justify-center gap-2 rounded-lg border border-gray-700 px-3 py-2 text-xs text-gray-400 hover:bg-gray-800 hover:text-gray-300 transition-colors"
-            onClick$={onApproveSignIn$}
-          >
-            <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
-            </svg>
+          <button type="button" class={MENU_BUTTON} onClick$={onApproveSignIn$}>
+            <Icon name="shield" size={18} />
             Approve a sign-in
           </button>
-          <button
-            type="button"
-            data-testid="lock-vault"
-            class="flex w-full items-center justify-center gap-2 rounded-lg border border-gray-700 px-3 py-2 text-xs text-gray-400 hover:bg-gray-800 hover:text-gray-300 transition-colors"
-            onClick$={onLock$}
-          >
-            <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-            </svg>
+          <button type="button" data-testid="lock-vault" class={MENU_BUTTON} onClick$={onLock$}>
+            <Icon name="data" size={18} />
             Lock Vault
           </button>
         </div>

@@ -1551,69 +1551,65 @@ export default component$(() => {
     (userProfile.username ? "@" + userProfile.username : "") ||
     "Your identity";
 
-  // Dashboard: full-width header at top, then sidebar + content below
+  // Dashboard: the menu down the left, then one column: the identity row,
+  // anything the whole Vault has to say, and the page.
   return (
-    <div class="flex h-screen flex-col bg-gray-900">
-      {/* Full-width header */}
-      <TopBar
-        displayName={displayName}
-        userProfile={userProfile}
-        profileMenuOpen={profileMenuOpen}
-        identityCount={identityCount}
-        planInfo={planInfo}
-        updateReady={updateReady}
-        updateStage={updateStage}
-        refreshIdentityCount={refreshIdentityCount}
-        refreshPlan={refreshPlan}
-        onLock$={lockVault}
-        onAddIdentity$={$(async () => {
-          await invoke("lock_vault");
-          screen.value = "add-identity";
+    <div class="v-page flex h-screen">
+      <SideMenu
+        connectionStatus={connectionStatus}
+        conductorStatus={conductorStatus}
+        cellsReady={cellsReady}
+        conductorMessage={conductorMessage}
+        switchNotice={switchNotice}
+        onApproveSignIn$={$(() => {
+          relayError.value = null;
+          relayCodeInput.value = "";
+          relayCodeModal.value = true;
         })}
+        onLock$={lockVault}
       />
 
-      {/* Hard update gate - the API says this build is below the DNA's
-          min_vault_version. Advisory: the vault stays usable. */}
-      {appUpdateRequired.value !== null && (
-        <div class="px-4 pt-4 sm:px-6 lg:px-8">
-          <Callout
-            intent="warning"
-            title={`Flowsta Vault ${appUpdateRequired.value || "update"} or newer is needed`}
-            actionLabel="Get the update"
-            onAction$={() => open(`${__WEB_URL__}/vault/`)}
-          >
-            Until you update you won't sync with the network. Your local data
-            stays safe and accessible.
-          </Callout>
-        </div>
-      )}
+      {/* min-w-0 and overflow-y-auto: the column scrolls, the menu stays. */}
+      <main class="min-w-0 flex-1 overflow-y-auto">
+        <div class="mx-auto flex max-w-[1040px] flex-col gap-5 py-[18px] pl-5 pr-9">
+          <TopBar
+            displayName={displayName}
+            userProfile={userProfile}
+            profileMenuOpen={profileMenuOpen}
+            identityCount={identityCount}
+            planInfo={planInfo}
+            updateReady={updateReady}
+            updateStage={updateStage}
+            refreshIdentityCount={refreshIdentityCount}
+            refreshPlan={refreshPlan}
+            onLock$={lockVault}
+            onAddIdentity$={$(async () => {
+              await invoke("lock_vault");
+              screen.value = "add-identity";
+            })}
+          />
 
-      {/* Below header: sidebar + content. min-h-0 lets the row shrink below
-          its content size so <main>'s overflow-y-auto can actually scroll
-          internally instead of expanding the row past the viewport. */}
-      <div class="flex flex-1 min-h-0">
-        {/* Sidebar */}
-        <SideMenu
-          connectionStatus={connectionStatus}
-          conductorStatus={conductorStatus}
-          cellsReady={cellsReady}
-          conductorMessage={conductorMessage}
-          switchNotice={switchNotice}
-          onApproveSignIn$={$(() => {
-            relayError.value = null;
-            relayCodeInput.value = "";
-            relayCodeModal.value = true;
-          })}
-          onLock$={lockVault}
-        />
+          {/* Hard update gate - the API says this build is below the DNA's
+              min_vault_version. Advisory: the vault stays usable. */}
+          {appUpdateRequired.value !== null && (
+            <div>
+              <Callout
+                intent="warning"
+                title={`Flowsta Vault ${appUpdateRequired.value || "update"} or newer is needed`}
+                actionLabel="Get the update"
+                onAction$={() => open(`${__WEB_URL__}/vault/`)}
+              >
+                Until you update you won't sync with the network. Your local data
+                stays safe and accessible.
+              </Callout>
+            </div>
+          )}
 
-        {/* Main content */}
-        <main class="flex-1 overflow-y-auto">
-          <div class="py-6 pl-0 pr-4 sm:pr-6 lg:pr-8 max-w-7xl mx-auto">
+          <div>
             <Slot />
           </div>
-        </main>
-      </div>
+        </div>
+      </main>
 
       {/* Generic /sign approval dialog */}
       {pendingRawSign.value && activeRequest.value === "raw-sign" && (
