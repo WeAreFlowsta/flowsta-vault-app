@@ -44,6 +44,8 @@ const BANNED: [RegExp, string][] = [
   [/web sign-in/i, 'says "web sign-in"'],
   [/—/, "has an em dash"],
   [/\b1 devices\b/, 'says "1 devices"'],
+  [/\bSign It\b/, 'says "Sign It" (the page is "Signatures")'],
+  [/\bOverview\b/, 'says "Overview" (the page is "Home")'],
   [/\b[a-z]+(?:_[a-z]+){1,}\b(?: \[\d{3}\])?/, "shows a raw code"],
   [/\[\d{3}\]/, "shows an HTTP status"],
   [/undefined|NaN|\[object Object\]/, "shows a programming leftover"],

@@ -123,7 +123,7 @@ export const TopBar = component$<TopBarProps>(
                     <p class="mt-0.5 truncate text-xs text-fg-2">{userProfile.email}</p>
                   )}
                   <p class="mt-0.5 text-xs text-fg-2">
-                    {userProfile.username ? `@${userProfile.username}` : "No username yet - claim one on Overview"}
+                    {userProfile.username ? `@${userProfile.username}` : "No username yet - pick one on Home"}
                   </p>
                     </div>
                   </div>

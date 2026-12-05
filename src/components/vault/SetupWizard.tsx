@@ -27,9 +27,9 @@ export function summarizeRestoreImport(r: RestoreImportResult): { title: string;
     r.email_status === "restored"
       ? " Your email is back on this device."
       : r.email_status === "mismatch"
-        ? " The email in that export no longer matches your account - add your current one from the Overview."
+        ? " The email in that export no longer matches your account - add your current one from Home."
         : r.email_status === "unreachable"
-          ? " Couldn't reach Flowsta to confirm your email - add it from the Overview when you're online."
+          ? " Couldn't reach Flowsta to confirm your email - add it from Home when you're online."
           : "";
   if (r.backups_failed > 0) {
     return {

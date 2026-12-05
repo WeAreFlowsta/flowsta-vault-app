@@ -1460,5 +1460,5 @@ export default component$(() => {
 });
 
 export const head: DocumentHead = {
-  title: "Overview - Flowsta Vault",
+  title: "Home - Flowsta Vault",
 };

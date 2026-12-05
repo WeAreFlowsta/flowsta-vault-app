@@ -159,9 +159,9 @@ export function importEmailLine(status: ImportResult["email_status"]): string {
     case "restored":
       return " Your email is back on this device.";
     case "mismatch":
-      return " The email in that export no longer matches your account - add your current one from the Overview.";
+      return " The email in that export no longer matches your account - add your current one from Home.";
     case "unreachable":
-      return " Couldn't reach Flowsta to confirm your email - add it from the Overview when you're online.";
+      return " Couldn't reach Flowsta to confirm your email - add it from Home when you're online.";
     default:
       return "";
   }
