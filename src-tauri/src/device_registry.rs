@@ -434,6 +434,10 @@ pub async fn register_this_device(state: &Arc<AppState>, api_url: &str) -> Resul
         let _ = client()?.post(format!("{}/auth/devices/enrollment", base)).json(&body).send().await;
     }
     let approval = APPROVAL.lock().unwrap().clone();
+    // The time in the statement: the approver's when a device approved this
+    // one (it signed that time), otherwise now. The certificate kept below
+    // carries the same one.
+    let issued_at = approval.as_ref().map(|a| a.timestamp).unwrap_or_else(now_ms);
     let body = match approval.as_ref() {
         Some(approval) => approved_registration_body(
             &keys.identity_agent_b64,
@@ -447,13 +451,25 @@ pub async fn register_this_device(state: &Arc<AppState>, api_url: &str) -> Resul
             &keys.identity_seed,
             &keys.device_seed,
             &install_id,
-            now_ms(),
+            issued_at,
             enrollment_seed.as_ref(),
         ),
     };
     let sent = send_registration(base, &body).await;
     match sent {
         Ok(known) => {
+            if known {
+                // The statement the account just accepted, kept with its
+                // signatures: this device's certificate.
+                let certificate = crate::certificate::issue(
+                    &keys.identity_seed,
+                    &keys.device_seed,
+                    &install_id,
+                    issued_at,
+                    if approval.is_some() { None } else { enrollment_seed.as_ref() },
+                );
+                crate::certificate::keep(state, &certificate);
+            }
             // The same statement on identity 1.5, where readers need no API.
             // A new identity registers before its 0.7 line is up (beta8, a
             // Mac): the public half and the time are kept beside the

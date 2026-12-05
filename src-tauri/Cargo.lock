@@ -1983,6 +1983,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowsta-certificates"
+version = "0.1.0"
+source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=fef8c556b232e50252f82114049610de076de402#fef8c556b232e50252f82114049610de076de402"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "serde",
+ "sha2",
+]
+
+[[package]]
 name = "flowsta-hc-lines"
 version = "0.1.0"
 source = "git+https://github.com/WeAreFlowsta/flowsta-hc-lines?rev=0b977e9ba10d752778224121ad749cf2598c456b#0b977e9ba10d752778224121ad749cf2598c456b"
@@ -2047,6 +2058,7 @@ dependencies = [
  "bs58",
  "ed25519-dalek",
  "flate2",
+ "flowsta-certificates",
  "flowsta-hc-lines",
  "flowsta-update-check",
  "futures",

@@ -35,6 +35,8 @@ hmac = "0.12"
 spake2 = "0.4"
 sha2 = "0.10"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
+# The certificate a device shows, and its checker. Pinned by commit.
+flowsta-certificates = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "fef8c556b232e50252f82114049610de076de402" }
 
 # Master password vault encryption
 argon2 = "0.5"
