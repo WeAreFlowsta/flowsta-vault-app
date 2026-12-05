@@ -21,6 +21,7 @@ import {
   stateOf,
   type AgreementRow,
   type Brought,
+  isAgreementFile,
   type Detail,
 } from "~/lib/agreements";
 
@@ -73,10 +74,27 @@ export default component$(() => {
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
+    failed.value = null;
     try {
-      brought.value = await invoke<Brought>("agreement_bring_in", {
-        text: await file.text(),
-      });
+      if (isAgreementFile(file.name)) {
+        brought.value = await invoke<Brought>("agreement_bring_in", {
+          text: await file.text(),
+        });
+      } else if (file.size > 20 * 1024 * 1024) {
+        failed.value =
+          "This document is too large to bring in (20 MB at most).";
+      } else {
+        // A document written elsewhere: its words become a draft, opened
+        // in the builder to be read and corrected.
+        const key = await invoke<string>("agreement_bring_in_document", {
+          name: file.name,
+          bytes: Array.from(new Uint8Array(await file.arrayBuffer())),
+        });
+        brought.value = null;
+        making.value = false;
+        reading.value = await invoke<Detail | null>("agreement_open", { key });
+        editing.value = true;
+      }
     } catch (e) {
       failed.value = String(e);
     }
@@ -193,7 +211,7 @@ export default component$(() => {
           <input
             id="agreement-file"
             type="file"
-            accept=".flowsta-agreement,.json,application/json"
+            accept=".flowsta-agreement,.json,application/json,.docx,.md,.markdown,.txt,.pdf"
             class="sr-only"
             data-testid="agreement-file"
             onChange$={openFile}

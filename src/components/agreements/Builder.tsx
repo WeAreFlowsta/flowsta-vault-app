@@ -25,6 +25,7 @@ import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
 import {
   shortDid,
+  broughtLine,
   type CheckedText,
   type Detail,
   type Person,
@@ -207,6 +208,15 @@ export const Builder = component$<{
           read.
         </p>
       </div>
+      {broughtLine(detail.brought_from) && (
+        <Alert
+          tone="info"
+          title="Brought in from a document"
+          data-testid="builder-brought-from"
+        >
+          {broughtLine(detail.brought_from)}
+        </Alert>
+      )}
       {failed.value && (
         <Alert
           tone="warn"

@@ -102,6 +102,8 @@ export interface Detail {
   maker_name: string | null;
   /** The attached files I have checked a copy of, by SHA-256. */
   seen: string[];
+  /** The document a draft's words were pulled in from. */
+  brought_from: { name: string; sha256: string; left_out: string[] } | null;
   /** Where its review stands, when it asks for one and is in force. */
   review: {
     asked_at: number | null;
@@ -110,6 +112,20 @@ export interface Detail {
     looked: [string, number][];
   } | null;
 }
+
+/** Where a draft's words came from, and what did not come across. */
+export function broughtLine(from: Detail["brought_from"]): string | null {
+  if (!from) return null;
+  const left =
+    from.left_out.length > 0
+      ? ` Not brought across: ${from.left_out.join(", ")}.`
+      : "";
+  return `The words were brought in from ${from.name}. Read them through and correct them, then add who is agreeing.${left}`;
+}
+
+/** True for a file that is an agreement already, and not a document to bring in. */
+export const isAgreementFile = (name: string): boolean =>
+  /\.(flowsta-agreement|json)$/i.test(name);
 
 /** The review of an agreement, in a sentence. */
 export function reviewLine(review: Detail["review"]): string | null {

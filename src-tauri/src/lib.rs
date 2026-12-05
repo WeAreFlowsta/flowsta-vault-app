@@ -5,6 +5,7 @@ mod backup_lane;
 mod backup_sync;
 mod agreements;
 mod allowance;
+mod words;
 mod delivery;
 mod seals;
 mod certificate;
@@ -630,6 +631,7 @@ pub fn run() {
             allowance::agreement_can_cover_everyone,
             agreements::agreement_check_attachment,
             agreements::agreement_print,
+            agreements::agreement_bring_in_document,
             commands::has_pending_agreement_files,
             commands::take_pending_agreement_files,
             commands::agreement_files_dropped,

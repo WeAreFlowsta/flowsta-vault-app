@@ -239,7 +239,9 @@ export const Reading = component$<{
             ? ` Drafted by ${row.drafted_by}: read the summary below.`
             : row.written_by_program
               ? " Written by a program: read the summary below."
-              : ""}
+              : detail.brought_from
+                ? ` Its words were brought in from ${detail.brought_from.name}.`
+                : ""}
         </p>
       </div>
 

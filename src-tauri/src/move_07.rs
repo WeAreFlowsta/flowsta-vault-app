@@ -1531,6 +1531,140 @@ mod tests {
         LivePair { state, children: vec![c07], lairs: vec![lair_child_07], dir }
     }
 
+    /// What a conductor process holds and has used: resident memory in MB,
+    /// and CPU time in seconds (user and system).
+    fn process_cost(pid: u32) -> (u64, f64) {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let rss_kb: u64 = status.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|n| n.parse().ok()).unwrap_or(0);
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let after = stat.rsplit(')').next().unwrap_or("");
+        let fields: Vec<&str> = after.split_whitespace().collect();
+        let ticks: u64 = fields.get(11).and_then(|n| n.parse().ok()).unwrap_or(0) + fields.get(12).and_then(|n| n.parse().ok()).unwrap_or(0);
+        (rss_kb / 1024, ticks as f64 / 100.0)
+    }
+
+    /// A measurement, not a check (plan row 8): what twenty idle team homes
+    /// cost on one conductor, and what installing one more home does. A
+    /// home here is a private network of its own (the private-data bundle
+    /// under a fresh network seed), which is the nearest thing there is
+    /// until a team's own DNA exists. Prints its numbers.
+    ///
+    /// `cargo test --lib move_07::tests::live_measure -- --ignored --nocapture --test-threads=1`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "a measurement: one real 0.7 conductor on the staging rendezvous, about 25 minutes"]
+    async fn live_measure_twenty_idle_team_homes_and_one_more() {
+        use flowsta_hc_lines::admin::{AdminClient, InstallRequest};
+        let run = hex::encode(crate::key_derivation::new_conductor_seed())[..12].to_string();
+        let seed = format!("measure-{run}");
+        let identity_public = crate::key_derivation::public_key_of_seed(&[31u8; 32]);
+        let mut config: crate::vault::VaultConfig = serde_json::from_str(r#"{"agent_pub_key":"uhCAkTest","did":"did:flowsta:uhCAkTest","installed_app_ids":[],"created_at":1}"#).unwrap();
+        config.data_key = Some(vec![36u8; 32]);
+        config.hosting_model = Some("device-hosted".into());
+        config.private_network_seed = Some(seed.clone());
+        config.agent_pub_key_raw_b64 = Some(crate::key_derivation::base64_standard_encode(&crate::key_derivation::construct_agent_pub_key_bytes(&identity_public)));
+        let conductor_seed = crate::key_derivation::new_conductor_seed();
+        config.conductor_seed = Some(conductor_seed.to_vec());
+        const ADMIN: u16 = 46065;
+        let mut device = live_device_07("m", ADMIN, &seed, &conductor_seed, &config).await;
+        // The conductor's own key, as the key store derived it from the seed.
+        let agent: Vec<u8> = AdminClient::connect(Line::V07, ADMIN, &crate::conductor::node_origin()).await.expect("admin").list_apps().await.expect("apps")[0].agent_key.clone();
+        let d07 = device.dir.join("07");
+        let conductor_config = std::fs::read_to_string(d07.join("conductor-config.yaml")).unwrap();
+        let bundle = manifest_dir().join("resources").join("flowsta_private_v2_1_happ.happ");
+
+        // A read on the person's own private cell: what every app using the
+        // Vault waits on.
+        async fn probe(state: &Arc<AppState>) -> Option<u128> {
+            let started = std::time::Instant::now();
+            crate::sealed::sealed_held_on(state, Line::V07).await.ok().map(|_| started.elapsed().as_millis())
+        }
+        // Idle for a while: memory at the end, CPU as a share of one core.
+        async fn idle(label: &str, pid: u32, seconds: u64) {
+            let (_, cpu_before) = process_cost(pid);
+            let mut peak = 0;
+            for _ in 0..seconds / 5 {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                peak = peak.max(process_cost(pid).0);
+            }
+            let (rss, cpu_after) = process_cost(pid);
+            println!("MEASURE idle | {label} | {seconds} s | memory {rss} MB (peak {peak} MB) | CPU {:.2} % of one core", (cpu_after - cpu_before) / seconds as f64 * 100.0);
+        }
+        // Stop the conductor as a restart does and start it again; how long
+        // until the admin interface is up and until the private cell answers.
+        async fn restart(label: &str, device: &mut LivePair, d07: &Path, config: &str) {
+            let started = std::time::Instant::now();
+            let mut old = device.children.remove(0);
+            let _ = old.kill();
+            let _ = old.wait();
+            device.children.push(start_conductor(d07, "vault-holochain-07-x86_64-unknown-linux-gnu", config));
+            let mut admin_up = None;
+            for _ in 0..1200 {
+                if holochain_client_07::AdminWebsocket::connect(format!("localhost:{ADMIN}"), Some(crate::conductor::node_origin())).await.is_ok() {
+                    admin_up = Some(started.elapsed().as_secs_f32());
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            let app = crate::dna::setup_app_interface_07(ADMIN).await.expect("0.7 app interface after a restart");
+            *device.state.test_conductor_ports_07.lock().unwrap() = Some((ADMIN, app));
+            let mut answered = None;
+            for _ in 0..2400 {
+                if probe(&device.state).await.is_some() {
+                    answered = Some(started.elapsed().as_secs_f32());
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            println!("MEASURE restart | {label} | admin up after {:?} s | the private cell answers after {:?} s | memory {} MB", admin_up, answered, process_cost(device.children[0].id()).0);
+        }
+        // Install and enable one home while a read is tried twice a second.
+        async fn install(label: &str, device: &LivePair, bundle: &Path, agent: &[u8], app_id: &str, seed: &str) {
+            let pid = device.children[0].id();
+            let before = process_cost(pid).0;
+            let state = device.state.clone();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stopped = stop.clone();
+            let watcher = tokio::spawn(async move {
+                let (mut slowest, mut failed) = (0u128, 0u32);
+                while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                    match probe(&state).await {
+                        Some(ms) => slowest = slowest.max(ms),
+                        None => failed += 1,
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                (slowest, failed)
+            });
+            let started = std::time::Instant::now();
+            let admin = AdminClient::connect(Line::V07, ADMIN, &crate::conductor::node_origin()).await.expect("admin");
+            admin.install(&InstallRequest { app_id, bundle, agent_key: agent, network_seed: Some(seed) }).await.expect("install a home");
+            let installed = started.elapsed().as_secs_f32();
+            admin.enable(app_id).await.expect("enable a home");
+            let enabled = started.elapsed().as_secs_f32();
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (slowest, failed) = watcher.await.unwrap();
+            println!("MEASURE install | {label} | installed in {installed:.1} s, enabled by {enabled:.1} s | slowest read meanwhile {slowest} ms, {failed} failed | memory {before} -> {} MB", process_cost(pid).0);
+        }
+
+        println!("MEASURE start | memory right after a new identity's installs: {} MB", process_cost(device.children[0].id()).0);
+        restart("no homes", &mut device, &d07, &conductor_config).await;
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        idle("no homes", device.children[0].id(), 240).await;
+
+        for i in 1..=20 {
+            install(&format!("home {i}"), &device, &bundle, &agent, &format!("team-home-{i}"), &format!("home-{run}-{i}")).await;
+        }
+        idle("20 homes, before any restart", device.children[0].id(), 60).await;
+        restart("20 homes", &mut device, &d07, &conductor_config).await;
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        idle("20 homes", device.children[0].id(), 480).await;
+        println!("MEASURE read | with 20 idle homes a read takes {:?} ms", probe(&device.state).await);
+
+        install("home 21, with 20 running", &device, &bundle, &agent, "team-home-21", &format!("home-{run}-21")).await;
+        restart("21 homes", &mut device, &d07, &conductor_config).await;
+        println!("MEASURE done");
+    }
+
     async fn eventually<F, Fut>(what: &str, seconds: u64, mut check: F)
     where
         F: FnMut() -> Fut,

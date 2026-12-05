@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DELIVERY, costLine, detailOf, outLine, sealOf, stateOf, type AgreementRow } from "./agreements";
+import { DELIVERY, broughtLine, costLine, isAgreementFile, detailOf, outLine, sealOf, stateOf, type AgreementRow } from "./agreements";
 
 const NOW = Date.UTC(2027, 0, 7, 12);
 const DAY = 24 * 60 * 60 * 1000;
@@ -67,4 +67,13 @@ test("the line by the Sign button says which allowance the signature draws on", 
   assert.equal(outLine(out, "@dana")?.says, "@dana has none set aside for you. Upgrade to sign now, or sign next month.");
   assert.equal(outLine({ ...out, i_am_the_maker: true }, null)?.says, "Upgrade to sign now, or sign next month.");
   assert.equal(outLine({ kind: "own", left: 2, limit: 2 }, null), null);
+});
+
+test("a document brought in says where its words came from and what was left", () => {
+  assert.equal(broughtLine(null), null);
+  assert.match(broughtLine({ name: "brief.docx", sha256: "a".repeat(64), left_out: [] })!, /from brief\.docx\. Read them through/);
+  assert.match(broughtLine({ name: "brief.docx", sha256: "a".repeat(64), left_out: ["tables", "footnotes"] })!, /Not brought across: tables, footnotes\.$/);
+  assert.equal(isAgreementFile("Loan.flowsta-agreement"), true);
+  assert.equal(isAgreementFile("draft.JSON"), true);
+  assert.equal(isAgreementFile("brief.docx"), false);
 });

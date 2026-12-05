@@ -54,6 +54,9 @@ scrypt = { version = "0.11", default-features = false }
 # Encoding
 hex = "0.4"
 flate2 = "1"
+# Reading the words of a Word file (.docx) brought in as a draft agreement.
+zip = { version = "4", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
 base64 = "0.22"
 bs58 = "0.5"
 percent-encoding = "2"
