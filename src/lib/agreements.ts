@@ -291,3 +291,28 @@ export function failureToShow(failures: number, message: string): string | null 
   return failures >= FAILURES_BEFORE_TOLD ? message : null;
 }
 
+/** A person this identity already has an agreement with. */
+export type KnownPerson = { did: string; username: string | null };
+
+/**
+ * Who to offer while the other person is being typed: people already
+ * dealt with whose username starts with what was typed (an @ is ignored),
+ * or whose identity contains it. Nothing until something is typed, nothing
+ * once it names one of them exactly, five at most.
+ */
+export function suggestPeople(typed: string, known: KnownPerson[]): KnownPerson[] {
+  const asked = typed.trim().replace(/^@/, "").toLowerCase();
+  if (!asked) return [];
+  const exact = known.some(
+    (p) => p.username?.toLowerCase() === asked || p.did.toLowerCase() === asked,
+  );
+  if (exact) return [];
+  return known
+    .filter((p) =>
+      asked.startsWith("did:")
+        ? p.did.toLowerCase().includes(asked)
+        : (p.username?.toLowerCase().startsWith(asked) ?? false),
+    )
+    .slice(0, 5);
+}
+

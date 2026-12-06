@@ -14,7 +14,13 @@ import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
-import { shortDid, type Person, type Template } from "~/lib/agreements";
+import {
+  shortDid,
+  suggestPeople,
+  type KnownPerson,
+  type Person,
+  type Template,
+} from "~/lib/agreements";
 
 export const NewAgreement = component$<{
   onCancel$: QRL<() => void>;
@@ -25,6 +31,7 @@ export const NewAgreement = component$<{
   const title = useSignal("");
   const other = useSignal("");
   const person = useSignal<Person | null>(null);
+  const known = useSignal<KnownPerson[]>([]);
   const text = useSignal("");
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
@@ -34,6 +41,7 @@ export const NewAgreement = component$<{
     templates.value = await invoke<Template[]>("agreement_templates").catch(
       () => [],
     );
+    known.value = await invoke<KnownPerson[]>("people_known").catch(() => []);
   });
 
   const choose = $((t: Template) => {
@@ -162,6 +170,21 @@ export const NewAgreement = component$<{
             Find
           </Button>
         </div>
+        {!person.value && suggestPeople(other.value, known.value).length > 0 && (
+          <div class="flex flex-wrap gap-2" data-testid="agreement-new-suggested">
+            {suggestPeople(other.value, known.value).map((p) => (
+              <Button
+                key={p.did}
+                onClick$={() => {
+                  other.value = p.username ?? p.did;
+                  return look();
+                }}
+              >
+                {p.username ? `@${p.username}` : shortDid(p.did)}
+              </Button>
+            ))}
+          </div>
+        )}
         {person.value && (
           <Inset data-testid="agreement-new-person">
             <div class="flex items-center gap-3.5">

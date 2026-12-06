@@ -272,6 +272,41 @@ pub(crate) fn sends_due(kept: &Kept, me: &str) -> Vec<String> {
         .collect()
 }
 
+/// A person this identity already has an agreement with.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct KnownPerson {
+    pub did: String,
+    /// From a record they signed, or from this Vault's own lookup of them.
+    pub username: Option<String>,
+}
+
+/// The people this identity has dealt with (an agreement it holds, not a
+/// draft and not a request, has them as its maker or a party), each once.
+/// Offered when a new agreement is addressed, so nobody is looked up twice.
+pub(crate) fn known_people(held: &[Kept], me: &str, found: &std::collections::HashMap<String, String>) -> Vec<KnownPerson> {
+    let mut people: Vec<KnownPerson> = Vec::new();
+    for kept in held.iter().filter(|kept| !kept.draft && !kept.request) {
+        let Ok(agreement) = format::check(&kept.document) else { continue };
+        let records = checked(&agreement, &kept.signed);
+        for did in others(&agreement, me) {
+            let signed_as = records.iter().filter(|c| c.signed.signer == did).find_map(|c| c.signed.username.clone());
+            let username = signed_as.or_else(|| found.get(&did).cloned());
+            match people.iter_mut().find(|p| p.did == did) {
+                Some(known) => known.username = known.username.take().or(username),
+                None => people.push(KnownPerson { did, username }),
+            }
+        }
+    }
+    people
+}
+
+#[tauri::command]
+pub async fn people_known(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<KnownPerson>, String> {
+    let Some(me) = me(&state) else { return Ok(Vec::new()) };
+    let held: Vec<Kept> = all(&state).await?.into_iter().map(|(kept, _, _)| kept).collect();
+    Ok(known_people(&held, &me, &crate::delivery::found_names(&state.identity_root())))
+}
+
 /// True when this identity has dealt with `who` before: an agreement it
 /// holds, that is not itself a request, has them as its maker or a party.
 pub(crate) fn dealt_with(held: &[Kept], who: &str, me: &str) -> bool {
@@ -1325,6 +1360,26 @@ mod tests {
 
     fn kept(signed: Vec<Value>) -> Kept {
         Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None }
+    }
+
+    #[test]
+    fn the_people_already_dealt_with_are_listed_once_with_the_name_this_vault_knows() {
+        let me = did(&ME);
+        let dana = did(&DANA);
+        let none = std::collections::HashMap::new();
+        assert_eq!(known_people(&[kept(vec![]), kept(vec![])], &me, &none), [KnownPerson { did: dana.clone(), username: None }]);
+
+        // A name this Vault looked up before.
+        let found = std::collections::HashMap::from([(dana.clone(), "dana".to_string())]);
+        assert_eq!(known_people(&[kept(vec![])], &me, &found), [KnownPerson { did: dana.clone(), username: Some("dana".into()) }]);
+
+        // A draft and a request are not dealings.
+        let draft = Kept { draft: true, ..kept(vec![]) };
+        let request = Kept { request: true, ..kept(vec![]) };
+        assert!(known_people(&[draft, request], &me, &found).is_empty());
+
+        // From the other side, the maker is the person known.
+        assert_eq!(known_people(&[kept(vec![])], &dana, &none), [KnownPerson { did: me, username: None }]);
     }
 
     #[test]

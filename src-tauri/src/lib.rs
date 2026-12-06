@@ -561,6 +561,7 @@ pub fn run() {
             delivery::agreements_deliver_now,
             delivery::agreement_link,
             delivery::find_person,
+            agreements::people_known,
             names::name_findable,
             names::name_set_findable,
             delivery::agreement_file_name,

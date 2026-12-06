@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { DELIVERY, broughtLine, costLine, isAgreementFile, detailOf, outLine, sealOf, stateOf, type AgreementRow,
   failureToShow,
   FAILURES_BEFORE_TOLD,
+  suggestPeople,
 } from "./agreements";
 
 const NOW = Date.UTC(2027, 0, 7, 12);
@@ -89,5 +90,21 @@ test("a list that could not be read says so only after the Vault's own restart w
     failureToShow(FAILURES_BEFORE_TOLD, "The 0.7 line is not running"),
     "The 0.7 line is not running",
   );
+});
+
+test("people already dealt with are offered as their name is typed, and not before", () => {
+  const known = [
+    { did: "did:flowsta:uAAA", username: "dana" },
+    { did: "did:flowsta:uBBB", username: "dan" },
+    { did: "did:flowsta:uCCC", username: null },
+    { did: "did:flowsta:uDDD", username: "eve" },
+  ];
+  assert.deepEqual(suggestPeople("", known), []);
+  assert.deepEqual(suggestPeople("  @Da", known).map((p) => p.username), ["dana", "dan"]);
+  assert.deepEqual(suggestPeople("dan", known), [], "it names one of them already");
+  assert.deepEqual(suggestPeople("x", known), []);
+  assert.deepEqual(suggestPeople("did:flowsta:uc", known).map((p) => p.did), ["did:flowsta:uCCC"]);
+  const many = Array.from({ length: 9 }, (_, i) => ({ did: `did:flowsta:u${i}`, username: `sam${i}` }));
+  assert.equal(suggestPeople("sam", many).length, 5);
 });
 
