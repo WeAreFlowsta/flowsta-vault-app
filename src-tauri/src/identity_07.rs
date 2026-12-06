@@ -9,6 +9,15 @@
 //! clear or counts devices. Best effort everywhere: the registry stays the
 //! enforcement for sign-in in 1.7.0; these records are what the next
 //! readers build on.
+//!
+//! Identity 1.6 (frozen 2026-12-06) holds the same statements under rules
+//! that read a record only as the kind it was written as, and files a
+//! removal under its identity and the device together. Both networks are
+//! installed. While 1.5 lives a removal is written to both, so a device of
+//! the identity that still reads 1.5 learns of it; whatever the identity
+//! has on 1.5 (its own writes and its other devices') is copied to 1.6 by
+//! `carry_to_v16`, exactly as it was signed. A device counts as removed
+//! when either network holds this identity's own removal of it.
 
 use crate::commands::AppState;
 use crate::hc::{AppClient, Line};
@@ -19,6 +28,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 const APP_ID: &str = "flowsta_identity_v1_5";
+const APP_ID_V16: &str = "flowsta_identity_v1_6";
 const ENROLLMENT_PREFIX: &str = "flowsta-enrollment-register:v1:";
 const REMOVED_PREFIX: &str = "flowsta-device-removed:v1:";
 const WAIT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -27,6 +37,16 @@ async fn identity_client(state: &Arc<AppState>) -> Result<(AppClient, String), S
     let (admin_port, app_port) = crate::hc::line_ports(state, Line::V07)?;
     let (ws, role) = crate::hc::connect_app_07(state, admin_port, app_port, APP_ID, "flowsta_identity").await?;
     Ok((AppClient::V07(ws), role))
+}
+
+pub(crate) async fn identity_client_v16(state: &Arc<AppState>) -> Result<(AppClient, String), String> {
+    let (admin_port, app_port) = crate::hc::line_ports(state, Line::V07)?;
+    let (ws, role) = crate::hc::connect_app_07(state, admin_port, app_port, APP_ID_V16, "flowsta_identity").await?;
+    Ok((AppClient::V07(ws), role))
+}
+
+fn mp<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
+    rmp_serde::to_vec_named(value).map_err(|e| e.to_string())
 }
 
 fn identity_agent(identity_seed: &[u8; 32]) -> AgentPubKey {
@@ -92,12 +112,13 @@ pub(crate) async fn publish_enrollment_key(state: &Arc<AppState>, identity_seed:
     };
     client.call(&role, "devices", "register_enrollment_key", rmp_serde::to_vec_named(&input).map_err(|e| e.to_string())?).await?;
     let _ = std::fs::write(&marker, b"");
+    carry_soon();
     log::info!("[identity 1.5] this identity's enrollment key is published");
     Ok(true)
 }
 
-/// Publish that the identity removed a device (signed by the identity key).
-pub(crate) async fn publish_removal(state: &Arc<AppState>, identity_seed: &[u8; 32], device_key_32: &[u8; 32], at_ms: i64) -> Result<(), String> {
+/// A removal signed by the identity key, as both networks take it.
+fn removal_payload(identity_seed: &[u8; 32], device_key_32: &[u8; 32], at_ms: i64) -> Result<Vec<u8>, String> {
     #[derive(Serialize)]
     enum RemovalSigner {
         Identity,
@@ -111,17 +132,57 @@ pub(crate) async fn publish_removal(state: &Arc<AppState>, identity_seed: &[u8; 
         signature: Vec<u8>,
     }
     let statement = removal_statement(&public_key_of_seed(identity_seed), device_key_32, at_ms);
-    let input = RemoveDeviceInput {
+    mp(&RemoveDeviceInput {
         identity: identity_agent(identity_seed),
         device_key: device_key_32.to_vec(),
         at: at_ms,
         signer: RemovalSigner::Identity,
         signature: sign_with_device_seed(identity_seed, statement.as_bytes()).to_vec(),
-    };
+    })
+}
+
+/// A removal as a Vault from before identity 1.6 writes it: on 1.5 alone.
+#[cfg(test)]
+pub(crate) async fn publish_removal_on_v15_alone(state: &Arc<AppState>, identity_seed: &[u8; 32], device_key_32: &[u8; 32], at_ms: i64) -> Result<(), String> {
     let (client, role) = identity_client(state).await?;
-    client.call(&role, "devices", "remove_device", rmp_serde::to_vec_named(&input).map_err(|e| e.to_string())?).await?;
-    log::info!("[identity 1.5] a device removal is published");
+    client.call(&role, "devices", "remove_device", removal_payload(identity_seed, device_key_32, at_ms)?).await?;
     Ok(())
+}
+
+/// Publish that the identity removed a device (signed by the identity key),
+/// on identity 1.5 and on 1.6. An error when either did not take it: the
+/// caller keeps the removal as owed and this is called again, writing only
+/// where it is missing.
+pub(crate) async fn publish_removal(state: &Arc<AppState>, identity_seed: &[u8; 32], device_key_32: &[u8; 32], at_ms: i64) -> Result<(), String> {
+    let identity_public = public_key_of_seed(identity_seed);
+    let payload = removal_payload(identity_seed, device_key_32, at_ms)?;
+    // 1.5 takes the same removal twice as two records, so it is asked first.
+    let on_v15 = async {
+        if removed_on(state, Network::V15, &identity_public, device_key_32).await == Some(true) {
+            return Ok(());
+        }
+        let (client, role) = identity_client(state).await?;
+        client.call(&role, "devices", "remove_device", payload.clone()).await?;
+        log::info!("[identity 1.5] a device removal is published");
+        Ok::<(), String>(())
+    }
+    .await;
+    // 1.6 answers with the record it already holds.
+    let on_v16 = async {
+        let (client, role) = identity_client_v16(state).await?;
+        client.call(&role, "devices", "remove_device", payload.clone()).await?;
+        log::info!("[identity 1.6] a device removal is published");
+        Ok::<(), String>(())
+    }
+    .await;
+    on_v15.and(on_v16)
+}
+
+/// Whether both networks hold this identity's removal of a device: a
+/// removal that was owed is settled then.
+pub(crate) async fn removal_published(state: &Arc<AppState>, device_key_32: &[u8; 32]) -> bool {
+    let Some(identity) = my_identity(state) else { return false };
+    removed_on(state, Network::V15, &identity, device_key_32).await == Some(true) && removed_on(state, Network::V16, &identity, device_key_32).await == Some(true)
 }
 
 /// The identity this Vault is, locked or unlocked.
@@ -163,16 +224,251 @@ pub(crate) fn removal_is_ours(entry: &[u8], identity_public: &[u8; 32], device_k
     key.verify_strict(removal_statement(identity_public, device_key_32, removal.at).as_bytes(), &signature).is_ok()
 }
 
-/// Whether identity 1.5 holds this identity's removal of this device.
-/// `None` when the question could not be answered (no 0.7 line, cold
-/// network, no identity known).
-pub(crate) async fn removed_on_07(state: &Arc<AppState>, device_key_32: &[u8; 32]) -> Option<bool> {
-    let identity = my_identity(state)?;
-    let (client, role) = identity_client(state).await.ok()?;
-    let payload = rmp_serde::to_vec_named(&device_key_32.to_vec()).ok()?;
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Network {
+    V15,
+    V16,
+}
+
+/// Whether one identity network holds this identity's removal of this
+/// device. `None` when it could not be asked.
+async fn removed_on(state: &Arc<AppState>, network: Network, identity: &[u8; 32], device_key_32: &[u8; 32]) -> Option<bool> {
+    #[derive(Serialize)]
+    struct RemovalForDeviceInput {
+        identity: AgentPubKey,
+        device_key: Vec<u8>,
+    }
+    let ((client, role), payload) = match network {
+        // 1.5 looks up by the device alone, whoever wrote the removal.
+        Network::V15 => (identity_client(state).await.ok()?, mp(&device_key_32.to_vec()).ok()?),
+        Network::V16 => (
+            identity_client_v16(state).await.ok()?,
+            mp(&RemovalForDeviceInput { identity: AgentPubKey::from_raw_39(construct_agent_pub_key_bytes(identity).to_vec()), device_key: device_key_32.to_vec() }).ok()?,
+        ),
+    };
     let bytes = tokio::time::timeout(WAIT, client.call(&role, "devices", "get_removal_for_device", payload)).await.ok()?.ok()?;
     let record = crate::hc::record_opt(Line::V07, &bytes).ok()?;
-    Some(record.and_then(|r| r.entry).is_some_and(|entry| removal_is_ours(&entry, &identity, device_key_32)))
+    Some(record.and_then(|r| r.entry).is_some_and(|entry| removal_is_ours(&entry, identity, device_key_32)))
+}
+
+/// What the two networks' answers come to: removed when either holds the
+/// removal, not removed when at least one answered and none holds it, and
+/// unknown when neither could be asked.
+fn either(v16: Option<bool>, v15: Option<bool>) -> Option<bool> {
+    match (v16, v15) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (None, None) => None,
+        _ => Some(false),
+    }
+}
+
+/// Whether the identity's public word, on identity 1.6 or 1.5, is that it
+/// removed this device. `None` when the question could not be answered (no
+/// 0.7 line, cold network, no identity known).
+pub(crate) async fn removed_on_07(state: &Arc<AppState>, device_key_32: &[u8; 32]) -> Option<bool> {
+    let identity = my_identity(state)?;
+    let v16 = removed_on(state, Network::V16, &identity, device_key_32).await;
+    if v16 == Some(true) {
+        return Some(true);
+    }
+    either(v16, removed_on(state, Network::V15, &identity, device_key_32).await)
+}
+
+// ── What the identity has on 1.5, copied to 1.6 ─────────────────────────
+
+/// When the copy last went through with nothing failing.
+static CARRIED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static CARRYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A copy that went through is not repeated for this long: the identity's
+/// other devices may still write on 1.5.
+const CARRY_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// Copy in the background, unless one is running or one went through lately.
+pub(crate) fn schedule_carry(state: Arc<AppState>) {
+    if CARRIED_AT.lock().unwrap().is_some_and(|at| at.elapsed() < CARRY_EVERY) {
+        return;
+    }
+    if CARRYING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        match carry_to_v16(&state).await {
+            Ok(n) => {
+                if n > 0 {
+                    log::info!("[identity 1.6] the identity's {} device statement(s) on 1.5 are on 1.6", n);
+                }
+                *CARRIED_AT.lock().unwrap() = Some(std::time::Instant::now());
+            }
+            Err(e) => log::info!("[identity 1.6] not copied this round: {}", e.chars().take(160).collect::<String>()),
+        }
+        CARRYING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+/// After a write on 1.5 that the next copy should take.
+pub(crate) fn carry_soon() {
+    *CARRIED_AT.lock().unwrap() = None;
+}
+
+#[derive(serde::Deserialize)]
+struct EnrollmentKeyRecord {
+    identity: AgentPubKey,
+    enrollment_key: Vec<u8>,
+    created_at: i64,
+    previous: Option<ActionHash>,
+    identity_signature: Vec<u8>,
+}
+
+#[derive(serde::Deserialize)]
+struct CancelledRecord {
+    identity: AgentPubKey,
+    enrollment_record: ActionHash,
+    enrollment_key: Vec<u8>,
+    at: i64,
+    identity_signature: Vec<u8>,
+}
+
+#[derive(Serialize, serde::Deserialize, Clone)]
+struct CertificateRecord {
+    identity: AgentPubKey,
+    device_key: Vec<u8>,
+    install_id: String,
+    capabilities: String,
+    issued_at: i64,
+    identity_signature: Vec<u8>,
+    enrollment_signature: Option<Vec<u8>>,
+}
+
+#[derive(Serialize, serde::Deserialize, Clone)]
+enum SignerRecord {
+    Identity,
+    Enrollment { enrollment_record: ActionHash },
+    Device { certificate: CertificateRecord },
+}
+
+#[derive(serde::Deserialize)]
+struct RemovedRecord {
+    identity: AgentPubKey,
+    device_hash: Vec<u8>,
+    at: i64,
+    signer: SignerRecord,
+    signature: Vec<u8>,
+}
+
+/// The order enrollment keys are written in: each after the one it names.
+fn oldest_first<T>(mut keys: Vec<(T, EnrollmentKeyRecord)>) -> Vec<(T, EnrollmentKeyRecord)> {
+    keys.sort_by_key(|(_, k)| k.created_at);
+    keys
+}
+
+/// A removal's signer as 1.6 takes it: a removal an enrollment key signed
+/// names that key's record, which is another record on 1.6. `None` when
+/// that record was not copied.
+fn signer_on_v16(signer: &SignerRecord, copy_of: &std::collections::HashMap<Vec<u8>, ActionHash>) -> Option<SignerRecord> {
+    match signer {
+        SignerRecord::Enrollment { enrollment_record } => copy_of.get(enrollment_record.get_raw_39()).map(|copy| SignerRecord::Enrollment { enrollment_record: copy.clone() }),
+        other => Some(other.clone()),
+    }
+}
+
+/// Copy this identity's enrollment keys, cancellations and removals from
+/// identity 1.5 to 1.6, each exactly as it was signed (nothing is signed
+/// again). The two fields that name another record by its address are
+/// pointed at that record's copy. 1.6 answers a statement it already holds
+/// with the record it has, so a copy made twice writes nothing the second
+/// time. Returns how many statements 1.5 held; an error when one could not
+/// be read or written, and the next round copies again.
+pub(crate) async fn carry_to_v16(state: &Arc<AppState>) -> Result<usize, String> {
+    let identity = my_identity(state).ok_or("no identity known")?;
+    let identity = AgentPubKey::from_raw_39(construct_agent_pub_key_bytes(&identity).to_vec());
+    let (from, from_role) = identity_client(state).await?;
+    let (to, to_role) = identity_client_v16(state).await?;
+    let asked = mp(&identity)?;
+    let read = |what: &'static str| {
+        let (from, from_role, asked) = (&from, &from_role, asked.clone());
+        async move {
+            let bytes = tokio::time::timeout(WAIT, from.call(from_role, "devices", what, asked)).await.map_err(|_| format!("{what} on 1.5 did not answer in time"))??;
+            crate::hc::records(Line::V07, &bytes)
+        }
+    };
+    let write = |what: &'static str, payload: Vec<u8>| {
+        let (to, to_role) = (&to, &to_role);
+        async move {
+            let bytes = to.call(to_role, "devices", what, payload).await?;
+            rmp_serde::from_slice::<ActionHash>(&bytes).map_err(|e| format!("{what} on 1.6: {e}"))
+        }
+    };
+
+    #[derive(Serialize)]
+    struct RegisterEnrollmentKeyInput {
+        identity: AgentPubKey,
+        enrollment_key: Vec<u8>,
+        created_at: i64,
+        previous: Option<ActionHash>,
+        identity_signature: Vec<u8>,
+    }
+    let keys = read("get_enrollment_keys").await?;
+    let keys = oldest_first(keys.into_iter().filter_map(|r| r.entry_as::<EnrollmentKeyRecord>().ok().map(|k| (r.action_hash.clone(), k))).collect());
+    let mut copy_of: std::collections::HashMap<Vec<u8>, ActionHash> = Default::default();
+    let mut carried = 0;
+    for (hash, key) in keys {
+        let previous = match &key.previous {
+            None => None,
+            // A key whose earlier key is not there to copy is left: 1.6
+            // would refuse it, and 1.5 still holds it.
+            Some(p) => match copy_of.get(p.get_raw_39()) {
+                Some(copy) => Some(copy.clone()),
+                None => continue,
+            },
+        };
+        let copy = write(
+            "register_enrollment_key",
+            mp(&RegisterEnrollmentKeyInput { identity: key.identity, enrollment_key: key.enrollment_key, created_at: key.created_at, previous, identity_signature: key.identity_signature })?,
+        )
+        .await?;
+        copy_of.insert(hash, copy);
+        carried += 1;
+    }
+
+    #[derive(Serialize)]
+    struct CancelEnrollmentKeyInput {
+        identity: AgentPubKey,
+        enrollment_record: ActionHash,
+        enrollment_key: Vec<u8>,
+        at: i64,
+        identity_signature: Vec<u8>,
+    }
+    for record in read("get_enrollment_cancellations").await? {
+        let Ok(c) = record.entry_as::<CancelledRecord>() else { continue };
+        let Some(enrollment_record) = copy_of.get(c.enrollment_record.get_raw_39()).cloned() else { continue };
+        write("cancel_enrollment_key", mp(&CancelEnrollmentKeyInput { identity: c.identity, enrollment_record, enrollment_key: c.enrollment_key, at: c.at, identity_signature: c.identity_signature })?).await?;
+        carried += 1;
+    }
+
+    #[derive(Serialize)]
+    struct CarryRemovalInput {
+        identity: AgentPubKey,
+        device_hash: Vec<u8>,
+        at: i64,
+        signer: SignerRecord,
+        signature: Vec<u8>,
+    }
+    for record in read("get_removals").await? {
+        let Ok(r) = record.entry_as::<RemovedRecord>() else { continue };
+        let Some(signer) = signer_on_v16(&r.signer, &copy_of) else { continue };
+        write("carry_removal", mp(&CarryRemovalInput { identity: r.identity, device_hash: r.device_hash, at: r.at, signer, signature: r.signature })?).await?;
+        carried += 1;
+    }
+    Ok(carried)
+}
+
+/// How many enrollment keys identity 1.6 holds for this identity.
+#[cfg(test)]
+pub(crate) async fn enrollment_keys_on_v16(state: &Arc<AppState>) -> Option<usize> {
+    let identity = my_identity(state)?;
+    let (client, role) = identity_client_v16(state).await.ok()?;
+    let bytes = client.call(&role, "devices", "get_enrollment_keys", mp(&AgentPubKey::from_raw_39(construct_agent_pub_key_bytes(&identity).to_vec())).ok()?).await.ok()?;
+    Some(crate::hc::records(Line::V07, &bytes).ok()?.len())
 }
 
 #[cfg(test)]
@@ -218,6 +514,36 @@ mod tests {
         let record = ActionHash::from_raw_36(vec![7u8; 36]);
         assert!(!removal_is_ours(&entry(&mine, &mine, &device, Signer::Enrollment { enrollment_record: record }), &me, &device));
         assert!(!removal_is_ours(b"not an entry", &me, &device));
+    }
+
+    #[test]
+    fn a_device_is_removed_when_either_network_says_so() {
+        assert_eq!(either(Some(true), None), Some(true));
+        assert_eq!(either(None, Some(true)), Some(true));
+        assert_eq!(either(Some(false), Some(true)), Some(true), "a removal an older device wrote on 1.5 only");
+        assert_eq!(either(Some(false), Some(false)), Some(false));
+        assert_eq!(either(Some(false), None), Some(false));
+        assert_eq!(either(None, Some(false)), Some(false));
+        assert_eq!(either(None, None), None, "neither could be asked: not known");
+    }
+
+    #[test]
+    fn the_copy_writes_keys_oldest_first_and_points_a_removal_at_its_keys_copy() {
+        let agent = AgentPubKey::from_raw_39(construct_agent_pub_key_bytes(&[1u8; 32]).to_vec());
+        let key = |created_at: i64| EnrollmentKeyRecord { identity: agent.clone(), enrollment_key: vec![2; 32], created_at, previous: None, identity_signature: vec![3; 64] };
+        let order: Vec<i64> = oldest_first(vec![("c", key(30)), ("a", key(10)), ("b", key(20))]).iter().map(|(_, k)| k.created_at).collect();
+        assert_eq!(order, vec![10, 20, 30]);
+
+        let (on_15, on_16, unknown) = (ActionHash::from_raw_36(vec![5u8; 36]), ActionHash::from_raw_36(vec![6u8; 36]), ActionHash::from_raw_36(vec![7u8; 36]));
+        let copy_of: std::collections::HashMap<Vec<u8>, ActionHash> = [(on_15.get_raw_39().to_vec(), on_16.clone())].into_iter().collect();
+        assert!(matches!(signer_on_v16(&SignerRecord::Identity, &copy_of), Some(SignerRecord::Identity)));
+        match signer_on_v16(&SignerRecord::Enrollment { enrollment_record: on_15 }, &copy_of) {
+            Some(SignerRecord::Enrollment { enrollment_record }) => assert_eq!(enrollment_record, on_16),
+            _ => panic!("the removal names its key's copy"),
+        }
+        assert!(signer_on_v16(&SignerRecord::Enrollment { enrollment_record: unknown }, &copy_of).is_none(), "a removal whose key was not copied is left for the next round");
+        // As the networks write a signer: a unit variant by its name, the others as a map.
+        assert_eq!(rmp_serde::to_vec_named(&SignerRecord::Identity).unwrap(), rmp_serde::to_vec_named(&"Identity").unwrap());
     }
 
     #[test]

@@ -1107,7 +1107,7 @@ mod tests {
             }
             assert!(up, "the 0.7 admin interface");
             let apps = crate::dna::install_dnas_07(admin_07, &resources, &key_07[..], Some(seed), true).await.expect("install the 0.7 apps");
-            assert_eq!((apps.ids.len(), apps.new), (5, 5), "identity 1.5, signing 1.5, 1.6 and 1.7, private 2.1, all new");
+            assert_eq!((apps.ids.len(), apps.new), (6, 6), "identity 1.5 and 1.6, signing 1.5, 1.6 and 1.7, private 2.1, all new");
             crate::dna::ensure_signing_coordinators_07(admin_07, &resources).await.expect("signing 1.5 coordinator rev");
             crate::dna::setup_app_interface_07(admin_07).await.expect("0.7 app interface")
         };
@@ -1742,6 +1742,56 @@ mod tests {
     /// thing waiting to its proof in the private records.
     ///
     /// `cargo test --lib move_07::tests::live_a_seal -- --ignored --nocapture --test-threads=1`
+    /// The identity's device statements on identity 1.5 and 1.6, on one
+    /// device: a removal goes to both, what 1.5 holds is copied to 1.6 as it
+    /// was signed, and a removal a Vault from before 1.6 wrote counts at
+    /// once and is on 1.6 after the next copy.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "starts a real 0.7 conductor on the staging rendezvous"]
+    async fn live_device_statements_are_on_identity_1_6_and_copied_from_1_5() {
+        use crate::identity_07 as id;
+        let seed = format!("id16-{}", hex::encode(crate::key_derivation::new_conductor_seed())[..16].to_string());
+        let conductor_seed = crate::key_derivation::new_conductor_seed();
+        // An identity of this run's own: the network is the shared one.
+        let identity_seed = crate::key_derivation::new_conductor_seed();
+        let mut config = live_config(&seed, 57, &conductor_seed);
+        config.device_seed = Some(identity_seed.to_vec());
+        config.did = crate::names::did_of(&crate::key_derivation::public_key_of_seed(&identity_seed));
+        let device = live_device_07("id16", 46079, &seed, &conductor_seed, &config).await;
+        let state = &device.state;
+        let other = crate::key_derivation::public_key_of_seed(&crate::key_derivation::new_conductor_seed());
+        let older = crate::key_derivation::public_key_of_seed(&crate::key_derivation::new_conductor_seed());
+        let enrollment_public = crate::key_derivation::public_key_of_seed(&crate::key_derivation::new_conductor_seed());
+        let now = crate::agreements::now_ms() as i64;
+
+        // The enrollment key is written on 1.5, where every version reads it.
+        assert!(id::publish_enrollment_key(state, &identity_seed, &enrollment_public, now - 3000).await.expect("enrollment key published"));
+        eventually("the networks answer that the other device is not removed", 360, || async { id::removed_on_07(state, &other).await == Some(false) }).await;
+        assert_eq!(id::enrollment_keys_on_v16(state).await, Some(0), "on 1.5 only until it is copied");
+
+        // A removal goes to both networks, once each.
+        id::publish_removal(state, &identity_seed, &other, now - 2000).await.expect("removal published");
+        eventually("both networks hold the removal", 360, || async { id::removal_published(state, &other).await }).await;
+        assert_eq!(id::removed_on_07(state, &other).await, Some(true));
+        id::publish_removal(state, &identity_seed, &other, now - 2000).await.expect("asked again: nothing new to write");
+
+        // A removal a Vault from before 1.6 wrote counts at once, from 1.5.
+        id::publish_removal_on_v15_alone(state, &identity_seed, &older, now - 1000).await.expect("removal on 1.5");
+        eventually("the removal on 1.5 alone counts", 360, || async { id::removed_on_07(state, &older).await == Some(true) }).await;
+        assert!(!id::removal_published(state, &older).await, "1.6 does not hold it yet");
+
+        // The copy: the key and both removals, as they were signed.
+        assert_eq!(id::carry_to_v16(state).await.expect("copied to 1.6"), 3, "the enrollment key and two removals");
+        assert_eq!(id::enrollment_keys_on_v16(state).await, Some(1));
+        eventually("1.6 holds the older Vault's removal", 360, || async { id::removal_published(state, &older).await }).await;
+        assert_eq!(id::carry_to_v16(state).await.expect("copied again"), 3);
+        assert_eq!(id::enrollment_keys_on_v16(state).await, Some(1), "a second copy writes nothing");
+        // Somebody else's device is not removed by any of it.
+        assert_eq!(id::removed_on_07(state, &enrollment_public).await, Some(false));
+        let peak = std::fs::read_to_string(format!("/proc/{}/status", device.children[0].id())).ok().and_then(|t| t.lines().find(|l| l.starts_with("VmHWM")).map(str::to_string));
+        println!("  the conductor with six apps: {}", peak.unwrap_or_default());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "starts a real 0.7 conductor on the staging rendezvous"]
     async fn live_a_seal_is_written_on_v1_7_with_the_devices_certificate_and_read_back() {
@@ -2068,6 +2118,7 @@ mod tests {
         crate::identity_07::publish_removal(&a.state, &[29u8; 32], &key_b, 1_790_000_001_000).await.expect("removal published");
         eventually("b reads its own removal from identity 1.5", 360, || async { crate::identity_07::removed_on_07(&b.state, &key_b).await == Some(true) }).await;
         assert!(crate::devices::removed_here_now(&b.state).await.unwrap(), "and stands down on it");
+
 
         // ── The restore rule, from the same records ──
         // A device restored on this version shares the identity's 0.7 cell:

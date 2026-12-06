@@ -516,7 +516,7 @@ pub async fn publish_owed_removals(state: &Arc<AppState>) -> usize {
         let key: Option<[u8; 32]> = crate::commands::base64_standard_decode(&o.device_key).ok().and_then(|b| b.try_into().ok());
         let Some(key) = key else { continue };
         // Already there (another device of the identity published it)?
-        if crate::identity_07::removed_on_07(state, &key).await == Some(true) {
+        if crate::identity_07::removal_published(state, &key).await {
             continue;
         }
         match crate::identity_07::publish_removal(state, &identity_seed, &key, o.at_ms).await {

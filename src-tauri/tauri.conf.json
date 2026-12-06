@@ -44,6 +44,8 @@
       "resources/flowsta_identity_v1_4_happ.happ",
       "resources/flowsta_signing_v1_4_happ.happ",
       "resources/flowsta_identity_v1_5_happ.happ",
+      "resources/flowsta_identity_v1_6_happ.happ",
+      "resources/flowsta_identity_v1_6_staging_happ.happ",
       "resources/flowsta_signing_v1_5_happ.happ",
       "resources/flowsta_signing_v1_6_happ.happ",
       "resources/flowsta_signing_v1_7_happ.happ",

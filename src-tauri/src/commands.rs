@@ -2139,6 +2139,9 @@ fn spawn_after_ready(devices_state: Arc<AppState>, devices_app: tauri::AppHandle
                     // nothing is left. A move to v1.6 that had not finished
                     // is not gone on with: v1.5 still holds everything.
                     crate::signing_v17::schedule(devices_state.clone());
+                    // The identity's device statements on identity 1.5,
+                    // copied to 1.6 as they were signed.
+                    crate::identity_07::schedule_carry(devices_state.clone());
                     // The enrollment key a registration could not publish
                     // on identity 1.5 (the 0.7 line was not up yet).
                     crate::device_registry::publish_pending_enrollment(&devices_state).await;

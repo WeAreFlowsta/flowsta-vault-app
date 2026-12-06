@@ -28,6 +28,25 @@ pub const BUNDLED_IDENTITY_VERSION_07: &str = "1.5";
 pub const BUNDLED_SIGNING_VERSION_07: &str = "1.5";
 const BUNDLED_IDENTITY_V1_5_HAPP_FILE: &str = "flowsta_identity_v1_5_happ.happ";
 const BUNDLED_SIGNING_V1_5_HAPP_FILE: &str = "flowsta_signing_v1_5_happ.happ";
+/// Identity v1.6 beside v1.5: the device statements under rules that read a
+/// record only as the kind it was written as, usernames as signed
+/// statements, and no unused zomes (`identity_07`). Frozen 2026-12-06. It is
+/// one network for production and one for staging: the two files differ
+/// only in the root key their properties name.
+pub const BUNDLED_IDENTITY_VERSION_V16: &str = "1.6";
+const BUNDLED_IDENTITY_V1_6_HAPP_FILE: &str = "flowsta_identity_v1_6_happ.happ";
+const BUNDLED_IDENTITY_V1_6_STAGING_HAPP_FILE: &str = "flowsta_identity_v1_6_staging_happ.happ";
+/// The identity v1.6 file of the service this build talks to.
+fn identity_v16_file() -> &'static str {
+    identity_v16_file_for(crate::delivery::api_url())
+}
+fn identity_v16_file_for(api_url: &str) -> &'static str {
+    if api_url.contains("staging") {
+        BUNDLED_IDENTITY_V1_6_STAGING_HAPP_FILE
+    } else {
+        BUNDLED_IDENTITY_V1_6_HAPP_FILE
+    }
+}
 /// Signing v1.6 on the 0.7 line beside v1.5: the write rules and checked
 /// carried proofs. Each device carries what it wrote on v1.5
 /// (`signing_v16`), then writes here.
@@ -75,6 +94,8 @@ pub const KIT_07: KitDescriptor = KitDescriptor {
     lair: KitBinary { sidecar: "vault-lair-keystore-07", version: "0.7.1", accepted: &[] },
     files: &[
         KitFile { name: BUNDLED_IDENTITY_V1_5_HAPP_FILE, sha256: "abd9d2c6a7d54705fadfe4d4968b53381b821967d676d8e0a347ae5057f159fa" },
+        KitFile { name: BUNDLED_IDENTITY_V1_6_HAPP_FILE, sha256: "a9c1937746210689e9931c8feae299fd52005399df1b3697216e24981938a938" },
+        KitFile { name: BUNDLED_IDENTITY_V1_6_STAGING_HAPP_FILE, sha256: "07920f8f5952faec5e7a9e34a6ab765608634c81da65d5687863d8cd6f6e4ace" },
         KitFile { name: BUNDLED_SIGNING_V1_5_HAPP_FILE, sha256: "0703e4dc066f7dee97abcae9e408bbd5dcd4e220ab03a1de58f1bd324abdf61a" },
         KitFile { name: BUNDLED_SIGNING_V1_6_HAPP_FILE, sha256: "f4f3686679968fb9180d140266199dba95f09e6515f61e6cd37fe19964ba7eb5" },
         KitFile { name: BUNDLED_SIGNING_V1_7_HAPP_FILE, sha256: "42aa86268ad33f2bde0fe55835e3fff06285954dee3bf167accec03517efdf74" },
@@ -306,11 +327,17 @@ mod kit_tests {
     use super::*;
 
     #[test]
+    fn identity_v1_6_is_the_network_of_the_service_the_build_talks_to() {
+        assert_eq!(identity_v16_file_for("https://auth-api.flowsta.com"), BUNDLED_IDENTITY_V1_6_HAPP_FILE);
+        assert_eq!(identity_v16_file_for("https://auth-api-staging.flowsta.com"), BUNDLED_IDENTITY_V1_6_STAGING_HAPP_FILE);
+    }
+
+    #[test]
     fn each_kit_names_every_file_its_line_loads_and_their_hashes_match() {
         use sha2::{Digest, Sha256};
         let resources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
         let loads_06 = [BUNDLED_PRIVATE_HAPP_FILE, BUNDLED_PRIVATE_V2_HAPP_FILE, BUNDLED_IDENTITY_HAPP_FILE, BUNDLED_SIGNING_HAPP_FILE, SIGNING_COORDINATOR_WASM, PRIVATE_V2_COORDINATOR_WASM, IDENTITY_LINKING_COORDINATOR_WASM];
-        let loads_07 = [BUNDLED_IDENTITY_V1_5_HAPP_FILE, BUNDLED_SIGNING_V1_5_HAPP_FILE, BUNDLED_SIGNING_V1_6_HAPP_FILE, BUNDLED_SIGNING_V1_7_HAPP_FILE, BUNDLED_PRIVATE_V2_1_HAPP_FILE, SIGNING_COORDINATOR_WASM_07];
+        let loads_07 = [BUNDLED_IDENTITY_V1_5_HAPP_FILE, BUNDLED_IDENTITY_V1_6_HAPP_FILE, BUNDLED_IDENTITY_V1_6_STAGING_HAPP_FILE, BUNDLED_SIGNING_V1_5_HAPP_FILE, BUNDLED_SIGNING_V1_6_HAPP_FILE, BUNDLED_SIGNING_V1_7_HAPP_FILE, BUNDLED_PRIVATE_V2_1_HAPP_FILE, SIGNING_COORDINATOR_WASM_07];
         for (kit, loads) in [(&KIT_06, &loads_06[..]), (&KIT_07, &loads_07[..])] {
             for name in loads {
                 assert!(kit.files.iter().any(|f| f.name == *name), "{} is loaded by the {} line but not in its kit", name, kit.line);
@@ -921,6 +948,7 @@ pub async fn install_dnas_07(
     let mut new = 0;
     for (app_id, file) in [
         (make_app_id("identity", BUNDLED_IDENTITY_VERSION_07), BUNDLED_IDENTITY_V1_5_HAPP_FILE),
+        (make_app_id("identity", BUNDLED_IDENTITY_VERSION_V16), identity_v16_file()),
         (make_app_id("signing", BUNDLED_SIGNING_VERSION_07), BUNDLED_SIGNING_V1_5_HAPP_FILE),
         (make_app_id("signing", BUNDLED_SIGNING_VERSION_V16), BUNDLED_SIGNING_V1_6_HAPP_FILE),
         (make_app_id("signing", BUNDLED_SIGNING_VERSION_V17), BUNDLED_SIGNING_V1_7_HAPP_FILE),
