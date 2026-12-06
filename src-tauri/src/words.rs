@@ -1,6 +1,6 @@
 //! The words of a document written elsewhere, pulled in as the written
-//! clauses of a draft agreement: plain text, Markdown, and a Word file
-//! (.docx). Headings and paragraphs come across; rules (who signs, dates,
+//! clauses of a draft agreement: plain text, Markdown, a Word file
+//! (.docx) and a PDF. Headings and paragraphs come across; rules (who signs, dates,
 //! how it ends) are never guessed out of prose, the person sets those as
 //! fields. What did not come across is said by name. Nothing leaves the
 //! device: the file is read here.
@@ -277,6 +277,28 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
     Ok(words)
 }
 
+/// A PDF: the text its pages hold, as paragraphs. A PDF says where each
+/// letter sits and not what is a heading, so headings arrive as plain
+/// paragraphs, and what is not text does not arrive at all. A scan holds
+/// pictures of words and no words.
+pub(crate) fn from_pdf(bytes: &[u8]) -> Result<Words, String> {
+    const NOT_READ: &str = "This PDF could not be read. Save it as a Word file (.docx) or as text and bring that in. To sign the PDF exactly as it is, use Signatures.";
+    const NO_WORDS: &str = "This PDF holds no words that can be read: it may be a scan. To sign the PDF exactly as it is, use Signatures.";
+    // The reader meets files written by every program there is, and stops
+    // the thread on some of them: that is caught here and said plainly.
+    let owned = bytes.to_vec();
+    let text = std::panic::catch_unwind(move || pdf_extract::extract_text_from_mem(&owned))
+        .map_err(|_| NOT_READ.to_string())?
+        .map_err(|_| NOT_READ.to_string())?;
+    if text.trim().is_empty() {
+        return Err(NO_WORDS.into());
+    }
+    // A page break arrives as a form feed: a paragraph ends there.
+    let mut words = from_text(&text.replace('\u{c}', "\n\n"))?;
+    words.left_out = vec!["headings as headings".to_string(), "tables, pictures and page layout".to_string()];
+    Ok(words)
+}
+
 /// Reads a document by what its name says it is.
 pub(crate) fn read(name: &str, bytes: &[u8]) -> Result<Words, String> {
     if bytes.len() > MAX_DOCUMENT_BYTES {
@@ -288,9 +310,9 @@ pub(crate) fn read(name: &str, bytes: &[u8]) -> Result<Words, String> {
         "docx" => from_docx(bytes),
         "md" | "markdown" => from_markdown(&as_text()?),
         "txt" | "text" => from_text(&as_text()?),
-        "pdf" => Err("The words of a PDF cannot be read here yet. Save it as a Word file (.docx) or as text and bring that in. To sign the PDF exactly as it is, use Signatures.".into()),
+        "pdf" => from_pdf(bytes),
         "doc" | "odt" | "rtf" | "pages" => Err("Save this document as a Word file (.docx) or as text first, then bring that in.".into()),
-        _ => Err("Bring in a Word file (.docx), Markdown (.md) or plain text (.txt).".into()),
+        _ => Err("Bring in a Word file (.docx), a PDF, Markdown (.md) or plain text (.txt).".into()),
     }
 }
 
@@ -313,6 +335,31 @@ pub(crate) fn draft(name: &str, words: &Words) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-page PDF showing `line`, written out by hand.
+    fn pdf(line: &str) -> Vec<u8> {
+        let stream = if line.is_empty() { String::new() } else { format!("BT /F1 12 Tf 72 720 Td ({line}) Tj ET") };
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        ];
+        let mut out = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+        }
+        let xref = out.len();
+        out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1));
+        for offset in offsets {
+            out.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        out.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1));
+        out.into_bytes()
+    }
 
     fn docx(document: &str) -> Vec<u8> {
         use std::io::Write;
@@ -393,6 +440,13 @@ mod tests {
         // No title in the file: its name, without the ending.
         assert_eq!(draft("Our terms.txt", &from_text("Words.").unwrap())["title"], "Our terms");
         assert!(read("scan.pdf", b"%PDF").unwrap_err().contains("Signatures"));
+
+        // A PDF with words in it: its paragraphs come across.
+        let words = read("terms.pdf", &pdf("Payment is due in thirty days.")).unwrap();
+        assert!(words.sections.iter().any(|(_, text)| text.contains("Payment is due in thirty days.")), "{words:?}");
+        assert!(!words.left_out.is_empty(), "a PDF always says what it could not carry");
+        // A PDF with a page and no words reads as a scan.
+        assert!(read("scan.pdf", &pdf("")).unwrap_err().contains("scan"));
         assert!(read("old.doc", b"x").unwrap_err().contains(".docx"));
     }
 }

@@ -58,6 +58,8 @@ flate2 = "1"
 # Reading the words of a Word file (.docx) brought in as a draft agreement.
 zip = { version = "4", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
+# A PDF's words, for a document brought in as a draft agreement.
+pdf-extract = "0.12.0"
 base64 = "0.22"
 bs58 = "0.5"
 percent-encoding = "2"
