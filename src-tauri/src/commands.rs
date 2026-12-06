@@ -7234,6 +7234,7 @@ async fn query_linked_sigs_for_version(
             };
             rmp_serde::from_slice::<SignatureEntry>(entry_bytes.bytes())
                 .ok()
+                .filter(|e| crate::signing_07::signature_stands(&e.file_hash, &e.signature, &e.signer))
                 .map(|e| (record, e))
         }).collect();
 

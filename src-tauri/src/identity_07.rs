@@ -124,18 +124,101 @@ pub(crate) async fn publish_removal(state: &Arc<AppState>, identity_seed: &[u8; 
     Ok(())
 }
 
-/// Whether identity 1.5 holds a removal for this device's key. `None` when
-/// the question could not be answered (no 0.7 line, cold network).
+/// The identity this Vault is, locked or unlocked.
+fn my_identity(state: &AppState) -> Option<[u8; 32]> {
+    let open = state.vault_config.lock().unwrap().as_ref().and_then(|c| flowsta_agreements::did_key(&c.did));
+    open.or_else(|| state.kept_conductor.lock().unwrap().as_ref().and_then(|k| k.base.as_ref()).and_then(|base| base.get_raw_32().try_into().ok()))
+}
+
+/// Whether a removal record's entry is this identity's own word about this
+/// device: it names this identity and this device, and the identity key
+/// signed it. Anyone on the network can write a removal under an identity
+/// of their own that names any device's hash, and the lookup is by the
+/// device alone, so what it returns says nothing until it is checked here.
+/// A removal signed by anything but the identity key is not read: this
+/// Vault publishes none, and the network's check of one is not enough to
+/// stand down on.
+pub(crate) fn removal_is_ours(entry: &[u8], identity_public: &[u8; 32], device_key_32: &[u8; 32]) -> bool {
+    // Only the identity key's own removals decode: any other signer fails.
+    #[derive(serde::Deserialize)]
+    enum Signer {
+        Identity,
+    }
+    #[derive(serde::Deserialize)]
+    struct Removal {
+        identity: AgentPubKey,
+        #[serde(with = "serde_bytes")]
+        device_hash: Vec<u8>,
+        at: i64,
+        #[allow(dead_code)]
+        signer: Signer,
+        #[serde(with = "serde_bytes")]
+        signature: Vec<u8>,
+    }
+    let Ok(removal) = rmp_serde::from_slice::<Removal>(entry) else { return false };
+    if removal.identity.get_raw_32() != identity_public || removal.device_hash != Sha256::digest(device_key_32).as_slice() {
+        return false;
+    }
+    let (Ok(key), Ok(signature)) = (ed25519_dalek::VerifyingKey::from_bytes(identity_public), ed25519_dalek::Signature::from_slice(&removal.signature)) else { return false };
+    key.verify_strict(removal_statement(identity_public, device_key_32, removal.at).as_bytes(), &signature).is_ok()
+}
+
+/// Whether identity 1.5 holds this identity's removal of this device.
+/// `None` when the question could not be answered (no 0.7 line, cold
+/// network, no identity known).
 pub(crate) async fn removed_on_07(state: &Arc<AppState>, device_key_32: &[u8; 32]) -> Option<bool> {
+    let identity = my_identity(state)?;
     let (client, role) = identity_client(state).await.ok()?;
     let payload = rmp_serde::to_vec_named(&device_key_32.to_vec()).ok()?;
     let bytes = tokio::time::timeout(WAIT, client.call(&role, "devices", "get_removal_for_device", payload)).await.ok()?.ok()?;
-    crate::hc::record_opt(Line::V07, &bytes).ok().map(|r| r.is_some())
+    let record = crate::hc::record_opt(Line::V07, &bytes).ok()?;
+    Some(record.and_then(|r| r.entry).is_some_and(|entry| removal_is_ours(&entry, &identity, device_key_32)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_this_identitys_own_signed_removal_of_this_device_counts() {
+        #[derive(Serialize)]
+        enum Signer {
+            Identity,
+            Enrollment { enrollment_record: ActionHash },
+        }
+        #[derive(Serialize)]
+        struct Removal {
+            identity: AgentPubKey,
+            device_hash: Vec<u8>,
+            at: i64,
+            signer: Signer,
+            signature: Vec<u8>,
+        }
+        let (mine, stranger, device, other_device) = ([1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32]);
+        let me = public_key_of_seed(&mine);
+        let entry = |seed: &[u8; 32], named: &[u8; 32], device: &[u8; 32], signer: Signer| {
+            let statement = removal_statement(&public_key_of_seed(named), device, 1790000000000);
+            rmp_serde::to_vec_named(&Removal {
+                identity: identity_agent(named),
+                device_hash: Sha256::digest(device).to_vec(),
+                at: 1790000000000,
+                signer,
+                signature: sign_with_device_seed(seed, statement.as_bytes()).to_vec(),
+            })
+            .unwrap()
+        };
+        assert!(removal_is_ours(&entry(&mine, &mine, &device, Signer::Identity), &me, &device));
+        // A stranger's removal under their own identity, naming this device: valid on the network, nothing here.
+        assert!(!removal_is_ours(&entry(&stranger, &stranger, &device, Signer::Identity), &me, &device));
+        // Naming this identity, signed by someone else.
+        assert!(!removal_is_ours(&entry(&stranger, &mine, &device, Signer::Identity), &me, &device));
+        // This identity's removal of another device.
+        assert!(!removal_is_ours(&entry(&mine, &mine, &other_device, Signer::Identity), &me, &device));
+        // Any signer but the identity key.
+        let record = ActionHash::from_raw_36(vec![7u8; 36]);
+        assert!(!removal_is_ours(&entry(&mine, &mine, &device, Signer::Enrollment { enrollment_record: record }), &me, &device));
+        assert!(!removal_is_ours(b"not an entry", &me, &device));
+    }
 
     #[test]
     fn the_statements_are_the_registry_statements_the_dna_checks() {

@@ -155,6 +155,16 @@ pub(crate) async fn set_thumbnail(state: &Arc<AppState>, action_hash_39: Vec<u8>
 
 // ── Reads ───────────────────────────────────────────────────────────────
 
+/// Whether 64 bytes are the named signer's signature over the file hash.
+/// The network's rules check this when a signature record is written; a
+/// record read from someone else's conductor is checked again here, so
+/// that what is listed as signed by a key never rests on the rules alone.
+pub(crate) fn signature_stands(file_hash: &[u8], signature: &[u8], signer: &AgentPubKey) -> bool {
+    let Ok(key) = <[u8; 32]>::try_from(signer.get_raw_32()) else { return false };
+    let (Ok(key), Ok(signature)) = (ed25519_dalek::VerifyingKey::from_bytes(&key), ed25519_dalek::Signature::from_slice(signature)) else { return false };
+    file_hash.len() == 32 && key.verify_strict(file_hash, &signature).is_ok()
+}
+
 /// A signing record's entry as the Vault reads it, on either line.
 #[derive(Deserialize, Debug)]
 pub(crate) struct SignatureEntry {
@@ -370,6 +380,9 @@ async fn linked_on(client: &AppClient, role: &str, label: &str, linked_keys: &[A
         let records = crate::hc::records(Line::V07, &bytes)?;
         for record in records {
             let Ok(entry) = record.entry_as::<SignatureEntry>() else { continue };
+            if !signature_stands(&entry.file_hash, &entry.signature, &entry.signer) {
+                continue;
+            }
             let hash = ActionHash::from_raw_39(record.action_hash.clone());
             let thumbnail = thumbnail_of(client, role, &hash).await;
             all.push(signature_json(&record, &entry, &label, (false, None, None), thumbnail));
@@ -594,6 +607,7 @@ pub(crate) async fn records_for_agent_06(client: &AppClient, role: &str, agent: 
         // Only the agent's own signatures.
         .filter(|r| seen.insert(r.action_hash.clone()) && written_by(r, &[agent.get_raw_39()]))
         .filter_map(|r| r.entry_as::<SignatureEntry>().ok().map(|e| (r, e)))
+        .filter(|(_, e)| signature_stands(&e.file_hash, &e.signature, &e.signer))
         .collect();
     entries.sort_by_key(|(_, e)| e.signed_at);
     Ok(entries)
@@ -632,6 +646,7 @@ pub(crate) async fn own_records_06(client: &AppClient, role: &str) -> Result<Vec
         .into_iter()
         .filter(|r| seen.insert(r.action_hash.clone()))
         .filter_map(|r| r.entry_as::<SignatureEntry>().ok().map(|e| (r, e)))
+        .filter(|(_, e)| signature_stands(&e.file_hash, &e.signature, &e.signer))
         .collect();
     entries.sort_by_key(|(_, e)| e.signed_at);
     Ok(entries)
@@ -744,5 +759,26 @@ mod tests {
         assert_eq!(input.original_action_hash.get_raw_39(), &hash_39[..]);
         assert_eq!(input.original_timestamp, 1_000);
         assert_eq!(input.original_signed_action, Some(vec![9, 9, 9]));
+    }
+}
+
+#[cfg(test)]
+mod stands_tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn a_signature_stands_only_when_its_signer_signed_its_file_hash() {
+        let (alice, mallory) = (SigningKey::from_bytes(&[1; 32]), SigningKey::from_bytes(&[2; 32]));
+        let agent = |k: &SigningKey| AgentPubKey::from_raw_39(crate::key_derivation::construct_agent_pub_key_bytes(&k.verifying_key().to_bytes()).to_vec());
+        let file = [5u8; 32];
+        let good = alice.sign(&file).to_bytes();
+        assert!(signature_stands(&file, &good, &agent(&alice)));
+        // Someone else's bytes under Alice's name; Alice's signature under another file or a short hash.
+        assert!(!signature_stands(&file, &mallory.sign(&file).to_bytes(), &agent(&alice)));
+        assert!(!signature_stands(&file, &[9u8; 64], &agent(&alice)));
+        assert!(!signature_stands(&[6u8; 32], &good, &agent(&alice)));
+        assert!(!signature_stands(&file[..31], &alice.sign(&file[..31]).to_bytes(), &agent(&alice)));
+        assert!(!signature_stands(&file, &good[..63], &agent(&alice)));
     }
 }
