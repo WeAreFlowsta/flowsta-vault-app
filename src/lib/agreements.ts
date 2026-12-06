@@ -125,7 +125,7 @@ export function broughtLine(from: Detail["brought_from"]): string | null {
 
 /** True for a file that is an agreement already, and not a document to bring in. */
 export const isAgreementFile = (name: string): boolean =>
-  /\.(flowsta-agreement|json)$/i.test(name);
+  /\.(flowsta-agreement|flowsta-proof|json)$/i.test(name);
 
 /** The review of an agreement, in a sentence. */
 export function reviewLine(review: Detail["review"]): string | null {
@@ -214,6 +214,23 @@ export interface Brought {
   key: string | null;
   draft: boolean;
   checked: CheckedText;
+  /** The file was a proof: what it proves. Nothing of it is kept. */
+  proof: {
+    title: string;
+    proves: boolean;
+    refused: number;
+    looked_up: boolean;
+    sealed: boolean;
+    says: string[];
+  } | null;
+}
+
+/** What a checked proof comes to, in a few words. */
+export function proofTitle(proof: NonNullable<Brought["proof"]>): string {
+  if (!proof.proves) return "This proof does not hold as it stands";
+  return proof.sealed && !proof.looked_up
+    ? "The signatures hold. The public record could not be read just now"
+    : "This proof holds";
 }
 
 const DAY = 24 * 60 * 60 * 1000;

@@ -302,7 +302,6 @@ pub(crate) async fn publish(state: &Arc<AppState>, root: &[u8; 32], sealed_at: u
 /// The seals the public signing network holds for a root, as the shared
 /// checker reads them (`flowsta_agreements::check_proof` takes these). A
 /// network read.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn on_record(state: &Arc<AppState>, root: &[u8; 32]) -> Result<Vec<format::PublicSeal>, String> {
     let (client, role) = crate::signing_v17::client(state).await?;
     let out = client.call(&role, "signing", "get_seals_for_root", rmp_serde::to_vec_named(&root.to_vec()).map_err(|e| e.to_string())?).await?;

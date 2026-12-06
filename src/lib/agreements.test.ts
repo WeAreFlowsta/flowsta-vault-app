@@ -74,6 +74,7 @@ test("a document brought in says where its words came from and what was left", (
   assert.match(broughtLine({ name: "brief.docx", sha256: "a".repeat(64), left_out: [] })!, /from brief\.docx\. Read them through/);
   assert.match(broughtLine({ name: "brief.docx", sha256: "a".repeat(64), left_out: ["tables", "footnotes"] })!, /Not brought across: tables, footnotes\.$/);
   assert.equal(isAgreementFile("Loan.flowsta-agreement"), true);
+  assert.equal(isAgreementFile("Loan.flowsta-proof"), true);
   assert.equal(isAgreementFile("draft.JSON"), true);
   assert.equal(isAgreementFile("brief.docx"), false);
 });

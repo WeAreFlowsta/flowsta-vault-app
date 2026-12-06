@@ -22,6 +22,7 @@ import {
   type AgreementRow,
   type Brought,
   isAgreementFile,
+  proofTitle,
   type Detail,
 } from "~/lib/agreements";
 
@@ -263,7 +264,31 @@ export default component$(() => {
           </div>
         </Alert>
       )}
-      {brought.value && brought.value.checked.ok && (
+      {brought.value?.proof && (
+        <Alert
+          tone={brought.value.proof.proves ? "info" : "warn"}
+          title={proofTitle(brought.value.proof)}
+          data-testid="agreement-proof-checked"
+        >
+          <p class="font-medium">{brought.value.proof.title}</p>
+          <ul class="mt-1 flex list-disc flex-col gap-1 pl-5">
+            {brought.value.proof.says.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          {brought.value.proof.refused > 0 && (
+            <p class="mt-2">
+              {brought.value.proof.refused === 1
+                ? "One record in the file does not hold and was left out."
+                : `${brought.value.proof.refused} records in the file do not hold and were left out.`}
+            </p>
+          )}
+          <p class="mt-2 text-[13px] text-fg-2">
+            Checked on this device. Nothing from the file was kept.
+          </p>
+        </Alert>
+      )}
+      {brought.value && brought.value.checked.ok && !brought.value.proof && (
         <Alert
           tone="info"
           title={brought.value.draft ? "Opened as a draft" : "Agreement added"}

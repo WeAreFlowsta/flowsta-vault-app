@@ -1055,6 +1055,62 @@ pub struct Brought {
     pub key: Option<String>,
     pub draft: bool,
     pub checked: CheckedText,
+    /// The file was a proof: what it proves. Nothing of it is kept.
+    pub proof: Option<ProofOut>,
+}
+
+/// What a proof file someone handed over proves, checked on this device.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ProofOut {
+    pub title: String,
+    /// Every record and seal in it holds, and it carries a signature.
+    pub proves: bool,
+    /// How many records in it did not hold and were left out.
+    pub refused: usize,
+    /// It shows seals, and the public signing network was read for them.
+    pub looked_up: bool,
+    /// It shows seals.
+    pub sealed: bool,
+    pub says: Vec<String>,
+}
+
+/// A proof checked against the seals found on the public record: `found`
+/// holds a list for every root the proof shows, or is `None` when the
+/// record could not be read (then no seal is said to be on it or missing).
+pub(crate) fn proof_out(file: &format::ProofFile, found: Option<&[([u8; 32], Vec<format::PublicSeal>)]>) -> ProofOut {
+    let look = |root: &[u8; 32]| found.into_iter().flatten().find(|(have, _)| have == root).map(|(_, list)| list.clone()).unwrap_or_default();
+    let proven = format::check_proof(file, &flowsta_certificates::NoRecords, found.map(|_| &look as &dyn Fn(&[u8; 32]) -> Vec<format::PublicSeal>));
+    let seals_hold = proven.seals.iter().all(|(_, finding)| matches!(finding, format::SealFinding::Sealed { .. } | format::SealFinding::NotLookedUp));
+    ProofOut {
+        title: file.agreement.title.clone(),
+        proves: proven.refused == 0 && seals_hold && !proven.records.is_empty(),
+        refused: proven.refused,
+        looked_up: found.is_some() && !file.seals.is_empty(),
+        sealed: !file.seals.is_empty(),
+        says: proven.says(&|did: &str| format::short(did)),
+    }
+}
+
+/// A proof file, checked here with no server: the records by the shared
+/// checker, and each seal against the public signing network as this
+/// device reads it. A network that does not answer in time leaves the
+/// seals not looked up.
+async fn check_proof_file(state: &Arc<AppState>, file: &format::ProofFile) -> ProofOut {
+    let mut roots: Vec<[u8; 32]> = file.seals.iter().map(|shown| shown.root).collect();
+    roots.sort();
+    roots.dedup();
+    let mut found = Vec::new();
+    for root in &roots {
+        match tokio::time::timeout(std::time::Duration::from_secs(20), crate::seals::on_record(state, root)).await {
+            Ok(Ok(list)) => found.push((*root, list)),
+            Ok(Err(e)) => {
+                log::info!("[proof] the public record was not read: {}", e);
+                return proof_out(file, None);
+            }
+            Err(_) => return proof_out(file, None),
+        }
+    }
+    proof_out(file, (!roots.is_empty()).then_some(found.as_slice()))
 }
 
 /// "Bring in a document": the words of a Word file, Markdown or plain text
@@ -1080,9 +1136,23 @@ pub async fn agreement_bring_in_document(name: String, bytes: Vec<u8>, state: St
 /// not a valid agreement is not kept; the answer says what is wrong.
 #[tauri::command]
 pub async fn agreement_bring_in(text: String, state: State<'_, Arc<AppState>>) -> Result<Brought, String> {
+    // A proof is checked and shown; it is not an agreement to keep.
+    let is_proof = serde_json::from_str::<Value>(&text).ok().and_then(|v| v.get("file").and_then(Value::as_str).map(|f| f == format::PROOF_FORMAT)).unwrap_or(false);
+    if is_proof {
+        return Ok(match format::read_proof(&text) {
+            Ok(file) => {
+                let checked = CheckedText { ok: true, problems: Vec::new(), to_give_back: String::new(), hash: Some(file.agreement.hash.clone()), title: Some(file.agreement.title.clone()), summary: None, before_sending: Vec::new() };
+                Brought { key: None, draft: false, checked, proof: Some(check_proof_file(&state, &file).await) }
+            }
+            Err(found) => {
+                let to_give_back = format!("This is not a valid proof of a Flowsta agreement:\n{}", found.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n"));
+                Brought { key: None, draft: false, checked: CheckedText { ok: false, problems: problems_out(&found), to_give_back, hash: None, title: None, summary: None, before_sending: Vec::new() }, proof: None }
+            }
+        });
+    }
     let checked = check_text(&text);
     let Ok(kept) = kept_from_file(&text, &new_draft_key()) else {
-        return Ok(Brought { key: None, draft: false, checked });
+        return Ok(Brought { key: None, draft: false, checked, proof: None });
     };
     // A file from another Vault that is already held: its records are added
     // to the ones held, never taken away.
@@ -1099,7 +1169,7 @@ pub async fn agreement_bring_in(text: String, state: State<'_, Arc<AppState>>) -
         _ => kept,
     };
     keep(&state, &kept).await?;
-    Ok(Brought { key: Some(kept.key), draft: kept.draft, checked })
+    Ok(Brought { key: Some(kept.key), draft: kept.draft, checked, proof: None })
 }
 
 /// Removes a draft, on every device. An agreement that was sent or received
@@ -1190,6 +1260,33 @@ pub(crate) async fn proposal(state: &Arc<AppState>, id: &str, by: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proof_handed_over_is_checked_with_the_seals_found_for_it() {
+        let document = document();
+        let agreement = format::check(&document).expect("the test's agreement is valid");
+        let record = sign(&DANA, format::Act::Sign, NOW - 1000);
+        let signed = format::check_signed(&agreement, &record, &flowsta_certificates::NoRecords).expect("the record holds").signed;
+        let key = SigningKey::from_bytes(&DANA);
+        let sealed = format::sealed_of_signature(&agreement.hash, &signed.signature);
+        let secret = format::seal_secret(&[3; 32], &sealed);
+        let (root, steps) = format::seal_tree(&[format::seal_leaf(&sealed, &secret)], 0).unwrap();
+        let at = 1_799_200_100_000u64;
+        let shown = format::ShownSeal { signer: did(&DANA), root, sealed_at: at, proof: format::SealProof { secret, steps } };
+        let file = format::read_proof(&format::write_proof(&document, &[record], &[shown])).expect("the proof reads");
+        let identity = key.verifying_key().to_bytes();
+        let on_record = format::PublicSeal { root, identity, sealed_at: at, writer: identity, signature: ed25519_dalek::Signer::sign(&key, format::seal_statement(&root, &identity, at).as_bytes()).to_bytes().to_vec(), certificate: None };
+
+        let unread = proof_out(&file, None);
+        assert_eq!((unread.proves, unread.looked_up, unread.sealed, unread.refused), (true, false, true, 0));
+        let there = proof_out(&file, Some(&[(root, vec![on_record.clone()])]));
+        assert_eq!((there.proves, there.looked_up), (true, true));
+        assert_ne!(there.says, unread.says, "a seal found on the record proves a date");
+        let missing = proof_out(&file, Some(&[(root, Vec::new())]));
+        assert_eq!((missing.proves, missing.looked_up), (false, true), "looked for and not there");
+        let forged = format::PublicSeal { identity: [9; 32], ..on_record };
+        assert!(!proof_out(&file, Some(&[(root, vec![forged])])).proves, "a seal in another identity's name is no seal of hers");
+    }
     use base64::Engine as _;
     use ed25519_dalek::{Signer, SigningKey};
 
