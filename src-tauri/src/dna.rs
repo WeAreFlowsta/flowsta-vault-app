@@ -77,7 +77,7 @@ pub const KIT_07: KitDescriptor = KitDescriptor {
         KitFile { name: BUNDLED_IDENTITY_V1_5_HAPP_FILE, sha256: "abd9d2c6a7d54705fadfe4d4968b53381b821967d676d8e0a347ae5057f159fa" },
         KitFile { name: BUNDLED_SIGNING_V1_5_HAPP_FILE, sha256: "0703e4dc066f7dee97abcae9e408bbd5dcd4e220ab03a1de58f1bd324abdf61a" },
         KitFile { name: BUNDLED_SIGNING_V1_6_HAPP_FILE, sha256: "f4f3686679968fb9180d140266199dba95f09e6515f61e6cd37fe19964ba7eb5" },
-        KitFile { name: BUNDLED_SIGNING_V1_7_HAPP_FILE, sha256: "824b52a9cc86b7a96576b250deb788febbfbcc857c018f18b80e4bbf32e848c5" },
+        KitFile { name: BUNDLED_SIGNING_V1_7_HAPP_FILE, sha256: "42aa86268ad33f2bde0fe55835e3fff06285954dee3bf167accec03517efdf74" },
         KitFile { name: BUNDLED_PRIVATE_V2_1_HAPP_FILE, sha256: "7bf21c2449a2bc6c3770975607d2bed3df889cc2755703f76ebb666063386df8" },
         KitFile { name: SIGNING_COORDINATOR_WASM_07, sha256: "56f4a143c3d869e4ecf58702a1ac43ef43aa3a6465e5b61df45f11496f4c2185" },
     ],
