@@ -485,16 +485,17 @@ pub(crate) fn remember_found(root: &std::path::Path, did: &str, username: &str) 
     }
 }
 
-/// Finds a person by username or identity. `None` when nobody answers to it.
-#[tauri::command]
-pub async fn find_person(who: String, state: State<'_, Arc<AppState>>) -> Result<Option<Person>, String> {
-    let who = who.trim().to_string();
-    if who.is_empty() || who.chars().count() > 200 {
-        return Ok(None);
-    }
+/// A person the identity network named, when Flowsta gave no card for them.
+fn person_from_network(name: String, did: String) -> Person {
+    Person { did, username: Some(name), display_name: None, profile_picture: None, has_vault: true, known: false, is_me: false }
+}
+
+/// A person's public card from Flowsta, by username or identity. `None`
+/// when nobody answers to it there.
+async fn card_from_flowsta(who: &str) -> Result<Option<Person>, String> {
     let api = Api::new()?;
     let mut url = reqwest::Url::parse(&format!("{}/auth/mail/person", api.base)).map_err(|e| e.to_string())?;
-    url.path_segments_mut().map_err(|_| "bad address".to_string())?.push(&who);
+    url.path_segments_mut().map_err(|_| "bad address".to_string())?.push(who);
     let resp = api.http.get(url).send().await.map_err(|_| "Flowsta could not be reached to look them up. You can paste their identity (did:flowsta:...) instead.".to_string())?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
@@ -502,10 +503,43 @@ pub async fn find_person(who: String, state: State<'_, Arc<AppState>>) -> Result
     if !resp.status().is_success() {
         return Err("They could not be looked up just now. Try again in a minute.".into());
     }
-    let mut person: Person = resp.json().await.map_err(|_| "They could not be looked up just now.".to_string())?;
+    let person: Person = resp.json().await.map_err(|_| "They could not be looked up just now.".to_string())?;
     if format::did_key(&person.did).is_none() {
         return Err("They could not be looked up just now.".into());
     }
+    Ok(Some(person))
+}
+
+/// Finds a person by username or identity. `None` when nobody answers to it.
+#[tauri::command]
+pub async fn find_person(who: String, state: State<'_, Arc<AppState>>) -> Result<Option<Person>, String> {
+    let who = who.trim().to_string();
+    if who.is_empty() || who.chars().count() > 200 {
+        return Ok(None);
+    }
+    // A username is looked up on the identity network first: a person who
+    // chose to be found by it has a signed statement there, checked here.
+    let on_network = match flowsta_names::normalize(&who) {
+        Some(name) => match crate::names::on_network(&state, &name).await {
+            crate::names::OnNetwork::Holder(identity) => Some((name, crate::names::did_of(&identity))),
+            _ => None,
+        },
+        None => None,
+    };
+    // Flowsta is asked for the person's public card, and for who holds a
+    // name the network did not answer for.
+    let asked = card_from_flowsta(on_network.as_ref().map_or(who.as_str(), |(_, did)| did.as_str())).await;
+    let mut person = match (asked, on_network) {
+        (Ok(Some(person)), found) => match found {
+            // The card of the identity the network named, and no other.
+            Some((name, did)) if person.did != did => person_from_network(name, did),
+            _ => person,
+        },
+        // The network's answer stands when Flowsta has none or cannot be reached.
+        (_, Some((name, did))) => person_from_network(name, did),
+        (Ok(None), None) => return Ok(None),
+        (Err(why), None) => return Err(why),
+    };
     if let Some(username) = person.username.as_deref() {
         remember_found(&state.identity_root(), &person.did, username);
     }

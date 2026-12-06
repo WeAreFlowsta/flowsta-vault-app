@@ -15,6 +15,13 @@
 //! grant, and the grant names this identity and this username. Both are
 //! kept, so the name can be checked from the root key down by anyone the
 //! person shows them to.
+//!
+//! A person who chose to be found by their username has the same statement
+//! on the identity network, filed under the hash of the name. Looking a
+//! name up asks that network first (`on_network`) and checks the statement
+//! it gives the same way, from the root key down; Flowsta's service is
+//! asked when the network has no answer in a few seconds or holds nothing
+//! for the name, which is the case for every name that is not published.
 
 use crate::agreements;
 use crate::commands::AppState;
@@ -38,6 +45,8 @@ const ASK_AGAIN_MS: u64 = 6 * 60 * 60 * 1000;
 /// own properties, one network for production and one for staging.
 const ROOT_PRODUCTION: &str = "zfTi0I1e0yQg0kDEzjAmXXn0rYHAJCRg+orm2Kb57P8=";
 const ROOT_STAGING: &str = "odOcJyqxQLvRjzb4C6pixYmGR3FZPinoCScHmINCE64=";
+/// How long a lookup waits for the network before Flowsta is asked.
+const NETWORK_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 const B64: base64::engine::general_purpose::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 /// What this identity keeps: its grant, and the root key's naming of the
@@ -79,6 +88,83 @@ pub(crate) fn accepted(answer: &Value, identity: &[u8; 32], name: &str, root: &[
     names_key.check(root).map_err(|_| "the key that signed is not one the root key named")?;
     grant.check_under(&names_key, root).map_err(|_| "the statement is not signed by the names key")?;
     Ok(Kept { grant, names_key })
+}
+
+/// What the identity network says of a name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OnNetwork {
+    /// This identity holds it, by a statement that checks.
+    Holder([u8; 32]),
+    /// The network answered and holds no statement for it: the name is not
+    /// published, or nobody has it.
+    Nobody,
+    /// No answer to act on: no network yet, no answer in time, two
+    /// identities holding the name at once, or a statement that does not
+    /// check.
+    NotKnown,
+}
+
+/// A grant as the identity network holds it: the hash of the name, and
+/// the name beside it when the person published it.
+#[derive(Deserialize)]
+struct GrantOnNetwork {
+    identity: holochain_types::prelude::AgentPubKey,
+    name_hash: Vec<u8>,
+    granted_at: i64,
+    names_key: KeyOnNetwork,
+    signature: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct KeyOnNetwork {
+    key: Vec<u8>,
+    from: i64,
+    root_signature: Vec<u8>,
+}
+
+/// The identity a grant from the network gives `name` to, when the grant
+/// is of that name and checks from the root key down. The network's own
+/// peers checked it already; a reader checks what it acts on.
+fn holder_of(grant: &GrantOnNetwork, name: &str, root: &[u8; 32]) -> Option<[u8; 32]> {
+    if grant.name_hash != flowsta_names::name_hash(name) {
+        return None;
+    }
+    let identity: [u8; 32] = grant.identity.get_raw_32().try_into().ok()?;
+    let names_key = NamesKey { key: grant.names_key.key.clone().try_into().ok()?, from: u64::try_from(grant.names_key.from).ok()?, root_signature: grant.names_key.root_signature.clone() };
+    let statement = Grant { identity, name: name.to_string(), granted_at: u64::try_from(grant.granted_at).ok()?, signature: grant.signature.clone() };
+    statement.check_under(&names_key, root).ok()?;
+    Some(identity)
+}
+
+/// Who holds a name (in the form a statement holds), by the identity
+/// network.
+pub(crate) async fn on_network(state: &Arc<AppState>, name: &str) -> OnNetwork {
+    #[derive(Deserialize)]
+    struct NameStanding {
+        holder: Option<holochain_types_07::prelude::Record>,
+        contested: bool,
+    }
+    let asked = async {
+        let (client, role) = crate::identity_07::identity_client_v16(state).await.ok()?;
+        let payload = rmp_serde::to_vec_named(&flowsta_names::name_hash(name).to_vec()).ok()?;
+        client.call(&role, "names", "resolve_name", payload).await.ok()
+    };
+    let Ok(Some(bytes)) = tokio::time::timeout(NETWORK_WAIT, asked).await else { return OnNetwork::NotKnown };
+    let Ok(standing) = rmp_serde::from_slice::<NameStanding>(&bytes) else { return OnNetwork::NotKnown };
+    if standing.contested {
+        return OnNetwork::NotKnown;
+    }
+    let Some(record) = standing.holder else { return OnNetwork::Nobody };
+    crate::hc::view_07(&record)
+        .ok()
+        .and_then(|view| view.entry_as::<GrantOnNetwork>().ok())
+        .and_then(|grant| holder_of(&grant, name, &names_root()))
+        .map_or(OnNetwork::NotKnown, OnNetwork::Holder)
+}
+
+/// An identity's key as the address people paste and agreements name.
+pub(crate) fn did_of(identity: &[u8; 32]) -> String {
+    format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crate::key_derivation::construct_agent_pub_key_bytes(identity)))
 }
 
 /// What this identity keeps, when it still checks.
@@ -216,6 +302,44 @@ mod tests {
         assert_eq!(accepted(&answer(&Grant { granted_at: 999, ..good.clone() }, &named), &dana, "dana", &root), Err("the statement is not signed by the names key"));
         let early = Grant::issue(&NAMES, &dana, "dana", 499).unwrap();
         assert_eq!(accepted(&answer(&early, &named), &dana, "dana", &root), Err("the statement is not signed by the names key"));
+    }
+
+    #[test]
+    fn a_grant_from_the_network_names_its_holder_only_when_it_checks() {
+        const ROOT: [u8; 32] = [9; 32];
+        let (dana, root) = (key(&DANA), key(&ROOT));
+        let named = NamesKey::issue(&ROOT, &key(&NAMES), 500);
+        let signed = Grant::issue(&NAMES, &dana, "dana", 1000).unwrap();
+        let on_network = |identity: &[u8; 32], name: &str, grant: &Grant, names_key: &NamesKey| GrantOnNetwork {
+            identity: holochain_types::prelude::AgentPubKey::from_raw_39(crate::key_derivation::construct_agent_pub_key_bytes(identity).to_vec()),
+            name_hash: flowsta_names::name_hash(name).to_vec(),
+            granted_at: grant.granted_at as i64,
+            names_key: KeyOnNetwork { key: names_key.key.to_vec(), from: names_key.from as i64, root_signature: names_key.root_signature.clone() },
+            signature: grant.signature.clone(),
+        };
+        assert_eq!(holder_of(&on_network(&dana, "dana", &signed, &named), "dana", &root), Some(dana));
+        // Asked for another name, or the record filed under another name's hash.
+        assert_eq!(holder_of(&on_network(&dana, "dana", &signed, &named), "danb", &root), None);
+        assert_eq!(holder_of(&on_network(&dana, "danb", &signed, &named), "danb", &root), None);
+        // A real grant with another identity written beside it.
+        assert_eq!(holder_of(&on_network(&key(&ACME), "dana", &signed, &named), "dana", &root), None);
+        // A names key the root key did not name, and another network's root key.
+        let unnamed = NamesKey::issue(&ACME, &key(&NAMES), 500);
+        assert_eq!(holder_of(&on_network(&dana, "dana", &signed, &unnamed), "dana", &root), None);
+        assert_eq!(holder_of(&on_network(&dana, "dana", &signed, &named), "dana", &key(&ACME)), None);
+        // Signed by something that is not the names key.
+        let forged = Grant::issue(&ACME, &dana, "dana", 1000).unwrap();
+        assert_eq!(holder_of(&on_network(&dana, "dana", &forged, &named), "dana", &root), None);
+        // A time before 1970 is no time.
+        let mut early = on_network(&dana, "dana", &signed, &named);
+        early.granted_at = -1;
+        assert_eq!(holder_of(&early, "dana", &root), None);
+    }
+
+    #[test]
+    fn an_identity_is_written_as_the_address_agreements_name() {
+        let dana = key(&DANA);
+        assert_eq!(format::did_key(&did_of(&dana)), Some(dana));
     }
 
     #[test]
