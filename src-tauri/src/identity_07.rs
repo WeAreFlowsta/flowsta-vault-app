@@ -294,8 +294,13 @@ pub(crate) fn schedule_carry(state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
         match carry_to_v16(&state).await {
             Ok(n) => {
+                // Said once per start when there is nothing, so a pass that
+                // went through can be told from one that never ran.
+                static SAID_NOTHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 if n > 0 {
                     log::info!("[identity 1.6] the identity's {} device statement(s) on 1.5 are on 1.6", n);
+                } else if !SAID_NOTHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    log::info!("[identity 1.6] identity 1.5 holds no device statement of this identity: nothing to copy");
                 }
                 *CARRIED_AT.lock().unwrap() = Some(std::time::Instant::now());
             }

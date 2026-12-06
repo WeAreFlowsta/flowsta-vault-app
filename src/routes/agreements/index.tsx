@@ -24,6 +24,8 @@ import {
   isAgreementFile,
   proofTitle,
   type Detail,
+  failureToShow,
+  READ_AGAIN_MS,
 } from "~/lib/agreements";
 
 /**
@@ -41,15 +43,23 @@ export default component$(() => {
   const making = useSignal(false);
   const editing = useSignal(false);
 
+  // How many reads in a row have failed. While it is not zero the list is
+  // read again every few seconds: the Vault restarts its own Holochain
+  // now and then and is back within half a minute.
+  const failures = useSignal(0);
   const load = $(async () => {
     try {
       rows.value = await invoke<AgreementRow[]>("agreements_list");
+      failures.value = 0;
       failed.value = null;
+      loading.value = false;
     } catch (e) {
-      failed.value = String(e);
+      failures.value += 1;
+      failed.value = failureToShow(failures.value, String(e));
+      // Still "loading" until a read works or the failure is told.
+      if (failed.value) loading.value = false;
     }
     now.value = Date.now();
-    loading.value = false;
   });
 
   // eslint-disable-next-line qwik/no-use-visible-task
@@ -68,6 +78,10 @@ export default component$(() => {
       }
     });
     cleanup(unlisten);
+    const again = setInterval(() => {
+      if (failures.value > 0) void load();
+    }, READ_AGAIN_MS);
+    cleanup(() => clearInterval(again));
     void invoke("agreements_deliver_now").catch(() => {});
   });
 

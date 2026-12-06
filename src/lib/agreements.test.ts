@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DELIVERY, broughtLine, costLine, isAgreementFile, detailOf, outLine, sealOf, stateOf, type AgreementRow } from "./agreements";
+import { DELIVERY, broughtLine, costLine, isAgreementFile, detailOf, outLine, sealOf, stateOf, type AgreementRow,
+  failureToShow,
+  FAILURES_BEFORE_TOLD,
+} from "./agreements";
 
 const NOW = Date.UTC(2027, 0, 7, 12);
 const DAY = 24 * 60 * 60 * 1000;
@@ -78,3 +81,13 @@ test("a document brought in says where its words came from and what was left", (
   assert.equal(isAgreementFile("draft.JSON"), true);
   assert.equal(isAgreementFile("brief.docx"), false);
 });
+
+test("a list that could not be read says so only after the Vault's own restart would be over", () => {
+  for (let n = 1; n < FAILURES_BEFORE_TOLD; n += 1)
+    assert.equal(failureToShow(n, "The 0.7 line is not running"), null);
+  assert.equal(
+    failureToShow(FAILURES_BEFORE_TOLD, "The 0.7 line is not running"),
+    "The 0.7 line is not running",
+  );
+});
+

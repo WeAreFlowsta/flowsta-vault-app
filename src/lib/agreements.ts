@@ -277,3 +277,17 @@ export function detailOf(row: AgreementRow, now: number): string {
   if (row.state === "in_force" && row.ends_at) return `${withWhom} · ends ${day(row.ends_at)}`;
   return withWhom;
 }
+
+/**
+ * A list that could not be read is read again every few seconds. The
+ * Vault restarts its own Holochain now and then (to give memory back, or
+ * after an install) and is away for well under half a minute; a failure
+ * is told to the person only when it has outlasted that.
+ */
+export const READ_AGAIN_MS = 5000;
+export const FAILURES_BEFORE_TOLD = 6;
+
+export function failureToShow(failures: number, message: string): string | null {
+  return failures >= FAILURES_BEFORE_TOLD ? message : null;
+}
+
