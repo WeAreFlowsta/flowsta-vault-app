@@ -7,8 +7,9 @@
 //!
 //! Kept beside the identity's files. Nothing in it is secret: two public
 //! keys, an opaque install id, what the device may do, a time and
-//! signatures. It is shown only to whoever the person signs in to or signs
-//! for; it is never published.
+//! signatures. It is shown to whoever the person signs in to or signs for,
+//! and it is published in one place: inside a seal this device writes on
+//! the public signing network (`seals`), where every peer checks it.
 //!
 //! One is kept per device. A later registration replaces it only when the
 //! new one is backed by more: the recovery phrase's signature, which is what

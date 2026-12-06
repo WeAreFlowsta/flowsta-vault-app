@@ -632,6 +632,7 @@ pub fn run() {
             allowance::agreement_can_cover_everyone,
             agreements::agreement_check_attachment,
             agreements::agreement_print,
+            agreements::agreement_seal_now,
             agreements::agreement_bring_in_document,
             commands::has_pending_agreement_files,
             commands::take_pending_agreement_files,

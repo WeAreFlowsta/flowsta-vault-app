@@ -94,6 +94,22 @@ export const Reading = component$<{
     }
   });
 
+  const seal = useSignal(detail.seal);
+  const sealWaits = useSignal(false);
+  const sealNow = $(async () => {
+    busy.value = true;
+    failed.value = null;
+    try {
+      seal.value = await invoke<Detail["seal"]>("agreement_seal_now", {
+        key: row.key,
+      });
+      sealWaits.value = seal.value?.state === "waiting";
+    } catch (e) {
+      failed.value = String(e);
+    }
+    busy.value = false;
+  });
+
   const run = $(async (work: () => Promise<string | null>) => {
     busy.value = true;
     failed.value = null;
@@ -419,10 +435,23 @@ export const Reading = component$<{
           )}
           <SectionLabel>How public it is</SectionLabel>
           <p class="text-[15px] text-fg">{summary.public}</p>
-          {sealOf(detail.seal) && (
-            <p class="text-[13px] text-fg-2" data-testid="agreement-seal">
-              {sealOf(detail.seal)}
-            </p>
+          {sealOf(seal.value) && (
+            <div class="flex flex-wrap items-center gap-3">
+              <p class="text-[13px] text-fg-2" data-testid="agreement-seal">
+                {sealWaits.value
+                  ? "The public record could not be reached just now. Your seal goes on it as soon as it can."
+                  : sealOf(seal.value)}
+              </p>
+              {seal.value?.state === "waiting" && !sealWaits.value && (
+                <Button
+                  disabled={busy.value}
+                  onClick$={sealNow}
+                  data-testid="agreement-seal-now"
+                >
+                  Seal now
+                </Button>
+              )}
+            </div>
           )}
         </Card>
       )}

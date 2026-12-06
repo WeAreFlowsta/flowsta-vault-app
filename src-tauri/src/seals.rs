@@ -20,6 +20,8 @@ use crate::agreements::{self, Kept};
 use crate::commands::AppState;
 use crate::sealed::StoreSpec;
 use flowsta_agreements as format;
+use flowsta_certificates::DeviceCertificate;
+use holochain_types_07::prelude::{ActionHash, AgentPubKey};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -151,7 +153,7 @@ pub(crate) async fn seal_of(state: &Arc<AppState>, about: &str) -> Option<SealRo
     Some(SealRow { state: "waiting", at: pending.asked_at })
 }
 
-async fn store<T: Serialize>(state: &Arc<AppState>, entry_type: &str, id: String, body: &T) -> Result<(), String> {
+pub(crate) async fn store<T: Serialize>(state: &Arc<AppState>, entry_type: &str, id: String, body: &T) -> Result<(), String> {
     let now = agreements::now_ms();
     let body = serde_json::to_value(body).map_err(|e| e.to_string())?;
     crate::sealed::sealed_store_spec(state, StoreSpec { entry_type: entry_type.to_string(), body, refs: Vec::new(), created_at: now, id: Some(id), updated_at: Some(now), deleted: false }, None).await.map(|_| ())
@@ -164,14 +166,161 @@ pub(crate) async fn shown_seal(state: &Arc<AppState>, about: &str, me: &str) -> 
     Some(format::ShownSeal { signer: me.to_string(), root, sealed_at: thing.sealed_at, proof: format::SealProof::from_value(&thing.proof).ok()? })
 }
 
-/// Why the public record cannot be written yet.
+/// Why the public record cannot be written yet: what is to be sealed waits.
 const NOT_YET: &str = "The public signing network this Vault is on does not take seals yet.";
+const NO_CERTIFICATE: &str = "This device holds no certificate of its own yet, so it cannot write a seal.";
 
-/// Writes the day's record on the public signing network and returns its
-/// action hash. Seals arrive with signing v1.7; until this Vault has moved
-/// to it, what is to be sealed waits.
-async fn publish(_state: &Arc<AppState>, _root: &[u8; 32], _sealed_at: u64) -> Result<String, String> {
-    Err(NOT_YET.to_string())
+/// A device's certificate as a seal carries it (the v1.7 DNA's
+/// `SealCertificate`): the identity and the device are the seal's identity
+/// and the record's author, so they are not repeated.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct SealCertificate {
+    pub install_id: String,
+    pub capabilities: String,
+    pub issued_at: u64,
+    #[serde(with = "serde_bytes")]
+    pub identity_signature: Vec<u8>,
+    /// The rest of the certificate, which the network does not read: the
+    /// JSON of `enrollment_signature` and `approval` exactly as
+    /// `flowsta-certificates` writes them in a certificate, so a reader puts
+    /// the whole certificate together again and checks it.
+    pub more: Option<Vec<u8>>,
+}
+
+/// The network takes 4096 bytes of `more` at most.
+const MORE_MAX: usize = 4096;
+
+/// The certificate as a seal carries it.
+pub(crate) fn seal_certificate(certificate: &DeviceCertificate) -> SealCertificate {
+    let whole = serde_json::to_value(certificate).unwrap_or(Value::Null);
+    let part = |keys: &[&str]| {
+        let kept: serde_json::Map<String, Value> = keys.iter().filter_map(|k| whole.get(*k).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone()))).collect();
+        (!kept.is_empty()).then(|| serde_json::to_vec(&Value::Object(kept)).unwrap_or_default())
+    };
+    // An approval holds the approving device's whole certificate; one too
+    // long for the network leaves the phrase's signature, which stands alone.
+    let more = part(&["enrollment_signature", "approval"]).filter(|m| m.len() <= MORE_MAX).or_else(|| part(&["enrollment_signature"]).filter(|m| m.len() <= MORE_MAX));
+    SealCertificate {
+        install_id: certificate.install_id.clone(),
+        capabilities: certificate.capabilities.clone(),
+        issued_at: certificate.issued_at,
+        identity_signature: certificate.identity_signature.clone(),
+        more,
+    }
+}
+
+/// The whole certificate again, from a seal's record.
+pub(crate) fn device_certificate(identity: &[u8; 32], writer: &[u8; 32], certificate: &SealCertificate) -> Option<DeviceCertificate> {
+    let b64 = crate::key_derivation::base64_standard_encode;
+    let mut whole = serde_json::json!({
+        "identity": b64(identity),
+        "device_key": b64(writer),
+        "install_id": certificate.install_id,
+        "capabilities": certificate.capabilities,
+        "issued_at": certificate.issued_at,
+        "identity_signature": b64(&certificate.identity_signature),
+    });
+    if let Some(more) = &certificate.more {
+        let Value::Object(more) = serde_json::from_slice::<Value>(more).ok()? else { return None };
+        for key in ["enrollment_signature", "approval"] {
+            if let Some(value) = more.get(key) {
+                whole[key] = value.clone();
+            }
+        }
+    }
+    serde_json::from_value(whole).ok()
+}
+
+#[derive(Serialize)]
+struct SealInput {
+    root: Vec<u8>,
+    identity: AgentPubKey,
+    sealed_at: i64,
+    certificate: Option<SealCertificate>,
+}
+
+/// A seal's entry on the public signing network.
+#[derive(Deserialize)]
+struct SealEntry {
+    root: Vec<u8>,
+    identity: AgentPubKey,
+    sealed_at: i64,
+    signature: Vec<u8>,
+    certificate: Option<SealCertificate>,
+}
+
+fn public_seal(record: &crate::hc::RecordView) -> Option<format::PublicSeal> {
+    let entry: SealEntry = record.entry_as().ok()?;
+    let identity: [u8; 32] = entry.identity.get_raw_32().try_into().ok()?;
+    let writer: [u8; 32] = AgentPubKey::from_raw_39(record.author.clone()).get_raw_32().try_into().ok()?;
+    let certificate = match &entry.certificate {
+        Some(certificate) => Some(device_certificate(&identity, &writer, certificate)?),
+        None => None,
+    };
+    Some(format::PublicSeal { root: entry.root.try_into().ok()?, identity, sealed_at: u64::try_from(entry.sealed_at).ok()?, writer, signature: entry.signature, certificate })
+}
+
+/// The identity's key and the key this device writes with.
+fn keys(state: &Arc<AppState>) -> Result<([u8; 32], [u8; 32]), String> {
+    let config = state.vault_config.lock().unwrap();
+    let config = config.as_ref().ok_or("locked")?;
+    let identity: [u8; 32] = config.device_seed.clone().and_then(|seed| seed.try_into().ok()).ok_or("locked")?;
+    let writer = config.conductor_seed_bytes().ok_or("locked")?;
+    Ok((crate::key_derivation::public_key_of_seed(&identity), crate::key_derivation::public_key_of_seed(&writer)))
+}
+
+/// Writes the day's record on the public signing network, and returns its
+/// action hash and the time it states. A root this device has sealed
+/// already is not sealed twice (a round cut short after the write finds its
+/// record). Seals arrive with signing v1.7: until this device writes there,
+/// what is to be sealed waits.
+pub(crate) async fn publish(state: &Arc<AppState>, root: &[u8; 32], sealed_at: u64) -> Result<(String, u64), String> {
+    if !crate::signing_v17::switched(&state.identity_root()) {
+        return Err(NOT_YET.to_string());
+    }
+    let (identity, writer) = keys(state)?;
+    // The identity's own key needs no certificate; a device shows its own.
+    let certificate = if identity == writer {
+        None
+    } else {
+        let held = crate::certificate::held(state).filter(|c| c.identity == identity && c.device_key == writer).ok_or(NO_CERTIFICATE)?;
+        Some(seal_certificate(&held))
+    };
+    let (client, role) = crate::signing_v17::client(state).await?;
+    let mine = client.call(&role, "signing", "get_my_seals", rmp_serde::to_vec_named(&()).map_err(|e| e.to_string())?).await?;
+    for record in crate::hc::records(crate::hc::Line::V07, &mine)? {
+        if let Some(seal) = public_seal(&record).filter(|seal| seal.root == *root && seal.identity == identity) {
+            return Ok((hex::encode(&record.action_hash), seal.sealed_at));
+        }
+    }
+    let input = SealInput { root: root.to_vec(), identity: AgentPubKey::from_raw_32(identity.to_vec()), sealed_at: sealed_at as i64, certificate };
+    let out = client.call(&role, "signing", "seal", rmp_serde::to_vec_named(&input).map_err(|e| e.to_string())?).await?;
+    let hash: ActionHash = rmp_serde::from_slice(&out).map_err(|e| format!("seal decode: {e}"))?;
+    Ok((hex::encode(hash.get_raw_39()), sealed_at))
+}
+
+/// The seals the public signing network holds for a root, as the shared
+/// checker reads them (`flowsta_agreements::check_proof` takes these). A
+/// network read.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn on_record(state: &Arc<AppState>, root: &[u8; 32]) -> Result<Vec<format::PublicSeal>, String> {
+    let (client, role) = crate::signing_v17::client(state).await?;
+    let out = client.call(&role, "signing", "get_seals_for_root", rmp_serde::to_vec_named(&root.to_vec()).map_err(|e| e.to_string())?).await?;
+    Ok(crate::hc::records(crate::hc::Line::V07, &out)?.iter().filter_map(public_seal).collect())
+}
+
+/// "Seal now": the agreement's seal goes on the public record in this
+/// round, with whatever else is waiting, where it would have waited for
+/// the day's batch.
+pub(crate) async fn seal_now(state: &Arc<AppState>, about: &str) -> Result<(), String> {
+    // Queued first, if this is the round that finds it in force.
+    round(state).await?;
+    let Some((mut pending, _)) = records::<Pending>(state, PENDING_TYPE).await?.into_iter().find(|(p, _)| p.about == about) else { return Ok(()) };
+    if !pending.at_once {
+        pending.at_once = true;
+        store(state, PENDING_TYPE, format!("seal-pending:{}", pending.sealed), &pending).await?;
+    }
+    round(state).await.map(|_| ())
 }
 
 /// One round: queue what has come into force, and write the day's seal when
@@ -198,13 +347,17 @@ pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {
     }
     let seed: [u8; 32] = state.vault_config.lock().unwrap().as_ref().and_then(|c| c.device_seed.clone()).and_then(|seed| seed.try_into().ok()).ok_or("locked")?;
     let Some((root, proofs)) = build_batch(&waiting, &seal_key(&seed)) else { return Ok(changed) };
-    let record = match publish(state, &root, now).await {
-        Ok(record) => record,
+    let (record, sealed_at) = match publish(state, &root, now).await {
+        Ok(written) => written,
         Err(why) if why == NOT_YET => return Ok(changed),
+        Err(why) if why == NO_CERTIFICATE => {
+            log::info!("[seals] {}", why);
+            return Ok(changed);
+        }
         Err(why) => return Err(why),
     };
     for (p, proof) in proofs {
-        let thing = SealedThing { sealed: p.sealed.clone(), kind: p.kind.clone(), about: p.about.clone(), root: hex::encode(root), sealed_at: now, proof: proof.to_value(), record: record.clone() };
+        let thing = SealedThing { sealed: p.sealed.clone(), kind: p.kind.clone(), about: p.about.clone(), root: hex::encode(root), sealed_at, proof: proof.to_value(), record: record.clone() };
         store(state, SEAL_TYPE, format!("seal:{}", p.sealed), &thing).await?;
     }
     // The waiting records go last: a round cut short leaves both, and the
@@ -232,6 +385,26 @@ mod tests {
         assert_ne!(seal_key(&[7; 32]), [7; 32]);
         // Pinned: a change here would orphan every proof already kept.
         assert_eq!(hex::encode(seal_key(&[7; 32])), "8db211dda32cf4d0a0794f19211ed64086e804eb7ca4f99a362000455632faf7");
+    }
+
+    #[test]
+    fn a_certificate_goes_into_a_seal_and_comes_out_whole() {
+        let plain = crate::certificate::issue(&[7; 32], &[8; 32], "install-a", 1_790_000_000_000, None);
+        let with_phrase = crate::certificate::issue(&[7; 32], &[8; 32], "install-a", 1_790_000_000_000, Some(&[9; 32]));
+        let identity = crate::key_derivation::public_key_of_seed(&[7; 32]);
+        let device = crate::key_derivation::public_key_of_seed(&[8; 32]);
+        for certificate in [plain, with_phrase] {
+            let carried = seal_certificate(&certificate);
+            assert_eq!(carried.more.is_some(), certificate.enrollment_signature.is_some());
+            // As the network holds it: through MessagePack and back.
+            let carried: SealCertificate = rmp_serde::from_slice(&rmp_serde::to_vec_named(&carried).unwrap()).unwrap();
+            let whole = device_certificate(&identity, &device, &carried).expect("the certificate again");
+            assert_eq!(whole, certificate);
+            flowsta_certificates::check_certificate(&whole, &flowsta_certificates::NoRecords).expect("it checks out");
+            // For another device it is not this certificate.
+            let other = device_certificate(&identity, &[5; 32], &carried).unwrap();
+            assert!(flowsta_certificates::check_certificate(&other, &flowsta_certificates::NoRecords).is_err());
+        }
     }
 
     #[test]

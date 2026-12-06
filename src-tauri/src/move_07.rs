@@ -1736,6 +1736,84 @@ mod tests {
         assert_eq!((again.carried, again.failed, again.waiting), (0, 0, 0), "{:?}", again);
     }
 
+    /// A seal on the public signing network: written by a device with its
+    /// certificate once the device writes on v1.7, found again by its root,
+    /// and checked the way anyone checks it; then a whole round, from a
+    /// thing waiting to its proof in the private records.
+    ///
+    /// `cargo test --lib move_07::tests::live_a_seal -- --ignored --nocapture --test-threads=1`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "starts a real 0.7 conductor on the staging rendezvous"]
+    async fn live_a_seal_is_written_on_v1_7_with_the_devices_certificate_and_read_back() {
+        use crate::seals;
+        let seed = format!("seal-{}", hex::encode(crate::key_derivation::new_conductor_seed())[..16].to_string());
+        let conductor_seed = crate::key_derivation::new_conductor_seed();
+        let mut config = live_config(&seed, 54, &conductor_seed);
+        config.device_seed = Some(vec![54u8; 32]);
+        let device = live_device_07("seal", 46075, &seed, &conductor_seed, &config).await;
+        let state = &device.state;
+        let identity = crate::key_derivation::public_key_of_seed(&[54u8; 32]);
+        let writer = crate::key_derivation::public_key_of_seed(&conductor_seed);
+        // A root of this run's own: the network is the shared staging one.
+        let root = crate::key_derivation::new_conductor_seed();
+        let now = crate::agreements::now_ms();
+
+        // Until this device writes on v1.7 a seal waits.
+        assert!(seals::publish(state, &root, now).await.unwrap_err().contains("does not take seals yet"));
+        assert_eq!(to_v17(state).await, 0, "nothing to carry on a new device");
+        // A device with no certificate of its own cannot write one.
+        assert!(seals::publish(state, &root, now).await.unwrap_err().contains("no certificate"));
+        let certificate = crate::certificate::issue(&[54u8; 32], &conductor_seed, "install-live", now - 1000, None);
+        crate::certificate::keep(state, &certificate);
+
+        let (record, at) = seals::publish(state, &root, now).await.expect("the seal is written");
+        assert_eq!(at, now);
+        assert_eq!(seals::publish(state, &root, now + 5).await.unwrap(), (record.clone(), now), "a root is sealed once");
+
+        // Found by its root (a network read), and it checks out away from the network.
+        let read = |root: [u8; 32]| async move {
+            let started = std::time::Instant::now();
+            loop {
+                match seals::on_record(state, &root).await {
+                    Ok(found) if !found.is_empty() => return found,
+                    Ok(_) => println!("  the seal is not read back yet"),
+                    Err(e) => println!("  the seal is not read back yet: {}", e),
+                }
+                assert!(started.elapsed().as_secs() < 180, "the seal did not read back within 180 s");
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        };
+        let found = read(root).await;
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].root, found[0].identity, found[0].writer, found[0].sealed_at), (root, identity, writer, now));
+        assert_eq!(found[0].certificate.as_ref(), Some(&certificate), "the device's certificate, whole again");
+        flowsta_agreements::check_seal(&found[0], &flowsta_certificates::NoRecords).expect("the seal checks out");
+        // The same seal said to be another identity's does not.
+        let mut forged = found[0].clone();
+        forged.identity = [9u8; 32];
+        assert!(flowsta_agreements::check_seal(&forged, &flowsta_certificates::NoRecords).is_err());
+
+        // A round: a thing asked for at once is sealed, and its proof kept.
+        let sealed = crate::key_derivation::new_conductor_seed();
+        let waiting = seals::Pending { sealed: hex::encode(sealed), kind: "agreement".into(), about: "agreement-live".into(), asked_at: now, at_once: true };
+        seals::store(state, seals::PENDING_TYPE, format!("seal-pending:{}", waiting.sealed), &waiting).await.expect("the waiting record");
+        crate::sealed::forget_recent_versions();
+        assert!(seals::round(state).await.expect("the round"), "the round sealed it");
+        crate::sealed::forget_recent_versions();
+        let row = seals::seal_of(state, "agreement-live").await.expect("where the seal stands");
+        assert_eq!(row.state, "sealed");
+        let me = crate::agreements::me(state).unwrap();
+        let shown = seals::shown_seal(state, "agreement-live", &me).await.expect("the proof to show");
+        assert_eq!(shown.proof.root(&sealed), shown.root, "the proof leads from the thing to the root");
+        assert_eq!(shown.sealed_at, row.at);
+        let found = read(shown.root).await;
+        assert_eq!((found.len(), found[0].sealed_at), (1, shown.sealed_at));
+        flowsta_agreements::check_seal(&found[0], &flowsta_certificates::NoRecords).expect("the round's seal checks out");
+        // Nothing waits, and another round writes nothing.
+        assert!(!seals::round(state).await.unwrap());
+        assert_eq!(seals::seal_of(state, "agreement-live").await.unwrap().state, "sealed");
+    }
+
     /// What a conductor process holds and has used: resident memory in MB,
     /// and CPU time in seconds (user and system).
     fn process_cost(pid: u32) -> (u64, f64) {

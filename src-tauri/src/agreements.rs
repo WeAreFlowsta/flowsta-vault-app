@@ -985,6 +985,14 @@ pub(crate) fn with_cover(draft: &Value, maker: &str, now: u64, cache: Option<&cr
     Ok(document)
 }
 
+/// "Seal now": this identity's seal of the agreement goes on the public
+/// record at once, where it would have waited for the day's batch.
+#[tauri::command]
+pub async fn agreement_seal_now(key: String, state: State<'_, Arc<AppState>>) -> Result<Option<crate::seals::SealRow>, String> {
+    crate::seals::seal_now(&state, &key).await?;
+    Ok(crate::seals::seal_of(&state, &key).await)
+}
+
 #[tauri::command]
 pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Result<Option<Detail>, String> {
     let Some((kept, _, updated_at)) = find(&state, &key).await? else { return Ok(None) };
