@@ -26,6 +26,9 @@
  *       one identity, the epoch, claims, reset -> restore -> email. Same two fresh instances
  *       as --phase=create (VAULT_MATRIX_PORT required, VAULT_MATRIX_RESTORE_PORT optional).
  *   node scripts/bridge-matrix.mjs --phase=devices   # 1.6.0: one identity on two devices
+ *   node scripts/bridge-matrix.mjs --phase=username  # 2.0: a throwaway staging identity takes a username and a
+ *       second finds it, from Flowsta and from the identity network alone. Two FRESH instances as for devices
+ *       (MATRIX_PHASE=username scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=restart   # a synced device restarts, then a record crosses each way, timed
  *   node scripts/bridge-matrix.mjs --phase=readd     # a device removed and added back by the phrase ten times, each timed
  *       (MATRIX_PHASE=readd scripts/matrix-devices.sh runs it on two fresh instances)
@@ -2532,6 +2535,83 @@ async function signingV16Leg(stage) {
   record('v1.6: the list reads both writes, still two rows on v1.6', after.length === 2 && after.every(isV16) && after.find((x) => x.file_hash === saved.hashB)?.revoked === true && after.find((x) => x.file_hash === saved.hashA)?.thumbnail === TINY_PNG_2, JSON.stringify(after.map((x) => ({ f: (x.file_hash || '').slice(0, 8), app: x.signing_app_id, revoked: x.revoked, thumb: (x.thumbnail || '').slice(-20) }))));
 }
 
+// ── Username leg (--phase=username) ──────────────────────────────────────
+// Two FRESH instances on staging, each a throwaway identity. A's email is
+// marked verified through the staging test door (no real address), A takes
+// a username, and B finds A by it: from Flowsta at once, and from the
+// identity network alone once A's signed statement is there. Then A turns
+// "people can find me by my username" off and the network stops answering.
+async function runUsernameLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b) throw new Error('--phase=username needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)');
+  const { verifyEmail } = await import('./staging-verify-email.mjs');
+  let testKey = process.env.VAULT_MATRIX_TEST_KEY || '';
+  if (!testKey) { try { testKey = (await import('node:fs')).readFileSync(`${process.env.HOME}/.config/flowsta/staging-test-key`, 'utf8').trim(); } catch { /* none */ } }
+  if (!testKey) { record('the staging test key is on this machine', false); return; }
+  const stamp = Date.now();
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: `Matrix-name-${randomHash().slice(0, 12)}!`, email: `matrix-name-${tag}-${stamp}@example.com`, display_name: `Matrix Name ${tag.toUpperCase()}` } });
+    record(`${tag.toUpperCase()} created on staging`, made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ''} ${made.data?.description || ''}`);
+    if (made.status !== 200) return null;
+    record(`conductor ready after ${tag.toUpperCase()}`, await waitConductorReady(port, 180));
+    return made.data;
+  };
+  const A = await make(a, 'a');
+  const B = await make(b, 'b');
+  if (!A || !B) return;
+  const name = `mx${stamp.toString(36)}`;
+
+  // Without a verified email no username can be taken.
+  const early = await vaultFetch(a, '/dev/username', { method: 'POST', body: { api_url: API, username: name } });
+  record('a username is refused before the email is verified', early.status !== 200 && /verify your email/i.test(early.data?.description || ''), `${early.status} ${early.data?.description || ''}`);
+  const verified = await verifyEmail(A.agent_pub_key, testKey, API);
+  record('the staging test door marks A\'s email verified', verified.status === 200, `${verified.status} ${JSON.stringify(verified.body)}`);
+  const noKey = await verifyEmail(B.agent_pub_key, 'x'.repeat(40), API);
+  record('the door refuses a wrong key', noKey.status === 403, `${noKey.status}`);
+  const claimed = await vaultFetch(a, '/dev/username', { method: 'POST', body: { api_url: API, username: name } });
+  record(`A takes the username ${name}`, claimed.status === 200 && claimed.data?.data === name, `${claimed.status} ${claimed.data?.description || ''}`);
+  if (claimed.status !== 200) return;
+
+  // The Settings card: the name, and on unless the person says otherwise.
+  const card = await vaultFetch(a, '/dev/findable');
+  record('Settings shows the username, findable by default', card.data?.data?.name === name && card.data?.data?.on === true, JSON.stringify(card.data?.data));
+  const none = await vaultFetch(b, '/dev/findable');
+  record('B, with no username, has no card to show', none.status === 200 && none.data?.data?.name == null, JSON.stringify(none.data?.data));
+
+  // B looks A up as a new agreement would.
+  const find = () => vaultFetch(b, '/dev/find-person', { method: 'POST', body: { who: name } });
+  const first = await find();
+  record('B finds A by the username (the card)', first.data?.data?.person?.did === A.did && first.data?.data?.person?.username === name, `${first.status} ${JSON.stringify(first.data?.data?.person || first.data)}`.slice(0, 200));
+  const waitNetwork = async (want, minutes) => {
+    const t0 = Date.now();
+    let last = null;
+    while (Date.now() - t0 < minutes * 60_000) {
+      last = (await find()).data?.data?.network;
+      if (last?.answer === want) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), last };
+      await new Promise((r) => setTimeout(r, 15_000));
+    }
+    return { ok: false, secs: minutes * 60, last };
+  };
+  const minutes = Number(process.env.VAULT_MATRIX_NAME_WAIT_MIN || 12);
+  const onNet = await waitNetwork('holder', minutes);
+  record(`the identity network alone names A as the holder (budget ${minutes} min)`, onNet.ok && onNet.last?.did === A.did, `${onNet.secs} s, last ${JSON.stringify(onNet.last)}`);
+  const me = await vaultFetch(a, '/dev/find-person', { method: 'POST', body: { who: name } });
+  record('A looking itself up is told it is them', me.data?.data?.person?.is_me === true, JSON.stringify(me.data?.data?.person || {}).slice(0, 160));
+
+  // The switch off: the statement is released on the network; the card stays.
+  const off = await vaultFetch(a, '/dev/findable', { method: 'POST', body: { on: false } });
+  record('A turns "people can find me by my username" off', off.data?.data?.on === false, JSON.stringify(off.data));
+  if (onNet.ok) {
+    const gone = await waitNetwork('nobody', minutes);
+    record(`the network stops naming a holder (budget ${minutes} min)`, gone.ok, `${gone.secs} s, last ${JSON.stringify(gone.last)}`);
+  } else {
+    record('the network stops naming a holder - skipped, it never named one', false);
+  }
+  const kept = await vaultFetch(a, '/dev/findable');
+  record('the choice is kept', kept.data?.data?.on === false && kept.data?.data?.name === name, JSON.stringify(kept.data?.data));
+}
+
 // ── Restart leg (--phase=restart) ────────────────────────────────────────
 // Two synced devices; one is locked and unlocked (its conductor stops and
 // starts, as after an update), then the other writes a record: how long
@@ -3033,6 +3113,14 @@ async function hardeningLeg() {
     await bulkMoveLeg(PHASE);
     const passedM = results.filter((r) => r.ok).length;
     console.log(`\nRESULT: ${passedM}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
+    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === 'username') {
+    await askForRateLimitExemption();
+    await runUsernameLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(`\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
     if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }

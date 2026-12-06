@@ -513,6 +513,10 @@ async fn card_from_flowsta(who: &str) -> Result<Option<Person>, String> {
 /// Finds a person by username or identity. `None` when nobody answers to it.
 #[tauri::command]
 pub async fn find_person(who: String, state: State<'_, Arc<AppState>>) -> Result<Option<Person>, String> {
+    find_person_inner(who, state.inner()).await
+}
+
+pub(crate) async fn find_person_inner(who: String, state: &Arc<AppState>) -> Result<Option<Person>, String> {
     let who = who.trim().to_string();
     if who.is_empty() || who.chars().count() > 200 {
         return Ok(None);

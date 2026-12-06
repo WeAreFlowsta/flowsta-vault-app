@@ -334,11 +334,19 @@ pub struct Findable {
 
 #[tauri::command]
 pub async fn name_findable(state: tauri::State<'_, Arc<AppState>>) -> Result<Findable, String> {
+    name_findable_inner(state.inner()).await
+}
+
+pub(crate) async fn name_findable_inner(state: &Arc<AppState>) -> Result<Findable, String> {
     Ok(Findable { name: my_name(&state), on: choice(&state).await.unwrap_or(UNCHOSEN).on })
 }
 
 #[tauri::command]
 pub async fn name_set_findable(on: bool, state: tauri::State<'_, Arc<AppState>>) -> Result<Findable, String> {
+    name_set_findable_inner(on, state.inner()).await
+}
+
+pub(crate) async fn name_set_findable_inner(on: bool, state: &Arc<AppState>) -> Result<Findable, String> {
     let name = my_name(&state).ok_or("Choose a username first.")?;
     let before = choice(&state).await;
     crate::seals::store(&state, CHOICE_TYPE, CHOICE_ID.to_string(), &Choice { on, at: agreements::now_ms(), released_at: before.and_then(|c| c.released_at) }).await.map_err(|_| "That could not be saved just now. Try again in a minute.".to_string())?;

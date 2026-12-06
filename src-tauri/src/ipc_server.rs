@@ -5524,6 +5524,53 @@ async fn dev_claim_handler(
     }
 }
 
+fn dev_answer<T: serde::Serialize>(result: Result<T, String>) -> Result<axum::response::Response, (StatusCode, Json<IpcError>)> {
+    match result {
+        Ok(value) => Ok(axum::response::IntoResponse::into_response(Json(serde_json::json!({ "success": true, "data": value })))),
+        Err(why) => Err((StatusCode::BAD_GATEWAY, Json(IpcError { error: "failed".into(), description: Some(why) }))),
+    }
+}
+
+fn dev_only() -> Result<(), (StatusCode, Json<IpcError>)> {
+    if auto_approve_enabled() { Ok(()) } else { Err((StatusCode::NOT_FOUND, Json(IpcError { error: "not_found".into(), description: None }))) }
+}
+
+/// Dev-only: the Overview's "choose a username".
+async fn dev_username_handler(State(state): State<Arc<IpcState>>, Json(body): Json<serde_json::Value>) -> Result<axum::response::Response, (StatusCode, Json<IpcError>)> {
+    dev_only()?;
+    let text = |key: &str| body.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    dev_answer(crate::commands::claim_web_username_inner(&state.app_state, text("api_url"), text("username")).await)
+}
+
+/// Dev-only: what the Settings card "People can find you by your username" shows.
+async fn dev_findable_handler(State(state): State<Arc<IpcState>>) -> Result<axum::response::Response, (StatusCode, Json<IpcError>)> {
+    dev_only()?;
+    dev_answer(crate::names::name_findable_inner(&state.app_state).await)
+}
+
+/// Dev-only: that card's switch.
+async fn dev_set_findable_handler(State(state): State<Arc<IpcState>>, Json(body): Json<serde_json::Value>) -> Result<axum::response::Response, (StatusCode, Json<IpcError>)> {
+    dev_only()?;
+    let on = body.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+    dev_answer(crate::names::name_set_findable_inner(on, &state.app_state).await)
+}
+
+/// Dev-only: the lookup a new agreement makes of the other person.
+async fn dev_find_person_handler(State(state): State<Arc<IpcState>>, Json(body): Json<serde_json::Value>) -> Result<axum::response::Response, (StatusCode, Json<IpcError>)> {
+    dev_only()?;
+    let who = body.get("who").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    // What the identity network alone answers, beside what the person is shown.
+    let network = match flowsta_names::normalize(&who) {
+        Some(name) => match crate::names::on_network(&state.app_state, &name).await {
+            crate::names::OnNetwork::Holder(identity) => serde_json::json!({ "answer": "holder", "did": crate::names::did_of(&identity) }),
+            crate::names::OnNetwork::Nobody => serde_json::json!({ "answer": "nobody" }),
+            crate::names::OnNetwork::NotKnown => serde_json::json!({ "answer": "not_known" }),
+        },
+        None => serde_json::json!({ "answer": "not_a_username" }),
+    };
+    dev_answer(crate::delivery::find_person_inner(who, &state.app_state).await.map(|person| serde_json::json!({ "person": person, "network": network })))
+}
+
 /// Dev-only: Reset Vault (wipe this device's identity data), as the unlock
 /// screen's reset does.
 async fn dev_reset_handler(
@@ -7338,6 +7385,9 @@ pub async fn start_ipc_server(
         .route("/dev/identities", get(dev_identities_handler))
         .route("/dev/select-identity", post(dev_select_identity_handler))
         .route("/dev/claim", post(dev_claim_handler))
+        .route("/dev/username", post(dev_username_handler))
+        .route("/dev/findable", get(dev_findable_handler).post(dev_set_findable_handler))
+        .route("/dev/find-person", post(dev_find_person_handler))
         .route("/dev/reset", post(dev_reset_handler))
         .route("/dev/erase-device", post(dev_erase_device_handler))
         .route("/dev/stop-for-update", post(dev_stop_for_update_handler))

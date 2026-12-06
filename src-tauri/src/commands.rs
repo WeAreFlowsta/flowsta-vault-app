@@ -8645,6 +8645,10 @@ pub async fn claim_web_username(
     username: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
+    claim_web_username_inner(state.inner(), api_url, username).await
+}
+
+pub(crate) async fn claim_web_username_inner(state: &Arc<AppState>, api_url: String, username: String) -> Result<String, String> {
     let (seed_vec, agent_b64) = {
         let config = state.vault_config.lock().unwrap();
         let cfg = config.as_ref().ok_or("Vault is locked")?;
@@ -8690,7 +8694,7 @@ pub async fn claim_web_username(
     // Mirror on-device: config (instant UI) + persisted vault file.
     {
         let mut config = state.vault_config.lock().unwrap();
-        let passphrase = live_passphrase(state.inner()); // under the config lock - see check_dna_updates
+        let passphrase = live_passphrase(state); // under the config lock - see check_dna_updates
         if let Some(cfg) = config.as_mut() {
             cfg.web_username = Some(username.clone());
             if let Some(pw) = passphrase {
@@ -8711,7 +8715,7 @@ pub async fn claim_web_username(
 
     // Sealed user_profile mirror - best-effort; the server registrar and
     // the config copy above are what the UIs read.
-    let sealed_state = state.inner().clone();
+    let sealed_state = state.clone();
     let sealed_username = username.clone();
     tokio::spawn(async move {
         if let Err(e) = mirror_username_into_sealed_profile(&sealed_state, &sealed_username).await
