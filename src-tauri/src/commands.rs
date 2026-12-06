@@ -6317,6 +6317,10 @@ pub async fn hash_file(path: String, app: tauri::AppHandle) -> Result<String, St
     HASH_CANCEL.store(false, Ordering::Relaxed);
 
     tokio::task::spawn_blocking(move || {
+        // An agreement is opened by a newer Vault, never signed as a file.
+        if let Some(says) = crate::file_analyzer::needs_newer_vault(std::path::Path::new(&path)) {
+            return Err(says.to_string());
+        }
         let mut last_emit = Instant::now() - Duration::from_secs(1); // emit immediately
         crate::file_analyzer::hash_file_with_progress(
             std::path::Path::new(&path),

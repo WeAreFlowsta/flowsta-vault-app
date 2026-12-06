@@ -370,6 +370,36 @@ fn is_likely_text(data: &[u8]) -> bool {
 
 // ── Public API ──────────────────────────────────────────────────────
 
+/// A Flowsta agreement, or the proof of one, is not a file to sign: it is
+/// opened by Flowsta Vault 2.0 or later, where signing it signs the
+/// agreement. Signing the file here would put a signature on the file and
+/// none on the agreement, and the person would believe they had agreed.
+/// Returns what to tell them, or `None` for any other file. Known by its
+/// name, or by the first line every such file opens with.
+pub fn needs_newer_vault(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    const AGREEMENT: &str = "This is a Flowsta agreement. Update Flowsta Vault to 2.0 or later to open it and sign it. Signing the file here would not sign the agreement.";
+    const PROOF: &str = "This is the proof of a Flowsta agreement. Update Flowsta Vault to 2.0 or later to check it. It is not a file to sign.";
+    let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    match extension.as_str() {
+        "flowsta-agreement" => return Some(AGREEMENT),
+        "flowsta-proof" => return Some(PROOF),
+        _ => {}
+    }
+    let mut start = Vec::new();
+    std::fs::File::open(path).ok()?.take(512).read_to_end(&mut start).ok()?;
+    let start = String::from_utf8_lossy(&start);
+    let start = start.trim_start_matches('\u{feff}').trim_start();
+    let line = start.strip_prefix('{')?.trim_start().strip_prefix("\"needs\"")?.trim_start().strip_prefix(':')?.trim_start();
+    if line.starts_with("\"This is a Flowsta agreement.") {
+        Some(AGREEMENT)
+    } else if line.starts_with("\"This is the proof of a Flowsta agreement.") {
+        Some(PROOF)
+    } else {
+        None
+    }
+}
+
 /// Hash a file using SHA-256. Returns hex-encoded hash.
 pub fn hash_file(path: &Path) -> Result<String, String> {
     hash_file_with_progress(path, |_, _| true)
@@ -1014,6 +1044,36 @@ fn count_occurrences(data: &[u8], pattern: &[u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agreement_file_is_not_offered_for_signing() {
+        let dir = std::env::temp_dir().join(format!("flowsta-needs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let agreement = "{\n  \"needs\": \"This is a Flowsta agreement. Flowsta Vault 2.0 or later opens it: https://flowsta.com/vault\",\n  \"agreement\": {}\n}";
+        let proof = "{\n  \"needs\": \"This is the proof of a Flowsta agreement. Anyone can check it, with no account: https://flowsta.com/check\",\n  \"agreement\": {}\n}";
+
+        // By its name, whatever it holds.
+        assert!(needs_newer_vault(&put("Loan.flowsta-agreement", "")).unwrap().contains("agreement"));
+        assert!(needs_newer_vault(&put("Loan.FLOWSTA-PROOF", "")).unwrap().contains("proof"));
+        assert!(needs_newer_vault(&dir.join("never-written.flowsta-agreement")).is_some());
+        // By its first line, under any name.
+        assert!(needs_newer_vault(&put("loan.json", agreement)).unwrap().contains("sign it"));
+        assert!(needs_newer_vault(&put("loan.txt", proof)).unwrap().contains("proof"));
+        assert!(needs_newer_vault(&put("bom.json", &format!("\u{feff}{agreement}"))).is_some());
+        assert!(needs_newer_vault(&put("tight.json", "{\"needs\":\"This is a Flowsta agreement. x\"}")).is_some());
+        // Every other file is signed as before.
+        assert!(needs_newer_vault(&put("other.json", "{\n  \"needs\": \"milk\"\n}")).is_none());
+        assert!(needs_newer_vault(&put("quote.txt", "He wrote: This is a Flowsta agreement.")).is_none());
+        assert!(needs_newer_vault(&put("picture.png", "\u{89}PNG")).is_none());
+        assert!(needs_newer_vault(&put("empty", "")).is_none());
+        assert!(needs_newer_vault(&dir.join("missing.pdf")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_shannon_entropy_uniform() {
