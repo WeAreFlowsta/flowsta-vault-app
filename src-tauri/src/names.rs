@@ -22,6 +22,15 @@
 //! it gives the same way, from the root key down; Flowsta's service is
 //! asked when the network has no answer in a few seconds or holds nothing
 //! for the name, which is the case for every name that is not published.
+//!
+//! Publishing is the person's choice ("People can find me by my username"),
+//! kept in their private data so every device of theirs follows it. On: the
+//! kept statement is written to the network with the name beside it. Off:
+//! the identity signs a release of the name there. A network keeps what was
+//! written to it, so a release does not erase the earlier statement; it
+//! makes every reader stop answering with it. Turning it on again takes a
+//! statement dated after the release, which Flowsta's service signs when
+//! asked.
 
 use crate::agreements;
 use crate::commands::AppState;
@@ -167,6 +176,170 @@ pub(crate) fn did_of(identity: &[u8; 32]) -> String {
     format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crate::key_derivation::construct_agent_pub_key_bytes(identity)))
 }
 
+// ── "People can find me by my username" ─────────────────────────────────
+
+/// The private record of the choice. One record: a later choice replaces it.
+const CHOICE_TYPE: &str = "name-findable";
+const CHOICE_ID: &str = "name-findable";
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Choice {
+    pub on: bool,
+    /// Unix ms: when it was chosen.
+    pub at: u64,
+    /// Unix ms inside the release this identity last signed for its name.
+    #[serde(default)]
+    pub released_at: Option<u64>,
+}
+
+/// What the choice and the network's answer call for.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Nothing,
+    /// Write the kept statement, or one asked for anew when the kept one
+    /// is dated at or before this identity's own release.
+    Publish { fresh: bool },
+    Release,
+}
+
+fn step(choice: Option<Choice>, network: OnNetwork, me: &[u8; 32], granted_at: u64) -> Step {
+    match (choice, network) {
+        (Some(Choice { on: true, released_at, .. }), OnNetwork::Nobody) => Step::Publish { fresh: released_at.is_some_and(|released| granted_at <= released) },
+        (Some(Choice { on: false, .. }), OnNetwork::Holder(holder)) if holder == *me => Step::Release,
+        // Nothing chosen, already as chosen, held by another identity
+        // (not this one's to change), or no answer to act on.
+        _ => Step::Nothing,
+    }
+}
+
+async fn choice(state: &Arc<AppState>) -> Option<Choice> {
+    crate::sealed::sealed_list_inner(state).await.ok()?.into_iter().filter(|item| item.entry_type == CHOICE_TYPE).filter_map(|item| serde_json::from_value::<Choice>(item.body).ok()).max_by_key(|c| c.at)
+}
+
+#[derive(Serialize)]
+struct KeyOut {
+    key: Vec<u8>,
+    from: i64,
+    root_signature: Vec<u8>,
+}
+
+fn agent(identity: &[u8; 32]) -> holochain_types::prelude::AgentPubKey {
+    holochain_types::prelude::AgentPubKey::from_raw_39(crate::key_derivation::construct_agent_pub_key_bytes(identity).to_vec())
+}
+
+async fn write(state: &Arc<AppState>, what: &str, payload: Vec<u8>) -> Result<(), String> {
+    let (client, role) = crate::identity_07::identity_client_v16(state).await?;
+    client.call(&role, "names", what, payload).await?;
+    Ok(())
+}
+
+/// The kept statement, written to the network with the name beside it.
+async fn publish_grant(state: &Arc<AppState>, kept: &Kept) -> Result<(), String> {
+    #[derive(Serialize)]
+    struct GrantInput {
+        identity: holochain_types::prelude::AgentPubKey,
+        name_hash: Vec<u8>,
+        granted_at: i64,
+        names_key: KeyOut,
+        signature: Vec<u8>,
+        name: Option<String>,
+    }
+    let input = GrantInput {
+        identity: agent(&kept.grant.identity),
+        name_hash: flowsta_names::name_hash(&kept.grant.name).to_vec(),
+        granted_at: kept.grant.granted_at as i64,
+        names_key: KeyOut { key: kept.names_key.key.to_vec(), from: kept.names_key.from as i64, root_signature: kept.names_key.root_signature.clone() },
+        signature: kept.grant.signature.clone(),
+        name: Some(kept.grant.name.clone()),
+    };
+    write(state, "publish_grant", rmp_serde::to_vec_named(&input).map_err(|e| e.to_string())?).await
+}
+
+/// This identity's own release of its name, written to the network.
+async fn publish_release(state: &Arc<AppState>, identity_seed: &[u8; 32], name: &str, at: u64) -> Result<(), String> {
+    #[derive(Serialize)]
+    struct ReleaseInput {
+        identity: holochain_types::prelude::AgentPubKey,
+        name_hash: Vec<u8>,
+        released_at: i64,
+        names_key: Option<KeyOut>,
+        signature: Vec<u8>,
+    }
+    let identity = crate::key_derivation::public_key_of_seed(identity_seed);
+    let release = flowsta_names::Release::issue(identity_seed, &identity, &flowsta_names::name_hash(name), at);
+    let input = ReleaseInput { identity: agent(&identity), name_hash: release.name_hash.to_vec(), released_at: at as i64, names_key: None, signature: release.signature };
+    write(state, "publish_release", rmp_serde::to_vec_named(&input).map_err(|e| e.to_string())?).await
+}
+
+/// Bring the network to the person's choice. Runs with the minute's round;
+/// reads the network only until the two agree, and again after a change.
+async fn follow_choice(state: &Arc<AppState>, me: &str, identity: &[u8; 32], name: &str, kept: &Kept) {
+    static AGREED: Mutex<Option<(String, String, u64)>> = Mutex::new(None);
+    static TRIED_AT: AtomicU64 = AtomicU64::new(0);
+    const TRY_AGAIN_MS: u64 = 5 * 60 * 1000;
+    let Some(chosen) = choice(state).await else { return };
+    let now = (me.to_string(), name.to_string(), chosen.at);
+    if AGREED.lock().unwrap().as_ref() == Some(&now) {
+        return;
+    }
+    let at = agreements::now_ms();
+    if at.saturating_sub(TRIED_AT.load(Ordering::Relaxed)) < TRY_AGAIN_MS {
+        return;
+    }
+    let network = on_network(state, name).await;
+    let done = match step(Some(chosen), network, identity, kept.grant.granted_at) {
+        // No answer is not agreement: asked again at the next round.
+        Step::Nothing if network == OnNetwork::NotKnown => return,
+        Step::Nothing => Ok(()),
+        Step::Publish { fresh: false } => publish_grant(state, kept).await,
+        Step::Publish { fresh: true } => match ask(me, identity, name, &names_root()).await {
+            Ok(fresh) => match crate::seals::store(state, GRANT_TYPE, GRANT_ID.to_string(), &fresh).await {
+                Ok(()) => publish_grant(state, &fresh).await,
+                Err(e) => Err(e),
+            },
+            Err(why) => Err(why),
+        },
+        Step::Release => {
+            let seed: Option<[u8; 32]> = state.vault_config.lock().unwrap().as_ref().and_then(|c| c.device_seed.as_deref()).and_then(|s| s.try_into().ok());
+            match seed {
+                Some(seed) => match publish_release(state, &seed, name, at).await {
+                    Ok(()) => crate::seals::store(state, CHOICE_TYPE, CHOICE_ID.to_string(), &Choice { released_at: Some(at), ..chosen }).await,
+                    Err(e) => Err(e),
+                },
+                None => Err("locked".to_string()),
+            }
+        }
+    };
+    match done {
+        Ok(()) => *AGREED.lock().unwrap() = Some(now),
+        Err(why) => {
+            TRIED_AT.store(at, Ordering::Relaxed);
+            log::info!("[names] the network does not follow the choice yet: {}", why.chars().take(140).collect::<String>());
+        }
+    }
+}
+
+/// What Settings shows: the username, and whether people can find this
+/// identity by it.
+#[derive(Serialize)]
+pub struct Findable {
+    pub name: Option<String>,
+    pub on: bool,
+}
+
+#[tauri::command]
+pub async fn name_findable(state: tauri::State<'_, Arc<AppState>>) -> Result<Findable, String> {
+    Ok(Findable { name: my_name(&state), on: choice(&state).await.is_some_and(|c| c.on) })
+}
+
+#[tauri::command]
+pub async fn name_set_findable(on: bool, state: tauri::State<'_, Arc<AppState>>) -> Result<Findable, String> {
+    let name = my_name(&state).ok_or("Choose a username first.")?;
+    let before = choice(&state).await;
+    crate::seals::store(&state, CHOICE_TYPE, CHOICE_ID.to_string(), &Choice { on, at: agreements::now_ms(), released_at: before.and_then(|c| c.released_at) }).await.map_err(|_| "That could not be saved just now. Try again in a minute.".to_string())?;
+    Ok(Findable { name: Some(name), on })
+}
+
 /// What this identity keeps, when it still checks.
 pub(crate) async fn held(state: &Arc<AppState>) -> Option<Kept> {
     let me = format::did_key(&agreements::me(state)?)?;
@@ -217,11 +390,19 @@ pub(crate) async fn round(state: &Arc<AppState>) {
     static ASKED_AT: AtomicU64 = AtomicU64::new(0);
     let (Some(me), Some(name)) = (agreements::me(state), my_name(state)) else { return };
     let now = (me.clone(), name.clone());
+    let Some(identity) = format::did_key(&me) else { return };
+    // The statement is kept: what is left is the person's choice about
+    // being found by the name.
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
     if SETTLED.lock().unwrap().as_ref() == Some(&now) {
+        let kept = KEPT.lock().unwrap().clone();
+        if let Some(kept) = kept {
+            follow_choice(state, &me, &identity, &name, &kept).await;
+        }
         return;
     }
-    let Some(identity) = format::did_key(&me) else { return };
-    if held(state).await.is_some_and(|kept| kept.grant.name == name) {
+    if let Some(kept) = held(state).await.filter(|kept| kept.grant.name == name) {
+        *KEPT.lock().unwrap() = Some(kept);
         *SETTLED.lock().unwrap() = Some(now);
         return;
     }
@@ -234,6 +415,7 @@ pub(crate) async fn round(state: &Arc<AppState>) {
         Ok(kept) => match crate::seals::store(state, GRANT_TYPE, GRANT_ID.to_string(), &kept).await {
             Ok(()) => {
                 log::info!("[names] the statement that this identity holds its username is kept");
+                *KEPT.lock().unwrap() = Some(kept);
                 *SETTLED.lock().unwrap() = Some(now);
             }
             Err(e) => log::info!("[names] the statement could not be kept: {}", e),
@@ -334,6 +516,31 @@ mod tests {
         let mut early = on_network(&dana, "dana", &signed, &named);
         early.granted_at = -1;
         assert_eq!(holder_of(&early, "dana", &root), None);
+    }
+
+    #[test]
+    fn the_network_is_brought_to_the_choice_and_no_further() {
+        let (me, other) = (key(&DANA), key(&ACME));
+        let on = |released_at| Some(Choice { on: true, at: 5000, released_at });
+        let off = Some(Choice { on: false, at: 5000, released_at: None });
+        // Nothing chosen: nothing is written, whatever the network holds.
+        for network in [OnNetwork::Nobody, OnNetwork::Holder(me), OnNetwork::NotKnown] {
+            assert_eq!(step(None, network, &me, 1000), Step::Nothing);
+        }
+        assert_eq!(step(on(None), OnNetwork::Nobody, &me, 1000), Step::Publish { fresh: false });
+        assert_eq!(step(on(None), OnNetwork::Holder(me), &me, 1000), Step::Nothing, "already there");
+        assert_eq!(step(on(None), OnNetwork::Holder(other), &me, 1000), Step::Nothing, "another identity's statement is not this one's to change");
+        assert_eq!(step(on(None), OnNetwork::NotKnown, &me, 1000), Step::Nothing, "no answer: nothing is written on a guess");
+        // On again after a release: the kept statement is dated before it.
+        assert_eq!(step(on(Some(2000)), OnNetwork::Nobody, &me, 1000), Step::Publish { fresh: true });
+        assert_eq!(step(on(Some(2000)), OnNetwork::Nobody, &me, 2000), Step::Publish { fresh: true });
+        assert_eq!(step(on(Some(2000)), OnNetwork::Nobody, &me, 2001), Step::Publish { fresh: false });
+        assert_eq!(step(off, OnNetwork::Holder(me), &me, 1000), Step::Release);
+        assert_eq!(step(off, OnNetwork::Holder(other), &me, 1000), Step::Nothing);
+        assert_eq!(step(off, OnNetwork::Nobody, &me, 1000), Step::Nothing);
+        assert_eq!(step(off, OnNetwork::NotKnown, &me, 1000), Step::Nothing);
+        // A choice kept before releases were recorded still reads.
+        assert_eq!(serde_json::from_value::<Choice>(json!({ "on": true, "at": 7 })).unwrap(), Choice { on: true, at: 7, released_at: None });
     }
 
     #[test]

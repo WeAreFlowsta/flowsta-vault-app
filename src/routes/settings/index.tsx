@@ -1,6 +1,7 @@
 import { component$, useSignal, useContext, useVisibleTask$, $ } from "@builder.io/qwik";
 import Callout from "~/components/dashboard/Callout";
 import { ContactCard } from "~/components/vault/ContactCard";
+import { FindableCard } from "~/components/vault/FindableCard";
 import { DevicesTab } from "~/components/vault/DevicesTab";
 import type { DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
@@ -523,6 +524,9 @@ export default component$(() => {
 
           {/* Messages through the public profile page - device-hosted only */}
           {identityHosting.value === "device-hosted" && <ContactCard />}
+
+          {/* Being found by username on the public identity network */}
+          <FindableCard />
 
           {/* Privacy: who knocked */}
           <Card>
