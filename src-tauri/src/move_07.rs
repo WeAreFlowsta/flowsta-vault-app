@@ -2033,6 +2033,10 @@ mod tests {
         // every run (the signing network is the shared staging one).
         let seed_a = crate::key_derivation::new_conductor_seed();
         let seed_b = crate::key_derivation::new_conductor_seed();
+        // The identity is known by its address, as in a real Vault: a
+        // removal is read only as this identity's own word.
+        let mut config = config;
+        config.did = crate::names::did_of(&crate::key_derivation::public_key_of_seed(&[29u8; 32]));
         let mut config_a = config.clone();
         config_a.conductor_seed = Some(seed_a.to_vec());
         let mut config_b = config.clone();
