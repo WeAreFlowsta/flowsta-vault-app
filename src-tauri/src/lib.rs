@@ -45,6 +45,7 @@ mod requests;
 mod sealed;
 mod signing_07;
 mod signing_v16;
+mod signing_v17;
 mod updater;
 mod vault;
 

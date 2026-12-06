@@ -33,6 +33,11 @@ const BUNDLED_SIGNING_V1_5_HAPP_FILE: &str = "flowsta_signing_v1_5_happ.happ";
 /// (`signing_v16`), then writes here.
 pub const BUNDLED_SIGNING_VERSION_V16: &str = "1.6";
 const BUNDLED_SIGNING_V1_6_HAPP_FILE: &str = "flowsta_signing_v1_6_happ.happ";
+/// Signing v1.7 beside v1.5 and v1.6: v1.6 plus seals (the public record of
+/// an agreement that says neither what nor with whom), and carried records
+/// from v1.4, v1.5 or v1.6 (`signing_v17`). Frozen 2026-12-06.
+pub const BUNDLED_SIGNING_VERSION_V17: &str = "1.7";
+const BUNDLED_SIGNING_V1_7_HAPP_FILE: &str = "flowsta_signing_v1_7_happ.happ";
 /// The 0.7 line's private cell: private v2.1 (the v2.0 shape rebuilt for
 /// Holochain 0.7.1; the canonical bundle, copied, never rebuilt). Installed
 /// per identity with the same per-user network seed as the 0.6 cell; the DNA
@@ -72,6 +77,7 @@ pub const KIT_07: KitDescriptor = KitDescriptor {
         KitFile { name: BUNDLED_IDENTITY_V1_5_HAPP_FILE, sha256: "abd9d2c6a7d54705fadfe4d4968b53381b821967d676d8e0a347ae5057f159fa" },
         KitFile { name: BUNDLED_SIGNING_V1_5_HAPP_FILE, sha256: "0703e4dc066f7dee97abcae9e408bbd5dcd4e220ab03a1de58f1bd324abdf61a" },
         KitFile { name: BUNDLED_SIGNING_V1_6_HAPP_FILE, sha256: "f4f3686679968fb9180d140266199dba95f09e6515f61e6cd37fe19964ba7eb5" },
+        KitFile { name: BUNDLED_SIGNING_V1_7_HAPP_FILE, sha256: "824b52a9cc86b7a96576b250deb788febbfbcc857c018f18b80e4bbf32e848c5" },
         KitFile { name: BUNDLED_PRIVATE_V2_1_HAPP_FILE, sha256: "7bf21c2449a2bc6c3770975607d2bed3df889cc2755703f76ebb666063386df8" },
         KitFile { name: SIGNING_COORDINATOR_WASM_07, sha256: "56f4a143c3d869e4ecf58702a1ac43ef43aa3a6465e5b61df45f11496f4c2185" },
     ],
@@ -304,7 +310,7 @@ mod kit_tests {
         use sha2::{Digest, Sha256};
         let resources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
         let loads_06 = [BUNDLED_PRIVATE_HAPP_FILE, BUNDLED_PRIVATE_V2_HAPP_FILE, BUNDLED_IDENTITY_HAPP_FILE, BUNDLED_SIGNING_HAPP_FILE, SIGNING_COORDINATOR_WASM, PRIVATE_V2_COORDINATOR_WASM, IDENTITY_LINKING_COORDINATOR_WASM];
-        let loads_07 = [BUNDLED_IDENTITY_V1_5_HAPP_FILE, BUNDLED_SIGNING_V1_5_HAPP_FILE, BUNDLED_SIGNING_V1_6_HAPP_FILE, BUNDLED_PRIVATE_V2_1_HAPP_FILE, SIGNING_COORDINATOR_WASM_07];
+        let loads_07 = [BUNDLED_IDENTITY_V1_5_HAPP_FILE, BUNDLED_SIGNING_V1_5_HAPP_FILE, BUNDLED_SIGNING_V1_6_HAPP_FILE, BUNDLED_SIGNING_V1_7_HAPP_FILE, BUNDLED_PRIVATE_V2_1_HAPP_FILE, SIGNING_COORDINATOR_WASM_07];
         for (kit, loads) in [(&KIT_06, &loads_06[..]), (&KIT_07, &loads_07[..])] {
             for name in loads {
                 assert!(kit.files.iter().any(|f| f.name == *name), "{} is loaded by the {} line but not in its kit", name, kit.line);
@@ -917,6 +923,7 @@ pub async fn install_dnas_07(
         (make_app_id("identity", BUNDLED_IDENTITY_VERSION_07), BUNDLED_IDENTITY_V1_5_HAPP_FILE),
         (make_app_id("signing", BUNDLED_SIGNING_VERSION_07), BUNDLED_SIGNING_V1_5_HAPP_FILE),
         (make_app_id("signing", BUNDLED_SIGNING_VERSION_V16), BUNDLED_SIGNING_V1_6_HAPP_FILE),
+        (make_app_id("signing", BUNDLED_SIGNING_VERSION_V17), BUNDLED_SIGNING_V1_7_HAPP_FILE),
     ] {
         if existing.iter().any(|a| a.app_id == app_id) {
             admin

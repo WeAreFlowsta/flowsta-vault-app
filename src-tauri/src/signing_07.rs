@@ -103,10 +103,13 @@ fn action_hash_hex(bytes: &[u8]) -> Result<String, String> {
 
 // ── Writes on the 0.7 line ──────────────────────────────────────────────
 
-/// Where this device's 0.7 signing writes go: v1.6 once what it wrote on
-/// v1.5 is carried there (`signing_v16`), v1.5 until then.
+/// Where this device's 0.7 signing writes go: v1.7 once what it wrote
+/// before is carried there (`signing_v17`); until then v1.6 if it had moved
+/// there (`signing_v16`), else v1.5.
 async fn write_client(state: &Arc<AppState>) -> Result<(AppClient, String), String> {
-    if crate::signing_v16::switched(&state.identity_root()) {
+    if crate::signing_v17::switched(&state.identity_root()) {
+        crate::signing_v17::client(state).await
+    } else if crate::signing_v16::switched(&state.identity_root()) {
         crate::signing_v16::client(state).await
     } else {
         signing_client(state, Line::V07).await
@@ -279,13 +282,26 @@ fn signature_json(record: &RecordView, entry: &SignatureEntry, label: &str, revo
 /// view rather than showing a partial count).
 pub(crate) async fn own_signatures(state: &Arc<AppState>) -> Result<Vec<serde_json::Value>, String> {
     let (client, role) = signing_client(state, Line::V07).await?;
-    let v15 = own_on(&client, &role, &signing_app_label(Line::V07)).await?;
-    if !crate::signing_v16::switched(&state.identity_root()) {
-        return Ok(v15);
+    let mut all = own_on(&client, &role, &signing_app_label(Line::V07)).await?;
+    let (on_v16, on_v17) = versions_read(&state.identity_root());
+    if on_v16 {
+        let (client16, role16) = crate::signing_v16::client(state).await?;
+        all = merge_versions(own_on(&client16, &role16, &v16_label()).await?, all);
     }
-    let (client16, role16) = crate::signing_v16::client(state).await?;
-    let v16 = own_on(&client16, &role16, &v16_label()).await?;
-    Ok(merge_versions(v16, v15))
+    if on_v17 {
+        let (client17, role17) = crate::signing_v17::client(state).await?;
+        all = merge_versions(own_on(&client17, &role17, &crate::signing_v17::label()).await?, all);
+    }
+    Ok(all)
+}
+
+/// Which of v1.6 and v1.7 are read beside v1.5. v1.7 once this device
+/// writes there. v1.6 once it wrote there, and also once it writes on v1.7
+/// having never done so: another device of the identity may still be
+/// writing on v1.6.
+pub(crate) fn versions_read(root: &std::path::Path) -> (bool, bool) {
+    let on_v17 = crate::signing_v17::switched(root);
+    (crate::signing_v16::switched(root) || on_v17, on_v17)
 }
 
 /// The signing v1.6 app's label in the app's JSON.
@@ -307,8 +323,10 @@ async fn own_on(client: &AppClient, role: &str, label: &str) -> Result<Vec<serde
     Ok(futures::future::join_all(futures).await)
 }
 
-/// One list from v1.6 and v1.5: a v1.5 row whose copy is on v1.6 (the
-/// copy names it, or both name one v1.4 original) gives way to the copy.
+/// One list from a newer signing DNA and an older one (named here for v1.6
+/// over v1.5; v1.7 goes over that list the same way): an older row whose
+/// copy is on the newer (the copy names it, or both name one original)
+/// gives way to the copy.
 pub(crate) fn merge_versions(v16: Vec<serde_json::Value>, mut v15: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
     let originals: std::collections::HashSet<String> =
         v16.iter().filter_map(|s| s.get("original_action_hash")?.as_str().map(String::from)).collect();
@@ -325,13 +343,17 @@ pub(crate) fn merge_versions(v16: Vec<serde_json::Value>, mut v15: Vec<serde_jso
 /// cell: carried there by Flowsta's node, or native once the account moved.
 pub(crate) async fn linked_signatures(state: &Arc<AppState>, linked_keys: &[AgentPubKey]) -> Result<Vec<serde_json::Value>, String> {
     let (client, role) = signing_client(state, Line::V07).await?;
-    let v15 = linked_on(&client, &role, &signing_app_label(Line::V07), linked_keys).await?;
-    if !crate::signing_v16::switched(&state.identity_root()) {
-        return Ok(v15);
+    let mut all = linked_on(&client, &role, &signing_app_label(Line::V07), linked_keys).await?;
+    let (on_v16, on_v17) = versions_read(&state.identity_root());
+    if on_v16 {
+        let (client16, role16) = crate::signing_v16::client(state).await?;
+        all = merge_versions(linked_on(&client16, &role16, &v16_label(), linked_keys).await?, all);
     }
-    let (client16, role16) = crate::signing_v16::client(state).await?;
-    let v16 = linked_on(&client16, &role16, &v16_label(), linked_keys).await?;
-    Ok(merge_versions(v16, v15))
+    if on_v17 {
+        let (client17, role17) = crate::signing_v17::client(state).await?;
+        all = merge_versions(linked_on(&client17, &role17, &crate::signing_v17::label(), linked_keys).await?, all);
+    }
+    Ok(all)
 }
 
 async fn linked_on(client: &AppClient, role: &str, label: &str, linked_keys: &[AgentPubKey]) -> Result<Vec<serde_json::Value>, String> {

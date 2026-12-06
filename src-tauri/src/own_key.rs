@@ -319,6 +319,7 @@ pub(crate) async fn give_own_key_inner(api_url: &str, mnemonic: Option<String>, 
         let records = crate::sealed::sealed_export_records(state).await?;
         let mut signing = crate::signing_v16::chain_of(state, &crate::signing_07::signing_app_id(crate::hc::Line::V07), "1.5").await?;
         signing.extend(crate::signing_v16::chain_of(state, &crate::signing_v16::app_id(), "1.6").await?);
+        signing.extend(crate::signing_v16::chain_of(state, &crate::signing_v17::app_id(), "1.7").await?);
         Ok::<_, String>((records, signing))
     })
     .await
@@ -481,7 +482,7 @@ pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>) {
     }
     let done = async {
         let private = carry_in(state, &carry.records).await?;
-        let signing = if carry.signing.is_empty() { Default::default() } else { crate::signing_v16::carry_kept(state, &carry.signing).await? };
+        let signing = if carry.signing.is_empty() { Default::default() } else { crate::signing_v17::carry_kept(state, &carry.signing).await? };
         Ok::<_, String>((private, signing))
     }
     .await;

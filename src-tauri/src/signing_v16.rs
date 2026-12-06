@@ -80,7 +80,8 @@ pub(crate) fn check(o: &Original, entry_index: u8) -> Result<(), String> {
             let Some((hash, EntryType::App(def))) = a.entry_data() else { return Err("the original is not an app entry".into()) };
             (a.author().get_raw_39().to_vec(), a.timestamp().as_micros(), hash.get_raw_39().to_vec(), (def.zome_index.0, def.entry_index.0))
         }
-        "1.5" => {
+        // v1.5, v1.6: both on the 0.7 line, one action model.
+        "1.5" | "1.6" => {
             use holochain_types_07::prelude::{Action, EntryType};
             let a: Action = holochain_types_07::prelude::decode(&o.action).map_err(|e| format!("the original action does not decode: {e}"))?;
             let Some((hash, EntryType::App(def))) = a.entry_data() else { return Err("the original is not an app entry".into()) };
@@ -235,11 +236,28 @@ fn mp<T: Serialize>(v: &T) -> Result<Vec<u8>, String> {
 /// `carry_signature`: the record's fields as its original's entry bytes
 /// (they decode as the record, `carried_from` absent), and the original.
 pub(crate) async fn carry_signature(client: &AppClient, role: &str, original: &Original) -> Result<Vec<u8>, String> {
+    carry_signature_as(client, role, &original.entry, original).await
+}
+
+/// A record's fields without its `carried_from`: what a copy says, apart
+/// from the proof of where it came from. A record that has none is itself.
+pub(crate) fn fields_without_proof(entry: &[u8]) -> Result<Vec<u8>, String> {
+    let (_, _, pairs) = map_pairs(entry)?;
+    match pairs.last() {
+        Some(&(key, value, _)) if key_is(entry, key, value, "carried_from") => v14_entry(entry, None),
+        _ => Ok(entry.to_vec()),
+    }
+}
+
+/// `carry_signature` with the record's fields given apart from the
+/// original: an original that is itself a carried copy holds a proof the
+/// new copy's own fields must not repeat.
+pub(crate) async fn carry_signature_as(client: &AppClient, role: &str, record: &[u8], original: &Original) -> Result<Vec<u8>, String> {
     check(original, SIGNATURE_ENTRY)?;
     let mut buf = Vec::with_capacity(original.entry.len() * 2 + original.action.len() + 256);
     rmp::encode::write_map_len(&mut buf, 2).map_err(|e| e.to_string())?;
     rmp::encode::write_str(&mut buf, "record").map_err(|e| e.to_string())?;
-    buf.extend_from_slice(&original.entry);
+    buf.extend_from_slice(record);
     rmp::encode::write_str(&mut buf, "original").map_err(|e| e.to_string())?;
     buf.extend_from_slice(&mp(original)?);
     let result = client.call(role, "signing", "carry_signature", buf).await?;
@@ -365,7 +383,7 @@ pub(crate) struct PassReport {
 /// so their records are carried under its new key.
 #[derive(Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub(crate) struct ChainRecord {
-    /// "1.5" or "1.6": the signing DNA whose cell wrote it.
+    /// "1.5", "1.6" or "1.7": the signing DNA whose cell wrote it.
     pub cell: String,
     #[serde(with = "serde_bytes")]
     pub hash: Vec<u8>,
@@ -481,14 +499,14 @@ pub(crate) async fn chain_of(state: &Arc<AppState>, app_id: &str, cell: &str) ->
 }
 
 /// One record this device wrote on v1.5.
-struct Mine {
-    hash: Vec<u8>,
-    kind: u8,
-    entry: Vec<u8>,
-    timestamp: i64,
+pub(crate) struct Mine {
+    pub(crate) hash: Vec<u8>,
+    pub(crate) kind: u8,
+    pub(crate) entry: Vec<u8>,
+    pub(crate) timestamp: i64,
     /// Its original when it is native here (it is its own original).
-    native: Original,
-    carried: bool,
+    pub(crate) native: Original,
+    pub(crate) carried: bool,
 }
 
 /// Every record this device's v1.5 cell wrote (its source chain).
@@ -496,7 +514,7 @@ async fn mine_on_v15(state: &Arc<AppState>) -> Result<Vec<Mine>, String> {
     mine_of(&chain_of(state, &crate::signing_07::signing_app_id(Line::V07), "1.5").await?)
 }
 
-fn mine_of(chain: &[ChainRecord]) -> Result<Vec<Mine>, String> {
+pub(crate) fn mine_of(chain: &[ChainRecord]) -> Result<Vec<Mine>, String> {
     chain
         .iter()
         .map(|r| Ok(Mine { hash: r.hash.clone(), kind: r.kind, entry: r.entry.clone(), timestamp: r.timestamp, native: r.native()?, carried: r.carried() }))
@@ -504,7 +522,7 @@ fn mine_of(chain: &[ChainRecord]) -> Result<Vec<Mine>, String> {
 }
 
 /// The hash a v1.5 record names in `signature_action`.
-fn names(entry: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn names(entry: &[u8]) -> Option<Vec<u8>> {
     #[derive(serde::Deserialize)]
     struct Named {
         signature_action: ActionHash,
@@ -519,7 +537,7 @@ fn names(entry: &[u8]) -> Option<Vec<u8>> {
 /// A carry that failed only because a network read inside the call ran out
 /// of time (the zome's `must_get_valid_record` of a copy not yet answered
 /// for): it wrote nothing, and a later pass carries it.
-fn network_wait(e: &str) -> bool {
+pub(crate) fn network_wait(e: &str) -> bool {
     flowsta_hc_lines::kind_of_message(e) == crate::hc::ZomeErrorKind::Timeout
 }
 
@@ -611,7 +629,8 @@ async fn carry_mine(state: &Arc<AppState>, mine: &[Mine]) -> Result<PassReport, 
     Ok(report)
 }
 
-/// What `carry_kept` did with the records an install kept of its old cells.
+/// What `signing_v17::carry_kept` did with the records an install kept of
+/// its old cells.
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct KeptReport {
     pub carried: usize,
@@ -666,20 +685,20 @@ struct SignedWhat {
     signed_at: i64,
 }
 
-/// The records signed on v1.6 itself under the key the install ran as,
+/// The kept records of one cell (`cell`: "1.6", or "1.7" from `signing_v17`)
+/// that were signed on that DNA itself under the key the install ran as,
 /// written again by this device: each signature signed with its own key
 /// (found again by file and stated time, so a repeat signs nothing twice),
 /// then the revocations and each signature's latest thumbnail on the new
 /// records.
-async fn sign_kept_natives_again(state: &Arc<AppState>, kept: &[ChainRecord], report: &mut KeptReport) -> Result<(), String> {
-    let natives = native_on_v16(kept);
+pub(crate) async fn sign_kept_natives_again_on(state: &Arc<AppState>, c16: &AppClient, r16: &str, app_id: &str, cell: &str, kept: &[ChainRecord], report: &mut KeptReport) -> Result<(), String> {
+    let natives = native_on(kept, cell);
     if natives.is_empty() {
         return Ok(());
     }
     let seed = state.vault_config.lock().unwrap().as_ref().and_then(|c| c.conductor_seed_bytes()).ok_or("vault_locked")?;
     let me = AgentPubKey::from_raw_32(crate::key_derivation::public_key_of_seed(&seed).to_vec());
-    let (c16, r16) = client(state).await?;
-    let here = chain_of(state, &app_id(), "1.6").await?;
+    let here = chain_of(state, app_id, cell).await?;
     let what = |entry: &[u8]| rmp_serde::from_slice::<SignedWhat>(entry).ok().map(|w| (w.file_hash, w.signed_at));
     let mut mine: std::collections::HashMap<(Vec<u8>, i64), Vec<u8>> =
         here.iter().filter(|r| r.kind == SIGNATURE_ENTRY && !r.carried()).filter_map(|r| what(&r.entry).map(|w| (w, r.hash.clone()))).collect();
@@ -694,7 +713,7 @@ async fn sign_kept_natives_again(state: &Arc<AppState>, kept: &[ChainRecord], re
         }
         let signature = crate::key_derivation::sign_with_device_seed(&seed, &w.0);
         let payload = entry_signed_by(&r.entry, &me, &signature[..])?;
-        match c16.call(&r16, "signing", "create_signature", payload).await.map_err(String::from) {
+        match c16.call(r16, "signing", "create_signature", payload).await.map_err(String::from) {
             Ok(result) => {
                 let h: ActionHash = rmp_serde::from_slice(&result).map_err(|e| format!("create_signature decode: {}", e))?;
                 mine.insert(w, h.get_raw_39().to_vec());
@@ -703,15 +722,15 @@ async fn sign_kept_natives_again(state: &Arc<AppState>, kept: &[ChainRecord], re
             }
             Err(e) => {
                 report.failed += 1;
-                log::info!("[signing 1.6] a kept signature not signed again: {}", e);
+                log::info!("[signing {}] a kept signature not signed again: {}", cell, e);
             }
         }
     }
     // Copies the old cell held: where each is here.
     let mut copy_here: std::collections::HashMap<Vec<u8>, Option<Vec<u8>>> = std::collections::HashMap::new();
-    for r in kept.iter().filter(|r| r.cell == "1.6" && r.kind == SIGNATURE_ENTRY) {
+    for r in kept.iter().filter(|r| r.cell == cell && r.kind == SIGNATURE_ENTRY) {
         if let Ok(Some(o)) = r.original_in_v16_copy() {
-            copy_here.insert(r.hash.clone(), crate::signing_07::carried(&c16, &r16, o.action_hash.get_raw_39()).await?);
+            copy_here.insert(r.hash.clone(), crate::signing_07::carried(c16, r16, o.action_hash.get_raw_39()).await?);
         }
     }
     let names_here = |kind: u8, target: &[u8]| here.iter().filter(|r| r.kind == kind && !r.carried()).any(|r| names(&r.entry).as_deref() == Some(target));
@@ -751,7 +770,7 @@ async fn sign_kept_natives_again(state: &Arc<AppState>, kept: &[ChainRecord], re
         };
         if r.kind == REVOCATION_ENTRY && is_copy {
             report.unplaceable += 1;
-            log::warn!("[signing 1.6] a revocation made under the shared key names a signature this device may not revoke (it is its witness, not its signer): kept, not written");
+            log::warn!("[signing {cell}] a revocation made under the shared key names a signature this device may not revoke (it is its witness, not its signer): kept, not written");
             continue;
         }
         if names_here(r.kind, &target) {
@@ -760,46 +779,40 @@ async fn sign_kept_natives_again(state: &Arc<AppState>, kept: &[ChainRecord], re
         }
         let call = if r.kind == REVOCATION_ENTRY {
             let Ok(f) = rmp_serde::from_slice::<Revoked>(&r.entry) else { report.failed += 1; continue };
-            c16.call(&r16, "signing", "revoke_signature", mp(&Revoke { signature_action: ActionHash::from_raw_39(target), reason: f.reason })?).await.map_err(String::from)
+            c16.call(r16, "signing", "revoke_signature", mp(&Revoke { signature_action: ActionHash::from_raw_39(target), reason: f.reason })?).await.map_err(String::from)
         } else {
             let Ok(f) = rmp_serde::from_slice::<Thumb>(&r.entry) else { report.failed += 1; continue };
-            c16.call(&r16, "signing", "set_thumbnail", mp(&SetThumb { signature_action: ActionHash::from_raw_39(target), thumbnail: f.thumbnail })?).await.map_err(String::from)
+            c16.call(r16, "signing", "set_thumbnail", mp(&SetThumb { signature_action: ActionHash::from_raw_39(target), thumbnail: f.thumbnail })?).await.map_err(String::from)
         };
         match call {
             Ok(_) => report.signed_again += 1,
             Err(e) if network_wait(&e) => report.waiting += 1,
             Err(e) => {
                 report.failed += 1;
-                log::info!("[signing 1.6] a kept revocation or thumbnail not written again: {}", e);
+                log::info!("[signing {}] a kept revocation or thumbnail not written again: {}", cell, e);
             }
         }
     }
     Ok(())
 }
 
-/// Which kept v1.6 records are signed on v1.6 itself (no original inside).
-pub(crate) fn native_on_v16(kept: &[ChainRecord]) -> Vec<&ChainRecord> {
-    kept.iter().filter(|r| r.cell == "1.6" && !r.carried()).collect()
+/// Which kept records of a cell are signed on it (no original inside).
+pub(crate) fn native_on<'a>(kept: &'a [ChainRecord], cell: &str) -> Vec<&'a ChainRecord> {
+    kept.iter().filter(|r| r.cell == cell && !r.carried()).collect()
 }
 
-/// Carry the signing records an install kept of the cells it ran as the
-/// identity's key (`own_key`) into this device's v1.6 cell: what it wrote on
-/// v1.5 as `pass` carries it, and the v1.6 copies by the original each
-/// holds. Idempotent by the original's hash; a repeat writes nothing.
-pub(crate) async fn carry_kept(state: &Arc<AppState>, kept: &[ChainRecord]) -> Result<KeptReport, String> {
-    let on_v15: Vec<ChainRecord> = kept.iter().filter(|r| r.cell == "1.5").cloned().collect();
-    let first = carry_mine(state, &mine_of(&on_v15)?).await?;
-    let mut report = KeptReport { carried: first.carried, already: first.already, waiting: first.waiting, failed: first.failed, ..Default::default() };
-    let (c16, r16) = client(state).await?;
+/// The copies a kept cell held, carried to this device's cell of the same
+/// DNA by the original each holds (signatures first, then what names them).
+pub(crate) async fn carry_kept_copies(c16: &AppClient, r16: &str, cell: &str, kept: &[ChainRecord], report: &mut KeptReport) -> Result<(), String> {
     let copies: Vec<(&ChainRecord, Original)> = kept
         .iter()
-        .filter(|r| r.cell == "1.6")
+        .filter(|r| r.cell == cell)
         .filter_map(|r| match r.original_in_v16_copy() {
             Ok(Some(o)) => Some((r, o)),
             Ok(None) => None,
             Err(e) => {
                 report.failed += 1;
-                log::info!("[signing 1.6] a kept record not read: {}", e);
+                log::info!("[signing {}] a kept record not read: {}", cell, e);
                 None
             }
         })
@@ -809,16 +822,19 @@ pub(crate) async fn carry_kept(state: &Arc<AppState>, kept: &[ChainRecord]) -> R
         copies.iter().filter(|(r, _)| r.kind == SIGNATURE_ENTRY).map(|(r, o)| (r.hash.as_slice(), o.action_hash.get_raw_39().to_vec())).collect();
     let (signatures, children): (Vec<_>, Vec<_>) = copies.iter().partition(|(r, _)| r.kind == SIGNATURE_ENTRY);
     for (r, o) in signatures.into_iter().chain(children) {
-        if crate::signing_07::carried(&c16, &r16, o.action_hash.get_raw_39()).await?.is_some() {
+        if crate::signing_07::carried(c16, r16, o.action_hash.get_raw_39()).await?.is_some() {
             report.already += 1;
             continue;
         }
         let done = if r.kind == SIGNATURE_ENTRY {
-            carry_signature(&c16, &r16, o).await
+            match fields_without_proof(&o.entry) {
+                Ok(fields) => carry_signature_as(c16, r16, &fields, o).await,
+                Err(e) => Err(e),
+            }
         } else {
             // The copy here of the signature the old copy named.
             let here = match names(&r.entry).and_then(|named| key_of.get(named.as_slice()).cloned()) {
-                Some(key) => crate::signing_07::carried(&c16, &r16, &key).await?,
+                Some(key) => crate::signing_07::carried(c16, r16, &key).await?,
                 None => None,
             };
             let Some(here) = here else {
@@ -826,22 +842,21 @@ pub(crate) async fn carry_kept(state: &Arc<AppState>, kept: &[ChainRecord]) -> R
                 report.waiting += 1;
                 continue;
             };
-            if r.kind == REVOCATION_ENTRY { carry_revocation(&c16, &r16, &here, o).await } else { carry_thumbnail(&c16, &r16, &here, o).await }
+            if r.kind == REVOCATION_ENTRY { carry_revocation(c16, r16, &here, o).await } else { carry_thumbnail(c16, r16, &here, o).await }
         };
         match done {
             Ok(_) => report.carried += 1,
             Err(e) if network_wait(&e) => {
                 report.waiting += 1;
-                log::info!("[signing 1.6] a kept record waits for the next round: {}", e)
+                log::info!("[signing {}] a kept record waits for the next round: {}", cell, e)
             }
             Err(e) => {
                 report.failed += 1;
-                log::info!("[signing 1.6] a kept record not carried: {}", e)
+                log::info!("[signing {}] a kept record not carried: {}", cell, e)
             }
         }
     }
-    sign_kept_natives_again(state, kept, &mut report).await?;
-    Ok(report)
+    Ok(())
 }
 
 #[cfg(test)]

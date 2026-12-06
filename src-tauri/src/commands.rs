@@ -2133,9 +2133,12 @@ fn spawn_after_ready(devices_state: Arc<AppState>, devices_app: tauri::AppHandle
                     // carried over (the move, and the catch-up after it).
                     round_step("after the round: the enrollment key");
                     crate::move_07::schedule_pass(devices_state.clone(), "devices round");
-                    // What this device wrote on signing v1.5, carried to v1.6
-                    // (its writes go there once nothing is left).
-                    crate::signing_v16::schedule(devices_state.clone());
+                    // What this device wrote on the signing DNA it writes
+                    // on (v1.6, or v1.5 with what it carried from v1.4),
+                    // carried to v1.7 in one step; its writes go there once
+                    // nothing is left. A move to v1.6 that had not finished
+                    // is not gone on with: v1.5 still holds everything.
+                    crate::signing_v17::schedule(devices_state.clone());
                     // The enrollment key a registration could not publish
                     // on identity 1.5 (the 0.7 line was not up yet).
                     crate::device_registry::publish_pending_enrollment(&devices_state).await;

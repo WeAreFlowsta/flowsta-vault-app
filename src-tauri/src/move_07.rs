@@ -1107,7 +1107,7 @@ mod tests {
             }
             assert!(up, "the 0.7 admin interface");
             let apps = crate::dna::install_dnas_07(admin_07, &resources, &key_07[..], Some(seed), true).await.expect("install the 0.7 apps");
-            assert_eq!((apps.ids.len(), apps.new), (4, 4), "identity 1.5, signing 1.5 and 1.6, private 2.1, all new");
+            assert_eq!((apps.ids.len(), apps.new), (5, 5), "identity 1.5, signing 1.5, 1.6 and 1.7, private 2.1, all new");
             crate::dna::ensure_signing_coordinators_07(admin_07, &resources).await.expect("signing 1.5 coordinator rev");
             crate::dna::setup_app_interface_07(admin_07).await.expect("0.7 app interface")
         };
@@ -1529,6 +1529,211 @@ mod tests {
         crate::commands::note_key_store(&state, crate::hc::Line::V07, &url_07);
         *state.unlock_passphrase.lock().unwrap() = Some(lair_keystore_api::dependencies::sodoken::LockedArray::from(pass.as_bytes().to_vec()));
         LivePair { state, children: vec![c07], lairs: vec![lair_child_07], dir }
+    }
+
+    #[derive(Serialize)]
+    struct SetThumb {
+        signature_action: holochain_types::prelude::ActionHash,
+        thumbnail: String,
+    }
+
+    async fn revoke_on(client: &crate::hc::AppClient, role: &str, signature: &[u8], reason: &str) {
+        let input = RevokeInput { signature_action: holochain_types::prelude::ActionHash::from_raw_39(signature.to_vec()), reason: Some(reason.into()) };
+        client.call(role, "signing", "revoke_signature", rmp_serde::to_vec_named(&input).unwrap()).await.expect("revoke_signature");
+    }
+
+    async fn thumbnail_on(client: &crate::hc::AppClient, role: &str, signature: &[u8], thumbnail: &str) {
+        let input = SetThumb { signature_action: holochain_types::prelude::ActionHash::from_raw_39(signature.to_vec()), thumbnail: thumbnail.into() };
+        client.call(role, "signing", "set_thumbnail", rmp_serde::to_vec_named(&input).unwrap()).await.expect("set_thumbnail");
+    }
+
+    fn live_config(seed: &str, identity: u8, conductor_seed: &[u8; 32]) -> crate::vault::VaultConfig {
+        let mut config: crate::vault::VaultConfig = serde_json::from_str(
+            r#"{"agent_pub_key":"uhCAkTest","did":"did:flowsta:uhCAkTest","installed_app_ids":[],"created_at":1}"#,
+        )
+        .unwrap();
+        config.data_key = Some(vec![identity; 32]);
+        config.hosting_model = Some("device-hosted".into());
+        config.private_network_seed = Some(seed.to_string());
+        config.agent_pub_key_raw_b64 = Some(crate::key_derivation::base64_standard_encode(
+            &crate::key_derivation::construct_agent_pub_key_bytes(&crate::key_derivation::public_key_of_seed(&[identity; 32])),
+        ));
+        config.conductor_seed = Some(conductor_seed.to_vec());
+        config
+    }
+
+    /// Passes to signing v1.7 until this device's writes switch there (a
+    /// cold conductor's network reads can make a carry wait a round).
+    /// Returns what the passes carried in all.
+    async fn to_v17(state: &Arc<AppState>) -> usize {
+        let started = std::time::Instant::now();
+        let mut carried = 0;
+        loop {
+            let r = crate::signing_v17::pass(state).await.expect("the pass to signing 1.7");
+            println!("  to 1.7 after {}s: {:?}", started.elapsed().as_secs(), r);
+            assert_eq!(r.failed, 0, "nothing fails to carry");
+            carried += r.carried;
+            if r.switched {
+                return carried;
+            }
+            assert!(started.elapsed().as_secs() < 300, "writes did not switch to signing 1.7 within 300 s");
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
+    }
+
+    fn row<'a>(rows: &'a [serde_json::Value], field: &str, hash: &[u8]) -> &'a serde_json::Value {
+        rows.iter().find(|s| s[field] == hex::encode(hash)).unwrap_or_else(|| panic!("no row whose {} is {}", field, hex::encode(hash)))
+    }
+
+    /// The move to signing v1.7 from v1.5 with no stop at v1.6, and from
+    /// v1.6: two devices born on 0.7, each a real conductor.
+    ///
+    /// `cargo test --lib move_07::tests::live_signing_moves_to_v1_7_from_v1_5 -- --ignored --nocapture --test-threads=1`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "starts two real 0.7 conductors, one after the other, on the staging rendezvous"]
+    async fn live_signing_moves_to_v1_7_from_v1_5_and_from_v1_6() {
+        let v17 = crate::signing_v17::label();
+
+        // ── From v1.5, never on v1.6 ──
+        {
+            let seed = format!("v17a-{}", hex::encode(crate::key_derivation::new_conductor_seed())[..16].to_string());
+            let conductor_seed = crate::key_derivation::new_conductor_seed();
+            let device = live_device_07("v17a", 46071, &seed, &conductor_seed, &live_config(&seed, 51, &conductor_seed)).await;
+            let state = &device.state;
+            let root = state.identity_root();
+            let (c15, r15) = crate::signing_07::signing_client(state, Line::V07).await.unwrap();
+            let a1 = sign_on_06(&c15, &r15, 1, 10_000, None).await;
+            let a2 = sign_on_06(&c15, &r15, 2, 20_000, Some(a1.clone())).await;
+            let a3 = sign_on_06(&c15, &r15, 3, 30_000, None).await;
+            thumbnail_on(&c15, &r15, &a2, "data:image/png;base64,AAAA").await;
+            revoke_on(&c15, &r15, &a3, "wrong file").await;
+            assert_eq!(crate::signing_07::own_signatures(state).await.unwrap().len(), 3);
+            assert_eq!(crate::signing_v17::source(&root), "1.5");
+
+            assert_eq!(to_v17(state).await, 5, "three signatures, a revocation and a thumbnail");
+            assert!(crate::signing_v17::switched(&root) && !crate::signing_v16::switched(&root), "writes on 1.7, with no stop at 1.6");
+            let own = crate::signing_07::own_signatures(state).await.unwrap();
+            assert_eq!(own.len(), 3, "each record once, as its copy on 1.7: {:#?}", own);
+            for s in &own {
+                assert_eq!(s["signing_app_id"], v17);
+            }
+            assert_eq!(row(&own, "original_action_hash", &a3)["revoked"], true);
+            assert_eq!(row(&own, "original_action_hash", &a3)["revocation_reason"], "wrong file");
+            assert_eq!(row(&own, "original_action_hash", &a2)["thumbnail"], "data:image/png;base64,AAAA");
+            assert_eq!(row(&own, "original_action_hash", &a2)["supersedes"], row(&own, "original_action_hash", &a1)["action_hash"], "the chain reads whole on 1.7");
+
+            // Writes go to 1.7 from now: a revocation of a copy there, and a new signature.
+            let a1_on_17 = hex::decode(row(&own, "original_action_hash", &a1)["action_hash"].as_str().unwrap()).unwrap();
+            crate::signing_07::revoke_signature(state, a1_on_17, Some("after the move".into())).await.expect("a revocation written on 1.7");
+            let (c17, r17) = crate::signing_v17::client(state).await.unwrap();
+            let a4 = sign_on_06(&c17, &r17, 4, 40_000, None).await;
+            let own = crate::signing_07::own_signatures(state).await.unwrap();
+            assert_eq!(own.len(), 4);
+            assert_eq!(row(&own, "original_action_hash", &a1)["revocation_reason"], "after the move");
+            assert!(row(&own, "action_hash", &a4).get("original_action_hash").is_none(), "a native record on 1.7");
+            assert_eq!(c15.call(&r15, "signing", "get_my_signatures", rmp_serde::to_vec_named(&()).unwrap()).await.map(|b| crate::hc::records(Line::V07, &b).unwrap().len()).unwrap(), 3, "nothing new on 1.5");
+
+            // A pass again carries nothing.
+            let again = crate::signing_v17::pass(state).await.unwrap();
+            assert_eq!((again.carried, again.failed, again.waiting), (0, 0, 0), "{:?}", again);
+            assert_eq!(crate::signing_07::own_signatures(state).await.unwrap().len(), 4);
+        }
+
+        // ── From v1.6: copies from v1.5 and records written on v1.6 ──
+        {
+            let seed = format!("v17b-{}", hex::encode(crate::key_derivation::new_conductor_seed())[..16].to_string());
+            let conductor_seed = crate::key_derivation::new_conductor_seed();
+            let device = live_device_07("v17b", 46072, &seed, &conductor_seed, &live_config(&seed, 52, &conductor_seed)).await;
+            let state = &device.state;
+            let root = state.identity_root();
+            let (c15, r15) = crate::signing_07::signing_client(state, Line::V07).await.unwrap();
+            let b1 = sign_on_06(&c15, &r15, 11, 10_000, None).await;
+            let b2 = sign_on_06(&c15, &r15, 12, 20_000, None).await;
+            revoke_on(&c15, &r15, &b2, "on 1.5").await;
+            let started = std::time::Instant::now();
+            loop {
+                let r = crate::signing_v16::pass(state).await.expect("the pass to signing 1.6");
+                println!("  to 1.6 after {}s: {:?}", started.elapsed().as_secs(), r);
+                assert_eq!(r.failed, 0);
+                if r.switched {
+                    break;
+                }
+                assert!(started.elapsed().as_secs() < 300, "writes did not switch to signing 1.6 within 300 s");
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            }
+            assert_eq!(crate::signing_v17::source(&root), "1.6");
+            // Its life on 1.6: a new signature with a thumbnail, and a
+            // revocation of a copy from 1.5.
+            let (c16, r16) = crate::signing_v16::client(state).await.unwrap();
+            let b3 = sign_on_06(&c16, &r16, 13, 30_000, None).await;
+            thumbnail_on(&c16, &r16, &b3, "data:image/png;base64,BBBB").await;
+            let on_16 = crate::signing_07::own_signatures(state).await.unwrap();
+            assert_eq!(on_16.len(), 3);
+            let b1_on_16 = hex::decode(row(&on_16, "original_action_hash", &b1)["action_hash"].as_str().unwrap()).unwrap();
+            let b2_on_16 = hex::decode(row(&on_16, "original_action_hash", &b2)["action_hash"].as_str().unwrap()).unwrap();
+            crate::signing_07::revoke_signature(state, b1_on_16.clone(), Some("on 1.6".into())).await.expect("a revocation written on 1.6");
+
+            assert_eq!(to_v17(state).await, 6, "three signatures, two revocations and a thumbnail");
+            let own = crate::signing_07::own_signatures(state).await.unwrap();
+            assert_eq!(own.len(), 3, "each record once, as its copy on 1.7: {:#?}", own);
+            for s in &own {
+                assert_eq!(s["signing_app_id"], v17);
+            }
+            // A record carried from 1.6 names the 1.6 record it is a copy of.
+            assert_eq!(row(&own, "original_action_hash", &b1_on_16)["revocation_reason"], "on 1.6");
+            assert_eq!(row(&own, "original_action_hash", &b2_on_16)["revocation_reason"], "on 1.5");
+            assert_eq!(row(&own, "original_action_hash", &b3)["thumbnail"], "data:image/png;base64,BBBB");
+            assert_eq!(row(&own, "original_action_hash", &b1_on_16)["file_hash"], hex::encode([11u8; 32]));
+            let again = crate::signing_v17::pass(state).await.unwrap();
+            assert_eq!((again.carried, again.failed, again.waiting), (0, 0, 0), "{:?}", again);
+        }
+    }
+
+    /// The move to signing v1.7 for a device whose v1.5 records are copies
+    /// from v1.4 on the 0.6 line: each goes to v1.7 with the v1.4 record it
+    /// holds as its original.
+    ///
+    /// `cargo test --lib move_07::tests::live_signing_moves_to_v1_7_from_copies -- --ignored --nocapture --test-threads=1`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "starts a real 0.6 conductor and a real 0.7 conductor"]
+    async fn live_signing_moves_to_v1_7_from_copies_of_v1_4_records() {
+        let seed = format!("v17c-{}", hex::encode(crate::key_derivation::new_conductor_seed())[..16].to_string());
+        let conductor_seed = crate::key_derivation::new_conductor_seed();
+        let pair = live_pair("v17c", 46073, 46074, &seed, &conductor_seed, &live_config(&seed, 53, &conductor_seed)).await;
+        let state = &pair.state;
+        let root = state.identity_root();
+        let (c06, r06) = crate::signing_07::signing_client(state, Line::V06).await.unwrap();
+        let s1 = sign_on_06(&c06, &r06, 1, 10_000, None).await;
+        let s2 = sign_on_06(&c06, &r06, 2, 20_000, Some(s1.clone())).await;
+        let s3 = sign_on_06(&c06, &r06, 3, 30_000, None).await;
+        thumbnail_on(&c06, &r06, &s2, "data:image/png;base64,AAAA").await;
+        revoke_on(&c06, &r06, &s3, "wrong file").await;
+
+        // Before the move to 0.7 a pass carries nothing and switches nothing.
+        let early = crate::signing_v17::pass(state).await.unwrap();
+        assert_eq!((early.carried, early.switched), (0, false), "{:?}", early);
+
+        let out = run_pass(state, "test").await;
+        assert_eq!(out.error, None);
+        assert!(out.flipped && moved(&root), "{:?}", out);
+        assert_eq!((out.signatures_carried, out.revocations_carried, out.thumbnails_carried), (3, 1, 1));
+
+        assert_eq!(to_v17(state).await, 5, "three signatures, a revocation and a thumbnail");
+        assert!(!crate::signing_v16::switched(&root));
+        let own = crate::signing_07::own_signatures(state).await.unwrap();
+        assert_eq!(own.len(), 3, "each record once, as its copy on 1.7: {:#?}", own);
+        for s in &own {
+            assert_eq!(s["signing_app_id"], crate::signing_v17::label());
+        }
+        // The copies on 1.7 name the v1.4 records, as the copies on 1.5 did.
+        assert_eq!(row(&own, "original_action_hash", &s3)["revocation_reason"], "wrong file");
+        assert_eq!(row(&own, "original_action_hash", &s2)["thumbnail"], "data:image/png;base64,AAAA");
+        assert_eq!(row(&own, "original_action_hash", &s2)["supersedes"], row(&own, "original_action_hash", &s1)["action_hash"], "the chain reads whole on 1.7");
+        // With the 0.6 view beside it, as the app lists them: still three.
+        let listed = crate::signing_07::merge_own(Vec::new(), own.clone());
+        assert_eq!(listed.len(), 3);
+        let again = crate::signing_v17::pass(state).await.unwrap();
+        assert_eq!((again.carried, again.failed, again.waiting), (0, 0, 0), "{:?}", again);
     }
 
     /// What a conductor process holds and has used: resident memory in MB,

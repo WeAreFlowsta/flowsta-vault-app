@@ -182,7 +182,7 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
     let mut reader = quick_xml::Reader::from_str(&xml);
     let mut paras: Vec<Para> = Vec::new();
     let mut left_out: Vec<&'static str> = Vec::new();
-    let mut note = |what: &'static str, left_out: &mut Vec<&'static str>| {
+    let note = |what: &'static str, left_out: &mut Vec<&'static str>| {
         if !left_out.contains(&what) {
             left_out.push(what);
         }

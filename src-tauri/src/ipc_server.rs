@@ -4883,6 +4883,7 @@ async fn dev_status_handler(
             // Signing v1.6: this device's v1.5 records carried and its
             // writes switched there.
             "signing_v16": crate::signing_v16::switched(&state.app_state.identity_root()),
+            "signing_v17": crate::signing_v17::switched(&state.app_state.identity_root()),
             // Phase 2 partitioning: where this identity's files live.
             "layout": if state.app_state.identity_root() == state.app_state.data_dir { "legacy" } else { "partitioned" },
             "identity_root": state.app_state.identity_root().display().to_string(),
@@ -5201,6 +5202,12 @@ async fn dev_devices_handler(
             crate::signing_v16::release_test_hold();
             crate::signing_v16::schedule(app.clone());
             Ok(serde_json::json!({ "released": true, "switched": crate::signing_v16::switched(&app.identity_root()) }))
+        }
+        // The pass to v1.7, held by VAULT_TEST_HOLD_V17 (or _V16), runs from now.
+        "v17-release" => {
+            crate::signing_v17::release_test_hold();
+            crate::signing_v17::schedule(app.clone());
+            Ok(serde_json::json!({ "released": true, "switched": crate::signing_v17::switched(&app.identity_root()) }))
         }
         "own-key" => crate::own_key::give_own_key_inner(&api_url, body.get("phrase").and_then(|v| v.as_str()).map(String::from), &state.app_handle, app)
             .await
