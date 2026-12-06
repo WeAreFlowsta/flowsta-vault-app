@@ -5571,6 +5571,78 @@ async fn dev_find_person_handler(State(state): State<Arc<IpcState>>, Json(body):
     dev_answer(crate::delivery::find_person_inner(who, &state.app_state).await.map(|person| serde_json::json!({ "person": person, "network": network })))
 }
 
+/// Dev-only: what the Agreements pages do, one action a call, through the
+/// same commands the pages call. `{"do": "new" | "final" | "act" | "list" |
+/// "open" | "round" | "link" | "file" | "bring_in" | "block" | "blocked" |
+/// "unblock" | "seal" | "proof" | "quota", ...}`.
+async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): Json<serde_json::Value>) -> Result<axum::response::Response, (StatusCode, Json<IpcError>)> {
+    use crate::{agreements, delivery};
+    use serde_json::json;
+    use tauri::Manager;
+    dev_only()?;
+    let text = |key: &str| body.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let maybe = |key: &str| body.get(key).and_then(|v| v.as_str()).map(str::to_string);
+    let app = state.app_state.clone();
+    let held = || state.app_handle.state::<Arc<crate::commands::AppState>>();
+    let out = |value: Result<serde_json::Value, String>| dev_answer(value);
+    let to = |value: &dyn erased::Out| value.out();
+    match text("do").as_str() {
+        "new" => out(agreements::agreement_new(text("template"), text("title"), text("other"), text("text"), held()).await.map(|key| json!({ "key": key }))),
+        "final" => out(agreements::agreement_make_final(text("key"), body.get("sign").and_then(|v| v.as_bool()).unwrap_or(true), None, held()).await.map(|done| match done {
+            Ok(key) => json!({ "key": key }),
+            Err(problems) => json!({ "problems": problems }),
+        })),
+        "act" => out(agreements::agreement_act(text("key"), text("act"), None, maybe("note"), held()).await.map(|row| to(&row))),
+        "list" => out(agreements::agreements_list(held()).await.map(|rows| to(&rows))),
+        "open" => {
+            let detail = match agreements::agreement_open(text("key"), held()).await {
+                Ok(detail) => detail,
+                Err(why) => return out(Err(why)),
+            };
+            let kept = agreements::find(&app, &text("key")).await.ok().flatten().map(|(kept, _, _)| json!({ "sent": kept.sent, "request": kept.request, "counted": kept.counted.len(), "count_reported": kept.count_reported, "records": kept.signed.len(), "signed": kept.signed, "cover": kept.document.get("cover") }));
+            out(Ok(json!({ "detail": to(&detail), "kept": kept })))
+        }
+        // What the Vault does every minute: collect and send, count, seal.
+        "round" => {
+            delivery::round(&app, &state.app_handle).await;
+            let counted = crate::allowance::round(&app).await;
+            out(Ok(json!({ "counted": counted.as_ref().ok(), "count_error": counted.err() })))
+        }
+        "link" => out(delivery::agreement_link(text("key"), held()).await.map(|url| json!({ "url": url }))),
+        "file" => out(match agreements::find(&app, &text("key")).await {
+            Ok(Some((kept, _, _))) => Ok(json!({ "text": agreements::file_text(&kept), "name": delivery::file_name(kept.document.get("title").and_then(|v| v.as_str()).unwrap_or("")) })),
+            Ok(None) => Err("This agreement is no longer here.".into()),
+            Err(why) => Err(why),
+        }),
+        "bring_in" => out(agreements::agreement_bring_in(text("text"), held()).await.map(|brought| to(&brought))),
+        "block" => out(delivery::agreement_block_sender(text("key"), held()).await.map(|_| json!({}))),
+        "blocked" => out(delivery::blocked_identities(held()).await.map(|list| to(&list))),
+        "unblock" => out(delivery::unblock_identity(text("did"), held()).await.map(|_| json!({}))),
+        "seal" => out(agreements::agreement_seal_now(text("key"), held()).await.map(|seal| to(&seal))),
+        "proof" => {
+            let path = std::env::temp_dir().join(format!("flowsta-dev-proof-{}-{}.json", std::process::id(), agreements::now_ms()));
+            let saved = delivery::agreement_save_proof(text("key"), path.to_string_lossy().into_owned(), held()).await;
+            let read = saved.and_then(|_| std::fs::read_to_string(&path).map_err(|e| e.to_string()));
+            let _ = std::fs::remove_file(&path);
+            out(read.map(|text| json!({ "text": text })))
+        }
+        "quota" => out(Ok(json!(crate::commands::current_sign_quota(&app, delivery::api_url(), None).await.map(|(cache, _)| json!({ "tier": cache.tier, "used": cache.used, "limit": cache.limit }))))),
+        _ => out(Err("not something this route does".into())),
+    }
+}
+
+/// Anything the pages are handed, as JSON.
+mod erased {
+    pub trait Out {
+        fn out(&self) -> serde_json::Value;
+    }
+    impl<T: serde::Serialize> Out for T {
+        fn out(&self) -> serde_json::Value {
+            serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+        }
+    }
+}
+
 /// Dev-only: Reset Vault (wipe this device's identity data), as the unlock
 /// screen's reset does.
 async fn dev_reset_handler(
@@ -7388,6 +7460,7 @@ pub async fn start_ipc_server(
         .route("/dev/username", post(dev_username_handler))
         .route("/dev/findable", get(dev_findable_handler).post(dev_set_findable_handler))
         .route("/dev/find-person", post(dev_find_person_handler))
+        .route("/dev/agreement", post(dev_agreement_handler))
         .route("/dev/reset", post(dev_reset_handler))
         .route("/dev/erase-device", post(dev_erase_device_handler))
         .route("/dev/stop-for-update", post(dev_stop_for_update_handler))

@@ -26,6 +26,9 @@
  *       one identity, the epoch, claims, reset -> restore -> email. Same two fresh instances
  *       as --phase=create (VAULT_MATRIX_PORT required, VAULT_MATRIX_RESTORE_PORT optional).
  *   node scripts/bridge-matrix.mjs --phase=devices   # 1.6.0: one identity on two devices
+ *   node scripts/bridge-matrix.mjs --phase=agreement # 2.0: two throwaway staging identities send, sign, decline,
+ *       withdraw, block, link, save and prove agreements through the real mailbox, and reach the end of
+ *       the month's signatures (MATRIX_PHASE=agreement scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=username  # 2.0: a throwaway staging identity takes a username and a
  *       second finds it, from Flowsta and from the identity network alone. Two FRESH instances as for devices
  *       (MATRIX_PHASE=username scripts/matrix-devices.sh).
@@ -2612,6 +2615,219 @@ async function runUsernameLeg() {
   record('the choice is kept', kept.data?.data?.on === false && kept.data?.data?.name === name, JSON.stringify(kept.data?.data));
 }
 
+// ── Agreement leg (--phase=agreement) ────────────────────────────────────
+// Two FRESH instances on staging, each a throwaway identity, doing what the
+// Agreements pages do through the same commands (/dev/agreement). Everything
+// crosses the real mailbox and the real database: a stranger's request and a
+// block; send, "Delivered", a signature coming back; the count of signatures;
+// the seal and the proof; decline; withdraw; a link; a saved file; and the
+// end of the month's signatures, with and without the maker's cover.
+async function runAgreementLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b) throw new Error('--phase=agreement needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)');
+  let testKey = process.env.VAULT_MATRIX_TEST_KEY || '';
+  if (!testKey) { try { testKey = (await import('node:fs')).readFileSync(`${process.env.HOME}/.config/flowsta/staging-test-key`, 'utf8').trim(); } catch { /* none */ } }
+  if (!testKey) { record('the staging test key is on this machine', false); return; }
+  const stamp = Date.now();
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: `Matrix-agree-${randomHash().slice(0, 12)}!`, email: `matrix-agree-${tag}-${stamp}@example.com`, display_name: `Matrix Agree ${tag.toUpperCase()}` } });
+    record(`${tag.toUpperCase()} created on staging`, made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ''} ${made.data?.description || ''}`);
+    if (made.status !== 200) return null;
+    record(`conductor ready after ${tag.toUpperCase()}`, await waitConductorReady(port, 180));
+    return made.data;
+  };
+  const A = await make(a, 'a');
+  const B = await make(b, 'b');
+  if (!A || !B) return;
+
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 220);
+  // One action of the pages. `data` is what the page would be handed.
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, '/dev/agreement', { method: 'POST', body });
+    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || '' };
+  };
+  const round = (port) => ag(port, { do: 'round' });
+  const open = async (port, key) => (await ag(port, { do: 'open', key })).data;
+  const rowOf = async (port, key) => ((await ag(port, { do: 'list' })).data || []).find((row) => row.key === key);
+  const quota = async (port) => (await ag(port, { do: 'quota' })).data;
+  // A makes an agreement naming the other and sends it. Returns its key.
+  const send = async (port, other, title, sign = true) => {
+    const draft = await ag(port, { do: 'new', template: 'blank', title, other: other.did, text: `${title}: the two of us agree to try this out.` });
+    const final = await ag(port, { do: 'final', key: draft.data?.key, sign });
+    return { key: final.data?.key, problems: final.data?.problems, why: draft.why || final.why };
+  };
+  // Until `test` passes, both Vaults doing their minute's round in turn.
+  const until = async (test, secs = 90) => {
+    const t0 = Date.now();
+    for (;;) {
+      await round(a);
+      await round(b);
+      const got = await test();
+      if (got) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  };
+  const setUsed = async (who, used, key = testKey) => {
+    const response = await fetch(`${API}/api/v1/test/signs-used`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-flowsta-test-key': key }, body: JSON.stringify({ agent_pub_key: who.agent_pub_key, used }) });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  };
+
+  const qa0 = await quota(a);
+  const qb0 = await quota(b);
+  record('each starts the month with nothing used', qa0?.used === 0 && qb0?.used === 0 && qa0?.limit >= 2, `${short(qa0)} ${short(qb0)}`);
+  if (!(qa0?.limit >= 2)) return;
+  const limit = qa0.limit;
+
+  // 1. A stranger. B has never dealt with A: what B sends waits as a request.
+  const stranger = await send(b, A, 'From a stranger');
+  record('B makes an agreement naming A, signs it and sends it', !!stranger.key, short(stranger));
+  if (!stranger.key) return;
+  const asked = await until(async () => rowOf(a, stranger.key));
+  record('it reaches A through the mailbox, as a request waiting for A', asked.ok && asked.got?.request === true && asked.got?.waiting_for_me === true, `${asked.secs} s ${short(asked.got && { request: asked.got.request, waiting_for_me: asked.got.waiting_for_me, state: asked.got.state })}`);
+  const blocked = await ag(a, { do: 'block', key: stranger.key });
+  const list1 = (await ag(a, { do: 'blocked' })).data || [];
+  record('A blocks the sender: the request is gone and B is on A\'s list', blocked.ok && !(await rowOf(a, stranger.key)) && list1.some((x) => x.did === B.did), `${blocked.why} ${short(list1)}`);
+  // B's month is two signatures: its own on the first agreement and the one
+  // it set aside there for A. So a second cannot be signed while the first is open.
+  const full = await send(b, A, 'A second B cannot sign yet');
+  record('B, with its two signatures set aside on the open agreement, is told it cannot sign and send another', !full.key && /used this month's signatures/i.test(short(full.problems)), short(full));
+  const second = await send(b, A, 'From a blocked stranger', false);
+  const told = await until(async () => { const kept = (await open(b, second.key))?.kept; return kept?.sent?.[0]?.delivered_at ? kept : null; });
+  record('what B sends next is dropped by A, and B is told nothing (it reads "Delivered")', told.ok && !(await rowOf(a, second.key)), `${told.secs} s ${short(told.got?.sent)}`);
+  const unblocked = await ag(a, { do: 'unblock', did: B.did });
+  record('A unblocks B', unblocked.ok && !((await ag(a, { do: 'blocked' })).data || []).length, unblocked.why);
+  // B takes both back. While they were open, B's own signature on each was
+  // set aside from its month's two, so B had none free for anything else.
+  const heldBack = (await open(b, second.key))?.detail?.row?.state;
+  const back1 = await ag(b, { do: 'act', key: stranger.key, act: 'withdraw' });
+  const back2 = await ag(b, { do: 'act', key: second.key, act: 'withdraw' });
+  record('B withdraws the two it sent', back1.ok && back2.ok && back2.data?.state === 'withdrawn', `${heldBack} ${back1.why} ${back2.why}`);
+
+  // 2. Send, "Delivered", a signature coming back.
+  const main = await send(a, B, 'Shared studio');
+  record('A makes an agreement with B, signs it and sends it', !!main.key && (await rowOf(a, main.key))?.state === 'partly_signed', short(main));
+  if (!main.key) return;
+  await round(a);
+  const left = (await open(a, main.key))?.kept?.sent?.[0];
+  record('it is left in the mailbox, with a receipt', left?.to === B.did && (!!left?.receipt || !!left?.delivered_at), short(left));
+  const arrived = await until(async () => rowOf(b, main.key));
+  record('B collects it; from someone B has sent to before, it is not a request', arrived.ok && arrived.got?.request === false && arrived.got?.waiting_for_me === true, `${arrived.secs} s ${short(arrived.got && { request: arrived.got.request, waiting_for_me: arrived.got.waiting_for_me })}`);
+  const delivered = await until(async () => { const sent = (await open(a, main.key))?.kept?.sent?.[0]; return sent?.delivered_at ? sent : null; });
+  record('A reads "Delivered" from the receipt', delivered.ok && delivered.got?.receipt == null, `${delivered.secs} s ${short(delivered.got)}`);
+  const costB = (await open(b, main.key))?.detail?.cost;
+  record('B is shown that signing uses one of its own, with both left', costB?.kind === 'own' && costB?.left === limit, short(costB));
+  const signedB = await ag(b, { do: 'act', key: main.key, act: 'sign' });
+  record('B signs: in force on B\'s Vault at once', signedB.ok && signedB.data?.state === 'in_force', `${signedB.why} ${signedB.data?.state}`);
+  const back = await until(async () => { const row = await rowOf(a, main.key); return row?.state === 'in_force' ? row : null; });
+  record('B\'s signature comes back: in force on A\'s Vault', back.ok, `${back.secs} s`);
+
+  // 3. The count of signatures: each signature once, when it comes into force.
+  const counted = await until(async () => { const [qa, qb] = [await quota(a), await quota(b)]; return qa?.used === 1 && qb?.used === 1 ? { qa, qb } : null; });
+  const [ka, kb] = [(await open(a, main.key))?.kept, (await open(b, main.key))?.kept];
+  record('each one\'s signature is counted once by Flowsta', counted.ok && ka?.counted === 1 && ka?.count_reported === true && kb?.counted === 1 && kb?.count_reported === true, `${counted.secs} s A ${short({ c: ka?.counted, r: ka?.count_reported })} B ${short({ c: kb?.counted, r: kb?.count_reported })} ${short(await quota(a))} ${short(await quota(b))}`);
+  await round(a); await round(b); await round(a);
+  const again = [await quota(a), await quota(b)];
+  record('more rounds count nothing twice', again[0]?.used === 1 && again[1]?.used === 1, short(again));
+
+  // 4. The seal and the proof.
+  const seal = await ag(a, { do: 'seal', key: main.key });
+  record('A seals it on the public record now', seal.ok && seal.data?.state === 'sealed', `${seal.why} ${short(seal.data)}`);
+  const proof = await ag(a, { do: 'proof', key: main.key });
+  const show = async () => (proof.data?.text ? ag(b, { do: 'bring_in', text: proof.data.text }) : { ok: false, why: proof.why });
+  let shown = await show();
+  record('A\'s proof, handed to B\'s Vault, proves it', shown.ok && shown.data?.proof?.proves === true && shown.data?.key == null, `${shown.why} ${short(shown.data?.proof)}`);
+  // The seal is read from the public signing network by B's own Vault,
+  // which has to have heard of it from A's: asked again until it has.
+  const sealMinutes = Number(process.env.VAULT_MATRIX_SEAL_WAIT_MIN || 10);
+  const firstLook = { looked_up: shown.data?.proof?.looked_up, says: (shown.data?.proof?.says || []).slice(-2) };
+  const onRecord = (p) => p?.sealed === true && p?.looked_up === true && p?.proves === true && (p?.says || []).some((line) => /was sealed on the public record on/.test(line));
+  const t0 = Date.now();
+  while (!onRecord(shown.data?.proof) && Date.now() - t0 < sealMinutes * 60_000) {
+    await new Promise((r) => setTimeout(r, 15_000));
+    shown = await show();
+  }
+  record(`B's Vault finds the proof's seal on the public record (budget ${sealMinutes} min)`, onRecord(shown.data?.proof), `${Math.round((Date.now() - t0) / 1000)} s; first look ${short(firstLook)}; last ${JSON.stringify(shown.data?.proof || null).slice(0, 700)}`);
+
+  // 5. Decline.
+  const offer = await send(a, B, 'An offer B declines');
+  const offered = await until(async () => rowOf(b, offer.key));
+  const declined = offered.ok ? await ag(b, { do: 'act', key: offer.key, act: 'decline', note: 'Not this time.' }) : { ok: false, why: 'never arrived' };
+  const seenDeclined = await until(async () => { const row = await rowOf(a, offer.key); return row?.state === 'declined' ? row : null; });
+  record('B declines an agreement and A sees it declined', declined.ok && declined.data?.state === 'declined' && seenDeclined.ok, `${declined.why} ${seenDeclined.secs} s`);
+
+  // 6. Withdraw, sent without signing yet.
+  const unsure = await send(a, B, 'One A takes back', false);
+  const gotUnsure = await until(async () => rowOf(b, unsure.key));
+  record('A sends one without signing yet; B has it, waiting', gotUnsure.ok && gotUnsure.got?.state === 'waiting', `${short(unsure)} ${gotUnsure.got?.state}`);
+  const withdrawn = await ag(a, { do: 'act', key: unsure.key, act: 'withdraw' });
+  const seenWithdrawn = await until(async () => { const row = await rowOf(b, unsure.key); return row?.state === 'withdrawn' ? row : null; });
+  record('A withdraws it and B sees it withdrawn', withdrawn.ok && seenWithdrawn.ok, `${withdrawn.why} ${seenWithdrawn.secs} s`);
+  const sign_late = await ag(b, { do: 'act', key: unsure.key, act: 'sign' });
+  record('B cannot sign what was withdrawn', !sign_late.ok && /no longer open/i.test(sign_late.why), sign_late.why);
+  const stillOne = [await quota(a), await quota(b)];
+  record('a declined and a withdrawn agreement count nothing', stillOne[0]?.used === 1 && stillOne[1]?.used === 1, short(stillOne));
+
+  // 7. A link, for someone with no Vault: Flowsta keeps a sealed copy and
+  //    the key is in the link alone.
+  const link = await ag(a, { do: 'link', key: main.key });
+  const file = await ag(a, { do: 'file', key: main.key });
+  let opened = null;
+  let stored = null;
+  try {
+    const [id, key64] = String(link.data?.url || '').split('#')[1].split('.');
+    stored = await fetch(`${API}/auth/mail/link/${id}`).then((r) => r.json());
+    const sealed = Buffer.from(stored.body, 'base64');
+    const { createDecipheriv } = await import('node:crypto');
+    const decipher = createDecipheriv('aes-256-gcm', Buffer.from(key64, 'base64url'), sealed.subarray(0, 12));
+    decipher.setAuthTag(sealed.subarray(sealed.length - 16));
+    opened = Buffer.concat([decipher.update(sealed.subarray(12, sealed.length - 16)), decipher.final()]).toString('utf8');
+  } catch (e) { opened = `could not be opened: ${e.message}`; }
+  record('A makes a link; what Flowsta keeps opens with the link\'s key to the agreement and its records', link.ok && !!file.data?.text && opened === file.data.text, `${link.why} ${String(link.data?.url || '').split('#')[0]} kept ${stored?.body?.length ?? 0} chars; ${opened === file.data?.text ? 'same' : String(opened).slice(0, 80)}`);
+  record('what Flowsta keeps for the link does not hold the agreement\'s words', !!stored?.body && !Buffer.from(stored.body, 'base64').toString('latin1').includes('Shared studio'), '');
+  const sameLink = await ag(a, { do: 'link', key: main.key });
+  record('asking again gives the same link', sameLink.data?.url === link.data?.url, '');
+
+  // 8. A saved file, handed over by hand.
+  const handed = await ag(a, { do: 'file', key: unsure.key });
+  const taken = await ag(b, { do: 'bring_in', text: handed.data?.text || '' });
+  record('the saved file opens in B\'s Vault as the agreement it is', /\.flowsta-agreement$/.test(handed.data?.name || '') && taken.ok && taken.data?.key === unsure.key && taken.data?.draft === false, `${handed.data?.name} ${taken.why} ${short({ key: taken.data?.key, draft: taken.data?.draft })}`);
+
+  // 9. The end of the month's signatures. B has none left; A has all of its own.
+  const wrongKey = await setUsed(B, limit, 'x'.repeat(40));
+  const outB = await setUsed(B, limit);
+  const fullA = await setUsed(A, 0);
+  record('the staging test door sets what each has used, and refuses a wrong key', wrongKey.status === 403 && outB.status === 200 && fullA.status === 200, `${wrongKey.status} ${outB.status} ${short(outB.body)} ${fullA.status}`);
+  const [qa1, qb1] = [await quota(a), await quota(b)];
+  record('each Vault hears it', qa1?.used === 0 && qb1?.used === limit, `${short(qa1)} ${short(qb1)}`);
+  const coveredOne = await send(a, B, 'One A covers');
+  const cover = (await open(a, coveredOne.key))?.kept?.cover;
+  record('A\'s agreement sets aside a signature for a signer who has run out', !!coveredOne.key && cover?.when === 'signer_is_out' && cover?.up_to === 1, `${short(coveredOne)} ${short(cover)}`);
+  const gotCovered = await until(async () => rowOf(b, coveredOne.key));
+  const cost = gotCovered.ok ? (await open(b, coveredOne.key))?.detail?.cost : null;
+  record('B, out of signatures, is shown that A covers this one', cost?.kind === 'covered' && cost?.marked === true, short(cost));
+  const signedCovered = await ag(b, { do: 'act', key: coveredOne.key, act: 'sign' });
+  const mark = ((await open(b, coveredOne.key))?.kept?.signed || []).find((r) => r.act === 'sign' && r.signer === B.did);
+  record('B signs with none of its own left, and the signature says it is covered', signedCovered.ok && signedCovered.data?.state === 'in_force' && mark?.covered === true, `${signedCovered.why} ${short(mark && { covered: mark.covered })}`);
+  const paid = await until(async () => { const [qa, qb] = [await quota(a), await quota(b)]; return qa?.used === 2 && qb?.used === limit ? { qa, qb } : null; });
+  record('both signatures count on A, none on B', paid.ok, `${paid.secs} s ${short(await quota(a))} ${short(await quota(b))}`);
+
+  // Now A is out too (when the limit is 2), or is made so.
+  if (limit !== 2) await setUsed(A, limit);
+  const qa2 = await quota(a);
+  const noSign = await send(a, B, 'One nobody can sign');
+  record('A, out of signatures, is told so when it tries to sign and send', qa2?.used === limit && !noSign.key && /used this month's signatures/i.test(short(noSign.problems)), `${short(qa2)} ${short(noSign.problems)}`);
+  const noCover = await send(a, B, 'One with no cover', false);
+  const none = (await open(a, noCover.key))?.kept?.cover;
+  record('A can still send it without signing, and it carries no cover', !!noCover.key && none == null, `${short(noCover)} ${short(none)}`);
+  const gotNoCover = await until(async () => rowOf(b, noCover.key));
+  const refused = gotNoCover.ok ? await ag(b, { do: 'act', key: noCover.key, act: 'sign' }) : { ok: false, why: 'never arrived' };
+  record('B, out of signatures with no cover, cannot sign and is told why', !refused.ok && /used this month's signatures/i.test(refused.why), refused.why);
+  const end = [await quota(a), await quota(b)];
+  record('a refused signature counts nothing', end[0]?.used === limit && end[1]?.used === limit, short(end));
+}
+
 // ── Restart leg (--phase=restart) ────────────────────────────────────────
 // Two synced devices; one is locked and unlocked (its conductor stops and
 // starts, as after an update), then the other writes a record: how long
@@ -3113,6 +3329,14 @@ async function hardeningLeg() {
     await bulkMoveLeg(PHASE);
     const passedM = results.filter((r) => r.ok).length;
     console.log(`\nRESULT: ${passedM}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
+    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === 'agreement') {
+    await askForRateLimitExemption();
+    await runAgreementLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(`\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
     if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
