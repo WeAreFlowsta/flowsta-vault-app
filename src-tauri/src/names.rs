@@ -24,7 +24,9 @@
 //! for the name, which is the case for every name that is not published.
 //!
 //! Publishing is the person's choice ("People can find me by my username"),
-//! kept in their private data so every device of theirs follows it. On: the
+//! on until they turn it off (their profile page already shows the same
+//! name and identity to anyone), and kept in their private data so every
+//! device of theirs follows it. On: the
 //! kept statement is written to the network with the name beside it. Off:
 //! the identity signs a release of the name there. A network keeps what was
 //! written to it, so a release does not erase the earlier statement; it
@@ -202,12 +204,15 @@ enum Step {
     Release,
 }
 
+/// What holds until the person chooses: findable.
+const UNCHOSEN: Choice = Choice { on: true, at: 0, released_at: None };
+
 fn step(choice: Option<Choice>, network: OnNetwork, me: &[u8; 32], granted_at: u64) -> Step {
-    match (choice, network) {
-        (Some(Choice { on: true, released_at, .. }), OnNetwork::Nobody) => Step::Publish { fresh: released_at.is_some_and(|released| granted_at <= released) },
-        (Some(Choice { on: false, .. }), OnNetwork::Holder(holder)) if holder == *me => Step::Release,
-        // Nothing chosen, already as chosen, held by another identity
-        // (not this one's to change), or no answer to act on.
+    match (choice.unwrap_or(UNCHOSEN), network) {
+        (Choice { on: true, released_at, .. }, OnNetwork::Nobody) => Step::Publish { fresh: released_at.is_some_and(|released| granted_at <= released) },
+        (Choice { on: false, .. }, OnNetwork::Holder(holder)) if holder == *me => Step::Release,
+        // Already as chosen, held by another identity (not this one's to
+        // change), or no answer to act on.
         _ => Step::Nothing,
     }
 }
@@ -277,7 +282,7 @@ async fn follow_choice(state: &Arc<AppState>, me: &str, identity: &[u8; 32], nam
     static AGREED: Mutex<Option<(String, String, u64)>> = Mutex::new(None);
     static TRIED_AT: AtomicU64 = AtomicU64::new(0);
     const TRY_AGAIN_MS: u64 = 5 * 60 * 1000;
-    let Some(chosen) = choice(state).await else { return };
+    let chosen = choice(state).await.unwrap_or(UNCHOSEN);
     let now = (me.to_string(), name.to_string(), chosen.at);
     if AGREED.lock().unwrap().as_ref() == Some(&now) {
         return;
@@ -329,7 +334,7 @@ pub struct Findable {
 
 #[tauri::command]
 pub async fn name_findable(state: tauri::State<'_, Arc<AppState>>) -> Result<Findable, String> {
-    Ok(Findable { name: my_name(&state), on: choice(&state).await.is_some_and(|c| c.on) })
+    Ok(Findable { name: my_name(&state), on: choice(&state).await.unwrap_or(UNCHOSEN).on })
 }
 
 #[tauri::command]
@@ -523,8 +528,9 @@ mod tests {
         let (me, other) = (key(&DANA), key(&ACME));
         let on = |released_at| Some(Choice { on: true, at: 5000, released_at });
         let off = Some(Choice { on: false, at: 5000, released_at: None });
-        // Nothing chosen: nothing is written, whatever the network holds.
-        for network in [OnNetwork::Nobody, OnNetwork::Holder(me), OnNetwork::NotKnown] {
+        // Nothing chosen yet: findable, as if it had been turned on.
+        assert_eq!(step(None, OnNetwork::Nobody, &me, 1000), Step::Publish { fresh: false });
+        for network in [OnNetwork::Holder(me), OnNetwork::Holder(other), OnNetwork::NotKnown] {
             assert_eq!(step(None, network, &me, 1000), Step::Nothing);
         }
         assert_eq!(step(on(None), OnNetwork::Nobody, &me, 1000), Step::Publish { fresh: false });

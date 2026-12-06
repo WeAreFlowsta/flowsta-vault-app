@@ -2,7 +2,8 @@
  * FindableCard - "People can find me by my username". Lives in Settings.
  * On: this identity's signed statement of its username is on the public
  * identity network, so anyone's Vault can find the person by it. Off: the
- * identity releases the name there. Shown only once a username exists.
+ * identity releases the name there. On until the person turns it off.
+ * Shown only once a username exists.
  */
 import { component$, useSignal, useVisibleTask$, $ } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
@@ -11,7 +12,7 @@ type Findable = { name: string | null; on: boolean };
 
 export const FindableCard = component$(() => {
   const name = useSignal<string | null>(null);
-  const on = useSignal(false);
+  const on = useSignal(true);
   const busy = useSignal(false);
   const note = useSignal("");
 
