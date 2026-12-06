@@ -2565,6 +2565,9 @@ async fn devices_round(devices_state: &Arc<AppState>, devices_app: &tauri::AppHa
     // Agreements other people's Vaults have left for this identity, and
     // this identity's own that are still to be delivered.
     crate::delivery::round(devices_state, devices_app).await;
+    // The signed statement that this identity holds its username, asked
+    // for once and kept with the person's own data.
+    crate::names::round(devices_state).await;
     // What has come into force is queued for the day's seal.
     match crate::seals::round(devices_state).await {
         Ok(true) => { let _ = devices_app.emit("agreements-changed", serde_json::json!({})); }

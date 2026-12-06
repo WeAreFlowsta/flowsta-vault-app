@@ -136,10 +136,12 @@ pub(crate) fn read_link(url: &str) -> Option<(String, [u8; 32])> {
 }
 
 /// What a device signs to read (`waiting`) or clear (`taken`) its
-/// identity's mail. The API writes the same line (`collectMessage`).
+/// identity's mail, or to ask for the statement of its username
+/// (`name-grant`, over the name's hash). The API writes the same line
+/// (`collectMessage`).
 pub(crate) fn collect_message(action: &str, identity: &str, device: &str, at: u64, ids: &[String]) -> String {
     let base = format!("flowsta-mail:v1:{action}:{identity}:{device}:{at}");
-    if action == "taken" {
+    if action == "taken" || action == "name-grant" {
         format!("{base}:{}", hex::encode(Sha256::digest(ids.join(",").as_bytes())))
     } else {
         base

@@ -31,6 +31,7 @@ mod page_process;
 mod paths;
 mod migration;
 mod move_07;
+mod names;
 mod peer_owner;
 mod process_ext;
 mod quota_cache;
