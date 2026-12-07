@@ -5640,12 +5640,17 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "team-invites" => out(crate::team_home::invites_out(&app).await.map(|list| to(&list))),
         "team-accept" => out(crate::team_home::accept(&app, &text("proposal")).await.map(|_| json!({}))),
         "team-decline" => out(crate::team_home::decline(&app, &text("proposal")).await.map(|_| json!({}))),
-        "email-invite" => out(crate::email_invites::invite_to_team(&app, &text("team"), &text("email"), body.get("roles").and_then(|roles| serde_json::from_value(roles.clone()).ok()).unwrap_or_default(), body.get("note").and_then(serde_json::Value::as_str).map(str::to_string)).await.map(|code| json!({ "code": code }))),
+        "email-invite" => out(crate::email_invites::invite_to_team(&app, &text("team"), &text("email"), body.get("roles").and_then(|roles| serde_json::from_value(roles.clone()).ok()).unwrap_or_default(), body.get("note").and_then(serde_json::Value::as_str).map(str::to_string), body.get("without_waiting").and_then(serde_json::Value::as_bool).unwrap_or(false)).await.map(|code| json!({ "code": code }))),
         "email-invite-agreement" => out(crate::email_invites::invite_to_agreement(&app, &text("key"), &text("role"), &text("email"), body.get("note").and_then(serde_json::Value::as_str).map(str::to_string)).await.map(|code| json!({ "code": code }))),
         // What a locked Vault does each minute for invites sent by email.
         "email-locked-round" => out(Ok(json!({ "sent": crate::email_invites::locked_round().await }))),
         "email-note" => out(crate::email_invites::note_for_agreement(&app, &text("key"), &text("email")).await.map(|_| json!({}))),
-        "email-send" => out(crate::email_invites::send_noted(&app, &text("key"), None).await.map(|sent| json!({ "sent": sent }))),
+        #[cfg(debug_assertions)]
+        "email-locked-forget" => {
+            crate::email_invites::forget_held_for_lock();
+            out(Ok(json!({ "forgot": true })))
+        }
+        "email-send" => out(crate::email_invites::send_noted(&app, &text("key"), None, body.get("without_waiting").and_then(serde_json::Value::as_bool).unwrap_or(false)).await.map(|sent| json!({ "sent": sent }))),
         "email-take-back" => out(crate::email_invites::take_back(&app, &text("key")).await.map(|taken| json!({ "taken": taken }))),
         "email-invites" => out(crate::email_invites::sent_out(&app).await.map(|list| to(&list))),
         "email-invite-open" => out(crate::email_invites::open(&app, &text("link")).await.map(|opened| to(&opened))),

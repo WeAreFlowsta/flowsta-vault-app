@@ -3092,6 +3092,31 @@ async function runAgreementLeg() {
       const atA = await until(async () => { const rows = await titled(a, 'One while locked'); return rows.length ? rows : null; }, 300);
       const stillOne = await until(async () => { const rows = await titled(b, 'One while locked'); const records = (await open(b, rows[0]?.key))?.kept?.records; return rows.length === 1 && records >= 2 ? { rows, records } : null; }, 300);
       record('unlocked, A\'s Vault takes the same answer and holds the same agreement: B has one, now with A\'s own record beside the invite\'s', atA.ok && stillOne.ok && atA.got?.[0]?.key === stillOne.got?.rows?.[0]?.key, `${atA.secs} s A ${short(atA.got?.[0]?.key)} B ${short(stillOne.got || await titled(b, 'One while locked'))}`);
+      // "They can open it without waiting": the link carries the invite's
+      // own secret and the service what it opens, sealed to that key. B's
+      // Vault makes the agreement itself. A's Vault is locked and holds
+      // nothing for this invite, so nothing of A's takes part.
+      const addressW = `matrix-agree-w-${stamp}@invites.flowsta.test`;
+      const draftW = await ag(a, { do: 'new', template: 'blank', title: 'One without waiting', other: '', text: 'One without waiting: the two of us agree to try this out.' });
+      await ag(a, { do: 'email-note', key: draftW.data?.key, email: addressW });
+      const sendW = await ag(a, { do: 'email-send', key: draftW.data?.key, without_waiting: true });
+      const rowW = ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.agreement === draftW.data?.key && i.state === 'sent');
+      const lockedW = await vaultFetch(a, '/dev/lock', { method: 'POST', body: {} });
+      const forgotW = await ag(a, { do: 'email-locked-forget' });
+      const linkW = await emailedLink(addressW);
+      const partOf = (link) => { try { return JSON.parse(Buffer.from((link || '').split('#')[1].split('.')[0], 'base64url').toString('utf8')); } catch { return {}; } };
+      record('A sends it to be opened without waiting: the emailed link carries the invite\'s secret, an ordinary one never does', sendW.data?.sent === 1 && rowW?.without_waiting === true && /^[A-Za-z0-9_-]{43}$/.test(partOf(linkW).s || '') && partOf(linkL).s === undefined && lockedW.status === 200 && forgotW.ok, `${sendW.why} ${short(rowW)} s ${short(partOf(linkW).s?.length)} lock ${lockedW.status} ${forgotW.why}`);
+      const openedW = await ag(b, { do: 'email-invite-open', link: linkW });
+      const tW = Date.now();
+      let atBW = [];
+      while (Date.now() - tW < 120000 && atBW.length === 0) { await round(b); atBW = await titled(b, 'One without waiting'); if (atBW.length === 0) await new Promise((r) => setTimeout(r, 3000)); }
+      const kindsW = (await open(b, atBW[0]?.key))?.kept?.signed || [];
+      record('B opens the link: its own Vault makes the agreement naming B, with A\'s Vault locked and holding nothing for it', openedW.ok && atBW.length === 1 && atBW[0].parties?.some((p) => p.is_me) && kindsW.length === 1 && kindsW[0]?.act === 'made' && kindsW[0]?.signer === A.did, `${openedW.why} ${Math.round((Date.now() - tW) / 1000)} s ${short(atBW[0])} ${short(kindsW[0])}`);
+      const unlockedW = await vaultFetch(a, '/dev/unlock', { method: 'POST', body: {} });
+      record('A unlocks again, the third time', unlockedW.status === 200 && await waitConductorReady(a, 180), `${unlockedW.status}`);
+      const atAW = await until(async () => { const rows = await titled(a, 'One without waiting'); return rows.length ? rows : null; }, 300);
+      const oneW = await until(async () => { const rows = await titled(b, 'One without waiting'); const records = (await open(b, rows[0]?.key))?.kept?.records; return rows.length === 1 && records >= 2 ? { rows, records } : null; }, 300);
+      record('unlocked, A\'s Vault takes B\'s answer and holds the same agreement; B still has one', atAW.ok && oneW.ok && atAW.got?.[0]?.key === oneW.got?.rows?.[0]?.key, `${atAW.secs} s A ${short(atAW.got?.[0]?.key)} B ${short(oneW.got || await titled(b, 'One without waiting'))}`);
       const invite = { ok: answered.ok, data: { proposal: answered.got?.proposal, placed: false }, why: '' };
       record('A invites B: the change waits for B\'s own signature', invite.ok && (await teamOn(a))?.changes?.some((c) => c.proposal === invite.data.proposal && c.must_sign?.includes(B.did)), short((await teamOn(a))?.changes));
       const invitesOn = async (port) => ((await ag(port, { do: 'team-invites' })).data || []).find((i) => i.proposal === invite.data?.proposal);

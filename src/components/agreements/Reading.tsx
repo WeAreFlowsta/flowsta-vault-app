@@ -222,10 +222,16 @@ export const Reading = component$<{
     }
   });
   // Addresses on a draft: people invited by email when it is sent.
-  const places = useSignal<{ email: string; role: string; state: string }[]>([]);
+  const places = useSignal<
+    { email: string; role: string; state: string; without_waiting?: boolean }[]
+  >([]);
+  // "They can open it without waiting": the sender's choice, off unless ticked.
+  const withoutWaiting = useSignal(false);
   const loadPlaces = $(async () => {
     if (row.state !== "draft") return;
-    places.value = await invoke<{ email: string; role: string; state: string }[]>(
+    places.value = await invoke<
+      { email: string; role: string; state: string; without_waiting?: boolean }[]
+    >(
       "agreement_email_places",
       { key: row.key },
     ).catch(() => []);
@@ -240,7 +246,17 @@ export const Reading = component$<{
     busy.value = true;
     failed.value = null;
     try {
-      await invoke(command, { key: row.key });
+      await invoke(
+        command,
+        command === "agreement_email_send"
+          ? {
+              key: row.key,
+              withoutWaiting:
+                withoutWaiting.value &&
+                places.value.filter((p) => p.state === "to_send").length === 1,
+            }
+          : { key: row.key },
+      );
       await loadPlaces();
     } catch (e) {
       failed.value = String(e);
@@ -576,10 +592,16 @@ export const Reading = component$<{
           <p class="text-sm text-fg-2">
             Then it goes to them to sign, and you sign too.
           </p>
-          <p class="text-sm text-fg-2" data-testid="agreement-keep-running">
-            Keep Flowsta Vault running and it reaches them the moment they
-            open it. Locked is fine.
-          </p>
+          {invited.every((p) => p.without_waiting) ? (
+            <p class="text-sm text-fg-2" data-testid="agreement-no-wait">
+              They can open it without waiting for your Vault.
+            </p>
+          ) : (
+            <p class="text-sm text-fg-2" data-testid="agreement-keep-running">
+              Keep Flowsta Vault running and it reaches them the moment they
+              open it. Locked is fine.
+            </p>
+          )}
           <div class="flex flex-wrap justify-end gap-2.5">
             <Button
               kind="quiet"
@@ -606,6 +628,24 @@ export const Reading = component$<{
             {noted.map((p) => p.email).join(", ")} will get an email invite.
             Once opened, it goes to them to sign, and you sign too.
           </p>
+          {noted.length === 1 && (
+            <label class="flex items-center gap-2 text-sm text-fg">
+              <input
+                type="checkbox"
+                checked={withoutWaiting.value}
+                onChange$={(_, el) => (withoutWaiting.value = el.checked)}
+                data-testid="agreement-without-waiting"
+              />
+              They can open it without waiting
+            </label>
+          )}
+          {noted.length === 1 && withoutWaiting.value && (
+            <p class="text-sm text-fg-2" data-testid="agreement-without-waiting-says">
+              Your Vault can be closed. The email holds the key, so anyone who
+              can read that email could read this, Flowsta's mail service
+              included.
+            </p>
+          )}
           <div class="flex flex-wrap justify-end gap-2.5">
             <Button
               kind="quiet"

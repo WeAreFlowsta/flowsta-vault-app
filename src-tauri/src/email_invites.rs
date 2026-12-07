@@ -69,6 +69,10 @@ pub(crate) struct Sent {
     /// make the agreement, while this Vault is locked.
     #[serde(default)]
     pub grant: Option<Value>,
+    /// The sender chose "they can open it without waiting": the link
+    /// carries the invite's secret and the service what it opens.
+    #[serde(default)]
+    pub ready: bool,
 }
 
 /// A link this identity opened, as the receiver keeps it.
@@ -93,8 +97,26 @@ pub(crate) struct Opened {
 /// code, what kind of thing it is, and its name, which the email also
 /// says. The page the link opens shows these without asking anyone.
 pub(crate) fn fragment(from: &str, code: &str, kind: &str, name: &str, k: &str) -> String {
+    fragment_with(from, code, kind, name, k, None)
+}
+
+/// The same, and with `s` the invite's own secret: the sender chose "they
+/// can open it without waiting", so whoever holds the link can open what
+/// the invite carries with nobody's Vault answering.
+pub(crate) fn fragment_with(from: &str, code: &str, kind: &str, name: &str, k: &str, s: Option<&str>) -> String {
     let name = one_line(name);
-    B64URL.encode(json!({ "v": 1, "from": from, "code": code, "kind": kind, "name": name, "k": k }).to_string())
+    let mut value = json!({ "v": 1, "from": from, "code": code, "kind": kind, "name": name, "k": k });
+    if let Some(s) = s {
+        value["s"] = json!(s);
+    }
+    B64URL.encode(value.to_string())
+}
+
+/// The invite's secret, when the link carries it.
+pub(crate) fn secret_in(link: &str) -> Option<[u8; 32]> {
+    let part = link.trim().rsplit('#').next()?.split('.').next()?;
+    let value: Value = serde_json::from_slice(&B64URL.decode(part).ok()?).ok()?;
+    B64URL.decode(value.get("s")?.as_str()?).ok()?.try_into().ok()
 }
 
 /// A new invite key: its seed as the private record keeps it, and its
@@ -110,8 +132,14 @@ fn public_of(seed: &[u8; 32]) -> String {
 }
 
 fn seed_of(sent: &Sent) -> Option<[u8; 32]> {
-    B64.decode(sent.key.as_deref()?).ok()?.try_into().ok()
+    seed_of_text(sent.key.as_deref()?)
 }
+
+fn seed_of_text(key: &str) -> Option<[u8; 32]> {
+    B64.decode(key).ok()?.try_into().ok()
+}
+
+const CANNOT_CARRY: &str = "This one cannot be opened without waiting. Send it the ordinary way.";
 
 /// The invite's public key, as the link gives it.
 pub(crate) fn key_in(link: &str) -> Option<String> {
@@ -270,7 +298,7 @@ fn address_reads(email: &str) -> Result<String, String> {
 }
 
 /// Asks Flowsta to email one invite. Gives the code the link carries.
-async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, email: &str, note: &str, k: &str) -> Result<(String, u64), String> {
+async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, email: &str, note: &str, k: &str, ready: Option<(&str, &str)>) -> Result<(String, u64), String> {
     let title = &one_line(title);
     let username = crate::agreements::my_username(state).ok_or("Inviting by email needs a username, so the email can say who you are. Choose one in your Vault first.")?;
     let mut raw = [0u8; 32];
@@ -279,15 +307,20 @@ async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, em
     let identity = B64.encode(flowsta_agreements::did_key(me).ok_or("no identity")?);
     let device = B64.encode(crate::device_registry::device_public().ok_or("Unlock your Vault first.")?);
     let at = crate::agreements::now_ms();
-    let link_part = fragment(me, &code, kind, title, k);
+    let link_part = fragment_with(me, &code, kind, title, k, ready.map(|(s, _)| s));
     let mut over = vec![address_hash(email), code.clone()];
     over.extend(signed_parts(kind, title, note, &username, &username, &link_part));
+    let mut asking = json!({ "email": email, "kind": kind, "name": title, "note": note, "sender_name": username, "username": username, "code": code, "fragment": link_part });
+    if let Some((_, carried)) = ready {
+        over.push(hex::encode(Sha256::digest(carried.as_bytes())));
+        asking["ready"] = json!(carried);
+    }
     let (_, signature) = crate::device_registry::sign_as_device(crate::delivery::collect_message("invite-email", &identity, &device, at, &over).as_bytes()).ok_or("Unlock your Vault first.")?;
-    let asked = crate::delivery::post_mail(
-        "invite-email",
-        json!({ "identity": me, "device": device, "at": at, "signature": B64.encode(signature), "email": email, "kind": kind, "name": title, "note": note, "sender_name": username, "username": username, "code": code, "fragment": link_part }),
-    )
-    .await;
+    asking["identity"] = json!(me);
+    asking["device"] = json!(device);
+    asking["at"] = json!(at);
+    asking["signature"] = json!(B64.encode(signature));
+    let asked = crate::delivery::post_mail("invite-email", asking).await;
     if let Err(why) = asked {
         return Err(match why.as_str() {
             "asked_not_to_be_emailed" => "This address has asked not to be emailed by Flowsta. Send them the link yourself.".to_string(),
@@ -298,6 +331,7 @@ async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, em
             "needs_confirmed_address_and_username" => "Inviting by email needs a confirmed email address and a username of your own.".to_string(),
             "invalid_email" => "That does not read as an email address.".to_string(),
             "email_not_sent" => "The email could not be sent. Nothing was changed; try again.".to_string(),
+            "too_big_to_carry" => "This is too big to open without waiting. Send it the ordinary way.".to_string(),
             other => format!("The invite was not sent ({other})."),
         });
     }
@@ -305,7 +339,7 @@ async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, em
 }
 
 /// Invites someone to a team by their email address. Gives the code.
-pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &str, roles: Vec<String>, note: Option<String>) -> Result<String, String> {
+pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &str, roles: Vec<String>, note: Option<String>, without_waiting: bool) -> Result<String, String> {
     let email = address_reads(email)?;
     let (me, title) = crate::team_home::title_for(state, team).await?;
     crate::agreements::my_username(state).ok_or("Inviting by email needs a username, so the email can say who you are. Choose one in your Vault first.")?;
@@ -324,8 +358,17 @@ pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &st
     let prepared = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": { "act": "add", "member": "", "kind": "person", "roles": roles }, "by": me, "at": now, "open_until": now + OPEN_FOR_MS });
     let grant = team_change(&prepared, &me).as_ref().and_then(teams::invite_scope).and_then(|scope| grant_for(state, &me, &k, &scope)).and_then(|certificate| serde_json::to_value(certificate).ok());
     let prepared = grant.is_some().then_some(prepared);
-    let (code, at) = send_email(state, &me, "team", &title, &email, &note, &k).await?;
-    keep_sent(state, &Sent { code: code.clone(), email, kind: "team".into(), team: Some(team.to_string()), agreement: None, roles, name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key), prepared, grant }).await?;
+    let s = seed_of_text(&key).map(|seed| B64URL.encode(seed));
+    let ready = match (without_waiting, &prepared, &grant, &s) {
+        (false, ..) => None,
+        (true, Some(prepared), Some(grant), Some(s)) => {
+            let history = crate::team_home::history_for(state, team).await.ok_or("The team's history is not here to send along.")?;
+            Some((s.as_str(), carried(&k, roles.first().map(String::as_str).unwrap_or_default(), prepared, grant, Some(&(team.to_string(), history))).ok_or(CANNOT_CARRY)?))
+        }
+        _ => return Err(CANNOT_CARRY.into()),
+    };
+    let (code, at) = send_email(state, &me, "team", &title, &email, &note, &k, ready.as_ref().map(|(s, carried)| (*s, carried.as_str()))).await?;
+    keep_sent(state, &Sent { code: code.clone(), email, kind: "team".into(), team: Some(team.to_string()), agreement: None, roles, name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key), prepared, grant, ready: without_waiting }).await?;
     Ok(code)
 }
 
@@ -338,6 +381,57 @@ pub(crate) fn team_change(prepared: &Value, who: &str) -> Option<teams::Proposal
     let mut value = prepared.clone();
     *value.get_mut("change")?.get_mut("member")? = json!(who);
     teams::Proposal::from_value(&value).ok()
+}
+
+/// What an invite carries for "they can open it without waiting": the
+/// change or the agreement as fixed, and the grant of the invite's key,
+/// sealed to that key. With the key's secret, which the link carries,
+/// the receiver's Vault does what the sender's locked Vault would.
+fn carried(k: &str, role: &str, prepared: &Value, grant: &Value, team: Option<&(String, crate::team_home::History)>) -> Option<String> {
+    Some(sealed_answer(k, json!({ "v": 1, "role": role, "prepared": prepared, "grant": grant, "team": team.map(|(team, history)| json!({ "team": team, "history": history })) }).to_string().as_bytes())?).filter(|sealed| sealed.len() <= MAX_CARRIED)
+}
+
+/// The most an invite carries, as the service takes it.
+const MAX_CARRIED: usize = 150_000;
+
+/// Opens what an invite carries, in the receiver's Vault, and leaves the
+/// invite or the agreement in this identity's own mailbox: it is then
+/// taken exactly as if the sender's Vault had sent it. Everything in it
+/// is checked against the sender the link names before it is left.
+async fn take_carried(me: &str, from: &str, code: &str, kind: &str, k: &str, seed: [u8; 32]) -> Result<(), String> {
+    if public_of(&seed) != k || from == me {
+        return Err("The link's secret is not this invite's.".into());
+    }
+    let got = crate::delivery::post_mail("invite/ready", json!({ "code": code })).await?;
+    let mail = carried_mail(me, from, code, kind, seed, got.get("ready").and_then(Value::as_str).ok_or("nothing is carried")?, crate::agreements::now_ms())?;
+    crate::delivery::leave(me, &mail).await.map(|_| ())
+}
+
+/// The mail a carried invite makes for `me`, checked as it will be read.
+fn carried_mail(me: &str, from: &str, code: &str, kind: &str, seed: [u8; 32], body: &str, now: u64) -> Result<Vec<u8>, String> {
+    let value = opened_answer(&seed, body).ok_or("What the invite carries does not open with this link.")?;
+    let team = match value.get("team").filter(|team| !team.is_null()) {
+        Some(team) => Some((team.get("team").and_then(Value::as_str).ok_or("no team")?.to_string(), serde_json::from_value(team.get("history").cloned().ok_or("no history")?).map_err(|_| "the history does not read")?)),
+        None => None,
+    };
+    // What it carries is what the link and the email said it was.
+    let team: Option<(String, crate::team_home::History)> = team;
+    if (kind == "team") != team.is_some() || team.as_ref().is_some_and(|(team, _)| value.get("prepared").and_then(|prepared| prepared.get("team")).and_then(Value::as_str) != Some(team.as_str())) {
+        return Err("What the invite carries is not what its link says.".into());
+    }
+    let held = LockedInvite {
+        code: code.to_string(),
+        seed,
+        role: value.get("role").and_then(Value::as_str).unwrap_or_default().to_string(),
+        maker: from.to_string(),
+        prepared: value.get("prepared").cloned().ok_or("nothing prepared")?,
+        grant: serde_json::from_value(value.get("grant").cloned().ok_or("no grant")?).map_err(|_| "the grant does not read")?,
+        team,
+    };
+    match held.team {
+        Some(_) => invited_by_key(&held, me, now).map(|mail| mail.to_string().into_bytes()),
+        None => made_by_invite(&held, me, now).map(|(document, record)| crate::delivery::agreement_mail(&flowsta_agreements::write_file(&document, &[record]))),
+    }
 }
 
 /// The places a draft holds open in one role: where a party is not named yet.
@@ -383,8 +477,8 @@ pub(crate) async fn invite_to_agreement(state: &Arc<AppState>, key: &str, role: 
     let title = draft.document.get("title").and_then(Value::as_str).unwrap_or("An agreement").to_string();
     let note = note.map(|note| note.trim().to_string()).unwrap_or_default();
     let (key, k) = new_invite_key();
-    let (code, at) = send_email(state, &me, "agreement", &title, &email, &note, &k).await?;
-    keep_sent(state, &Sent { code: code.clone(), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role.to_string()], name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key), prepared: None, grant: None }).await?;
+    let (code, at) = send_email(state, &me, "agreement", &title, &email, &note, &k, None).await?;
+    keep_sent(state, &Sent { code: code.clone(), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role.to_string()], name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key), prepared: None, grant: None, ready: false }).await?;
     Ok(code)
 }
 
@@ -426,13 +520,13 @@ pub(crate) async fn note_for_agreement(state: &Arc<AppState>, key: &str, email: 
     let mut raw = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
     let title = draft.document.get("title").and_then(Value::as_str).unwrap_or("An agreement").to_string();
-    keep_sent(state, &Sent { code: B64URL.encode(raw), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role], name: title, note: String::new(), at: crate::agreements::now_ms(), state: "to_send".into(), answered_by: None, proposal: None, problem: None, key: None, prepared: None, grant: None }).await
+    keep_sent(state, &Sent { code: B64URL.encode(raw), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role], name: title, note: String::new(), at: crate::agreements::now_ms(), state: "to_send".into(), answered_by: None, proposal: None, problem: None, key: None, prepared: None, grant: None, ready: false }).await
 }
 
 /// Emails every address noted on a draft. Gives how many were sent. From
 /// then until each is opened or taken back, the draft is not edited: it
 /// goes out as it stands when the last of them opens their link.
-pub(crate) async fn send_noted(state: &Arc<AppState>, key: &str, note: Option<String>) -> Result<usize, String> {
+pub(crate) async fn send_noted(state: &Arc<AppState>, key: &str, note: Option<String>, without_waiting: bool) -> Result<usize, String> {
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let Some((draft, _, _)) = crate::agreements::find(state, key).await? else { return Err("This draft is no longer here.".into()) };
     if !draft.draft {
@@ -446,15 +540,24 @@ pub(crate) async fn send_noted(state: &Arc<AppState>, key: &str, note: Option<St
     // certified for it, so a locked Vault can finish it. With more than
     // one, each answer is taken once this Vault is unlocked.
     let alone = to_send.len() == 1 && !waits_on_invites(state, key).await?;
+    if without_waiting && !alone {
+        return Err("Opening without waiting works when one person is invited by email. Send it the ordinary way.".into());
+    }
     let (cache, reserved) = crate::allowance::now(state, &me).await?;
     for (noted, hash) in to_send {
         let (seed, k) = new_invite_key();
         let role = noted.roles.first().cloned().unwrap_or_default();
         let prepared = if alone { prepared_document(&draft.document, &role, &me, crate::agreements::now_ms(), cache.as_ref(), reserved) } else { None };
         let grant = prepared.as_ref().and_then(|document| grant_for(state, &me, &k, &flowsta_agreements::invite_scope_as_it_stands(document))).and_then(|certificate| serde_json::to_value(certificate).ok());
-        let (code, at) = send_email(state, &me, "agreement", &title, &noted.email, &note, &k).await?;
+        let s = seed_of_text(&seed).map(|seed| B64URL.encode(seed));
+        let ready = match (without_waiting, &prepared, &grant, &s) {
+            (false, ..) => None,
+            (true, Some(prepared), Some(grant), Some(s)) => Some((s.as_str(), carried(&k, &role, prepared, grant, None).ok_or(CANNOT_CARRY)?)),
+            _ => return Err(CANNOT_CARRY.into()),
+        };
+        let (code, at) = send_email(state, &me, "agreement", &title, &noted.email, &note, &k, ready.as_ref().map(|(s, carried)| (*s, carried.as_str()))).await?;
         let prepared = if grant.is_some() { prepared } else { None };
-        keep_sent(state, &Sent { code, at, state: "sent".into(), name: title.clone(), note: note.clone(), key: Some(seed), prepared, grant, ..noted }).await?;
+        keep_sent(state, &Sent { code, at, state: "sent".into(), name: title.clone(), note: note.clone(), key: Some(seed), prepared, grant, ready: without_waiting, ..noted }).await?;
         crate::sealed::sealed_delete_inner(state, &hash).await?;
         sent_now += 1;
     }
@@ -463,11 +566,18 @@ pub(crate) async fn send_noted(state: &Arc<AppState>, key: &str, note: Option<St
 
 /// Takes back the invites of a draft that nobody has opened yet, so it
 /// can be edited again. Their links stop working; the addresses stay noted.
+/// One sent to be opened without waiting is taken back only once the
+/// service has heard: until then its link still opens it. What someone
+/// opened before that stays with them, made but signed by nobody.
 pub(crate) async fn take_back(state: &Arc<AppState>, key: &str) -> Result<usize, String> {
     let mut taken = 0;
     for (mut sent, _) in sent_all(state).await?.into_iter().filter(|(sent, _)| sent.agreement.as_deref() == Some(key) && sent.state == "sent") {
-        // Best effort: without it the link still opens, and its answer finds no invite waiting.
-        let _ = crate::delivery::post_mail("invite/decline", json!({ "code": sent.code })).await;
+        // Best effort for an ordinary invite: without it the link still
+        // opens, and its answer finds no invite waiting.
+        let declined = crate::delivery::post_mail("invite/decline", json!({ "code": sent.code })).await;
+        if sent.ready && declined.as_ref().is_err_and(|why| why != "not_found") {
+            return Err("This invite can be opened without your Vault, so taking it back needs Flowsta to hear. Check your connection and try again.".into());
+        }
         sent.state = "to_send".into();
         sent.prepared = None;
         sent.grant = None;
@@ -499,6 +609,8 @@ pub struct PlaceOut {
     pub role: String,
     /// "to_send", "sent", "opened", "declined" or "ran_out".
     pub state: String,
+    /// Sent with "they can open it without waiting".
+    pub without_waiting: bool,
 }
 
 #[tauri::command]
@@ -507,7 +619,7 @@ pub async fn agreement_email_places(key: String, state: tauri::State<'_, Arc<App
         .await?
         .into_iter()
         .filter(|(sent, _)| sent.agreement.as_deref() == Some(key.as_str()))
-        .map(|(sent, _)| PlaceOut { email: sent.email, role: sent.roles.first().cloned().unwrap_or_default(), state: sent.state })
+        .map(|(sent, _)| PlaceOut { email: sent.email, role: sent.roles.first().cloned().unwrap_or_default(), state: sent.state, without_waiting: sent.ready })
         .collect())
 }
 
@@ -517,8 +629,8 @@ pub async fn agreement_email_note(key: String, email: String, state: tauri::Stat
 }
 
 #[tauri::command]
-pub async fn agreement_email_send(key: String, note: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
-    send_noted(&state, &key, note).await
+pub async fn agreement_email_send(key: String, note: Option<String>, without_waiting: Option<bool>, state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
+    send_noted(&state, &key, note, without_waiting.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -623,6 +735,13 @@ fn invited_by_key(held: &LockedInvite, who: &str, now: u64) -> Result<Value, Str
     Ok(json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": crate::team_home::INVITE_KIND, "team": team, "proposal": invite.proposal, "signatures": invite.signatures, "history": invite.history }))
 }
 
+/// Empties what is held for a lock. For a test that shows the receiver's
+/// Vault finishing an invite with no Vault of the sender's taking part.
+#[cfg(debug_assertions)]
+pub(crate) fn forget_held_for_lock() {
+    LOCKED.lock().unwrap().clear();
+}
+
 /// The agreement made by an invite's key, for whoever answered: the
 /// document with them named, and its "made" record. Checked here as their
 /// Vault will check it.
@@ -696,6 +815,13 @@ pub(crate) async fn open(state: &Arc<AppState>, link: &str) -> Result<Opened, St
             if let Err(why) = confirm_address(&me, &token).await {
                 log::info!("[email invites] the link did not confirm an address: {}", why);
             }
+        }
+    }
+    // "They can open it without waiting": the link carries the invite's
+    // secret, and this Vault makes the invite or the agreement itself.
+    if let Some(seed) = secret_in(link).filter(|_| !opened.answered) {
+        if let Err(why) = take_carried(&me, &opened.from, &opened.code, &opened.kind, &opened.k, seed).await {
+            log::info!("[email invites] what the invite carries was not opened here (it arrives from the sender's Vault instead): {}", why);
         }
     }
     answer(state, &me, &mut opened).await?;
@@ -879,6 +1005,8 @@ pub(crate) struct SentOut {
     pub problem: Option<String>,
     /// The link the email carries, for "Copy link".
     pub link: String,
+    /// The sender chose "they can open it without waiting".
+    pub without_waiting: bool,
 }
 
 /// An invite whose link was opened here and which has not arrived yet.
@@ -942,7 +1070,7 @@ pub(crate) async fn sent_out(state: &Arc<AppState>) -> Result<Vec<SentOut>, Stri
     Ok(sent_all(state)
         .await?
         .into_iter()
-        .map(|(sent, _)| SentOut { link: format!("{}#{}", crate::delivery::invite_page_url(), fragment(&me, &sent.code, &sent.kind, &sent.name, &seed_of(&sent).map(|seed| public_of(&seed)).unwrap_or_default())), code: sent.code, email: sent.email, kind: sent.kind, team: sent.team, agreement: sent.agreement, roles: sent.roles, name: sent.name, state: sent.state, answered_by: sent.answered_by, proposal: sent.proposal, problem: sent.problem })
+        .map(|(sent, _)| SentOut { link: format!("{}#{}", crate::delivery::invite_page_url(), fragment_with(&me, &sent.code, &sent.kind, &sent.name, &seed_of(&sent).map(|seed| public_of(&seed)).unwrap_or_default(), seed_of(&sent).filter(|_| sent.ready && sent.state == "sent").map(|seed| B64URL.encode(seed)).as_deref())), without_waiting: sent.ready, code: sent.code, email: sent.email, kind: sent.kind, team: sent.team, agreement: sent.agreement, roles: sent.roles, name: sent.name, state: sent.state, answered_by: sent.answered_by, proposal: sent.proposal, problem: sent.problem })
         .collect())
 }
 
@@ -1150,6 +1278,51 @@ mod tests {
         assert!(invited_by_key(&held, &did(2), now + OPEN_FOR_MS + 1).is_err());
         // An invite to an agreement sends no team invite.
         assert!(invited_by_key(&LockedInvite { team: None, ..held.clone() }, &did(2), now).is_err());
+    }
+
+    #[test]
+    fn an_invite_opened_without_waiting_is_made_by_the_receivers_vault_and_only_as_the_sender_fixed_it() {
+        use flowsta_certificates::{Capability, DeviceCertificate};
+        let (me, now) = (did(1), 1_800_000_000_000);
+        let template = crate::agreements::TEMPLATES.iter().find(|t| t.id == "blank").unwrap();
+        let draft = crate::agreements::draft_from_template(template, &me, "A loan", "", "We agree to try this out.");
+        let prepared = prepared_document(&draft, "second_party", &me, now, None, 0).expect("one invited place");
+        let (seed, k) = new_invite_key();
+        let seed: [u8; 32] = B64.decode(seed).unwrap().try_into().unwrap();
+        let key: [u8; 32] = B64URL.decode(&k).unwrap().try_into().unwrap();
+        let grant = serde_json::to_value(DeviceCertificate::issue(&[1; 32], key, &flowsta_agreements::invite_scope_as_it_stands(&prepared), &[Capability::Invite], now)).unwrap();
+        let code = "c".repeat(43);
+
+        // The link carries the secret only when asked to.
+        let s = B64URL.encode(seed);
+        let link = format!("https://flowsta.com/invite#{}.tokentokentokentoken", fragment_with(&me, &code, "agreement", "A loan", &k, Some(&s)));
+        assert_eq!(secret_in(&link), Some(seed));
+        assert_eq!(read_fragment(&link), Some((me.clone(), code.clone(), "agreement".into())));
+        assert_eq!(key_in(&link), Some(k.clone()));
+        assert_eq!(secret_in(&fragment(&me, &code, "agreement", "A loan", &k)), None);
+
+        let body = carried(&k, "second_party", &prepared, &grant, None).expect("sealed");
+        let mail = carried_mail(&did(2), &me, &code, "agreement", seed, &body, now + 60_000).expect("made here");
+        let mail: Value = serde_json::from_slice(&mail).unwrap();
+        let taken = crate::agreements::from_delivery(mail["file"].as_str().unwrap(), &did(2), &[], &[]).expect("taken").0;
+        assert_eq!(taken.document["blocks"][0]["roles"]["second_party"], json!([did(2)]));
+        assert_eq!(taken.signed.len(), 1);
+        // Another secret opens nothing; the sender cannot be named; a link
+        // that names another sender makes nothing, since the grant is not theirs.
+        assert!(carried_mail(&did(2), &me, &code, "agreement", [9; 32], &body, now).is_err());
+        assert!(carried_mail(&me, &me, &code, "agreement", seed, &body, now).is_err());
+        assert!(carried_mail(&did(2), &did(3), &code, "agreement", seed, &body, now).is_err());
+        // What is carried cannot be swapped for another document.
+        let mut other = prepared.clone();
+        other["title"] = json!("Something else");
+        let swapped = carried(&k, "second_party", &other, &grant, None).unwrap();
+        assert!(carried_mail(&did(2), &me, &code, "agreement", seed, &swapped, now).is_err());
+        // Nor passed off as another kind than the link and the email said.
+        assert!(carried_mail(&did(2), &me, &code, "team", seed, &body, now).is_err());
+        // Too much to carry is not sent at all.
+        let mut long = prepared.clone();
+        long["title"] = json!("x".repeat(MAX_CARRIED));
+        assert_eq!(carried(&k, "second_party", &long, &grant, None), None);
     }
 
 }
