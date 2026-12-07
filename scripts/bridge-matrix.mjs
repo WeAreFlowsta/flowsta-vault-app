@@ -2987,8 +2987,10 @@ async function runAgreementLeg() {
       const uname = `inv${stamp.toString(36)}`;
       const noName = await ag(a, { do: 'email-invite', team, email: `early-${stamp}@invites.flowsta.test`, roles: ['member'] });
       record('inviting by email is refused before A has a username, and says why', !noName.ok && /username/i.test(noName.why), noName.why);
+      const { verifyEmail } = await import('./staging-verify-email.mjs');
+      const door = await verifyEmail(A.agent_pub_key, testKey, API);
       const claimed = await vaultFetch(a, '/dev/username', { method: 'POST', body: { api_url: API, username: uname } });
-      record('A, whose address was confirmed at the start, takes a username', claimed.status === 200 && claimed.data?.data === uname, `${claimed.status} ${claimed.data?.description || ''}`);
+      record('A confirms its address and takes a username', door.status === 200 && claimed.status === 200 && claimed.data?.data === uname, `door ${door.status} ${claimed.status} ${claimed.data?.description || ''}`);
       const address = `dana-${stamp}@invites.flowsta.test`;
       const wordy = await ag(a, { do: 'email-invite', team, email: address, roles: ['member'], note: 'See https://elsewhere.example/invite' });
       record('a note that holds a web address is refused: the only link in the email is the invite', !wordy.ok && /web address/i.test(wordy.why), wordy.why);
