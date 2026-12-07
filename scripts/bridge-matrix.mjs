@@ -3013,7 +3013,7 @@ async function runAgreementLeg() {
       const own = await ag(a, { do: 'email-invite-open', link: sentRow?.link });
       record('A cannot open its own invite', !own.ok && /sent yourself/i.test(own.why), own.why);
       const teamEmailed = await emailedLink(address);
-      record('the email\'s own link carries a second part the sender\'s Vault never sees', !!teamEmailed && teamEmailed.startsWith(`${sentRow?.link}.`) && teamEmailed.length > (sentRow?.link || '').length + 16, short(teamEmailed));
+      record('the email\'s own link carries a second part the sender\'s Vault never sees', (() => { const [mine, theirs] = [(sentRow?.link || '').split('#')[1], (teamEmailed || '').split('#')[1] || '']; return !!mine && theirs.startsWith(`${mine}.`) && theirs.length >= mine.length + 17; })(), `${short(teamEmailed)} against ${short(sentRow?.link)}`);
       const openedB = await ag(b, { do: 'email-invite-open', link: teamEmailed || sentRow?.link });
       const notYet = await vaultFetch(b, '/dev/username', { method: 'POST', body: { api_url: API, username: unameB } });
       record('a link emailed to another address confirms nothing of B\'s own', notYet.status !== 200 && /verify your email/i.test(notYet.data?.description || ''), `${notYet.status} ${notYet.data?.description || ''}`);
