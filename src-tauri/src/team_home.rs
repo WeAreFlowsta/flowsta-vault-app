@@ -118,8 +118,98 @@ pub(crate) fn hand_over_text(secrets: &Secrets, by: &str, at: u64) -> String {
 /// The plain text sealed to a member's identity key and left in the
 /// mailbox: the secrets of one generation of the home, signed by the
 /// member handing them over.
-pub(crate) fn key_mail(mail_format: &str, secrets: &Secrets, signed: &teams::Signature) -> Vec<u8> {
-    json!({ "mail": mail_format, "kind": MAIL_KIND, "team": secrets.team, "generation": secrets.generation, "seed": secrets.seed, "key": secrets.key, "signed": signed.to_value() }).to_string().into_bytes()
+pub(crate) fn key_mail(mail_format: &str, secrets: &Secrets, signed: &teams::Signature, history: Option<&History>) -> Vec<u8> {
+    let mut mail = json!({ "mail": mail_format, "kind": MAIL_KIND, "team": secrets.team, "generation": secrets.generation, "seed": secrets.seed, "key": secrets.key, "signed": signed.to_value() });
+    if let Some(history) = history {
+        mail["history"] = serde_json::to_value(history).unwrap_or(Value::Null);
+    }
+    mail.to_string().into_bytes()
+}
+
+/// Mail that invites a person to a team.
+pub(crate) const INVITE_KIND: &str = "team-invite";
+/// Mail in which the invited person's signature comes back.
+pub(crate) const ACCEPT_KIND: &str = "team-accept";
+/// The private record an invite is kept in until it is answered.
+pub(crate) const INVITE_ENTRY: &str = "team_invite";
+
+/// True for the kinds of mail this module takes.
+pub(crate) fn is_team_mail(kind: &str) -> bool {
+    [MAIL_KIND, INVITE_KIND, ACCEPT_KIND].contains(&kind)
+}
+
+/// A team's history as mail carries it to someone who cannot read the
+/// home: the founding agreement, its signatures, and every change in the
+/// history. Whoever receives it reads it with the team library, which
+/// trusts none of it unchecked.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub(crate) struct History {
+    pub founding: Value,
+    #[serde(default)]
+    pub signed: Vec<Value>,
+    #[serde(default)]
+    pub entries: Vec<Value>,
+}
+
+impl History {
+    pub(crate) fn of(pieces: &Pieces, record: &teams::Record) -> Option<History> {
+        Some(History { founding: pieces.founding.clone()?, signed: pieces.founding_signed.clone(), entries: record.applied.iter().map(|applied| applied.entry.to_value()).collect() })
+    }
+
+    pub(crate) fn pieces(&self) -> Pieces {
+        Pieces { founding: Some(self.founding.clone()), founding_signed: self.signed.clone(), entries: self.entries.iter().filter_map(|entry| teams::Entry::from_value(entry).ok()).collect(), ..Default::default() }
+    }
+}
+
+/// An invite as the invited person keeps it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Invite {
+    pub team: String,
+    /// The change that adds this person, as proposed.
+    pub proposal: Value,
+    /// The signatures it came with.
+    #[serde(default)]
+    pub signatures: Vec<Value>,
+    pub history: History,
+    pub at: u64,
+    /// This person's signature, once they accept.
+    #[serde(default)]
+    pub answer: Option<Value>,
+    /// The members the answer was left in the mailbox for.
+    #[serde(default)]
+    pub sent_to: Vec<String>,
+    #[serde(default)]
+    pub declined: bool,
+}
+
+impl Invite {
+    /// Reads an invite for `me`: the history must read as a team, the
+    /// change must add this person and nobody else, and whoever proposes
+    /// it must be a person in that team whose signature on it holds. Mail
+    /// carries no sender; this is what stands in for one.
+    pub(crate) fn reads(&self, me: &str, records: &impl flowsta_certificates::Records) -> Result<(teams::Proposal, teams::State), String> {
+        let state = self.history.pieces().read(&self.team, records)?.state;
+        let proposal = teams::Proposal::from_value(&self.proposal)?;
+        if proposal.team != state.team {
+            return Err("The invite is for another team than the history it carries.".into());
+        }
+        if !matches!(&proposal.act, teams::Act::Add { member, kind: teams::Kind::Person, .. } if member == me) {
+            return Err("This is not an invite for this identity.".into());
+        }
+        if state.ended {
+            return Err("The team has ended.".into());
+        }
+        if state.member(me).is_some() {
+            return Err("You are already in this team.".into());
+        }
+        if state.person(&proposal.by).is_none() {
+            return Err("The invite is from someone who is not in the team.".into());
+        }
+        let hash = proposal.hash();
+        let theirs = self.signatures.iter().filter_map(|signature| teams::Signature::from_value(signature).ok()).find(|signature| signature.signer == proposal.by).ok_or("Whoever invites has not signed the invite.")?;
+        theirs.holds(&teams::sign_text(&state.team, &hash, &theirs.signer, theirs.at), records)?;
+        Ok((proposal, state))
+    }
 }
 
 /// The secrets a piece of mail hands over and who signed for them, if it
@@ -161,6 +251,10 @@ pub(crate) struct Held {
     /// Who each generation made here was left in the mailbox for.
     #[serde(default)]
     pub handed: Vec<Handed>,
+    /// The invites (by the hash of their change) already left in the
+    /// mailbox for the person invited.
+    #[serde(default)]
+    pub invited: Vec<String>,
 }
 
 /// One hand-over left in the mailbox.
@@ -587,6 +681,11 @@ pub(crate) enum Taken {
 /// signer is in the team: by the founding agreement this identity holds,
 /// or, for a team it is already in, by the history in the home.
 pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Taken, String> {
+    match mail.get("kind").and_then(Value::as_str) {
+        Some(INVITE_KIND) => return take_invite(state, me, mail).await,
+        Some(ACCEPT_KIND) => return take_accept(state, me, mail).await,
+        _ => {}
+    }
     let Some((secrets, signed)) = read_key_mail(mail) else { return Ok(Taken::No) };
     let Some(by) = handed_over_by(&secrets, &signed, &flowsta_certificates::NoRecords) else { return Ok(Taken::No) };
     let have = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == secrets.team);
@@ -608,7 +707,16 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         // Not yet: only the first home of a team this identity helped found.
         None => match founded(state, me).await?.into_iter().find(|(_, team)| team.team == secrets.team) {
             Some((kept, _)) if secrets.generation == 1 => kept.document.get("made_by").and_then(Value::as_str).map(str::to_string),
-            _ => return Ok(Taken::NotYet),
+            Some(_) => return Ok(Taken::NotYet),
+            // Someone who joined later: the hand-over carries the history,
+            // which must read with this identity in the team.
+            None => match mail.get("history").and_then(|history| serde_json::from_value::<History>(history.clone()).ok()) {
+                Some(history) => match joiner_maker(&history, &secrets, me, &records) {
+                    Some(maker) => Some(maker),
+                    None => return Ok(Taken::No),
+                },
+                None => return Ok(Taken::NotYet),
+            },
         },
     };
     if maker.as_deref() != Some(by.as_str()) {
@@ -621,6 +729,192 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     }
     keep_held(state, &held).await?;
     Ok(Taken::Yes)
+}
+
+/// For someone who was not in the team when it was founded: who made the
+/// generation being handed over, by the history the hand-over carries.
+/// `None` unless that history reads, is this team's, shows this identity
+/// as a person in it, and names a maker for that generation.
+pub(crate) fn joiner_maker(history: &History, secrets: &Secrets, me: &str, records: &impl flowsta_certificates::Records) -> Option<String> {
+    let pieces = history.pieces();
+    let record = pieces.read(&secrets.team, records).ok()?;
+    record.state.person(me)?;
+    (secrets.generation as usize).checked_sub(1).and_then(|at| pieces.makers(&record, records).get(at).cloned()).flatten()
+}
+
+/// Every invite this identity keeps, with its record's hash.
+pub(crate) async fn invites_all(state: &Arc<AppState>) -> Result<Vec<(Invite, String)>, String> {
+    Ok(crate::sealed::sealed_list_inner(state)
+        .await?
+        .into_iter()
+        .filter(|item| item.entry_type == INVITE_ENTRY)
+        .filter_map(|item| serde_json::from_value::<Invite>(item.body).ok().map(|invite| (invite, item.action_hash)))
+        .collect())
+}
+
+fn invite_hash(invite: &Invite) -> Option<String> {
+    teams::Proposal::from_value(&invite.proposal).ok().map(|proposal| proposal.hash())
+}
+
+async fn keep_invite(state: &Arc<AppState>, invite: &Invite) -> Result<(), String> {
+    let hash = invite_hash(invite).ok_or("The invite does not read.")?;
+    let body = serde_json::to_value(invite).map_err(|e| e.to_string())?;
+    let now = crate::agreements::now_ms();
+    match invites_all(state).await?.into_iter().find(|(have, _)| invite_hash(have).as_deref() == Some(hash.as_str())) {
+        Some((have, _)) if have == *invite => Ok(()),
+        Some((_, action_hash)) => crate::sealed::sealed_replace_inner(state, &action_hash, INVITE_ENTRY.to_string(), body, Vec::new(), now).await.map(|_| ()),
+        None => crate::sealed::sealed_store_spec(
+            state,
+            crate::sealed::StoreSpec { entry_type: INVITE_ENTRY.to_string(), body, refs: Vec::new(), created_at: now, id: Some(format!("{INVITE_ENTRY}:{hash}")), updated_at: Some(now), deleted: false },
+            None,
+        )
+        .await
+        .map(|_| ()),
+    }
+}
+
+/// An invite arrived in the mail: kept when it reads, dropped when not.
+async fn take_invite(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Taken, String> {
+    let read = || -> Option<Invite> {
+        Some(Invite {
+            team: mail.get("team")?.as_str()?.to_string(),
+            proposal: mail.get("proposal")?.clone(),
+            signatures: mail.get("signatures")?.as_array()?.clone(),
+            history: serde_json::from_value(mail.get("history")?.clone()).ok()?,
+            at: crate::agreements::now_ms(),
+            answer: None,
+            sent_to: Vec::new(),
+            declined: false,
+        })
+    };
+    let Some(invite) = read() else { return Ok(Taken::No) };
+    if let Err(why) = invite.reads(me, &flowsta_certificates::NoRecords) {
+        log::info!("[team home] an invite was not kept: {}", why);
+        return Ok(Taken::No);
+    }
+    let hash = invite_hash(&invite);
+    if invites_all(state).await?.iter().any(|(have, _)| invite_hash(have) == hash) {
+        return Ok(Taken::No);
+    }
+    keep_invite(state, &invite).await?;
+    Ok(Taken::Yes)
+}
+
+/// An invited person's signature arrived in the mail: written into the
+/// home beside the change it accepts, when it is theirs and holds.
+async fn take_accept(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Taken, String> {
+    let (Some(team), Some(hash), Some(signature)) = (mail.get("team").and_then(Value::as_str), mail.get("proposal").and_then(Value::as_str), mail.get("signature").and_then(|signature| teams::Signature::from_value(signature).ok())) else { return Ok(Taken::No) };
+    let Some(held) = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(Taken::No) };
+    let Some(current) = held.current().cloned() else { return Ok(Taken::No) };
+    let Ok(pieces) = read(state, &held).await else { return Ok(Taken::NotYet) };
+    let Ok(record) = pieces.read(team, &flowsta_certificates::NoRecords) else { return Ok(Taken::NotYet) };
+    if record.state.person(me).is_none() {
+        return Ok(Taken::No);
+    }
+    // The change may not have reached this device yet.
+    let Some(proposal) = pieces.proposals.iter().find(|proposal| proposal.hash() == hash) else { return Ok(Taken::NotYet) };
+    let theirs = matches!(&proposal.act, teams::Act::Add { member, kind: teams::Kind::Person, .. } if *member == signature.signer);
+    if !theirs || signature.holds(&teams::sign_text(team, hash, &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_err() {
+        return Ok(Taken::No);
+    }
+    if pieces.signatures.iter().any(|(of, have)| of == hash && have.signer == signature.signer) {
+        return Ok(Taken::No);
+    }
+    write(state, &current, &Piece::Signature { proposal: hash.to_string(), signature }).await?;
+    Ok(Taken::Yes)
+}
+
+/// Leaves this identity's answer to an invite for the people in the team,
+/// each once. Any one of them writing it into the home is enough.
+async fn send_answer(state: &Arc<AppState>, me: &str, invite: &mut Invite) -> Result<bool, String> {
+    let (Some(answer), Ok((proposal, team))) = (invite.answer.clone(), invite.reads(me, &flowsta_certificates::NoRecords)) else { return Ok(false) };
+    let mail = json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": ACCEPT_KIND, "team": invite.team, "proposal": proposal.hash(), "signature": answer }).to_string().into_bytes();
+    let before = invite.sent_to.len();
+    for member in team.members.iter().filter(|member| member.kind == teams::Kind::Person) {
+        if invite.sent_to.contains(&member.did) {
+            continue;
+        }
+        match crate::delivery::leave(&member.did, &mail).await {
+            Ok(_) => invite.sent_to.push(member.did.clone()),
+            Err(why) => log::info!("[team home] an answer to an invite was not left in the mailbox (tried again next round): {}", why),
+        }
+    }
+    if invite.sent_to.len() == before {
+        return Ok(false);
+    }
+    keep_invite(state, invite).await?;
+    Ok(true)
+}
+
+/// Accepts an invite: this identity signs the change that adds it, and the
+/// signature goes to the team through the mailbox. The team's key follows
+/// once the change is in the team's history.
+pub(crate) async fn accept(state: &Arc<AppState>, proposal: &str) -> Result<(), String> {
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let (mut invite, _) = invites_all(state).await?.into_iter().find(|(invite, _)| invite_hash(invite).as_deref() == Some(proposal)).ok_or("This Vault holds no invite by that id.")?;
+    let (found, team) = invite.reads(&me, &flowsta_certificates::NoRecords)?;
+    if invite.answer.is_none() {
+        let now = crate::agreements::now_ms().max(found.at);
+        if found.open_until.is_some_and(|until| now > until) {
+            return Err("This invite is no longer open.".into());
+        }
+        invite.answer = Some(sign_as(state, &me, &teams::sign_text(&team.team, proposal, &me, now), now)?.to_value());
+        invite.declined = false;
+        keep_invite(state, &invite).await?;
+    }
+    send_answer(state, &me, &mut invite).await.map(|_| ())
+}
+
+/// Declines an invite: nothing is signed and nothing is sent.
+pub(crate) async fn decline(state: &Arc<AppState>, proposal: &str) -> Result<(), String> {
+    let (mut invite, _) = invites_all(state).await?.into_iter().find(|(invite, _)| invite_hash(invite).as_deref() == Some(proposal)).ok_or("This Vault holds no invite by that id.")?;
+    if invite.answer.is_some() {
+        return Err("You accepted this invite already. Leave the team to undo that.".into());
+    }
+    invite.declined = true;
+    keep_invite(state, &invite).await
+}
+
+/// An invite as a page or a test sees it.
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct InviteOut {
+    pub proposal: String,
+    pub team: String,
+    pub title: String,
+    pub by: String,
+    pub role: String,
+    pub members: Vec<String>,
+    /// "waiting", "accepted" or "declined".
+    pub state: &'static str,
+    pub answer_sent_to: Vec<String>,
+    /// Why it no longer reads, when it does not.
+    pub problem: Option<String>,
+}
+
+pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>, String> {
+    let me = crate::agreements::me(state).unwrap_or_default();
+    Ok(invites_all(state)
+        .await?
+        .into_iter()
+        .map(|(invite, _)| {
+            let read = invite.reads(&me, &flowsta_certificates::NoRecords);
+            let role = match read.as_ref().map(|(proposal, _)| &proposal.act) {
+                Ok(teams::Act::Add { role, .. }) => role.clone(),
+                _ => String::new(),
+            };
+            InviteOut {
+                proposal: invite_hash(&invite).unwrap_or_default(),
+                team: invite.team.clone(),
+                title: read.as_ref().map(|(_, team)| team.rules.title.clone()).unwrap_or_default(),
+                by: read.as_ref().map(|(proposal, _)| proposal.by.clone()).unwrap_or_default(),
+                role,
+                members: read.as_ref().map(|(_, team)| team.members.iter().map(|member| member.did.clone()).collect()).unwrap_or_default(),
+                state: if invite.answer.is_some() { "accepted" } else if invite.declined { "declined" } else { "waiting" },
+                answer_sent_to: invite.sent_to.clone(),
+                problem: read.err(),
+            }
+        })
+        .collect())
 }
 
 /// The homes already seen running in this process, so the minute's round
@@ -647,10 +941,17 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
         let made_by_me = kept.document.get("made_by").and_then(Value::as_str) == Some(me.as_str());
         if made_by_me && !all.iter().any(|held| held.team == team.team) {
             let own = crate::sealed::vault_data_key(state)?;
-            let held = Held { team: team.team.clone(), generations: vec![Secrets::derived(&own, &team.team, 1, &team.team)], mine: vec![1], handed: Vec::new() };
+            let held = Held { team: team.team.clone(), generations: vec![Secrets::derived(&own, &team.team, 1, &team.team)], mine: vec![1], ..Default::default() };
             keep_held(state, &held).await?;
             all.push(held);
             changed = true;
+        }
+    }
+    // An invite this identity accepted: its answer reaches the team.
+    for (mut invite, _) in invites_all(state).await?.into_iter().filter(|(invite, _)| invite.answer.is_some()) {
+        match send_answer(state, &me, &mut invite).await {
+            Ok(sent) => changed |= sent,
+            Err(why) => log::info!("[team home] an answer to an invite waits: {}", why),
         }
     }
     for held in &mut all {
@@ -673,6 +974,9 @@ async fn running(state: &Arc<AppState>, resources: &std::path::Path, secrets: &S
     RUNNING.lock().unwrap().push(app_id);
     Ok(installed)
 }
+
+/// How long a complete change waits for its last signer to place it.
+const PLACE_BY_ANYONE_AFTER_MS: u64 = 10 * 60 * 1000;
 
 /// A day, for the note a device writes on where the history stands.
 const HEAD_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -765,8 +1069,32 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         write(state, &current, &Piece::Head(teams::Head { team: held.team.clone(), number: record.state.number, head: record.state.head.clone(), signed })).await?;
         changed = true;
     }
+    // A person this identity invited gets the invite, with the history
+    // they need to read the team before they answer.
+    let mut invited = false;
+    for (proposal, signatures) in pieces.waiting(&record) {
+        let hash = proposal.hash();
+        let teams::Act::Add { member, kind: teams::Kind::Person, .. } = &proposal.act else { continue };
+        if proposal.by != me || record.state.member(member).is_some() || held.invited.contains(&hash) {
+            continue;
+        }
+        let Some(history) = History::of(&pieces, &record) else { continue };
+        let mail = json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": INVITE_KIND, "team": held.team, "proposal": proposal.to_value(), "signatures": signatures.iter().map(teams::Signature::to_value).collect::<Vec<_>>(), "history": history });
+        match crate::delivery::leave(member, mail.to_string().as_bytes()).await {
+            Ok(_) => {
+                held.invited.push(hash);
+                invited = true;
+            }
+            Err(why) => log::info!("[team home] an invite was not left in the mailbox (tried again next round): {}", why),
+        }
+    }
+    if invited {
+        keep_held(state, held).await?;
+        changed = true;
+    }
     // What this identity made goes to every other person in the team.
     if held.mine.contains(&current.generation) {
+        let history = History::of(&pieces, &record);
         let before = held.handed.len();
         for member in record.state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != me) {
             if held.handed.iter().any(|handed| handed.to == member.did && handed.generation == current.generation) {
@@ -774,7 +1102,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             }
             let at = crate::agreements::now_ms();
             let signed = sign_hand_over(state, me, &current, at)?;
-            match crate::delivery::leave(&member.did, &key_mail(crate::delivery::MAIL_FORMAT, &current, &signed)).await {
+            match crate::delivery::leave(&member.did, &key_mail(crate::delivery::MAIL_FORMAT, &current, &signed, history.as_ref())).await {
                 Ok(receipt) => held.handed.push(Handed { to: member.did.clone(), generation: current.generation, receipt, at }),
                 Err(why) => log::info!("[team home] a key was not left in the mailbox (tried again next round): {}", why),
             }
@@ -797,11 +1125,17 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
     let mut placed = false;
     for (proposal, signatures) in pieces.waiting(record) {
         let agreed: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
-        let last = signatures.iter().max_by_key(|signature| (signature.at, signature.signer.clone())).map(|signature| signature.signer.as_str());
-        if last != Some(me) || !at_state.progress(&proposal.act, &agreed).complete() {
+        // Among the people in the team who signed (someone joining signs
+        // too, and cannot reach the home): the last one places it. When
+        // that has not happened ten minutes on, anyone in the team does;
+        // the same change placed twice at one point is one change.
+        let now = crate::agreements::now_ms();
+        let last = signatures.iter().filter(|signature| at_state.person(&signature.signer).is_some()).max_by_key(|signature| (signature.at, signature.signer.clone()));
+        let newest = signatures.iter().map(|signature| signature.at).max().unwrap_or(now);
+        let mine_to_place = last.is_some_and(|signature| signature.signer == me) || newest.saturating_add(PLACE_BY_ANYONE_AFTER_MS) < now;
+        if !mine_to_place || !at_state.progress(&proposal.act, &agreed).complete() {
             continue;
         }
-        let now = crate::agreements::now_ms();
         let (hash, number) = (proposal.hash(), at_state.number + 1);
         let signed = sign_as(state, me, &teams::place_text(&at_state.team, &hash, &at_state.head, number, me, now), now)?;
         let entry = teams::Entry { proposal, signatures, previous: at_state.head.clone(), number, placed: signed };
@@ -890,6 +1224,7 @@ pub(crate) struct TeamOut {
     pub waiting: Option<String>,
     /// This identity is in the team, by the history held here.
     pub in_team: bool,
+    pub ended: bool,
     /// How many changes the history holds.
     pub number: u64,
     /// The generations of the home this identity made.
@@ -931,6 +1266,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             members: record.as_ref().map(|record| record.state.members.iter().map(|member| member.did.clone()).collect()).unwrap_or_default(),
             handed_to: held.handed.iter().filter(|handed| handed.generation == current.generation).map(|handed| handed.to.clone()).collect(),
             in_team: record.as_ref().is_ok_and(|record| record.state.person(&me).is_some()),
+            ended: record.as_ref().is_ok_and(|record| record.state.ended),
             number: record.as_ref().map(|record| record.state.number).unwrap_or(0),
             made: held.mine.clone(),
             heads: pieces.as_ref().map(|pieces| pieces.heads.len()).unwrap_or(0),
@@ -984,7 +1320,7 @@ mod tests {
         let by = format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw));
         let at = 1_799_000_000_000u64;
         let signed = teams::Signature { signer: by.clone(), at, device_key: None, certificate: None, signature: key.sign(hand_over_text(&s, &by, at).as_bytes()).to_bytes().to_vec() };
-        let mail: Value = serde_json::from_slice(&key_mail("flowsta.mail.v1", &s, &signed)).unwrap();
+        let mail: Value = serde_json::from_slice(&key_mail("flowsta.mail.v1", &s, &signed, None)).unwrap();
         let (got, got_signed) = read_key_mail(&mail).expect("the mail reads");
         assert_eq!((&got, &got_signed), (&s, &signed));
         assert_eq!(handed_over_by(&got, &got_signed, &flowsta_certificates::NoRecords), Some(by));
@@ -1130,5 +1466,46 @@ mod tests {
         assert_ne!(a.seed, Secrets::derived(&own, "team", 2, "another change").seed);
         assert_ne!(a.key, Secrets::derived(&own, "other team", 2, "the change").key);
         assert_ne!(hex::encode(B64.decode(&a.key).unwrap()), a.seed.trim_start_matches("flowsta-team-home-"), "the key is not the seed");
+    }
+
+    #[test]
+    fn an_invite_reads_only_for_the_person_it_adds_and_from_someone_in_the_team() {
+        let none = flowsta_certificates::NoRecords;
+        let mut pieces = group(&[1, 2]);
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let record = pieces.read(&team, &none).unwrap();
+        let add = |member: u8| teams::Act::Add { member: did(member), kind: teams::Kind::Person, role: "member".into(), answers_to: None, until: None };
+        let invite_by = |by: u8| {
+            let proposal = teams::Proposal { team: team.clone(), act: add(3), by: did(by), at: T0 + 5000, open_until: None, note: None, using: None, rests_on: None };
+            let signed = sign(by, &teams::sign_text(&team, &proposal.hash(), &did(by), T0 + 5001), T0 + 5001);
+            Invite { team: team.clone(), proposal: proposal.to_value(), signatures: vec![signed.to_value()], history: History::of(&pieces, &record).unwrap(), at: 0, answer: None, sent_to: Vec::new(), declined: false }
+        };
+        let invite = invite_by(1);
+        let (proposal, state) = invite.reads(&did(3), &none).expect("the invite reads");
+        assert_eq!((proposal.by, state.members.len()), (did(1), 2));
+        assert!(invite.reads(&did(4), &none).unwrap_err().contains("not an invite for this identity"));
+        assert!(invite_by(5).reads(&did(3), &none).unwrap_err().contains("not in the team"));
+        let mut unsigned = invite.clone();
+        unsigned.signatures.clear();
+        assert!(unsigned.reads(&did(3), &none).unwrap_err().contains("has not signed"));
+        // A signature lifted from another change does not stand in.
+        let mut lifted = invite.clone();
+        lifted.signatures = vec![sign(1, &teams::sign_text(&team, "another change", &did(1), T0 + 5001), T0 + 5001).to_value()];
+        assert!(lifted.reads(&did(3), &none).is_err());
+
+        // Once the join is in the history, the hand-over that carries that
+        // history is taken from the home's maker and from nobody else.
+        change(&mut pieces, add(3), 1, &[1, 3], 1);
+        let record = pieces.read(&team, &none).unwrap();
+        assert_eq!(record.state.members.len(), 3, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+        let history = History::of(&pieces, &record).unwrap();
+        let home = Secrets::new(&team, 1);
+        assert_eq!(joiner_maker(&history, &home, &did(3), &none), Some(did(1)));
+        assert_eq!(joiner_maker(&history, &home, &did(4), &none), None, "the history does not show this identity in the team");
+        assert_eq!(joiner_maker(&history, &Secrets::new(&team, 2), &did(3), &none), None, "the history gives no reason for a second home");
+        assert_eq!(joiner_maker(&history, &Secrets::new("another team", 1), &did(3), &none), None);
+        // A history cut short before the join does not show them in it.
+        let short = History { entries: Vec::new(), ..history };
+        assert_eq!(joiner_maker(&short, &home, &did(3), &none), None);
     }
 }

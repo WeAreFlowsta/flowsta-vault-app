@@ -2975,6 +2975,35 @@ async function runAgreementLeg() {
       record('B is never given the new home and reads nothing A wrote after the removal', laterB?.generation === 1 && laterB?.app_id === homeA.got?.app_id && laterB?.heads === 0, short(laterB));
       const tryB = await ag(b, { do: 'team-change', team, change: { act: 'leave' } });
       record('B can change nothing in the team any more', !tryB.ok && /not in this team/i.test(String(tryB.why)), `${tryB.why} ${short(tryB.data)}`);
+
+      // A invites B back. The invite reaches B through the mailbox with
+      // the history B needs to read the team; B's signature goes back the
+      // same way; A's Vault writes it into the home and places the change;
+      // then the new home's key, which B was never given, is handed over.
+      const invite = await ag(a, { do: 'team-change', team, change: { act: 'add', member: B.did, kind: 'person', role: 'member' } });
+      record('A invites B: the change waits for B\'s own signature', invite.ok && invite.data?.placed === false, `${invite.why} ${short(invite.data)}`);
+      const invitesOn = async (port) => ((await ag(port, { do: 'team-invites' })).data || []).find((i) => i.proposal === invite.data?.proposal);
+      const gotInvite = await until(async () => invitesOn(b), 300);
+      record('the invite reaches B\'s Vault, which reads who is in the team and who invites', gotInvite.ok && gotInvite.got?.state === 'waiting' && gotInvite.got?.by === A.did && gotInvite.got?.title === 'The two of us' && gotInvite.got?.members?.length === 1 && gotInvite.got?.role === 'member' && !gotInvite.got?.problem, `${gotInvite.secs} s ${short(gotInvite.got || (await ag(b, { do: 'team-invites' })).data)}`);
+      const accepted = gotInvite.ok ? await ag(b, { do: 'team-accept', proposal: invite.data.proposal }) : { ok: false, why: 'never arrived' };
+      record('B accepts: its signature is left for the team', accepted.ok && (await invitesOn(b))?.answer_sent_to?.includes(A.did), `${accepted.why} ${short(await invitesOn(b))}`);
+      const backA = await until(async () => { const t = await teamOn(a); return t?.number === 2 && t.members?.length === 2 && t.handed_to?.includes(B.did) ? t : null; }, 300);
+      record('A\'s Vault takes the answer, places the join in the history and hands B the new home\'s key', backA.ok && backA.got?.generation === 2 && backA.got?.changes?.length === 0, `${backA.secs} s ${short(backA.got || await teamOn(a))}`);
+      const backB = await until(async () => { const t = await teamOn(b); return t?.generation === 2 && t.in_team && t.number === 2 ? t : null; }, 600);
+      record('B takes the key from the home\'s maker, joins the new home and is in the team again', backB.ok && backB.got?.members?.length === 2 && backB.got?.app_id === movedA.got?.app_id, `${backB.secs} s ${short(backB.got || await teamOn(b))}`);
+
+      // A change that takes everyone: ending the group. A proposes and
+      // signs; B signs in its own Vault, which completes and places it.
+      if (backA.ok && backB.ok) {
+        const ending = await ag(a, { do: 'team-change', team, change: { act: 'end_team' } });
+        record('A proposes to end the group: it waits for B', ending.ok && ending.data?.placed === false, `${ending.why} ${short(ending.data)}`);
+        const seenB = await until(async () => { const t = await teamOn(b); return t?.changes?.find((c) => c.proposal === ending.data?.proposal) || null; }, 600);
+        record('B\'s Vault shows the change waiting, 1 of 2 signed, B still to sign', seenB.ok && seenB.got?.act === 'end_team' && seenB.got?.have === 1 && seenB.got?.needed === 2 && seenB.got?.could_sign?.includes(B.did), `${seenB.secs} s ${short(seenB.got)}`);
+        const signedB = seenB.ok ? await ag(b, { do: 'team-sign', team, proposal: ending.data.proposal }) : { ok: false, why: 'never arrived' };
+        record('B signs it, which completes it, and B\'s Vault places it in the history', signedB.ok && signedB.data?.placed === true, `${signedB.why} ${short(signedB.data)}`);
+        const endedA = await until(async () => { const t = await teamOn(a); return t?.ended && t.number === 3 ? t : null; }, 600);
+        record('both Vaults read that the group has ended', endedA.ok && (await teamOn(b))?.ended === true, `${endedA.secs} s ${short(endedA.got || await teamOn(a))}`);
+      }
     }
   }
 

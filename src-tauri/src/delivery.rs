@@ -87,7 +87,7 @@ pub(crate) fn read_mail(plain: &[u8]) -> Mail {
     if value.get("mail").and_then(Value::as_str) != Some(MAIL_FORMAT) {
         return if value.get("mail").is_some() { Mail::Later } else { Mail::Junk };
     }
-    if value.get("kind").and_then(Value::as_str) == Some(crate::team_home::MAIL_KIND) {
+    if value.get("kind").and_then(Value::as_str).is_some_and(crate::team_home::is_team_mail) {
         return Mail::TeamKey(value);
     }
     match (value.get("kind").and_then(Value::as_str), value.get("file").and_then(Value::as_str)) {
@@ -707,7 +707,7 @@ mod tests {
     #[test]
     fn mail_is_an_agreement_something_for_a_later_vault_or_junk() {
         assert_eq!(read_mail(&agreement_mail("the file")), Mail::Agreement("the file".into()));
-        assert_eq!(read_mail(br#"{"mail":"flowsta.mail.v1","kind":"team-invite","x":1}"#), Mail::Later);
+        assert_eq!(read_mail(br#"{"mail":"flowsta.mail.v1","kind":"something-later","x":1}"#), Mail::Later);
         assert_eq!(read_mail(br#"{"mail":"flowsta.mail.v2","kind":"agreement","file":"x"}"#), Mail::Later);
         assert_eq!(read_mail(br#"{"mail":"flowsta.mail.v1","kind":"agreement"}"#), Mail::Junk);
         assert_eq!(read_mail(br#"{"kind":"agreement","file":"x"}"#), Mail::Junk);
