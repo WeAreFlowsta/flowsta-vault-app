@@ -3014,11 +3014,26 @@ async function runAgreementLeg() {
       record('A cannot open its own invite', !own.ok && /sent yourself/i.test(own.why), own.why);
       const teamEmailed = await emailedLink(address);
       record('the email\'s own link carries a second part the sender\'s Vault never sees', (() => { const [mine, theirs] = [(sentRow?.link || '').split('#')[1], (teamEmailed || '').split('#')[1] || '']; return !!mine && theirs.startsWith(`${mine}.`) && theirs.length >= mine.length + 17; })(), `${short(teamEmailed)} against ${short(sentRow?.link)}`);
+      // A's Vault is locked when B opens the link. Locked, it holds nothing
+      // of A's identity: only the invite's own key, the change that key
+      // was certified for, and the team's history. It names B in the
+      // change and sends B the invite.
+      const teamInvitesB = async () => (await ag(b, { do: 'team-invites' })).data || [];
+      const hadInvites = (await teamInvitesB()).map((i) => i.proposal);
+      await round(a);
+      const lockedT = await vaultFetch(a, '/dev/lock', { method: 'POST', body: {} });
       const openedB = await ag(b, { do: 'email-invite-open', link: teamEmailed || sentRow?.link });
       const notYet = await vaultFetch(b, '/dev/username', { method: 'POST', body: { api_url: API, username: unameB } });
       record('a link emailed to another address confirms nothing of B\'s own', notYet.status !== 200 && /verify your email/i.test(notYet.data?.description || ''), `${notYet.status} ${notYet.data?.description || ''}`);
       record('B opens the link in its Vault: its answer is left for A', openedB.ok && openedB.data?.answered === true && openedB.data?.from === A.did, `${openedB.why} ${short(openedB.data)}`);
+      const tT = Date.now();
+      let early = null;
+      while (Date.now() - tT < 240000 && !early) { await round(b); early = (await teamInvitesB()).find((i) => i.by === A.did && i.team === team && !hadInvites.includes(i.proposal)) || null; if (!early) await new Promise((r) => setTimeout(r, 5000)); }
+      record('with A\'s Vault locked, the invite reaches B\'s Vault, signed for A with the invite\'s own key', lockedT.status === 200 && early?.state === 'waiting' && early?.roles?.join() === 'member' && !early?.problem, `lock ${lockedT.status} ${Math.round((Date.now() - tT) / 1000)} s ${short(early || await teamInvitesB())}`);
+      const unlockedT = await vaultFetch(a, '/dev/unlock', { method: 'POST', body: {} });
+      record('A unlocks again, the team invite waiting', unlockedT.status === 200 && await waitConductorReady(a, 180), `${unlockedT.status}`);
       const answered = await until(async () => { const r = await sentOn(); return r?.proposal ? r : null; }, 300);
+      record('unlocked, A\'s Vault proposes the very change B was sent: one invite, not two', answered.ok && answered.got?.proposal === early?.proposal, `A ${short(answered.got?.proposal)} B ${short(early?.proposal)}`);
       record('A\'s Vault takes the answer: whoever opened the link is the person invited, and the change that adds them is proposed', answered.ok && answered.got?.answered_by === B.did && answered.got?.state === 'opened', `${answered.secs} s ${short(answered.got || await sentOn())}`);
       // An agreement by email: A's draft holds a place open for someone it
       // knows only by an address. Whoever opens the link is named in that
@@ -3082,6 +3097,10 @@ async function runAgreementLeg() {
       const invitesOn = async (port) => ((await ag(port, { do: 'team-invites' })).data || []).find((i) => i.proposal === invite.data?.proposal);
       const gotInvite = await until(async () => invitesOn(b), 300);
       record('the invite reaches B\'s Vault, which reads who is in the team and who invites', gotInvite.ok && gotInvite.got?.state === 'waiting' && gotInvite.got?.by === A.did && gotInvite.got?.title === 'The two of us' && gotInvite.got?.members?.length === 1 && gotInvite.got?.roles?.join() === 'member' && !gotInvite.got?.problem, `${gotInvite.secs} s ${short(gotInvite.got || (await ag(b, { do: 'team-invites' })).data)}`);
+      await round(a);
+      await round(b);
+      const newInvites = (await teamInvitesB()).filter((i) => !hadInvites.includes(i.proposal));
+      record('A\'s own copy of the invite, sent once unlocked, adds nothing at B: still one', newInvites.length === 1, short(newInvites.map((i) => i.proposal)));
       const accepted = gotInvite.ok ? await ag(b, { do: 'team-accept', proposal: invite.data.proposal }) : { ok: false, why: 'never arrived' };
       record('B accepts: its signature is left for the team', accepted.ok && (await invitesOn(b))?.answer_sent_to?.includes(A.did), `${accepted.why} ${short(await invitesOn(b))}`);
       const backA = await until(async () => { const t = await teamOn(a); return t?.number === 2 && t.members?.length === 2 && t.handed_to?.includes(B.did) ? t : null; }, 300);

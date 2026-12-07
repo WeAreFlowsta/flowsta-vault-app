@@ -205,9 +205,8 @@ impl Invite {
         if state.person(&proposal.by).is_none() {
             return Err("The invite is from someone who is not in the team.".into());
         }
-        let hash = proposal.hash();
         let theirs = self.signatures.iter().filter_map(|signature| teams::Signature::from_value(signature).ok()).find(|signature| signature.signer == proposal.by).ok_or("Whoever invites has not signed the invite.")?;
-        theirs.holds(&teams::sign_text(&state.team, &hash, &theirs.signer, theirs.at), records)?;
+        theirs.holds_on(&proposal, records)?;
         Ok((proposal, state))
     }
 }
@@ -1182,19 +1181,37 @@ async fn open_team(state: &Arc<AppState>, team: &str) -> Result<(String, Held, S
 /// library writes it (`{"act": "remove", "member": ...}`). Gives the
 /// proposal's hash and whether it is in the history.
 pub(crate) async fn propose(state: &Arc<AppState>, team: &str, change: Value, note: Option<String>) -> Result<(String, bool), String> {
-    let (me, _, current, _, record) = open_team(state, team).await?;
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let mut value = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": change, "by": me, "at": crate::agreements::now_ms() });
     if let Some(note) = note.filter(|note| !note.trim().is_empty()) {
         value["note"] = json!(note);
     }
-    let proposal = teams::Proposal::from_value(&value)?;
+    propose_as_written(state, team, &value).await
+}
+
+/// Proposes a change written earlier, word for word, so it has the hash
+/// it had then: an invite by email fixes its change when it is sent.
+pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value: &Value) -> Result<(String, bool), String> {
+    let (me, _, current, pieces, record) = open_team(state, team).await?;
+    let proposal = teams::Proposal::from_value(value)?;
+    if proposal.by != me || proposal.team != team {
+        return Err("That change was written by someone else, or for another team.".into());
+    }
     if record.state.ended {
         return Err("The team has ended.".into());
     }
     let hash = proposal.hash();
-    write(state, &current, &Piece::Proposal(proposal)).await?;
+    if !pieces.proposals.iter().any(|have| have.hash() == hash) {
+        write(state, &current, &Piece::Proposal(proposal)).await?;
+    }
     let placed = sign_change(state, team, &hash).await?;
     Ok((hash, placed))
+}
+
+/// The team's history as mail carries it, as this Vault reads it now.
+pub(crate) async fn history_for(state: &Arc<AppState>, team: &str) -> Option<History> {
+    let (_, _, _, pieces, record) = open_team(state, team).await.ok()?;
+    History::of(&pieces, &record)
 }
 
 /// Signs a proposed change as this identity. True when that completed it
