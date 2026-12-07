@@ -882,7 +882,7 @@ pub(crate) struct InviteOut {
     pub team: String,
     pub title: String,
     pub by: String,
-    pub role: String,
+    pub roles: Vec<String>,
     pub members: Vec<String>,
     /// "waiting", "accepted" or "declined".
     pub state: &'static str,
@@ -898,16 +898,16 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
         .into_iter()
         .map(|(invite, _)| {
             let read = invite.reads(&me, &flowsta_certificates::NoRecords);
-            let role = match read.as_ref().map(|(proposal, _)| &proposal.act) {
-                Ok(teams::Act::Add { role, .. }) => role.clone(),
-                _ => String::new(),
+            let roles = match read.as_ref().map(|(proposal, _)| &proposal.act) {
+                Ok(teams::Act::Add { roles, .. }) => roles.clone(),
+                _ => Vec::new(),
             };
             InviteOut {
                 proposal: invite_hash(&invite).unwrap_or_default(),
                 team: invite.team.clone(),
                 title: read.as_ref().map(|(_, team)| team.rules.title.clone()).unwrap_or_default(),
                 by: read.as_ref().map(|(proposal, _)| proposal.by.clone()).unwrap_or_default(),
-                role,
+                roles,
                 members: read.as_ref().map(|(_, team)| team.members.iter().map(|member| member.did.clone()).collect()).unwrap_or_default(),
                 state: if invite.answer.is_some() { "accepted" } else if invite.declined { "declined" } else { "waiting" },
                 answer_sent_to: invite.sent_to.clone(),
@@ -1474,7 +1474,7 @@ mod tests {
         let mut pieces = group(&[1, 2]);
         let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
         let record = pieces.read(&team, &none).unwrap();
-        let add = |member: u8| teams::Act::Add { member: did(member), kind: teams::Kind::Person, role: "member".into(), answers_to: None, until: None };
+        let add = |member: u8| teams::Act::Add { member: did(member), kind: teams::Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: None };
         let invite_by = |by: u8| {
             let proposal = teams::Proposal { team: team.clone(), act: add(3), by: did(by), at: T0 + 5000, open_until: None, note: None, using: None, rests_on: None };
             let signed = sign(by, &teams::sign_text(&team, &proposal.hash(), &did(by), T0 + 5001), T0 + 5001);

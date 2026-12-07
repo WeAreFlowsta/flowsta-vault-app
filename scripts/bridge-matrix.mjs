@@ -2980,11 +2980,11 @@ async function runAgreementLeg() {
       // the history B needs to read the team; B's signature goes back the
       // same way; A's Vault writes it into the home and places the change;
       // then the new home's key, which B was never given, is handed over.
-      const invite = await ag(a, { do: 'team-change', team, change: { act: 'add', member: B.did, kind: 'person', role: 'member' } });
+      const invite = await ag(a, { do: 'team-change', team, change: { act: 'add', member: B.did, kind: 'person', roles: ['member'] } });
       record('A invites B: the change waits for B\'s own signature', invite.ok && invite.data?.placed === false, `${invite.why} ${short(invite.data)}`);
       const invitesOn = async (port) => ((await ag(port, { do: 'team-invites' })).data || []).find((i) => i.proposal === invite.data?.proposal);
       const gotInvite = await until(async () => invitesOn(b), 300);
-      record('the invite reaches B\'s Vault, which reads who is in the team and who invites', gotInvite.ok && gotInvite.got?.state === 'waiting' && gotInvite.got?.by === A.did && gotInvite.got?.title === 'The two of us' && gotInvite.got?.members?.length === 1 && gotInvite.got?.role === 'member' && !gotInvite.got?.problem, `${gotInvite.secs} s ${short(gotInvite.got || (await ag(b, { do: 'team-invites' })).data)}`);
+      record('the invite reaches B\'s Vault, which reads who is in the team and who invites', gotInvite.ok && gotInvite.got?.state === 'waiting' && gotInvite.got?.by === A.did && gotInvite.got?.title === 'The two of us' && gotInvite.got?.members?.length === 1 && gotInvite.got?.roles?.join() === 'member' && !gotInvite.got?.problem, `${gotInvite.secs} s ${short(gotInvite.got || (await ag(b, { do: 'team-invites' })).data)}`);
       const accepted = gotInvite.ok ? await ag(b, { do: 'team-accept', proposal: invite.data.proposal }) : { ok: false, why: 'never arrived' };
       record('B accepts: its signature is left for the team', accepted.ok && (await invitesOn(b))?.answer_sent_to?.includes(A.did), `${accepted.why} ${short(await invitesOn(b))}`);
       const backA = await until(async () => { const t = await teamOn(a); return t?.number === 2 && t.members?.length === 2 && t.handed_to?.includes(B.did) ? t : null; }, 300);
