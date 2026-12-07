@@ -3,6 +3,8 @@
 # SKIP_BUILD=1), start two FRESH test instances (md-c / md-d) under a session
 # bus, run `bridge-matrix.mjs --phase=devices` against them, stop them.
 # Usage: scripts/matrix-devices.sh [log dir]   (MATRIX_PHASE=bulk runs the bulk leg on the same pair)
+# VAULT_TEST_HOLD_V17=1 MATRIX_PHASE=v17-devices: the pair moves to signing
+# v1.7 at different times (the instances inherit the hold).
 # Needs the installed Vault CLOSED: a test instance exits at once otherwise
 # (the single-instance plugin hands off to it, exit 0, empty data dir).
 # The first instance takes 27777 then, the second 27778.

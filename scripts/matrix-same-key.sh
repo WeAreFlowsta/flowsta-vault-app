@@ -7,6 +7,10 @@
 # the other, gives it a key of its own, and checks both then sync. A throwaway identity each run; the web-era fixture is
 # never used. Usage: scripts/matrix-same-key.sh [log dir]. Needs the installed
 # Vault CLOSED and the test binary built (scripts/build-test-binary.sh).
+# The move to signing v1.7 around the own key:
+#   VAULT_TEST_HOLD_V17=1 VAULT_MATRIX_SAME_KEY_V17=1 scripts/matrix-same-key.sh [log dir]
+# Both sign on v1.6 as the identity's key; the first takes a key of its own
+# and then moves to v1.7, the other moves to v1.7 and then takes its key.
 set -u
 cd "$(dirname "$0")/.."
 LOGS="${1:-/tmp/vault-matrix-same-key-$$}"; mkdir -p "$LOGS"

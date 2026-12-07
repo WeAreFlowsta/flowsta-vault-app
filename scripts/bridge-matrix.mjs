@@ -26,6 +26,9 @@
  *       one identity, the epoch, claims, reset -> restore -> email. Same two fresh instances
  *       as --phase=create (VAULT_MATRIX_PORT required, VAULT_MATRIX_RESTORE_PORT optional).
  *   node scripts/bridge-matrix.mjs --phase=devices   # 1.6.0: one identity on two devices
+ *   node scripts/bridge-matrix.mjs --phase=v17-devices # 2.0: one identity on two devices that move to signing
+ *       v1.7 at different times; each lists every signature once throughout. Two FRESH instances
+ *       started with VAULT_TEST_HOLD_V17=1 (VAULT_TEST_HOLD_V17=1 MATRIX_PHASE=v17-devices scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=agreement # 2.0: two throwaway staging identities send, sign, decline,
  *       withdraw, block, link, save and prove agreements through the real mailbox, and reach the end of
  *       the month's signatures (MATRIX_PHASE=agreement scripts/matrix-devices.sh). It calls the staging
@@ -2119,6 +2122,13 @@ async function sameKeyLeg() {
   // v1.6, so its signature is one the DNA cannot carry as a copy and the
   // device signs again with its own key after the change (board V11).
   if (process.env.VAULT_MATRIX_SAME_KEY_V16) record('A: its signing writes go to v1.6 before it signs', await until(async () => (await op(a, { op: 'v16-release' })).switched === true, 600));
+  // VAULT_MATRIX_SAME_KEY_V17=1 (instances started with VAULT_TEST_HOLD_V17=1):
+  // the move to signing v1.7 is held, so both sign on v1.6 as the identity's
+  // key. The first to take a key of its own does it BEFORE its move to v1.7,
+  // the other AFTER its move.
+  const V17 = !!process.env.VAULT_MATRIX_SAME_KEY_V17;
+  const signingLines = async (port) => op(port, { op: 'signing-lines' });
+  if (V17) record('A: writes on signing v1.6 with the move to v1.7 held', (await until(async () => (await signingLines(a)).v16 === true, 900, 10_000)) && (await signingLines(a)).v17 === false, JSON.stringify(await signingLines(a)));
   const signA1 = await signOn(a, 'A, alone');
   record('A: signs a file while it is the only install', signA1.ok, signA1.detail);
   const wroteA1 = await op(a, { op: 'write', text: 'from A, alone' });
@@ -2131,6 +2141,7 @@ async function sameKeyLeg() {
   if (legacy.status !== 200) return;
   record('B: conductor and cells ready', (await waitConductorReady(b, 300)) && (await waitCellsReady(b, 300)) >= 0);
   const stB = await op(b, { op: 'status' });
+  if (V17) record('B: writes on signing v1.6 with the move to v1.7 held', (await until(async () => (await signingLines(b)).v16 === true, 900, 10_000)) && (await signingLines(b)).v17 === false, JSON.stringify(await signingLines(b)));
   record('B: runs as the same key, with none of its own', stB.own_conductor_key === false && !!stB.agent_pub_key && stB.agent_pub_key === stA.agent_pub_key, JSON.stringify({ own: stB.own_conductor_key, a: stA.agent_pub_key, b: stB.agent_pub_key }));
   const before = compare(await chains(a), await chains(b));
   console.log(`  seen, as B came up: ${JSON.stringify(before)}`);
@@ -2190,6 +2201,12 @@ async function sameKeyLeg() {
   // Instances held on signing v1.5 (VAULT_TEST_HOLD_V16) move to v1.6 now, as
   // an updated Vault does by itself: the copies are read from there.
   await op(x, { op: 'v16-release' });
+  // Its move to v1.7 comes after its own key: it carries what it now holds
+  // under that key.
+  if (V17) {
+    const tv = Date.now();
+    record(`${nx}: took its own key first, then moves to signing v1.7`, await until(async () => (await op(x, { op: 'v17-release' })).switched === true, 1200, 10_000), `${Math.round((Date.now() - tv) / 1000)} s ${JSON.stringify(await signingLines(x))}`);
+  }
   // The first carry waits for the new conductor's first network reads (minutes, cold).
   const t2 = Date.now();
   record(`${nx}: nothing is left to carry`, await until(async () => (await sameKey(x)).status?.carrying === false, 900), `${Math.round((Date.now() - t2) / 1000)} s; ${JSON.stringify((await sameKey(x)).status)}`);
@@ -2212,6 +2229,13 @@ async function sameKeyLeg() {
   // a private record, and it is asked to take a key of its own too.
   const t3 = Date.now();
   record(`${ny}: is told by ${nx} and asks for the same step`, await until(async () => { const st = (await sameKey(y)).status; return st?.elsewhere === true && st?.told_by_other === true; }, 900, 10_000), `${Math.round((Date.now() - t3) / 1000)} s; ${JSON.stringify((await sameKey(y)).status)}`);
+  // The other way round: this one moves to v1.7 while it still runs as the
+  // identity's key, and takes a key of its own after.
+  if (V17) {
+    const tv = Date.now();
+    record(`${ny}: moves to signing v1.7 first, still as the identity's key`, await until(async () => (await op(y, { op: 'v17-release' })).switched === true, 1200, 10_000), `${Math.round((Date.now() - tv) / 1000)} s ${JSON.stringify(await signingLines(y))}`);
+    record(`${ny}: lists both signatures after its move`, await until(async () => { const l = await signaturesOn(y); return l.includes(signA1.hash) && l.includes(signB.hash); }, 600), JSON.stringify(await signaturesOn(y)));
+  }
   const t4 = Date.now();
   const ownY = await askOwnKey(y);
   record(`${ny}: is given a key of its own`, typeof ownY.carried === 'number' && ownY.carried > 0, `${JSON.stringify(ownY).slice(0, 240)} in ${Math.round((Date.now() - t4) / 1000)} s`);
@@ -2234,6 +2258,14 @@ async function sameKeyLeg() {
   record(`${nx}: still lists both signatures with both changed`, await until(async () => { const l = await signaturesOn(x); return l.includes(signA1.hash) && l.includes(signB.hash); }, 600), JSON.stringify(await signaturesOn(x)));
   record('neither asks for anything more', (await sameKey(x)).status?.elsewhere === false && (await sameKey(y)).status?.elsewhere === false, JSON.stringify({ x: (await sameKey(x)).status, y: (await sameKey(y)).status }));
   record(`${nx}: no longer says another install runs as its key`, (await sameKey(x)).status?.elsewhere === false, JSON.stringify(await sameKey(x)));
+  if (V17) {
+    // Whichever order each took, every signature is one row on each.
+    const rowsOf = async (port) => { const l = await signaturesOn(port); return [signA1.hash, signB.hash].map((h) => l.filter((x) => x === h).length); };
+    record('both write on signing v1.7', (await signingLines(x)).writes_on === '1.7' && (await signingLines(y)).writes_on === '1.7', JSON.stringify({ x: await signingLines(x), y: await signingLines(y) }));
+    record('each lists each signature exactly once', await until(async () => [...(await rowsOf(x)), ...(await rowsOf(y))].every((n) => n === 1), 600, 15_000), JSON.stringify({ x: await rowsOf(x), y: await rowsOf(y) }));
+    await new Promise((r) => setTimeout(r, 180_000));
+    record('and still exactly once 3 minutes on', [...(await rowsOf(x)), ...(await rowsOf(y))].every((n) => n === 1), JSON.stringify({ x: await rowsOf(x), y: await rowsOf(y) }));
+  }
   const full = { a: await chains(a), b: await chains(b) };
   if (process.env.VAULT_MATRIX_SAME_KEY_OUT) (await import('node:fs')).writeFileSync(process.env.VAULT_MATRIX_SAME_KEY_OUT, JSON.stringify(full, null, 1));
 }
@@ -2919,6 +2951,111 @@ async function runAgreementLeg() {
   record('a refused signature counts nothing', end[0]?.used === limit && end[1]?.used === limit, short(end));
 }
 
+// ── Signing v1.7 with two devices (--phase=v17-devices) ──────────────────
+// One identity on two devices that move to signing v1.7 at different
+// times. Both instances start with VAULT_TEST_HOLD_V17=1 (debug builds
+// only), so each writes on v1.6 until the leg lets it go. Held true all the
+// way: each device lists every signature of the identity exactly once,
+// whichever of the two networks it was written on and whichever each
+// device writes on at that moment.
+async function signingMoveDevicesLeg() {
+  console.log('\n── Signing v1.7: two devices of one identity, moving at different times');
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b) throw new Error('--phase=v17-devices needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances started with VAULT_TEST_HOLD_V17=1)');
+  let testKey = process.env.VAULT_MATRIX_TEST_KEY || '';
+  if (!testKey) { try { testKey = (await import('node:fs')).readFileSync(`${process.env.HOME}/.config/flowsta/staging-test-key`, 'utf8').trim(); } catch { /* none */ } }
+  if (!testKey) { record('the staging test key is on this machine', false); return; }
+  const op = async (port, body) => (await vaultFetch(port, '/dev/devices', { method: 'POST', body })).data || {};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (fn, secs, every = 5000) => { const end = Date.now() + secs * 1000; while (Date.now() < end) { try { if (await fn()) return true; } catch { /* not yet */ } await sleep(every); } return false; };
+  const signOn = async (port, fileHash) => {
+    const sub = await vaultFetch(port, '/sign-document', { method: 'POST', body: { ...signBody(fileHash), job: true } });
+    if (sub.status !== 200 || !sub.data?.job_id) return { stage: 'failed', error: `${sub.status} ${JSON.stringify(sub.data)}` };
+    let last = {};
+    await until(async () => { last = (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {}; return last.stage === 'done' || last.stage === 'failed'; }, 360, 2000);
+    return last;
+  };
+  const sigsOn = async (port) => ((await vaultFetch(port, '/signatures')).data?.signatures) || [];
+  const lines = async (port) => op(port, { op: 'signing-lines' });
+  // How many rows each device lists for each file: 1 everywhere is the rule.
+  const counts = async (port, hashes) => { const list = await sigsOn(port); return hashes.map((h) => list.filter((x) => x.file_hash === h).length); };
+  const once = async (port, hashes) => (await counts(port, hashes)).every((n) => n === 1);
+  const both = async (hashes) => `A ${JSON.stringify(await counts(a, hashes))} B ${JSON.stringify(await counts(b, hashes))}`;
+  // Stays true for a while: a copy arriving late must not add a row.
+  const steady = async (hashes, secs) => {
+    const end = Date.now() + secs * 1000;
+    while (Date.now() < end) {
+      for (const [name, port] of [['A', a], ['B', b]]) { const c = await counts(port, hashes); if (!c.every((n) => n === 1)) return { ok: false, detail: `${name} ${JSON.stringify(c)} after ${Math.round(secs - (end - Date.now()) / 1000)} s` }; }
+      await sleep(20_000);
+    }
+    return { ok: true, detail: `${secs} s` };
+  };
+
+  for (const port of [a, b]) {
+    const st = await vaultFetch(port, '/status');
+    if (st.data?.initialized !== false) { record(`v1.7 devices leg skipped - the instance on ${port} already holds an identity`, false); return; }
+  }
+  const [pwA, pwB] = [`Matrix-v17-a-${randomHash().slice(0, 10)}!`, `Matrix-v17-b-${randomHash().slice(0, 10)}!`];
+  const [h1, h2, h3, h4, h5] = [randomHash(), randomHash(), randomHash(), randomHash(), randomHash()];
+
+  // 1. One identity on two devices, both writing on v1.6.
+  const created = await vaultFetch(a, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwA, email: `matrix-v17-${Date.now()}@example.com`, display_name: 'Matrix v17' } });
+  record('A: identity created', created.status === 200 && !!created.data?.phrase, `${created.status} ${created.data?.description || ''}`);
+  if (created.status !== 200) return;
+  record('A: conductor and cells ready', (await waitConductorReady(a, 240)) && (await waitCellsReady(a, 300)) >= 0);
+  const stA = await op(a, { op: 'status' });
+  const code = (await op(b, { op: 'pair-begin', password: pwB })).code;
+  const claim = await op(a, { op: 'pair-claim', code: code || '' });
+  record('B: asks to join with a code and A names it', !!claim.intro?.install_id, JSON.stringify(claim).slice(0, 200));
+  record('A: approves', (await op(a, { op: 'pair-approve' })).approved === true);
+  record('B: holds the identity, its conductor ready', (await until(async () => (await op(b, { op: 'status' })).unlocked === true, 90)) && (await until(async () => (await op(b, { op: 'status' })).conductor?.status === 'ready', 240)));
+  const stB = await op(b, { op: 'status' });
+  record('B: the same identity, a conductor key of its own', stB.agent_pub_key === stA.agent_pub_key && stB.own_conductor_key === true, JSON.stringify({ a: stA.agent_pub_key, b: stB.agent_pub_key, own: stB.own_conductor_key }));
+  const onV16 = await until(async () => (await lines(a)).v16 === true && (await lines(b)).v16 === true, 900, 10_000);
+  const [la, lb] = [await lines(a), await lines(b)];
+  record('both write on signing v1.6, and the move to v1.7 is held', onV16 && la.writes_on === '1.6' && lb.writes_on === '1.6', JSON.stringify({ a: la, b: lb }));
+  if (la.v17 || lb.v17) { record('the instances were started with VAULT_TEST_HOLD_V17=1', false, 'a device already writes on v1.7'); return; }
+
+  // 2. Each signs on v1.6; each lists both.
+  const s1 = await signOn(a, h1);
+  const s2 = await signOn(b, h2);
+  record('A and B each sign a file on v1.6', s1.stage === 'done' && s2.stage === 'done', `${JSON.stringify(s1).slice(0, 160)} ${JSON.stringify(s2).slice(0, 160)}`);
+  record('each lists both signatures once', await until(async () => (await once(a, [h1, h2])) && (await once(b, [h1, h2])), 600), await both([h1, h2]));
+
+  // 3. A moves. B has not.
+  const t3 = Date.now();
+  record('A: let go, it carries what it wrote and its writes go to v1.7', await until(async () => (await op(a, { op: 'v17-release' })).switched === true, 900, 10_000), `${Math.round((Date.now() - t3) / 1000)} s ${JSON.stringify(await lines(a))}`);
+  record('B: still writes on v1.6', (await lines(b)).writes_on === '1.6', JSON.stringify(await lines(b)));
+  record('one moved, one not: each still lists both signatures once', await until(async () => (await once(a, [h1, h2])) && (await once(b, [h1, h2])), 600), await both([h1, h2]));
+  const held3 = await steady([h1, h2], 180);
+  record('and it stays so while the copies spread (3 min)', held3.ok, held3.detail);
+
+  // 4. New signatures on each side of the move. A paid plan for the month,
+  // through the staging test door: the free plan's two are used.
+  const plan = await fetch(`${API}/api/v1/test/plan`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-flowsta-test-key': testKey }, body: JSON.stringify({ agent_pub_key: created.data?.agent_pub_key || stA.agent_pub_key, tier: 'premium' }) });
+  record('the test door puts the identity on a paid plan for the rest of the run', plan.status === 200, `${plan.status} ${JSON.stringify(await plan.json().catch(() => null))}`);
+  for (const port of [a, b]) await vaultFetch(port, '/dev/agreement', { method: 'POST', body: { do: 'quota' } });
+  const s3 = await signOn(a, h3);
+  record('A: signs a file on v1.7', s3.stage === 'done', JSON.stringify(s3).slice(0, 200));
+  const onA3 = (await sigsOn(a)).find((x) => x.file_hash === h3);
+  record('A: lists it as written on v1.7', /^flowsta_signing_v1_7/.test(String(onA3?.signing_app_id ?? '')), String(onA3?.signing_app_id));
+  record('B, still on v1.6, lists what A signed on v1.7, once', await until(async () => once(b, [h1, h2, h3]), 900), await both([h1, h2, h3]));
+  const s4 = await signOn(b, h4);
+  record('B: signs a file on v1.6 after A moved', s4.stage === 'done', JSON.stringify(s4).slice(0, 200));
+  record('A, on v1.7, lists what B signed on v1.6, once', await until(async () => once(a, [h1, h2, h3, h4]), 900), await both([h1, h2, h3, h4]));
+
+  // 5. B moves too.
+  const t5 = Date.now();
+  record('B: let go, it carries what it wrote and its writes go to v1.7', await until(async () => (await op(b, { op: 'v17-release' })).switched === true, 900, 10_000), `${Math.round((Date.now() - t5) / 1000)} s ${JSON.stringify(await lines(b))}`);
+  record('both moved: each lists all four signatures once', await until(async () => (await once(a, [h1, h2, h3, h4])) && (await once(b, [h1, h2, h3, h4])), 900), await both([h1, h2, h3, h4]));
+  const s5 = await signOn(b, h5);
+  record('B: signs a file on v1.7', s5.stage === 'done', JSON.stringify(s5).slice(0, 200));
+  record('A lists it once', await until(async () => once(a, [h1, h2, h3, h4, h5]), 900), await both([h1, h2, h3, h4, h5]));
+  const held5 = await steady([h1, h2, h3, h4, h5], 180);
+  record('and every signature stays listed once on both (3 min)', held5.ok, held5.detail);
+}
+
 // ── Restart leg (--phase=restart) ────────────────────────────────────────
 // Two synced devices; one is locked and unlocked (its conductor stops and
 // starts, as after an update), then the other writes a record: how long
@@ -3420,6 +3557,14 @@ async function hardeningLeg() {
     await bulkMoveLeg(PHASE);
     const passedM = results.filter((r) => r.ok).length;
     console.log(`\nRESULT: ${passedM}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
+    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === 'v17-devices') {
+    await askForRateLimitExemption();
+    await signingMoveDevicesLeg();
+    const passedV = results.filter((r) => r.ok).length;
+    console.log(`\nRESULT: ${passedV}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
     if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
