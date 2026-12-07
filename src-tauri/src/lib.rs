@@ -7,6 +7,7 @@ mod agreements;
 mod allowance;
 mod words;
 mod delivery;
+mod team_home;
 mod seals;
 mod certificate;
 mod commands;

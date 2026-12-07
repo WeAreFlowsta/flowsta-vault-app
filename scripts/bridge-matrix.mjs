@@ -2128,7 +2128,7 @@ async function sameKeyLeg() {
   // the other AFTER its move.
   const V17 = !!process.env.VAULT_MATRIX_SAME_KEY_V17;
   const signingLines = async (port) => op(port, { op: 'signing-lines' });
-  if (V17) record('A: writes on signing v1.6 with the move to v1.7 held', (await until(async () => (await signingLines(a)).v16 === true, 900, 10_000)) && (await signingLines(a)).v17 === false, JSON.stringify(await signingLines(a)));
+  if (V17) record('A: writes on signing v1.6 with the move to v1.7 held', (await until(async () => (await op(a, { op: 'v16-release' })).switched === true, 900, 10_000)) && (await signingLines(a)).v17 === false, JSON.stringify(await signingLines(a)));
   const signA1 = await signOn(a, 'A, alone');
   record('A: signs a file while it is the only install', signA1.ok, signA1.detail);
   const wroteA1 = await op(a, { op: 'write', text: 'from A, alone' });
@@ -2141,7 +2141,7 @@ async function sameKeyLeg() {
   if (legacy.status !== 200) return;
   record('B: conductor and cells ready', (await waitConductorReady(b, 300)) && (await waitCellsReady(b, 300)) >= 0);
   const stB = await op(b, { op: 'status' });
-  if (V17) record('B: writes on signing v1.6 with the move to v1.7 held', (await until(async () => (await signingLines(b)).v16 === true, 900, 10_000)) && (await signingLines(b)).v17 === false, JSON.stringify(await signingLines(b)));
+  if (V17) record('B: writes on signing v1.6 with the move to v1.7 held', (await until(async () => (await op(b, { op: 'v16-release' })).switched === true, 900, 10_000)) && (await signingLines(b)).v17 === false, JSON.stringify(await signingLines(b)));
   record('B: runs as the same key, with none of its own', stB.own_conductor_key === false && !!stB.agent_pub_key && stB.agent_pub_key === stA.agent_pub_key, JSON.stringify({ own: stB.own_conductor_key, a: stA.agent_pub_key, b: stB.agent_pub_key }));
   const before = compare(await chains(a), await chains(b));
   console.log(`  seen, as B came up: ${JSON.stringify(before)}`);
@@ -3012,7 +3012,10 @@ async function signingMoveDevicesLeg() {
   record('B: holds the identity, its conductor ready', (await until(async () => (await op(b, { op: 'status' })).unlocked === true, 90)) && (await until(async () => (await op(b, { op: 'status' })).conductor?.status === 'ready', 240)));
   const stB = await op(b, { op: 'status' });
   record('B: the same identity, a conductor key of its own', stB.agent_pub_key === stA.agent_pub_key && stB.own_conductor_key === true, JSON.stringify({ a: stA.agent_pub_key, b: stB.agent_pub_key, own: stB.own_conductor_key }));
-  const onV16 = await until(async () => (await lines(a)).v16 === true && (await lines(b)).v16 === true, 900, 10_000);
+  // A current build goes straight to v1.7 from whichever DNA it writes on;
+  // the pass to v1.6 runs only when a test asks. Asked here, so the leg
+  // covers the move from v1.6, the DNA every Vault 1.8 writes on.
+  const onV16 = await until(async () => (await op(a, { op: 'v16-release' })).switched === true && (await op(b, { op: 'v16-release' })).switched === true, 900, 10_000);
   const [la, lb] = [await lines(a), await lines(b)];
   record('both write on signing v1.6, and the move to v1.7 is held', onV16 && la.writes_on === '1.6' && lb.writes_on === '1.6', JSON.stringify({ a: la, b: lb }));
   if (la.v17 || lb.v17) { record('the instances were started with VAULT_TEST_HOLD_V17=1', false, 'a device already writes on v1.7'); return; }

@@ -1,0 +1,441 @@
+//! A team's home: one small private network per team, run by its members'
+//! Vaults.
+//!
+//! The home is the private-data bundle under the team's own network seed.
+//! Whoever holds the seed can join it, so the seed is the door, and every
+//! record in it is sealed with the team key before it is written. What a
+//! record holds is one of the team library's signed statements (the
+//! founding agreement and its signatures, a proposed change, a signature
+//! on one, a placed change, a daily head), so a record written by someone
+//! who should not write is either unreadable or refused by the library's
+//! own check: the home itself decides nothing.
+//!
+//! A removal is ignored at once by the library, and then the home moves to
+//! a new seed and key that the removed person never receives. Each
+//! generation of the seed and key has a number; a record says which one it
+//! was written with, and the old home keeps one pointer to the new one,
+//! sealed with the new key.
+//!
+//! This file holds what needs no conductor: the secrets, the mail that
+//! hands them to a member, the record a person's own devices share them
+//! through, the pieces a home holds, and reading a home's pieces into the
+//! team's history.
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use flowsta_teams as teams;
+use lair_keystore_api::dependencies::sodoken;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// The format of a piece in a home.
+pub(crate) const PIECE_FORMAT: &str = "flowsta.team-home.v1";
+/// The kind of mail that hands a home's seed and key to a member.
+pub(crate) const MAIL_KIND: &str = "team-key";
+/// The entry type a person's own devices share a team's secrets through.
+pub(crate) const SECRETS_ENTRY: &str = "team_secrets";
+
+const NONCE_BYTES: usize = 24;
+const MAC_BYTES: usize = 16;
+
+/// What opens one generation of a team's home.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub(crate) struct Secrets {
+    /// The team: the hash of its founding agreement.
+    pub team: String,
+    /// 1 for the home the team was founded in; one more after each move.
+    pub generation: u32,
+    /// The home's network seed.
+    pub seed: String,
+    /// The team key, base64.
+    pub key: String,
+}
+
+// Never printed: a log line with a seed or a key in it would hand the home over.
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Secrets {{ team: {}, generation: {} }}", self.team, self.generation)
+    }
+}
+
+impl Secrets {
+    /// A new seed and key for a team, from the system's random source.
+    pub(crate) fn new(team: &str, generation: u32) -> Secrets {
+        use rand::RngCore;
+        let (mut seed, mut key) = ([0u8; 32], [0u8; 32]);
+        rand::thread_rng().fill_bytes(&mut seed);
+        rand::thread_rng().fill_bytes(&mut key);
+        Secrets { team: team.to_string(), generation, seed: format!("flowsta-team-home-{}", hex::encode(seed)), key: B64.encode(key) }
+    }
+
+    pub(crate) fn key_bytes(&self) -> Option<[u8; 32]> {
+        B64.decode(&self.key).ok()?.try_into().ok()
+    }
+
+    /// Holds a team, a generation, a seed and a key of the right length.
+    pub(crate) fn holds(&self) -> bool {
+        !self.team.is_empty() && self.team.len() <= 200 && self.generation >= 1 && self.seed.len() >= 32 && self.seed.len() <= 200 && self.key_bytes().is_some()
+    }
+
+    /// The home's app on the conductor: one per team and generation.
+    pub(crate) fn app_id(&self) -> String {
+        let short: String = self.team.chars().filter(|c| c.is_ascii_alphanumeric()).rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
+        format!("team_home_{}_g{}", short, self.generation)
+    }
+}
+
+/// The label of what a member signs when handing a home's secrets over.
+pub(crate) const HAND_OVER_LABEL: &str = "flowsta-team-key:v1:";
+
+/// What whoever hands secrets over signs: the team, the generation, and
+/// the fingerprints of the seed and the key. Mail carries no sender, so
+/// without this anyone could mail a member a seed and key of their own
+/// and have the member write the team's content into a network they read.
+pub(crate) fn hand_over_text(secrets: &Secrets, by: &str, at: u64) -> String {
+    use sha2::{Digest, Sha256};
+    let print = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
+    format!("{HAND_OVER_LABEL}{}:{}:{}:{}:{}:{}", secrets.team, secrets.generation, print(secrets.seed.as_bytes()), print(secrets.key.as_bytes()), by, at)
+}
+
+/// The plain text sealed to a member's identity key and left in the
+/// mailbox: the secrets of one generation of the home, signed by the
+/// member handing them over.
+pub(crate) fn key_mail(mail_format: &str, secrets: &Secrets, signed: &teams::Signature) -> Vec<u8> {
+    json!({ "mail": mail_format, "kind": MAIL_KIND, "team": secrets.team, "generation": secrets.generation, "seed": secrets.seed, "key": secrets.key, "signed": signed.to_value() }).to_string().into_bytes()
+}
+
+/// The secrets a piece of mail hands over and who signed for them, if it
+/// is that kind and whole. The signature is NOT checked here: see
+/// [`handed_over_by`].
+pub(crate) fn read_key_mail(value: &Value) -> Option<(Secrets, teams::Signature)> {
+    if value.get("kind").and_then(Value::as_str) != Some(MAIL_KIND) {
+        return None;
+    }
+    let secrets = Secrets {
+        team: value.get("team")?.as_str()?.to_string(),
+        generation: u32::try_from(value.get("generation")?.as_u64()?).ok()?,
+        seed: value.get("seed")?.as_str()?.to_string(),
+        key: value.get("key")?.as_str()?.to_string(),
+    };
+    let signed = teams::Signature::from_value(value.get("signed")?).ok()?;
+    secrets.holds().then_some((secrets, signed))
+}
+
+/// Who handed these secrets over, when their signature on them holds.
+/// The caller then asks the team's history whether that person is in the
+/// team: a removed member's hand-over is not taken.
+pub(crate) fn handed_over_by(secrets: &Secrets, signed: &teams::Signature, records: &impl flowsta_certificates::Records) -> Option<String> {
+    signed.holds(&hand_over_text(secrets, &signed.signer, signed.at), records).ok().map(|_| signed.signer.clone())
+}
+
+/// What a person holds of one team, in their private data: every
+/// generation of the home's secrets they were given. A new device of
+/// theirs reads it from there and needs no teammate.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub(crate) struct Held {
+    pub team: String,
+    /// Oldest first.
+    pub generations: Vec<Secrets>,
+}
+
+impl Held {
+    /// The home to write to: the newest generation.
+    pub(crate) fn current(&self) -> Option<&Secrets> {
+        self.generations.iter().max_by_key(|s| s.generation)
+    }
+
+    /// Takes secrets in. True when they were not held already. Secrets for
+    /// a generation already held never replace it: the first word stands,
+    /// so mail arriving later cannot point a member at another network.
+    pub(crate) fn take(&mut self, secrets: Secrets) -> bool {
+        if secrets.team != self.team || !secrets.holds() || self.generations.iter().any(|s| s.generation == secrets.generation) {
+            return false;
+        }
+        self.generations.push(secrets);
+        self.generations.sort_by_key(|s| s.generation);
+        true
+    }
+}
+
+/// One thing a home holds.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Piece {
+    /// The founding agreement.
+    Founding(Value),
+    /// A signed record on the founding agreement (made, sign).
+    FoundingSigned(Value),
+    /// A change someone proposes.
+    Proposal(teams::Proposal),
+    /// A signature on a proposal, by its hash.
+    Signature { proposal: String, signature: teams::Signature },
+    /// A change placed in the history.
+    Entry(teams::Entry),
+    /// A member's device saying where the history stands.
+    Head(teams::Head),
+    /// Left in the old home when the team moves: the next generation's
+    /// secrets. Sealed with the NEW key, so only who was given it reads it.
+    Moved(Secrets),
+}
+
+fn head_value(head: &teams::Head) -> Value {
+    json!({ "team": head.team, "number": head.number, "head": head.head, "signed": head.signed.to_value() })
+}
+
+fn head_of(value: &Value) -> Option<teams::Head> {
+    Some(teams::Head {
+        team: value.get("team")?.as_str()?.to_string(),
+        number: value.get("number")?.as_u64()?,
+        head: value.get("head")?.as_str()?.to_string(),
+        signed: teams::Signature::from_value(value.get("signed")?).ok()?,
+    })
+}
+
+impl Piece {
+    fn to_value(&self, generation: u32) -> Value {
+        let (kind, body) = match self {
+            Piece::Founding(document) => ("founding", document.clone()),
+            Piece::FoundingSigned(record) => ("founding-signed", record.clone()),
+            Piece::Proposal(proposal) => ("proposal", proposal.to_value()),
+            Piece::Signature { proposal, signature } => ("signature", json!({ "proposal": proposal, "signature": signature.to_value() })),
+            Piece::Entry(entry) => ("entry", entry.to_value()),
+            Piece::Head(head) => ("head", head_value(head)),
+            Piece::Moved(next) => ("moved", serde_json::to_value(next).unwrap_or(Value::Null)),
+        };
+        json!({ "home": PIECE_FORMAT, "generation": generation, "piece": kind, "body": body })
+    }
+
+    /// A piece read back. `None` for anything that is not one: a kind a
+    /// later Vault writes, or a body that does not read.
+    fn from_value(value: &Value) -> Option<Piece> {
+        if value.get("home").and_then(Value::as_str) != Some(PIECE_FORMAT) {
+            return None;
+        }
+        let body = value.get("body")?;
+        Some(match value.get("piece")?.as_str()? {
+            "founding" => Piece::Founding(body.clone()),
+            "founding-signed" => Piece::FoundingSigned(body.clone()),
+            "proposal" => Piece::Proposal(teams::Proposal::from_value(body).ok()?),
+            "signature" => Piece::Signature { proposal: body.get("proposal")?.as_str()?.to_string(), signature: teams::Signature::from_value(body.get("signature")?).ok()? },
+            "entry" => Piece::Entry(teams::Entry::from_value(body).ok()?),
+            "head" => Piece::Head(head_of(body)?),
+            "moved" => {
+                let next: Secrets = serde_json::from_value(body.clone()).ok()?;
+                next.holds().then_some(Piece::Moved(next))?
+            }
+            _ => return None,
+        })
+    }
+
+    /// Seals a piece with the key of the generation it is written in.
+    /// Gives (cipher, nonce) as the private-data cell stores them.
+    pub(crate) fn seal(&self, with: &Secrets) -> Result<(Vec<u8>, [u8; NONCE_BYTES]), String> {
+        let key = with.key_bytes().ok_or("This team's key does not read.")?;
+        let plain = self.to_value(with.generation).to_string().into_bytes();
+        let mut nonce = [0u8; NONCE_BYTES];
+        sodoken::random::randombytes_buf(&mut nonce).map_err(|e| e.to_string())?;
+        let mut cipher = vec![0u8; plain.len() + MAC_BYTES];
+        sodoken::secretbox::xsalsa_easy(&mut cipher, &nonce, &plain, &key).map_err(|e| e.to_string())?;
+        Ok((cipher, nonce))
+    }
+
+    /// Opens a record of a home with the key of one generation. `None`
+    /// when the key does not open it or it is not a piece: a record
+    /// written by someone without the key is not told from noise.
+    pub(crate) fn open(cipher: &[u8], nonce: &[u8; NONCE_BYTES], with: &Secrets) -> Option<Piece> {
+        let key = with.key_bytes()?;
+        if cipher.len() < MAC_BYTES {
+            return None;
+        }
+        let mut plain = vec![0u8; cipher.len() - MAC_BYTES];
+        sodoken::secretbox::xsalsa_open_easy(&mut plain, cipher, nonce, &key).ok()?;
+        Piece::from_value(&serde_json::from_slice(&plain).ok()?)
+    }
+}
+
+/// Everything read out of a home, before the library places it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Pieces {
+    pub founding: Option<Value>,
+    pub founding_signed: Vec<Value>,
+    pub proposals: Vec<teams::Proposal>,
+    /// (proposal hash, signature).
+    pub signatures: Vec<(String, teams::Signature)>,
+    pub entries: Vec<teams::Entry>,
+    pub heads: Vec<teams::Head>,
+    pub moved: Option<Secrets>,
+}
+
+impl Pieces {
+    /// Gathers pieces in any order. The same piece held twice (two devices
+    /// wrote it, or it arrived twice) is one.
+    pub(crate) fn gather(pieces: impl IntoIterator<Item = Piece>) -> Pieces {
+        let mut out = Pieces::default();
+        for piece in pieces {
+            match piece {
+                // The team is the hash of its founding agreement: a second
+                // document in the home is not this team's and is left out
+                // by `read`, which checks the hash against the secrets'.
+                Piece::Founding(document) => {
+                    if out.founding.is_none() {
+                        out.founding = Some(document);
+                    }
+                }
+                Piece::FoundingSigned(record) => {
+                    if !out.founding_signed.contains(&record) {
+                        out.founding_signed.push(record);
+                    }
+                }
+                Piece::Proposal(proposal) => {
+                    if !out.proposals.contains(&proposal) {
+                        out.proposals.push(proposal);
+                    }
+                }
+                Piece::Signature { proposal, signature } => {
+                    if !out.signatures.iter().any(|(p, s)| *p == proposal && *s == signature) {
+                        out.signatures.push((proposal, signature));
+                    }
+                }
+                Piece::Entry(entry) => {
+                    if !out.entries.contains(&entry) {
+                        out.entries.push(entry);
+                    }
+                }
+                Piece::Head(head) => {
+                    if !out.heads.contains(&head) {
+                        out.heads.push(head);
+                    }
+                }
+                Piece::Moved(next) => {
+                    if out.moved.as_ref().is_none_or(|have| next.generation > have.generation) {
+                        out.moved = Some(next);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The team's history as the library reads it: who is in the team now,
+    /// what was applied and what was set aside. `team` is the team these
+    /// secrets are for; a home whose founding agreement is another one is
+    /// refused.
+    pub(crate) fn read(&self, team: &str, records: &impl flowsta_certificates::Records) -> Result<teams::Record, String> {
+        let document = self.founding.as_ref().ok_or("This team's founding agreement has not arrived yet.")?;
+        let record = teams::read(document, &self.founding_signed, &self.entries, &self.heads, records, &|_| None)?;
+        if record.state.team != team {
+            return Err("This home holds another team's founding agreement.".into());
+        }
+        Ok(record)
+    }
+
+    /// The changes proposed and not yet in the history, each with the
+    /// signatures gathered for it so far.
+    pub(crate) fn waiting(&self, record: &teams::Record) -> Vec<(teams::Proposal, Vec<teams::Signature>)> {
+        let placed: Vec<String> = self.entries.iter().map(|entry| entry.proposal.hash()).collect();
+        let _ = record;
+        self.proposals
+            .iter()
+            .filter(|proposal| !placed.contains(&proposal.hash()))
+            .map(|proposal| {
+                let hash = proposal.hash();
+                (proposal.clone(), self.signatures.iter().filter(|(of, _)| *of == hash).map(|(_, signature)| signature.clone()).collect())
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secrets(generation: u32) -> Secrets {
+        Secrets::new("sha256-0123456789abcdef0123456789abcdef", generation)
+    }
+
+    #[test]
+    fn secrets_are_new_each_time_and_name_one_app_per_generation() {
+        let (a, b) = (secrets(1), secrets(1));
+        assert!(a.holds() && b.holds());
+        assert_ne!(a.seed, b.seed);
+        assert_ne!(a.key, b.key);
+        assert_eq!(a.app_id(), "team_home_cdef0123456789abcdef_g1");
+        assert_eq!(secrets(2).app_id(), "team_home_cdef0123456789abcdef_g2");
+        assert!(!format!("{:?}", a).contains(&a.seed) && !format!("{:?}", a).contains(&a.key), "never printed");
+        assert!(!Secrets { key: "short".into(), ..a.clone() }.holds());
+        assert!(!Secrets { generation: 0, ..a }.holds());
+    }
+
+    #[test]
+    fn the_mail_hands_over_the_secrets_signed_and_a_changed_one_does_not_hold() {
+        use ed25519_dalek::Signer;
+        let s = secrets(3);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let mut raw = vec![0x84, 0x20, 0x24];
+        raw.extend_from_slice(&key.verifying_key().to_bytes());
+        raw.extend_from_slice(&[0; 4]);
+        let by = format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw));
+        let at = 1_799_000_000_000u64;
+        let signed = teams::Signature { signer: by.clone(), at, device_key: None, certificate: None, signature: key.sign(hand_over_text(&s, &by, at).as_bytes()).to_bytes().to_vec() };
+        let mail: Value = serde_json::from_slice(&key_mail("flowsta.mail.v1", &s, &signed)).unwrap();
+        let (got, got_signed) = read_key_mail(&mail).expect("the mail reads");
+        assert_eq!((&got, &got_signed), (&s, &signed));
+        assert_eq!(handed_over_by(&got, &got_signed, &flowsta_certificates::NoRecords), Some(by));
+        // Another seed under the same signature: nobody handed that over.
+        let swapped = Secrets { seed: secrets(3).seed, ..s.clone() };
+        assert_eq!(handed_over_by(&swapped, &signed, &flowsta_certificates::NoRecords), None);
+        assert_eq!(handed_over_by(&Secrets { generation: 4, ..s.clone() }, &signed, &flowsta_certificates::NoRecords), None);
+        assert_eq!(read_key_mail(&json!({ "mail": "flowsta.mail.v1", "kind": "agreement", "file": "{}" })), None);
+        let mut broken = mail.clone();
+        broken["key"] = json!("not a key");
+        assert_eq!(read_key_mail(&broken), None);
+        broken = mail;
+        broken.as_object_mut().unwrap().remove("signed");
+        assert_eq!(read_key_mail(&broken), None, "secrets nobody signed for are not mail of this kind");
+    }
+
+    #[test]
+    fn a_person_holds_every_generation_and_the_first_word_for_one_stands() {
+        let (one, two) = (secrets(1), secrets(2));
+        let mut held = Held { team: one.team.clone(), generations: Vec::new() };
+        assert!(held.take(two.clone()));
+        assert!(held.take(one.clone()));
+        assert_eq!(held.generations.iter().map(|s| s.generation).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(held.current(), Some(&two));
+        assert!(!held.take(secrets(2)), "other secrets for a generation already held are not taken");
+        assert_eq!(held.current(), Some(&two));
+        assert!(!held.take(Secrets::new("another team", 3)));
+    }
+
+    #[test]
+    fn a_piece_opens_only_with_its_generations_key() {
+        let (one, two) = (secrets(1), secrets(2));
+        let piece = Piece::Founding(json!({ "format": "flowsta.agreement.v1", "title": "Acme" }));
+        let (cipher, nonce) = piece.seal(&one).unwrap();
+        assert_eq!(Piece::open(&cipher, &nonce, &one), Some(piece));
+        assert_eq!(Piece::open(&cipher, &nonce, &two), None);
+        let mut bent = cipher.clone();
+        bent[0] ^= 1;
+        assert_eq!(Piece::open(&bent, &nonce, &one), None);
+        // The pointer left in the old home is sealed with the new key.
+        let pointer = Piece::Moved(two.clone());
+        let (cipher, nonce) = pointer.seal(&two).unwrap();
+        assert_eq!(Piece::open(&cipher, &nonce, &one), None, "the old key does not read where the team went");
+        assert_eq!(Piece::open(&cipher, &nonce, &two), Some(pointer));
+    }
+
+    #[test]
+    fn pieces_gather_in_any_order_and_once_each() {
+        let founding = Piece::Founding(json!({ "title": "Acme" }));
+        let signed = Piece::FoundingSigned(json!({ "act": "sign", "signer": "did:flowsta:uA" }));
+        let (two, three) = (secrets(2), secrets(3));
+        let got = Pieces::gather([Piece::Moved(three.clone()), signed.clone(), founding.clone(), signed, Piece::Moved(two), founding]);
+        assert_eq!(got.founding, Some(json!({ "title": "Acme" })));
+        assert_eq!(got.founding_signed.len(), 1);
+        assert_eq!(got.moved, Some(three), "the furthest move is where the team is");
+        // A home with no founding agreement yet says so; nothing is guessed.
+        let empty = Pieces::default();
+        assert!(empty.read("t", &flowsta_certificates::NoRecords).unwrap_err().contains("has not arrived yet"));
+        // A record that is not a piece is nothing.
+        assert_eq!(Piece::from_value(&json!({ "home": PIECE_FORMAT, "generation": 1, "piece": "something later", "body": {} })), None);
+        assert_eq!(Piece::from_value(&json!({ "home": "other", "piece": "founding", "body": {} })), None);
+    }
+}
