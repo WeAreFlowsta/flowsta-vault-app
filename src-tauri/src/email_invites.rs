@@ -61,6 +61,14 @@ pub(crate) struct Sent {
     /// the private record, so every device of the sender can read the answer.
     #[serde(default)]
     pub key: Option<String>,
+    /// For an agreement: the document as it goes out, fixed when the
+    /// invite was sent, with the invited person's place still open.
+    #[serde(default)]
+    pub prepared: Option<Value>,
+    /// The certificate that lets the invite's key name that person and
+    /// make the agreement, while this Vault is locked.
+    #[serde(default)]
+    pub grant: Option<Value>,
 }
 
 /// A link this identity opened, as the receiver keeps it.
@@ -262,7 +270,7 @@ fn address_reads(email: &str) -> Result<String, String> {
 }
 
 /// Asks Flowsta to email one invite. Gives the code the link carries.
-async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, email: &str, note: &str) -> Result<(String, u64, String), String> {
+async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, email: &str, note: &str, k: &str) -> Result<(String, u64), String> {
     let title = &one_line(title);
     let username = crate::agreements::my_username(state).ok_or("Inviting by email needs a username, so the email can say who you are. Choose one in your Vault first.")?;
     let mut raw = [0u8; 32];
@@ -271,8 +279,7 @@ async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, em
     let identity = B64.encode(flowsta_agreements::did_key(me).ok_or("no identity")?);
     let device = B64.encode(crate::device_registry::device_public().ok_or("Unlock your Vault first.")?);
     let at = crate::agreements::now_ms();
-    let (seed, k) = new_invite_key();
-    let link_part = fragment(me, &code, kind, title, &k);
+    let link_part = fragment(me, &code, kind, title, k);
     let mut over = vec![address_hash(email), code.clone()];
     over.extend(signed_parts(kind, title, note, &username, &username, &link_part));
     let (_, signature) = crate::device_registry::sign_as_device(crate::delivery::collect_message("invite-email", &identity, &device, at, &over).as_bytes()).ok_or("Unlock your Vault first.")?;
@@ -294,7 +301,7 @@ async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, em
             other => format!("The invite was not sent ({other})."),
         });
     }
-    Ok((code, at, seed))
+    Ok((code, at))
 }
 
 /// Invites someone to a team by their email address. Gives the code.
@@ -309,8 +316,9 @@ pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &st
         return Err("An invite to this address is already waiting.".into());
     }
     let note = note.map(|note| note.trim().to_string()).unwrap_or_default();
-    let (code, at, key) = send_email(state, &me, "team", &title, &email, &note).await?;
-    keep_sent(state, &Sent { code: code.clone(), email, kind: "team".into(), team: Some(team.to_string()), agreement: None, roles, name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key) }).await?;
+    let (key, k) = new_invite_key();
+    let (code, at) = send_email(state, &me, "team", &title, &email, &note, &k).await?;
+    keep_sent(state, &Sent { code: code.clone(), email, kind: "team".into(), team: Some(team.to_string()), agreement: None, roles, name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key), prepared: None, grant: None }).await?;
     Ok(code)
 }
 
@@ -356,8 +364,9 @@ pub(crate) async fn invite_to_agreement(state: &Arc<AppState>, key: &str, role: 
     }
     let title = draft.document.get("title").and_then(Value::as_str).unwrap_or("An agreement").to_string();
     let note = note.map(|note| note.trim().to_string()).unwrap_or_default();
-    let (code, at, key) = send_email(state, &me, "agreement", &title, &email, &note).await?;
-    keep_sent(state, &Sent { code: code.clone(), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role.to_string()], name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key) }).await?;
+    let (key, k) = new_invite_key();
+    let (code, at) = send_email(state, &me, "agreement", &title, &email, &note, &k).await?;
+    keep_sent(state, &Sent { code: code.clone(), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role.to_string()], name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key), prepared: None, grant: None }).await?;
     Ok(code)
 }
 
@@ -399,7 +408,7 @@ pub(crate) async fn note_for_agreement(state: &Arc<AppState>, key: &str, email: 
     let mut raw = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
     let title = draft.document.get("title").and_then(Value::as_str).unwrap_or("An agreement").to_string();
-    keep_sent(state, &Sent { code: B64URL.encode(raw), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role], name: title, note: String::new(), at: crate::agreements::now_ms(), state: "to_send".into(), answered_by: None, proposal: None, problem: None, key: None }).await
+    keep_sent(state, &Sent { code: B64URL.encode(raw), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role], name: title, note: String::new(), at: crate::agreements::now_ms(), state: "to_send".into(), answered_by: None, proposal: None, problem: None, key: None, prepared: None, grant: None }).await
 }
 
 /// Emails every address noted on a draft. Gives how many were sent. From
@@ -414,9 +423,20 @@ pub(crate) async fn send_noted(state: &Arc<AppState>, key: &str, note: Option<St
     let title = draft.document.get("title").and_then(Value::as_str).unwrap_or("An agreement").to_string();
     let note = note.map(|note| note.trim().to_string()).unwrap_or_default();
     let mut sent_now = 0;
-    for (noted, hash) in sent_all(state).await?.into_iter().filter(|(sent, _)| sent.agreement.as_deref() == Some(key) && sent.state == "to_send") {
-        let (code, at, key) = send_email(state, &me, "agreement", &title, &noted.email, &note).await?;
-        keep_sent(state, &Sent { code, at, state: "sent".into(), name: title.clone(), note: note.clone(), key: Some(key), ..noted }).await?;
+    let to_send: Vec<(Sent, String)> = sent_all(state).await?.into_iter().filter(|(sent, _)| sent.agreement.as_deref() == Some(key) && sent.state == "to_send").collect();
+    // One invited place: the agreement is fixed now, and the invite's key
+    // certified for it, so a locked Vault can finish it. With more than
+    // one, each answer is taken once this Vault is unlocked.
+    let alone = to_send.len() == 1 && !waits_on_invites(state, key).await?;
+    let (cache, reserved) = crate::allowance::now(state, &me).await?;
+    for (noted, hash) in to_send {
+        let (seed, k) = new_invite_key();
+        let role = noted.roles.first().cloned().unwrap_or_default();
+        let prepared = if alone { prepared_document(&draft.document, &role, &me, crate::agreements::now_ms(), cache.as_ref(), reserved) } else { None };
+        let grant = prepared.as_ref().and_then(|document| grant_for(state, &me, &k, document)).and_then(|certificate| serde_json::to_value(certificate).ok());
+        let (code, at) = send_email(state, &me, "agreement", &title, &noted.email, &note, &k).await?;
+        let prepared = if grant.is_some() { prepared } else { None };
+        keep_sent(state, &Sent { code, at, state: "sent".into(), name: title.clone(), note: note.clone(), key: Some(seed), prepared, grant, ..noted }).await?;
         crate::sealed::sealed_delete_inner(state, &hash).await?;
         sent_now += 1;
     }
@@ -431,7 +451,10 @@ pub(crate) async fn take_back(state: &Arc<AppState>, key: &str) -> Result<usize,
         // Best effort: without it the link still opens, and its answer finds no invite waiting.
         let _ = crate::delivery::post_mail("invite/decline", json!({ "code": sent.code })).await;
         sent.state = "to_send".into();
+        sent.prepared = None;
+        sent.grant = None;
         keep_sent(state, &sent).await?;
+        LOCKED.lock().unwrap().retain(|held| held.code != sent.code);
         taken += 1;
     }
     Ok(taken)
@@ -483,6 +506,132 @@ pub async fn agreement_email_send(key: String, note: Option<String>, state: taur
 #[tauri::command]
 pub async fn agreement_email_take_back(key: String, state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
     take_back(&state, &key).await
+}
+
+/// An identity nobody holds, standing in the invited place while the
+/// cover is worked out for the agreement as it will be once someone is named.
+fn placeholder_did() -> String {
+    let mut raw = vec![0x84, 0x20, 0x24];
+    raw.extend_from_slice(&Sha256::digest(b"flowsta-invite-placeholder"));
+    raw.extend_from_slice(&[0; 4]);
+    format!("did:flowsta:u{}", B64URL.encode(raw))
+}
+
+/// The draft as it will go out, with everything but the invited person
+/// fixed now: who made it, when, until when it can be signed, its cover.
+/// Their place reads "Invited by email". None when the draft holds more
+/// than that one invited place, or does not pass the check.
+pub(crate) fn prepared_document(draft: &Value, role: &str, me: &str, now: u64, cache: Option<&crate::quota_cache::QuotaCache>, reserved: u32) -> Option<Value> {
+    let stand_in = placeholder_did();
+    let named = with_party(draft, role, &stand_in)?;
+    let covered = crate::agreements::with_cover(&named, me, now, cache, reserved).ok()?;
+    let (mut document, _) = crate::agreements::final_document(&covered, me, now).ok()?;
+    let scope = flowsta_agreements::invite_scope(&document, &stand_in)?;
+    let place = document.get_mut("blocks")?.as_array_mut()?.iter_mut().find(|block| block.get("block").and_then(Value::as_str) == Some("parties"))?.get_mut("roles")?.get_mut(role)?.as_array_mut()?.iter_mut().find(|party| party.as_str() == Some(stand_in.as_str()))?;
+    *place = json!({ "open": flowsta_agreements::INVITED_PLACE });
+    (flowsta_agreements::invite_scope_as_it_stands(&document) == scope).then_some(document)
+}
+
+/// The identity certifies the invite's key for that one document, and
+/// this device approves it, as it would a new device.
+fn grant_for(state: &Arc<AppState>, me: &str, k: &str, prepared: &Value) -> Option<flowsta_certificates::DeviceCertificate> {
+    use flowsta_certificates::{Approval, Capability, DeviceCertificate};
+    let seed = crate::delivery::identity_seed(state)?;
+    let identity = flowsta_agreements::did_key(me)?;
+    if flowsta_certificates::public_key(&seed) != identity {
+        return None;
+    }
+    let key: [u8; 32] = B64URL.decode(k).ok()?.try_into().ok()?;
+    let mut certificate = DeviceCertificate::issue(&seed, key, &flowsta_agreements::invite_scope_as_it_stands(prepared), &[Capability::Invite], crate::agreements::now_ms());
+    if let Some(own) = crate::certificate::held(state).filter(|own| own.grants(Capability::Approve)) {
+        let (_, signature) = crate::device_registry::sign_as_device(certificate.statement().as_bytes())?;
+        certificate.approval = Some(Box::new(Approval { certificate: own, signature }));
+    }
+    Some(certificate)
+}
+
+/// What a locked Vault holds of an invite it can finish: the invite's own
+/// key and what that key was certified for. Nothing of the identity.
+#[derive(Clone)]
+struct LockedInvite {
+    code: String,
+    seed: [u8; 32],
+    role: String,
+    maker: String,
+    prepared: Value,
+    grant: flowsta_certificates::DeviceCertificate,
+}
+
+/// Held in memory while the Vault runs, across a lock. Replaced at every
+/// unlocked round by what the identity then unlocked has waiting.
+static LOCKED: std::sync::Mutex<Vec<LockedInvite>> = std::sync::Mutex::new(Vec::new());
+
+fn hold_for_lock(me: &str, waiting: &[Sent]) {
+    let held = waiting
+        .iter()
+        .filter_map(|sent| {
+            Some(LockedInvite {
+                code: sent.code.clone(),
+                seed: seed_of(sent)?,
+                role: sent.roles.first()?.clone(),
+                maker: me.to_string(),
+                prepared: sent.prepared.clone()?,
+                grant: serde_json::from_value(sent.grant.clone()?).ok()?,
+            })
+        })
+        .collect();
+    *LOCKED.lock().unwrap() = held;
+}
+
+/// The agreement made by an invite's key, for whoever answered: the
+/// document with them named, and its "made" record. Checked here as their
+/// Vault will check it.
+fn made_by_invite(held: &LockedInvite, who: &str, now: u64) -> Result<(Value, Value), String> {
+    use ed25519_dalek::Signer;
+    let document = with_party(&held.prepared, &held.role, who).ok_or("They are already a party, or the place is gone.")?;
+    let agreement = flowsta_agreements::check(&document).map_err(|problems| problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" "))?;
+    let key = ed25519_dalek::SigningKey::from_bytes(&held.seed);
+    let mut made = flowsta_agreements::Signed { act: flowsta_agreements::Act::Made, party: held.maker.clone(), signer: held.maker.clone(), at: now, username: None, stated_name: None, note: None, covered: false, device_key: Some(key.verifying_key().to_bytes()), certificate: Some(held.grant.clone()), signature: Vec::new() };
+    made.signature = key.sign(made.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+    let made = made.to_value();
+    flowsta_agreements::check_signed(&agreement, &made, &flowsta_certificates::NoRecords)?;
+    Ok((document, made))
+}
+
+/// A locked Vault's minute: an invite someone has opened is finished with
+/// the invite's own key and sent to them. Gives how many were sent.
+pub(crate) async fn locked_round() -> usize {
+    let held: Vec<LockedInvite> = LOCKED.lock().unwrap().clone();
+    if held.is_empty() {
+        return 0;
+    }
+    let Ok(status) = crate::delivery::post_mail("invite/status", json!({ "codes": held.iter().map(|held| held.code.clone()).collect::<Vec<_>>() })).await else { return 0 };
+    let mut sent = 0;
+    for row in status.get("invites").and_then(Value::as_array).into_iter().flatten() {
+        let Some(invite) = row.get("code").and_then(Value::as_str).and_then(|code| held.iter().find(|held| held.code == code)) else { continue };
+        if row.get("state").and_then(Value::as_str) != Some("sent") {
+            LOCKED.lock().unwrap().retain(|held| held.code != invite.code);
+            continue;
+        }
+        let Some((code, who)) = row.get("answer").and_then(Value::as_str).and_then(|body| opened_answer(&invite.seed, body)).and_then(|mail| answer_of(&mail, &flowsta_certificates::NoRecords)) else { continue };
+        if code != invite.code || who == invite.maker {
+            continue;
+        }
+        let made = made_by_invite(invite, &who, crate::agreements::now_ms());
+        let left = match made {
+            Ok((document, record)) => crate::delivery::leave(&who, &crate::delivery::agreement_mail(&flowsta_agreements::write_file(&document, &[record]))).await.map(|_| ()),
+            Err(why) => Err(why),
+        };
+        match left {
+            Ok(()) => {
+                // Once is enough: the unlocked Vault takes it from here.
+                LOCKED.lock().unwrap().retain(|held| held.code != invite.code);
+                sent += 1;
+            }
+            Err(why) => log::info!("[email invites] locked: an opened invite was not finished (tried again next minute): {}", why),
+        }
+    }
+    sent
 }
 
 /// Opens an emailed link in this Vault: the answer goes to whoever sent it.
@@ -570,8 +719,9 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
     }
     if let (Some(key), Some(role)) = (sent.agreement.clone(), sent.roles.first().cloned()) {
         match crate::agreements::find(state, &key).await? {
-            Some((draft, _, _)) if draft.draft => match with_party(&draft.document, &role, &who) {
+            Some((draft, _, _)) if draft.draft => match with_party(sent.prepared.as_ref().unwrap_or(&draft.document), &role, &who) {
                 Some(document) => {
+                    let as_is = sent.prepared.is_some();
                     crate::agreements::keep(state, &crate::agreements::Kept { document, ..draft }).await?;
                     keep_sent(state, &sent).await?;
                     // The last one in: the draft is whole, and goes out for
@@ -579,7 +729,7 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
                     // seen who opened each link.
                     let still = sent_all(state).await?.iter().any(|(other, _)| other.agreement.as_deref() == Some(key.as_str()) && other.state == "sent");
                     if !still {
-                        match crate::agreements::make_final(state, &key, false, None).await {
+                        match crate::agreements::make_final_with(state, &key, false, None, as_is).await {
                             Ok(Ok(made)) => {
                                 for (mut other, _) in sent_all(state).await?.into_iter().filter(|(other, _)| other.agreement.as_deref() == Some(key.as_str()) && other.state == "opened") {
                                     other.agreement = Some(made.clone());
@@ -621,6 +771,7 @@ pub(crate) async fn round(state: &Arc<AppState>, me: &str) -> Result<bool, Strin
         changed |= answer(state, me, &mut opened).await.unwrap_or(false);
     }
     let waiting: Vec<Sent> = sent_all(state).await?.into_iter().map(|(sent, _)| sent).filter(|sent| sent.state == "sent").collect();
+    hold_for_lock(me, &waiting);
     if waiting.is_empty() {
         return Ok(changed);
     }
@@ -861,6 +1012,38 @@ mod tests {
         assert_eq!(opened_answer(&seed, &body).unwrap()["kind"], "invite-answer");
         assert_eq!(opened_answer(&[7u8; 32], &body), None, "another key reads nothing");
         assert_eq!(sealed_answer("not a key", b"x"), None);
+    }
+
+    #[test]
+    fn a_locked_vault_finishes_the_one_agreement_its_invite_was_certified_for() {
+        use flowsta_certificates::{Capability, DeviceCertificate};
+        let (me, now) = (did(1), 1_800_000_000_000);
+        let template = crate::agreements::TEMPLATES.iter().find(|t| t.id == "blank").unwrap();
+        let draft = crate::agreements::draft_from_template(template, &me, "A loan", "", "We agree to try this out.");
+        let prepared = prepared_document(&draft, "second_party", &me, now, None, 0).expect("one invited place");
+        assert_eq!(prepared["blocks"][0]["roles"]["second_party"], json!([{ "open": flowsta_agreements::INVITED_PLACE }]));
+        assert_eq!(prepared["made_by"], json!(me));
+        assert!(prepared.get("made_at").is_some() && prepared.get("open_until").is_some());
+        assert_eq!(prepared_document(&draft, "first_party", &me, now, None, 0), None, "no open place there");
+
+        let (seed, k) = new_invite_key();
+        let seed: [u8; 32] = B64.decode(seed).unwrap().try_into().unwrap();
+        let key: [u8; 32] = B64URL.decode(&k).unwrap().try_into().unwrap();
+        let grant = DeviceCertificate::issue(&[1; 32], key, &flowsta_agreements::invite_scope_as_it_stands(&prepared), &[Capability::Invite], now);
+        let held = LockedInvite { code: "c".repeat(43), seed, role: "second_party".into(), maker: me.clone(), prepared: prepared.clone(), grant: grant.clone() };
+        let (document, made) = made_by_invite(&held, &did(2), now + 60_000).expect("made");
+        assert_eq!(document["blocks"][0]["roles"]["second_party"], json!([did(2)]));
+        // As the other Vault takes it from the mail.
+        let text = flowsta_agreements::write_file(&document, &[made]);
+        let taken = crate::agreements::from_delivery(&text, &did(2), &[], &[]).expect("taken").0;
+        assert_eq!(taken.signed.len(), 1);
+        // The maker cannot be named, and a key certified for another document makes nothing.
+        assert!(made_by_invite(&held, &me, now).is_err());
+        let mut other = prepared.clone();
+        other["title"] = json!("Something else");
+        assert!(made_by_invite(&LockedInvite { prepared: other, ..held.clone() }, &did(2), now).is_err());
+        // Long after it stopped being open, the key makes nothing.
+        assert!(made_by_invite(&held, &did(2), now + 400 * 24 * 60 * 60 * 1000).is_err());
     }
 
 }

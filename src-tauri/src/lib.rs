@@ -450,6 +450,24 @@ pub fn run() {
                 crate::conductor::supervisor().start_keeper([crate::conductor::rendezvous_servers(), crate::conductor::rendezvous_servers_07()]);
             });
 
+            // While locked: an invite sent by email that someone has opened
+            // is finished with the invite's own key (email_invites.rs). It
+            // holds nothing of the identity, and does nothing while unlocked.
+            {
+                let state: Arc<AppState> = app.state::<Arc<AppState>>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        if crate::agreements::me(&state).is_none() {
+                            let sent = crate::email_invites::locked_round().await;
+                            if sent > 0 {
+                                log::info!("[email invites] locked: {} opened invite(s) finished and sent", sent);
+                            }
+                        }
+                    }
+                });
+            }
+
             // Keep the tray's first line and tooltip saying the state.
             {
                 let tray = _tray.clone();

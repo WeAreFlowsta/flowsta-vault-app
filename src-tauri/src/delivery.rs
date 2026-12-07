@@ -206,7 +206,7 @@ pub(crate) fn invite_page_url() -> String {
 }
 
 /// The identity's seed, while unlocked.
-fn identity_seed(state: &AppState) -> Option<[u8; 32]> {
+pub(crate) fn identity_seed(state: &AppState) -> Option<[u8; 32]> {
     state.vault_config.lock().unwrap().as_ref().and_then(|c| c.device_seed.clone()).and_then(|seed| seed.try_into().ok())
 }
 

@@ -3055,6 +3055,28 @@ async function runAgreementLeg() {
       const gotAg = sentAg.ok ? await until(async () => rowOf(b, sentAg.got.proposal), 300) : { ok: false, secs: 0 };
       const madeAg = sentAg.ok ? await open(a, sentAg.got.proposal) : null;
       record('the agreement reaches B\'s Vault naming B, with nobody\'s signature yet', gotAg.ok && JSON.stringify(madeAg?.detail?.document?.blocks?.[0]?.roles?.second_party) === JSON.stringify([B.did]) && madeAg?.kept?.records === 1, `${gotAg.secs} s ${short(gotAg.got)} ${short(madeAg?.detail?.document?.blocks?.[0])} records ${madeAg?.kept?.records}`);
+      // The same with A's Vault locked when the link is opened: a locked
+      // Vault holds nothing of A's identity, only the invite's own key and
+      // what that key was certified for. It names B and sends the agreement.
+      const draftL = await ag(a, { do: 'new', template: 'blank', title: 'One while locked', other: '', text: 'One while locked: the two of us agree to try this out.' });
+      await ag(a, { do: 'email-note', key: draftL.data?.key, email: emailOf('b') });
+      const sendL = await ag(a, { do: 'email-send', key: draftL.data?.key });
+      await round(a);
+      const lockedA = await vaultFetch(a, '/dev/lock', { method: 'POST', body: {} });
+      const linkL = await emailedLink(emailOf('b'));
+      const openedL = await ag(b, { do: 'email-invite-open', link: linkL });
+      record('A sends the invite and locks its Vault; B opens the link', sendL.data?.sent === 1 && lockedA.status === 200 && openedL.ok && openedL.data?.name === 'One while locked', `${sendL.why} lock ${lockedA.status} ${openedL.why}`);
+      const titled = async (port, title) => ((await ag(port, { do: 'list' })).data || []).filter((row) => row.title === title && row.state !== 'draft');
+      const tL = Date.now();
+      let atB = [];
+      while (Date.now() - tL < 240000 && atB.length === 0) { await round(b); atB = await titled(b, 'One while locked'); if (atB.length === 0) await new Promise((r) => setTimeout(r, 5000)); }
+      const kindsL = (await open(b, atB[0]?.key))?.kept?.signed || [];
+      record('with A\'s Vault still locked, the agreement reaches B naming B, made with the invite\'s own key', atB.length === 1 && atB[0].parties?.some((p) => p.is_me) && kindsL.length === 1 && kindsL[0]?.act === 'made' && kindsL[0]?.signer === A.did && /invite/.test(kindsL[0]?.certificate?.capabilities || '') && !/sign/.test(kindsL[0]?.certificate?.capabilities || ''), `${Math.round((Date.now() - tL) / 1000)} s ${short(atB[0])} ${short(kindsL[0])}`);
+      const unlockedA = await vaultFetch(a, '/dev/unlock', { method: 'POST', body: {} });
+      record('A unlocks again', unlockedA.status === 200 && await waitConductorReady(a, 180), `${unlockedA.status}`);
+      const atA = await until(async () => { const rows = await titled(a, 'One while locked'); return rows.length ? rows : null; }, 300);
+      const stillOne = await until(async () => { const rows = await titled(b, 'One while locked'); const records = (await open(b, rows[0]?.key))?.kept?.records; return rows.length === 1 && records >= 2 ? { rows, records } : null; }, 300);
+      record('unlocked, A\'s Vault takes the same answer and holds the same agreement: B has one, now with A\'s own record beside the invite\'s', atA.ok && stillOne.ok && atA.got?.[0]?.key === stillOne.got?.rows?.[0]?.key, `${atA.secs} s A ${short(atA.got?.[0]?.key)} B ${short(stillOne.got || await titled(b, 'One while locked'))}`);
       const invite = { ok: answered.ok, data: { proposal: answered.got?.proposal, placed: false }, why: '' };
       record('A invites B: the change waits for B\'s own signature', invite.ok && (await teamOn(a))?.changes?.some((c) => c.proposal === invite.data.proposal && c.must_sign?.includes(B.did)), short((await teamOn(a))?.changes));
       const invitesOn = async (port) => ((await ag(port, { do: 'team-invites' })).data || []).find((i) => i.proposal === invite.data?.proposal);

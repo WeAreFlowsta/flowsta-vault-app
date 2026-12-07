@@ -731,6 +731,13 @@ pub async fn agreement_make_final(key: String, sign: bool, stated_name: Option<S
 }
 
 pub(crate) async fn make_final(state: &Arc<AppState>, key: &str, sign: bool, stated_name: Option<String>) -> Result<Result<String, Vec<ProblemOut>>, String> {
+    make_final_with(state, key, sign, stated_name, false).await
+}
+
+/// `as_is`: the draft already holds who made it, when, until when and its
+/// cover, fixed when an invite by email went out. Nothing is worked out
+/// again, so the document is the one the invite's key was certified for.
+pub(crate) async fn make_final_with(state: &Arc<AppState>, key: &str, sign: bool, stated_name: Option<String>, as_is: bool) -> Result<Result<String, Vec<ProblemOut>>, String> {
     let me = me(state).ok_or("Unlock your Vault first.")?;
     let Some((draft, draft_action, _)) = find(state, key).await? else { return Err("This draft is no longer here.".into()) };
     if !draft.draft {
@@ -738,7 +745,7 @@ pub(crate) async fn make_final(state: &Arc<AppState>, key: &str, sign: bool, sta
     }
     let now = now_ms();
     let (cache, reserved) = crate::allowance::now(&state, &me).await?;
-    let with_cover = match with_cover(&draft.document, &me, now, cache.as_ref(), reserved) {
+    let with_cover = match if as_is { Ok(draft.document.clone()) } else { with_cover(&draft.document, &me, now, cache.as_ref(), reserved) } {
         Ok(document) => document,
         Err(why) => return Ok(Err(vec![ProblemOut { at: String::new(), says: why }])),
     };
