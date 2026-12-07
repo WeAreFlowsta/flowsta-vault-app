@@ -109,6 +109,48 @@ fn reserved_on(kept: &Kept, me: &str, now: u64) -> u32 {
     reserved
 }
 
+/// An agreement this identity has signatures set aside for.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct Holding {
+    pub key: String,
+    pub title: String,
+    pub held: u32,
+}
+
+/// The open agreements `me` has signatures set aside for, so a person who
+/// is told their signatures are held can see for what.
+pub(crate) fn holding(held: &[Kept], me: &str, now: u64) -> Vec<Holding> {
+    held.iter()
+        .filter(|kept| !kept.draft)
+        .filter_map(|kept| {
+            let count = reserved_on(kept, me, now);
+            let title = kept.document.get("title").and_then(serde_json::Value::as_str).map(str::trim).filter(|t| !t.is_empty()).unwrap_or("Untitled").chars().take(200).collect();
+            (count > 0).then(|| Holding { key: kept.key.clone(), title, held: count })
+        })
+        .collect()
+}
+
+/// What `me`'s own signature on an agreement comes to on the allowance:
+/// "own" (counted on theirs), "covered" (on the maker's cover, counted or
+/// promised), "held" (set aside on theirs until everyone has answered), or
+/// "none" (the agreement never came into force, or they have not signed).
+pub(crate) fn counts_of(kept: &Kept, me: &str, now: u64) -> &'static str {
+    let Ok(agreement) = format::check(&kept.document) else { return "none" };
+    let records = checked(&agreement, &kept.signed);
+    if let Some(row) = format::counted(&agreement, &records, &no_team_rule).into_iter().find(|row| row.signer == me) {
+        return if row.payer == me { "own" } else { "covered" };
+    }
+    let standing = format::standing(&agreement, &records, now, &no_team_rule);
+    if !matches!(standing.state, format::State::Waiting | format::State::PartlySigned) {
+        return "none";
+    }
+    match records.iter().find(|c| c.signed.act == format::Act::Sign && c.signed.team().is_none() && c.signed.signer == me) {
+        None => "none",
+        Some(mine) if agreement.made_by.as_deref() != Some(me) && agreement.cover.as_ref().is_some_and(|cover| cover.everyone || mine.signed.covered) => "covered",
+        Some(_) => "held",
+    }
+}
+
 /// What this identity has left: what the last word from the API says,
 /// less what is set aside. `None` when there is no limit, or none is known
 /// (the API still counts; a signature is never refused on a guess).
@@ -128,7 +170,18 @@ pub(crate) enum Cost {
     /// The signer has none free and no cover reaches them. `held`: how many
     /// of theirs are not used but set aside for agreements they have signed
     /// that still wait on an answer.
-    Out { maker: String, i_am_the_maker: bool, limit: u32, period_end: Option<String>, held: u32 },
+    /// `holding`: the agreements they are set aside for.
+    Out { maker: String, i_am_the_maker: bool, limit: u32, period_end: Option<String>, held: u32, holding: Vec<Holding> },
+}
+
+impl Cost {
+    /// Names the agreements the held signatures are set aside for.
+    pub(crate) fn naming(self, all: Vec<Holding>) -> Cost {
+        match self {
+            Cost::Out { maker, i_am_the_maker, limit, period_end, held, .. } if held > 0 => Cost::Out { maker, i_am_the_maker, limit, period_end, held, holding: all },
+            other => other,
+        }
+    }
 }
 
 pub(crate) fn cost_to_sign(agreement: &format::Agreement, me: &str, cache: Option<&QuotaCache>, reserved: u32) -> Cost {
@@ -142,7 +195,7 @@ pub(crate) fn cost_to_sign(agreement: &format::Agreement, me: &str, cache: Optio
     let limit = cache.map(|c| c.limit).unwrap_or(0);
     match free(cache, reserved) {
         Some(0) if !i_am_the_maker && agreement.cover.is_some() => Cost::Covered { by: maker, marked: true },
-        Some(0) => Cost::Out { maker, i_am_the_maker, limit, period_end: cache.and_then(|c| c.period_end.clone()), held: cache.and_then(crate::quota_cache::left).unwrap_or(0) },
+        Some(0) => Cost::Out { maker, i_am_the_maker, limit, period_end: cache.and_then(|c| c.period_end.clone()), held: cache.and_then(crate::quota_cache::left).unwrap_or(0), holding: Vec::new() },
         left => Cost::Own { left, limit },
     }
 }

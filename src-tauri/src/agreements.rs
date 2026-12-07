@@ -1051,12 +1051,62 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
             if kept.draft || this.waiting_for_me {
                 let cache = crate::quota_cache::read(&state.identity_root()).ok().flatten();
                 let kepts: Vec<Kept> = held.iter().map(|(kept, _, _)| kept.clone()).collect();
-                cost = Some(crate::allowance::cost_to_sign(&agreement, me, cache.as_ref(), crate::allowance::reserved(&kepts, me, now)));
+                cost = Some(crate::allowance::cost_to_sign(&agreement, me, cache.as_ref(), crate::allowance::reserved(&kepts, me, now)).naming(crate::allowance::holding(&kepts, me, now)));
             }
         }
     }
     let review = review_out(&kept, me.as_deref(), now);
     Ok(Some(Detail { row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: check_text(&text), seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
+}
+
+/// One signed record this identity made on an agreement, as the Signatures
+/// lists take it: every record on one agreement is one row there.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SignatureRecord {
+    pub kind: &'static str,
+    /// The agreement's key: what the record was made on.
+    pub thing_id: String,
+    pub action_hash: String,
+    pub title: String,
+    pub signed_at: u64,
+    /// "made", "sign", "decline", "withdraw", "end" or "review".
+    pub act: &'static str,
+    /// For a signature: "own", "covered", "held" or "none" (allowance.rs).
+    /// Empty for any other act: only signing draws on the allowance.
+    pub counts: &'static str,
+    /// The agreement's state now, as its row gives it.
+    pub state: &'static str,
+}
+
+pub(crate) fn signature_records(kept: &Kept, me: &str, now: u64) -> Vec<SignatureRecord> {
+    if kept.draft {
+        return Vec::new();
+    }
+    let Ok(agreement) = format::check(&kept.document) else { return Vec::new() };
+    let this = row(kept, 0, Some(me), now);
+    checked(&agreement, &kept.signed)
+        .iter()
+        .filter(|record| record.signed.signer == me)
+        .map(|record| SignatureRecord {
+            kind: "agreement",
+            thing_id: kept.key.clone(),
+            action_hash: format!("agreement:{}:{}:{}", kept.key, record.signed.act.as_str(), record.signed.at),
+            title: this.title.clone(),
+            signed_at: record.signed.at,
+            act: record.signed.act.as_str(),
+            counts: if record.signed.act == format::Act::Sign { crate::allowance::counts_of(kept, me, now) } else { "" },
+            state: this.state,
+        })
+        .collect()
+}
+
+/// Every signed record this identity has made on the agreements it holds,
+/// for the Signatures lists.
+#[tauri::command]
+pub async fn agreement_signatures(state: State<'_, Arc<AppState>>) -> Result<Vec<SignatureRecord>, String> {
+    let Some(me) = me(&state) else { return Ok(Vec::new()) };
+    let now = now_ms();
+    Ok(all(&state).await?.iter().flat_map(|(kept, _, _)| signature_records(kept, &me, now)).collect())
 }
 
 /// Checks a text against the format without keeping anything.
@@ -1395,6 +1445,36 @@ mod tests {
 
     fn kept(signed: Vec<Value>) -> Kept {
         Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None }
+    }
+
+    #[test]
+    fn the_signatures_lists_get_every_record_i_made_and_what_each_signature_counts_as() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        // I signed and wait on Dana: one record, holding one of mine, and
+        // named as what my held signature is set aside for.
+        let waiting = kept(vec![sign(&ME, format::Act::Sign, NOW - 2000)]);
+        let mine = signature_records(&waiting, &me, NOW);
+        assert_eq!(mine.len(), 1);
+        assert_eq!((mine[0].kind, mine[0].act, mine[0].counts, mine[0].state), ("agreement", "sign", "held", "partly_signed"));
+        assert_eq!((mine[0].thing_id.as_str(), mine[0].title.as_str(), mine[0].signed_at), (waiting.key.as_str(), "Freelance web design", NOW - 2000));
+        assert!(signature_records(&waiting, &dana, NOW).is_empty(), "Dana has made no record yet");
+        let holding = crate::allowance::holding(std::slice::from_ref(&waiting), &me, NOW);
+        assert_eq!(holding, vec![crate::allowance::Holding { key: waiting.key.clone(), title: "Freelance web design".into(), held: 1 }]);
+        assert!(crate::allowance::holding(std::slice::from_ref(&waiting), &dana, NOW).is_empty());
+        // Both signed: each signature counts on its own signer, nothing is held.
+        let in_force = kept(vec![sign(&ME, format::Act::Sign, NOW - 2000), sign(&DANA, format::Act::Sign, NOW - 1000)]);
+        assert_eq!(signature_records(&in_force, &me, NOW)[0].counts, "own");
+        assert_eq!(signature_records(&in_force, &dana, NOW)[0].counts, "own");
+        assert!(crate::allowance::holding(std::slice::from_ref(&in_force), &me, NOW).is_empty());
+        // Dana declined: my signature never counted, and her record is no signature.
+        let declined = kept(vec![sign(&ME, format::Act::Sign, NOW - 2000), sign(&DANA, format::Act::Decline, NOW - 1000)]);
+        assert_eq!(signature_records(&declined, &me, NOW)[0].counts, "none");
+        let hers = signature_records(&declined, &dana, NOW);
+        assert_eq!((hers[0].act, hers[0].counts), ("decline", ""));
+        // The notice names what holds a signature only when one is held.
+        let out = |held| crate::allowance::Cost::Out { maker: String::new(), i_am_the_maker: true, limit: 2, period_end: None, held, holding: Vec::new() };
+        assert_eq!(out(1).naming(holding.clone()), crate::allowance::Cost::Out { maker: String::new(), i_am_the_maker: true, limit: 2, period_end: None, held: 1, holding });
+        assert_eq!(out(0).naming(vec![crate::allowance::Holding { key: "k".into(), title: "t".into(), held: 1 }]), out(0));
     }
 
     #[test]

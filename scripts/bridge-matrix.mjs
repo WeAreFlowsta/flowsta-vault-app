@@ -2656,7 +2656,7 @@ async function runAgreementLeg() {
   const send = async (port, other, title, sign = true) => {
     const draft = await ag(port, { do: 'new', template: 'blank', title, other: other.did, text: `${title}: the two of us agree to try this out.` });
     const final = await ag(port, { do: 'final', key: draft.data?.key, sign });
-    return { key: final.data?.key, problems: final.data?.problems, why: draft.why || final.why };
+    return { key: final.data?.key, draft: draft.data?.key, problems: final.data?.problems, why: draft.why || final.why };
   };
   // Until `test` passes, both Vaults doing their minute's round in turn.
   const until = async (test, secs = 90) => {
@@ -2699,6 +2699,12 @@ async function runAgreementLeg() {
   record('B signs and sends a second: on the free plan nothing is set aside for the other party', !!second.key && noCoverOnFree == null, `${short(second)} ${short(noCoverOnFree)}`);
   const full = await send(b, A, 'A third B cannot sign yet');
   record('with both of B\'s signatures held by open agreements, a third is refused in those words', !full.key && /held for agreements still waiting on an answer/i.test(JSON.stringify(full.problems)) && /without signing/i.test(JSON.stringify(full.problems)), JSON.stringify(full.problems));
+  // The draft B could not sign names the two agreements that hold B's
+  // signatures, and the Signatures lists show B's signature on each as held.
+  const heldFor = ((await open(b, full.draft))?.detail?.cost?.holding || []).map((h) => h.key).sort();
+  record('the draft B cannot sign names the two agreements holding B\'s signatures', heldFor.length === 2 && heldFor.join() === [stranger.key, second.key].sort().join(), `${short(heldFor)} of ${short((await open(b, full.draft))?.detail?.cost)}`);
+  const signedB1 = (await ag(b, { do: 'signatures' })).data || [];
+  record('B\'s Signatures list has its signature on each agreement, read as held', [stranger.key, second.key].every((key) => signedB1.some((r) => r.kind === 'agreement' && r.thing_id === key && r.act === 'sign' && r.counts === 'held')), JSON.stringify(signedB1).slice(0, 500));
   const told = await until(async () => { const kept = (await open(b, second.key))?.kept; return kept?.sent?.[0]?.delivered_at ? kept : null; });
   record('what B sends next is dropped by A, and B is told nothing (it reads "Delivered")', told.ok && !(await rowOf(a, second.key)), `${told.secs} s ${short(told.got?.sent)}`);
   const unblocked = await ag(a, { do: 'unblock', did: B.did });
@@ -2731,6 +2737,9 @@ async function runAgreementLeg() {
   // 3. The count of signatures: each signature once, when it comes into force.
   const counted = await until(async () => { const [qa, qb] = [await quota(a), await quota(b)]; return qa?.used === 1 && qb?.used === 1 ? { qa, qb } : null; });
   const [ka, kb] = [(await open(a, main.key))?.kept, (await open(b, main.key))?.kept];
+  const ownA = ((await ag(a, { do: 'signatures' })).data || []).filter((r) => r.thing_id === main.key);
+  const ownB = ((await ag(b, { do: 'signatures' })).data || []).filter((r) => r.thing_id === main.key);
+  record('each one\'s Signatures list reads its signature on it as one of its own, and the withdrawn ones as using none', ownA.some((r) => r.act === 'sign' && r.counts === 'own' && r.state === 'in_force') && ownB.some((r) => r.act === 'sign' && r.counts === 'own') && ((await ag(b, { do: 'signatures' })).data || []).some((r) => r.thing_id === second.key && r.act === 'sign' && r.counts === 'none') && ((await ag(b, { do: 'signatures' })).data || []).some((r) => r.thing_id === second.key && r.act === 'withdraw' && r.counts === ''), `${JSON.stringify(ownA).slice(0, 300)} ${JSON.stringify(ownB).slice(0, 300)}`);
   record('each one\'s signature is counted once by Flowsta', counted.ok && ka?.counted === 1 && ka?.count_reported === true && kb?.counted === 1 && kb?.count_reported === true, `${counted.secs} s A ${short({ c: ka?.counted, r: ka?.count_reported })} B ${short({ c: kb?.counted, r: kb?.count_reported })} ${short(await quota(a))} ${short(await quota(b))}`);
   await round(a); await round(b); await round(a);
   const again = [await quota(a), await quota(b)];
@@ -2777,6 +2786,37 @@ async function runAgreementLeg() {
   record('B cannot sign what was withdrawn', !sign_late.ok && /no longer open/i.test(sign_late.why), sign_late.why);
   const stillOne = [await quota(a), await quota(b)];
   record('a declined and a withdrawn agreement count nothing', stillOne[0]?.used === 1 && stillOne[1]?.used === 1, short(stillOne));
+
+  // 6b. A draft a program wrote. A linked app (the way the command-line
+  // tool does it) hands A's Vault an agreement. Nothing is signed or sent
+  // until A does it; the app reads only what it proposed.
+  const APP = 'https://matrix-app.example';
+  await vaultFetch(a, '/dev/devices', { method: 'POST', body: { op: 'connect', client_id: 'matrix_app', app_name: 'Matrix App', origin: APP } });
+  const drafted = { format: 'flowsta.agreement.v1', title: 'Drafted by a program', blocks: [{ block: 'parties', roles: { client: [A.did], contractor: [B.did] } }, { block: 'clause', text: 'The contractor delivers the first stage this month.' }] };
+  const proposed = await vaultFetch(a, '/agreements/propose', { method: 'POST', origin: APP, body: { document: drafted } });
+  const proposal = proposed.data?.proposal;
+  const draftRow = ((await ag(a, { do: 'list' })).data || []).find((row) => row.title === 'Drafted by a program');
+  record('a linked app hands A\'s Vault a draft: it waits in A\'s drafts, named as the app\'s', proposed.status === 200 && /^[0-9a-f]{32}$/.test(proposal || '') && draftRow?.state === 'draft' && draftRow?.written_by_program === true && draftRow?.drafted_by === 'Matrix App', `${proposed.status} ${short(proposed.data)} ${short(draftRow && { state: draftRow.state, by: draftRow.drafted_by })}`);
+  const notValid = await vaultFetch(a, '/agreements/propose', { method: 'POST', origin: APP, body: { document: { ...drafted, blocks: [] } } });
+  const notLinked = await vaultFetch(a, '/agreements/propose', { method: 'POST', origin: 'https://stranger.example', body: { document: drafted } });
+  record('a document that is not an agreement is refused with what is wrong; an app that is not linked is refused', notValid.status === 400 && notValid.data?.error === 'not_valid' && (notValid.data?.problems || []).length > 0 && notLinked.status === 403, `${notValid.status} ${short(notValid.data)} ${notLinked.status}`);
+  const statusOf = async (origin = APP) => vaultFetch(a, `/agreements/status?proposal=${proposal}`, { origin });
+  const asDraft = await statusOf();
+  const nothingAtB = !((await ag(b, { do: 'list' })).data || []).some((row) => row.title === 'Drafted by a program');
+  record('the app reads it as a draft, and nothing has gone to B', asDraft.status === 200 && asDraft.data?.state === 'draft' && asDraft.data?.hash == null && nothingAtB, `${asDraft.status} ${short(asDraft.data)}`);
+  await vaultFetch(a, '/dev/devices', { method: 'POST', body: { op: 'connect', client_id: 'other_app', app_name: 'Another App', origin: 'https://other-app.example' } });
+  const otherApp = await statusOf('https://other-app.example');
+  record('another linked app cannot read it', otherApp.status === 404, `${otherApp.status}`);
+  const sentDraft = draftRow ? await ag(a, { do: 'final', key: draftRow.key, sign: false }) : { ok: false, why: 'no draft' };
+  const gotDraft = await until(async () => rowOf(b, sentDraft.data?.key));
+  const answered = gotDraft.ok ? await ag(b, { do: 'act', key: sentDraft.data.key, act: 'decline' }) : { ok: false, why: 'never arrived' };
+  const appSees = await until(async () => { const now = (await statusOf()).data; return now?.state === 'declined' ? now : null; });
+  record('A sends it; B answers; the app reads where it stands with each party\'s answer', sentDraft.ok && answered.ok && appSees.ok && appSees.got?.hash === sentDraft.data?.key && (appSees.got?.parties || []).some((p) => p.state === 'declined'), `${sentDraft.why} ${answered.why} ${appSees.secs} s ${short(appSees.got)}`);
+  const exported = await vaultFetch(a, `/agreements/export?proposal=${proposal}`, { origin: APP });
+  const exportedFile = (() => { try { return JSON.parse(exported.data?.file || 'null'); } catch { return null; } })();
+  record('the app exports it as an agreement file with the signed records', exported.status === 200 && exported.data?.draft === false && (exportedFile?.signed || []).length >= 2, `${exported.status} ${short({ draft: exported.data?.draft, name: exported.data?.name, signed: (exportedFile?.signed || []).length })}`);
+  const stillOneB = [await quota(a), await quota(b)];
+  record('none of it used a signature', stillOneB[0]?.used === 1 && stillOneB[1]?.used === 1, short(stillOneB));
 
   // 7. A link, for someone with no Vault: Flowsta keeps a sealed copy and
   //    the key is in the link alone.

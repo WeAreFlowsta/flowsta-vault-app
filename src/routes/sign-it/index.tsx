@@ -23,6 +23,9 @@ import { formatLicense, formatAiGeneration } from "~/lib/sign-it-labels";
 import { pendingSignPathsContext, signaturesContext } from "~/lib/context";
 import { persistSignaturesCache } from "~/lib/signatures-cache";
 import { PillButton } from "~/components/ui/PillButton";
+import { AgreementSignatureRow } from "~/components/sign-it/AgreementSignatureRow";
+import type { AgreementSignature } from "~/lib/agreements";
+import { rowsFrom } from "~/lib/signature-rows";
 
 // Build-time API URL - vite's `define` injects this as a compile-time
 // global (see vite.config.ts). It is NOT a property on `window`, so any
@@ -166,6 +169,8 @@ export default component$(() => {
   // index, and View All so navigation between them is instant.
   const sigStore = useContext(signaturesContext);
   const recentSignatures = sigStore.signatures;
+  // The agreements most recently signed on, shown above the recent files.
+  const onAgreements = useSignal<AgreementSignature[]>([]);
   const signaturesLoaded = sigStore.loaded;
   const existingSignatures = useSignal<any[]>([]);
 
@@ -259,6 +264,7 @@ export default component$(() => {
   const restoredRecently = useSignal(false);
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async () => {
+    onAgreements.value = await invoke<AgreementSignature[]>("agreement_signatures").catch(() => []);
     try {
       const log = await invoke<ActivityLogEntry[]>("get_activity", { limit: 20 });
       restoredRecently.value = recentlyRestored(log);
@@ -1460,7 +1466,7 @@ export default component$(() => {
           <h3 class="text-sm font-semibold uppercase tracking-wider text-label">
             Recent Signatures
           </h3>
-          {signaturesLoaded.value && recentSignatures.value.length > 0 && (
+          {signaturesLoaded.value && recentSignatures.value.length + onAgreements.value.length > 0 && (
             <Link
               href="/sign-it/signatures/"
               class="text-xs text-link hover:text-link-hover"
@@ -1474,7 +1480,7 @@ export default component$(() => {
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-6 flex items-center justify-center">
             <LoadingSignatures />
           </div>
-        ) : recentSignatures.value.length === 0 ? (
+        ) : recentSignatures.value.length + onAgreements.value.length === 0 ? (
           <p class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-6 text-center text-sm text-fg-2">
             {restoredRecently.value
               ? "Syncing from the network - your signatures return in a few minutes."
@@ -1482,6 +1488,15 @@ export default component$(() => {
           </p>
         ) : (
           <div class="space-y-3">
+            {rowsFrom(onAgreements.value as any)
+              .slice(0, 3)
+              .map((row) => (
+                <AgreementSignatureRow
+                  key={row.key}
+                  compact
+                  records={[row.current, ...row.earlier] as any}
+                />
+              ))}
             {recentSignatures.value
               .filter((s) => !s.revoked && !(s as any).superseded_by)
               .sort((a, b) => (b.signed_at || 0) - (a.signed_at || 0))

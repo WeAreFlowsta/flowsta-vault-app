@@ -148,7 +148,65 @@ export type Cost =
       period_end: string | null;
       /** Not used: set aside for agreements this person signed that still wait on an answer. */
       held?: number;
+      /** The agreements they are set aside for. */
+      holding?: { key: string; title: string; held: number }[];
     };
+
+/** One signed record this person made on an agreement, as the Signatures
+ * lists take it: every record on one agreement is one row there. */
+export interface AgreementSignature {
+  kind: "agreement";
+  thing_id: string;
+  action_hash: string;
+  title: string;
+  signed_at: number;
+  act: "made" | "sign" | "decline" | "withdraw" | "end" | "review";
+  /** For a signature: which allowance it draws on. Empty for any other act. */
+  counts: "" | "own" | "covered" | "held" | "none";
+  state: string;
+}
+
+/** Where another page leaves the key of an agreement for the Agreements
+ * page to open when it loads. */
+export const OPEN_AGREEMENT = "vault.agreements.open";
+
+const SIGNATURE_COUNTS: Record<AgreementSignature["counts"], string> = {
+  "": "",
+  own: "Used one of your signatures.",
+  covered: "Covered by whoever made it.",
+  held: "Holds one of your signatures until everyone has answered.",
+  none: "No signature was used.",
+};
+
+const SIGNATURE_ACT: Record<AgreementSignature["act"], string> = {
+  made: "You made it.",
+  sign: "You signed.",
+  decline: "You declined.",
+  withdraw: "You withdrew it.",
+  end: "You ended it.",
+  review: "You looked at it again.",
+};
+
+/** What one record on an agreement was, and what it drew on. */
+export function signatureLine(record: Pick<AgreementSignature, "act" | "counts">): string {
+  const counts = record.act === "sign" ? SIGNATURE_COUNTS[record.counts] ?? "" : "";
+  return [SIGNATURE_ACT[record.act] ?? "You signed a record.", counts].filter(Boolean).join(" ");
+}
+
+const STATE_WORD: Record<string, string> = {
+  waiting: "Waiting",
+  partly_signed: "Waiting",
+  in_force: "In force",
+  ending: "Ending",
+  declined: "Declined",
+  withdrawn: "Withdrawn",
+  expired: "Ran out unsigned",
+  ended: "Ended",
+  replaced: "Replaced",
+};
+
+/** An agreement's state in a word, where only the word is known. */
+export const stateWord = (state: string): string => STATE_WORD[state] ?? "";
 
 /** The line under the Sign button: which allowance the signature draws on. */
 export function costLine(cost: Cost | null, maker: string | null): string | null {

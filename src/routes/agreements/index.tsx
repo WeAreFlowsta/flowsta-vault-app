@@ -26,6 +26,7 @@ import {
   type Detail,
   failureToShow,
   READ_AGAIN_MS,
+  OPEN_AGREEMENT,
   PROOF_LOOK_AGAIN_MS,
   PROOF_LOOK_FOR_MS,
 } from "~/lib/agreements";
@@ -35,6 +36,8 @@ import {
  * first, then the rest, newest first. Kept in the person's private data, so
  * the list is the same on each of their devices.
  */
+declare const __API_URL__: string;
+
 export default component$(() => {
   const rows = useSignal<AgreementRow[]>([]);
   const loading = useSignal(true);
@@ -72,6 +75,38 @@ export default component$(() => {
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async ({ cleanup }) => {
     await load();
+    // Another page (the Signatures lists) asked for one agreement.
+    const asked = sessionStorage.getItem(OPEN_AGREEMENT);
+    if (asked) {
+      sessionStorage.removeItem(OPEN_AGREEMENT);
+      reading.value = await invoke<Detail | null>("agreement_open", {
+        key: asked,
+      }).catch(() => null);
+    }
+    // "Upgrade" opens the browser. When the person comes back to the Vault
+    // with an agreement open that they had no signature for, the allowance
+    // is read again and the same agreement shows what it costs now.
+    let readAt = 0;
+    const back = async () => {
+      const key = reading.value?.row.key;
+      if (!key || reading.value?.cost?.kind !== "out") return;
+      if (document.visibilityState !== "visible" || Date.now() - readAt < 5000)
+        return;
+      readAt = Date.now();
+      await invoke("sign_allowance", { wanted: 0, apiUrl: __API_URL__ }).catch(
+        () => null,
+      );
+      const fresh = await invoke<Detail | null>("agreement_open", {
+        key,
+      }).catch(() => null);
+      if (fresh && reading.value?.row.key === key) reading.value = fresh;
+    };
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    cleanup(() => {
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    });
     // Something was delivered, collected or signed by someone else: the
     // list, and the agreement being read, show it without being reopened.
     const unlisten = await listen("agreements-changed", async () => {

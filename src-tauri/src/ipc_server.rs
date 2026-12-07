@@ -5209,6 +5209,12 @@ async fn dev_devices_handler(
             crate::signing_v17::schedule(app.clone());
             Ok(serde_json::json!({ "released": true, "switched": crate::signing_v17::switched(&app.identity_root()) }))
         }
+        // Which signing DNA this device writes on now. Reads only.
+        "signing-lines" => {
+            let root = app.identity_root();
+            let (v16, v17) = (crate::signing_v16::switched(&root), crate::signing_v17::switched(&root));
+            Ok(serde_json::json!({ "v16": v16, "v17": v17, "writes_on": if v17 { "1.7" } else if v16 { "1.6" } else { "1.5" } }))
+        }
         "own-key" => crate::own_key::give_own_key_inner(&api_url, body.get("phrase").and_then(|v| v.as_str()).map(String::from), &state.app_handle, app)
             .await
             .map(|carried| serde_json::json!({ "carried": carried })),
@@ -5617,6 +5623,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         }),
         "bring_in" => out(agreements::agreement_bring_in(text("text"), held()).await.map(|brought| to(&brought))),
         "block" => out(delivery::agreement_block_sender(text("key"), held()).await.map(|_| json!({}))),
+        "signatures" => out(agreements::agreement_signatures(held()).await.map(|list| to(&list))),
         "blocked" => out(delivery::blocked_identities(held()).await.map(|list| to(&list))),
         "unblock" => out(delivery::unblock_identity(text("did"), held()).await.map(|_| json!({}))),
         "seal" => out(agreements::agreement_seal_now(text("key"), held()).await.map(|seal| to(&seal))),

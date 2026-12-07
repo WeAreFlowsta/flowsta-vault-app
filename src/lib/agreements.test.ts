@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DELIVERY, proofTitle, broughtLine, costLine, isAgreementFile, detailOf, outLine, sealOf, stateOf, type AgreementRow,
+import { DELIVERY, proofTitle, signatureLine, stateWord, broughtLine, costLine, isAgreementFile, detailOf, outLine, sealOf, stateOf, type AgreementRow,
   failureToShow,
   FAILURES_BEFORE_TOLD,
   suggestPeople,
@@ -119,4 +119,16 @@ test("a proof's title says whether the seal is settled, being looked for, or not
   assert.equal(proofTitle({ ...proof, look_again: true }), "The signatures hold. The seal is not on the public record here yet");
   assert.equal(proofTitle({ ...proof, looked_up: false, look_again: true }), "The signatures hold. The public record could not be read just now");
   assert.equal(proofTitle({ ...proof, proves: false, look_again: true }, true), "This proof does not hold as it stands");
+});
+
+test("a record on an agreement says what it was and what it drew on", () => {
+  assert.equal(signatureLine({ act: "sign", counts: "own" }), "You signed. Used one of your signatures.");
+  assert.equal(signatureLine({ act: "sign", counts: "held" }), "You signed. Holds one of your signatures until everyone has answered.");
+  assert.equal(signatureLine({ act: "sign", counts: "covered" }), "You signed. Covered by whoever made it.");
+  assert.equal(signatureLine({ act: "sign", counts: "none" }), "You signed. No signature was used.");
+  assert.equal(signatureLine({ act: "decline", counts: "" }), "You declined.");
+  assert.equal(signatureLine({ act: "end", counts: "own" }), "You ended it.", "only signing draws on the allowance");
+  assert.equal(stateWord("partly_signed"), "Waiting");
+  assert.equal(stateWord("in_force"), "In force");
+  assert.equal(stateWord("something new"), "");
 });

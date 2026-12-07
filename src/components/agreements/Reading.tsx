@@ -65,6 +65,8 @@ export const Reading = component$<{
   const { row, checked } = detail;
   const cost = costLine(detail.cost, detail.maker_name);
   const out = outLine(detail.cost, detail.maker_name);
+  const holding =
+    detail.cost?.kind === "out" ? (detail.cost.holding ?? []) : [];
   const state = stateOf(row, now);
   const summary = checked.summary;
   const me = row.parties.find((p) => p.is_me);
@@ -566,6 +568,23 @@ export const Reading = component$<{
               >
                 Upgrade
               </a>
+              {holding.length > 0 && (
+                <p class="mt-2" data-testid="agreement-held-for">
+                  Held for:{" "}
+                  {holding.map((held, i) => (
+                    <span key={held.key}>
+                      {i > 0 && ", "}
+                      <button
+                        type="button"
+                        class="v-focus font-bold text-link underline hover:text-link-hover"
+                        onClick$={() => onChanged$(held.key)}
+                      >
+                        {held.title}
+                      </button>
+                    </span>
+                  ))}
+                </p>
+              )}
             </Alert>
           )}
           {cost && !heldOpen && (
@@ -631,6 +650,23 @@ export const Reading = component$<{
               >
                 Upgrade
               </a>
+              {holding.length > 0 && (
+                <p class="mt-2" data-testid="agreement-held-for">
+                  Held for:{" "}
+                  {holding.map((held, i) => (
+                    <span key={held.key}>
+                      {i > 0 && ", "}
+                      <button
+                        type="button"
+                        class="v-focus font-bold text-link underline hover:text-link-hover"
+                        onClick$={() => onChanged$(held.key)}
+                      >
+                        {held.title}
+                      </button>
+                    </span>
+                  ))}
+                </p>
+              )}
             </Alert>
           )}
           {toCheck.length > 0 && (

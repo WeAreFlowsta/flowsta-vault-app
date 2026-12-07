@@ -1,4 +1,7 @@
-import { component$, useContext, useSignal, $ } from "@builder.io/qwik";
+import { component$, useContext, useSignal, useVisibleTask$, $ } from "@builder.io/qwik";
+import { invoke } from "@tauri-apps/api/core";
+import { AgreementSignatureRow } from "~/components/sign-it/AgreementSignatureRow";
+import type { AgreementSignature } from "~/lib/agreements";
 import { Link } from "@builder.io/qwik-city";
 import { GlassButton } from "~/components/common/GlassButton";
 import { LoadingSignatures } from "~/components/sign-it/LoadingSignatures";
@@ -69,8 +72,15 @@ export default component$(() => {
   const showRevoked = useSignal(false);
   const search = useSignal("");
   const kind = useSignal<SignatureKind | null>(null);
+  // What the person signed on agreements, kept by the Vault itself and read
+  // here: each agreement is one row beside the files.
+  const onAgreements = useSignal<AgreementSignature[]>([]);
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(async () => {
+    onAgreements.value = await invoke<AgreementSignature[]>("agreement_signatures").catch(() => []);
+  });
   const pickKind = $((index: number) => {
-    const kinds = kindsIn(rowsFrom(signatures.value as any));
+    const kinds = kindsIn(rowsFrom([...signatures.value, ...onAgreements.value] as any));
     kind.value = index === 0 ? null : kinds[index - 1] ?? null;
   });
 
@@ -118,7 +128,7 @@ export default component$(() => {
           <div class="v-surface-shadow flex items-center justify-center rounded-3xl border border-surface-line bg-surface p-6">
             <LoadingSignatures />
           </div>
-        ) : signatures.value.length === 0 ? (
+        ) : signatures.value.length + onAgreements.value.length === 0 ? (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8 text-center">
             <svg class="mx-auto mb-3 h-10 w-10 text-label" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
               <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
@@ -134,10 +144,12 @@ export default component$(() => {
         ) : (() => {
           // One row per thing signed: a file with its amendments, an
           // agreement or a team with every signature made on it.
-          const rows = rowsFrom(signatures.value as any);
+          const rows = rowsFrom([...signatures.value, ...onAgreements.value] as any);
           const standing = rows.filter((row) => !row.revoked);
           const kinds = kindsIn(standing);
-          const active = pick(standing, { kind: kind.value, query: search.value }).map((row) => row.current as any);
+          const picked = pick(standing, { kind: kind.value, query: search.value });
+          const active = picked.filter((row) => row.kind !== "agreement").map((row) => row.current as any);
+          const agreements = picked.filter((row) => row.kind === "agreement");
           const revoked = rows.filter((row) => row.revoked).map((row) => row.current as any);
           return (
             <div>
@@ -163,8 +175,19 @@ export default component$(() => {
                   )}
                 </div>
               )}
-              {active.length === 0 && standing.length > 0 && (
+              {picked.length === 0 && standing.length > 0 && (
                 <p class="py-6 text-center text-sm text-fg-2" data-testid="signatures-none-found">Nothing found.</p>
+              )}
+              {/* Agreements: one row each, however many records were signed */}
+              {agreements.length > 0 && (
+                <div class="mb-3 space-y-3">
+                  {agreements.map((row) => (
+                    <AgreementSignatureRow
+                      key={row.key}
+                      records={[row.current, ...row.earlier] as any}
+                    />
+                  ))}
+                </div>
               )}
               {/* Active signatures */}
               <div class="space-y-3">

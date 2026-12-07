@@ -554,6 +554,7 @@ pub fn run() {
             agreements::agreement_check,
             agreements::agreement_save_draft,
             agreements::agreement_bring_in,
+            agreements::agreement_signatures,
             agreements::agreement_delete_draft,
             agreements::agreement_make_final,
             agreements::agreement_act,
