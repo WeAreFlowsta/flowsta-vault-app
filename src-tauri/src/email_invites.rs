@@ -57,6 +57,10 @@ pub(crate) struct Sent {
     /// Why the change could not be proposed, when it could not.
     #[serde(default)]
     pub problem: Option<String>,
+    /// The invite's own key (its seed): what the answer is sealed to. In
+    /// the private record, so every device of the sender can read the answer.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 /// A link this identity opened, as the receiver keeps it.
@@ -69,17 +73,55 @@ pub(crate) struct Opened {
     #[serde(default)]
     pub name: String,
     pub at: u64,
-    /// The answer is in the sender's mailbox.
+    /// The answer has been left for the sender.
     #[serde(default)]
     pub answered: bool,
+    /// The invite's public key, from the link: what the answer is sealed to.
+    #[serde(default)]
+    pub k: String,
 }
 
 /// What follows the `#` of an emailed link: who sent it, the one-time
 /// code, what kind of thing it is, and its name, which the email also
 /// says. The page the link opens shows these without asking anyone.
-pub(crate) fn fragment(from: &str, code: &str, kind: &str, name: &str) -> String {
+pub(crate) fn fragment(from: &str, code: &str, kind: &str, name: &str, k: &str) -> String {
     let name = one_line(name);
-    B64URL.encode(json!({ "v": 1, "from": from, "code": code, "kind": kind, "name": name }).to_string())
+    B64URL.encode(json!({ "v": 1, "from": from, "code": code, "kind": kind, "name": name, "k": k }).to_string())
+}
+
+/// A new invite key: its seed as the private record keeps it, and its
+/// public half as the link carries it.
+pub(crate) fn new_invite_key() -> (String, String) {
+    let mut seed = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut seed);
+    (B64.encode(seed), public_of(&seed))
+}
+
+fn public_of(seed: &[u8; 32]) -> String {
+    B64URL.encode(ed25519_dalek::SigningKey::from_bytes(seed).verifying_key().to_bytes())
+}
+
+fn seed_of(sent: &Sent) -> Option<[u8; 32]> {
+    B64.decode(sent.key.as_deref()?).ok()?.try_into().ok()
+}
+
+/// The invite's public key, as the link gives it.
+pub(crate) fn key_in(link: &str) -> Option<String> {
+    let part = link.trim().rsplit('#').next()?.split('.').next()?;
+    let value: Value = serde_json::from_slice(&B64URL.decode(part).ok()?).ok()?;
+    let k = value.get("k")?.as_str()?;
+    (B64URL.decode(k).ok()?.len() == 32).then(|| k.to_string())
+}
+
+/// The answer as it is left against the invite: sealed to the invite's key.
+pub(crate) fn sealed_answer(k: &str, mail: &[u8]) -> Option<String> {
+    let key: [u8; 32] = B64URL.decode(k).ok()?.try_into().ok()?;
+    crate::delivery::seal_to(&key, mail).ok().map(|sealed| B64.encode(sealed))
+}
+
+/// An answer read back with the invite's seed.
+pub(crate) fn opened_answer(seed: &[u8; 32], body: &str) -> Option<Value> {
+    serde_json::from_slice(&crate::delivery::open_sealed(seed, &B64.decode(body).ok()?)?).ok()
 }
 
 /// The link as the operating system hands it to the Vault when the page's
@@ -220,7 +262,7 @@ fn address_reads(email: &str) -> Result<String, String> {
 }
 
 /// Asks Flowsta to email one invite. Gives the code the link carries.
-async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, email: &str, note: &str) -> Result<(String, u64), String> {
+async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, email: &str, note: &str) -> Result<(String, u64, String), String> {
     let title = &one_line(title);
     let username = crate::agreements::my_username(state).ok_or("Inviting by email needs a username, so the email can say who you are. Choose one in your Vault first.")?;
     let mut raw = [0u8; 32];
@@ -229,7 +271,8 @@ async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, em
     let identity = B64.encode(flowsta_agreements::did_key(me).ok_or("no identity")?);
     let device = B64.encode(crate::device_registry::device_public().ok_or("Unlock your Vault first.")?);
     let at = crate::agreements::now_ms();
-    let link_part = fragment(me, &code, kind, title);
+    let (seed, k) = new_invite_key();
+    let link_part = fragment(me, &code, kind, title, &k);
     let mut over = vec![address_hash(email), code.clone()];
     over.extend(signed_parts(kind, title, note, &username, &username, &link_part));
     let (_, signature) = crate::device_registry::sign_as_device(crate::delivery::collect_message("invite-email", &identity, &device, at, &over).as_bytes()).ok_or("Unlock your Vault first.")?;
@@ -251,7 +294,7 @@ async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, em
             other => format!("The invite was not sent ({other})."),
         });
     }
-    Ok((code, at))
+    Ok((code, at, seed))
 }
 
 /// Invites someone to a team by their email address. Gives the code.
@@ -266,8 +309,8 @@ pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &st
         return Err("An invite to this address is already waiting.".into());
     }
     let note = note.map(|note| note.trim().to_string()).unwrap_or_default();
-    let (code, at) = send_email(state, &me, "team", &title, &email, &note).await?;
-    keep_sent(state, &Sent { code: code.clone(), email, kind: "team".into(), team: Some(team.to_string()), agreement: None, roles, name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None }).await?;
+    let (code, at, key) = send_email(state, &me, "team", &title, &email, &note).await?;
+    keep_sent(state, &Sent { code: code.clone(), email, kind: "team".into(), team: Some(team.to_string()), agreement: None, roles, name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key) }).await?;
     Ok(code)
 }
 
@@ -313,8 +356,8 @@ pub(crate) async fn invite_to_agreement(state: &Arc<AppState>, key: &str, role: 
     }
     let title = draft.document.get("title").and_then(Value::as_str).unwrap_or("An agreement").to_string();
     let note = note.map(|note| note.trim().to_string()).unwrap_or_default();
-    let (code, at) = send_email(state, &me, "agreement", &title, &email, &note).await?;
-    keep_sent(state, &Sent { code: code.clone(), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role.to_string()], name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None }).await?;
+    let (code, at, key) = send_email(state, &me, "agreement", &title, &email, &note).await?;
+    keep_sent(state, &Sent { code: code.clone(), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role.to_string()], name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key) }).await?;
     Ok(code)
 }
 
@@ -356,7 +399,7 @@ pub(crate) async fn note_for_agreement(state: &Arc<AppState>, key: &str, email: 
     let mut raw = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
     let title = draft.document.get("title").and_then(Value::as_str).unwrap_or("An agreement").to_string();
-    keep_sent(state, &Sent { code: B64URL.encode(raw), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role], name: title, note: String::new(), at: crate::agreements::now_ms(), state: "to_send".into(), answered_by: None, proposal: None, problem: None }).await
+    keep_sent(state, &Sent { code: B64URL.encode(raw), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role], name: title, note: String::new(), at: crate::agreements::now_ms(), state: "to_send".into(), answered_by: None, proposal: None, problem: None, key: None }).await
 }
 
 /// Emails every address noted on a draft. Gives how many were sent. From
@@ -372,8 +415,8 @@ pub(crate) async fn send_noted(state: &Arc<AppState>, key: &str, note: Option<St
     let note = note.map(|note| note.trim().to_string()).unwrap_or_default();
     let mut sent_now = 0;
     for (noted, hash) in sent_all(state).await?.into_iter().filter(|(sent, _)| sent.agreement.as_deref() == Some(key) && sent.state == "to_send") {
-        let (code, at) = send_email(state, &me, "agreement", &title, &noted.email, &note).await?;
-        keep_sent(state, &Sent { code, at, state: "sent".into(), name: title.clone(), note: note.clone(), ..noted }).await?;
+        let (code, at, key) = send_email(state, &me, "agreement", &title, &noted.email, &note).await?;
+        keep_sent(state, &Sent { code, at, state: "sent".into(), name: title.clone(), note: note.clone(), key: Some(key), ..noted }).await?;
         crate::sealed::sealed_delete_inner(state, &hash).await?;
         sent_now += 1;
     }
@@ -450,7 +493,7 @@ pub(crate) async fn open(state: &Arc<AppState>, link: &str) -> Result<Opened, St
         return Err("This is an invite you sent yourself.".into());
     }
     let have = opened_all(state).await?.into_iter().find(|(have, _)| have.code == code);
-    let mut opened = have.as_ref().map(|(have, _)| have.clone()).unwrap_or(Opened { code: code.clone(), from, kind, name: name_in(link).unwrap_or_default(), at: crate::agreements::now_ms(), answered: false });
+    let mut opened = have.as_ref().map(|(have, _)| have.clone()).unwrap_or(Opened { code: code.clone(), from, kind, name: name_in(link).unwrap_or_default(), at: crate::agreements::now_ms(), answered: false, k: key_in(link).unwrap_or_default() });
     if have.is_none() {
         keep(state, OPENED_ENTRY, &code, &opened, None).await?;
         // The email's own link shows its holder receives mail at the
@@ -483,7 +526,20 @@ async fn answer(state: &Arc<AppState>, me: &str, opened: &mut Opened) -> Result<
     }
     let at = crate::agreements::now_ms();
     let signed = crate::team_home::sign_as(state, me, &answer_text(&opened.code, me, at), at)?;
-    crate::delivery::leave(&opened.from, &answer_mail(crate::delivery::MAIL_FORMAT, &opened.code, &signed)).await?;
+    let mail = answer_mail(crate::delivery::MAIL_FORMAT, &opened.code, &signed);
+    match sealed_answer(&opened.k, &mail) {
+        // Left against the invite, sealed to its key: any Vault of the
+        // sender's reads it, with nothing of the sender's identity.
+        Some(body) => match crate::delivery::post_mail("invite/answer", json!({ "code": opened.code, "body": body })).await {
+            Ok(_) => {}
+            // Someone answered first, or this Vault did and never heard back.
+            Err(why) if why == "already_answered" => {}
+            Err(why) => return Err(why),
+        },
+        None => {
+            crate::delivery::leave(&opened.from, &mail).await?;
+        }
+    }
     opened.answered = true;
     let have = opened_all(state).await?.into_iter().find(|(have, _)| have.code == opened.code).map(|(_, hash)| hash);
     keep(state, OPENED_ENTRY, &opened.code, opened, have).await?;
@@ -572,6 +628,12 @@ pub(crate) async fn round(state: &Arc<AppState>, me: &str) -> Result<bool, Strin
     for row in answer.get("invites").and_then(Value::as_array).into_iter().flatten() {
         let (Some(code), Some(now)) = (row.get("code").and_then(Value::as_str), row.get("state").and_then(Value::as_str)) else { continue };
         let Some(mut sent) = waiting.iter().find(|sent| sent.code == code).cloned() else { continue };
+        if let Some(mail) = row.get("answer").and_then(Value::as_str).and_then(|body| opened_answer(&seed_of(&sent)?, body)) {
+            if take_answer(state, me, &mail).await? == Taken::Yes {
+                changed = true;
+            }
+            continue;
+        }
         if let Some(next) = next_state(now) {
             sent.state = next.into();
             keep_sent(state, &sent).await?;
@@ -671,7 +733,7 @@ pub(crate) async fn sent_out(state: &Arc<AppState>) -> Result<Vec<SentOut>, Stri
     Ok(sent_all(state)
         .await?
         .into_iter()
-        .map(|(sent, _)| SentOut { link: format!("{}#{}", crate::delivery::invite_page_url(), fragment(&me, &sent.code, &sent.kind, &sent.name)), code: sent.code, email: sent.email, kind: sent.kind, team: sent.team, agreement: sent.agreement, roles: sent.roles, name: sent.name, state: sent.state, answered_by: sent.answered_by, proposal: sent.proposal, problem: sent.problem })
+        .map(|(sent, _)| SentOut { link: format!("{}#{}", crate::delivery::invite_page_url(), fragment(&me, &sent.code, &sent.kind, &sent.name, &seed_of(&sent).map(|seed| public_of(&seed)).unwrap_or_default())), code: sent.code, email: sent.email, kind: sent.kind, team: sent.team, agreement: sent.agreement, roles: sent.roles, name: sent.name, state: sent.state, answered_by: sent.answered_by, proposal: sent.proposal, problem: sent.problem })
         .collect())
 }
 
@@ -690,7 +752,7 @@ mod tests {
     #[test]
     fn a_link_carries_who_sent_it_the_code_and_the_kind_and_nothing_else_reads() {
         let code = "c".repeat(43);
-        let part = fragment(&did(1), &code, "team", "Acme \u{1F331} & co");
+        let part = fragment(&did(1), &code, "team", "Acme \u{1F331} & co", "k");
         assert!(part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'), "safe after a # and in an email");
         assert_eq!(read_fragment(&part), Some((did(1), code.clone(), "team".into())));
         assert_eq!(read_fragment(&format!("https://flowsta.com/invite#{part}")), Some((did(1), code.clone(), "team".into())));
@@ -706,11 +768,11 @@ mod tests {
         assert_eq!(base.len(), 6);
         assert_ne!(signed_parts("team", "Acme", "x", "sam", "sam", &part), base);
         assert_eq!(base[0], hex::encode(Sha256::digest(b"team")));
-        assert_eq!(read_fragment(&fragment("not an identity", &code, "team", "x")), None);
-        assert_eq!(read_fragment(&fragment(&did(1), "short", "team", "x")), None);
-        assert_eq!(read_fragment(&fragment(&did(1), &code, "something else", "x")), None);
+        assert_eq!(read_fragment(&fragment("not an identity", &code, "team", "x", "k")), None);
+        assert_eq!(read_fragment(&fragment(&did(1), "short", "team", "x", "k")), None);
+        assert_eq!(read_fragment(&fragment(&did(1), &code, "something else", "x", "k")), None);
         assert_eq!(name_in(&part).as_deref(), Some("Acme \u{1F331} & co"));
-        assert_eq!(name_in(&fragment(&did(1), &code, "team", &"n".repeat(500))).map(|name| name.len()), Some(200));
+        assert_eq!(name_in(&fragment(&did(1), &code, "team", &"n".repeat(500), "k")).map(|name| name.len()), Some(200));
         // As the operating system hands it over from the page's button.
         assert_eq!(link_from_url(&format!("flowsta://invite/v1?l={part}.made-by-flowsta-0001")), Some(format!("#{part}.made-by-flowsta-0001")));
         assert_eq!(link_from_url(&format!("flowsta://invite/v1?l={part}")), Some(format!("#{part}")));
@@ -770,7 +832,7 @@ mod tests {
 
     #[test]
     fn an_opened_link_waits_until_its_invite_arrives_or_a_month_passes() {
-        let open = |kind: &str, name: &str, at: u64| Opened { code: "c".repeat(43), from: did(1), kind: kind.into(), name: name.into(), at, answered: true };
+        let open = |kind: &str, name: &str, at: u64| Opened { code: "c".repeat(43), from: did(1), kind: kind.into(), name: name.into(), at, answered: true, k: String::new() };
         let opened = vec![open("team", "Acme", 1_000), open("agreement", "A loan", 1_000)];
         assert_eq!(still_waiting(&opened, &[], &[], 2_000).len(), 2);
         let left = still_waiting(&opened, &[(did(1), "Acme".into())], &[(did(2), "A loan".into())], 2_000);
@@ -785,6 +847,20 @@ mod tests {
         assert_eq!(free_role(&draft, &[]), Some("guest".into()));
         assert_eq!(free_role(&draft, &["guest".into()]), Some("guest".into()));
         assert_eq!(free_role(&draft, &["guest".into(), "guest".into()]), None);
+    }
+
+    #[test]
+    fn an_answer_sealed_to_the_invites_key_opens_with_its_seed_only() {
+        let (seed, k) = new_invite_key();
+        let seed: [u8; 32] = B64.decode(seed).unwrap().try_into().unwrap();
+        let code = "c".repeat(43);
+        let link = format!("https://flowsta.com/invite#{}.tokentokentokentoken", fragment(&did(1), &code, "team", "Acme", &k));
+        assert_eq!(key_in(&link), Some(k.clone()));
+        assert_eq!(key_in(&fragment(&did(1), &code, "team", "Acme", "short")), None);
+        let body = sealed_answer(&k, br#"{"kind":"invite-answer","code":"x"}"#).unwrap();
+        assert_eq!(opened_answer(&seed, &body).unwrap()["kind"], "invite-answer");
+        assert_eq!(opened_answer(&[7u8; 32], &body), None, "another key reads nothing");
+        assert_eq!(sealed_answer("not a key", b"x"), None);
     }
 
 }
