@@ -576,6 +576,10 @@ export const Reading = component$<{
           <p class="text-sm text-fg-2">
             Then it goes to them to sign, and you sign too.
           </p>
+          <p class="text-sm text-fg-2" data-testid="agreement-keep-running">
+            Keep Flowsta Vault running and it reaches them the moment they
+            open it. Locked is fine.
+          </p>
           <div class="flex flex-wrap justify-end gap-2.5">
             <Button
               kind="quiet"
