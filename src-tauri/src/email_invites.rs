@@ -486,6 +486,62 @@ pub(crate) struct SentOut {
     pub link: String,
 }
 
+/// An invite whose link was opened here and which has not arrived yet.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Waiting {
+    /// "team" or "agreement".
+    pub kind: String,
+    /// Its name, as the sender gave it.
+    pub name: String,
+}
+
+/// What the pages say of emailed invites on their way.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct WaitingOut {
+    /// Links handed over and not opened yet: the Vault is locked or not set up.
+    pub held: usize,
+    pub waiting: Vec<Waiting>,
+}
+
+/// An opened link stops being shown as waiting after this long.
+const SHOWN_FOR_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Which opened links still wait, given what has arrived: (sender, name)
+/// of every team invite and of every agreement that came from someone else.
+pub(crate) fn still_waiting(opened: &[Opened], arrived_teams: &[(String, String)], arrived_agreements: &[(String, String)], now: u64) -> Vec<Waiting> {
+    opened
+        .iter()
+        .filter(|open| open.at + SHOWN_FOR_MS > now)
+        .filter(|open| {
+            let arrived = if open.kind == "team" { arrived_teams } else { arrived_agreements };
+            !arrived.iter().any(|(from, name)| *from == open.from && one_line(name) == open.name)
+        })
+        .map(|open| Waiting { kind: open.kind.clone(), name: open.name.clone() })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn invites_waiting(state: tauri::State<'_, Arc<AppState>>) -> Result<WaitingOut, String> {
+    let held = HELD.lock().unwrap().len();
+    if crate::agreements::me(&state).is_none() {
+        return Ok(WaitingOut { held, waiting: Vec::new() });
+    }
+    let opened: Vec<Opened> = opened_all(&state).await?.into_iter().map(|(opened, _)| opened).collect();
+    if opened.is_empty() {
+        return Ok(WaitingOut { held, waiting: Vec::new() });
+    }
+    let teams: Vec<(String, String)> = crate::team_home::invites_out(&state).await?.into_iter().map(|invite| (invite.by, invite.title)).collect();
+    let agreements: Vec<(String, String)> = crate::agreements::all(&state)
+        .await?
+        .into_iter()
+        .filter_map(|(kept, _, _)| {
+            let text = |key: &str| kept.document.get(key).and_then(Value::as_str).map(str::to_string);
+            Some((text("made_by")?, text("title")?))
+        })
+        .collect();
+    Ok(WaitingOut { held, waiting: still_waiting(&opened, &teams, &agreements, crate::agreements::now_ms()) })
+}
+
 pub(crate) async fn sent_out(state: &Arc<AppState>) -> Result<Vec<SentOut>, String> {
     let me = crate::agreements::me(state).unwrap_or_default();
     Ok(sent_all(state)
@@ -586,6 +642,17 @@ mod tests {
         assert_eq!(one_line("  Ac\u{202e}me\u{200b} "), "Acme");
         assert_eq!(one_line("Sam\r\nLee"), "Sam Lee");
         assert_eq!(one_line("Caf\u{e9} \u{1F331}"), "Caf\u{e9} \u{1F331}");
+    }
+
+    #[test]
+    fn an_opened_link_waits_until_its_invite_arrives_or_a_month_passes() {
+        let open = |kind: &str, name: &str, at: u64| Opened { code: "c".repeat(43), from: did(1), kind: kind.into(), name: name.into(), at, answered: true };
+        let opened = vec![open("team", "Acme", 1_000), open("agreement", "A loan", 1_000)];
+        assert_eq!(still_waiting(&opened, &[], &[], 2_000).len(), 2);
+        let left = still_waiting(&opened, &[(did(1), "Acme".into())], &[(did(2), "A loan".into())], 2_000);
+        assert_eq!(left, vec![Waiting { kind: "agreement".into(), name: "A loan".into() }], "the team's arrived; the agreement of that name is from someone else");
+        assert!(still_waiting(&opened, &[], &[(did(1), "A loan".into())], 2_000).iter().all(|w| w.kind == "team"));
+        assert!(still_waiting(&opened, &[], &[], 1_000 + SHOWN_FOR_MS).is_empty());
     }
 
 }

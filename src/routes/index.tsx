@@ -11,6 +11,7 @@ import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Dialog } from "~/components/ui/Dialog";
 import { Seal } from "~/components/ui/Seal";
 import { WaitingForYou } from "~/components/home/WaitingForYou";
+import { InvitesOnTheWay } from "~/components/home/InvitesOnTheWay";
 import { GlassButton } from "~/components/common/GlassButton";
 import Callout from "~/components/dashboard/Callout";
 import ImageCropper from "~/components/sign-it/ImageCropper";
@@ -788,6 +789,7 @@ export default component$(() => {
       </section>
 
       <WaitingForYou />
+      <InvitesOnTheWay />
 
       {/* The card stays exactly as long as the round says this device is
           being set up. It used to stay while the email was missing too,

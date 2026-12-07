@@ -125,6 +125,16 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
   const step = useSignal<Step>("choose");
   const flow = useSignal<Flow>("create");
   const email = useSignal("");
+  // A link from an invite email was handed over before setup.
+  const inviteHeld = useSignal(false);
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(async () => {
+    try {
+      inviteHeld.value = (await invoke<{ held: number }>("invites_waiting")).held > 0;
+    } catch {
+      inviteHeld.value = false;
+    }
+  });
   const loginPassword = useSignal("");
   const tfaCode = useSignal("");
   const tempToken = useSignal("");
@@ -1245,6 +1255,11 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         {step.value === "create-form" && (
           <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-8">
             <h2 class="mb-2 text-2xl font-bold text-brand">Your details</h2>
+            {inviteHeld.value && (
+              <p class="mb-4 rounded-2xl border border-surface-line bg-field px-4 py-3 text-sm text-fg" data-testid="setup-invite-held">
+                Your invite opens when you finish setup.
+              </p>
+            )}
             <p class="mb-6 text-sm text-fg-2">
               Your keys are made on this device and never leave it. Flowsta
               receives only your public key and email.
@@ -1264,6 +1279,9 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
                   autoFocus
                   onInput$={(e) => { createEmail.value = (e.target as HTMLInputElement).value; error.value = ""; }}
                 />
+                {inviteHeld.value && (
+                  <p class="mt-1 text-xs text-fg" data-testid="setup-invite-email">Use the email address your invite came to.</p>
+                )}
                 <p class="mt-1 text-xs text-fg-2">Used to verify your Flowsta identity and for notices about it - and shared with apps only when you choose to.</p>
               </div>
 

@@ -561,6 +561,7 @@ pub fn run() {
             agreements::agreement_save_draft,
             agreements::agreement_bring_in,
             agreements::agreement_signatures,
+            email_invites::invites_waiting,
             agreements::agreement_delete_draft,
             agreements::agreement_make_final,
             agreements::agreement_act,
