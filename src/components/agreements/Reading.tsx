@@ -4,7 +4,7 @@
  * blocks by the checker), and what the author wrote. Which of the two wins
  * comes first. Below them, what this person can do with it now.
  */
-import { $, component$, useSignal, type QRL } from "@builder.io/qwik";
+import { $, component$, useSignal, useVisibleTask$, type QRL } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
@@ -221,6 +221,33 @@ export const Reading = component$<{
       failed.value = String(e);
     }
   });
+  // Addresses on a draft: people invited by email when it is sent.
+  const places = useSignal<{ email: string; role: string; state: string }[]>([]);
+  const loadPlaces = $(async () => {
+    if (row.state !== "draft") return;
+    places.value = await invoke<{ email: string; role: string; state: string }[]>(
+      "agreement_email_places",
+      { key: row.key },
+    ).catch(() => []);
+  });
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(() => {
+    loadPlaces();
+  });
+  const noted = places.value.filter((p) => p.state === "to_send");
+  const invited = places.value.filter((p) => p.state === "sent");
+  const emailWork = $(async (command: string) => {
+    busy.value = true;
+    failed.value = null;
+    try {
+      await invoke(command, { key: row.key });
+      await loadPlaces();
+    } catch (e) {
+      failed.value = String(e);
+    }
+    busy.value = false;
+  });
+
   const deleteDraft = $(() =>
     run(async () => {
       await invoke("agreement_delete_draft", { key: row.key });
@@ -540,7 +567,70 @@ export const Reading = component$<{
         </Alert>
       )}
 
-      {row.state === "draft" && (
+      {row.state === "draft" && invited.length > 0 && (
+        <Card data-testid="agreement-invited">
+          <p class="text-[15px] font-bold text-fg">
+            Waiting for {invited.map((p) => p.email).join(", ")} to open the
+            invite
+          </p>
+          <p class="text-sm text-fg-2">
+            Then it goes to them to sign, and you sign too.
+          </p>
+          <div class="flex flex-wrap justify-end gap-2.5">
+            <Button
+              kind="quiet"
+              disabled={busy.value}
+              onClick$={deleteDraft}
+              data-testid="agreement-delete-draft"
+            >
+              Delete draft
+            </Button>
+            <Button
+              disabled={busy.value}
+              onClick$={() => emailWork("agreement_email_take_back")}
+              data-testid="agreement-take-back-invite"
+            >
+              Take back to edit
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {row.state === "draft" && invited.length === 0 && noted.length > 0 && (
+        <Card data-testid="agreement-to-invite">
+          <p class="text-sm text-fg-2">
+            {noted.map((p) => p.email).join(", ")} will get an email invite.
+            Once opened, it goes to them to sign, and you sign too.
+          </p>
+          <div class="flex flex-wrap justify-end gap-2.5">
+            <Button
+              kind="quiet"
+              disabled={busy.value}
+              onClick$={deleteDraft}
+              data-testid="agreement-delete-draft"
+            >
+              Delete draft
+            </Button>
+            <Button
+              disabled={busy.value}
+              onClick$={onEdit$}
+              data-testid="agreement-edit-draft"
+            >
+              Edit
+            </Button>
+            <Button
+              kind="primary"
+              disabled={busy.value || !checked.ok}
+              onClick$={() => emailWork("agreement_email_send")}
+              data-testid="agreement-send-invite"
+            >
+              Send invite
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {row.state === "draft" && invited.length === 0 && noted.length === 0 && (
         <Card data-testid="agreement-draft-actions">
           {checked.ok && !heldOpen && (
             <Field

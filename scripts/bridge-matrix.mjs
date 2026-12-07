@@ -3027,8 +3027,19 @@ async function runAgreementLeg() {
       const draftE = await ag(a, { do: 'new', template: 'blank', title: 'One by email', other: '', text: 'One by email: the two of us agree to try this out.' });
       const noPlace = await ag(a, { do: 'email-invite-agreement', key: draftE.data?.key, role: 'first_party', email: emailOf('b') });
       record('a role with no open place takes no invite by email', !noPlace.ok && /no open place/i.test(noPlace.why), noPlace.why);
-      const emailedAg = await ag(a, { do: 'email-invite-agreement', key: draftE.data?.key, role: 'second_party', email: emailOf('b') });
-      record('A invites an email address to a draft agreement', emailedAg.ok && /^[A-Za-z0-9_-]{43}$/.test(emailedAg.data?.code || ''), `${emailedAg.why} ${short(emailedAg.data)}`);
+      // As the pages do it: the address is noted on the draft, and emailed
+      // when the maker sends. Taken back, the draft can be edited and sent again.
+      const notedAg = await ag(a, { do: 'email-note', key: draftE.data?.key, email: emailOf('b') });
+      const twiceAg = await ag(a, { do: 'email-note', key: draftE.data?.key, email: emailOf('b').toUpperCase() });
+      record('an address is noted on the draft once, and nothing is emailed yet', notedAg.ok && !twiceAg.ok && /already on this draft/i.test(twiceAg.why) && ((await ag(a, { do: 'email-invites' })).data || []).some((i) => i.agreement === draftE.data?.key && i.state === 'to_send'), `${notedAg.why} ${twiceAg.why}`);
+      const firstSend = await ag(a, { do: 'email-send', key: draftE.data?.key });
+      const firstCode = ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.agreement === draftE.data?.key && i.state === 'sent')?.code;
+      const back = await ag(a, { do: 'email-take-back', key: draftE.data?.key });
+      const afterBack = ((await ag(a, { do: 'email-invites' })).data || []).filter((i) => i.agreement === draftE.data?.key);
+      record('sent, the invite can be taken back: the address stays noted and nothing waits', firstSend.data?.sent === 1 && back.data?.taken === 1 && afterBack.length === 1 && afterBack[0].state === 'to_send', `${firstSend.why} ${back.why} ${short(afterBack)}`);
+      const sendAg = await ag(a, { do: 'email-send', key: draftE.data?.key });
+      const emailedAg = { ok: sendAg.ok && sendAg.data?.sent === 1, why: sendAg.why, data: { code: ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.agreement === draftE.data?.key && i.state === 'sent')?.code } };
+      record('A invites an email address to a draft agreement', emailedAg.ok && /^[A-Za-z0-9_-]{43}$/.test(emailedAg.data?.code || '') && emailedAg.data.code !== firstCode, `${emailedAg.why} ${short(emailedAg.data)}`);
       const full = await ag(a, { do: 'email-invite-agreement', key: draftE.data?.key, role: 'second_party', email: `finn-${stamp}@invites.flowsta.test` });
       record('the one open place is not offered to a second address', !full.ok && /no open place/i.test(full.why), full.why);
       const agRow = async () => ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.code === emailedAg.data?.code);

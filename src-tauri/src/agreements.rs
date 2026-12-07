@@ -1128,6 +1128,9 @@ pub async fn agreement_save_draft(key: Option<String>, document: Value, state: S
     }
     let kept = match key {
         Some(key) => match find(&state, &key).await? {
+            Some((held, _, _)) if held.draft && held.document != document && crate::email_invites::waits_on_invites(&state, &key).await? => {
+                return Err("This draft is waiting for someone to open their invite, and is sent as it stands when they do. Take the invite back to change it.".into())
+            }
             Some((held, _, _)) if held.draft => Kept { document, ..held },
             Some(_) => return Err("This agreement was sent and can no longer be edited. Use \"Suggest a change\".".into()),
             None => return Err("This draft is no longer here.".into()),
@@ -1291,7 +1294,10 @@ pub async fn agreement_bring_in(text: String, state: State<'_, Arc<AppState>>) -
 #[tauri::command]
 pub async fn agreement_delete_draft(key: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     match find(&state, &key).await? {
-        Some((kept, action_hash, _)) if kept.draft => crate::sealed::sealed_delete_inner(&state, &action_hash).await,
+        Some((kept, action_hash, _)) if kept.draft => {
+            crate::email_invites::forget_draft(&state, &kept.key).await?;
+            crate::sealed::sealed_delete_inner(&state, &action_hash).await
+        }
         Some(_) => Err("Only a draft can be deleted.".into()),
         None => Ok(()),
     }

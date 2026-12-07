@@ -22,6 +22,9 @@ import {
   type Template,
 } from "~/lib/agreements";
 
+/** Reads as an email address, not a username written with an @. */
+const isEmail = (typed: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typed);
+
 export const NewAgreement = component$<{
   onCancel$: QRL<() => void>;
   onMade$: QRL<(key: string) => void>;
@@ -89,6 +92,20 @@ export const NewAgreement = component$<{
     busy.value = true;
     failed.value = null;
     try {
+      // An email address: they are invited by email when the draft is sent.
+      const typed = other.value.trim();
+      if (isEmail(typed)) {
+        const key = await invoke<string>("agreement_new", {
+          template: chosen.value,
+          title: title.value,
+          other: "",
+          text: text.value,
+        });
+        await invoke("agreement_email_note", { key, email: typed });
+        await onMade$(key);
+        busy.value = false;
+        return;
+      }
       const did = await find();
       if (did !== null)
         await onMade$(
@@ -152,9 +169,9 @@ export const NewAgreement = component$<{
         <div class="flex flex-wrap items-end gap-2.5">
           <div class="min-w-0 flex-1">
             <Field
-              label="The other person: their username or identity (leave empty if they have none yet)"
+              label="The other person: their username or email (leave empty to add later)"
               value={other.value}
-              placeholder="username or did:flowsta:..."
+              placeholder="username or name@example.com"
               onInput$={(v) => {
                 other.value = v;
                 person.value = null;
@@ -163,13 +180,18 @@ export const NewAgreement = component$<{
             />
           </div>
           <Button
-            disabled={busy.value || !other.value.trim()}
+            disabled={busy.value || !other.value.trim() || isEmail(other.value.trim())}
             onClick$={look}
             data-testid="agreement-new-find"
           >
             Find
           </Button>
         </div>
+        {isEmail(other.value.trim()) && (
+          <p class="text-[13px] text-fg-2" data-testid="agreement-new-by-email">
+            They get an email invite when you send the draft.
+          </p>
+        )}
         {!person.value && suggestPeople(other.value, known.value).length > 0 && (
           <div class="flex flex-wrap gap-2" data-testid="agreement-new-suggested">
             {suggestPeople(other.value, known.value).map((p) => (

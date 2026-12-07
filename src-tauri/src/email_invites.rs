@@ -304,7 +304,7 @@ pub(crate) async fn invite_to_agreement(state: &Arc<AppState>, key: &str, role: 
     if !draft.draft {
         return Err("This agreement was already sent. Someone new is invited with \"Suggest a change\".".into());
     }
-    let waiting: Vec<Sent> = sent_all(state).await?.into_iter().map(|(sent, _)| sent).filter(|sent| sent.agreement.as_deref() == Some(key) && sent.state == "sent").collect();
+    let waiting: Vec<Sent> = sent_all(state).await?.into_iter().map(|(sent, _)| sent).filter(|sent| holds_place(sent, key)).collect();
     if waiting.iter().any(|sent| address_hash(&sent.email) == address_hash(&email)) {
         return Err("An invite to this address is already waiting.".into());
     }
@@ -316,6 +316,130 @@ pub(crate) async fn invite_to_agreement(state: &Arc<AppState>, key: &str, role: 
     let (code, at) = send_email(state, &me, "agreement", &title, &email, &note).await?;
     keep_sent(state, &Sent { code: code.clone(), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role.to_string()], name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None }).await?;
     Ok(code)
+}
+
+fn role_names(document: &Value) -> Vec<String> {
+    document
+        .get("blocks")
+        .and_then(Value::as_array)
+        .and_then(|blocks| blocks.iter().find(|block| block.get("block").and_then(Value::as_str) == Some("parties")))
+        .and_then(|block| block.get("roles"))
+        .and_then(Value::as_object)
+        .map(|roles| roles.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// The role with an open place nobody is noted or invited for yet, given
+/// how many each role already has. None when every open place is spoken for.
+pub(crate) fn free_role(document: &Value, taken: &[String]) -> Option<String> {
+    role_names(document).into_iter().find(|role| open_places(document, role) > taken.iter().filter(|have| *have == role).count())
+}
+
+fn holds_place(sent: &Sent, key: &str) -> bool {
+    sent.agreement.as_deref() == Some(key) && (sent.state == "to_send" || sent.state == "sent")
+}
+
+/// Notes an address for an open place of a draft. Nothing is emailed until
+/// the draft's maker sends the invites.
+pub(crate) async fn note_for_agreement(state: &Arc<AppState>, key: &str, email: &str) -> Result<(), String> {
+    let email = address_reads(email)?;
+    let Some((draft, _, _)) = crate::agreements::find(state, key).await? else { return Err("This draft is no longer here.".into()) };
+    if !draft.draft {
+        return Err("This agreement was already sent.".into());
+    }
+    let held: Vec<Sent> = sent_all(state).await?.into_iter().map(|(sent, _)| sent).filter(|sent| holds_place(sent, key)).collect();
+    if held.iter().any(|sent| address_hash(&sent.email) == address_hash(&email)) {
+        return Err("That address is already on this draft.".into());
+    }
+    let taken: Vec<String> = held.iter().filter_map(|sent| sent.roles.first().cloned()).collect();
+    let role = free_role(&draft.document, &taken).ok_or("The draft holds no open place for them.")?;
+    let mut raw = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
+    let title = draft.document.get("title").and_then(Value::as_str).unwrap_or("An agreement").to_string();
+    keep_sent(state, &Sent { code: B64URL.encode(raw), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role], name: title, note: String::new(), at: crate::agreements::now_ms(), state: "to_send".into(), answered_by: None, proposal: None, problem: None }).await
+}
+
+/// Emails every address noted on a draft. Gives how many were sent. From
+/// then until each is opened or taken back, the draft is not edited: it
+/// goes out as it stands when the last of them opens their link.
+pub(crate) async fn send_noted(state: &Arc<AppState>, key: &str, note: Option<String>) -> Result<usize, String> {
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let Some((draft, _, _)) = crate::agreements::find(state, key).await? else { return Err("This draft is no longer here.".into()) };
+    if !draft.draft {
+        return Err("This agreement was already sent.".into());
+    }
+    let title = draft.document.get("title").and_then(Value::as_str).unwrap_or("An agreement").to_string();
+    let note = note.map(|note| note.trim().to_string()).unwrap_or_default();
+    let mut sent_now = 0;
+    for (noted, hash) in sent_all(state).await?.into_iter().filter(|(sent, _)| sent.agreement.as_deref() == Some(key) && sent.state == "to_send") {
+        let (code, at) = send_email(state, &me, "agreement", &title, &noted.email, &note).await?;
+        keep_sent(state, &Sent { code, at, state: "sent".into(), name: title.clone(), note: note.clone(), ..noted }).await?;
+        crate::sealed::sealed_delete_inner(state, &hash).await?;
+        sent_now += 1;
+    }
+    Ok(sent_now)
+}
+
+/// Takes back the invites of a draft that nobody has opened yet, so it
+/// can be edited again. Their links stop working; the addresses stay noted.
+pub(crate) async fn take_back(state: &Arc<AppState>, key: &str) -> Result<usize, String> {
+    let mut taken = 0;
+    for (mut sent, _) in sent_all(state).await?.into_iter().filter(|(sent, _)| sent.agreement.as_deref() == Some(key) && sent.state == "sent") {
+        // Best effort: without it the link still opens, and its answer finds no invite waiting.
+        let _ = crate::delivery::post_mail("invite/decline", json!({ "code": sent.code })).await;
+        sent.state = "to_send".into();
+        keep_sent(state, &sent).await?;
+        taken += 1;
+    }
+    Ok(taken)
+}
+
+/// Is this draft waiting for someone to open an emailed invite?
+pub(crate) async fn waits_on_invites(state: &Arc<AppState>, key: &str) -> Result<bool, String> {
+    Ok(sent_all(state).await?.iter().any(|(sent, _)| sent.agreement.as_deref() == Some(key) && sent.state == "sent"))
+}
+
+/// Forgets what was noted or sent for a draft that is deleted.
+pub(crate) async fn forget_draft(state: &Arc<AppState>, key: &str) -> Result<(), String> {
+    take_back(state, key).await?;
+    for (_, hash) in sent_all(state).await?.into_iter().filter(|(sent, _)| holds_place(sent, key)) {
+        crate::sealed::sealed_delete_inner(state, &hash).await?;
+    }
+    Ok(())
+}
+
+/// An address on a draft, as its page shows it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct PlaceOut {
+    pub email: String,
+    pub role: String,
+    /// "to_send", "sent", "opened", "declined" or "ran_out".
+    pub state: String,
+}
+
+#[tauri::command]
+pub async fn agreement_email_places(key: String, state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<PlaceOut>, String> {
+    Ok(sent_all(&state)
+        .await?
+        .into_iter()
+        .filter(|(sent, _)| sent.agreement.as_deref() == Some(key.as_str()))
+        .map(|(sent, _)| PlaceOut { email: sent.email, role: sent.roles.first().cloned().unwrap_or_default(), state: sent.state })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn agreement_email_note(key: String, email: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    note_for_agreement(&state, &key, &email).await
+}
+
+#[tauri::command]
+pub async fn agreement_email_send(key: String, note: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
+    send_noted(&state, &key, note).await
+}
+
+#[tauri::command]
+pub async fn agreement_email_take_back(key: String, state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
+    take_back(&state, &key).await
 }
 
 /// Opens an emailed link in this Vault: the answer goes to whoever sent it.
@@ -653,6 +777,14 @@ mod tests {
         assert_eq!(left, vec![Waiting { kind: "agreement".into(), name: "A loan".into() }], "the team's arrived; the agreement of that name is from someone else");
         assert!(still_waiting(&opened, &[], &[(did(1), "A loan".into())], 2_000).iter().all(|w| w.kind == "team"));
         assert!(still_waiting(&opened, &[], &[], 1_000 + SHOWN_FOR_MS).is_empty());
+    }
+
+    #[test]
+    fn an_address_is_noted_for_the_first_role_with_a_free_open_place() {
+        let draft = json!({ "title": "T", "blocks": [{ "block": "parties", "roles": { "host": [did(1)], "guest": [{ "open": "A guest" }, { "open": "Another" }] } }] });
+        assert_eq!(free_role(&draft, &[]), Some("guest".into()));
+        assert_eq!(free_role(&draft, &["guest".into()]), Some("guest".into()));
+        assert_eq!(free_role(&draft, &["guest".into(), "guest".into()]), None);
     }
 
 }
