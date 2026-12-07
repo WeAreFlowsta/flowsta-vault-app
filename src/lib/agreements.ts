@@ -146,6 +146,8 @@ export type Cost =
       i_am_the_maker: boolean;
       limit: number;
       period_end: string | null;
+      /** Not used: set aside for agreements this person signed that still wait on an answer. */
+      held?: number;
     };
 
 /** The line under the Sign button: which allowance the signature draws on. */
@@ -168,6 +170,12 @@ export function outLine(
   const from = cost.period_end
     ? ` or sign from ${new Date(cost.period_end).toLocaleDateString(undefined, { day: "numeric", month: "long" })}`
     : "";
+  if ((cost.held ?? 0) > 0) {
+    return {
+      title: cost.held === 1 ? "Your last signature this month is held" : "Your signatures this month are held",
+      says: `${cost.held === 1 ? "It is" : "They are"} set aside for agreements you signed that still wait on an answer. Sign when one of them is answered, or upgrade to sign now,${from || " or sign next month"}.`,
+    };
+  }
   return {
     title: "You have used this month's signatures",
     says: cost.i_am_the_maker

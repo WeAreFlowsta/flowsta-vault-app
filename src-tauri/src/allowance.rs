@@ -125,8 +125,10 @@ pub(crate) enum Cost {
     /// The maker's cover pays. `marked`: the signature says so, because
     /// the signer had none left (a cover for everyone needs no mark).
     Covered { by: String, marked: bool },
-    /// The signer has none left and no cover reaches them.
-    Out { maker: String, i_am_the_maker: bool, limit: u32, period_end: Option<String> },
+    /// The signer has none free and no cover reaches them. `held`: how many
+    /// of theirs are not used but set aside for agreements they have signed
+    /// that still wait on an answer.
+    Out { maker: String, i_am_the_maker: bool, limit: u32, period_end: Option<String>, held: u32 },
 }
 
 pub(crate) fn cost_to_sign(agreement: &format::Agreement, me: &str, cache: Option<&QuotaCache>, reserved: u32) -> Cost {
@@ -140,7 +142,7 @@ pub(crate) fn cost_to_sign(agreement: &format::Agreement, me: &str, cache: Optio
     let limit = cache.map(|c| c.limit).unwrap_or(0);
     match free(cache, reserved) {
         Some(0) if !i_am_the_maker && agreement.cover.is_some() => Cost::Covered { by: maker, marked: true },
-        Some(0) => Cost::Out { maker, i_am_the_maker, limit, period_end: cache.and_then(|c| c.period_end.clone()) },
+        Some(0) => Cost::Out { maker, i_am_the_maker, limit, period_end: cache.and_then(|c| c.period_end.clone()), held: cache.and_then(crate::quota_cache::left).unwrap_or(0) },
         left => Cost::Own { left, limit },
     }
 }
@@ -148,10 +150,14 @@ pub(crate) fn cost_to_sign(agreement: &format::Agreement, me: &str, cache: Optio
 /// The cover a maker's Vault writes into an agreement when sending it.
 ///
 /// `others`: the parties besides the maker. `for_everyone`: the maker
-/// switched on "I cover everyone's signatures" (a paid plan). Without it
-/// the cover is for a signer who has run out, for as many of the others
-/// as the maker has signatures free, and none at all when that is zero.
-/// `own`: 1 when the maker is a party and so signs too.
+/// switched on "I cover everyone's signatures". Without it the cover is
+/// for a signer who has run out, for as many of the others as the maker
+/// has signatures free, and none at all when that is zero. `own`: 1 when
+/// the maker is a party and so signs too.
+///
+/// Setting signatures aside for other people is what a paid plan does. On
+/// the free plan, and while the plan is not known, an agreement carries no
+/// cover: each person's signature uses one of their own.
 pub(crate) fn cover_to_write(for_everyone: bool, others: u32, own: u32, cache: Option<&QuotaCache>, reserved: u32) -> Result<Option<(bool, u32)>, String> {
     if others == 0 {
         return Ok(None);
@@ -168,6 +174,9 @@ pub(crate) fn cover_to_write(for_everyone: bool, others: u32, own: u32, cache: O
             _ => Ok(Some((true, others))),
         };
     }
+    if !cache.is_some_and(|c| c.tier != "free") {
+        return Ok(None);
+    }
     Ok(match spare {
         Some(0) => None,
         Some(spare) => Some((false, others.min(spare))),
@@ -177,8 +186,13 @@ pub(crate) fn cover_to_write(for_everyone: bool, others: u32, own: u32, cache: O
 
 /// What a person who cannot sign for want of signatures is told. `maker`
 /// is the maker's name as they gave it, or the short form of their identity.
-pub(crate) fn out_message(maker: &str, i_am_the_maker: bool, period_end: Option<&str>) -> String {
+pub(crate) fn out_message(maker: &str, i_am_the_maker: bool, period_end: Option<&str>, held: u32) -> String {
     let from = period_end.and_then(|end| end.get(..10)).map(|day| format!(", or sign from {day}")).unwrap_or_default();
+    // Not used: set aside for what this person has signed and is waiting on.
+    if held > 0 {
+        let which = if held == 1 { "The signature you have left this month is" } else { "The signatures you have left this month are" };
+        return format!("{which} held for agreements still waiting on an answer. Sign when one of them is answered, or upgrade to sign now{from}.");
+    }
     if i_am_the_maker {
         format!("You have used this month's signatures. Upgrade to sign now{from}.")
     } else {
@@ -401,13 +415,16 @@ mod tests {
     #[test]
     fn the_cover_a_maker_writes() {
         // Two others, one signature spare after the maker's own: a cover of one.
-        assert_eq!(cover_to_write(false, 2, 1, Some(&cache(0, 2, "free")), 0), Ok(Some((false, 1))));
+        assert_eq!(cover_to_write(false, 2, 1, Some(&cache(0, 2, "free")), 0), Ok(None), "the free plan sets nothing aside for others");
+        assert_eq!(cover_to_write(false, 2, 1, Some(&cache(0, 3, "premium")), 0), Ok(Some((false, 2))));
+        assert_eq!(cover_to_write(false, 2, 1, Some(&cache(1, 3, "premium")), 0), Ok(Some((false, 1))));
+        assert_eq!(cover_to_write(false, 2, 1, Some(&cache(1, 3, "premium")), 1), Ok(None));
         // Nothing spare: no cover, and sending is not refused.
         assert_eq!(cover_to_write(false, 2, 1, Some(&cache(1, 2, "free")), 0), Ok(None));
         assert_eq!(cover_to_write(false, 2, 1, Some(&cache(0, 2, "free")), 1), Ok(None));
         // Plenty: everyone else, and no more.
         assert_eq!(cover_to_write(false, 2, 1, Some(&cache(0, 100, "premium")), 0), Ok(Some((false, 2))));
-        assert_eq!(cover_to_write(false, 2, 1, None, 0), Ok(Some((false, 2))));
+        assert_eq!(cover_to_write(false, 2, 1, None, 0), Ok(None), "a plan not known yet is not taken for a paid one");
         // "I cover everyone": a paid plan, and enough for all of them.
         assert!(cover_to_write(true, 2, 1, Some(&cache(0, 2, "free")), 0).unwrap_err().contains("paid plan"));
         assert_eq!(cover_to_write(true, 2, 1, Some(&cache(0, 100, "premium")), 0), Ok(Some((true, 2))));
@@ -418,7 +435,13 @@ mod tests {
 
     #[test]
     fn what_someone_out_of_signatures_is_told() {
-        assert_eq!(out_message("@dana", false, Some("2027-02-01T00:00:00Z")), "You have used this month's signatures, and @dana has none set aside for you. Upgrade to sign now, or sign from 2027-02-01.");
-        assert_eq!(out_message("@dana", true, None), "You have used this month's signatures. Upgrade to sign now.");
+        assert_eq!(out_message("@dana", false, Some("2027-02-01T00:00:00Z"), 0), "You have used this month's signatures, and @dana has none set aside for you. Upgrade to sign now, or sign from 2027-02-01.");
+        assert_eq!(out_message("@dana", true, None, 0), "You have used this month's signatures. Upgrade to sign now.");
+        assert_eq!(out_message("@dana", false, None, 2), "The signatures you have left this month are held for agreements still waiting on an answer. Sign when one of them is answered, or upgrade to sign now.");
+        assert_eq!(out_message("", true, Some("2027-02-01T00:00:00Z"), 1), "The signature you have left this month is held for agreements still waiting on an answer. Sign when one of them is answered, or upgrade to sign now, or sign from 2027-02-01.");
+        // Used up is not held; one signed and waiting holds the last one.
+        let (plain, dana) = (format::check(&document(None)).unwrap(), did(&DANA));
+        assert!(matches!(cost_to_sign(&plain, &dana, Some(&cache(2, 2, "free")), 0), Cost::Out { held: 0, .. }));
+        assert!(matches!(cost_to_sign(&plain, &dana, Some(&cache(0, 2, "free")), 2), Cost::Out { held: 2, .. }));
     }
 }

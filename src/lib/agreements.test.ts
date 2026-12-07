@@ -71,6 +71,9 @@ test("the line by the Sign button says which allowance the signature draws on", 
   assert.equal(outLine(out, "@dana")?.says, "@dana has none set aside for you. Upgrade to sign now, or sign next month.");
   assert.equal(outLine({ ...out, i_am_the_maker: true }, null)?.says, "Upgrade to sign now, or sign next month.");
   assert.equal(outLine({ kind: "own", left: 2, limit: 2 }, null), null);
+  // Held is not used: the line says what holds them.
+  assert.equal(outLine({ ...out, held: 2 }, "@dana")?.title, "Your signatures this month are held");
+  assert.equal(outLine({ ...out, held: 1 }, "@dana")?.says, "It is set aside for agreements you signed that still wait on an answer. Sign when one of them is answered, or upgrade to sign now, or sign next month.");
 });
 
 test("a document brought in says where its words came from and what was left", () => {

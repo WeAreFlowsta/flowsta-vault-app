@@ -751,8 +751,9 @@ pub async fn agreement_make_final(key: String, sign: bool, stated_name: Option<S
         if !blocking.is_empty() {
             return Ok(Err(problems_out(&blocking)));
         }
-        if let crate::allowance::Cost::Out { period_end, .. } = crate::allowance::cost_to_sign(&agreement, &me, cache.as_ref(), reserved) {
-            return Ok(Err(vec![ProblemOut { at: String::new(), says: crate::allowance::out_message("", true, period_end.as_deref()) }]));
+        if let crate::allowance::Cost::Out { period_end, held, .. } = crate::allowance::cost_to_sign(&agreement, &me, cache.as_ref(), reserved) {
+            let says = crate::allowance::out_message("", true, period_end.as_deref(), held);
+            return Ok(Err(vec![ProblemOut { at: String::new(), says: if held > 0 { format!("{says} You can also send this one without signing yet.") } else { says } }]));
         }
         signed.push(signed_record(&agreement, format::Act::Sign, &me, now, username, clean(stated_name), None, false, &signer, certificate)?);
     }
@@ -804,9 +805,9 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
     if act == format::Act::Sign {
         let (cache, reserved) = crate::allowance::now(&state, &me).await?;
         match crate::allowance::cost_to_sign(&agreement, &me, cache.as_ref(), reserved) {
-            crate::allowance::Cost::Out { i_am_the_maker, period_end, .. } => {
+            crate::allowance::Cost::Out { i_am_the_maker, period_end, held, .. } => {
                 let maker = maker_name(&agreement, &kept.signed).unwrap_or_default();
-                return Err(crate::allowance::out_message(&maker, i_am_the_maker, period_end.as_deref()));
+                return Err(crate::allowance::out_message(&maker, i_am_the_maker, period_end.as_deref(), held));
             }
             crate::allowance::Cost::Covered { marked, .. } => covered = marked,
             crate::allowance::Cost::Own { .. } => {}
@@ -1780,19 +1781,22 @@ mod tests {
         for member in ["made_by", "made_at", "open_until"] {
             draft.as_object_mut().unwrap().remove(member);
         }
-        // Two free signatures, one for the maker: a cover of one for a signer who has run out.
-        let sent = with_cover(&draft, &me, NOW, Some(&cache(0, 2, "free")), 0).unwrap();
+        // A paid plan with signatures to spare: a cover of one for a signer who has run out.
+        let sent = with_cover(&draft, &me, NOW, Some(&cache(0, 100, "premium")), 0).unwrap();
         assert_eq!(sent["cover"], json!({ "when": "signer_is_out", "up_to": 1 }));
         assert!(final_document(&sent, &me, NOW).is_ok());
         // None spare: no cover, and nothing refused.
-        assert!(with_cover(&draft, &me, NOW, Some(&cache(1, 2, "free")), 0).unwrap().get("cover").is_none());
+        assert!(with_cover(&draft, &me, NOW, Some(&cache(99, 100, "premium")), 0).unwrap().get("cover").is_none());
+        // The free plan sets nothing aside for the other party.
+        assert!(with_cover(&draft, &me, NOW, Some(&cache(0, 2, "free")), 0).unwrap().get("cover").is_none());
         // "I cover everyone" from the builder: kept on a paid plan, said plainly on a free one.
         draft["cover"] = json!({ "when": "always", "up_to": 1 });
         assert_eq!(with_cover(&draft, &me, NOW, Some(&cache(0, 100, "premium")), 0).unwrap()["cover"], json!({ "when": "always", "up_to": 1 }));
         assert!(with_cover(&draft, &me, NOW, Some(&cache(0, 2, "free")), 0).unwrap_err().contains("paid plan"));
         // A cover a program wrote into a draft is never taken as written.
         draft["cover"] = json!({ "when": "signer_is_out", "up_to": 500 });
-        assert_eq!(with_cover(&draft, &me, NOW, Some(&cache(0, 2, "free")), 0).unwrap()["cover"]["up_to"], 1);
+        assert_eq!(with_cover(&draft, &me, NOW, Some(&cache(0, 100, "premium")), 0).unwrap()["cover"]["up_to"], 1);
+        assert!(with_cover(&draft, &me, NOW, Some(&cache(0, 2, "free")), 0).unwrap().get("cover").is_none());
     }
 
     #[test]

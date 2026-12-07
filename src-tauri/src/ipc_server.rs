@@ -5572,7 +5572,7 @@ async fn dev_find_person_handler(State(state): State<Arc<IpcState>>, Json(body):
 }
 
 /// Dev-only: what the Agreements pages do, one action a call, through the
-/// same commands the pages call. `{"do": "new" | "final" | "act" | "list" |
+/// same commands the pages call. `{"do": "new" | "final" | "act" | "suggest" | "list" |
 /// "open" | "round" | "link" | "file" | "bring_in" | "block" | "blocked" |
 /// "unblock" | "seal" | "proof" | "quota", ...}`.
 async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): Json<serde_json::Value>) -> Result<axum::response::Response, (StatusCode, Json<IpcError>)> {
@@ -5593,6 +5593,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
             Err(problems) => json!({ "problems": problems }),
         })),
         "act" => out(agreements::agreement_act(text("key"), text("act"), None, maybe("note"), held()).await.map(|row| to(&row))),
+        "suggest" => out(agreements::agreement_suggest_change(text("key"), held()).await.map(|key| json!({ "key": key }))),
         "list" => out(agreements::agreements_list(held()).await.map(|rows| to(&rows))),
         "open" => {
             let detail = match agreements::agreement_open(text("key"), held()).await {
