@@ -2956,6 +2956,26 @@ async function runAgreementLeg() {
     const homeB = await until(async () => { const t = await teamOn(b); return t?.home && t.founding_in_home ? t : null; }, 600);
     record('B\'s Vault takes the key from the mailbox, joins the home and reads there what A wrote', homeB.ok && homeB.got?.app_id === homeA.got?.app_id && homeB.got?.members?.length === 2 && homeB.got?.title === 'The two of us', `${homeB.secs} s ${short(homeB.got || await teamOn(b))}`);
     record('B, who did not make the home, hands its key to nobody', (homeB.got?.handed_to || []).length === 0, short(homeB.got?.handed_to));
+
+    // A removes B. In a group of two, one member's signature is enough, so
+    // the change goes into the history at once. A's Vault then moves the
+    // home to a new seed and key that B is never given: B reads the
+    // removal in the old home and nothing A writes afterwards.
+    if (homeA.ok && homeB.ok) {
+      const removal = await ag(a, { do: 'team-change', team, change: { act: 'remove', member: B.did }, note: 'The run removes B' });
+      record('A removes B: the change is signed and placed in the team\'s history', removal.ok && removal.data?.placed === true && /^[0-9a-f]{64}$/.test(removal.data?.proposal || ''), `${removal.why} ${short(removal.data)}`);
+      const movedA = await until(async () => { const t = await teamOn(a); return t?.generation === 2 && t.home && t.heads >= 1 ? t : null; }, 240);
+      record('A\'s Vault moves the home to a new seed and key, with the whole history in it, and says where the history stands', movedA.ok && movedA.got?.members?.length === 1 && movedA.got?.members[0] === A.did && movedA.got?.number === 1 && movedA.got?.made?.includes(2) && movedA.got?.founding_in_home && movedA.got?.in_team === true, `${movedA.secs} s ${short(movedA.got || await teamOn(a))}`);
+      record('A hands the new key to nobody: nobody else is left in the team', (movedA.got?.handed_to || []).length === 0, short(movedA.got?.handed_to));
+      const outB = await until(async () => { const t = await teamOn(b); return t?.number === 1 && t.in_team === false ? t : null; }, 600);
+      record('B reads its removal in the old home and is no longer in the team', outB.ok && outB.got?.generation === 1 && outB.got?.members?.length === 1, `${outB.secs} s ${short(outB.got || await teamOn(b))}`);
+      // A's note on where the history stands was written after the move.
+      await until(async () => null, 60);
+      const laterB = await teamOn(b);
+      record('B is never given the new home and reads nothing A wrote after the removal', laterB?.generation === 1 && laterB?.app_id === homeA.got?.app_id && laterB?.heads === 0, short(laterB));
+      const tryB = await ag(b, { do: 'team-change', team, change: { act: 'leave' } });
+      record('B can change nothing in the team any more', !tryB.ok && /not in this team/i.test(String(tryB.why)), `${tryB.why} ${short(tryB.data)}`);
+    }
   }
 
   // Back on the free plan, A has used its two as well.

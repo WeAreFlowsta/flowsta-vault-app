@@ -370,7 +370,7 @@ pub(crate) async fn connect_sealed_client(state: &Arc<AppState>, line: Line) -> 
     }
 }
 
-fn vault_data_key(state: &AppState) -> Result<[u8; 32], String> {
+pub(crate) fn vault_data_key(state: &AppState) -> Result<[u8; 32], String> {
     let config = state.vault_config.lock().unwrap();
     let cfg = config.as_ref().ok_or("vault_locked")?;
     let key_vec = cfg.data_key.clone().ok_or(

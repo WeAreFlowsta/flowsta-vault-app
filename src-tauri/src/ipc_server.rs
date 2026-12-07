@@ -5636,6 +5636,8 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
             out(agreements::agreement_save_draft(None, document, held()).await.map(|key| json!({ "key": key })))
         }
         "teams" => out(crate::team_home::teams_out(&app).await.map(|list| to(&list))),
+        "team-change" => out(crate::team_home::propose(&app, &text("team"), body.get("change").cloned().unwrap_or(serde_json::Value::Null), body.get("note").and_then(serde_json::Value::as_str).map(str::to_string)).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
+        "team-sign" => out(crate::team_home::sign_change(&app, &text("team"), &text("proposal")).await.map(|placed| json!({ "placed": placed }))),
         "blocked" => out(delivery::blocked_identities(held()).await.map(|list| to(&list))),
         "unblock" => out(delivery::unblock_identity(text("did"), held()).await.map(|_| json!({}))),
         "seal" => out(agreements::agreement_seal_now(text("key"), held()).await.map(|seal| to(&seal))),
