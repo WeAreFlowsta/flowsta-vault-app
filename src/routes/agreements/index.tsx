@@ -26,6 +26,8 @@ import {
   type Detail,
   failureToShow,
   READ_AGAIN_MS,
+  PROOF_LOOK_AGAIN_MS,
+  PROOF_LOOK_FOR_MS,
 } from "~/lib/agreements";
 
 /**
@@ -38,6 +40,11 @@ export default component$(() => {
   const loading = useSignal(true);
   const failed = useSignal<string | null>(null);
   const brought = useSignal<Brought | null>(null);
+  // A proof whose seal is not settled yet is checked again by itself for a
+  // few minutes: its text, and when the page stops looking.
+  const proofText = useSignal<string | null>(null);
+  const lookUntil = useSignal(0);
+  const looking = useSignal(false);
   const now = useSignal(0);
   const reading = useSignal<Detail | null>(null);
   const making = useSignal(false);
@@ -92,9 +99,10 @@ export default component$(() => {
     failed.value = null;
     try {
       if (isAgreementFile(file.name)) {
-        brought.value = await invoke<Brought>("agreement_bring_in", {
-          text: await file.text(),
-        });
+        const text = await file.text();
+        brought.value = await invoke<Brought>("agreement_bring_in", { text });
+        proofText.value = brought.value.proof ? text : null;
+        lookUntil.value = Date.now() + PROOF_LOOK_FOR_MS;
       } else if (file.size > 20 * 1024 * 1024) {
         failed.value =
           "This document is too large to bring in (20 MB at most).";
@@ -124,6 +132,7 @@ export default component$(() => {
     ).catch(() => []);
     if (files.length === 0) return;
     let last: Brought | null = null;
+    let lastText: string | null = null;
     for (const file of files) {
       if (file.text === null) {
         failed.value = `${file.name} could not be read, or is too large to be an agreement.`;
@@ -131,6 +140,7 @@ export default component$(() => {
       }
       try {
         last = await invoke<Brought>("agreement_bring_in", { text: file.text });
+        lastText = file.text;
       } catch (e) {
         failed.value = String(e);
       }
@@ -145,8 +155,32 @@ export default component$(() => {
     } else {
       reading.value = null;
       brought.value = last;
+      proofText.value = last?.proof ? lastText : null;
+      lookUntil.value = Date.now() + PROOF_LOOK_FOR_MS;
     }
     await load();
+  });
+
+  // The public record reaches each device in its own time, so a seal made
+  // a moment ago can be missing on the first look. The same file is
+  // checked again until the seal is settled or the time is up.
+  useVisibleTask$(({ track, cleanup }) => {
+    const proof = track(() => brought.value?.proof);
+    const text = proofText.value;
+    if (!proof?.look_again || !text || Date.now() >= lookUntil.value) {
+      looking.value = false;
+      return;
+    }
+    looking.value = true;
+    const again = setTimeout(async () => {
+      const next = await invoke<Brought>("agreement_bring_in", { text }).catch(
+        () => null,
+      );
+      if (proofText.value !== text || !brought.value?.proof) return;
+      // A check that failed keeps what is shown and is tried once more.
+      brought.value = next?.proof ? next : { ...brought.value };
+    }, PROOF_LOOK_AGAIN_MS);
+    cleanup(() => clearTimeout(again));
   });
 
   // eslint-disable-next-line qwik/no-use-visible-task
@@ -280,9 +314,15 @@ export default component$(() => {
       )}
       {brought.value?.proof && (
         <Alert
-          tone={brought.value.proof.proves ? "info" : "warn"}
-          title={proofTitle(brought.value.proof)}
+          tone={
+            brought.value.proof.proves &&
+            (looking.value || !brought.value.proof.look_again)
+              ? "info"
+              : "warn"
+          }
+          title={proofTitle(brought.value.proof, looking.value)}
           data-testid="agreement-proof-checked"
+          data-looking={looking.value ? "yes" : "no"}
         >
           <p class="font-medium">{brought.value.proof.title}</p>
           <ul class="mt-1 flex list-disc flex-col gap-1 pl-5">
@@ -296,6 +336,9 @@ export default component$(() => {
                 ? "One record in the file does not hold and was left out."
                 : `${brought.value.proof.refused} records in the file do not hold and were left out.`}
             </p>
+          )}
+          {brought.value.proof.look_again && !looking.value && (
+            <p class="mt-2">Open the file again in a while to look once more.</p>
           )}
           <p class="mt-2 text-[13px] text-fg-2">
             Checked on this device. Nothing from the file was kept.

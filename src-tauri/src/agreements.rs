@@ -1107,23 +1107,46 @@ pub struct ProofOut {
     pub looked_up: bool,
     /// It shows seals.
     pub sealed: bool,
+    /// A seal it shows could not be settled yet: the public record was not
+    /// read, or a seal made a short time ago is not on this device's copy
+    /// of it. Checking the same file again later can find it.
+    pub look_again: bool,
     pub says: Vec<String>,
 }
+
+/// How long after it was made a seal may still be on its way to this
+/// device's copy of the public record. A seal older than this that is not
+/// found is said to be missing.
+const SEAL_ON_ITS_WAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// A proof checked against the seals found on the public record: `found`
 /// holds a list for every root the proof shows, or is `None` when the
 /// record could not be read (then no seal is said to be on it or missing).
-pub(crate) fn proof_out(file: &format::ProofFile, found: Option<&[([u8; 32], Vec<format::PublicSeal>)]>) -> ProofOut {
+/// A seal made within the last day and not found is said to be on its way,
+/// not missing: the record reaches each device in its own time.
+pub(crate) fn proof_out(file: &format::ProofFile, found: Option<&[([u8; 32], Vec<format::PublicSeal>)]>, now: u64) -> ProofOut {
     let look = |root: &[u8; 32]| found.into_iter().flatten().find(|(have, _)| have == root).map(|(_, list)| list.clone()).unwrap_or_default();
     let proven = format::check_proof(file, &flowsta_certificates::NoRecords, found.map(|_| &look as &dyn Fn(&[u8; 32]) -> Vec<format::PublicSeal>));
-    let seals_hold = proven.seals.iter().all(|(_, finding)| matches!(finding, format::SealFinding::Sealed { .. } | format::SealFinding::NotLookedUp));
+    // The checker lists a finding for each seal in the file's order, and
+    // its sentences end with one line for each seal and a closing line.
+    let on_its_way: Vec<bool> = proven.seals.iter().zip(&file.seals).map(|((_, finding), shown)| *finding == format::SealFinding::NotOnRecord && now.saturating_sub(shown.sealed_at) < SEAL_ON_ITS_WAY_MS).collect();
+    let seals_hold = proven.seals.iter().zip(&on_its_way).all(|((_, finding), waiting)| *waiting || matches!(finding, format::SealFinding::Sealed { .. } | format::SealFinding::NotLookedUp));
+    let mut says = proven.says(&|did: &str| format::short(did));
+    let first_seal_line = says.len().saturating_sub(proven.seals.len() + 1);
+    for (i, ((signer, _), _)) in proven.seals.iter().zip(&on_its_way).enumerate().filter(|(_, (_, waiting))| **waiting) {
+        if let Some(line) = says.get_mut(first_seal_line + i) {
+            *line = format!("{}'s signature matches the seal this file shows. The seal was made a short time ago and is not on this device's copy of the public record yet, so no date is proved yet.", format::short(signer));
+        }
+    }
+    let not_read = found.is_none() && proven.seals.iter().any(|(_, finding)| *finding == format::SealFinding::NotLookedUp);
     ProofOut {
         title: file.agreement.title.clone(),
         proves: proven.refused == 0 && seals_hold && !proven.records.is_empty(),
         refused: proven.refused,
         looked_up: found.is_some() && !file.seals.is_empty(),
         sealed: !file.seals.is_empty(),
-        says: proven.says(&|did: &str| format::short(did)),
+        look_again: not_read || on_its_way.iter().any(|waiting| *waiting),
+        says,
     }
 }
 
@@ -1132,6 +1155,7 @@ pub(crate) fn proof_out(file: &format::ProofFile, found: Option<&[([u8; 32], Vec
 /// device reads it. A network that does not answer in time leaves the
 /// seals not looked up.
 async fn check_proof_file(state: &Arc<AppState>, file: &format::ProofFile) -> ProofOut {
+    let now = now_ms();
     let mut roots: Vec<[u8; 32]> = file.seals.iter().map(|shown| shown.root).collect();
     roots.sort();
     roots.dedup();
@@ -1141,12 +1165,12 @@ async fn check_proof_file(state: &Arc<AppState>, file: &format::ProofFile) -> Pr
             Ok(Ok(list)) => found.push((*root, list)),
             Ok(Err(e)) => {
                 log::info!("[proof] the public record was not read: {}", e);
-                return proof_out(file, None);
+                return proof_out(file, None, now);
             }
-            Err(_) => return proof_out(file, None),
+            Err(_) => return proof_out(file, None, now),
         }
     }
-    proof_out(file, (!roots.is_empty()).then_some(found.as_slice()))
+    proof_out(file, (!roots.is_empty()).then_some(found.as_slice()), now)
 }
 
 /// "Bring in a document": the words of a Word file, Markdown or plain text
@@ -1313,15 +1337,25 @@ mod tests {
         let identity = key.verifying_key().to_bytes();
         let on_record = format::PublicSeal { root, identity, sealed_at: at, writer: identity, signature: ed25519_dalek::Signer::sign(&key, format::seal_statement(&root, &identity, at).as_bytes()).to_bytes().to_vec(), certificate: None };
 
-        let unread = proof_out(&file, None);
-        assert_eq!((unread.proves, unread.looked_up, unread.sealed, unread.refused), (true, false, true, 0));
-        let there = proof_out(&file, Some(&[(root, vec![on_record.clone()])]));
-        assert_eq!((there.proves, there.looked_up), (true, true));
+        let soon = at + 60_000;
+        let later = at + SEAL_ON_ITS_WAY_MS;
+        let unread = proof_out(&file, None, later);
+        assert_eq!((unread.proves, unread.looked_up, unread.sealed, unread.refused, unread.look_again), (true, false, true, 0, true), "a record that was not read is read again");
+        let there = proof_out(&file, Some(&[(root, vec![on_record.clone()])]), soon);
+        assert_eq!((there.proves, there.looked_up, there.look_again), (true, true, false));
         assert_ne!(there.says, unread.says, "a seal found on the record proves a date");
-        let missing = proof_out(&file, Some(&[(root, Vec::new())]));
-        assert_eq!((missing.proves, missing.looked_up), (false, true), "looked for and not there");
+        let missing = proof_out(&file, Some(&[(root, Vec::new())]), later);
+        assert_eq!((missing.proves, missing.looked_up, missing.look_again), (false, true, false), "looked for and not there");
+        assert!(missing.says.iter().any(|line| line.contains("no such seal of theirs was found")));
+        let on_its_way = proof_out(&file, Some(&[(root, Vec::new())]), soon);
+        assert_eq!((on_its_way.proves, on_its_way.looked_up, on_its_way.look_again), (true, true, true), "a seal a minute old is not called missing");
+        assert_eq!(on_its_way.says.len(), missing.says.len());
+        assert!(on_its_way.says.iter().any(|line| line.contains("not on this device's copy of the public record yet")), "{:?}", on_its_way.says);
+        assert!(!on_its_way.says.iter().any(|line| line.contains("no such seal")), "{:?}", on_its_way.says);
+        assert_eq!(on_its_way.says.last(), missing.says.last(), "the closing line is left as it is");
         let forged = format::PublicSeal { identity: [9; 32], ..on_record };
-        assert!(!proof_out(&file, Some(&[(root, vec![forged])])).proves, "a seal in another identity's name is no seal of hers");
+        assert!(!proof_out(&file, Some(&[(root, vec![forged.clone()])]), later).proves, "a seal in another identity's name is no seal of hers");
+        assert!(proof_out(&file, Some(&[(root, vec![forged])]), soon).look_again, "and while hers may be on its way, it is looked for again");
     }
     use base64::Engine as _;
     use ed25519_dalek::{Signer, SigningKey};

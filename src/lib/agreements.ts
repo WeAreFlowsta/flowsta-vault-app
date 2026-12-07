@@ -229,16 +229,32 @@ export interface Brought {
     refused: number;
     looked_up: boolean;
     sealed: boolean;
+    /** A seal could not be settled yet; the same file checked again may
+     * find it. */
+    look_again: boolean;
     says: string[];
   } | null;
 }
 
-/** What a checked proof comes to, in a few words. */
-export function proofTitle(proof: NonNullable<Brought["proof"]>): string {
+/** How often a proof whose seal is not settled is checked again, and for
+ * how long before the page stops and says so. */
+export const PROOF_LOOK_AGAIN_MS = 15_000;
+export const PROOF_LOOK_FOR_MS = 5 * 60_000;
+
+/** What a checked proof comes to, in a few words. `looking` is true while
+ * the page is still checking it again by itself. */
+export function proofTitle(
+  proof: NonNullable<Brought["proof"]>,
+  looking = false,
+): string {
   if (!proof.proves) return "This proof does not hold as it stands";
-  return proof.sealed && !proof.looked_up
-    ? "The signatures hold. The public record could not be read just now"
-    : "This proof holds";
+  if (proof.look_again && looking)
+    return "The signatures hold. Looking for the seal on the public record";
+  if (proof.sealed && !proof.looked_up)
+    return "The signatures hold. The public record could not be read just now";
+  if (proof.look_again)
+    return "The signatures hold. The seal is not on the public record here yet";
+  return "This proof holds";
 }
 
 const DAY = 24 * 60 * 60 * 1000;

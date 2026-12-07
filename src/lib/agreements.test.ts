@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DELIVERY, broughtLine, costLine, isAgreementFile, detailOf, outLine, sealOf, stateOf, type AgreementRow,
+import { DELIVERY, proofTitle, broughtLine, costLine, isAgreementFile, detailOf, outLine, sealOf, stateOf, type AgreementRow,
   failureToShow,
   FAILURES_BEFORE_TOLD,
   suggestPeople,
@@ -111,3 +111,12 @@ test("people already dealt with are offered as their name is typed, and not befo
   assert.equal(suggestPeople("sam", many).length, 5);
 });
 
+
+test("a proof's title says whether the seal is settled, being looked for, or not found yet", () => {
+  const proof = { title: "t", proves: true, refused: 0, looked_up: true, sealed: true, look_again: false, says: [] };
+  assert.equal(proofTitle(proof), "This proof holds");
+  assert.equal(proofTitle({ ...proof, look_again: true }, true), "The signatures hold. Looking for the seal on the public record");
+  assert.equal(proofTitle({ ...proof, look_again: true }), "The signatures hold. The seal is not on the public record here yet");
+  assert.equal(proofTitle({ ...proof, looked_up: false, look_again: true }), "The signatures hold. The public record could not be read just now");
+  assert.equal(proofTitle({ ...proof, proves: false, look_again: true }, true), "This proof does not hold as it stands");
+});

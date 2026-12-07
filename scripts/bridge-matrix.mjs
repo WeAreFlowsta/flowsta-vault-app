@@ -2747,7 +2747,11 @@ async function runAgreementLeg() {
   // which has to have heard of it from A's: asked again until it has.
   const sealMinutes = Number(process.env.VAULT_MATRIX_SEAL_WAIT_MIN || 10);
   const firstLook = { proves: shown.data?.proof?.proves, looked_up: shown.data?.proof?.looked_up, says: (shown.data?.proof?.says || []).slice(-2) };
-  const onRecord = (p) => p?.sealed === true && p?.looked_up === true && p?.proves === true && (p?.says || []).some((line) => /was sealed on the public record on/.test(line));
+  const onRecord = (p) => p?.sealed === true && p?.looked_up === true && p?.proves === true && p?.look_again === false && (p?.says || []).some((line) => /was sealed on the public record on/.test(line));
+  // A seal a moment old that has not arrived is never called missing: the
+  // first look either finds it, or holds and says it is looked for again.
+  const firstProof = shown.data?.proof;
+  record('The first look at a seal made a moment ago finds it or says it is on its way, never that it is missing', onRecord(firstProof) || (firstProof?.proves === true && firstProof?.look_again === true && !(firstProof?.says || []).some((line) => /no such seal/.test(line))), JSON.stringify(firstProof || null).slice(0, 700));
   const t0 = Date.now();
   while (!onRecord(shown.data?.proof) && Date.now() - t0 < sealMinutes * 60_000) {
     await new Promise((r) => setTimeout(r, 15_000));
