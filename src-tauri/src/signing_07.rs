@@ -294,21 +294,40 @@ pub(crate) async fn own_signatures(state: &Arc<AppState>) -> Result<Vec<serde_js
     let (client, role) = signing_client(state, Line::V07).await?;
     let mut all = own_on(&client, &role, &signing_app_label(Line::V07)).await?;
     let (on_v16, on_v17) = versions_read(&state.identity_root());
-    if on_v16 {
+    let v16 = async {
         let (client16, role16) = crate::signing_v16::client(state).await?;
-        all = merge_versions(own_on(&client16, &role16, &v16_label()).await?, all);
-    }
-    if on_v17 {
+        own_on(&client16, &role16, &v16_label()).await
+    };
+    all = merge_versions(later_version(v16.await, on_v16, "1.6")?, all);
+    let v17 = async {
         let (client17, role17) = crate::signing_v17::client(state).await?;
-        all = merge_versions(own_on(&client17, &role17, &crate::signing_v17::label()).await?, all);
-    }
+        own_on(&client17, &role17, &crate::signing_v17::label()).await
+    };
+    all = merge_versions(later_version(v17.await, on_v17, "1.7")?, all);
     Ok(all)
 }
 
-/// Which of v1.6 and v1.7 are read beside v1.5. v1.7 once this device
-/// writes there. v1.6 once it wrote there, and also once it writes on v1.7
-/// having never done so: another device of the identity may still be
-/// writing on v1.6.
+/// What a read of v1.6 or v1.7 gives the list. Both are read always:
+/// another device of the identity may write on a later signing DNA than
+/// this one does (it moved first), or on an earlier one. Where this device
+/// has written (`must`), a failed read fails the list, so a count is never
+/// shown short. Where it has not, the read is extra: a cell that does not
+/// answer leaves its rows out until it does.
+fn later_version(read: Result<Vec<serde_json::Value>, String>, must: bool, version: &str) -> Result<Vec<serde_json::Value>, String> {
+    match read {
+        Ok(rows) => Ok(rows),
+        Err(why) if must => Err(why),
+        Err(why) => {
+            log::info!("signing v{} not read this time (this device has not written there): {}", version, why);
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// Which of v1.6 and v1.7 a read must answer for: the ones this device has
+/// written on. v1.7 once this device writes there. v1.6 once it wrote
+/// there, and also once it writes on v1.7 having never done so. The other
+/// is read too, as an extra (`later_version`).
 pub(crate) fn versions_read(root: &std::path::Path) -> (bool, bool) {
     let on_v17 = crate::signing_v17::switched(root);
     (crate::signing_v16::switched(root) || on_v17, on_v17)
@@ -355,14 +374,16 @@ pub(crate) async fn linked_signatures(state: &Arc<AppState>, linked_keys: &[Agen
     let (client, role) = signing_client(state, Line::V07).await?;
     let mut all = linked_on(&client, &role, &signing_app_label(Line::V07), linked_keys).await?;
     let (on_v16, on_v17) = versions_read(&state.identity_root());
-    if on_v16 {
+    let v16 = async {
         let (client16, role16) = crate::signing_v16::client(state).await?;
-        all = merge_versions(linked_on(&client16, &role16, &v16_label(), linked_keys).await?, all);
-    }
-    if on_v17 {
+        linked_on(&client16, &role16, &v16_label(), linked_keys).await
+    };
+    all = merge_versions(later_version(v16.await, on_v16, "1.6")?, all);
+    let v17 = async {
         let (client17, role17) = crate::signing_v17::client(state).await?;
-        all = merge_versions(linked_on(&client17, &role17, &crate::signing_v17::label(), linked_keys).await?, all);
-    }
+        linked_on(&client17, &role17, &crate::signing_v17::label(), linked_keys).await
+    };
+    all = merge_versions(later_version(v17.await, on_v17, "1.7")?, all);
     Ok(all)
 }
 
@@ -654,6 +675,15 @@ pub(crate) async fn own_records_06(client: &AppClient, role: &str) -> Result<Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_later_signing_version_this_device_has_not_written_on_is_an_extra_read() {
+        let rows = vec![serde_json::json!({ "file_hash": "a" })];
+        assert_eq!(later_version(Ok(rows.clone()), false, "1.7"), Ok(rows.clone()), "a sibling's rows are listed before this device moves");
+        assert_eq!(later_version(Err("cold".into()), false, "1.7"), Ok(Vec::new()), "and a cell that does not answer does not fail the list");
+        assert_eq!(later_version(Err("cold".into()), true, "1.7"), Err("cold".into()), "where this device wrote, a failed read fails the list");
+        assert_eq!(later_version(Ok(rows.clone()), true, "1.6"), Ok(rows));
+    }
+
     use super::*;
 
     fn sig(hash: &str, supersedes: Option<&str>, original: Option<&str>) -> serde_json::Value {
