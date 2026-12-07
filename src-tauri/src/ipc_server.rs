@@ -5624,6 +5624,18 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "bring_in" => out(agreements::agreement_bring_in(text("text"), held()).await.map(|brought| to(&brought))),
         "block" => out(delivery::agreement_block_sender(text("key"), held()).await.map(|_| json!({}))),
         "signatures" => out(agreements::agreement_signatures(held()).await.map(|list| to(&list))),
+        // A draft of the team library's group agreement: this identity and one other.
+        "group" => {
+            let me = agreements::me(&app).unwrap_or_default();
+            let mut document = flowsta_teams::group_agreement(&text("title"), &[me, text("other")], "", "", &[]);
+            if let Some(map) = document.as_object_mut() {
+                for member in ["made_by", "made_at", "open_until"] {
+                    map.remove(member);
+                }
+            }
+            out(agreements::agreement_save_draft(None, document, held()).await.map(|key| json!({ "key": key })))
+        }
+        "teams" => out(crate::team_home::teams_out(&app).await.map(|list| to(&list))),
         "blocked" => out(delivery::blocked_identities(held()).await.map(|list| to(&list))),
         "unblock" => out(delivery::unblock_identity(text("did"), held()).await.map(|_| json!({}))),
         "seal" => out(agreements::agreement_seal_now(text("key"), held()).await.map(|seal| to(&seal))),

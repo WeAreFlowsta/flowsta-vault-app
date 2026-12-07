@@ -2934,9 +2934,33 @@ async function runAgreementLeg() {
   const paid = await until(async () => { const [qa, qb] = [await quota(a), await quota(b)]; return qa?.used === 2 && qb?.used === limit ? { qa, qb } : null; });
   record('both signatures count on A, none on B', paid.ok, `${paid.secs} s ${short(await quota(a))} ${short(await quota(b))}`);
 
+  // 11. A team's home. A group agreement naming both, signed by both, is a
+  //     team's founding agreement: A's Vault, which made it, makes the
+  //     team's private network and key, writes the agreement and its
+  //     signatures into it, and hands the seed and key to B through the
+  //     mailbox, signed. B's Vault takes them because A is in the team its
+  //     own copy of the agreement founds, joins the home, and reads there
+  //     what A wrote. (A is on the paid plan here, so B's signature is
+  //     covered.)
+  const group = await ag(a, { do: 'group', title: 'The two of us', other: B.did });
+  const founding = group.ok ? await ag(a, { do: 'final', key: group.data?.key, sign: true }) : { ok: false, why: group.why };
+  record('A makes a group agreement naming both and signs it', founding.ok && !!founding.data?.key, `${group.why} ${founding.why} ${short(founding.data)}`);
+  if (founding.data?.key) {
+    const team = founding.data.key;
+    const gotFounding = await until(async () => rowOf(b, team));
+    const joined = gotFounding.ok ? await ag(b, { do: 'act', key: team, act: 'sign' }) : { ok: false, why: 'never arrived' };
+    record('B signs it: the team exists', joined.ok && joined.data?.state === 'in_force', `${joined.why} ${joined.data?.state}`);
+    const teamOn = async (port) => ((await ag(port, { do: 'teams' })).data || []).find((t) => t.team === team);
+    const homeA = await until(async () => { const t = await teamOn(a); return t?.home && t.founding_in_home && t.founding_signatures_in_home >= 3 && t.handed_to?.includes(B.did) ? t : null; }, 240);
+    record('A\'s Vault makes the team\'s home, writes the agreement and its signatures into it, and leaves the key for B', homeA.ok && homeA.got?.generation === 1 && homeA.got?.members?.length === 2, `${homeA.secs} s ${short(homeA.got || await teamOn(a))}`);
+    const homeB = await until(async () => { const t = await teamOn(b); return t?.home && t.founding_in_home ? t : null; }, 600);
+    record('B\'s Vault takes the key from the mailbox, joins the home and reads there what A wrote', homeB.ok && homeB.got?.app_id === homeA.got?.app_id && homeB.got?.members?.length === 2 && homeB.got?.title === 'The two of us', `${homeB.secs} s ${short(homeB.got || await teamOn(b))}`);
+    record('B, who did not make the home, hands its key to nobody', (homeB.got?.handed_to || []).length === 0, short(homeB.got?.handed_to));
+  }
+
   // Back on the free plan, A has used its two as well.
   const freeA = await setPlan(A, 'free');
-  if (limit !== 2) await setUsed(A, limit);
+  await setUsed(A, limit);
   const qa2 = await quota(a);
   record('A is back on the free plan', freeA.status === 200 && qa2?.tier === 'free' && qa2?.limit === limit, `${freeA.status} ${short(qa2)}`);
   const noSign = await send(a, B, 'One nobody can sign');

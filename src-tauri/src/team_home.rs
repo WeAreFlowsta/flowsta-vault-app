@@ -135,6 +135,23 @@ pub(crate) struct Held {
     pub team: String,
     /// Oldest first.
     pub generations: Vec<Secrets>,
+    /// The generations this identity made itself: it is the one that
+    /// hands them to the others.
+    #[serde(default)]
+    pub mine: Vec<u32>,
+    /// Who each generation made here was left in the mailbox for.
+    #[serde(default)]
+    pub handed: Vec<Handed>,
+}
+
+/// One hand-over left in the mailbox.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Handed {
+    pub to: String,
+    pub generation: u32,
+    #[serde(default)]
+    pub receipt: Option<String>,
+    pub at: u64,
 }
 
 impl Held {
@@ -343,6 +360,293 @@ impl Pieces {
     }
 }
 
+// ── On the conductor ─────────────────────────────────────────────────────
+
+use crate::commands::AppState;
+use std::sync::Arc;
+
+/// The tag every piece of a home is linked under.
+const HOME_TAG: &[u8] = b"th1";
+
+/// Where a home's pieces are linked from: an address every member works
+/// out from the seed, so each finds what the others wrote.
+fn base_of(secrets: &Secrets) -> holochain_types::prelude::AgentPubKey {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"flowsta-team-home-base:v1:");
+    hash.update(secrets.seed.as_bytes());
+    holochain_types::prelude::AgentPubKey::from_raw_32(hash.finalize().to_vec())
+}
+
+/// Installs and joins this generation of a team's home on the 0.7
+/// conductor if it is not there. True when it was installed now. No
+/// restart: on our build a new home joins at once (measured 12-06).
+pub(crate) async fn ensure(state: &Arc<AppState>, resources: &std::path::Path, secrets: &Secrets) -> Result<bool, String> {
+    use flowsta_hc_lines::{AdminClient, InstallRequest};
+    if !secrets.holds() {
+        return Err("This team's seed and key do not read.".into());
+    }
+    let (admin_port, _) = crate::hc::line_ports(state, crate::hc::Line::V07)?;
+    let admin = AdminClient::connect(crate::hc::Line::V07, admin_port, &crate::conductor::node_origin()).await.map_err(|e| format!("The network process did not answer: {}", e))?;
+    let apps = admin.list_apps().await.map_err(|e| format!("The network process did not list its apps: {}", e))?;
+    let app_id = secrets.app_id();
+    if apps.iter().any(|app| app.app_id == app_id) {
+        admin.enable(&app_id).await.map_err(|e| format!("The team's home did not start: {}", e))?;
+        return Ok(false);
+    }
+    // A home runs as the same conductor key as the person's own private data.
+    let own = crate::dna::private_v2_app_id_07();
+    let agent = apps.iter().find(|app| app.app_id == own).map(|app| app.agent_key.clone()).ok_or("This Vault's private data is not on the 0.7 line yet, so a team's home cannot start.")?;
+    let bundle = resources.join(crate::dna::BUNDLED_PRIVATE_V2_1_HAPP_FILE);
+    if !bundle.exists() {
+        return Err(format!("{} is not among the Vault's files.", crate::dna::BUNDLED_PRIVATE_V2_1_HAPP_FILE));
+    }
+    admin.install(&InstallRequest { app_id: &app_id, bundle: &bundle, agent_key: &agent, network_seed: Some(&secrets.seed) }).await.map_err(|e| format!("The team's home was not installed: {}", e))?;
+    admin.enable(&app_id).await.map_err(|e| format!("The team's home did not start: {}", e))?;
+    log::info!("[team home] {} installed and joined", app_id);
+    Ok(true)
+}
+
+/// Writes one piece into a generation of the home, sealed with its key.
+pub(crate) async fn write(state: &Arc<AppState>, secrets: &Secrets, piece: &Piece) -> Result<(), String> {
+    let (cipher, nonce) = piece.seal(secrets)?;
+    crate::sealed::create_in_app(state, &secrets.app_id(), base_of(secrets), cipher, nonce.to_vec(), HOME_TAG.to_vec()).await.map(|_| ())
+}
+
+/// Everything this conductor holds of a team's home, across the
+/// generations this person was given. Each home's records are tried with
+/// every key held: a pointer to the next home is sealed with the next key.
+/// A generation whose home is not installed here is skipped.
+pub(crate) async fn read(state: &Arc<AppState>, held: &Held) -> Result<Pieces, String> {
+    let mut found = Vec::new();
+    let mut reached = false;
+    let mut last_error = String::new();
+    for home in &held.generations {
+        match crate::sealed::list_in_app(state, &home.app_id(), base_of(home), HOME_TAG.to_vec()).await {
+            Ok(records) => {
+                reached = true;
+                for (cipher, nonce) in records {
+                    if let Some(piece) = held.generations.iter().find_map(|with| Piece::open(&cipher, &nonce, with)) {
+                        found.push(piece);
+                    }
+                }
+            }
+            Err(e) => last_error = e,
+        }
+    }
+    if !reached && !held.generations.is_empty() {
+        return Err(last_error);
+    }
+    Ok(Pieces::gather(found))
+}
+
+/// Every team this identity holds secrets for, with its record's hash.
+pub(crate) async fn held_all(state: &Arc<AppState>) -> Result<Vec<(Held, String)>, String> {
+    Ok(crate::sealed::sealed_list_inner(state)
+        .await?
+        .into_iter()
+        .filter(|item| item.entry_type == SECRETS_ENTRY)
+        .filter_map(|item| serde_json::from_value::<Held>(item.body).ok().map(|held| (held, item.action_hash)))
+        .collect())
+}
+
+/// Writes what this identity holds of a team into its private data, where
+/// its other devices read it.
+async fn keep_held(state: &Arc<AppState>, held: &Held) -> Result<(), String> {
+    let body = serde_json::to_value(held).map_err(|e| e.to_string())?;
+    let now = crate::agreements::now_ms();
+    match held_all(state).await?.into_iter().find(|(have, _)| have.team == held.team) {
+        Some((have, _)) if have == *held => Ok(()),
+        Some((_, action_hash)) => crate::sealed::sealed_replace_inner(state, &action_hash, SECRETS_ENTRY.to_string(), body, Vec::new(), now).await.map(|_| ()),
+        None => crate::sealed::sealed_store_spec(
+            state,
+            crate::sealed::StoreSpec { entry_type: SECRETS_ENTRY.to_string(), body, refs: Vec::new(), created_at: now, id: Some(format!("{SECRETS_ENTRY}:{}", held.team)), updated_at: Some(now), deleted: false },
+            None,
+        )
+        .await
+        .map(|_| ()),
+    }
+}
+
+/// This device's signature for handing secrets over, as the identity.
+fn sign_hand_over(state: &AppState, me: &str, secrets: &Secrets, at: u64) -> Result<teams::Signature, String> {
+    let (device_key, signature) = crate::device_registry::sign_as_device(hand_over_text(secrets, me, at).as_bytes()).ok_or("Unlock your Vault to hand a team's key over.")?;
+    let mut signed = teams::Signature { signer: me.to_string(), at, device_key: None, certificate: None, signature };
+    if flowsta_agreements::did_key(me) != Some(device_key) {
+        signed.device_key = Some(device_key);
+        signed.certificate = Some(crate::certificate::held(state).ok_or("This device has not finished registering with your identity yet.")?);
+    }
+    Ok(signed)
+}
+
+/// The teams this identity's own agreements found: each agreement it holds
+/// that the team library reads as a team's founding agreement, signed by
+/// everyone who starts it, with this identity in the team.
+async fn founded(state: &Arc<AppState>, me: &str) -> Result<Vec<(crate::agreements::Kept, teams::State)>, String> {
+    Ok(crate::agreements::all(state)
+        .await?
+        .into_iter()
+        .filter(|(kept, _, _)| !kept.draft)
+        .filter_map(|(kept, _, _)| teams::found(&kept.document, &kept.signed, &flowsta_certificates::NoRecords).ok().filter(|team| team.person(me).is_some()).map(|team| (kept, team)))
+        .collect())
+}
+
+/// What became of a hand-over that arrived in the mail.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Taken {
+    /// Kept: this identity now holds that generation.
+    Yes,
+    /// Not mail this Vault can stand behind yet (the founding agreement or
+    /// the invite it belongs to has not arrived): left in the mailbox.
+    NotYet,
+    /// Not taken, for good: nobody in the team signed for it, or another
+    /// seed for that generation is already held.
+    No,
+}
+
+/// Takes in a team's seed and key that arrived in the mail. Mail carries no
+/// sender, so the hand-over is taken only when its signature holds AND the
+/// signer is in the team: by the founding agreement this identity holds,
+/// or, for a team it is already in, by the history in the home.
+pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Taken, String> {
+    let Some((secrets, signed)) = read_key_mail(mail) else { return Ok(Taken::No) };
+    let Some(by) = handed_over_by(&secrets, &signed, &flowsta_certificates::NoRecords) else { return Ok(Taken::No) };
+    let have = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == secrets.team);
+    let in_the_team = match &have {
+        // Already in this team: who is in it is read from its home.
+        Some(held) => match read(state, held).await.and_then(|pieces| pieces.read(&held.team, &flowsta_certificates::NoRecords)) {
+            Ok(record) => record.state.person(&by).is_some(),
+            Err(_) => return Ok(Taken::NotYet),
+        },
+        // Not yet: only a team this identity helped found.
+        None => match founded(state, me).await?.into_iter().find(|(_, team)| team.team == secrets.team) {
+            Some((_, team)) => team.person(&by).is_some(),
+            None => return Ok(Taken::NotYet),
+        },
+    };
+    if !in_the_team {
+        log::info!("[team home] a hand-over signed by someone outside the team was not taken");
+        return Ok(Taken::No);
+    }
+    let mut held = have.unwrap_or_else(|| Held { team: secrets.team.clone(), ..Default::default() });
+    if !held.take(secrets) {
+        return Ok(Taken::No);
+    }
+    keep_held(state, &held).await?;
+    Ok(Taken::Yes)
+}
+
+/// The homes already seen running in this process, so the minute's round
+/// does not ask the conductor for its list each time.
+static RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// One round for teams, run with the mail's round while unlocked:
+/// a team this identity's agreement founded gets its home (made by the
+/// agreement's maker); each home held is installed and joined; the
+/// founding agreement and its signatures are written into it once; and
+/// what this identity made is handed to the others. True when anything
+/// changed.
+pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) -> Result<bool, String> {
+    let Some(me) = crate::agreements::me(state) else { return Ok(false) };
+    let founded = founded(state, &me).await?;
+    let mut all: Vec<Held> = held_all(state).await?.into_iter().map(|(held, _)| held).collect();
+    let mut changed = false;
+    // A founded team with no home yet: whoever made the agreement makes it.
+    for (kept, team) in &founded {
+        let made_by_me = kept.document.get("made_by").and_then(Value::as_str) == Some(me.as_str());
+        if made_by_me && !all.iter().any(|held| held.team == team.team) {
+            let held = Held { team: team.team.clone(), generations: vec![Secrets::new(&team.team, 1)], mine: vec![1], handed: Vec::new() };
+            keep_held(state, &held).await?;
+            all.push(held);
+            changed = true;
+        }
+    }
+    for held in &mut all {
+        let Some(current) = held.current().cloned() else { continue };
+        let app_id = current.app_id();
+        if !RUNNING.lock().unwrap().contains(&app_id) {
+            if ensure(state, resources, &current).await? {
+                changed = true;
+            }
+            RUNNING.lock().unwrap().push(app_id);
+        }
+        let Some((kept, team)) = founded.iter().find(|(_, team)| team.team == held.team) else { continue };
+        // The founding agreement and its signatures, once each, by
+        // whichever member's Vault finds them missing.
+        let pieces = read(state, held).await?;
+        if pieces.founding.is_none() {
+            write(state, &current, &Piece::Founding(kept.document.clone())).await?;
+            changed = true;
+        }
+        for record in kept.signed.iter().filter(|record| !pieces.founding_signed.contains(record)) {
+            write(state, &current, &Piece::FoundingSigned(record.clone())).await?;
+            changed = true;
+        }
+        // What this identity made goes to everyone else in the team.
+        if held.mine.contains(&current.generation) {
+            let before = held.handed.len();
+            for member in team.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != me) {
+                if held.handed.iter().any(|handed| handed.to == member.did && handed.generation == current.generation) {
+                    continue;
+                }
+                let at = crate::agreements::now_ms();
+                let signed = sign_hand_over(state, &me, &current, at)?;
+                match crate::delivery::leave(&member.did, &key_mail(crate::delivery::MAIL_FORMAT, &current, &signed)).await {
+                    Ok(receipt) => held.handed.push(Handed { to: member.did.clone(), generation: current.generation, receipt, at }),
+                    Err(why) => log::info!("[team home] a key was not left in the mailbox (tried again next round): {}", why),
+                }
+            }
+            if held.handed.len() != before {
+                keep_held(state, held).await?;
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// One team as this Vault holds it, for a page or a test: read from the
+/// home, with the founding agreement this identity holds as a fallback
+/// while the home is still empty here.
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct TeamOut {
+    pub team: String,
+    pub title: String,
+    pub generation: u32,
+    pub app_id: String,
+    /// The home answers on this device.
+    pub home: bool,
+    /// The home holds the founding agreement.
+    pub founding_in_home: bool,
+    pub founding_signatures_in_home: usize,
+    pub members: Vec<String>,
+    pub handed_to: Vec<String>,
+    /// Why the history does not read yet, when it does not.
+    pub waiting: Option<String>,
+}
+
+pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, String> {
+    let mut out = Vec::new();
+    for (held, _) in held_all(state).await? {
+        let Some(current) = held.current() else { continue };
+        let pieces = read(state, &held).await;
+        let record = pieces.as_ref().map_err(Clone::clone).and_then(|pieces| pieces.read(&held.team, &flowsta_certificates::NoRecords));
+        out.push(TeamOut {
+            team: held.team.clone(),
+            title: record.as_ref().map(|record| record.state.rules.title.clone()).unwrap_or_default(),
+            generation: current.generation,
+            app_id: current.app_id(),
+            home: pieces.is_ok(),
+            founding_in_home: pieces.as_ref().is_ok_and(|pieces| pieces.founding.is_some()),
+            founding_signatures_in_home: pieces.as_ref().map(|pieces| pieces.founding_signed.len()).unwrap_or(0),
+            members: record.as_ref().map(|record| record.state.members.iter().map(|member| member.did.clone()).collect()).unwrap_or_default(),
+            handed_to: held.handed.iter().filter(|handed| handed.generation == current.generation).map(|handed| handed.to.clone()).collect(),
+            waiting: record.err(),
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,7 +699,7 @@ mod tests {
     #[test]
     fn a_person_holds_every_generation_and_the_first_word_for_one_stands() {
         let (one, two) = (secrets(1), secrets(2));
-        let mut held = Held { team: one.team.clone(), generations: Vec::new() };
+        let mut held = Held { team: one.team.clone(), ..Default::default() };
         assert!(held.take(two.clone()));
         assert!(held.take(one.clone()));
         assert_eq!(held.generations.iter().map(|s| s.generation).collect::<Vec<_>>(), vec![1, 2]);

@@ -32,7 +32,7 @@ use std::sync::Arc;
 use tauri::{Emitter, State};
 
 /// What the sealed bytes hold: `{"mail": MAIL_FORMAT, "kind": ..., ...}`.
-const MAIL_FORMAT: &str = "flowsta.mail.v1";
+pub(crate) const MAIL_FORMAT: &str = "flowsta.mail.v1";
 const SEAL_BYTES: usize = 48;
 /// The private record type of a blocked identity.
 const BLOCKED_TYPE: &str = "blocked-identity";
@@ -74,6 +74,8 @@ pub(crate) fn agreement_mail(file_text: &str) -> Vec<u8> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Mail {
     Agreement(String),
+    /// A team's seed and key, handed over by a member (`team_home`).
+    TeamKey(Value),
     /// Mail of a kind a later Vault knows: left in the mailbox for it.
     Later,
     /// Not mail at all.
@@ -84,6 +86,9 @@ pub(crate) fn read_mail(plain: &[u8]) -> Mail {
     let Ok(value) = serde_json::from_slice::<Value>(plain) else { return Mail::Junk };
     if value.get("mail").and_then(Value::as_str) != Some(MAIL_FORMAT) {
         return if value.get("mail").is_some() { Mail::Later } else { Mail::Junk };
+    }
+    if value.get("kind").and_then(Value::as_str) == Some(crate::team_home::MAIL_KIND) {
+        return Mail::TeamKey(value);
     }
     match (value.get("kind").and_then(Value::as_str), value.get("file").and_then(Value::as_str)) {
         (Some("agreement"), Some(file)) => Mail::Agreement(file.to_string()),
@@ -204,6 +209,15 @@ async fn blocked(state: &Arc<AppState>) -> Result<Vec<(String, String)>, String>
         .collect())
 }
 
+/// Leaves `plain` in the mailbox sealed to one identity. Gives the receipt.
+/// Mail carries no sender: what needs one signs for itself inside.
+pub(crate) async fn leave(to: &str, plain: &[u8]) -> Result<Option<String>, String> {
+    let key = format::did_key(to).ok_or("That is not a Flowsta identity.")?;
+    let sealed = seal_to(&key, plain)?;
+    let answer = Api::new()?.post("send", json!({ "to": to, "body": B64.encode(sealed) })).await?;
+    Ok(answer.get("receipt").and_then(Value::as_str).map(str::to_string))
+}
+
 /// Sends this identity's latest records of one agreement to everyone who
 /// has not had them. True when the record of what was sent changed.
 async fn send_due(api: &Api, kept: &mut Kept, me: &str) -> bool {
@@ -303,6 +317,18 @@ async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected
                     }
                     done.push(id.to_string());
                 }
+                // Taken, or never to be taken: cleared. Not yet (the founding
+                // agreement it belongs to has not arrived) or not written
+                // down: left waiting for the next round.
+                Mail::TeamKey(mail) => match crate::team_home::take_mail(state, me, &mail).await {
+                    Ok(crate::team_home::Taken::Yes) => {
+                        collected.changed = true;
+                        done.push(id.to_string());
+                    }
+                    Ok(crate::team_home::Taken::No) => done.push(id.to_string()),
+                    Ok(crate::team_home::Taken::NotYet) => {}
+                    Err(why) => log::info!("[mail] a team's key could not be kept this round: {}", why),
+                },
                 Mail::Junk => done.push(id.to_string()),
                 Mail::Later => {}
             }
@@ -375,6 +401,11 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
                 Err(e) => log::info!("[mail] what was sent could not be written down: {}", e),
             }
         }
+    }
+    // Teams: a founded team gets its home, and its key goes to the others.
+    match crate::team_home::round(state, &crate::commands::resolve_resource_dir(app, &state.data_dir)).await {
+        Ok(moved) => changed |= moved,
+        Err(why) => log::info!("[team home] not this round: {}", why),
     }
     if changed {
         let _ = app.emit("agreements-changed", json!({}));

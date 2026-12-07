@@ -813,6 +813,46 @@ pub(crate) async fn list_tagged(
     Ok(list_items(winners))
 }
 
+/// The client for another app of the private-data bundle on the 0.7
+/// conductor: a team's home, which is that bundle under the team's own
+/// network seed (`team_home`).
+async fn private_bundle_client(state: &Arc<AppState>, app_id: &str) -> Result<(AppClient, String), String> {
+    let (admin_port, app_port) = crate::hc::line_ports(state, Line::V07)?;
+    let (ws, role) = crate::hc::connect_app_07(state, admin_port, app_port, app_id, "flowsta_private_v2").await?;
+    Ok((AppClient::V07(ws), role))
+}
+
+/// Writes bytes the caller sealed itself into the app `app_id`, linked
+/// from `base` under `tag`. Gives the record's hash, hex.
+pub(crate) async fn create_in_app(state: &Arc<AppState>, app_id: &str, base: holochain_types::prelude::AgentPubKey, cipher: Vec<u8>, nonce: Vec<u8>, tag: Vec<u8>) -> Result<String, String> {
+    let (client, role) = private_bundle_client(state, app_id).await?;
+    let input = rmp_serde::to_vec_named(&SealedAtWire { base, cipher, nonce, tag, extra_tags: Vec::new() }).map_err(|e| e.to_string())?;
+    let result = client.call(&role, "private_data", "create_sealed_at", input).await.map_err(|e| e.to_string())?;
+    let record = crate::hc::record(Line::V07, &result).map_err(|e| format!("Record decode failed: {}", e))?;
+    Ok(hex::encode(record.action_hash))
+}
+
+/// Every record linked from `base` under `tag` in the app `app_id`, as
+/// (cipher, nonce), from what this conductor holds. Nothing is opened
+/// here: the caller holds the key.
+pub(crate) async fn list_in_app(state: &Arc<AppState>, app_id: &str, base: holochain_types::prelude::AgentPubKey, tag: Vec<u8>) -> Result<Vec<(Vec<u8>, [u8; NONCE_BYTES])>, String> {
+    #[derive(Deserialize)]
+    struct Wire {
+        #[serde(with = "serde_bytes")]
+        cipher: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        nonce: Vec<u8>,
+    }
+    let (client, role) = private_bundle_client(state, app_id).await?;
+    let input = rmp_serde::to_vec_named(&ListAtWire { base, tag_prefix: tag, network: false }).map_err(|e| e.to_string())?;
+    let result = client.call(&role, "private_data", "get_all_sealed_at", input).await.map_err(|e| e.to_string())?;
+    Ok(decode_listed(Line::V07, &result)?
+        .iter()
+        .filter_map(|record| rmp_serde::from_slice::<Wire>(record.entry.as_ref()?).ok())
+        .filter_map(|wire| Some((wire.cipher, <[u8; NONCE_BYTES]>::try_from(wire.nonce.as_slice()).ok()?)))
+        .collect())
+}
+
 /// Fetch and decrypt every live sealed record. Records that fail to
 /// decrypt (foreign/corrupt) are skipped with a warning, never fatal.
 #[tauri::command]

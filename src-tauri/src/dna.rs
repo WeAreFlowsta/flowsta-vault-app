@@ -62,7 +62,7 @@ const BUNDLED_SIGNING_V1_7_HAPP_FILE: &str = "flowsta_signing_v1_7_happ.happ";
 /// per identity with the same per-user network seed as the 0.6 cell; the DNA
 /// hash keeps the two networks apart.
 pub const BUNDLED_PRIVATE_V2_VERSION_07: &str = "2.1";
-const BUNDLED_PRIVATE_V2_1_HAPP_FILE: &str = "flowsta_private_v2_1_happ.happ";
+pub(crate) const BUNDLED_PRIVATE_V2_1_HAPP_FILE: &str = "flowsta_private_v2_1_happ.happ";
 /// Bundle revision of the v2.1 cell (see `BUNDLED_PRIVATE_V2_REVISION`).
 pub const BUNDLED_PRIVATE_V2_1_REVISION: u32 = 1;
 
