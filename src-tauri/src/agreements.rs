@@ -727,8 +727,12 @@ fn clean(text: Option<String>) -> Option<String> {
 /// Delivering it to the other parties is its own step.
 #[tauri::command]
 pub async fn agreement_make_final(key: String, sign: bool, stated_name: Option<String>, state: State<'_, Arc<AppState>>) -> Result<Result<String, Vec<ProblemOut>>, String> {
-    let me = me(&state).ok_or("Unlock your Vault first.")?;
-    let Some((draft, draft_action, _)) = find(&state, &key).await? else { return Err("This draft is no longer here.".into()) };
+    make_final(&state, &key, sign, stated_name).await
+}
+
+pub(crate) async fn make_final(state: &Arc<AppState>, key: &str, sign: bool, stated_name: Option<String>) -> Result<Result<String, Vec<ProblemOut>>, String> {
+    let me = me(state).ok_or("Unlock your Vault first.")?;
+    let Some((draft, draft_action, _)) = find(state, key).await? else { return Err("This draft is no longer here.".into()) };
     if !draft.draft {
         return Err("This agreement was already sent.".into());
     }

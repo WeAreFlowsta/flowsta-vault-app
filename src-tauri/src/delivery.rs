@@ -146,7 +146,7 @@ pub(crate) fn read_link(url: &str) -> Option<(String, [u8; 32])> {
 /// (`collectMessage`).
 pub(crate) fn collect_message(action: &str, identity: &str, device: &str, at: u64, ids: &[String]) -> String {
     let base = format!("flowsta-mail:v1:{action}:{identity}:{device}:{at}");
-    if action == "taken" || action == "name-grant" || action == "invite-email" {
+    if action == "taken" || action == "name-grant" || action == "invite-email" || action == "invite-confirm" {
         format!("{base}:{}", hex::encode(Sha256::digest(ids.join(",").as_bytes())))
     } else {
         base

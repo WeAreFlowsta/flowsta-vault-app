@@ -288,6 +288,10 @@ pub fn run() {
                     .map(|a| a.to_string_lossy().into_owned())
                     .partition(|a| relay_login::is_flowsta_url(a));
             for u in &startup_urls {
+                if email_invites::hold_link(u) {
+                    log::info!("flowsta:// invite link received via launch args");
+                    continue;
+                }
                 if let Some(nonce) = relay_login::parse_claim_nonce(u) {
                     log::info!("flowsta:// claim received via launch args");
                     relay_login::record_claim(&app_state, nonce);

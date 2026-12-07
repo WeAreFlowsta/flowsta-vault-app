@@ -5641,6 +5641,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "team-accept" => out(crate::team_home::accept(&app, &text("proposal")).await.map(|_| json!({}))),
         "team-decline" => out(crate::team_home::decline(&app, &text("proposal")).await.map(|_| json!({}))),
         "email-invite" => out(crate::email_invites::invite_to_team(&app, &text("team"), &text("email"), body.get("roles").and_then(|roles| serde_json::from_value(roles.clone()).ok()).unwrap_or_default(), body.get("note").and_then(serde_json::Value::as_str).map(str::to_string)).await.map(|code| json!({ "code": code }))),
+        "email-invite-agreement" => out(crate::email_invites::invite_to_agreement(&app, &text("key"), &text("role"), &text("email"), body.get("note").and_then(serde_json::Value::as_str).map(str::to_string)).await.map(|code| json!({ "code": code }))),
         "email-invites" => out(crate::email_invites::sent_out(&app).await.map(|list| to(&list))),
         "email-invite-open" => out(crate::email_invites::open(&app, &text("link")).await.map(|opened| to(&opened))),
         "team-sign" => out(crate::team_home::sign_change(&app, &text("team"), &text("proposal")).await.map(|placed| json!({ "placed": placed }))),

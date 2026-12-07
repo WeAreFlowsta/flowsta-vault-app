@@ -2980,8 +2980,54 @@ async function runAgreementLeg() {
       // the history B needs to read the team; B's signature goes back the
       // same way; A's Vault writes it into the home and places the change;
       // then the new home's key, which B was never given, is handed over.
-      const invite = await ag(a, { do: 'team-change', team, change: { act: 'add', member: B.did, kind: 'person', roles: ['member'] } });
-      record('A invites B: the change waits for B\'s own signature', invite.ok && invite.data?.placed === false, `${invite.why} ${short(invite.data)}`);
+      // By email this time: A knows only an address. The email and its link
+      // hold nothing of the team; B's Vault opens the link and answers
+      // through the mailbox, and A's Vault then proposes the change that
+      // adds whoever answered, which sends the invite itself.
+      const uname = `inv${stamp.toString(36)}`;
+      const noName = await ag(a, { do: 'email-invite', team, email: `early-${stamp}@invites.flowsta.test`, roles: ['member'] });
+      record('inviting by email is refused before A has a username, and says why', !noName.ok && /username/i.test(noName.why), noName.why);
+      const claimed = await vaultFetch(a, '/dev/username', { method: 'POST', body: { api_url: API, username: uname } });
+      record('A, whose address was confirmed at the start, takes a username', claimed.status === 200 && claimed.data?.data === uname, `${claimed.status} ${claimed.data?.description || ''}`);
+      const address = `dana-${stamp}@invites.flowsta.test`;
+      const wordy = await ag(a, { do: 'email-invite', team, email: address, roles: ['member'], note: 'See https://elsewhere.example/invite' });
+      record('a note that holds a web address is refused: the only link in the email is the invite', !wordy.ok && /web address/i.test(wordy.why), wordy.why);
+      const emailed = await ag(a, { do: 'email-invite', team, email: address, roles: ['member'], note: 'Come back to the two of us' });
+      record('A invites an email address to the team', emailed.ok && /^[A-Za-z0-9_-]{43}$/.test(emailed.data?.code || ''), `${emailed.why} ${short(emailed.data)}`);
+      const sentOn = async () => ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.code === emailed.data?.code);
+      const sentRow = await sentOn();
+      record('A\'s row reads sent, with the link the email carries', sentRow?.state === 'sent' && /\/invite#[A-Za-z0-9_-]+$/.test(sentRow?.link || '') && sentRow?.email === address, short(sentRow));
+      const twice = await ag(a, { do: 'email-invite', team, email: address.toUpperCase(), roles: ['member'] });
+      record('the same address is not invited to the same team twice while one waits', !twice.ok && /already waiting/i.test(twice.why), twice.why);
+      const own = await ag(a, { do: 'email-invite-open', link: sentRow?.link });
+      record('A cannot open its own invite', !own.ok && /sent yourself/i.test(own.why), own.why);
+      const openedB = await ag(b, { do: 'email-invite-open', link: sentRow?.link });
+      record('B opens the link in its Vault: its answer is left for A', openedB.ok && openedB.data?.answered === true && openedB.data?.from === A.did, `${openedB.why} ${short(openedB.data)}`);
+      const answered = await until(async () => { const r = await sentOn(); return r?.proposal ? r : null; }, 300);
+      record('A\'s Vault takes the answer: whoever opened the link is the person invited, and the change that adds them is proposed', answered.ok && answered.got?.answered_by === B.did && answered.got?.state === 'opened', `${answered.secs} s ${short(answered.got || await sentOn())}`);
+      // An agreement by email: A's draft holds a place open for someone it
+      // knows only by an address. Whoever opens the link is named in that
+      // place, and with nobody else still to open theirs the agreement
+      // goes out for signing. A signs with the others, having seen who.
+      const draftE = await ag(a, { do: 'new', template: 'blank', title: 'One by email', other: '', text: 'One by email: the two of us agree to try this out.' });
+      const noPlace = await ag(a, { do: 'email-invite-agreement', key: draftE.data?.key, role: 'first_party', email: `erin-${stamp}@invites.flowsta.test` });
+      record('a role with no open place takes no invite by email', !noPlace.ok && /no open place/i.test(noPlace.why), noPlace.why);
+      const emailedAg = await ag(a, { do: 'email-invite-agreement', key: draftE.data?.key, role: 'second_party', email: `erin-${stamp}@invites.flowsta.test` });
+      record('A invites an email address to a draft agreement', emailedAg.ok && /^[A-Za-z0-9_-]{43}$/.test(emailedAg.data?.code || ''), `${emailedAg.why} ${short(emailedAg.data)}`);
+      const full = await ag(a, { do: 'email-invite-agreement', key: draftE.data?.key, role: 'second_party', email: `finn-${stamp}@invites.flowsta.test` });
+      record('the one open place is not offered to a second address', !full.ok && /no open place/i.test(full.why), full.why);
+      const agRow = async () => ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.code === emailedAg.data?.code);
+      const agLink = (await agRow())?.link;
+      record('its link says it is an agreement and gives its name', (() => { try { const v = JSON.parse(Buffer.from((agLink || '').split('#')[1] || '', 'base64url').toString('utf8')); return v.kind === 'agreement' && v.name === 'One by email' && v.from === A.did; } catch { return false; } })(), short(agLink));
+      const openedAg = await ag(b, { do: 'email-invite-open', link: agLink });
+      record('B opens that link in its Vault', openedAg.ok && openedAg.data?.kind === 'agreement' && openedAg.data?.name === 'One by email', `${openedAg.why} ${short(openedAg.data)}`);
+      const sentAg = await until(async () => { const r = await agRow(); return r?.proposal ? r : null; }, 300);
+      record('A\'s Vault names whoever opened it in the open place and sends the agreement, unsigned', sentAg.ok && sentAg.got?.answered_by === B.did && sentAg.got?.state === 'opened' && !(await rowOf(a, draftE.data?.key)), `${sentAg.secs} s ${short(sentAg.got || await agRow())}`);
+      const gotAg = sentAg.ok ? await until(async () => rowOf(b, sentAg.got.proposal), 300) : { ok: false, secs: 0 };
+      const madeAg = sentAg.ok ? await open(a, sentAg.got.proposal) : null;
+      record('the agreement reaches B\'s Vault naming B, with nobody\'s signature yet', gotAg.ok && JSON.stringify(madeAg?.detail?.document?.blocks?.[0]?.roles?.second_party) === JSON.stringify([B.did]) && madeAg?.kept?.records === 1, `${gotAg.secs} s ${short(gotAg.got)} ${short(madeAg?.detail?.document?.blocks?.[0])} records ${madeAg?.kept?.records}`);
+      const invite = { ok: answered.ok, data: { proposal: answered.got?.proposal, placed: false }, why: '' };
+      record('A invites B: the change waits for B\'s own signature', invite.ok && (await teamOn(a))?.changes?.some((c) => c.proposal === invite.data.proposal && c.must_sign?.includes(B.did)), short((await teamOn(a))?.changes));
       const invitesOn = async (port) => ((await ag(port, { do: 'team-invites' })).data || []).find((i) => i.proposal === invite.data?.proposal);
       const gotInvite = await until(async () => invitesOn(b), 300);
       record('the invite reaches B\'s Vault, which reads who is in the team and who invites', gotInvite.ok && gotInvite.got?.state === 'waiting' && gotInvite.got?.by === A.did && gotInvite.got?.title === 'The two of us' && gotInvite.got?.members?.length === 1 && gotInvite.got?.roles?.join() === 'member' && !gotInvite.got?.problem, `${gotInvite.secs} s ${short(gotInvite.got || (await ag(b, { do: 'team-invites' })).data)}`);

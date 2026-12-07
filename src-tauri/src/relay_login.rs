@@ -372,7 +372,12 @@ pub fn record_claim(state: &AppState, nonce: String) {
 /// (or the unlock flow via take_pending_relay_code) picks it up.
 pub fn handle_flowsta_url(app: &tauri::AppHandle, url_str: &str) {
     let state = app.state::<Arc<AppState>>();
-    if let Some(nonce) = parse_claim_nonce(url_str) {
+    if crate::email_invites::hold_link(url_str) {
+        // An invite someone emailed: opened at the next round, or once the
+        // Vault is unlocked. The page shows it then.
+        log::info!("flowsta:// invite link received via deep link");
+        let _ = app.emit("invite-link-received", ());
+    } else if let Some(nonce) = parse_claim_nonce(url_str) {
         log::info!("flowsta:// claim received via deep link");
         record_claim(&state, nonce);
     } else {
