@@ -146,7 +146,7 @@ pub(crate) fn read_link(url: &str) -> Option<(String, [u8; 32])> {
 /// (`collectMessage`).
 pub(crate) fn collect_message(action: &str, identity: &str, device: &str, at: u64, ids: &[String]) -> String {
     let base = format!("flowsta-mail:v1:{action}:{identity}:{device}:{at}");
-    if action == "taken" || action == "name-grant" {
+    if action == "taken" || action == "name-grant" || action == "invite-email" {
         format!("{base}:{}", hex::encode(Sha256::digest(ids.join(",").as_bytes())))
     } else {
         base
@@ -193,6 +193,16 @@ impl Api {
             Err(value.get("error").and_then(Value::as_str).unwrap_or("mail_failed").to_string())
         }
     }
+}
+
+/// One call to the mailbox service, for the modules beside this one.
+pub(crate) async fn post_mail(path: &str, body: Value) -> Result<Value, String> {
+    Api::new()?.post(path, body).await
+}
+
+/// The page an emailed invite's link opens.
+pub(crate) fn invite_page_url() -> String {
+    format!("{}/invite", LINK_PAGE.trim_end_matches("/agreement").trim_end_matches('/'))
 }
 
 /// The identity's seed, while unlocked.

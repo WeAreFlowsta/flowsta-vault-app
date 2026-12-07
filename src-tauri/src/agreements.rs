@@ -713,7 +713,7 @@ pub(crate) fn signed_record(
 }
 
 /// This identity's username, as its records carry it.
-fn my_username(state: &AppState) -> Option<String> {
+pub(crate) fn my_username(state: &AppState) -> Option<String> {
     clean(state.vault_config.lock().unwrap().as_ref().and_then(|c| c.web_username.clone())).filter(|name| name.chars().count() <= 64)
 }
 

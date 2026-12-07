@@ -135,7 +135,7 @@ pub(crate) const INVITE_ENTRY: &str = "team_invite";
 
 /// True for the kinds of mail this module takes.
 pub(crate) fn is_team_mail(kind: &str) -> bool {
-    [MAIL_KIND, INVITE_KIND, ACCEPT_KIND].contains(&kind)
+    [MAIL_KIND, INVITE_KIND, ACCEPT_KIND, crate::email_invites::ANSWER_KIND].contains(&kind)
 }
 
 /// A team's history as mail carries it to someone who cannot read the
@@ -641,7 +641,7 @@ fn sign_hand_over(state: &AppState, me: &str, secrets: &Secrets, at: u64) -> Res
 }
 
 /// This device's signature over `text`, as the identity, dated `at`.
-fn sign_as(state: &AppState, me: &str, text: &str, at: u64) -> Result<teams::Signature, String> {
+pub(crate) fn sign_as(state: &AppState, me: &str, text: &str, at: u64) -> Result<teams::Signature, String> {
     let (device_key, signature) = crate::device_registry::sign_as_device(text.as_bytes()).ok_or("Unlock your Vault first.")?;
     let mut signed = teams::Signature { signer: me.to_string(), at, device_key: None, certificate: None, signature };
     if flowsta_agreements::did_key(me) != Some(device_key) {
@@ -684,6 +684,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     match mail.get("kind").and_then(Value::as_str) {
         Some(INVITE_KIND) => return take_invite(state, me, mail).await,
         Some(ACCEPT_KIND) => return take_accept(state, me, mail).await,
+        Some(crate::email_invites::ANSWER_KIND) => return crate::email_invites::take_answer(state, me, mail).await,
         _ => {}
     }
     let Some((secrets, signed)) = read_key_mail(mail) else { return Ok(Taken::No) };
@@ -947,6 +948,11 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
             changed = true;
         }
     }
+    // Invites by email: answers left, and those still waiting asked after.
+    match crate::email_invites::round(state, &me).await {
+        Ok(moved) => changed |= moved,
+        Err(why) => log::info!("[email invites] not this round: {}", why),
+    }
     // An invite this identity accepted: its answer reaches the team.
     for (mut invite, _) in invites_all(state).await?.into_iter().filter(|(invite, _)| invite.answer.is_some()) {
         match send_answer(state, &me, &mut invite).await {
@@ -1150,6 +1156,12 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
         }
     }
     Ok(placed)
+}
+
+/// This identity and a team's name, when it is in the team.
+pub(crate) async fn title_for(state: &Arc<AppState>, team: &str) -> Result<(String, String), String> {
+    let (me, _, _, _, record) = open_team(state, team).await?;
+    Ok((me, record.state.rules.title.clone()))
 }
 
 /// The team as held here, for a change this identity is about to make.
