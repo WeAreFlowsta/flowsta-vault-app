@@ -33,6 +33,7 @@ import {
   waitingForMe,
   whoText,
   startingLine,
+  untilText,
   leavingSentences,
   endingSentences,
   type Ai,
@@ -140,6 +141,22 @@ export default component$(() => {
             line: "It takes effect once the team's history has it.",
           };
     }),
+  );
+  const renew = $(
+    (team: string, ai: string, name: string, until: number | null) =>
+      act(`renew:${ai}`, async () => {
+        const placed = await invoke<boolean>("team_ai_renew", {
+          team,
+          ai,
+          until,
+        });
+        return placed
+          ? { title: `${name} stays in the team for 90 more days`, line: "" }
+          : {
+              title: "Signed",
+              line: "It takes effect once the team's history has it.",
+            };
+      }),
   );
   const sign = $((team: string, proposal: string) =>
     act(`sign:${proposal}`, async () => {
@@ -473,7 +490,7 @@ export default component$(() => {
                 );
               })}
             {(team.works?.ais ?? []).map((ai) => {
-              const [aiId, aiName] = [ai.did, name(ai.did)];
+              const [aiId, aiName, aiUntil] = [ai.did, name(ai.did), ai.until];
               return (
                 <AiRow
                   key={ai.did}
@@ -488,7 +505,9 @@ export default component$(() => {
                   }
                   line={pauseLine(ai, me, known.value)}
                   busy={busy.value}
+                  until={untilText(ai.until, Date.now())}
                   onPause$={(resume) => pause(teamId, aiId, aiName, resume)}
+                  onRenew$={() => renew(teamId, aiId, aiName, aiUntil)}
                 />
               );
             })}
@@ -853,9 +872,11 @@ const AiRow = component$<{
   name: string;
   answers: string;
   line: string;
+  until: string;
   busy: string | null;
   onPause$: QRL<(resume: boolean) => void>;
-}>(({ ai, name, answers, line, busy, onPause$ }) => (
+  onRenew$: QRL<() => void>;
+}>(({ ai, name, answers, line, until, busy, onPause$, onRenew$ }) => (
   <Inset data-testid="team-ai">
     <div class="flex flex-wrap items-center justify-between gap-4">
       <div class="flex min-w-0 flex-col gap-0.5">
@@ -864,9 +885,24 @@ const AiRow = component$<{
           An AI{answers ? `, answering to ${answers}` : ""} · {listed(ai.roles)}
           {line ? ` · ${line}` : ""}
         </span>
+        {until && (
+          <span class="text-[13px] text-fg-2" data-testid="team-ai-until">
+            {until}
+          </span>
+        )}
       </div>
       <div class="flex items-center gap-3">
         {ai.paused_by && <StateMark mark="off">Paused</StateMark>}
+        {ai.i_can_renew && ai.until !== null && (
+          <Button
+            kind="quiet"
+            disabled={busy !== null}
+            data-testid="team-ai-renew"
+            onClick$={() => onRenew$()}
+          >
+            {busy === `renew:${ai.did}` ? "One moment…" : "Renew for 90 days"}
+          </Button>
+        )}
         <PauseButton
           id={ai.did}
           paused={ai.paused_by !== null}

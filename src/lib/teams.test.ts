@@ -16,6 +16,7 @@ import {
   leavingSentences,
   endingSentences,
   pastWord,
+  untilText,
   pastLine,
   roleChoices,
   type Past,
@@ -167,4 +168,12 @@ test("roles are offered only to one who may give them, and never a member's last
   assert.deepEqual(roleChoices(team, ME), [{ role: "owner", has: true }, { role: "member", has: true }]);
   assert.deepEqual(roleChoices(team, DANA), []);
   assert.deepEqual(roleChoices({ ...team, i_may: [] } as Team, SAM), []);
+});
+
+test("an AI's end date reads as a date, and says so once it has passed", () => {
+  const at = Date.UTC(2027, 0, 15, 12);
+  assert.equal(untilText(null, at), "");
+  const day = new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  assert.equal(untilText(at, at - 1000), `In the team until ${day}`);
+  assert.equal(untilText(at, at + 1000), `Its time in the team ended ${day}`);
 });

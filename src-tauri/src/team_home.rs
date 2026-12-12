@@ -1463,6 +1463,8 @@ pub(crate) struct AiOut {
     pub paused_by: Option<String>,
     pub can_pause: Vec<String>,
     pub i_can_pause: bool,
+    /// True for a person who answers for it, or an owner: they may keep it in the team for longer.
+    pub i_can_renew: bool,
 }
 
 fn who_out(who: &teams::WhoMayPause) -> WhoOut {
@@ -1576,6 +1578,7 @@ pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
                 answers_to_role: ai.answers_to_role.clone(),
                 until: ai.until,
                 paused_by: ai.paused.as_ref().map(|paused| paused.by.clone()),
+                i_can_renew: state.person(me).is_some() && (state.is_owner(me) || state.answerers(ai).iter().any(|answerer| answerer.did == me)),
                 i_can_pause: can_pause.iter().any(|did| did == me),
                 can_pause,
             }
@@ -1817,6 +1820,25 @@ pub(crate) fn pause_change(what: &str, resume: bool) -> Value {
     }
 }
 
+/// How much longer one renewal keeps an AI in a team.
+pub(crate) const RENEW_DAYS: u64 = 90;
+
+/// The change that keeps an AI in a team for longer: 90 days on from the
+/// end date it has, or from now when that has passed or it has none.
+/// `until` is the end date the person was shown, so what they sign is
+/// what they read; the library refuses a date that is not later.
+pub(crate) fn renew_change(ai: &str, until: Option<u64>, now: u64) -> Value {
+    json!({ "act": "renew_ai", "ai": ai, "until": until.unwrap_or(now).max(now) + RENEW_DAYS * 24 * 60 * 60 * 1000 })
+}
+
+/// Keeps an AI in a team for 90 more days. For a person who answers for
+/// it, or an owner; the library refuses anyone else. True when it went
+/// into the history.
+#[tauri::command]
+pub(crate) async fn team_ai_renew(team: String, ai: String, until: Option<u64>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    propose(state.inner(), &team, renew_change(&ai, until, crate::agreements::now_ms()), None).await.map(|(_, placed)| placed)
+}
+
 /// Pauses or resumes a tool or an AI in a team. One person's signature is
 /// enough where the agreement lets them; the library refuses it otherwise.
 /// True when it went into the history.
@@ -2017,6 +2039,11 @@ mod tests {
         change(&mut pieces, teams::Act::PauseTool { tool: "app:your-own-ai:gcloud".into() }, 2, &[2], 2);
         let record = pieces.read(&team, &flowsta_certificates::NoRecords).unwrap();
         assert_eq!(record.applied.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+        // A renewal runs on from the end date shown, or from now once that has passed.
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        assert_eq!(renew_change(&did(9), Some(T0 + DAY), T0), json!({ "act": "renew_ai", "ai": did(9), "until": T0 + 91 * DAY }));
+        assert_eq!(renew_change(&did(9), Some(T0 - DAY), T0)["until"], json!(T0 + 90 * DAY));
+        assert_eq!(renew_change(&did(9), None, T0)["until"], json!(T0 + 90 * DAY));
         // The record of changes: what was done, by whom, to what.
         let history = history_out(&record);
         assert_eq!(history.len(), 1);

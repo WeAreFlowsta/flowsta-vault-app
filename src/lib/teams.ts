@@ -60,6 +60,15 @@ export interface Ai {
   paused_by: string | null;
   can_pause: string[];
   i_can_pause: boolean;
+  /** True for a person who answers for it, or an owner. */
+  i_can_renew: boolean;
+}
+
+/** Until when an AI is in the team, in words; empty when it has no end date. */
+export function untilText(until: number | null, now: number): string {
+  if (until === null) return "";
+  const day = new Date(until).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  return until <= now ? `Its time in the team ended ${day}` : `In the team until ${day}`;
 }
 
 export interface Works {

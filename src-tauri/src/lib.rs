@@ -596,6 +596,7 @@ pub fn run() {
             team_home::team_new,
             team_home::team_invite,
             team_home::team_member_change,
+            team_home::team_ai_renew,
             team_home::teams_starting,
             team_home::team_invites_list,
             team_home::team_invite_accept,
