@@ -14,15 +14,17 @@ import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
 import { NewTeam } from "~/components/teams/NewTeam";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
-import { PauseButton, ToolRow } from "~/components/teams/ToolRow";
+import { AskPause, PauseButton, ToolRow } from "~/components/teams/ToolRow";
 import {
   failureToShow,
   READ_AGAIN_MS,
   type KnownPerson,
 } from "~/lib/agreements";
 import {
+  canAskToPause,
   changeWord,
   laterLine,
+  pauseAskTitle,
   pastLine,
   pastWord,
   roleChoices,
@@ -160,6 +162,25 @@ export default component$(() => {
               line: "It takes effect once the team's history has it.",
             };
       }),
+  );
+  const ask = $((team: string, what: string, name: string, why: string) =>
+    act(`ask:${what}`, async () => {
+      const asked = await invoke<number>("team_ask_pause", {
+        team,
+        what,
+        why: why.trim() || null,
+      });
+      return {
+        title: `Asked ${asked === 1 ? "one person" : `${asked} people`} to pause ${name}`,
+        line: "They see it at the top of the team.",
+      };
+    }),
+  );
+  const dismissAsk = $((team: string, what: string, by: string) =>
+    act(`dismiss:${what}:${by}`, async () => {
+      await invoke("team_pause_ask_dismiss", { team, what, by });
+      return { title: "Put away", line: "" };
+    }),
   );
   const confirm = $((team: string, event: string) =>
     act(`stage:${event}`, async () => {
@@ -307,6 +328,44 @@ export default component$(() => {
             {team.waiting}
           </Alert>
         )}
+
+        {team.pause_asks.map((asked) => {
+          const [what, by, thing] = [
+            asked.what,
+            asked.by,
+            asked.ai ? name(asked.what) : toolName(asked.what),
+          ];
+          return (
+            <Alert
+              key={`${asked.what}:${asked.by}`}
+              tone="warn"
+              title={pauseAskTitle(asked, me, known.value)}
+              data-testid="team-pause-ask"
+            >
+              {asked.why ? `"${asked.why}"` : ""}
+              <div class="mt-3 flex flex-wrap justify-end gap-2.5">
+                <Button
+                  kind="secondary"
+                  disabled={busy.value !== null}
+                  data-testid="team-pause-ask-dismiss"
+                  onClick$={() => dismissAsk(teamId, what, by)}
+                >
+                  Dismiss
+                </Button>
+                <Button
+                  kind="primary"
+                  disabled={busy.value !== null}
+                  data-testid="team-pause-ask-pause"
+                  onClick$={() => pause(teamId, what, thing, false)}
+                >
+                  {busy.value === `pause:${asked.what}`
+                    ? "One moment…"
+                    : "Pause"}
+                </Button>
+              </div>
+            </Alert>
+          );
+        })}
 
         {mine.length > 0 && (
           <Card data-testid="team-changes-mine">
@@ -531,6 +590,8 @@ export default component$(() => {
                     busy={busy.value}
                     until={untilText(ai.until, Date.now())}
                     onPause$={(resume) => pause(teamId, aiId, aiName, resume)}
+                    canAsk={canAskToPause(ai, me)}
+                    onAsk$={(why) => ask(teamId, aiId, aiName, why)}
                     onRenew$={() => renew(teamId, aiId, aiName, aiUntil)}
                     canRemove={
                       team.i_may.includes("remove_member") &&
@@ -586,6 +647,8 @@ export default component$(() => {
                     who={tool.pause ? whoText(tool.pause, me, known.value) : ""}
                     busy={busy.value}
                     onPause$={(resume) => pause(teamId, toolId, name, resume)}
+                    canAsk={canAskToPause(tool, me)}
+                    onAsk$={(why) => ask(teamId, toolId, name, why)}
                   />
                 );
               })}
@@ -997,6 +1060,8 @@ const AiRow = component$<{
   until: string;
   busy: string | null;
   onPause$: QRL<(resume: boolean) => void>;
+  canAsk: boolean;
+  onAsk$: QRL<(why: string) => void>;
   onRenew$: QRL<() => void>;
   canRemove: boolean;
   onRemoveOpen$: QRL<() => void>;
@@ -1009,6 +1074,8 @@ const AiRow = component$<{
     until,
     busy,
     onPause$,
+    canAsk,
+    onAsk$,
     onRenew$,
     canRemove,
     onRemoveOpen$,
@@ -1058,6 +1125,7 @@ const AiRow = component$<{
             onPause$={onPause$}
           />
         </div>
+        <AskPause id={ai.did} show={canAsk} busy={busy} onAsk$={onAsk$} />
       </div>
     </Inset>
   ),

@@ -149,6 +149,31 @@ export interface Team {
   history: Past[];
   /** What the agreement says changes later, in its order. */
   later: Later[];
+  /** The asks to pause something that wait for this person, newest first. */
+  pause_asks: PauseAsk[];
+}
+
+/** Someone who may not pause a tool or an AI asks this person, who may. */
+export interface PauseAsk {
+  by: string;
+  /** A tool's id, or an AI's identity. */
+  what: string;
+  ai: boolean;
+  why: string | null;
+  at: number;
+}
+
+/** The most characters of the one line of why. */
+export const MAX_WHY = 140;
+
+/** What an ask to pause says at the top of the team. */
+export function pauseAskTitle(ask: PauseAsk, me: string, known: KnownPerson[]): string {
+  return `${nameOf(ask.by, me, known)} asks you to pause ${ask.ai ? nameOf(ask.what, me, known) : toolName(ask.what)}`;
+}
+
+/** True when this person can ask someone else to pause it: they cannot, it runs, and somebody else can. */
+export function canAskToPause(thing: { paused_by: string | null; can_pause: string[]; i_can_pause: boolean }, me: string): boolean {
+  return !thing.i_can_pause && thing.paused_by === null && thing.can_pause.some((did) => did !== me);
 }
 
 /** One change that was made to a team. */

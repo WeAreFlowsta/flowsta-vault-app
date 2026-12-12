@@ -33,6 +33,8 @@
  *       withdraw, block, link, save and prove agreements through the real mailbox, and reach the end of
  *       the month's signatures (MATRIX_PHASE=agreement scripts/matrix-devices.sh). It calls the staging
  *       test door eight times, and the door takes 10 calls in 15 minutes: leave 15 minutes between runs.
+ *   node scripts/bridge-matrix.mjs --phase=stage     # 2.0: a team whose agreement says what changes later; the
+ *       owner confirms it and both Vaults read the later rules in force (MATRIX_PHASE=stage scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=username  # 2.0: a throwaway staging identity takes a username and a
  *       second finds it, from Flowsta and from the identity network alone. Two FRESH instances as for devices
  *       (MATRIX_PHASE=username scripts/matrix-devices.sh).
@@ -2655,6 +2657,77 @@ async function runUsernameLeg() {
 // block; send, "Delivered", a signature coming back; the count of signatures;
 // the seal and the proof; decline; withdraw; a link; a saved file; and the
 // end of the month's signatures, with and without the maker's cover.
+/**
+ * A team whose agreement says what changes later (MATRIX_PHASE=stage
+ * scripts/matrix-devices.sh, two fresh instances). A starts a team it
+ * owns, with B a member, and says that once the owner confirms something
+ * everyone runs the team together. B reads that before signing. B cannot
+ * confirm it; A does, and both Vaults then read the later rules in force
+ * and what the history says brought them.
+ */
+async function runStageLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b) throw new Error('--phase=stage needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)');
+  const stamp = Date.now();
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: `Matrix-stage-${randomHash().slice(0, 12)}!`, email: `matrix-stage-${tag}-${stamp}@example.com`, display_name: `Matrix Stage ${tag.toUpperCase()}` } });
+    record(`${tag.toUpperCase()} created on staging`, made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ''} ${made.data?.description || ''}`);
+    if (made.status !== 200) return null;
+    record(`conductor ready after ${tag.toUpperCase()}`, await waitConductorReady(port, 180));
+    return made.data;
+  };
+  const A = await make(a, 'a');
+  const B = await make(b, 'b');
+  if (!A || !B) return;
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 260);
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, '/dev/agreement', { method: 'POST', body });
+    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || '' };
+  };
+  const rowOf = async (port, key) => ((await ag(port, { do: 'list' })).data || []).find((row) => row.key === key);
+  const until = async (test, secs = 90) => {
+    const t0 = Date.now();
+    for (;;) {
+      await ag(a, { do: 'round' });
+      await ag(b, { do: 'round' });
+      const got = await test();
+      if (got) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  };
+  const says = 'Once every holder of the role owner confirms that the run says so, everyone in the team runs it together.';
+  const started = await ag(a, { do: 'team-new', title: 'Later Co', people: [B.did], setup: { kind: 'owner', is_a: 'a cooperative', remove: 'any_owner', added: 'team_keeps_and_copy', successor: null, after_days: 30, pause: 'every_person', later: { when: 'confirmed', people: null, what: 'the run says so' } } });
+  record('A starts a team it owns and says what changes later', started.ok && /^[0-9a-f]{64}$/.test(started.data?.key || ''), `${started.why} ${short(started.data)}`);
+  const team = started.data?.key;
+  if (!team) return;
+  const arrived = await until(async () => rowOf(b, team));
+  const reading = arrived.ok ? (await ag(b, { do: 'open', key: team })).data : null;
+  const written = reading?.detail?.team?.later;
+  record('B reads what changes later on the agreement before signing it', written?.length === 1 && written[0].says === says && written[0].state === 'to_come', `${arrived.secs} s ${short(written)}`);
+  const joined = arrived.ok ? await ag(b, { do: 'act', key: team, act: 'sign' }) : { ok: false, why: 'never arrived' };
+  record('B signs it: the team exists', joined.ok && joined.data?.state === 'in_force', `${joined.why} ${joined.data?.state}`);
+  const teamOn = async (port) => ((await ag(port, { do: 'teams' })).data || []).find((t) => t.team === team);
+  const homeA = await until(async () => { const t = await teamOn(a); return t?.home && t.founding_in_home && t.handed_to?.includes(B.did) ? t : null; }, 240);
+  const homeB = await until(async () => { const t = await teamOn(b); return t?.home && t.founding_in_home && t.in_team ? t : null; }, 600);
+  record('both Vaults are in the team\'s home', homeA.ok && homeB.ok, `${homeA.secs} s ${homeB.secs} s ${short(homeB.got || await teamOn(b))}`);
+  if (!homeA.ok || !homeB.ok) return;
+  const [la, lb] = [homeA.got.later?.[0], homeB.got.later?.[0]];
+  record('A, the owner, can confirm it; B reads that A can', la?.state === 'to_come' && la.i_can_confirm === true && lb?.state === 'to_come' && lb.i_can_confirm === false && lb.can_confirm?.length === 1 && lb.can_confirm[0] === A.did, `${short(la)} ${short(lb)}`);
+  record('before it, B holds what a member holds', homeB.got.is_a === 'a cooperative' && !homeB.got.i_may?.includes('change_agreement'), short(homeB.got.i_may));
+  const tryB = await ag(b, { do: 'team-stage', team, event: lb?.id });
+  const stillA = await until(async () => null, 20);
+  const afterTry = await teamOn(a);
+  record('B saying it has happened brings nothing into force', afterTry?.later?.[0]?.state === 'to_come' && afterTry?.number === 0 && !stillA.ok, `${tryB.why} ${short(tryB.data)} ${short(afterTry?.later?.[0]?.state)}`);
+  const confirmed = await ag(a, { do: 'team-stage', team, event: la?.id });
+  record('A confirms it, and it is in the team\'s history at once', confirmed.ok && confirmed.data?.placed === true, `${confirmed.why} ${short(confirmed.data)}`);
+  const nowA = await teamOn(a);
+  record('A\'s Vault reads it in force, and the history says what it brought', nowA?.later?.[0]?.state === 'in_force' && nowA.history?.[0]?.act === 'happened' && nowA.history[0].brought === says, `${short(nowA?.later?.[0])} ${short(nowA?.history?.[0])}`);
+  const nowB = await until(async () => { const t = await teamOn(b); return t?.later?.[0]?.state === 'in_force' ? t : null; }, 600);
+  record('B\'s Vault reads it in force, and B now runs the team with A', nowB.ok && nowB.got.i_may?.includes('change_agreement') && nowB.got.history?.[0]?.brought === says, `${nowB.secs} s ${short(nowB.got?.i_may)}`);
+}
+
 async function runAgreementLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
@@ -3792,6 +3865,14 @@ async function hardeningLeg() {
   if (PHASE === 'agreement') {
     await askForRateLimitExemption();
     await runAgreementLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(`\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
+    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === 'stage') {
+    await askForRateLimitExemption();
+    await runStageLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(`\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
     if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);

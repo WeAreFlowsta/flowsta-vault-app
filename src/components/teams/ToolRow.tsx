@@ -3,11 +3,68 @@
  * agreement's words, how each role holds it, and Pause or Resume for
  * whoever may. The whole rule for a part is one step away.
  */
-import { component$, type QRL } from "@builder.io/qwik";
+import { component$, useSignal, type QRL } from "@builder.io/qwik";
 import { Button } from "~/components/ui/Button";
 import { Inset } from "~/components/ui/Card";
+import { Field } from "~/components/ui/Field";
 import { StateMark } from "~/components/ui/StateMark";
-import { heldSentences, heldShort, toolName, type Tool } from "~/lib/teams";
+import {
+  heldSentences,
+  heldShort,
+  MAX_WHY,
+  toolName,
+  type Tool,
+} from "~/lib/teams";
+
+/**
+ * For someone who may not pause it: ask the people who may. The one line
+ * of why is a step away and can be left empty.
+ */
+export const AskPause = component$<{
+  id: string;
+  show: boolean;
+  busy: string | null;
+  onAsk$?: QRL<(why: string) => void>;
+}>(({ id, show, busy, onAsk$ }) => {
+  const open = useSignal(false);
+  const why = useSignal("");
+  if (!show || !onAsk$) return null;
+  return open.value ? (
+    <div class="flex w-full flex-wrap items-end justify-end gap-2.5">
+      <div class="min-w-0 flex-1">
+        <Field
+          label="Why, in a line (you can leave this empty)"
+          value={why.value}
+          onInput$={(v) => {
+            why.value = v.slice(0, MAX_WHY);
+          }}
+          data-testid="team-ask-why"
+        />
+      </div>
+      <Button
+        kind="primary"
+        disabled={busy !== null}
+        data-testid="team-ask-send"
+        onClick$={async () => {
+          await onAsk$(why.value);
+          open.value = false;
+        }}
+      >
+        {busy === `ask:${id}` ? "Asking…" : "Ask"}
+      </Button>
+    </div>
+  ) : (
+    <Button
+      kind="secondary"
+      data-testid="team-ask-pause"
+      onClick$={() => {
+        open.value = true;
+      }}
+    >
+      Ask them to pause
+    </Button>
+  );
+});
 
 /** Pause or Resume, for whoever may; for everyone else the line says who can. */
 export const PauseButton = component$<{
@@ -35,7 +92,9 @@ export const ToolRow = component$<{
   who: string;
   busy: string | null;
   onPause$: QRL<(resume: boolean) => void>;
-}>(({ tool, line, who, busy, onPause$ }) => (
+  canAsk?: boolean;
+  onAsk$?: QRL<(why: string) => void>;
+}>(({ tool, line, who, busy, onPause$, canAsk = false, onAsk$ }) => (
   <Inset data-testid="team-tool">
     <div class="flex flex-col gap-3">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -58,6 +117,7 @@ export const ToolRow = component$<{
             onPause$={onPause$}
           />
         </div>
+        <AskPause id={tool.tool} show={canAsk} busy={busy} onAsk$={onAsk$} />
       </div>
       <div class="flex flex-col gap-2">
         {tool.parts.map((part) => (

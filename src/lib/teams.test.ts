@@ -26,6 +26,8 @@ import {
   pastLine,
   roleChoices,
   laterLine,
+  pauseAskTitle,
+  canAskToPause,
   type Later,
   type Past,
   type Starting,
@@ -42,7 +44,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], is_a: null, history: [], later: [], ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], is_a: null, history: [], later: [], pause_asks: [], ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");
@@ -263,4 +265,14 @@ test("what changes later says where it stands, and who can confirm it", () => {
   assert.ok(!setupSentences(SETUP_FILLED, people).some((sentence) => sentence.includes("runs it together")));
   assert.ok(setupSentences({ ...SETUP_FILLED, later: { when: "people", people: 5, what: null } }, people).includes("Once the team has 5 people, everyone in the team runs it together. Nobody signs again for that."));
   assert.ok(setupSentences({ ...SETUP_FILLED, later: { when: "confirmed", people: null, what: " the cooperative is registered. " } }, people).includes("Once every owner confirms that the cooperative is registered, everyone in the team runs it together. Nobody signs again for that."));
+});
+
+test("an ask to pause says who asks and what, and is offered only to someone who cannot pause it", () => {
+  assert.equal(pauseAskTitle({ by: SAM, what: "app:your-own-ai:gcloud", ai: false, why: null, at: 0 }, ME, known), `@sam asks you to pause ${toolName("app:your-own-ai:gcloud")}`);
+  assert.match(pauseAskTitle({ by: SAM, what: DANA, ai: true, why: "it is looping", at: 0 }, ME, known), /^@sam asks you to pause /);
+  const thing = { paused_by: null as string | null, can_pause: [SAM], i_can_pause: false };
+  assert.equal(canAskToPause(thing, ME), true);
+  assert.equal(canAskToPause({ ...thing, i_can_pause: true, can_pause: [ME, SAM] }, ME), false, "they pause it themselves");
+  assert.equal(canAskToPause({ ...thing, paused_by: SAM }, ME), false, "it is paused already");
+  assert.equal(canAskToPause({ ...thing, can_pause: [] }, ME), false, "there is nobody to ask");
 });

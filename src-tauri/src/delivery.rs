@@ -289,6 +289,8 @@ async fn read_receipts(api: &Api, kept: &mut Kept) -> bool {
 struct Collected {
     from: Vec<Option<String>>,
     changed: bool,
+    /// How many asks from a team arrived (someone asks this person to pause something).
+    asks: usize,
 }
 
 /// Collects what waits for this identity.
@@ -333,6 +335,11 @@ async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected
                 Mail::TeamKey(mail) => match crate::team_home::take_mail(state, me, &mail).await {
                     Ok(crate::team_home::Taken::Yes) => {
                         collected.changed = true;
+                        done.push(id.to_string());
+                    }
+                    Ok(crate::team_home::Taken::Asked) => {
+                        collected.changed = true;
+                        collected.asks += 1;
                         done.push(id.to_string());
                     }
                     Ok(crate::team_home::Taken::No) => done.push(id.to_string()),
@@ -380,6 +387,13 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
     match collect(state, &api, &me).await {
         Ok(collected) => {
             changed |= collected.changed;
+            if collected.asks > 0 {
+                use tauri_plugin_notification::NotificationExt;
+                // No name and nothing of the team: a notification is read by whoever sees the screen.
+                if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Someone in one of your teams asks you to pause something.").show() {
+                    log::info!("[mail] an ask to pause arrived (notification not shown: {})", e);
+                }
+            }
             for from in collected.from {
                 use tauri_plugin_notification::NotificationExt;
                 // Never the title: a notification is read by whoever sees the screen.

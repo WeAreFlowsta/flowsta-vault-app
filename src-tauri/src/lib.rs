@@ -8,6 +8,7 @@ mod allowance;
 mod words;
 mod delivery;
 mod email_invites;
+mod pause_asks;
 mod team_home;
 mod seals;
 mod certificate;
@@ -598,6 +599,8 @@ pub fn run() {
             team_home::team_member_change,
             team_home::team_ai_renew,
             team_home::team_stage_happened,
+            pause_asks::team_ask_pause,
+            pause_asks::team_pause_ask_dismiss,
             team_home::teams_starting,
             team_home::team_invites_list,
             team_home::team_invite_accept,

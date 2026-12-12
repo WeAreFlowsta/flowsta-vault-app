@@ -135,7 +135,7 @@ pub(crate) const INVITE_ENTRY: &str = "team_invite";
 
 /// True for the kinds of mail this module takes.
 pub(crate) fn is_team_mail(kind: &str) -> bool {
-    [MAIL_KIND, INVITE_KIND, ACCEPT_KIND, crate::email_invites::ANSWER_KIND].contains(&kind)
+    [MAIL_KIND, INVITE_KIND, ACCEPT_KIND, crate::email_invites::ANSWER_KIND, crate::pause_asks::KIND].contains(&kind)
 }
 
 /// A team's history as mail carries it to someone who cannot read the
@@ -667,6 +667,8 @@ async fn founded(state: &Arc<AppState>, me: &str) -> Result<Vec<(crate::agreemen
 pub(crate) enum Taken {
     /// Kept: this identity now holds that generation.
     Yes,
+    /// Kept, and it asks this person for something: they are told.
+    Asked,
     /// Not mail this Vault can stand behind yet (the founding agreement or
     /// the invite it belongs to has not arrived): left in the mailbox.
     NotYet,
@@ -684,6 +686,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         Some(INVITE_KIND) => return take_invite(state, me, mail).await,
         Some(ACCEPT_KIND) => return take_accept(state, me, mail).await,
         Some(crate::email_invites::ANSWER_KIND) => return crate::email_invites::take_answer(state, me, mail).await,
+        Some(crate::pause_asks::KIND) => return crate::pause_asks::take(state, me, mail).await,
         _ => {}
     }
     let Some((secrets, signed)) = read_key_mail(mail) else { return Ok(Taken::No) };
@@ -1177,7 +1180,7 @@ pub(crate) async fn title_for(state: &Arc<AppState>, team: &str) -> Result<(Stri
 }
 
 /// The team as held here, for a change this identity is about to make.
-async fn open_team(state: &Arc<AppState>, team: &str) -> Result<(String, Held, Secrets, Pieces, teams::Record), String> {
+pub(crate) async fn open_team(state: &Arc<AppState>, team: &str) -> Result<(String, Held, Secrets, Pieces, teams::Record), String> {
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let held = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team).ok_or("This Vault holds no team by that id.")?;
     let current = held.current().cloned().ok_or("This team has no home here yet.")?;
@@ -1297,6 +1300,8 @@ pub(crate) struct TeamOut {
     pub history: Vec<HistoryOut>,
     /// What the agreement says changes later, in its order.
     pub later: Vec<LaterOut>,
+    /// The asks to pause something that wait for this identity.
+    pub pause_asks: Vec<crate::pause_asks::PauseAskOut>,
 }
 
 /// One later stage of a team's agreement: what it says, what brings it
@@ -1683,6 +1688,7 @@ pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
 pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, String> {
     let mut out = Vec::new();
     let me = crate::agreements::me(state).unwrap_or_default();
+    let asks = crate::pause_asks::asks_all(state).await.unwrap_or_default();
     for (held, _) in held_all(state).await? {
         let Some(current) = held.current() else { continue };
         let pieces = read(state, &held).await;
@@ -1694,6 +1700,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             can_give: record.as_ref().map(|record| can_give(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default(),
             history: record.as_ref().map(history_out).unwrap_or_default(),
             later: record.as_ref().map(|record| later_out(&record.state, &me)).unwrap_or_default(),
+            pause_asks: record.as_ref().map(|record| crate::pause_asks::asks_out(&asks, &record.state, &me, crate::agreements::now_ms())).unwrap_or_default(),
             keeping: record.as_ref().ok().map(|record| keeping(&record.state.rules)),
             people,
             i_may,
@@ -1961,9 +1968,13 @@ pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String], setup: &S
 /// Gives the agreement's key.
 #[tauri::command]
 pub(crate) async fn team_new(title: String, people: Vec<String>, setup: Option<Setup>, state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
-    let me = crate::agreements::me(state.inner()).ok_or("Unlock your Vault first.")?;
-    let draft = crate::agreements::keep_draft(state.inner(), new_team_draft(&title, &me, &people, &setup.unwrap_or_else(Setup::equals))?).await?;
-    match crate::agreements::make_final(state.inner(), &draft, true, None).await? {
+    start(state.inner(), &title, &people, setup).await
+}
+
+pub(crate) async fn start(state: &Arc<AppState>, title: &str, people: &[String], setup: Option<Setup>) -> Result<String, String> {
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let draft = crate::agreements::keep_draft(state, new_team_draft(title, &me, people, &setup.unwrap_or_else(Setup::equals))?).await?;
+    match crate::agreements::make_final(state, &draft, true, None).await? {
         Ok(key) => Ok(key),
         Err(problems) => Err(format!("{} The team's agreement is kept as a draft in Agreements.", problems.iter().map(|problem| problem.says.as_str()).collect::<Vec<_>>().join(" "))),
     }
