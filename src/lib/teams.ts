@@ -134,6 +134,8 @@ export interface TeamInvite {
   members: string[];
   state: "waiting" | "accepted" | "declined";
   problem: string | null;
+  keeping: Keeping | null;
+  works: Works | null;
 }
 
 /** A person as the page names them: "You", their username, or their identity in short. */

@@ -722,39 +722,72 @@ export default component$(() => {
               const proposal = invite.proposal;
               return (
                 <Inset key={invite.proposal}>
-                  <div class="flex flex-wrap items-center justify-between gap-4">
-                    <div class="flex min-w-0 flex-col gap-0.5">
-                      <span class="truncate text-[15px] font-bold text-fg">
-                        {invite.title || "A team"}
-                      </span>
-                      <span class="text-[13px] text-fg-2">
-                        {nameOf(invite.by, "", known.value)} invited you as{" "}
-                        {listed(invite.roles)} ·{" "}
-                        {invite.members.length === 1
-                          ? "1 member"
-                          : `${invite.members.length} members`}
-                      </span>
+                  <div class="flex flex-col gap-3">
+                    <div class="flex flex-wrap items-center justify-between gap-4">
+                      <div class="flex min-w-0 flex-col gap-0.5">
+                        <span class="truncate text-[15px] font-bold text-fg">
+                          {invite.title || "A team"}
+                        </span>
+                        <span class="text-[13px] text-fg-2">
+                          {nameOf(invite.by, "", known.value)} invited you as{" "}
+                          {listed(invite.roles)} ·{" "}
+                          {invite.members.length === 1
+                            ? "1 member"
+                            : `${invite.members.length} members`}
+                        </span>
+                      </div>
+                      <div class="flex gap-2.5">
+                        <Button
+                          kind="secondary"
+                          disabled={busy.value !== null}
+                          data-testid="team-invite-decline"
+                          onClick$={() => answer(proposal, false)}
+                        >
+                          Decline
+                        </Button>
+                        <Button
+                          kind="primary"
+                          disabled={busy.value !== null}
+                          data-testid="team-invite-accept"
+                          onClick$={() => answer(proposal, true)}
+                        >
+                          {busy.value === `invite:${invite.proposal}`
+                            ? "One moment…"
+                            : "Accept"}
+                        </Button>
+                      </div>
                     </div>
-                    <div class="flex gap-2.5">
-                      <Button
-                        kind="secondary"
-                        disabled={busy.value !== null}
-                        data-testid="team-invite-decline"
-                        onClick$={() => answer(proposal, false)}
-                      >
-                        Decline
-                      </Button>
-                      <Button
-                        kind="primary"
-                        disabled={busy.value !== null}
-                        data-testid="team-invite-accept"
-                        onClick$={() => answer(proposal, true)}
-                      >
-                        {busy.value === `invite:${invite.proposal}`
-                          ? "One moment…"
-                          : "Accept"}
-                      </Button>
-                    </div>
+                    {invite.keeping && (
+                      <details data-testid="team-invite-terms">
+                        <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
+                          What the team's agreement says
+                        </summary>
+                        <div class="mt-2 flex flex-col gap-2">
+                          {[
+                            ...leavingSentences(invite.keeping, "you"),
+                            ...endingSentences(invite.keeping),
+                          ].map((sentence) => (
+                            <span key={sentence} class="text-[13px] text-fg-2">
+                              {sentence}
+                            </span>
+                          ))}
+                          {(invite.works?.tools ?? []).map((tool) => (
+                            <ToolRow
+                              key={tool.tool}
+                              tool={tool}
+                              line=""
+                              who={
+                                tool.pause
+                                  ? whoText(tool.pause, "", known.value)
+                                  : ""
+                              }
+                              busy={busy.value}
+                              onPause$={$(() => {})}
+                            />
+                          ))}
+                        </div>
+                      </details>
+                    )}
                   </div>
                 </Inset>
               );

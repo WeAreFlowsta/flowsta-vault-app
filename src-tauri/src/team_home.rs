@@ -889,6 +889,11 @@ pub(crate) struct InviteOut {
     pub answer_sent_to: Vec<String>,
     /// Why it no longer reads, when it does not.
     pub problem: Option<String>,
+    /// What the team's agreement says about leaving, being removed and the
+    /// team ending, for the person to read before they accept.
+    pub keeping: Option<KeepingOut>,
+    /// The team's tools and how each role holds them, as the agreement stands.
+    pub works: Option<WorksOut>,
 }
 
 pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>, String> {
@@ -911,6 +916,8 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
                 members: read.as_ref().map(|(_, team)| team.members.iter().map(|member| member.did.clone()).collect()).unwrap_or_default(),
                 state: if invite.answer.is_some() { "accepted" } else if invite.declined { "declined" } else { "waiting" },
                 answer_sent_to: invite.sent_to.clone(),
+                keeping: read.as_ref().ok().map(|(_, team)| keeping(&team.rules)),
+                works: read.as_ref().ok().map(|(_, team)| works(team, &me)),
                 problem: read.err(),
             }
         })
