@@ -1272,6 +1272,25 @@ pub(crate) struct TeamOut {
     pub i_may: Vec<&'static str>,
     /// The roles this identity may invite someone to: none above its own.
     pub can_invite_as: Vec<String>,
+    /// What the agreement says about leaving, being removed and the team ending.
+    pub keeping: Option<KeepingOut>,
+}
+
+/// The agreement's lines on who keeps what, as the library names each answer.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct KeepingOut {
+    /// What a person added, when they go: `team_keeps_and_copy`, `team_keeps` or `goes_with_them`.
+    pub added: &'static str,
+    /// What they had received from others: `keep` or `no_rights`.
+    pub received: &'static str,
+    /// What everyone holds when the team ends: `keep` or `no_rights`.
+    pub when_ended: &'static str,
+    /// How long the team's data is kept. None: no limit.
+    pub keep_days: Option<u32>,
+}
+
+pub(crate) fn keeping(rules: &teams::Rules) -> KeepingOut {
+    KeepingOut { added: rules.added.as_str(), received: rules.received.as_str(), when_ended: rules.when_ended.as_str(), keep_days: rules.keep_days }
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -1491,6 +1510,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
         let record = pieces.as_ref().map_err(Clone::clone).and_then(|pieces| pieces.read(&held.team, &flowsta_certificates::NoRecords));
         let (people, i_may, can_invite_as) = record.as_ref().map(|record| standing_in(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default();
         out.push(TeamOut {
+            keeping: record.as_ref().ok().map(|record| keeping(&record.state.rules)),
             people,
             i_may,
             can_invite_as,
@@ -1633,6 +1653,27 @@ pub(crate) fn starting_of(document: &Value, signed: &[Value], now: u64) -> Optio
 pub(crate) async fn teams_starting(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<StartingOut>, String> {
     let (now, me) = (crate::agreements::now_ms(), crate::agreements::me(state.inner()).unwrap_or_default());
     Ok(crate::agreements::all(state.inner()).await?.into_iter().filter(|(kept, _, _)| !kept.draft).filter_map(|(kept, _, _)| starting_of(&kept.document, &kept.signed, now)).map(|starting| StartingOut { me: me.clone(), ..starting }).collect())
+}
+
+/// The change a page asks for by name: leaving, removing someone, giving
+/// or taking a role. None for anything else.
+pub(crate) fn member_change(what: &str, member: Option<&str>, role: Option<&str>) -> Option<Value> {
+    match (what, member, role) {
+        ("leave", None, None) => Some(json!({ "act": "leave" })),
+        ("remove", Some(member), None) => Some(json!({ "act": "remove", "member": member })),
+        ("give_role", Some(member), Some(role)) => Some(json!({ "act": "give_role", "member": member, "role": role })),
+        ("take_role", Some(member), Some(role)) => Some(json!({ "act": "take_role", "member": member, "role": role })),
+        _ => None,
+    }
+}
+
+/// Leaves a team, removes a member, or gives or takes a role. This
+/// identity proposes and signs it; where the agreement asks for more
+/// signatures it waits for them. True when it went into the history.
+#[tauri::command]
+pub(crate) async fn team_member_change(team: String, what: String, member: Option<String>, role: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    let change = member_change(&what, member.as_deref(), role.as_deref()).ok_or("That is not something that can be done to a team.")?;
+    propose(state.inner(), &team, change, None).await.map(|(_, placed)| placed)
 }
 
 /// Invites someone to a team from its page: an identity is proposed as a
@@ -1882,6 +1923,7 @@ mod tests {
         assert_eq!(people, [1u8, 2, 3].map(|seed| MemberOut { did: did(seed), ai: false, roles: vec!["member".into()] }));
         assert!(i_may.contains(&"add_member") && i_may.contains(&"remove_member"), "{i_may:?}");
         assert_eq!(can_invite_as, ["member"]);
+        assert_eq!(keeping(&state.rules), KeepingOut { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: None });
         assert_eq!(standing_in(&state, &did(9), T0 + 5000), (people, Vec::new(), Vec::new()), "someone outside may do nothing");
 
         // Paused by one of them: the page reads who paused it.
@@ -1952,6 +1994,17 @@ mod tests {
         assert_eq!(read("app:your-own-ai", false), Ok("pause_tool"));
         assert_eq!(read(&did(5), false), Ok("pause_ai"));
         assert_eq!(read(&did(5), true), Ok("resume_ai"));
+        // Leaving, removing and roles, as the page asks for them.
+        let asked = |what: &str, member: Option<&str>, role: Option<&str>| {
+            member_change(what, member, role).map(|change| teams::Proposal::from_value(&json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": change, "by": did(1), "at": T0 })).map(|proposal| proposal.act.name()))
+        };
+        let dana = did(2);
+        assert_eq!(asked("leave", None, None), Some(Ok("leave")));
+        assert_eq!(asked("remove", Some(&dana), None), Some(Ok("remove")));
+        assert_eq!(asked("give_role", Some(&dana), Some("editor")), Some(Ok("give_role")));
+        assert_eq!(asked("take_role", Some(&dana), Some("editor")), Some(Ok("take_role")));
+        assert_eq!(asked("leave", Some(&dana), None), None);
+        assert_eq!(asked("end_team", None, None), None, "not from this door");
         assert!(read("someone", false).is_err());
     }
 

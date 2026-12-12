@@ -13,6 +13,8 @@ import {
   waitingForMe,
   whoText,
   startingLine,
+  leavingSentences,
+  endingSentences,
   type Starting,
   type Held,
   type Team,
@@ -27,7 +29,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");
@@ -109,4 +111,29 @@ test("a team being started says who it waits for", () => {
   assert.equal(startingLine(starting({ state: "declined", declined: [SAM] }), ME, known), "@sam declined. It cannot start as it is.");
   assert.equal(startingLine(starting({ state: "expired" }), ME, known), "Not everyone signed in time. It did not start.");
   assert.equal(startingLine(starting({ state: "withdrawn" }), ME, known), "It was taken back before everyone signed.");
+});
+
+test("leaving is said as the agreement states it, and promises nothing a Vault cannot do", () => {
+  const usual = { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: null } as const;
+  assert.deepEqual(leavingSentences(usual, "you"), [
+    "What you added stays with the team. You may keep and use a copy of it.",
+    "You keep what you had already received from the others.",
+  ]);
+  assert.deepEqual(leavingSentences(usual, "they"), [
+    "What they added stays with the team. They may keep and use a copy of it.",
+    "They keep what they had already received from the others.",
+  ]);
+  const strict = { added: "team_keeps", received: "no_rights", when_ended: "no_rights", keep_days: 90 } as const;
+  assert.deepEqual(leavingSentences(strict, "you"), [
+    "What you added stays with the team, and you have no rights to it any more.",
+    "You have no rights any more to what you received from the others. Your Vault removes the team's material it holds and says what that was. A copy taken outside the Vault is beyond it. The team holds your signed agreement to this.",
+  ]);
+  assert.equal(leavingSentences({ ...usual, added: "goes_with_them" }, "they")[0], "What they added goes with them. The team does not keep it.");
+  const every = [...leavingSentences(strict, "you"), ...leavingSentences(strict, "they"), ...endingSentences(strict)].join(" ");
+  assert.ok(!/guarantee|legally|binding|deleted for ever/i.test(every), every);
+  assert.deepEqual(endingSentences(usual), ["If the team ends, everyone keeps what they hold of it.", "The team keeps its material with no time limit."]);
+  assert.deepEqual(endingSentences(strict), [
+    "If the team ends, nobody has rights any more to what they hold of it, and each Vault removes the team's material it holds.",
+    "The team keeps its material for 90 days.",
+  ]);
 });

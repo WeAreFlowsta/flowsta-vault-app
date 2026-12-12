@@ -95,6 +95,15 @@ export interface Team {
   i_may: string[];
   /** The roles this person may invite someone to. */
   can_invite_as: string[];
+  keeping: Keeping | null;
+}
+
+/** The agreement's lines on who keeps what. */
+export interface Keeping {
+  added: "team_keeps_and_copy" | "team_keeps" | "goes_with_them";
+  received: "keep" | "no_rights";
+  when_ended: "keep" | "no_rights";
+  keep_days: number | null;
 }
 
 export interface TeamInvite {
@@ -278,4 +287,41 @@ export function startingLine(starting: Starting, me: string, known: KnownPerson[
   if (starting.waiting_for.includes(me)) return "Waiting for you to sign its agreement, under Agreements.";
   const others = starting.waiting_for;
   return others.length === 0 ? "Everyone has signed. It starts in a moment." : `Waiting for ${names(others)} to sign.`;
+}
+
+/**
+ * "If you leave or are removed", as the team's agreement states it: the
+ * same however someone goes. Written for the person themselves ("you")
+ * or about someone else ("they"). It says what the Vault does and what
+ * the person has rights to, and promises nothing a Vault cannot do.
+ */
+export function leavingSentences(keeping: Keeping, who: "you" | "they"): string[] {
+  const you = who === "you";
+  const [They, they, their, have] = you ? ["You", "you", "your", "have"] : ["They", "they", "their", "have"];
+  const out: string[] = [];
+  out.push(
+    keeping.added === "team_keeps_and_copy"
+      ? `What ${they} added stays with the team. ${They} may keep and use a copy of it.`
+      : keeping.added === "team_keeps"
+        ? `What ${they} added stays with the team, and ${they} ${have} no rights to it any more.`
+        : `What ${they} added goes with ${you ? "you" : "them"}. The team does not keep it.`,
+  );
+  out.push(
+    keeping.received === "keep"
+      ? `${They} keep what ${they} had already received from the others.`
+      : `${They} ${have} no rights any more to what ${they} received from the others. ${you ? "Your" : "Their"} Vault removes the team's material it holds and says what that was. A copy taken outside the Vault is beyond it. The team holds ${their} signed agreement to this.`,
+  );
+  return out;
+}
+
+/** What the agreement says about the team ending and how long it keeps things. */
+export function endingSentences(keeping: Keeping): string[] {
+  return [
+    keeping.when_ended === "keep"
+      ? "If the team ends, everyone keeps what they hold of it."
+      : "If the team ends, nobody has rights any more to what they hold of it, and each Vault removes the team's material it holds.",
+    keeping.keep_days === null
+      ? "The team keeps its material with no time limit."
+      : `The team keeps its material for ${keeping.keep_days === 1 ? "1 day" : `${keeping.keep_days} days`}.`,
+  ];
 }

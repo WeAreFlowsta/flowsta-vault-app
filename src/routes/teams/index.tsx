@@ -31,6 +31,8 @@ import {
   waitingForMe,
   whoText,
   startingLine,
+  leavingSentences,
+  endingSentences,
   type Ai,
   type Starting,
   type Team,
@@ -51,6 +53,8 @@ export default component$(() => {
   const starting = useSignal<Starting[]>([]);
   const making = useSignal(false);
   const inviting = useSignal(false);
+  // What is being confirmed: "leave", or "remove:<identity>".
+  const confirming = useSignal<string | null>(null);
   const me = useSignal("");
   const known = useSignal<KnownPerson[]>([]);
   const loading = useSignal(true);
@@ -147,6 +151,42 @@ export default component$(() => {
         : { title: "Signed", line: "It waits for the others who must sign." };
     }),
   );
+  const change = $(
+    (
+      team: string,
+      what: "leave" | "remove",
+      member: string | null,
+      who: string,
+    ) =>
+      act(`member:${what}:${member ?? ""}`, async () => {
+        confirming.value = null;
+        const placed = await invoke<boolean>("team_member_change", {
+          team,
+          what,
+          member,
+          role: null,
+        });
+        void invoke("agreements_deliver_now").catch(() => {});
+        if (what === "leave") {
+          if (placed) open.value = null;
+          return placed
+            ? { title: "You left the team", line: "" }
+            : {
+                title: "Signed",
+                line: "You leave once the team's history has it.",
+              };
+        }
+        return placed
+          ? {
+              title: `${who} is removed`,
+              line: "Anything they write to the team from now on is ignored.",
+            }
+          : {
+              title: "Signed",
+              line: `${who} is removed once the others who must sign have signed.`,
+            };
+      }),
+  );
   const answer = $((proposal: string, accept: boolean) =>
     act(`invite:${proposal}`, async () => {
       await invoke(accept ? "team_invite_accept" : "team_invite_decline", {
@@ -187,7 +227,8 @@ export default component$(() => {
             onClick$={() => (
               (open.value = null),
               (said.value = null),
-              (inviting.value = false)
+              (inviting.value = false),
+              (confirming.value = null)
             )}
           >
             All teams
@@ -284,18 +325,80 @@ export default component$(() => {
           <div class="flex flex-col gap-2.5">
             {team.people
               .filter((person) => !person.ai)
-              .map((person) => (
-                <Inset key={person.did}>
-                  <div class="flex items-center justify-between gap-4">
-                    <span class="truncate text-[15px] font-bold text-fg">
-                      {name(person.did)}
-                    </span>
-                    <span class="text-[13px] text-fg-2">
-                      {listed(person.roles)}
-                    </span>
-                  </div>
-                </Inset>
-              ))}
+              .map((person) => {
+                const [did, who] = [person.did, name(person.did)];
+                const asking = confirming.value === `remove:${did}`;
+                return (
+                  <Inset key={person.did} data-testid="team-member">
+                    <div class="flex flex-col gap-3">
+                      <div class="flex flex-wrap items-center justify-between gap-4">
+                        <div class="flex min-w-0 flex-col gap-0.5">
+                          <span class="truncate text-[15px] font-bold text-fg">
+                            {who}
+                          </span>
+                          <span class="text-[13px] text-fg-2">
+                            {listed(person.roles)}
+                          </span>
+                        </div>
+                        {did !== me &&
+                          team.i_may.includes("remove_member") &&
+                          !asking && (
+                            <Button
+                              kind="quiet"
+                              disabled={busy.value !== null}
+                              data-testid="team-remove-open"
+                              onClick$={() =>
+                                (confirming.value = `remove:${did}`)
+                              }
+                            >
+                              Remove
+                            </Button>
+                          )}
+                      </div>
+                      {asking && (
+                        <div
+                          class="flex flex-col gap-2"
+                          data-testid="team-remove-confirm"
+                        >
+                          {team.keeping &&
+                            leavingSentences(team.keeping, "they").map(
+                              (sentence) => (
+                                <span
+                                  key={sentence}
+                                  class="text-[13px] text-fg-2"
+                                >
+                                  {sentence}
+                                </span>
+                              ),
+                            )}
+                          <span class="text-[13px] text-fg-2">
+                            They are told they were removed, and by whom.
+                          </span>
+                          <div class="flex flex-wrap justify-end gap-2.5">
+                            <Button
+                              kind="secondary"
+                              disabled={busy.value !== null}
+                              onClick$={() => (confirming.value = null)}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              kind="primary"
+                              disabled={busy.value !== null}
+                              data-testid="team-remove"
+                              onClick$={() =>
+                                change(teamId, "remove", did, who)
+                              }
+                            >
+                              Remove {who}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </Inset>
+                );
+              })}
             {(team.works?.ais ?? []).map((ai) => {
               const [aiId, aiName] = [ai.did, name(ai.did)];
               return (
@@ -346,6 +449,59 @@ export default component$(() => {
                 AI, and so can whoever answers for it.
               </span>
             )}
+          </Card>
+        )}
+
+        {team.keeping && team.in_team && (
+          <Card data-testid="team-leaving">
+            <details>
+              <summary class="v-focus cursor-pointer list-none rounded-xl">
+                <SectionLabel>If you leave or are removed</SectionLabel>
+              </summary>
+              <div class="mt-3 flex flex-col gap-2">
+                {[
+                  ...leavingSentences(team.keeping, "you"),
+                  ...endingSentences(team.keeping),
+                ].map((sentence) => (
+                  <span key={sentence} class="text-sm text-fg">
+                    {sentence}
+                  </span>
+                ))}
+                <span class="text-[13px] text-fg-2">
+                  It is the same whether you leave or are removed.
+                </span>
+                <div class="flex flex-wrap justify-end gap-2.5">
+                  {confirming.value === "leave" ? (
+                    <>
+                      <Button
+                        kind="secondary"
+                        disabled={busy.value !== null}
+                        onClick$={() => (confirming.value = null)}
+                      >
+                        Stay
+                      </Button>
+                      <Button
+                        kind="primary"
+                        disabled={busy.value !== null}
+                        data-testid="team-leave"
+                        onClick$={() => change(teamId, "leave", null, "")}
+                      >
+                        Leave {team.title || "the team"}
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      kind="secondary"
+                      disabled={busy.value !== null}
+                      data-testid="team-leave-open"
+                      onClick$={() => (confirming.value = "leave")}
+                    >
+                      Leave this team
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </details>
           </Card>
         )}
 
