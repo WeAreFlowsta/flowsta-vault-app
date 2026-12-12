@@ -1,0 +1,253 @@
+/**
+ * The Teams page: what the Vault gives it, and the words it shows.
+ * Everything here is read from the team's own agreement and history; the
+ * page decides nothing.
+ */
+import { shortDid, type KnownPerson } from "./agreements";
+
+export interface Who {
+  every_person: boolean;
+  roles: string[];
+  people: string[];
+}
+
+export interface Ask {
+  /** True when a person holding it asks too; false when only an AI asks. */
+  everyone: boolean;
+  yes_from: string[];
+  /** How many must say yes. null: every one of them. */
+  needed: number | null;
+  those_who_answer: "may" | "at_most_one" | "may_not";
+  waits_hours: number;
+  standing_yes_hours: number | null;
+  emergency: boolean;
+}
+
+/** Anything JSON holds: an app's limits are its own, the page only shows them. */
+export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+
+export interface Held {
+  role: string;
+  open_to_ais: boolean;
+  holders: string[];
+  how: "do" | "ask";
+  ask: Ask | null;
+  limits: Json;
+}
+
+export interface Part {
+  power: string;
+  says: string;
+  held: Held[];
+}
+
+export interface Tool {
+  tool: string;
+  app: string;
+  paused_by: string | null;
+  pause: Who | null;
+  can_pause: string[];
+  i_can_pause: boolean;
+  parts: Part[];
+}
+
+export interface Ai {
+  did: string;
+  roles: string[];
+  answers_to: string | null;
+  answers_to_role: string | null;
+  until: number | null;
+  paused_by: string | null;
+  can_pause: string[];
+  i_can_pause: boolean;
+}
+
+export interface Works {
+  tools: Tool[];
+  ais: Ai[];
+  pause_ais: Who;
+}
+
+export interface Change {
+  proposal: string;
+  act: string;
+  by: string;
+  signed_by: string[];
+  have: number;
+  needed: number;
+  could_sign: string[];
+  must_sign: string[];
+}
+
+export interface Team {
+  me: string;
+  team: string;
+  title: string;
+  members: string[];
+  waiting: string | null;
+  in_team: boolean;
+  ended: boolean;
+  number: number;
+  changes: Change[];
+  works: Works | null;
+}
+
+export interface TeamInvite {
+  proposal: string;
+  team: string;
+  title: string;
+  by: string;
+  roles: string[];
+  members: string[];
+  state: "waiting" | "accepted" | "declined";
+  problem: string | null;
+}
+
+/** A person as the page names them: "You", their username, or their identity in short. */
+export function nameOf(did: string, me: string, known: KnownPerson[]): string {
+  if (did === me) return "You";
+  const username = known.find((person) => person.did === did)?.username;
+  return username ? `@${username}` : shortDid(did);
+}
+
+/** A list in words: "a", "a and b", "a, b and c". */
+export function listed(items: string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/** A tool's own name, from how its app names it: the last word of `app:<app>:<tool>`. */
+export function toolName(tool: string): string {
+  const parts = tool.split(":");
+  return (parts[2] ?? parts[1] ?? tool).replace(/_/g, " ");
+}
+
+/** Hours as a person says them: "1 hour", "8 hours", "1 day", "3 days". */
+export function hoursText(hours: number): string {
+  if (hours % 24 === 0) {
+    const days = hours / 24;
+    return days === 1 ? "1 day" : `${days} days`;
+  }
+  return hours === 1 ? "1 hour" : `${hours} hours`;
+}
+
+/** The roles whose people say yes, in words: "an owner", "an owner or an editor". */
+const anyOf = (roles: string[]) =>
+  roles.map((role) => `${/^[aeiou]/.test(role) ? "an" : "a"} ${role}`).join(" or ");
+
+/** How a role holds one part of a tool, in a few words for the row. */
+export function heldShort(held: Held): string {
+  if (held.how === "do" || !held.ask) return "acts on their own";
+  const count = held.ask.needed === null ? "everyone who can" : `${held.ask.needed}`;
+  return `${held.ask.everyone ? "asks each time" : "an AI asks each time"}: ${count} must say yes`;
+}
+
+/**
+ * How a role holds one part of a tool, in full sentences: what is behind
+ * the short line, one step away.
+ */
+export function heldSentences(held: Held): string[] {
+  const role = held.role;
+  if (held.how === "do" || !held.ask) {
+    return [`Whoever holds the role ${role} does this on their own. The app records each time.`];
+  }
+  const ask = held.ask;
+  const out: string[] = [];
+  out.push(
+    ask.everyone
+      ? `Whoever holds the role ${role} asks each time, a person or an AI.`
+      : `A person who holds the role ${role} does this on their own. An AI with the role asks each time.`,
+  );
+  const fromWhom = anyOf(ask.yes_from);
+  out.push(
+    ask.needed === null
+      ? `Everyone who is ${fromWhom} must say yes. Whoever asks does not count.`
+      : ask.needed === 1
+        ? `One person who is ${fromWhom} must say yes. Whoever asks does not count.`
+        : `${ask.needed} people who are each ${fromWhom} must say yes. Whoever asks does not count.`,
+  );
+  out.push(`An ask waits ${hoursText(ask.waits_hours)} for its yes, then runs out.`);
+  if (ask.those_who_answer === "may_not") {
+    out.push("When an AI asks, the people who answer for it cannot be the ones who say yes.");
+  } else if (ask.those_who_answer === "at_most_one") {
+    out.push("When an AI asks, at most one yes can come from the people who answer for it.");
+  }
+  out.push(
+    ask.standing_yes_hours === null
+      ? "A yes is for one request only."
+      : `A yes can be given to stand for up to ${hoursText(ask.standing_yes_hours)}, in place of a yes each time.`,
+  );
+  if (ask.emergency) {
+    out.push("When the others cannot be reached, an owner alone can say yes, and it is recorded as that.");
+  }
+  return out;
+}
+
+/** Who may pause, as the agreement states it. */
+export function whoText(who: Who, me: string, known: KnownPerson[]): string {
+  if (who.every_person) return "Every person in the team";
+  const roles = who.roles.map((role) => `whoever holds the role ${role}`);
+  const people = who.people.map((did) => nameOf(did, me, known));
+  return listed([...roles, ...people]);
+}
+
+/**
+ * The line under a tool or an AI about pausing: who paused it, or who can.
+ * A person who cannot pause it reads who can, by name.
+ */
+export function pauseLine(
+  thing: { paused_by: string | null; can_pause: string[]; i_can_pause: boolean },
+  me: string,
+  known: KnownPerson[],
+): string {
+  if (thing.paused_by) {
+    return thing.paused_by === me ? "Paused by you." : `Paused by ${nameOf(thing.paused_by, me, known)}.`;
+  }
+  if (thing.i_can_pause) return "";
+  const others = thing.can_pause.filter((did) => did !== me).map((did) => nameOf(did, me, known));
+  return others.length === 0 ? "Nobody in the team can pause this right now." : `${listed(others)} can pause this.`;
+}
+
+/** A change waiting for signatures, in words. */
+export function changeWord(act: string): string {
+  const words: Record<string, string> = {
+    add: "Add a member",
+    remove: "Remove a member",
+    leave: "A member leaves",
+    give_role: "Give a role",
+    take_role: "Take a role away",
+    change_agreement: "Change the team's agreement",
+    end_team: "End the team",
+    pause_ai: "Pause an AI",
+    resume_ai: "Resume an AI",
+    pause_tool: "Pause a tool",
+    resume_tool: "Resume a tool",
+    standing_yes: "A yes that stands for a while",
+    end_standing_yes: "End a standing yes",
+    renew_ai: "Keep an AI in the team for longer",
+    replace_start: "Replace an owner who cannot act",
+    replace_cancel: "Stop replacing an owner",
+    replace_finish: "Finish replacing an owner",
+    take_back: "Take a proposed change back",
+    sign_for: "Sign an agreement for the team",
+  };
+  return words[act] ?? "A change to the team";
+}
+
+/** What waits for this person in a team: changes they could sign and have not. */
+export function waitingForMe(team: Team): Change[] {
+  return team.changes.filter(
+    (change) => !change.signed_by.includes(team.me) && [...change.could_sign, ...change.must_sign].includes(team.me),
+  );
+}
+
+/** The few words beside a team in the list. */
+export function teamLine(team: Team): string {
+  if (team.waiting) return "Getting in step";
+  if (team.ended) return "Ended";
+  const waiting = waitingForMe(team).length;
+  if (waiting > 0) return waiting === 1 ? "1 change waits for you" : `${waiting} changes wait for you`;
+  const paused = (team.works?.tools.filter((tool) => tool.paused_by).length ?? 0) + (team.works?.ais.filter((ai) => ai.paused_by).length ?? 0);
+  if (paused > 0) return paused === 1 ? "1 paused" : `${paused} paused`;
+  return team.members.length === 1 ? "1 member" : `${team.members.length} members`;
+}

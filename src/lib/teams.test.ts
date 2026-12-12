@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  changeWord,
+  heldSentences,
+  heldShort,
+  hoursText,
+  listed,
+  nameOf,
+  pauseLine,
+  teamLine,
+  toolName,
+  waitingForMe,
+  whoText,
+  type Held,
+  type Team,
+  type Tool,
+} from "./teams";
+
+const ME = "did:flowsta:uhCAkMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEME";
+const SAM = "did:flowsta:uhCAkSAMSAMSAMSAMSAMSAMSAMSAMSAMSAMSAMSAMSAMSAMSAMSAM";
+const DANA = "did:flowsta:uhCAkDANADANADANADANADANADANADANADANADANADANADANADA";
+const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
+
+const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
+const ask = { everyone: true, yes_from: ["owner"], needed: 2, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
+const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, ...over });
+
+test("a person is named as you, by username, or by a short identity", () => {
+  assert.equal(nameOf(ME, ME, known), "You");
+  assert.equal(nameOf(SAM, ME, known), "@sam");
+  assert.equal(nameOf(DANA, ME, known), "uhCAkDANA...DANADA");
+  assert.equal(listed([]), "");
+  assert.equal(listed(["a"]), "a");
+  assert.equal(listed(["a", "b"]), "a and b");
+  assert.equal(listed(["a", "b", "c"]), "a, b and c");
+});
+
+test("a tool is named by its own word, and hours as a person says them", () => {
+  assert.equal(toolName("app:your-own-ai:gcloud"), "gcloud");
+  assert.equal(toolName("app:notes:pin_note"), "pin note");
+  assert.equal(toolName("app:notes"), "notes");
+  assert.deepEqual([1, 8, 24, 36, 72].map(hoursText), ["1 hour", "8 hours", "1 day", "36 hours", "3 days"]);
+});
+
+test("how a part is held is said shortly, with the whole of it one step away", () => {
+  assert.equal(heldShort(held({})), "acts on their own");
+  assert.deepEqual(heldSentences(held({})), ["Whoever holds the role member does this on their own. The app records each time."]);
+
+  const asks = held({ how: "ask", ask });
+  assert.equal(heldShort(asks), "asks each time: 2 must say yes");
+  assert.deepEqual(heldSentences(asks), [
+    "Whoever holds the role member asks each time, a person or an AI.",
+    "2 people who are each an owner must say yes. Whoever asks does not count.",
+    "An ask waits 1 day for its yes, then runs out.",
+    "When an AI asks, the people who answer for it cannot be the ones who say yes.",
+    "A yes can be given to stand for up to 8 hours, in place of a yes each time.",
+  ]);
+
+  const aiOnly = held({ how: "ask", ask: { ...ask, everyone: false, needed: null, yes_from: ["owner", "editor"], those_who_answer: "at_most_one", standing_yes_hours: null, emergency: true } });
+  assert.equal(heldShort(aiOnly), "an AI asks each time: everyone who can must say yes");
+  assert.deepEqual(heldSentences(aiOnly), [
+    "A person who holds the role member does this on their own. An AI with the role asks each time.",
+    "Everyone who is an owner or an editor must say yes. Whoever asks does not count.",
+    "An ask waits 1 day for its yes, then runs out.",
+    "When an AI asks, at most one yes can come from the people who answer for it.",
+    "A yes is for one request only.",
+    "When the others cannot be reached, an owner alone can say yes, and it is recorded as that.",
+  ]);
+  assert.equal(heldSentences(held({ how: "ask", ask: { ...ask, needed: 1, those_who_answer: "may" } }))[1], "One person who is an owner must say yes. Whoever asks does not count.");
+});
+
+test("who may pause is read as the agreement states it", () => {
+  assert.equal(whoText({ every_person: true, roles: [], people: [] }, ME, known), "Every person in the team");
+  assert.equal(whoText({ every_person: false, roles: ["owner"], people: [SAM] }, ME, known), "whoever holds the role owner and @sam");
+});
+
+test("someone who cannot pause reads who can, by name", () => {
+  assert.equal(pauseLine(tool({ i_can_pause: true, can_pause: [ME, SAM] }), ME, known), "");
+  assert.equal(pauseLine(tool({}), ME, known), "@sam can pause this.");
+  assert.equal(pauseLine(tool({ can_pause: [SAM, DANA] }), ME, known), "@sam and uhCAkDANA...DANADA can pause this.");
+  assert.equal(pauseLine(tool({ can_pause: [] }), ME, known), "Nobody in the team can pause this right now.");
+  assert.equal(pauseLine(tool({ paused_by: SAM }), ME, known), "Paused by @sam.");
+  assert.equal(pauseLine(tool({ paused_by: ME, i_can_pause: true }), ME, known), "Paused by you.");
+});
+
+test("the list says what waits for the person first", () => {
+  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [] };
+  assert.equal(teamLine(team({})), "3 members");
+  assert.equal(teamLine(team({ members: [ME] })), "1 member");
+  assert.equal(teamLine(team({ changes: [change] })), "1 change waits for you");
+  assert.equal(waitingForMe(team({ changes: [{ ...change, signed_by: [SAM, ME] }] })).length, 0, "signed already");
+  assert.equal(waitingForMe(team({ changes: [{ ...change, could_sign: [DANA] }] })).length, 0, "not mine to sign");
+  assert.equal(teamLine(team({ works: { tools: [tool({ paused_by: SAM })], ais: [], pause_ais: { every_person: true, roles: [], people: [] } } })), "1 paused");
+  assert.equal(teamLine(team({ waiting: "The history does not read yet." })), "Getting in step");
+  assert.equal(teamLine(team({ ended: true })), "Ended");
+  assert.equal(changeWord("pause_tool"), "Pause a tool");
+  assert.equal(changeWord("something_new"), "A change to the team");
+});

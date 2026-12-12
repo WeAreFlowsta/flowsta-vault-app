@@ -1238,6 +1238,8 @@ pub(crate) async fn sign_change(state: &Arc<AppState>, team: &str, proposal: &st
 /// while the home is still empty here.
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct TeamOut {
+    /// The identity reading it.
+    pub me: String,
     pub team: String,
     pub title: String,
     pub generation: u32,
@@ -1466,6 +1468,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
         let pieces = read(state, &held).await;
         let record = pieces.as_ref().map_err(Clone::clone).and_then(|pieces| pieces.read(&held.team, &flowsta_certificates::NoRecords));
         out.push(TeamOut {
+            me: me.clone(),
             team: held.team.clone(),
             title: record.as_ref().map(|record| record.state.rules.title.clone()).unwrap_or_default(),
             generation: current.generation,
@@ -1497,6 +1500,52 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
         });
     }
     Ok(out)
+}
+
+/// The teams this identity holds, for the Teams page.
+#[tauri::command]
+pub(crate) async fn teams_list(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<TeamOut>, String> {
+    teams_out(state.inner()).await
+}
+
+/// The invites to a team this identity has received.
+#[tauri::command]
+pub(crate) async fn team_invites_list(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<InviteOut>, String> {
+    invites_out(state.inner()).await
+}
+
+#[tauri::command]
+pub(crate) async fn team_invite_accept(proposal: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    accept(state.inner(), &proposal).await
+}
+
+#[tauri::command]
+pub(crate) async fn team_invite_decline(proposal: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    decline(state.inner(), &proposal).await
+}
+
+/// Signs a change that waits for signatures. True when it went into the history.
+#[tauri::command]
+pub(crate) async fn team_change_sign(team: String, proposal: String, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    sign_change(state.inner(), &team, &proposal).await
+}
+
+/// The change that pauses or resumes a tool (`app:...`) or an AI (an identity).
+pub(crate) fn pause_change(what: &str, resume: bool) -> Value {
+    match (what.starts_with("app:"), resume) {
+        (true, false) => json!({ "act": "pause_tool", "tool": what }),
+        (true, true) => json!({ "act": "resume_tool", "tool": what }),
+        (false, false) => json!({ "act": "pause_ai", "ai": what }),
+        (false, true) => json!({ "act": "resume_ai", "ai": what }),
+    }
+}
+
+/// Pauses or resumes a tool or an AI in a team. One person's signature is
+/// enough where the agreement lets them; the library refuses it otherwise.
+/// True when it went into the history.
+#[tauri::command]
+pub(crate) async fn team_pause(team: String, what: String, resume: bool, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    propose(state.inner(), &team, pause_change(&what, resume), None).await.map(|(_, placed)| placed)
 }
 
 #[cfg(test)]
@@ -1685,6 +1734,21 @@ mod tests {
         assert_eq!(record.applied.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
         let paused = works(&record.state, &did(3));
         assert_eq!((paused.tools[1].paused_by.clone(), paused.tools[0].paused_by.clone()), (Some(did(2)), None));
+    }
+
+    #[test]
+    fn a_pause_from_the_page_is_the_librarys_own_change() {
+        let team = "ab".repeat(32);
+        let read = |what: &str, resume: bool| {
+            let value = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": pause_change(what, resume), "by": did(1), "at": T0 });
+            teams::Proposal::from_value(&value).map(|proposal| proposal.act.name())
+        };
+        assert_eq!(read("app:your-own-ai:gcloud", false), Ok("pause_tool"));
+        assert_eq!(read("app:your-own-ai:gcloud", true), Ok("resume_tool"));
+        assert_eq!(read("app:your-own-ai", false), Ok("pause_tool"));
+        assert_eq!(read(&did(5), false), Ok("pause_ai"));
+        assert_eq!(read(&did(5), true), Ok("resume_ai"));
+        assert!(read("someone", false).is_err());
     }
 
     #[test]

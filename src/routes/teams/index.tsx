@@ -1,0 +1,578 @@
+import {
+  $,
+  component$,
+  useSignal,
+  useVisibleTask$,
+  type QRL,
+} from "@builder.io/qwik";
+import type { DocumentHead } from "@builder.io/qwik-city";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { Alert } from "~/components/ui/Alert";
+import { Button } from "~/components/ui/Button";
+import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { StateMark } from "~/components/ui/StateMark";
+import {
+  failureToShow,
+  READ_AGAIN_MS,
+  type KnownPerson,
+} from "~/lib/agreements";
+import {
+  changeWord,
+  heldSentences,
+  heldShort,
+  listed,
+  nameOf,
+  pauseLine,
+  teamLine,
+  toolName,
+  waitingForMe,
+  whoText,
+  type Ai,
+  type Team,
+  type TeamInvite,
+  type Tool,
+} from "~/lib/teams";
+
+/**
+ * The teams this identity is in, and one team at a time: who is in it,
+ * what waits for a signature, and how the team works with tools and AIs
+ * (each tool, what it does in the agreement's own words, who holds it and
+ * how, and who can pause it). All of it is read from the team's signed
+ * agreement and history.
+ */
+export default component$(() => {
+  const teams = useSignal<Team[]>([]);
+  const invites = useSignal<TeamInvite[]>([]);
+  const known = useSignal<KnownPerson[]>([]);
+  const loading = useSignal(true);
+  const failed = useSignal<string | null>(null);
+  const failures = useSignal(0);
+  const open = useSignal<string | null>(null);
+  const busy = useSignal<string | null>(null);
+  const said = useSignal<{
+    tone: "ok" | "warn";
+    title: string;
+    line: string;
+  } | null>(null);
+
+  const load = $(async () => {
+    try {
+      teams.value = await invoke<Team[]>("teams_list");
+      invites.value = await invoke<TeamInvite[]>("team_invites_list").catch(
+        () => [],
+      );
+      known.value = await invoke<KnownPerson[]>("people_known").catch(() => []);
+      failures.value = 0;
+      failed.value = null;
+      loading.value = false;
+    } catch (e) {
+      failures.value += 1;
+      failed.value = failureToShow(failures.value, String(e));
+      if (failed.value) loading.value = false;
+    }
+  });
+
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(async ({ cleanup }) => {
+    await load();
+    const unlisten = await listen("agreements-changed", load);
+    cleanup(unlisten);
+    const again = setInterval(() => {
+      if (failures.value > 0) void load();
+    }, READ_AGAIN_MS);
+    cleanup(() => clearInterval(again));
+  });
+
+  // One thing at a time: the button that was pressed waits, the rest stay as they are.
+  const act = $(
+    async (id: string, run: () => Promise<{ title: string; line: string }>) => {
+      if (busy.value) return;
+      busy.value = id;
+      said.value = null;
+      try {
+        said.value = { tone: "ok", ...(await run()) };
+      } catch (e) {
+        said.value = {
+          tone: "warn",
+          title: "That did not go through",
+          line: `${String(e)} Nothing was changed.`,
+        };
+      }
+      busy.value = null;
+      await load();
+    },
+  );
+
+  const pause = $((team: string, what: string, name: string, resume: boolean) =>
+    act(`pause:${what}`, async () => {
+      const placed = await invoke<boolean>("team_pause", {
+        team,
+        what,
+        resume,
+      });
+      return placed
+        ? {
+            title: resume ? `${name} is running again` : `${name} is paused`,
+            line: resume
+              ? ""
+              : "It stays paused until someone who may resumes it.",
+          }
+        : {
+            title: "Signed",
+            line: "It takes effect once the team's history has it.",
+          };
+    }),
+  );
+  const sign = $((team: string, proposal: string) =>
+    act(`sign:${proposal}`, async () => {
+      const placed = await invoke<boolean>("team_change_sign", {
+        team,
+        proposal,
+      });
+      return placed
+        ? { title: "Signed, and the change is made", line: "" }
+        : { title: "Signed", line: "It waits for the others who must sign." };
+    }),
+  );
+  const answer = $((proposal: string, accept: boolean) =>
+    act(`invite:${proposal}`, async () => {
+      await invoke(accept ? "team_invite_accept" : "team_invite_decline", {
+        proposal,
+      });
+      return accept
+        ? {
+            title: "You accepted",
+            line: "The team shows up here once the person who invited you is next online.",
+          }
+        : { title: "You declined", line: "" };
+    }),
+  );
+
+  const team = teams.value.find((t) => t.team === open.value) ?? null;
+  const waitingInvites = invites.value.filter(
+    (invite) => invite.state === "waiting" && !invite.problem,
+  );
+
+  if (team) {
+    const me = team.me;
+    const teamId = team.team;
+    const name = (did: string) => nameOf(did, me, known.value);
+    const mine = waitingForMe(team);
+    const others = team.changes.filter((change) => !mine.includes(change));
+    return (
+      <div class="flex flex-col gap-5" data-testid="team-page">
+        <div class="flex flex-wrap items-start justify-between gap-4">
+          <div class="flex flex-col gap-1.5">
+            <h1 class="text-2xl font-bold text-fg" data-testid="team-title">
+              {team.title || "A team"}
+            </h1>
+            <span class="text-sm text-fg-2">{teamLine(team)}</span>
+          </div>
+          <Button
+            kind="secondary"
+            data-testid="team-back"
+            onClick$={() => ((open.value = null), (said.value = null))}
+          >
+            All teams
+          </Button>
+        </div>
+
+        {said.value && (
+          <Alert
+            tone={said.value.tone}
+            title={said.value.title}
+            data-testid="team-said"
+          >
+            {said.value.line}
+          </Alert>
+        )}
+        {team.waiting && (
+          <Alert
+            tone="info"
+            title="This team is still getting in step on this device"
+            data-testid="team-waiting"
+          >
+            {team.waiting}
+          </Alert>
+        )}
+
+        {mine.length > 0 && (
+          <Card data-testid="team-changes-mine">
+            <SectionLabel>Waiting for you</SectionLabel>
+            <div class="flex flex-col gap-2.5">
+              {mine.map((change) => {
+                const proposal = change.proposal;
+                return (
+                  <Inset key={change.proposal}>
+                    <div class="flex flex-wrap items-center justify-between gap-4">
+                      <div class="flex min-w-0 flex-col gap-0.5">
+                        <span class="text-[15px] font-bold text-fg">
+                          {changeWord(change.act)}
+                        </span>
+                        <span class="text-[13px] text-fg-2">
+                          Proposed by {name(change.by)} · {change.have} of{" "}
+                          {change.needed} signed
+                        </span>
+                      </div>
+                      <Button
+                        kind="primary"
+                        disabled={busy.value !== null}
+                        data-testid="team-change-sign"
+                        onClick$={() => sign(teamId, proposal)}
+                      >
+                        {busy.value === `sign:${change.proposal}`
+                          ? "Signing…"
+                          : "Sign"}
+                      </Button>
+                    </div>
+                  </Inset>
+                );
+              })}
+            </div>
+          </Card>
+        )}
+
+        <Card data-testid="team-members">
+          <SectionLabel>Members</SectionLabel>
+          <div class="flex flex-col gap-2.5">
+            {team.members
+              .filter((did) => !team.works?.ais.some((ai) => ai.did === did))
+              .map((did) => (
+                <Inset key={did}>
+                  <span class="text-[15px] font-bold text-fg">{name(did)}</span>
+                </Inset>
+              ))}
+            {(team.works?.ais ?? []).map((ai) => {
+              const [aiId, aiName] = [ai.did, name(ai.did)];
+              return (
+                <AiRow
+                  key={ai.did}
+                  ai={ai}
+                  name={aiName}
+                  answers={
+                    ai.answers_to
+                      ? name(ai.answers_to)
+                      : ai.answers_to_role
+                        ? `whoever holds the role ${ai.answers_to_role}`
+                        : ""
+                  }
+                  line={pauseLine(ai, me, known.value)}
+                  busy={busy.value}
+                  onPause$={(resume) => pause(teamId, aiId, aiName, resume)}
+                />
+              );
+            })}
+          </div>
+        </Card>
+
+        {team.works && team.works.tools.length > 0 && (
+          <Card data-testid="team-works">
+            <SectionLabel>How this team works</SectionLabel>
+            <span class="text-[13px] text-fg-2">
+              The tools the team's apps may use, as its agreement says.
+            </span>
+            <div class="flex flex-col gap-2.5">
+              {team.works.tools.map((tool) => {
+                const [toolId, name] = [tool.tool, toolName(tool.tool)];
+                return (
+                  <ToolRow
+                    key={tool.tool}
+                    tool={tool}
+                    line={pauseLine(tool, me, known.value)}
+                    who={tool.pause ? whoText(tool.pause, me, known.value) : ""}
+                    busy={busy.value}
+                    onPause$={(resume) => pause(teamId, toolId, name, resume)}
+                  />
+                );
+              })}
+            </div>
+            {team.works.ais.length > 0 && (
+              <span class="text-[13px] text-fg-2" data-testid="team-pause-ais">
+                {whoText(team.works.pause_ais, me, known.value)} can pause an
+                AI, and so can whoever answers for it.
+              </span>
+            )}
+          </Card>
+        )}
+
+        {others.length > 0 && (
+          <Card data-testid="team-changes-others">
+            <SectionLabel>Changes on their way</SectionLabel>
+            <div class="flex flex-col gap-2.5">
+              {others.map((change) => (
+                <Inset key={change.proposal}>
+                  <div class="flex flex-col gap-0.5">
+                    <span class="text-[15px] font-bold text-fg">
+                      {changeWord(change.act)}
+                    </span>
+                    <span class="text-[13px] text-fg-2">
+                      Proposed by {name(change.by)} · {change.have} of{" "}
+                      {change.needed} signed
+                      {change.signed_by.length > 0
+                        ? ` (${listed(change.signed_by.map(name))})`
+                        : ""}
+                    </span>
+                  </div>
+                </Inset>
+              ))}
+            </div>
+          </Card>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div class="flex flex-col gap-5" data-testid="teams-page">
+      <div class="flex flex-col gap-1.5">
+        <h1 class="text-2xl font-bold text-fg">Teams</h1>
+        <span class="text-sm text-fg-2">
+          The teams you are in, and what waits for you in each.
+        </span>
+      </div>
+
+      {failed.value && (
+        <Alert tone="warn" title="The teams could not be read">
+          {failed.value}
+        </Alert>
+      )}
+      {said.value && (
+        <Alert
+          tone={said.value.tone}
+          title={said.value.title}
+          data-testid="team-said"
+        >
+          {said.value.line}
+        </Alert>
+      )}
+
+      {waitingInvites.length > 0 && (
+        <Card data-testid="teams-invites">
+          <SectionLabel>Invites</SectionLabel>
+          <div class="flex flex-col gap-2.5">
+            {waitingInvites.map((invite) => {
+              const proposal = invite.proposal;
+              return (
+                <Inset key={invite.proposal}>
+                  <div class="flex flex-wrap items-center justify-between gap-4">
+                    <div class="flex min-w-0 flex-col gap-0.5">
+                      <span class="truncate text-[15px] font-bold text-fg">
+                        {invite.title || "A team"}
+                      </span>
+                      <span class="text-[13px] text-fg-2">
+                        {nameOf(invite.by, "", known.value)} invited you as{" "}
+                        {listed(invite.roles)} ·{" "}
+                        {invite.members.length === 1
+                          ? "1 member"
+                          : `${invite.members.length} members`}
+                      </span>
+                    </div>
+                    <div class="flex gap-2.5">
+                      <Button
+                        kind="secondary"
+                        disabled={busy.value !== null}
+                        data-testid="team-invite-decline"
+                        onClick$={() => answer(proposal, false)}
+                      >
+                        Decline
+                      </Button>
+                      <Button
+                        kind="primary"
+                        disabled={busy.value !== null}
+                        data-testid="team-invite-accept"
+                        onClick$={() => answer(proposal, true)}
+                      >
+                        {busy.value === `invite:${invite.proposal}`
+                          ? "One moment…"
+                          : "Accept"}
+                      </Button>
+                    </div>
+                  </div>
+                </Inset>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {loading.value ? (
+        <Card>
+          <span class="text-sm text-fg-2">Loading…</span>
+        </Card>
+      ) : teams.value.length === 0 ? (
+        <Card data-testid="teams-empty">
+          <span class="text-center text-sm text-fg-2">
+            No teams yet. One you are invited to shows up here.
+          </span>
+        </Card>
+      ) : (
+        <Card data-testid="teams-all">
+          <div class="flex flex-col gap-2.5">
+            {teams.value.map((t) => {
+              const id = t.team;
+              return (
+                <button
+                  key={t.team}
+                  type="button"
+                  class="v-focus rounded-[18px] text-left"
+                  data-testid="team-row"
+                  onClick$={() => ((open.value = id), (said.value = null))}
+                >
+                  <Inset>
+                    <div class="flex items-center justify-between gap-4">
+                      <span class="truncate text-[15px] font-bold text-fg">
+                        {t.title || "A team"}
+                      </span>
+                      <StateMark
+                        mark={
+                          t.waiting
+                            ? "wait"
+                            : t.ended
+                              ? "off"
+                              : waitingForMe(t).length > 0
+                                ? "warn"
+                                : "ok"
+                        }
+                      >
+                        {teamLine(t)}
+                      </StateMark>
+                    </div>
+                  </Inset>
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+});
+
+/** Pause or Resume, for whoever may; for everyone else the line says who can. */
+const PauseButton = component$<{
+  id: string;
+  paused: boolean;
+  may: boolean;
+  busy: string | null;
+  onPause$: QRL<(resume: boolean) => void>;
+}>(({ id, paused, may, busy, onPause$ }) =>
+  may ? (
+    <Button
+      kind="secondary"
+      disabled={busy !== null}
+      data-testid={paused ? "team-resume" : "team-pause"}
+      onClick$={() => onPause$(paused)}
+    >
+      {busy === `pause:${id}` ? "One moment…" : paused ? "Resume" : "Pause"}
+    </Button>
+  ) : null,
+);
+
+const ToolRow = component$<{
+  tool: Tool;
+  line: string;
+  who: string;
+  busy: string | null;
+  onPause$: QRL<(resume: boolean) => void>;
+}>(({ tool, line, who, busy, onPause$ }) => (
+  <Inset data-testid="team-tool">
+    <div class="flex flex-col gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div class="flex min-w-0 flex-col gap-0.5">
+          <span class="text-[15px] font-bold text-fg">
+            {toolName(tool.tool)}
+          </span>
+          <span class="text-[13px] text-fg-2">
+            In {tool.app}
+            {line ? ` · ${line}` : ""}
+          </span>
+        </div>
+        <div class="flex items-center gap-3">
+          {tool.paused_by && <StateMark mark="off">Paused</StateMark>}
+          <PauseButton
+            id={tool.tool}
+            paused={tool.paused_by !== null}
+            may={tool.i_can_pause}
+            busy={busy}
+            onPause$={onPause$}
+          />
+        </div>
+      </div>
+      <div class="flex flex-col gap-2">
+        {tool.parts.map((part) => (
+          <details key={part.power} class="group" data-testid="team-tool-part">
+            <summary class="v-focus flex cursor-pointer list-none flex-col gap-0.5 rounded-xl">
+              <span class="text-sm text-fg">{part.says}</span>
+              {part.held.map((held) => (
+                <span key={held.role} class="text-[13px] text-fg-2">
+                  {held.role}: {heldShort(held)}
+                </span>
+              ))}
+            </summary>
+            <div class="mt-2 flex flex-col gap-2 border-l-2 border-inset-line pl-3">
+              {part.held.map((held) => (
+                <div key={held.role} class="flex flex-col gap-1">
+                  {heldSentences(held).map((sentence) => (
+                    <span key={sentence} class="text-[13px] text-fg-2">
+                      {sentence}
+                    </span>
+                  ))}
+                  {held.limits !== null && (
+                    <span class="text-[13px] text-fg-2">
+                      Limits the app keeps to, as signed:{" "}
+                      <span class="font-mono">
+                        {JSON.stringify(held.limits)}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              ))}
+              {who && (
+                <span class="text-[13px] text-fg-2">
+                  {who} can pause this tool, and so can anyone who can say yes
+                  to an ask on it.
+                </span>
+              )}
+            </div>
+          </details>
+        ))}
+      </div>
+    </div>
+  </Inset>
+));
+
+const AiRow = component$<{
+  ai: Ai;
+  name: string;
+  answers: string;
+  line: string;
+  busy: string | null;
+  onPause$: QRL<(resume: boolean) => void>;
+}>(({ ai, name, answers, line, busy, onPause$ }) => (
+  <Inset data-testid="team-ai">
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <span class="text-[15px] font-bold text-fg">{name}</span>
+        <span class="text-[13px] text-fg-2">
+          An AI{answers ? `, answering to ${answers}` : ""} · {listed(ai.roles)}
+          {line ? ` · ${line}` : ""}
+        </span>
+      </div>
+      <div class="flex items-center gap-3">
+        {ai.paused_by && <StateMark mark="off">Paused</StateMark>}
+        <PauseButton
+          id={ai.did}
+          paused={ai.paused_by !== null}
+          may={ai.i_can_pause}
+          busy={busy}
+          onPause$={onPause$}
+        />
+      </div>
+    </div>
+  </Inset>
+));
+
+export const head: DocumentHead = {
+  title: "Teams - Flowsta Vault",
+};

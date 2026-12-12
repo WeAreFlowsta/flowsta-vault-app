@@ -23,6 +23,12 @@ const ICONS = {
     "M9 14l2 2 4-4",
   ],
   sign: ["M4 20h4l10-10-4-4L4 16z", "M13 7l4 4"],
+  team: [
+    "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+    "M3 19a6 6 0 0 1 12 0",
+    "M16 5.500a3 3 0 0 1 0 5.500",
+    "M17.500 14a6 6 0 0 1 3.500 5",
+  ],
   link: [
     "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1",
     "M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
@@ -70,6 +76,7 @@ const navItems: { label: string; href: string; icon: keyof typeof ICONS }[] = [
   { label: "Home", href: "/", icon: "home" },
   { label: "Agreements", href: "/agreements/", icon: "agree" },
   { label: "Signatures", href: "/sign-it/", icon: "sign" },
+  { label: "Teams", href: "/teams/", icon: "team" },
   { label: "Connections", href: "/identities/", icon: "link" },
   { label: "Your Data", href: "/your-data/", icon: "data" },
   { label: "Activity", href: "/activity/", icon: "clock" },
