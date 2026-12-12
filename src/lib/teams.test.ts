@@ -16,6 +16,8 @@ import {
   leavingSentences,
   endingSentences,
   pastWord,
+  pastTeamLine,
+  keptSentences,
   untilText,
   pastLine,
   roleChoices,
@@ -176,4 +178,20 @@ test("an AI's end date reads as a date, and says so once it has passed", () => {
   const day = new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
   assert.equal(untilText(at, at - 1000), `In the team until ${day}`);
   assert.equal(untilText(at, at + 1000), `Its time in the team ended ${day}`);
+});
+
+test("a team a person is no longer in says how that came about, and what they keep", () => {
+  const at = Date.UTC(2027, 2, 12, 12);
+  const day = new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const past = (over: Partial<Past>): Past => ({ number: 4, act: "remove", by: SAM, at, about: ME, roles: [], tool: null, signed_by: [SAM], note: null, ...over });
+  assert.equal(pastTeamLine(team({ history: [past({})] }), known), "", "still in the team as this Vault reads it");
+  const removed = team({ in_team: false, history: [past({}), past({ number: 2, act: "remove", about: DANA })] });
+  assert.equal(pastTeamLine(removed, known), `You were removed from Acme on ${day} by @sam.`);
+  assert.equal(teamLine(removed), "A past team");
+  assert.equal(pastTeamLine(team({ in_team: false, history: [past({ act: "leave", by: ME, about: null })] }), known), `You left Acme on ${day}.`);
+  assert.equal(pastTeamLine(team({ in_team: false, history: [past({ about: DANA })] }), known), "", "someone else's removal says nothing about me");
+  assert.equal(pastTeamLine(team({ in_team: false, waiting: "soon", history: [past({})] }), known), "");
+  const strict = keptSentences({ added: "team_keeps", received: "no_rights", when_ended: "no_rights", keep_days: 90 }).join(" ");
+  assert.ok(/no rights/.test(strict) && !/guarantee|legally|binding|deleted for ever/i.test(strict), strict);
+  assert.equal(keptSentences({ added: "goes_with_them", received: "keep", when_ended: "keep", keep_days: null })[0], "What you added went with you. The team does not keep it.");
 });

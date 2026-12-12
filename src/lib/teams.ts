@@ -337,11 +337,40 @@ export function waitingForMe(team: Team): Change[] {
 export function teamLine(team: Team): string {
   if (team.waiting) return "Getting in step";
   if (team.ended) return "Ended";
+  if (pastTeamLine(team, [])) return "A past team";
   const waiting = waitingForMe(team).length;
   if (waiting > 0) return waiting === 1 ? "1 change waits for you" : `${waiting} changes wait for you`;
   const paused = (team.works?.tools.filter((tool) => tool.paused_by).length ?? 0) + (team.works?.ais.filter((ai) => ai.paused_by).length ?? 0);
   if (paused > 0) return paused === 1 ? "1 paused" : `${paused} paused`;
   return team.members.length === 1 ? "1 member" : `${team.members.length} members`;
+}
+
+/**
+ * For a team this person is no longer in: how that came about, from the
+ * team's own history. Empty while they are in it, and when this Vault's
+ * copy of the history does not say.
+ */
+export function pastTeamLine(team: Team, known: KnownPerson[]): string {
+  if (team.in_team || team.waiting) return "";
+  const how = team.history.find((past) => (past.act === "remove" && past.about === team.me) || (past.act === "leave" && past.by === team.me));
+  if (!how) return "";
+  const day = new Date(how.at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const title = team.title || "the team";
+  return how.act === "leave" ? `You left ${title} on ${day}.` : `You were removed from ${title} on ${day} by ${nameOf(how.by, team.me, known)}.`;
+}
+
+/** What a person who has left or been removed keeps, as the agreement states it. */
+export function keptSentences(keeping: Keeping): string[] {
+  return [
+    keeping.added === "team_keeps_and_copy"
+      ? "What you added stays with the team. You may keep and use your copy of it."
+      : keeping.added === "team_keeps"
+        ? "What you added stays with the team, and you have no rights to it any more."
+        : "What you added went with you. The team does not keep it.",
+    keeping.received === "keep"
+      ? "You keep what you had already received from the others."
+      : "You have no rights any more to what you received from the others. Your Vault removes the team's material it holds and says what that was. A copy taken outside the Vault is beyond it.",
+  ];
 }
 
 /** A team whose founding agreement is out for signatures. */

@@ -33,6 +33,8 @@ import {
   waitingForMe,
   whoText,
   startingLine,
+  pastTeamLine,
+  keptSentences,
   untilText,
   leavingSentences,
   endingSentences,
@@ -252,7 +254,9 @@ export default component$(() => {
             <h1 class="text-2xl font-bold text-fg" data-testid="team-title">
               {team.title || "A team"}
             </h1>
-            <span class="text-sm text-fg-2">{teamLine(team)}</span>
+            <span class="text-sm text-fg-2" data-testid="team-line">
+              {pastTeamLine(team, known.value) || teamLine(team)}
+            </span>
           </div>
           <Button
             kind="secondary"
@@ -572,6 +576,19 @@ export default component$(() => {
                 AI, and so can whoever answers for it.
               </span>
             )}
+          </Card>
+        )}
+
+        {team.keeping && pastTeamLine(team, known.value) && (
+          <Card data-testid="team-kept">
+            <SectionLabel>What you keep</SectionLabel>
+            <div class="flex flex-col gap-2">
+              {keptSentences(team.keeping).map((sentence) => (
+                <span key={sentence} class="text-sm text-fg">
+                  {sentence}
+                </span>
+              ))}
+            </div>
           </Card>
         )}
 
