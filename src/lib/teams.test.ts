@@ -27,7 +27,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");

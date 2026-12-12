@@ -1266,6 +1266,28 @@ pub(crate) struct TeamOut {
     pub changes: Vec<ChangeOut>,
     /// How the team works with tools and AIs, once its history reads.
     pub works: Option<WorksOut>,
+    /// Each member with the roles they hold.
+    pub people: Vec<MemberOut>,
+    /// What this identity may do in the team, as the library names it (`add_member`, `remove_member`, ...).
+    pub i_may: Vec<&'static str>,
+    /// The roles this identity may invite someone to: none above its own.
+    pub can_invite_as: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct MemberOut {
+    pub did: String,
+    pub ai: bool,
+    pub roles: Vec<String>,
+}
+
+/// The members, what `me` may do, and the roles `me` may invite to.
+pub(crate) fn standing_in(state: &teams::State, me: &str, now: u64) -> (Vec<MemberOut>, Vec<&'static str>, Vec<String>) {
+    let people = state.members.iter().map(|member| MemberOut { did: member.did.clone(), ai: member.kind == teams::Kind::Ai, roles: member.roles.clone() }).collect();
+    let Some(mine) = state.membership(me, now).filter(|_| state.person(me).is_some()) else { return (people, Vec::new(), Vec::new()) };
+    let i_may: Vec<&'static str> = mine.may.iter().map(|may| may.as_str()).collect();
+    let can_invite_as = if mine.may.contains(&teams::May::AddMember) { state.rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| state.rules.covered(&[role.as_str()], &mine.roles)).collect() } else { Vec::new() };
+    (people, i_may, can_invite_as)
 }
 
 /// A proposed change as it stands.
@@ -1467,7 +1489,11 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
         let Some(current) = held.current() else { continue };
         let pieces = read(state, &held).await;
         let record = pieces.as_ref().map_err(Clone::clone).and_then(|pieces| pieces.read(&held.team, &flowsta_certificates::NoRecords));
+        let (people, i_may, can_invite_as) = record.as_ref().map(|record| standing_in(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default();
         out.push(TeamOut {
+            people,
+            i_may,
+            can_invite_as,
             me: me.clone(),
             team: held.team.clone(),
             title: record.as_ref().map(|record| record.state.rules.title.clone()).unwrap_or_default(),
@@ -1607,6 +1633,23 @@ pub(crate) fn starting_of(document: &Value, signed: &[Value], now: u64) -> Optio
 pub(crate) async fn teams_starting(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<StartingOut>, String> {
     let (now, me) = (crate::agreements::now_ms(), crate::agreements::me(state.inner()).unwrap_or_default());
     Ok(crate::agreements::all(state.inner()).await?.into_iter().filter(|(kept, _, _)| !kept.draft).filter_map(|(kept, _, _)| starting_of(&kept.document, &kept.signed, now)).map(|starting| StartingOut { me: me.clone(), ..starting }).collect())
+}
+
+/// Invites someone to a team from its page: an identity is proposed as a
+/// member, which they accept in their own Vault; an email address gets an
+/// invite by email. True when it was an email.
+#[tauri::command]
+pub(crate) async fn team_invite(team: String, who: String, role: String, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    let who = who.trim().to_string();
+    if who.contains('@') && !who.starts_with("did:") {
+        crate::email_invites::invite_to_team(state.inner(), &team, &who, vec![role], None, false).await?;
+        return Ok(true);
+    }
+    if flowsta_agreements::did_key(&who).is_none() {
+        return Err("That is not a Flowsta identity or an email address.".into());
+    }
+    propose(state.inner(), &team, json!({ "act": "add", "member": who, "kind": "person", "roles": [role] }), None).await?;
+    Ok(false)
 }
 
 /// The teams this identity holds, for the Teams page.
@@ -1833,6 +1876,13 @@ mod tests {
         assert_eq!(gcloud.pause, Some(WhoOut { every_person: false, roles: Vec::new(), people: vec![did(2)] }));
         assert!(gcloud.can_pause.contains(&did(2)) && gcloud.i_can_pause, "{:?}", gcloud.can_pause);
         assert_eq!((gcloud.paused_by.clone(), seen.ais.len(), seen.pause_ais.every_person), (None, 0, true));
+
+        // What the reader may do, and the roles they may invite to.
+        let (people, i_may, can_invite_as) = standing_in(&state, &did(3), T0 + 5000);
+        assert_eq!(people, [1u8, 2, 3].map(|seed| MemberOut { did: did(seed), ai: false, roles: vec!["member".into()] }));
+        assert!(i_may.contains(&"add_member") && i_may.contains(&"remove_member"), "{i_may:?}");
+        assert_eq!(can_invite_as, ["member"]);
+        assert_eq!(standing_in(&state, &did(9), T0 + 5000), (people, Vec::new(), Vec::new()), "someone outside may do nothing");
 
         // Paused by one of them: the page reads who paused it.
         let mut pieces = pieces;

@@ -594,6 +594,7 @@ pub fn run() {
             agreements::people_known,
             team_home::teams_list,
             team_home::team_new,
+            team_home::team_invite,
             team_home::teams_starting,
             team_home::team_invites_list,
             team_home::team_invite_accept,

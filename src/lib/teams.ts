@@ -90,6 +90,11 @@ export interface Team {
   number: number;
   changes: Change[];
   works: Works | null;
+  people: { did: string; ai: boolean; roles: string[] }[];
+  /** What this person may do in the team, as the library names it. */
+  i_may: string[];
+  /** The roles this person may invite someone to. */
+  can_invite_as: string[];
 }
 
 export interface TeamInvite {

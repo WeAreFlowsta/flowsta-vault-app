@@ -13,6 +13,7 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
 import { NewTeam } from "~/components/teams/NewTeam";
+import { InviteToTeam } from "~/components/teams/InviteToTeam";
 import {
   failureToShow,
   READ_AGAIN_MS,
@@ -49,6 +50,7 @@ export default component$(() => {
   const invites = useSignal<TeamInvite[]>([]);
   const starting = useSignal<Starting[]>([]);
   const making = useSignal(false);
+  const inviting = useSignal(false);
   const me = useSignal("");
   const known = useSignal<KnownPerson[]>([]);
   const loading = useSignal(true);
@@ -182,7 +184,11 @@ export default component$(() => {
           <Button
             kind="secondary"
             data-testid="team-back"
-            onClick$={() => ((open.value = null), (said.value = null))}
+            onClick$={() => (
+              (open.value = null),
+              (said.value = null),
+              (inviting.value = false)
+            )}
           >
             All teams
           </Button>
@@ -244,13 +250,50 @@ export default component$(() => {
         )}
 
         <Card data-testid="team-members">
-          <SectionLabel>Members</SectionLabel>
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <SectionLabel>Members</SectionLabel>
+            {team.can_invite_as.length > 0 && !inviting.value && (
+              <Button
+                kind="secondary"
+                data-testid="team-invite-open"
+                onClick$={() => ((inviting.value = true), (said.value = null))}
+              >
+                Invite someone
+              </Button>
+            )}
+          </div>
+          {inviting.value && (
+            <InviteToTeam
+              team={teamId}
+              roles={team.can_invite_as}
+              onDone$={async (sentTo, byEmail) => {
+                inviting.value = false;
+                if (sentTo) {
+                  said.value = {
+                    tone: "ok",
+                    title: byEmail
+                      ? `Invite emailed to ${sentTo}`
+                      : `Invite sent to ${sentTo}`,
+                    line: "They join once they accept in their own Vault.",
+                  };
+                  await load();
+                }
+              }}
+            />
+          )}
           <div class="flex flex-col gap-2.5">
-            {team.members
-              .filter((did) => !team.works?.ais.some((ai) => ai.did === did))
-              .map((did) => (
-                <Inset key={did}>
-                  <span class="text-[15px] font-bold text-fg">{name(did)}</span>
+            {team.people
+              .filter((person) => !person.ai)
+              .map((person) => (
+                <Inset key={person.did}>
+                  <div class="flex items-center justify-between gap-4">
+                    <span class="truncate text-[15px] font-bold text-fg">
+                      {name(person.did)}
+                    </span>
+                    <span class="text-[13px] text-fg-2">
+                      {listed(person.roles)}
+                    </span>
+                  </div>
                 </Inset>
               ))}
             {(team.works?.ais ?? []).map((ai) => {
