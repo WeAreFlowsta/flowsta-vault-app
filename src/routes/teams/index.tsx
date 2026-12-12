@@ -342,7 +342,7 @@ export default component$(() => {
               title={pauseAskTitle(asked, me, known.value)}
               data-testid="team-pause-ask"
             >
-              {asked.why ? `"${asked.why}"` : ""}
+              {asked.why && <span class="break-words">{`"${asked.why}"`}</span>}
               <div class="mt-3 flex flex-wrap justify-end gap-2.5">
                 <Button
                   kind="secondary"

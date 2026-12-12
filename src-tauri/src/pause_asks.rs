@@ -7,8 +7,9 @@
 //! itself and finds that the signer is a person in the team, that the
 //! thing can still be paused, and that this identity may pause it. An
 //! ask changes nothing in the team: only the pause it leads to does, and
-//! that is checked like every pause. Once the thing is paused, by anyone,
-//! the ask is no longer shown.
+//! that is checked like every pause. An ask names where the team's
+//! history stood when it was made, so once the thing is paused, by
+//! anyone, the ask is gone for good: resuming it does not bring it back.
 
 use crate::commands::AppState;
 use crate::team_home::Taken;
@@ -29,6 +30,8 @@ const OPEN_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const AHEAD_MS: u64 = 10 * 60 * 1000;
 /// The most asks kept for one team. One asker has one ask per thing.
 const MAX_HELD: usize = 50;
+/// An asker's ask for one thing is not replaced by a newer one sooner than this.
+const AGAIN_AFTER_MS: u64 = 60 * 60 * 1000;
 
 /// An ask as it is kept: what to pause, why, and the asker's signature.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -38,6 +41,10 @@ pub(crate) struct PauseAsk {
     pub what: String,
     #[serde(default)]
     pub why: Option<String>,
+    /// Where the team's history stood when it was asked
+    /// (`State::asks_from`): a pause, a resume or a removal after it ends
+    /// the ask.
+    pub since: String,
     /// The asker's signature over [`ask_text`], as the team library writes one.
     pub signed: Value,
     #[serde(default)]
@@ -57,14 +64,19 @@ pub(crate) struct PauseAskOut {
 }
 
 /// The words an asker signs.
-pub(crate) fn ask_text(team: &str, what: &str, why: Option<&str>, by: &str, at: u64) -> String {
-    format!("Flowsta team: asking for a pause\nteam: {team}\npause: {what}\nwhy: {}\nby: {by}\nat: {at}", why.unwrap_or(""))
+pub(crate) fn ask_text(team: &str, what: &str, why: Option<&str>, since: &str, by: &str, at: u64) -> String {
+    format!("Flowsta team: asking for a pause\nteam: {team}\npause: {what}\nwhy: {}\nsince: {since}\nby: {by}\nat: {at}", why.unwrap_or(""))
+}
+
+/// Characters that are not seen, or that change the order text is shown in.
+fn unseen(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// The line of why as it is kept: one line, trimmed; nothing when empty.
 pub(crate) fn tidy_why(why: Option<&str>) -> Result<Option<String>, String> {
     let Some(why) = why.map(str::trim).filter(|why| !why.is_empty()) else { return Ok(None) };
-    if why.chars().count() > MAX_WHY || why.chars().any(char::is_control) {
+    if why.chars().count() > MAX_WHY || why.chars().any(unseen) {
         return Err(format!("Say why in one line, {MAX_WHY} characters at most."));
     }
     Ok(Some(why.to_string()))
@@ -81,8 +93,9 @@ pub(crate) fn can_pause(state: &teams::State, what: &str) -> Option<(Vec<String>
         let ai = state.members.iter().find(|member| member.did == what && member.kind == teams::Kind::Ai)?;
         return Some((people(state.may_pause_ai(ai)), ai.paused.is_some()));
     }
-    // A tool the team's agreement gives to some role.
-    if !state.rules.app_powers.iter().any(|(_, powers)| powers.iter().any(|power| power == what || power.starts_with(&format!("{what}:")))) {
+    // A tool the team's agreement gives to some role, by the id a page
+    // lists it under: nothing broader, and no single part of one.
+    if !state.rules.app_powers.iter().any(|(_, powers)| powers.iter().any(|power| teams::tool_of(power) == what)) {
         return None;
     }
     Some((people(state.may_pause_tool(what)), state.tool_paused(what).is_some()))
@@ -93,9 +106,30 @@ pub(crate) fn can_pause(state: &teams::State, what: &str) -> Option<(Vec<String>
 /// signature is theirs over these words, the thing is not paused, and
 /// `me` may pause it.
 pub(crate) fn reads(ask: &PauseAsk, state: &teams::State, me: &str, now: u64) -> Result<(String, u64), String> {
+    let (by, at) = signed_by(ask, me, now)?;
+    if state.person(&by).is_none() {
+        return Err("The asker is not another person in the team.".into());
+    }
+    if ask.since != state.asks_from {
+        return Err("The team has changed since it was asked.".into());
+    }
+    let (who, paused) = can_pause(state, &ask.what).ok_or("The team has no such tool or AI.")?;
+    if paused {
+        return Err("It is paused already.".into());
+    }
+    if !who.iter().any(|did| did == me) {
+        return Err("This identity may not pause it.".into());
+    }
+    Ok((by, at))
+}
+
+/// Who signed the ask and when, when it is someone else's signature over
+/// these words from this week. It needs nothing of the team, so mail that
+/// fails it is dropped before any history is read.
+pub(crate) fn signed_by(ask: &PauseAsk, me: &str, now: u64) -> Result<(String, u64), String> {
     let signature = teams::Signature::from_value(&ask.signed)?;
     let by = signature.signer.clone();
-    if by == me || state.person(&by).is_none() {
+    if by == me {
         return Err("The asker is not another person in the team.".into());
     }
     if ask.why != tidy_why(ask.why.as_deref())? {
@@ -104,15 +138,12 @@ pub(crate) fn reads(ask: &PauseAsk, state: &teams::State, me: &str, now: u64) ->
     if now.saturating_sub(signature.at) > OPEN_MS || signature.at > now + AHEAD_MS {
         return Err("The ask is not from this week.".into());
     }
-    signature.holds(&ask_text(&ask.team, &ask.what, ask.why.as_deref(), &by, signature.at), &flowsta_certificates::NoRecords)?;
-    let (who, paused) = can_pause(state, &ask.what).ok_or("The team has no such tool or AI.")?;
-    if paused {
-        return Err("It is paused already.".into());
-    }
-    if !who.iter().any(|did| did == me) {
-        return Err("This identity may not pause it.".into());
-    }
+    signature.holds(&ask_text(&ask.team, &ask.what, ask.why.as_deref(), &ask.since, &by, signature.at), &flowsta_certificates::NoRecords)?;
     Ok((by, signature.at))
+}
+
+fn at_of(ask: &PauseAsk) -> u64 {
+    teams::Signature::from_value(&ask.signed).map(|signature| signature.at).unwrap_or(0)
 }
 
 fn key_of(ask: &PauseAsk) -> Option<String> {
@@ -147,23 +178,39 @@ pub(crate) async fn take(state: &Arc<AppState>, me: &str, mail: &Value) -> Resul
             team: mail.get("team")?.as_str()?.to_string(),
             what: mail.get("what")?.as_str().filter(|what| what.len() <= 200)?.to_string(),
             why: mail.get("why").and_then(Value::as_str).map(str::to_string),
-            signed: mail.get("signed")?.clone(),
+            since: mail.get("since")?.as_str().filter(|since| since.len() <= 64)?.to_string(),
+            // Kept as the library writes a signature: nothing else rides along.
+            signed: teams::Signature::from_value(mail.get("signed")?).ok()?.to_value(),
             dismissed: false,
         })
     };
     let Some(ask) = read() else { return Ok(Taken::No) };
-    let Some(held) = crate::team_home::held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == ask.team) else { return Ok(Taken::No) };
-    let Ok(pieces) = crate::team_home::read(state, &held).await else { return Ok(Taken::NotYet) };
-    let Ok(record) = pieces.read(&ask.team, &flowsta_certificates::NoRecords) else { return Ok(Taken::NotYet) };
-    if let Err(why) = reads(&ask, &record.state, me, crate::agreements::now_ms()) {
+    let now = crate::agreements::now_ms();
+    if let Err(why) = signed_by(&ask, me, now) {
         log::info!("[team home] an ask to pause was not kept: {}", why);
         return Ok(Taken::No);
     }
-    let all = asks_all(state).await?;
+    let Some(held) = crate::team_home::held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == ask.team) else { return Ok(Taken::No) };
+    let Ok(pieces) = crate::team_home::read(state, &held).await else { return Ok(Taken::NotYet) };
+    let Ok(record) = pieces.read(&ask.team, &flowsta_certificates::NoRecords) else { return Ok(Taken::NotYet) };
+    if let Err(why) = reads(&ask, &record.state, me, now) {
+        log::info!("[team home] an ask to pause was not kept: {}", why);
+        return Ok(Taken::No);
+    }
+    let mut all = asks_all(state).await?;
+    // An ask past its week can never be shown or delivered again: it goes.
+    for (old, action_hash) in all.iter().filter(|(have, _)| have.team == ask.team && now.saturating_sub(at_of(have)) > OPEN_MS) {
+        if let Err(why) = crate::sealed::sealed_delete_inner(state, action_hash).await {
+            log::info!("[team home] an old ask to pause was not cleared: {} ({})", why, old.what);
+        }
+    }
+    all.retain(|(have, _)| !(have.team == ask.team && now.saturating_sub(at_of(have)) > OPEN_MS));
     let key = key_of(&ask);
     let again = all.iter().find(|(have, _)| key_of(have) == key);
-    // The same ask delivered twice, or one already answered with Dismiss, says nothing new.
-    if again.is_some_and(|(have, _)| have.signed == ask.signed) {
+    // Only a newer ask takes the place of the one held, and not within
+    // the hour: the same one delivered again, an older one, or one asked
+    // over and over says nothing new, dismissed or not.
+    if again.is_some_and(|(have, _)| !replaces(at_of(&ask), at_of(have))) {
         return Ok(Taken::No);
     }
     if again.is_none() && all.iter().filter(|(have, _)| have.team == ask.team).count() >= MAX_HELD {
@@ -171,6 +218,11 @@ pub(crate) async fn take(state: &Arc<AppState>, me: &str, mail: &Value) -> Resul
     }
     keep(state, &ask, &all).await?;
     Ok(Taken::Asked)
+}
+
+/// True when an ask made at `new` takes the place of the one held, made at `held`.
+pub(crate) fn replaces(new: u64, held: u64) -> bool {
+    new >= held.saturating_add(AGAIN_AFTER_MS)
 }
 
 /// The asks this identity is shown for one team, newest first: those
@@ -205,8 +257,9 @@ pub(crate) async fn send(state: &Arc<AppState>, team: &str, what: &str, why: Opt
         return Err("Nobody in the team can pause this right now.".into());
     }
     let at = crate::agreements::now_ms();
-    let signed = crate::team_home::sign_as(state, &me, &ask_text(team, what, why.as_deref(), &me, at), at)?;
-    let mail = json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": KIND, "team": team, "what": what, "why": why, "signed": signed.to_value() }).to_string().into_bytes();
+    let since = record.state.asks_from.clone();
+    let signed = crate::team_home::sign_as(state, &me, &ask_text(team, what, why.as_deref(), &since, &me, at), at)?;
+    let mail = json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": KIND, "team": team, "what": what, "why": why, "since": since, "signed": signed.to_value() }).to_string().into_bytes();
     let mut left = 0;
     for person in &who {
         match crate::delivery::leave(person, &mail).await {
@@ -276,7 +329,7 @@ mod tests {
     }
 
     fn ask(state: &teams::State, by: u8, what: &str, why: Option<&str>, at: u64) -> PauseAsk {
-        PauseAsk { team: state.team.clone(), what: what.into(), why: why.map(str::to_string), signed: signed(by, &ask_text(&state.team, what, why, &did(by), at), at), dismissed: false }
+        PauseAsk { team: state.team.clone(), what: what.into(), why: why.map(str::to_string), since: state.asks_from.clone(), signed: signed(by, &ask_text(&state.team, what, why, &state.asks_from, &did(by), at), at), dismissed: false }
     }
 
     #[test]
@@ -286,6 +339,11 @@ mod tests {
         assert_eq!(can_pause(&state, TOOL), Some((vec![did(1)], false)), "only the owner pauses it");
         assert_eq!(can_pause(&state, "app:other"), None, "a tool the agreement gives nobody is nothing to pause");
         assert_eq!(can_pause(&state, &did(9)), None);
+        // Only the id a page lists a tool under: not its app, not a prefix, not one part of it.
+        for wider in ["app:notes", "app", "app:notes:pin:one"] {
+            assert_eq!(can_pause(&state, wider), None, "{wider}");
+            assert!(reads(&ask(&state, 3, wider, None, T0 + 60_000), &state, &did(1), T0 + 60_000).is_err(), "{wider}");
+        }
         let now = T0 + 60_000;
         // Erin, a member, asks Sam, who may pause it.
         let asked = ask(&state, 3, TOOL, Some("it pinned the wrong note"), now);
@@ -296,13 +354,17 @@ mod tests {
         assert!(reads(&ask(&state, 9, TOOL, None, now), &state, &did(1), now).unwrap_err().contains("not another person"));
         assert!(reads(&ask(&state, 1, TOOL, None, now), &state, &did(1), now).unwrap_err().contains("not another person"));
         // The words signed are the words shown: a changed why, thing or team does not hold.
-        for edit in [|a: &mut PauseAsk| a.why = Some("something else".into()), |a: &mut PauseAsk| a.why = None, |a: &mut PauseAsk| a.team = "ab".repeat(32)] {
+        for edit in [|a: &mut PauseAsk| a.why = Some("something else".into()), |a: &mut PauseAsk| a.why = None, |a: &mut PauseAsk| a.team = "ab".repeat(32), |a: &mut PauseAsk| a.since = "cd".repeat(32)] {
             let mut changed = asked.clone();
             edit(&mut changed);
             assert!(reads(&changed, &state, &did(1), now).is_err());
         }
         // One line, and not long.
         assert!(tidy_why(Some(&"x".repeat(MAX_WHY + 1))).is_err() && tidy_why(Some("two\nlines")).is_err());
+        // Nothing unseen, and nothing that changes the order the line is shown in.
+        for hidden in ['\u{202E}', '\u{2066}', '\u{200B}', '\u{2028}', '\u{FEFF}'] {
+            assert!(tidy_why(Some(&format!("why{hidden}not"))).is_err(), "{hidden:?}");
+        }
         assert_eq!((tidy_why(Some("  ")), tidy_why(Some(" why "))), (Ok(None), Ok(Some("why".into()))));
         assert!(reads(&ask(&state, 3, TOOL, Some("two\nlines"), now), &state, &did(1), now).is_err());
         // From this week, and not from the future.
@@ -321,7 +383,17 @@ mod tests {
         // Once it is paused, by anyone, the ask is gone.
         let mut paused = state.clone();
         paused.paused_tools.push((TOOL.to_string(), teams::Paused { by: did(1), why: None }));
-        assert!(reads(&asked, &paused, &did(1), now).unwrap_err().contains("paused already"));
         assert!(asks_out(&all, &paused, &did(1), now + 10).is_empty());
+        let mut still = asked.clone();
+        still.since = paused.asks_from.clone();
+        assert!(reads(&ask(&paused, 3, TOOL, None, now), &paused, &did(1), now).unwrap_err().contains("paused already"));
+        // And it does not come back when the tool is resumed: the team's history has moved on since it was asked.
+        let mut resumed = state.clone();
+        resumed.asks_from = "ef".repeat(32);
+        assert!(reads(&asked, &resumed, &did(1), now).unwrap_err().contains("changed since"));
+        assert!(asks_out(&all, &resumed, &did(1), now + 10).is_empty());
+        let _ = still;
+        // Only a newer ask, an hour on, takes the place of the one held.
+        assert!(!replaces(now, now) && !replaces(now - 1, now) && !replaces(now + AGAIN_AFTER_MS - 1, now) && replaces(now + AGAIN_AFTER_MS, now));
     }
 }
