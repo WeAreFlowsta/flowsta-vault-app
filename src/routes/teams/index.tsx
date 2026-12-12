@@ -21,6 +21,9 @@ import {
 } from "~/lib/agreements";
 import {
   changeWord,
+  pastLine,
+  pastWord,
+  roleChoices,
   heldSentences,
   heldShort,
   listed,
@@ -154,19 +157,34 @@ export default component$(() => {
   const change = $(
     (
       team: string,
-      what: "leave" | "remove",
+      what: "leave" | "remove" | "give_role" | "take_role",
       member: string | null,
       who: string,
+      role: string | null = null,
     ) =>
-      act(`member:${what}:${member ?? ""}`, async () => {
+      act(`member:${what}:${member ?? ""}:${role ?? ""}`, async () => {
         confirming.value = null;
         const placed = await invoke<boolean>("team_member_change", {
           team,
           what,
           member,
-          role: null,
+          role,
         });
         void invoke("agreements_deliver_now").catch(() => {});
+        if (what === "give_role" || what === "take_role") {
+          const given = what === "give_role";
+          return placed
+            ? {
+                title: given
+                  ? `${who} now ${who === "You" ? "hold" : "holds"} the role ${role}`
+                  : `${who} no longer ${who === "You" ? "hold" : "holds"} the role ${role}`,
+                line: "",
+              }
+            : {
+                title: "Signed",
+                line: "The role changes once the others who must sign have signed.",
+              };
+        }
         if (what === "leave") {
           if (placed) open.value = null;
           return placed
@@ -328,6 +346,8 @@ export default component$(() => {
               .map((person) => {
                 const [did, who] = [person.did, name(person.did)];
                 const asking = confirming.value === `remove:${did}`;
+                const choices = roleChoices(team, did);
+                const choosing = confirming.value === `roles:${did}`;
                 return (
                   <Inset key={person.did} data-testid="team-member">
                     <div class="flex flex-col gap-3">
@@ -340,21 +360,76 @@ export default component$(() => {
                             {listed(person.roles)}
                           </span>
                         </div>
-                        {did !== me &&
-                          team.i_may.includes("remove_member") &&
-                          !asking && (
+                        <div class="flex flex-wrap items-center gap-2.5">
+                          {choices.length > 0 && !asking && !choosing && (
                             <Button
                               kind="quiet"
                               disabled={busy.value !== null}
-                              data-testid="team-remove-open"
+                              data-testid="team-roles-open"
                               onClick$={() =>
-                                (confirming.value = `remove:${did}`)
+                                (confirming.value = `roles:${did}`)
                               }
                             >
-                              Remove
+                              Roles
                             </Button>
                           )}
+                          {did !== me &&
+                            team.i_may.includes("remove_member") &&
+                            !asking &&
+                            !choosing && (
+                              <Button
+                                kind="quiet"
+                                disabled={busy.value !== null}
+                                data-testid="team-remove-open"
+                                onClick$={() =>
+                                  (confirming.value = `remove:${did}`)
+                                }
+                              >
+                                Remove
+                              </Button>
+                            )}
+                        </div>
                       </div>
+                      {choosing && (
+                        <div
+                          class="flex flex-wrap justify-end gap-2.5"
+                          data-testid="team-roles"
+                        >
+                          <Button
+                            kind="secondary"
+                            disabled={busy.value !== null}
+                            onClick$={() => (confirming.value = null)}
+                          >
+                            Cancel
+                          </Button>
+                          {choices.map((choice) => {
+                            const [role, has] = [choice.role, choice.has];
+                            return (
+                              <Button
+                                key={role}
+                                kind={has ? "secondary" : "primary"}
+                                disabled={busy.value !== null}
+                                data-testid={
+                                  has ? "team-role-take" : "team-role-give"
+                                }
+                                onClick$={() =>
+                                  change(
+                                    teamId,
+                                    has ? "take_role" : "give_role",
+                                    did,
+                                    who,
+                                    role,
+                                  )
+                                }
+                              >
+                                {has
+                                  ? `Take ${role} away`
+                                  : `Give the role ${role}`}
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      )}
                       {asking && (
                         <div
                           class="flex flex-col gap-2"
@@ -500,6 +575,42 @@ export default component$(() => {
                     </Button>
                   )}
                 </div>
+              </div>
+            </details>
+          </Card>
+        )}
+
+        {team.history.length > 0 && (
+          <Card data-testid="team-history">
+            <details>
+              <summary class="v-focus cursor-pointer list-none rounded-xl">
+                <SectionLabel>History</SectionLabel>
+              </summary>
+              <div class="mt-3 flex flex-col gap-2.5">
+                {team.history.map((past) => (
+                  <Inset key={past.number} data-testid="team-history-row">
+                    <div class="flex flex-wrap items-start justify-between gap-4">
+                      <div class="flex min-w-0 flex-col gap-0.5">
+                        <span class="text-[15px] font-bold text-fg">
+                          {pastWord(past.act)}
+                        </span>
+                        <span class="text-[13px] text-fg-2">
+                          {pastLine(past, me, known.value)}
+                        </span>
+                        {past.note && (
+                          <span class="text-[13px] text-fg-2">{past.note}</span>
+                        )}
+                      </div>
+                      <span class="text-[13px] text-fg-2">
+                        {new Date(past.at).toLocaleDateString(undefined, {
+                          day: "numeric",
+                          month: "short",
+                          year: "numeric",
+                        })}
+                      </span>
+                    </div>
+                  </Inset>
+                ))}
               </div>
             </details>
           </Card>

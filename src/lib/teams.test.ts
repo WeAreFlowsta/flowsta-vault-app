@@ -15,6 +15,10 @@ import {
   startingLine,
   leavingSentences,
   endingSentences,
+  pastWord,
+  pastLine,
+  roleChoices,
+  type Past,
   type Starting,
   type Held,
   type Team,
@@ -29,7 +33,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], history: [], ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");
@@ -136,4 +140,31 @@ test("leaving is said as the agreement states it, and promises nothing a Vault c
     "If the team ends, nobody has rights any more to what they hold of it, and each Vault removes the team's material it holds.",
     "The team keeps its material for 90 days.",
   ]);
+});
+
+test("the history says who each change was about, who made it and who else signed", () => {
+  const past = (over: Partial<Past>): Past => ({ number: 1, act: "add", by: ME, at: 0, about: SAM, roles: ["member"], tool: null, signed_by: [ME, SAM], note: null, ...over });
+  assert.equal(pastWord("add"), "Joined");
+  assert.equal(pastLine(past({}), ME, known), "@sam, member · Invited by You");
+  assert.equal(pastLine(past({ act: "remove", roles: [], by: SAM, about: DANA, signed_by: [SAM, ME] }), ME, known), `${nameOf(DANA, ME, known)} · By @sam · Also signed by You`);
+  assert.equal(pastLine(past({ act: "leave", by: SAM, about: null, roles: [], signed_by: [SAM] }), ME, known), "@sam");
+  assert.equal(pastLine(past({ act: "give_role", roles: ["owner"], signed_by: [ME] }), ME, known), "@sam, owner · By You");
+  assert.equal(pastLine(past({ act: "pause_tool", about: null, roles: [], tool: "app:your-own-ai:gcloud", by: SAM, signed_by: [SAM] }), ME, known), "gcloud · By @sam");
+  assert.equal(pastWord("something_new"), "A change to the team");
+});
+
+test("roles are offered only to one who may give them, and never a member's last role to take", () => {
+  const team = {
+    people: [
+      { did: ME, ai: false, roles: ["owner", "member"] },
+      { did: SAM, ai: false, roles: ["member"] },
+      { did: DANA, ai: true, roles: ["member"] },
+    ],
+    i_may: ["give_role"],
+    can_give: ["owner", "member"],
+  } as unknown as Team;
+  assert.deepEqual(roleChoices(team, SAM), [{ role: "owner", has: false }]);
+  assert.deepEqual(roleChoices(team, ME), [{ role: "owner", has: true }, { role: "member", has: true }]);
+  assert.deepEqual(roleChoices(team, DANA), []);
+  assert.deepEqual(roleChoices({ ...team, i_may: [] } as Team, SAM), []);
 });

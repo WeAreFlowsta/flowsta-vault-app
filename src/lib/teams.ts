@@ -96,6 +96,25 @@ export interface Team {
   /** The roles this person may invite someone to. */
   can_invite_as: string[];
   keeping: Keeping | null;
+  /** Every role the agreement names. */
+  roles: string[];
+  /** The roles this person may give or take away. */
+  can_give: string[];
+  /** The changes made to the team, newest first. */
+  history: Past[];
+}
+
+/** One change that was made to a team. */
+export interface Past {
+  number: number;
+  act: string;
+  by: string;
+  at: number;
+  about: string | null;
+  roles: string[];
+  tool: string | null;
+  signed_by: string[];
+  note: string | null;
 }
 
 /** The agreement's lines on who keeps what. */
@@ -246,6 +265,54 @@ export function changeWord(act: string): string {
     sign_for: "Sign an agreement for the team",
   };
   return words[act] ?? "A change to the team";
+}
+
+/** A change that was made, as the history's heading for it. */
+export function pastWord(act: string): string {
+  const words: Record<string, string> = {
+    add: "Joined",
+    remove: "Removed",
+    leave: "Left the team",
+    give_role: "Role given",
+    take_role: "Role taken away",
+    change_agreement: "The team's agreement changed",
+    end_team: "The team ended",
+    pause_ai: "AI paused",
+    resume_ai: "AI resumed",
+    pause_tool: "Tool paused",
+    resume_tool: "Tool resumed",
+    standing_yes: "A yes that stands for a while",
+    end_standing_yes: "A standing yes ended",
+    renew_ai: "AI kept in the team for longer",
+    replace_start: "Replacing an owner began",
+    replace_cancel: "Replacing an owner was stopped",
+    replace_finish: "An owner was replaced",
+    take_back: "A proposed change was taken back",
+    sign_for: "An agreement was signed for the team",
+  };
+  return words[act] ?? "A change to the team";
+}
+
+/** Who and what a past change was about, then who made it and who else signed. */
+export function pastLine(past: Past, me: string, known: KnownPerson[]): string {
+  const name = (did: string) => nameOf(did, me, known);
+  const parts: string[] = [];
+  const role = past.roles.length > 0 ? listed(past.roles) : "";
+  if (past.act === "leave") parts.push(name(past.by));
+  else if (past.about && (past.act === "standing_yes" || past.act === "end_standing_yes")) parts.push(`${name(past.about)}, for ${toolName(past.tool ?? "")}`);
+  else if (past.about) parts.push(role ? `${name(past.about)}, ${role}` : name(past.about));
+  else if (past.tool) parts.push(toolName(past.tool));
+  if (past.act !== "leave") parts.push(`${past.act === "add" ? "Invited by" : "By"} ${name(past.by)}`);
+  const others = past.signed_by.filter((signer) => signer !== past.by && !(past.act === "add" && signer === past.about));
+  if (others.length > 0) parts.push(`Also signed by ${listed(others.map(name))}`);
+  return parts.join(" · ");
+}
+
+/** The roles this person may give to a member or take from them, each with whether the member holds it. */
+export function roleChoices(team: Team, member: string): { role: string; has: boolean }[] {
+  const person = team.people.find((one) => one.did === member);
+  if (!person || person.ai || !team.i_may.includes("give_role")) return [];
+  return team.can_give.map((role) => ({ role, has: person.roles.includes(role) })).filter((choice) => !(choice.has && person.roles.length === 1));
 }
 
 /** What waits for this person in a team: changes they could sign and have not. */

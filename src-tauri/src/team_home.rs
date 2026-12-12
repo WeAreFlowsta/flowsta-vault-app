@@ -1274,6 +1274,50 @@ pub(crate) struct TeamOut {
     pub can_invite_as: Vec<String>,
     /// What the agreement says about leaving, being removed and the team ending.
     pub keeping: Option<KeepingOut>,
+    /// Every role the agreement names.
+    pub roles: Vec<String>,
+    /// The roles this identity may give or take away: none above its own.
+    pub can_give: Vec<String>,
+    /// The changes in the team's history, newest first.
+    pub history: Vec<HistoryOut>,
+}
+
+/// One change in a team's history, for the record of changes.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct HistoryOut {
+    pub number: u64,
+    pub act: &'static str,
+    pub by: String,
+    /// The proposer's own time.
+    pub at: u64,
+    /// The member or AI it is about, when it is about one.
+    pub about: Option<String>,
+    pub roles: Vec<String>,
+    pub tool: Option<String>,
+    pub signed_by: Vec<String>,
+    pub note: Option<String>,
+}
+
+pub(crate) fn history_out(record: &teams::Record) -> Vec<HistoryOut> {
+    let mut out: Vec<HistoryOut> = record
+        .applied
+        .iter()
+        .map(|applied| {
+            let proposal = &applied.entry.proposal;
+            let (about, roles, tool) = match &proposal.act {
+                teams::Act::Add { member, roles, .. } => (Some(member.clone()), roles.clone(), None),
+                teams::Act::Remove { member } => (Some(member.clone()), Vec::new(), None),
+                teams::Act::GiveRole { member, role } | teams::Act::TakeRole { member, role } => (Some(member.clone()), vec![role.clone()], None),
+                teams::Act::PauseAi { ai } | teams::Act::ResumeAi { ai } | teams::Act::RenewAi { ai, .. } => (Some(ai.clone()), Vec::new(), None),
+                teams::Act::PauseTool { tool } | teams::Act::ResumeTool { tool } => (None, Vec::new(), Some(tool.clone())),
+                teams::Act::StandingYes { member, power, .. } | teams::Act::EndStandingYes { member, power } => (Some(member.clone()), Vec::new(), Some(power.clone())),
+                _ => (None, Vec::new(), None),
+            };
+            HistoryOut { number: applied.entry.number, act: proposal.act.name(), by: proposal.by.clone(), at: proposal.at, about, roles, tool, signed_by: applied.entry.signatures.iter().map(|signature| signature.signer.clone()).collect(), note: proposal.note.clone() }
+        })
+        .collect();
+    out.sort_by(|a, b| b.number.cmp(&a.number));
+    out
 }
 
 /// The agreement's lines on who keeps what, as the library names each answer.
@@ -1287,6 +1331,14 @@ pub(crate) struct KeepingOut {
     pub when_ended: &'static str,
     /// How long the team's data is kept. None: no limit.
     pub keep_days: Option<u32>,
+}
+
+/// The roles `me` may give to a member or take from one.
+pub(crate) fn can_give(state: &teams::State, me: &str, now: u64) -> Vec<String> {
+    match state.membership(me, now).filter(|mine| state.person(me).is_some() && mine.may.contains(&teams::May::GiveRole)) {
+        Some(mine) => state.rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| state.rules.covered(&[role.as_str()], &mine.roles)).collect(),
+        None => Vec::new(),
+    }
 }
 
 pub(crate) fn keeping(rules: &teams::Rules) -> KeepingOut {
@@ -1510,6 +1562,9 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
         let record = pieces.as_ref().map_err(Clone::clone).and_then(|pieces| pieces.read(&held.team, &flowsta_certificates::NoRecords));
         let (people, i_may, can_invite_as) = record.as_ref().map(|record| standing_in(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default();
         out.push(TeamOut {
+            roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
+            can_give: record.as_ref().map(|record| can_give(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default(),
+            history: record.as_ref().map(history_out).unwrap_or_default(),
             keeping: record.as_ref().ok().map(|record| keeping(&record.state.rules)),
             people,
             i_may,
@@ -1931,6 +1986,12 @@ mod tests {
         change(&mut pieces, teams::Act::PauseTool { tool: "app:your-own-ai:gcloud".into() }, 2, &[2], 2);
         let record = pieces.read(&team, &flowsta_certificates::NoRecords).unwrap();
         assert_eq!(record.applied.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+        // The record of changes: what was done, by whom, to what.
+        let history = history_out(&record);
+        assert_eq!(history.len(), 1);
+        assert_eq!((history[0].number, history[0].act, history[0].by.clone(), history[0].tool.as_deref(), history[0].signed_by.clone()), (1, "pause_tool", did(2), Some("app:your-own-ai:gcloud"), vec![did(2)]));
+        // A group's members may not give roles: the agreement gives them no such power.
+        assert!(can_give(&record.state, &did(3), T0 + 5000).is_empty());
         let paused = works(&record.state, &did(3));
         assert_eq!((paused.tools[1].paused_by.clone(), paused.tools[0].paused_by.clone()), (Some(did(2)), None));
     }
