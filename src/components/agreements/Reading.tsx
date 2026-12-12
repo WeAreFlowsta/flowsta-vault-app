@@ -525,6 +525,20 @@ export const Reading = component$<{
               ))}
             </div>
           )}
+          {detail.team.later.length > 0 && (
+            <details data-testid="agreement-team-later">
+              <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
+                What changes later
+              </summary>
+              <div class="mt-2 flex flex-col gap-2">
+                {detail.team.later.map((later) => (
+                  <span key={later.id} class="text-[13px] text-fg-2">
+                    {later.says}
+                  </span>
+                ))}
+              </div>
+            </details>
+          )}
           <details>
             <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
               If you leave or are removed

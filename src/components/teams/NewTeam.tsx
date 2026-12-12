@@ -7,6 +7,7 @@ import { Field } from "~/components/ui/Field";
 import { shortDid, type Person } from "~/lib/agreements";
 import {
   IS_A_OFFERED,
+  MAX_WHAT,
   SETUP_FILLED,
   setupSentences,
   type Setup,
@@ -107,6 +108,7 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
               is_a: setup.value.is_a?.trim() || null,
               owner_name: setup.value.owner_name?.trim() || null,
               member_name: setup.value.member_name?.trim() || null,
+              later: setup.value.kind === "equals" ? null : setup.value.later,
               owners: setup.value.owners.filter((did) =>
                 people.value.some((person) => person.did === did),
               ),
@@ -364,6 +366,69 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
                   ]}
                   onPick$={(v) => set({ pause: v as Setup["pause"] })}
                 />
+                <Pick
+                  label="What changes later"
+                  value={setup.value.later?.when ?? "nothing"}
+                  testid="team-new-later"
+                  choices={[
+                    ["nothing", "Nothing, unless the agreement is changed"],
+                    ["people", "At a size, everyone runs the team together"],
+                    [
+                      "confirmed",
+                      "When the owners confirm something, everyone runs it together",
+                    ],
+                  ]}
+                  onPick$={(v) =>
+                    set({
+                      later:
+                        v === "people"
+                          ? {
+                              when: "people",
+                              people: Math.max(people.value.length + 2, 5),
+                              what: null,
+                            }
+                          : v === "confirmed"
+                            ? { when: "confirmed", people: null, what: "" }
+                            : null,
+                    })
+                  }
+                />
+                {setup.value.later?.when === "people" && (
+                  <Field
+                    label="How many people the team has by then"
+                    value={String(setup.value.later.people ?? "")}
+                    placeholder="5"
+                    onInput$={(v) =>
+                      set({
+                        later: {
+                          when: "people",
+                          people: /^\d{1,3}$/.test(v.trim())
+                            ? Number(v.trim())
+                            : null,
+                          what: null,
+                        },
+                      })
+                    }
+                    data-testid="team-new-later-people"
+                  />
+                )}
+                {setup.value.later?.when === "confirmed" && (
+                  <Field
+                    label="What they confirm, in a few words"
+                    value={setup.value.later.what ?? ""}
+                    placeholder="the cooperative is registered"
+                    onInput$={(v) =>
+                      set({
+                        later: {
+                          when: "confirmed",
+                          people: null,
+                          what: v.slice(0, MAX_WHAT),
+                        },
+                      })
+                    }
+                    data-testid="team-new-later-what"
+                  />
+                )}
               </>
             )}
           </div>

@@ -86,6 +86,40 @@ export interface Change {
   needed: number;
   could_sign: string[];
   must_sign: string[];
+  /** When it confirms a later part of the agreement: what that part says. */
+  stage: string | null;
+}
+
+/** Something the team's agreement says changes later. */
+export interface Later {
+  id: string;
+  /** What happens and what then holds, in the agreement's own words. */
+  says: string;
+  when: "date" | "people" | "confirmed";
+  from: number | null;
+  people: number | null;
+  by: Who | null;
+  /** How many confirm it; null: all of them. */
+  needed: number | null;
+  /** "came": it came, and a later one holds now. "passed_over": a later one came first, and it never does. */
+  state: "to_come" | "in_force" | "came" | "passed_over";
+  /** The people in the team who can confirm it now. */
+  can_confirm: string[];
+  i_can_confirm: boolean;
+}
+
+/** The line under a later part of the agreement: where it stands, or what brings it. */
+export function laterLine(later: Later, me: string, known: KnownPerson[]): string {
+  if (later.state === "in_force") return "In force now.";
+  if (later.state === "came") return "Came into force earlier.";
+  if (later.state === "passed_over") return "This no longer comes: a later part of the agreement came first.";
+  if (later.when === "people") return "It happens by itself, with the change that brings the team to that size.";
+  if (later.when === "date") {
+    return `From ${new Date(later.from ?? 0).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}.`;
+  }
+  if (later.i_can_confirm) return "";
+  const others = later.can_confirm.map((did) => nameOf(did, me, known));
+  return others.length === 0 ? "Nobody in the team can confirm this right now." : `${listed(others)} can confirm it.`;
 }
 
 export interface Team {
@@ -113,6 +147,8 @@ export interface Team {
   is_a: string | null;
   /** The changes made to the team, newest first. */
   history: Past[];
+  /** What the agreement says changes later, in its order. */
+  later: Later[];
 }
 
 /** One change that was made to a team. */
@@ -126,6 +162,8 @@ export interface Past {
   tool: string | null;
   signed_by: string[];
   note: string | null;
+  /** What a later part of the agreement says, when it came into force with this change. */
+  brought: string | null;
 }
 
 /** The agreement's lines on who keeps what. */
@@ -148,6 +186,7 @@ export interface TeamInvite {
   keeping: Keeping | null;
   works: Works | null;
   is_a: string | null;
+  later: Later[];
 }
 
 /** A person as the page names them: "You", their username, or their identity in short. */
@@ -277,6 +316,7 @@ export function changeWord(act: string): string {
     replace_finish: "Finish replacing an owner",
     take_back: "Take a proposed change back",
     sign_for: "Sign an agreement for the team",
+    happened: "Confirm that this has happened",
   };
   return words[act] ?? "A change to the team";
 }
@@ -303,6 +343,7 @@ export function pastWord(act: string): string {
     replace_finish: "An owner was replaced",
     take_back: "A proposed change was taken back",
     sign_for: "An agreement was signed for the team",
+    happened: "A later part of the agreement came into force",
   };
   return words[act] ?? "A change to the team";
 }
@@ -311,6 +352,7 @@ export function pastWord(act: string): string {
 export function pastLine(past: Past, me: string, known: KnownPerson[]): string {
   const name = (did: string) => nameOf(did, me, known);
   const parts: string[] = [];
+  if (past.act === "happened" && past.brought) parts.push(past.brought);
   const role = past.roles.length > 0 ? listed(past.roles) : "";
   if (past.act === "leave") parts.push(name(past.by));
   else if (past.about && (past.act === "standing_yes" || past.act === "end_standing_yes")) parts.push(`${name(past.about)}, for ${toolName(past.tool ?? "")}`);
@@ -319,6 +361,7 @@ export function pastLine(past: Past, me: string, known: KnownPerson[]): string {
   if (past.act !== "leave") parts.push(`${past.act === "add" ? "Invited by" : "By"} ${name(past.by)}`);
   const others = past.signed_by.filter((signer) => signer !== past.by && !(past.act === "add" && signer === past.about));
   if (others.length > 0) parts.push(`Also signed by ${listed(others.map(name))}`);
+  if (past.act !== "happened" && past.brought) parts.push(`With it: ${past.brought}`);
   return parts.join(" · ");
 }
 
@@ -393,7 +436,12 @@ export interface Setup {
   successor: string | null;
   after_days: 7 | 30 | 90;
   pause: "every_person" | "owners";
+  /** What changes later: from then on everyone in the team runs it together. Null: nothing. */
+  later: { when: "people" | "confirmed"; people: number | null; what: string | null } | null;
 }
+
+/** The most characters of the thing owners confirm. */
+export const MAX_WHAT = 80;
 
 /** How a team starts when nothing is changed. */
 export const SETUP_FILLED: Setup = {
@@ -407,6 +455,7 @@ export const SETUP_FILLED: Setup = {
   successor: null,
   after_days: 30,
   pause: "every_person",
+  later: null,
 };
 
 /** Words offered for what a team is, for someone who wants a start. Any other word can be typed. */
@@ -451,6 +500,13 @@ export function setupSentences(setup: Setup, people: { did: string; name: string
       ? `If one of you cannot act, the others can replace them after ${setup.after_days} days.`
       : `If you cannot act, ${takes ? takes.name : "the first person you add"} takes over after ${setup.after_days} days.`,
     setup.pause === "every_person" ? "Any person in the team can pause an AI that is in it." : `Only an ${owner} can pause an AI that is in the team.`.replace(/Only an (?![aeiou])/, "Only a "),
+    ...(setup.later === null
+      ? []
+      : [
+          (setup.later.when === "people"
+            ? `Once the team has ${setup.later.people ?? "…"} people`
+            : `Once every ${owner} confirms that ${(setup.later.what ?? "").trim().replace(/\.+$/, "") || "…"}`) + ", everyone in the team runs it together. Nobody signs again for that.",
+        ]),
   ];
 }
 

@@ -896,6 +896,8 @@ pub(crate) struct InviteOut {
     pub works: Option<WorksOut>,
     /// What the team calls itself, in its own word, when its agreement says.
     pub is_a: Option<String>,
+    /// What the agreement says changes later, and where each stands.
+    pub later: Vec<LaterOut>,
 }
 
 pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>, String> {
@@ -921,6 +923,7 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
                 keeping: read.as_ref().ok().map(|(_, team)| keeping(&team.rules)),
                 works: read.as_ref().ok().map(|(_, team)| works(team, &me)),
                 is_a: read.as_ref().ok().and_then(|(_, team)| team.rules.is_a.clone()),
+                later: read.as_ref().map(|(_, team)| later_out(team, &me)).unwrap_or_default(),
                 problem: read.err(),
             }
         })
@@ -1292,6 +1295,79 @@ pub(crate) struct TeamOut {
     pub can_give: Vec<String>,
     /// The changes in the team's history, newest first.
     pub history: Vec<HistoryOut>,
+    /// What the agreement says changes later, in its order.
+    pub later: Vec<LaterOut>,
+}
+
+/// One later stage of a team's agreement: what it says, what brings it
+/// into force, and where it stands.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct LaterOut {
+    pub id: String,
+    /// What happens and what then holds, in the agreement's own words.
+    pub says: String,
+    /// "date", "people" or "confirmed".
+    pub when: &'static str,
+    /// With "date": the moment, Unix milliseconds.
+    pub from: Option<u64>,
+    /// With "people": how many people the team has by then.
+    pub people: Option<u32>,
+    /// With "confirmed": who confirms it, as written.
+    pub by: Option<WhoOut>,
+    /// With "confirmed": how many of them. None: all of them.
+    pub needed: Option<u32>,
+    /// "to_come"; "in_force" for the one whose rules hold now; "came"
+    /// for one that came before it; "passed_over" for one that never
+    /// came before a later one did, and now never does.
+    pub state: &'static str,
+    /// The people in the team who can confirm it now.
+    pub can_confirm: Vec<String>,
+    pub i_can_confirm: bool,
+}
+
+/// The stages an agreement lists, as written: all still to come.
+pub(crate) fn later_written(rules: &teams::Rules) -> Vec<LaterOut> {
+    rules
+        .later
+        .iter()
+        .map(|stage| {
+            let (when, from, people, by, needed) = match &stage.when {
+                teams::When::From(moment) => ("date", Some(*moment), None, None, None),
+                teams::When::People(count) => ("people", None, Some(*count), None, None),
+                teams::When::Confirmed { by, needed } => ("confirmed", None, None, Some(who_out(by)), match needed {
+                    flowsta_agreements::Needed::Count(count) => Some(*count),
+                    flowsta_agreements::Needed::All => None,
+                }),
+            };
+            LaterOut { id: stage.id.clone(), says: stage.says.clone(), when, from, people, by, needed, state: "to_come", can_confirm: Vec::new(), i_can_confirm: false }
+        })
+        .collect()
+}
+
+/// The stages of a team's agreement as they stand in its history.
+pub(crate) fn later_out(state: &teams::State, me: &str) -> Vec<LaterOut> {
+    let to_come: Vec<&str> = state.to_come().into_iter().map(|stage| stage.id.as_str()).collect();
+    let in_force = state.rules.later.iter().rev().find(|stage| state.happened.iter().any(|(id, _)| *id == stage.id)).map(|stage| stage.id.clone());
+    later_written(&state.rules)
+        .into_iter()
+        .zip(&state.rules.later)
+        .map(|(mut out, stage)| {
+            out.state = if to_come.contains(&out.id.as_str()) {
+                "to_come"
+            } else if in_force.as_deref() == Some(out.id.as_str()) {
+                "in_force"
+            } else if state.happened.iter().any(|(id, _)| *id == out.id) {
+                "came"
+            } else {
+                "passed_over"
+            };
+            if out.state == "to_come" && !state.ended {
+                out.can_confirm = state.may_confirm(stage).into_iter().map(|member| member.did.clone()).collect();
+                out.i_can_confirm = out.can_confirm.iter().any(|did| did == me);
+            }
+            out
+        })
+        .collect()
 }
 
 /// One change in a team's history, for the record of changes.
@@ -1308,9 +1384,17 @@ pub(crate) struct HistoryOut {
     pub tool: Option<String>,
     pub signed_by: Vec<String>,
     pub note: Option<String>,
+    /// What a later stage of the agreement says, when it came into force
+    /// with this change.
+    pub brought: Option<String>,
 }
 
 pub(crate) fn history_out(record: &teams::Record) -> Vec<HistoryOut> {
+    let state = &record.state;
+    let brought = |entry: &teams::Entry| {
+        let hash = entry.hash();
+        state.happened.iter().rev().find(|(_, at)| *at == hash).and_then(|(id, _)| state.rules.later.iter().find(|stage| stage.id == *id)).map(|stage| stage.says.clone())
+    };
     let mut out: Vec<HistoryOut> = record
         .applied
         .iter()
@@ -1325,7 +1409,7 @@ pub(crate) fn history_out(record: &teams::Record) -> Vec<HistoryOut> {
                 teams::Act::StandingYes { member, power, .. } | teams::Act::EndStandingYes { member, power } => (Some(member.clone()), Vec::new(), Some(power.clone())),
                 _ => (None, Vec::new(), None),
             };
-            HistoryOut { number: applied.entry.number, act: proposal.act.name(), by: proposal.by.clone(), at: proposal.at, about, roles, tool, signed_by: applied.entry.signatures.iter().map(|signature| signature.signer.clone()).collect(), note: proposal.note.clone() }
+            HistoryOut { number: applied.entry.number, act: proposal.act.name(), by: proposal.by.clone(), at: proposal.at, about, roles, tool, signed_by: applied.entry.signatures.iter().map(|signature| signature.signer.clone()).collect(), note: proposal.note.clone(), brought: brought(&applied.entry) }
         })
         .collect();
     out.sort_by(|a, b| b.number.cmp(&a.number));
@@ -1384,6 +1468,8 @@ pub(crate) struct ChangeOut {
     pub needed: usize,
     pub could_sign: Vec<String>,
     pub must_sign: Vec<String>,
+    /// For "happened": what the stage it confirms says.
+    pub stage: Option<String>,
 }
 
 /// How a team works with tools and AIs, as its agreement states it and
@@ -1558,12 +1644,14 @@ pub(crate) struct WrittenOut {
     pub keeping: KeepingOut,
     /// Who the agreement itself names as able to pause an AI.
     pub pause_ais: WhoOut,
+    /// What the agreement says changes later, in its order.
+    pub later: Vec<LaterOut>,
 }
 
 pub(crate) fn written(document: &Value) -> Option<WrittenOut> {
     let (rules, founders) = teams::rules(document).ok()?;
     let holders = |role: &String| founders.iter().filter(|(_, roles)| roles.contains(role)).map(|(did, _)| did.clone()).collect();
-    Some(WrittenOut { tools: tools_out(&rules, "", &holders, &|_, _| (None, Vec::new())), keeping: keeping(&rules), pause_ais: who_out(&rules.pause.ais) })
+    Some(WrittenOut { tools: tools_out(&rules, "", &holders, &|_, _| (None, Vec::new())), keeping: keeping(&rules), pause_ais: who_out(&rules.pause.ais), later: later_written(&rules) })
 }
 
 pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
@@ -1605,6 +1693,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
             can_give: record.as_ref().map(|record| can_give(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default(),
             history: record.as_ref().map(history_out).unwrap_or_default(),
+            later: record.as_ref().map(|record| later_out(&record.state, &me)).unwrap_or_default(),
             keeping: record.as_ref().ok().map(|record| keeping(&record.state.rules)),
             people,
             i_may,
@@ -1631,7 +1720,10 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                     .map(|(proposal, signatures)| {
                         let signed_by: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
                         let progress = record.state.progress(&proposal.act, &signed_by);
-                        ChangeOut { proposal: proposal.hash(), act: proposal.act.name(), by: proposal.by.clone(), signed_by, have: progress.have, needed: progress.needed, could_sign: progress.could_sign, must_sign: progress.must_sign }
+                        ChangeOut { proposal: proposal.hash(), act: proposal.act.name(), by: proposal.by.clone(), signed_by, have: progress.have, needed: progress.needed, could_sign: progress.could_sign, must_sign: progress.must_sign, stage: match &proposal.act {
+                            teams::Act::Happened { event, .. } => record.state.rules.later.iter().find(|stage| stage.id == *event).map(|stage| stage.says.clone()),
+                            _ => None,
+                        } }
                     })
                     .collect(),
                 _ => Vec::new(),
@@ -1681,12 +1773,32 @@ pub(crate) struct Setup {
     pub after_days: u32,
     /// Who may pause an AI: "every_person" or "owners".
     pub pause: String,
+    /// What changes later, when the person says something does.
+    #[serde(default)]
+    pub later: Option<LaterSetup>,
 }
+
+/// One thing a team's starter says changes later: from then on everyone
+/// in the team runs it together.
+#[derive(serde::Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct LaterSetup {
+    /// "people": once the team has `people` people. "confirmed": once
+    /// every owner confirms that `what` has happened.
+    pub when: String,
+    #[serde(default)]
+    pub people: Option<u32>,
+    #[serde(default)]
+    pub what: Option<String>,
+}
+
+/// The most characters of the thing owners confirm, so the sentence it
+/// is written into fits the agreement's line.
+pub(crate) const MAX_WHAT: usize = 80;
 
 impl Setup {
     /// A group with no setup: what a team started without answers is.
     pub(crate) fn equals() -> Setup {
-        Setup { kind: "equals".into(), is_a: None, owners: Vec::new(), owner_name: None, member_name: None, remove: "any_owner".into(), added: "team_keeps_and_copy".into(), successor: None, after_days: 30, pause: "every_person".into() }
+        Setup { kind: "equals".into(), is_a: None, owners: Vec::new(), owner_name: None, member_name: None, remove: "any_owner".into(), added: "team_keeps_and_copy".into(), successor: None, after_days: 30, pause: "every_person".into(), later: None }
     }
 }
 
@@ -1750,6 +1862,45 @@ fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> R
     if !members.is_empty() {
         parties[&member] = json!(members);
     }
+    let run = ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "read", "contribute"];
+    // From the stage on both roles hold what the owners hold. The roles
+    // keep their names, so nobody is left holding nothing, and nobody is
+    // named to take over: the others replace an owner who cannot act.
+    let later = match &setup.later {
+        None => None,
+        Some(later) => {
+            let (when, opens) = match later.when.as_str() {
+                "people" => {
+                    let count = later.people.filter(|count| *count as usize > people.len() + 1 && *count as usize <= teams::MAX_MEMBERS).ok_or(format!("Say how many people the team has when that changes: more than it starts with, {} at most.", teams::MAX_MEMBERS))?;
+                    (json!({ "people": count }), format!("Once the team has {count} people"))
+                }
+                "confirmed" => {
+                    let what = later.what.as_deref().map(|what| what.trim().trim_end_matches('.')).filter(|what| !what.is_empty() && what.chars().count() <= MAX_WHAT && !what.contains('\n')).ok_or(format!("Say in a few words what happens, {MAX_WHAT} characters at most: \"the cooperative is registered\"."))?;
+                    (json!({ "confirmed_by": { "roles": [owner] }, "needed": "all" }), format!("Once every holder of the role {owner} confirms that {what}"))
+                }
+                _ => return Err("Say what brings the change: the team reaching a size, or its owners confirming something.".into()),
+            };
+            Some(json!({
+                "id": "everyone_runs_it",
+                "when": when,
+                "says": format!("{opens}, everyone in the team runs it together."),
+                "blocks": [
+                    { "block": "roles", "text": format!("Everyone in the team runs it: those who hold the role {owner} and those who hold the role {member} alike invite and remove people, give roles, and can change this agreement or end the team."),
+                      "custom": { "roles": { &owner: run, &member: run } } },
+                    { "block": "who_may", "text": format!("Any one person in the team can invite someone or give a role. {} Changing this agreement in any way, or ending the team, takes everyone. If one of them cannot act, the others can replace them after {} days. {}", if setup.remove == "any_owner" { "Any one of them can remove a member." } else { "Removing a member takes all of them." }, setup.after_days, pause.1),
+                      "custom": { "needed": { "add_member": 1, "remove_member": remove.0, "give_role": 1, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": { "others_after_days": setup.after_days }, "pause": pause.0 } },
+                    { "block": "keeping", "text": format!("{added} They keep whatever they had already received. If the team ends, everyone keeps what they have. Nothing is deleted after a set time."),
+                      "custom": { "added": setup.added, "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
+                ]
+            }))
+        }
+    };
+    let mut who_may = json!({ "needed": { "add_member": 1, "remove_member": remove.0, "give_role": 1, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": cannot_act.0, "pause": pause.0 });
+    let mut changes = String::new();
+    if let Some(stage) = later {
+        changes = format!(" {} What holds from then on is written out in this agreement, and nobody signs again for it.", stage["says"].as_str().unwrap_or_default());
+        who_may["later"] = json!([stage]);
+    }
     let mut custom = json!({ "roles": roles });
     if let Some(word) = setup.is_a.as_deref().map(str::trim).filter(|word| !word.is_empty()) {
         custom["is"] = json!(word);
@@ -1760,8 +1911,8 @@ fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> R
         "blocks": [
             { "block": "parties", "roles": parties },
             { "block": "roles", "text": format!("Those who hold the role {owner} run the team: they invite and remove people, give roles, and can change this agreement or end the team. Those who hold the role {member} read and add to what the team shares."), "custom": custom },
-            { "block": "who_may", "text": format!("Any one holder of the role {owner} can invite someone or give a role. {} Changing this agreement in any way, or ending the team, takes every holder of the role {owner}. {} {}", remove.1, cannot_act.1, pause.1),
-              "custom": { "needed": { "add_member": 1, "remove_member": remove.0, "give_role": 1, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": cannot_act.0, "pause": pause.0 } },
+            { "block": "who_may", "text": format!("Any one holder of the role {owner} can invite someone or give a role. {} Changing this agreement in any way, or ending the team, takes every holder of the role {owner}. {} {}{changes}", remove.1, cannot_act.1, pause.1),
+              "custom": who_may },
             { "block": "keeping", "text": format!("{added} They keep whatever they had already received. If the team ends, everyone keeps what they have. Nothing is deleted after a set time."),
               "custom": { "added": setup.added, "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
         ]
@@ -1940,6 +2091,19 @@ pub(crate) async fn team_change_sign(team: String, proposal: String, state: taur
 }
 
 /// The change that pauses or resumes a tool (`app:...`) or an AI (an identity).
+/// Says that what a later stage of the team's agreement waits for has
+/// happened: this identity confirms it. Where the agreement asks for
+/// more people it waits for them. True when the stage came into force.
+#[tauri::command]
+pub(crate) async fn team_stage_happened(team: String, event: String, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    stage_happened(state.inner(), &team, &event).await.map(|(_, placed)| placed)
+}
+
+pub(crate) async fn stage_happened(state: &Arc<AppState>, team: &str, event: &str) -> Result<(String, bool), String> {
+    let (_, _, _, _, record) = open_team(state, team).await?;
+    propose(state, team, json!({ "act": "happened", "event": event, "agreement": record.state.rules.hash }), None).await
+}
+
 pub(crate) fn pause_change(what: &str, resume: bool) -> Value {
     match (what.starts_with("app:"), resume) {
         (true, false) => json!({ "act": "pause_tool", "tool": what }),
@@ -2181,6 +2345,88 @@ mod tests {
         assert!(can_give(&record.state, &did(3), T0 + 5000).is_empty());
         let paused = works(&record.state, &did(3));
         assert_eq!((paused.tools[1].paused_by.clone(), paused.tools[0].paused_by.clone()), (Some(did(2)), None));
+    }
+
+    #[test]
+    fn a_team_can_say_at_its_start_what_changes_later() {
+        let (me, dana, erin) = (did(1), did(2), did(3));
+        let people = [dana.clone()];
+        let founded = |setup: &Setup| {
+            let draft = new_team_draft("Acme", &me, &people, setup).unwrap();
+            let (document, _) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
+            let (rules, _) = teams::rules(&document).expect("a team's agreement");
+            (document, rules)
+        };
+        // Once the team has three people, everyone runs it.
+        let by_size = Setup { kind: "owner".into(), later: Some(LaterSetup { when: "people".into(), people: Some(3), what: None }), ..Setup::equals() };
+        let (document, rules) = founded(&by_size);
+        let written = later_written(&rules);
+        assert_eq!(written.len(), 1);
+        assert_eq!((written[0].when, written[0].people, written[0].state, written[0].says.as_str()), ("people", Some(3), "to_come", "Once the team has 3 people, everyone in the team runs it together."));
+        let text = document["blocks"].as_array().unwrap().iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join(" ");
+        assert!(text.contains("Once the team has 3 people, everyone in the team runs it together. What holds from then on is written out in this agreement, and nobody signs again for it."), "{text}");
+        let then = &rules.later[0].then;
+        assert!(then.may("member").contains(&teams::May::ChangeAgreement) && then.may("owner").contains(&teams::May::ChangeAgreement));
+        assert_eq!(then.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::OthersAfter { days: 30 }, "nobody is named to take over once everyone is an owner");
+        assert!(matches!(rules.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::Named { .. }));
+        assert_eq!(super::written(&document).unwrap().later, written, "the reading page shows the same");
+
+        // Once every owner confirms something, in the person's own words.
+        let confirmed = Setup { kind: "owners".into(), owners: vec![dana.clone()], later: Some(LaterSetup { when: "confirmed".into(), people: None, what: Some(" the cooperative is registered. ".into()) }), ..Setup::equals() };
+        let (_, rules) = founded(&confirmed);
+        let written = later_written(&rules);
+        assert_eq!((written[0].when, written[0].needed, written[0].says.as_str()), ("confirmed", None, "Once every holder of the role owner confirms that the cooperative is registered, everyone in the team runs it together."));
+        assert_eq!(written[0].by, Some(WhoOut { every_person: false, roles: vec!["owner".into()], people: vec![] }));
+
+        // What cannot be written is refused with what to say.
+        let refused = |later: LaterSetup| new_team_draft("Acme", &me, &[dana.clone(), erin.clone()], &Setup { kind: "owner".into(), later: Some(later), ..Setup::equals() }).unwrap_err();
+        assert!(refused(LaterSetup { when: "people".into(), people: Some(3), what: None }).contains("more than it starts with"));
+        assert!(refused(LaterSetup { when: "people".into(), people: None, what: None }).contains("more than it starts with"));
+        assert!(refused(LaterSetup { when: "confirmed".into(), people: None, what: Some("  ".into()) }).contains("Say in a few words"));
+        assert!(refused(LaterSetup { when: "confirmed".into(), people: None, what: Some("x".repeat(MAX_WHAT + 1)) }).contains("Say in a few words"));
+        assert!(refused(LaterSetup { when: "tuesday".into(), people: None, what: None }).contains("Say what brings the change"));
+        // The longest thing confirmed, with the longest role name, still fits the agreement's line.
+        let long = Setup { kind: "owner".into(), owner_name: Some("o".repeat(32)), later: Some(LaterSetup { when: "confirmed".into(), people: None, what: Some("x".repeat(MAX_WHAT)) }), ..Setup::equals() };
+        founded(&long);
+    }
+
+    #[test]
+    fn a_stage_reads_as_to_come_then_in_force_and_the_history_says_what_it_brought() {
+        let (me, dana, erin) = (did(1), did(2), did(3));
+        let setup = Setup { kind: "owners".into(), owners: vec![dana.clone()], later: Some(LaterSetup { when: "confirmed".into(), people: None, what: Some("the cooperative is registered".into()) }), ..Setup::equals() };
+        let draft = new_team_draft("Acme", &me, &[dana.clone(), erin.clone()], &setup).unwrap();
+        let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
+        let record = |seed: u8, act: flowsta_agreements::Act| {
+            use ed25519_dalek::Signer;
+            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+            record.signature = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+            record.to_value()
+        };
+        let signed = vec![record(1, flowsta_agreements::Act::Made), record(1, flowsta_agreements::Act::Sign), record(2, flowsta_agreements::Act::Sign), record(3, flowsta_agreements::Act::Sign)];
+        let none = flowsta_certificates::NoRecords;
+        let state = teams::found(&document, &signed, &none).expect("the team is founded");
+        // To come: the two owners can confirm it, the member cannot.
+        let mine = later_out(&state, &me);
+        assert_eq!((mine.len(), mine[0].state, mine[0].can_confirm.clone(), mine[0].i_can_confirm), (1, "to_come", vec![me.clone(), dana.clone()], true));
+        assert!(!later_out(&state, &erin)[0].i_can_confirm && !state.is_owner(&erin));
+
+        // Both owners confirm it.
+        let team = state.team.clone();
+        let at = T0 + 10_000;
+        let proposal = teams::Proposal { team: team.clone(), act: teams::Act::Happened { event: mine[0].id.clone(), agreement: state.rules.hash.clone() }, by: me.clone(), at, open_until: None, note: None, using: None, rests_on: None };
+        let hash = proposal.hash();
+        // One of two: the page says how it stands.
+        assert_eq!((state.progress(&proposal.act, &[me.clone()]).have, state.progress(&proposal.act, &[me.clone()]).needed), (1, 2));
+        let signatures = [1u8, 2].iter().map(|seed| sign(*seed, &teams::sign_text(&team, &hash, &did(*seed), at + 1), at + 1)).collect();
+        let placed = sign(1, &teams::place_text(&team, &hash, &state.head, 1, &me, at + 2), at + 2);
+        let entry = teams::Entry { proposal, signatures, previous: state.head.clone(), number: 1, placed };
+        let read = teams::read(&document, &signed, &[entry], &[], &none, &|_| None).expect("the history reads");
+        assert_eq!(read.applied.len(), 1, "{:?}", read.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+        let after = later_out(&read.state, &erin);
+        assert_eq!((after[0].state, after[0].can_confirm.len(), after[0].i_can_confirm), ("in_force", 0, false));
+        assert!(read.state.is_owner(&erin), "everyone runs it now");
+        let history = history_out(&read);
+        assert_eq!((history[0].act, history[0].brought.as_deref()), ("happened", Some("Once every holder of the role owner confirms that the cooperative is registered, everyone in the team runs it together.")));
     }
 
     #[test]

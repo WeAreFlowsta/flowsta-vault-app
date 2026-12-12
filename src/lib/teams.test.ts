@@ -25,6 +25,8 @@ import {
   untilText,
   pastLine,
   roleChoices,
+  laterLine,
+  type Later,
   type Past,
   type Starting,
   type Held,
@@ -40,7 +42,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], is_a: null, history: [], ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], is_a: null, history: [], later: [], ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");
@@ -101,7 +103,7 @@ test("someone who cannot pause reads who can, by name", () => {
 });
 
 test("the list says what waits for the person first", () => {
-  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [] };
+  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [], stage: null };
   assert.equal(teamLine(team({})), "3 members");
   assert.equal(teamLine(team({ members: [ME] })), "1 member");
   assert.equal(teamLine(team({ changes: [change] })), "1 change waits for you");
@@ -150,7 +152,7 @@ test("leaving is said as the agreement states it, and promises nothing a Vault c
 });
 
 test("the history says who each change was about, who made it and who else signed", () => {
-  const past = (over: Partial<Past>): Past => ({ number: 1, act: "add", by: ME, at: 0, about: SAM, roles: ["member"], tool: null, signed_by: [ME, SAM], note: null, ...over });
+  const past = (over: Partial<Past>): Past => ({ number: 1, act: "add", by: ME, at: 0, about: SAM, roles: ["member"], tool: null, signed_by: [ME, SAM], note: null, brought: null, ...over });
   assert.equal(pastWord("add"), "Joined");
   assert.equal(pastLine(past({}), ME, known), "@sam, member · Invited by You");
   assert.equal(pastLine(past({ act: "remove", roles: [], by: SAM, about: DANA, signed_by: [SAM, ME] }), ME, known), `${nameOf(DANA, ME, known)} · By @sam · Also signed by You`);
@@ -187,7 +189,7 @@ test("an AI's end date reads as a date, and says so once it has passed", () => {
 test("a team a person is no longer in says how that came about, and what they keep", () => {
   const at = Date.UTC(2027, 2, 12, 12);
   const day = new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
-  const past = (over: Partial<Past>): Past => ({ number: 4, act: "remove", by: SAM, at, about: ME, roles: [], tool: null, signed_by: [SAM], note: null, ...over });
+  const past = (over: Partial<Past>): Past => ({ number: 4, act: "remove", by: SAM, at, about: ME, roles: [], tool: null, signed_by: [SAM], note: null, brought: null, ...over });
   assert.equal(pastTeamLine(team({ history: [past({})] }), known), "", "still in the team as this Vault reads it");
   const removed = team({ in_team: false, history: [past({}), past({ number: 2, act: "remove", about: DANA })] });
   assert.equal(pastTeamLine(removed, known), `You were removed from Acme on ${day} by @sam.`);
@@ -237,4 +239,28 @@ test("several owners, the team's own names for its roles, and its own word for w
   assert.equal(setupSentences({ ...board, kind: "equals" }, people)[0], "It calls itself a cooperative. That is a name: it changes no rule.");
   assert.deepEqual([roleNameOf(null, "owner"), roleNameOf("  ", "owner"), roleNameOf("Board  Member", "owner")], ["owner", "owner", "board_member"]);
   assert.ok(IS_A_OFFERED.includes("an organisation") && IS_A_OFFERED.includes("an organization"));
+});
+
+test("what changes later says where it stands, and who can confirm it", () => {
+  const later = (over: Partial<Later>): Later => ({ id: "everyone_runs_it", says: "Once every holder of the role owner confirms that the cooperative is registered, everyone in the team runs it together.", when: "confirmed", from: null, people: null, by: { every_person: false, roles: ["owner"], people: [] }, needed: null, state: "to_come", can_confirm: [ME, SAM], i_can_confirm: true, ...over });
+  // Someone who can confirm it has the button, and no line beside it.
+  assert.equal(laterLine(later({}), ME, known), "");
+  assert.equal(laterLine(later({ i_can_confirm: false, can_confirm: [SAM] }), ME, known), "@sam can confirm it.");
+  assert.equal(laterLine(later({ i_can_confirm: false, can_confirm: [] }), ME, known), "Nobody in the team can confirm this right now.");
+  assert.equal(laterLine(later({ when: "people", people: 5, by: null }), ME, known), "It happens by itself, with the change that brings the team to that size.");
+  assert.match(laterLine(later({ when: "date", from: Date.UTC(2027, 2, 3, 12), by: null }), ME, known), /^From .*2027\.$/);
+  assert.equal(laterLine(later({ state: "in_force" }), ME, known), "In force now.");
+  assert.equal(laterLine(later({ state: "came" }), ME, known), "Came into force earlier.");
+  assert.match(laterLine(later({ state: "passed_over" }), ME, known), /no longer comes/);
+  // In the history: the change that confirmed it, and a change that brought one by itself.
+  const past = (over: Partial<Past>): Past => ({ number: 2, act: "happened", by: ME, at: 0, about: null, roles: [], tool: null, signed_by: [ME, SAM], note: null, brought: "Once the team has 3 people, everyone in the team runs it together.", ...over });
+  assert.equal(pastWord("happened"), "A later part of the agreement came into force");
+  assert.equal(pastLine(past({}), ME, known), "Once the team has 3 people, everyone in the team runs it together. · By You · Also signed by @sam");
+  assert.equal(pastLine(past({ act: "add", about: SAM, roles: ["member"] }), ME, known), "@sam, member · Invited by You · With it: Once the team has 3 people, everyone in the team runs it together.");
+  assert.equal(changeWord("happened"), "Confirm that this has happened");
+  // At setup: the sentence a person reads before they sign.
+  const people = [{ did: SAM, name: "@sam" }];
+  assert.ok(!setupSentences(SETUP_FILLED, people).some((sentence) => sentence.includes("runs it together")));
+  assert.ok(setupSentences({ ...SETUP_FILLED, later: { when: "people", people: 5, what: null } }, people).includes("Once the team has 5 people, everyone in the team runs it together. Nobody signs again for that."));
+  assert.ok(setupSentences({ ...SETUP_FILLED, later: { when: "confirmed", people: null, what: " the cooperative is registered. " } }, people).includes("Once every owner confirms that the cooperative is registered, everyone in the team runs it together. Nobody signs again for that."));
 });

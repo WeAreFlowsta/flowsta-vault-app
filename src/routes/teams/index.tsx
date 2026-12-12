@@ -22,6 +22,7 @@ import {
 } from "~/lib/agreements";
 import {
   changeWord,
+  laterLine,
   pastLine,
   pastWord,
   roleChoices,
@@ -159,6 +160,21 @@ export default component$(() => {
               line: "It takes effect once the team's history has it.",
             };
       }),
+  );
+  const confirm = $((team: string, event: string) =>
+    act(`stage:${event}`, async () => {
+      const placed = await invoke<boolean>("team_stage_happened", {
+        team,
+        event,
+      });
+      void invoke("agreements_deliver_now").catch(() => {});
+      return placed
+        ? { title: "Confirmed, and it is in force", line: "" }
+        : {
+            title: "Confirmed",
+            line: "It waits for the others who confirm it.",
+          };
+    }),
   );
   const sign = $((team: string, proposal: string) =>
     act(`sign:${proposal}`, async () => {
@@ -305,6 +321,9 @@ export default component$(() => {
                         <span class="text-[15px] font-bold text-fg">
                           {changeWord(change.act)}
                         </span>
+                        {change.stage && (
+                          <span class="text-sm text-fg">{change.stage}</span>
+                        )}
                         <span class="text-[13px] text-fg-2">
                           Proposed by {name(change.by)} · {change.have} of{" "}
                           {change.needed} signed
@@ -580,6 +599,53 @@ export default component$(() => {
           </Card>
         )}
 
+        {team.later.length > 0 && (
+          <Card data-testid="team-later">
+            <details open={team.later.some((later) => later.i_can_confirm)}>
+              <summary class="v-focus cursor-pointer list-none rounded-xl">
+                <SectionLabel>What changes later</SectionLabel>
+              </summary>
+              <div class="mt-3 flex flex-col gap-2.5">
+                {team.later.map((later) => {
+                  const [event, line] = [
+                    later.id,
+                    laterLine(later, me, known.value),
+                  ];
+                  // One already on its way is signed where the changes wait.
+                  const asked = team.changes.some(
+                    (change) =>
+                      change.act === "happened" && change.stage === later.says,
+                  );
+                  return (
+                    <Inset key={later.id} data-testid="team-later-row">
+                      <div class="flex flex-wrap items-center justify-between gap-4">
+                        <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span class="text-sm text-fg">{later.says}</span>
+                          {line && (
+                            <span class="text-[13px] text-fg-2">{line}</span>
+                          )}
+                        </div>
+                        {later.i_can_confirm && !asked && (
+                          <Button
+                            kind="primary"
+                            disabled={busy.value !== null}
+                            data-testid="team-later-confirm"
+                            onClick$={() => confirm(teamId, event)}
+                          >
+                            {busy.value === `stage:${later.id}`
+                              ? "Confirming…"
+                              : "Confirm it has happened"}
+                          </Button>
+                        )}
+                      </div>
+                    </Inset>
+                  );
+                })}
+              </div>
+            </details>
+          </Card>
+        )}
+
         {team.keeping && pastTeamLine(team, known.value) && (
           <Card data-testid="team-kept">
             <SectionLabel>What you keep</SectionLabel>
@@ -692,6 +758,9 @@ export default component$(() => {
                     <span class="text-[15px] font-bold text-fg">
                       {changeWord(change.act)}
                     </span>
+                    {change.stage && (
+                      <span class="text-sm text-fg">{change.stage}</span>
+                    )}
                     <span class="text-[13px] text-fg-2">
                       Proposed by {name(change.by)} · {change.have} of{" "}
                       {change.needed} signed
@@ -833,6 +902,9 @@ export default component$(() => {
                           {[
                             ...leavingSentences(invite.keeping, "you"),
                             ...endingSentences(invite.keeping),
+                            ...invite.later
+                              .filter((later) => later.state === "to_come")
+                              .map((later) => `Later: ${later.says}`),
                           ].map((sentence) => (
                             <span key={sentence} class="text-[13px] text-fg-2">
                               {sentence}
