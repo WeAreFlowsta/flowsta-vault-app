@@ -5,11 +5,40 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
 import { shortDid, type Person } from "~/lib/agreements";
+import { SETUP_FILLED, setupSentences, type Setup } from "~/lib/teams";
+
+const PICK =
+  "v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg";
+
+/** One answer of the setup: a label and its choices. */
+const Pick = component$<{
+  label: string;
+  value: string;
+  choices: [string, string][];
+  testid: string;
+  onPick$: QRL<(value: string) => void>;
+}>(({ label, value, choices, testid, onPick$ }) => (
+  <label class="flex flex-col gap-1.5">
+    <span class="text-[13px] font-bold text-fg-2">{label}</span>
+    <select
+      class={PICK}
+      data-testid={testid}
+      onChange$={(_, el) => onPick$(el.value)}
+    >
+      {choices.map(([key, words]) => (
+        <option key={key} value={key} selected={key === value}>
+          {words}
+        </option>
+      ))}
+    </select>
+  </label>
+));
 
 /**
- * Start a team: a name and the people. Everyone in it is a member, under
- * the agreement every small team starts with. It is signed here and sent
- * to the others; the team exists once each of them has signed.
+ * Start a team: a name, the people, and how the team works. Each answer
+ * is filled in and says what it is; the choices are one step away. The
+ * agreement written from them is signed here and sent to the others; the
+ * team exists once each of them has signed.
  */
 export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
   ({ onDone$ }) => {
@@ -18,6 +47,10 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
     const people = useSignal<{ did: string; name: string }[]>([]);
     const busy = useSignal(false);
     const failed = useSignal<string | null>(null);
+    const setup = useSignal<Setup>(SETUP_FILLED);
+    const set = $((change: Partial<Setup>) => {
+      setup.value = { ...setup.value, ...change };
+    });
 
     // Adds whoever is typed, by username or identity. Gives false when nobody was added.
     const add = $(async (): Promise<boolean> => {
@@ -64,6 +97,15 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
           await invoke<string>("team_new", {
             title: title.value,
             people: people.value.map((person) => person.did),
+            setup: {
+              ...setup.value,
+              // Someone taken off the list is not who takes over.
+              successor: people.value.some(
+                (person) => person.did === setup.value.successor,
+              )
+                ? setup.value.successor
+                : null,
+            },
           });
           void invoke("agreements_deliver_now").catch(() => {});
           busy.value = false;
@@ -137,9 +179,98 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
             })}
           </div>
         )}
+        <details data-testid="team-new-setup">
+          <summary class="v-focus flex cursor-pointer list-none flex-col gap-1.5 rounded-xl">
+            <SectionLabel>How this team works</SectionLabel>
+            {setupSentences(setup.value, people.value).map((sentence) => (
+              <span key={sentence} class="text-sm text-fg">
+                {sentence}
+              </span>
+            ))}
+            <span class="text-[13px] font-bold text-fg-2">Change</span>
+          </summary>
+          <div class="mt-3 flex flex-col gap-3">
+            <Pick
+              label="Who runs it"
+              value={setup.value.kind}
+              testid="team-new-kind"
+              choices={[
+                ["owner", "You own it, the others are members"],
+                ["equals", "Everyone together, as equals"],
+              ]}
+              onPick$={(v) => set({ kind: v as Setup["kind"] })}
+            />
+            {setup.value.kind === "owner" && (
+              <>
+                <Pick
+                  label="Who can remove a member"
+                  value={setup.value.remove}
+                  testid="team-new-remove"
+                  choices={[
+                    ["any_owner", "Any owner"],
+                    ["every_owner", "Every owner together"],
+                  ]}
+                  onPick$={(v) => set({ remove: v as Setup["remove"] })}
+                />
+                <Pick
+                  label="What someone takes when they leave or are removed"
+                  value={setup.value.added}
+                  testid="team-new-added"
+                  choices={[
+                    ["team_keeps_and_copy", "A copy of what they added"],
+                    ["team_keeps", "Nothing: what they added is the team's"],
+                    [
+                      "goes_with_them",
+                      "What they added, and the team keeps none of it",
+                    ],
+                  ]}
+                  onPick$={(v) => set({ added: v as Setup["added"] })}
+                />
+                {people.value.length > 0 && (
+                  <Pick
+                    label="Who takes over if you cannot act"
+                    value={
+                      people.value.find(
+                        (person) => person.did === setup.value.successor,
+                      )?.did ?? people.value[0].did
+                    }
+                    testid="team-new-successor"
+                    choices={people.value.map(
+                      (person) => [person.did, person.name] as [string, string],
+                    )}
+                    onPick$={(v) => set({ successor: v })}
+                  />
+                )}
+                <Pick
+                  label="How long before they take over"
+                  value={String(setup.value.after_days)}
+                  testid="team-new-after"
+                  choices={[
+                    ["7", "7 days"],
+                    ["30", "30 days"],
+                    ["90", "90 days"],
+                  ]}
+                  onPick$={(v) =>
+                    set({ after_days: Number(v) as Setup["after_days"] })
+                  }
+                />
+                <Pick
+                  label="Who can pause an AI that is in the team"
+                  value={setup.value.pause}
+                  testid="team-new-pause"
+                  choices={[
+                    ["every_person", "Any person in the team"],
+                    ["owners", "Its owners"],
+                  ]}
+                  onPick$={(v) => set({ pause: v as Setup["pause"] })}
+                />
+              </>
+            )}
+          </div>
+        </details>
         <span class="text-[13px] text-fg-2">
-          Everyone is a member. You sign the team's agreement now and each of
-          them signs it in their own Vault. You can read it under Agreements.
+          You sign the team's agreement now and each of them signs it in their
+          own Vault. You can read it under Agreements.
         </span>
         <div class="flex flex-wrap justify-end gap-2.5">
           <Button

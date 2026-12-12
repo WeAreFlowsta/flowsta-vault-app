@@ -373,6 +373,47 @@ export function keptSentences(keeping: Keeping): string[] {
   ];
 }
 
+/** The answers on "How this team works" when a team is started. */
+export interface Setup {
+  kind: "owner" | "equals";
+  remove: "any_owner" | "every_owner";
+  added: Keeping["added"];
+  /** Who takes over when the owner cannot act; the first person named when null. */
+  successor: string | null;
+  after_days: 7 | 30 | 90;
+  pause: "every_person" | "owners";
+}
+
+/** How a team starts when nothing is changed. */
+export const SETUP_FILLED: Setup = { kind: "owner", remove: "any_owner", added: "team_keeps_and_copy", successor: null, after_days: 30, pause: "every_person" };
+
+/**
+ * The setup's answers as the sentences a person reads before they sign.
+ * `people` are the others in the team, in the order they were added.
+ */
+export function setupSentences(setup: Setup, people: { did: string; name: string }[]): string[] {
+  if (setup.kind === "equals") {
+    return [
+      "Everyone runs the team together, in one role.",
+      "Any member can invite someone. Two members together can remove a third.",
+      "Changing the agreement or ending the team takes every member.",
+      "Someone who leaves or is removed keeps a copy of what they added.",
+    ];
+  }
+  const takes = people.find((person) => person.did === setup.successor) ?? people[0];
+  return [
+    "You own the team. The others are members.",
+    setup.remove === "any_owner" ? "Any owner can remove a member." : "Removing a member takes every owner.",
+    setup.added === "team_keeps_and_copy"
+      ? "Someone who leaves or is removed keeps a copy of what they added."
+      : setup.added === "team_keeps"
+        ? "Someone who leaves or is removed has no rights any more to what they added."
+        : "Someone who leaves or is removed takes what they added with them.",
+    `If you cannot act, ${takes ? takes.name : "the first person you add"} takes over after ${setup.after_days} days.`,
+    setup.pause === "every_person" ? "Any person in the team can pause an AI that is in it." : "Only an owner can pause an AI that is in the team.",
+  ];
+}
+
 /** A team whose founding agreement is out for signatures. */
 export interface Starting {
   me: string;

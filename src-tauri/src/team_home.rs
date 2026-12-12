@@ -1643,7 +1643,72 @@ pub(crate) const MAX_STARTING: usize = 20;
 /// The founding agreement of a new team, as a draft: this identity and
 /// the people named, everyone a member, as the library's group agreement
 /// states it. Who made it and when are filled in when it is sent.
-pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String]) -> Result<Value, String> {
+/// The answers a person gives on "How this team works" when they start a
+/// team. Each is filled in on the page and changeable there.
+#[derive(serde::Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Setup {
+    /// "owner": the starter owns the team and the others are members.
+    /// "equals": one role held by everyone, with no setup.
+    pub kind: String,
+    /// Who removes a member: "any_owner" or "every_owner".
+    pub remove: String,
+    /// What becomes of what a leaver added, in the library's words.
+    pub added: String,
+    /// Who takes over when the owner cannot act: one of the people named.
+    /// The first of them when not said.
+    pub successor: Option<String>,
+    /// The wait before they do: 7, 30 or 90 days.
+    pub after_days: u32,
+    /// Who may pause an AI: "every_person" or "owners".
+    pub pause: String,
+}
+
+impl Setup {
+    /// A group with no setup: what a team started without answers is.
+    pub(crate) fn equals() -> Setup {
+        Setup { kind: "equals".into(), remove: "any_owner".into(), added: "team_keeps_and_copy".into(), successor: None, after_days: 30, pause: "every_person".into() }
+    }
+}
+
+/// The agreement of a team with an owner, written from the setup's
+/// answers: every sentence a person signs says what the rule beside it does.
+fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> Result<Value, String> {
+    let remove = match setup.remove.as_str() {
+        "any_owner" => (json!(1), "Any owner can remove a member."),
+        "every_owner" => (json!("all"), "Removing a member takes every owner."),
+        _ => return Err("Say who can remove a member: any owner, or every owner together.".into()),
+    };
+    let added = match setup.added.as_str() {
+        "team_keeps_and_copy" => "What someone added stays with the team when they leave or are removed, and they may keep and use a copy of it.",
+        "team_keeps" => "What someone added stays with the team when they leave or are removed, and they have no rights to it any more.",
+        "goes_with_them" => "What someone added goes with them when they leave or are removed. The team does not keep it.",
+        _ => return Err("Say what becomes of what someone added when they leave or are removed.".into()),
+    };
+    if ![7, 30, 90].contains(&setup.after_days) {
+        return Err("The wait before someone takes over for an owner is 7, 30 or 90 days.".into());
+    }
+    let successor = setup.successor.clone().or_else(|| people.first().cloned()).filter(|who| people.contains(who)).ok_or("The person who takes over when you cannot act is one of the people in the team.")?;
+    let pause = match setup.pause.as_str() {
+        "every_person" => (json!({ "ais": "every_person" }), "Any person in the team can pause an AI that is in it."),
+        "owners" => (json!({ "ais": { "roles": ["owner"] } }), "An owner can pause an AI that is in the team."),
+        _ => return Err("Say who can pause an AI: any person in the team, or its owners.".into()),
+    };
+    Ok(json!({
+        "format": "flowsta.agreement.v1",
+        "title": title,
+        "blocks": [
+            { "block": "parties", "roles": { "owner": [me], "member": people } },
+            { "block": "roles", "text": "Owners run the team: they invite and remove people, give roles, and can change this agreement or end the team. Members read and add to what the team shares.",
+              "custom": { "roles": { "owner": ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "read", "contribute"], "member": ["read", "contribute"] } } },
+            { "block": "who_may", "text": format!("Any owner can invite someone or give a role. {} Changing this agreement in any way, or ending the team, takes every owner. If an owner cannot act, the person this agreement names for it takes over after {} days. {}", remove.1, setup.after_days, pause.1),
+              "custom": { "needed": { "add_member": 1, "remove_member": remove.0, "give_role": 1, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": { "named": successor, "after_days": setup.after_days }, "pause": pause.0 } },
+            { "block": "keeping", "text": format!("{added} They keep whatever they had already received. If the team ends, everyone keeps what they have. Nothing is deleted after a set time."),
+              "custom": { "added": setup.added, "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
+        ]
+    }))
+}
+
+pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String], setup: &Setup) -> Result<Value, String> {
     let title = title.trim();
     if title.is_empty() {
         return Err("Give the team a name.".into());
@@ -1667,7 +1732,11 @@ pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String]) -> Result
         }
         everyone.push(person.clone());
     }
-    let mut document = teams::group_agreement(title, &everyone, "", "", &[]);
+    let mut document = match setup.kind.as_str() {
+        "owner" => owner_agreement(title, me, people, setup)?,
+        "equals" => teams::group_agreement(title, &everyone, "", "", &[]),
+        _ => return Err("Say how the team is run: with an owner, or by everyone together.".into()),
+    };
     if let Some(map) = document.as_object_mut() {
         for member in ["made_by", "made_at", "open_until"] {
             map.remove(member);
@@ -1680,9 +1749,9 @@ pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String]) -> Result
 /// and sent to the others. The team exists once each of them has signed.
 /// Gives the agreement's key.
 #[tauri::command]
-pub(crate) async fn team_new(title: String, people: Vec<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
+pub(crate) async fn team_new(title: String, people: Vec<String>, setup: Option<Setup>, state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
     let me = crate::agreements::me(state.inner()).ok_or("Unlock your Vault first.")?;
-    let draft = crate::agreements::keep_draft(state.inner(), new_team_draft(&title, &me, &people)?).await?;
+    let draft = crate::agreements::keep_draft(state.inner(), new_team_draft(&title, &me, &people, &setup.unwrap_or_else(Setup::equals))?).await?;
     match crate::agreements::make_final(state.inner(), &draft, true, None).await? {
         Ok(key) => Ok(key),
         Err(problems) => Err(format!("{} The team's agreement is kept as a draft in Agreements.", problems.iter().map(|problem| problem.says.as_str()).collect::<Vec<_>>().join(" "))),
@@ -2055,6 +2124,53 @@ mod tests {
     }
 
     #[test]
+    fn a_team_with_an_owner_is_written_from_the_setups_answers() {
+        let (me, dana, erin) = (did(1), did(2), did(3));
+        let people = [dana.clone(), erin.clone()];
+        let setup = Setup { kind: "owner".into(), ..Setup::equals() };
+        // As filled in: the starter owns it, any owner removes, a leaver keeps a copy,
+        // the first person named takes over after 30 days, any person pauses an AI.
+        let draft = new_team_draft("Acme", &me, &people, &setup).unwrap();
+        let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
+        assert!(agreement.before_signing().is_empty());
+        let (rules, founders) = teams::rules(&document).expect("a team's agreement");
+        assert_eq!(founders.iter().filter(|(_, roles)| roles.contains(&"owner".to_string())).map(|(who, _)| who.clone()).collect::<Vec<_>>(), vec![me.clone()]);
+        assert_eq!(founders.iter().filter(|(_, roles)| roles == &vec!["member".to_string()]).count(), 2);
+        assert_eq!(format!("{:?}", rules.needed(teams::May::RemoveMember)), "Some(Count(1))");
+        assert_eq!(rules.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::Named { who: dana.clone(), days: 30 });
+        assert_eq!(keeping(&rules), KeepingOut { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: None });
+        assert!(rules.may("member").iter().all(|may| matches!(may, teams::May::Read | teams::May::Contribute)));
+
+        // Each answer changed, and the words signed say the same as the rule beside them.
+        let other = Setup { kind: "owner".into(), remove: "every_owner".into(), added: "goes_with_them".into(), successor: Some(erin.clone()), after_days: 90, pause: "owners".into() };
+        let draft = new_team_draft("Acme", &me, &people, &other).unwrap();
+        let (document, _) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
+        let (rules, _) = teams::rules(&document).expect("a team's agreement");
+        assert_eq!(format!("{:?}", rules.needed(teams::May::RemoveMember)), "Some(All)");
+        assert_eq!(rules.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::Named { who: erin.clone(), days: 90 });
+        assert_eq!(keeping(&rules).added, "goes_with_them");
+        assert_eq!(who_out(&rules.pause.ais), WhoOut { every_person: false, roles: vec!["owner".into()], people: vec![] });
+        let text = document["blocks"].as_array().unwrap().iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join(" ");
+        for said in ["Removing a member takes every owner.", "takes over after 90 days", "An owner can pause an AI", "goes with them"] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+
+        // What the page can get wrong is said in words.
+        for (change, why) in [
+            (Setup { remove: "nobody".into(), ..setup.clone() }, "who can remove"),
+            (Setup { added: "burned".into(), ..setup.clone() }, "what becomes of"),
+            (Setup { after_days: 1, ..setup.clone() }, "7, 30 or 90"),
+            (Setup { successor: Some(did(9)), ..setup.clone() }, "one of the people in the team"),
+            (Setup { successor: Some(me.clone()), ..setup.clone() }, "one of the people in the team"),
+            (Setup { pause: "an_ai".into(), ..setup.clone() }, "who can pause"),
+            (Setup { kind: "empire".into(), ..setup.clone() }, "how the team is run"),
+        ] {
+            let said = new_team_draft("Acme", &me, &people, &change).unwrap_err();
+            assert!(said.contains(why), "{said}");
+        }
+    }
+
+    #[test]
     fn a_new_team_is_the_group_agreement_and_reads_as_starting_until_everyone_signed() {
         let (me, dana, erin) = (did(1), did(2), did(3));
         // What the page can get wrong is said in words.
@@ -2065,13 +2181,13 @@ mod tests {
             ("Acme", vec![dana.clone(), dana.clone()], "named twice"),
             ("Acme", vec!["did:flowsta:unobody".to_string()], "not a Flowsta identity"),
         ] {
-            let said = new_team_draft(title, &me, &people).unwrap_err();
+            let said = new_team_draft(title, &me, &people, &Setup::equals()).unwrap_err();
             assert!(said.contains(why), "{said}");
         }
-        assert!(new_team_draft("Acme", &me, &vec![dana.clone(); MAX_STARTING + 1]).is_err());
+        assert!(new_team_draft("Acme", &me, &vec![dana.clone(); MAX_STARTING + 1], &Setup::equals()).is_err());
 
         // The draft is made final as any agreement is, and is a team's founding agreement.
-        let draft = new_team_draft(" Acme ", &me, &[dana.clone(), erin.clone()]).unwrap();
+        let draft = new_team_draft(" Acme ", &me, &[dana.clone(), erin.clone()], &Setup::equals()).unwrap();
         assert!(draft.get("made_by").is_none() && draft.get("made_at").is_none());
         let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
         assert!(agreement.before_signing().is_empty());

@@ -16,6 +16,8 @@ import {
   leavingSentences,
   endingSentences,
   pastWord,
+  setupSentences,
+  SETUP_FILLED,
   pastTeamLine,
   keptSentences,
   untilText,
@@ -194,4 +196,25 @@ test("a team a person is no longer in says how that came about, and what they ke
   const strict = keptSentences({ added: "team_keeps", received: "no_rights", when_ended: "no_rights", keep_days: 90 }).join(" ");
   assert.ok(/no rights/.test(strict) && !/guarantee|legally|binding|deleted for ever/i.test(strict), strict);
   assert.equal(keptSentences({ added: "goes_with_them", received: "keep", when_ended: "keep", keep_days: null })[0], "What you added went with you. The team does not keep it.");
+});
+
+test("the setup reads as sentences, filled in and after each answer is changed", () => {
+  const people = [{ did: SAM, name: "@sam" }, { did: DANA, name: "Dana" }];
+  assert.deepEqual(setupSentences(SETUP_FILLED, people), [
+    "You own the team. The others are members.",
+    "Any owner can remove a member.",
+    "Someone who leaves or is removed keeps a copy of what they added.",
+    "If you cannot act, @sam takes over after 30 days.",
+    "Any person in the team can pause an AI that is in it.",
+  ]);
+  assert.equal(setupSentences(SETUP_FILLED, [])[3], "If you cannot act, the first person you add takes over after 30 days.");
+  assert.deepEqual(setupSentences({ kind: "owner", remove: "every_owner", added: "goes_with_them", successor: DANA, after_days: 90, pause: "owners" }, people).slice(1), [
+    "Removing a member takes every owner.",
+    "Someone who leaves or is removed takes what they added with them.",
+    "If you cannot act, Dana takes over after 90 days.",
+    "Only an owner can pause an AI that is in the team.",
+  ]);
+  assert.equal(setupSentences({ ...SETUP_FILLED, added: "team_keeps" }, people)[2], "Someone who leaves or is removed has no rights any more to what they added.");
+  assert.equal(setupSentences({ ...SETUP_FILLED, successor: "did:flowsta:ugone" }, people)[3], "If you cannot act, @sam takes over after 30 days.", "someone taken off the list is not who takes over");
+  assert.equal(setupSentences({ ...SETUP_FILLED, kind: "equals" }, people)[0], "Everyone runs the team together, in one role.");
 });
