@@ -1473,9 +1473,10 @@ fn who_out(who: &teams::WhoMayPause) -> WhoOut {
 }
 
 /// The view of a team for "How this team works", read for `me`.
-pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
-    let rules = &state.rules;
-    let people = |members: Vec<&teams::Member>| -> Vec<String> { members.into_iter().filter(|member| member.kind == teams::Kind::Person).map(|member| member.did.clone()).collect() };
+/// Each tool the agreement names, its parts in the agreement's words and
+/// how each role holds them. `holders` says who holds a role; `live` says
+/// who paused a tool and who can pause it now.
+fn tools_out(rules: &teams::Rules, me: &str, holders: &dyn Fn(&String) -> Vec<String>, live: &dyn Fn(&str, &String) -> (Option<String>, Vec<String>)) -> Vec<ToolOut> {
     let mut powers: Vec<&String> = rules.app_powers.iter().flat_map(|(_, held)| held.iter()).collect();
     powers.sort();
     powers.dedup();
@@ -1515,7 +1516,7 @@ pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
                     HeldOut {
                         role: role.clone(),
                         open_to_ais: rules.open_to_an_ai(role),
-                        holders: state.members.iter().filter(|member| member.roles.contains(role)).map(|member| member.did.clone()).collect(),
+                        holders: holders(role),
                         how,
                         ask,
                         limits: rules.limits(role, power).and_then(|text| serde_json::from_str(text).ok()),
@@ -1526,11 +1527,11 @@ pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
         match tools.iter_mut().find(|out| out.tool == tool) {
             Some(out) => out.parts.push(part),
             None => {
-                let can_pause = people(state.may_pause_tool(tool));
+                let (paused_by, can_pause) = live(tool, power);
                 tools.push(ToolOut {
                     tool: tool.to_string(),
                     app: tool.split(':').nth(1).unwrap_or_default().to_string(),
-                    paused_by: state.tool_paused(power).map(|paused| paused.by.clone()),
+                    paused_by,
                     pause: rules.pause.for_tool(tool).map(who_out),
                     i_can_pause: can_pause.iter().any(|did| did == me),
                     can_pause,
@@ -1539,6 +1540,29 @@ pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
             }
         }
     }
+    tools
+}
+
+/// A team's agreement as it is written, before or apart from any history:
+/// for the page a person reads it on before they sign.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct WrittenOut {
+    pub tools: Vec<ToolOut>,
+    pub keeping: KeepingOut,
+    /// Who the agreement itself names as able to pause an AI.
+    pub pause_ais: WhoOut,
+}
+
+pub(crate) fn written(document: &Value) -> Option<WrittenOut> {
+    let (rules, founders) = teams::rules(document).ok()?;
+    let holders = |role: &String| founders.iter().filter(|(_, roles)| roles.contains(role)).map(|(did, _)| did.clone()).collect();
+    Some(WrittenOut { tools: tools_out(&rules, "", &holders, &|_, _| (None, Vec::new())), keeping: keeping(&rules), pause_ais: who_out(&rules.pause.ais) })
+}
+
+pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
+    let rules = &state.rules;
+    let people = |members: Vec<&teams::Member>| -> Vec<String> { members.into_iter().filter(|member| member.kind == teams::Kind::Person).map(|member| member.did.clone()).collect() };
+    let tools = tools_out(rules, me, &|role| state.members.iter().filter(|member| member.roles.contains(role)).map(|member| member.did.clone()).collect(), &|tool, power| (state.tool_paused(power).map(|paused| paused.by.clone()), people(state.may_pause_tool(tool))));
     let ais = state
         .members
         .iter()
@@ -2025,6 +2049,11 @@ mod tests {
         let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
         assert!(agreement.before_signing().is_empty());
         let (rules, founders) = teams::rules(&document).expect("a team's agreement");
+        // Before anyone signed, the reading page shows the same rules as written.
+        let as_written = written(&document).expect("a team's agreement reads as written");
+        assert_eq!(as_written.keeping, keeping(&rules));
+        assert!(as_written.tools.iter().all(|tool| tool.paused_by.is_none() && !tool.i_can_pause));
+        assert!(written(&json!({ "title": "Not a team" })).is_none());
         assert_eq!((rules.title.as_str(), founders.len()), ("Acme", 3));
 
         let record = |seed: u8, act: flowsta_agreements::Act| {

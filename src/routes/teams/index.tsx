@@ -14,6 +14,7 @@ import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
 import { NewTeam } from "~/components/teams/NewTeam";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
+import { PauseButton, ToolRow } from "~/components/teams/ToolRow";
 import {
   failureToShow,
   READ_AGAIN_MS,
@@ -24,8 +25,6 @@ import {
   pastLine,
   pastWord,
   roleChoices,
-  heldSentences,
-  heldShort,
   listed,
   nameOf,
   pauseLine,
@@ -40,7 +39,6 @@ import {
   type Starting,
   type Team,
   type TeamInvite,
-  type Tool,
 } from "~/lib/teams";
 
 /**
@@ -849,99 +847,6 @@ export default component$(() => {
     </div>
   );
 });
-
-/** Pause or Resume, for whoever may; for everyone else the line says who can. */
-const PauseButton = component$<{
-  id: string;
-  paused: boolean;
-  may: boolean;
-  busy: string | null;
-  onPause$: QRL<(resume: boolean) => void>;
-}>(({ id, paused, may, busy, onPause$ }) =>
-  may ? (
-    <Button
-      kind="secondary"
-      disabled={busy !== null}
-      data-testid={paused ? "team-resume" : "team-pause"}
-      onClick$={() => onPause$(paused)}
-    >
-      {busy === `pause:${id}` ? "One moment…" : paused ? "Resume" : "Pause"}
-    </Button>
-  ) : null,
-);
-
-const ToolRow = component$<{
-  tool: Tool;
-  line: string;
-  who: string;
-  busy: string | null;
-  onPause$: QRL<(resume: boolean) => void>;
-}>(({ tool, line, who, busy, onPause$ }) => (
-  <Inset data-testid="team-tool">
-    <div class="flex flex-col gap-3">
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <div class="flex min-w-0 flex-col gap-0.5">
-          <span class="text-[15px] font-bold text-fg">
-            {toolName(tool.tool)}
-          </span>
-          <span class="text-[13px] text-fg-2">
-            In {tool.app}
-            {line ? ` · ${line}` : ""}
-          </span>
-        </div>
-        <div class="flex items-center gap-3">
-          {tool.paused_by && <StateMark mark="off">Paused</StateMark>}
-          <PauseButton
-            id={tool.tool}
-            paused={tool.paused_by !== null}
-            may={tool.i_can_pause}
-            busy={busy}
-            onPause$={onPause$}
-          />
-        </div>
-      </div>
-      <div class="flex flex-col gap-2">
-        {tool.parts.map((part) => (
-          <details key={part.power} class="group" data-testid="team-tool-part">
-            <summary class="v-focus flex cursor-pointer list-none flex-col gap-0.5 rounded-xl">
-              <span class="text-sm text-fg">{part.says}</span>
-              {part.held.map((held) => (
-                <span key={held.role} class="text-[13px] text-fg-2">
-                  {held.role}: {heldShort(held)}
-                </span>
-              ))}
-            </summary>
-            <div class="mt-2 flex flex-col gap-2 border-l-2 border-inset-line pl-3">
-              {part.held.map((held) => (
-                <div key={held.role} class="flex flex-col gap-1">
-                  {heldSentences(held).map((sentence) => (
-                    <span key={sentence} class="text-[13px] text-fg-2">
-                      {sentence}
-                    </span>
-                  ))}
-                  {held.limits !== null && (
-                    <span class="text-[13px] text-fg-2">
-                      Limits the app keeps to, as signed:{" "}
-                      <span class="font-mono">
-                        {JSON.stringify(held.limits)}
-                      </span>
-                    </span>
-                  )}
-                </div>
-              ))}
-              {who && (
-                <span class="text-[13px] text-fg-2">
-                  {who} can pause this tool, and so can anyone who can say yes
-                  to an ask on it.
-                </span>
-              )}
-            </div>
-          </details>
-        ))}
-      </div>
-    </div>
-  </Inset>
-));
 
 const AiRow = component$<{
   ai: Ai;

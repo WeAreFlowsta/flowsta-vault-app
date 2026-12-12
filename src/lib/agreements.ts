@@ -3,6 +3,7 @@
  * and the few words each state is shown in.
  */
 import type { Mark } from "~/components/ui/StateMark";
+import type { Keeping, Tool, Who } from "./teams";
 
 export interface PartyRow {
   role: string;
@@ -104,6 +105,8 @@ export interface Detail {
   seen: string[];
   /** The document a draft's words were pulled in from. */
   brought_from: { name: string; sha256: string; left_out: string[] } | null;
+  /** When it is a team's agreement: its tools and what it says is kept. */
+  team: { tools: Tool[]; keeping: Keeping; pause_ais: Who } | null;
   /** Where its review stands, when it asks for one and is in force. */
   review: {
     asked_at: number | null;

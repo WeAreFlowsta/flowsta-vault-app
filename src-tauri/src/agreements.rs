@@ -953,6 +953,8 @@ pub struct Detail {
     pub review: Option<ReviewOut>,
     /// The document its words were pulled in from, while it is a draft.
     pub brought_from: Option<crate::words::BroughtFrom>,
+    /// When it is a team's agreement: its tools and what it says is kept.
+    pub team: Option<crate::team_home::WrittenOut>,
 }
 
 /// The review of an agreement, as its page shows it.
@@ -1094,7 +1096,7 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
         }
     }
     let review = review_out(&kept, me.as_deref(), now);
-    Ok(Some(Detail { row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: check_text(&text), seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
+    Ok(Some(Detail { team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: check_text(&text), seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
 }
 
 /// One signed record this identity made on an agreement, as the Signatures

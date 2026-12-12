@@ -4,7 +4,13 @@
  * blocks by the checker), and what the author wrote. Which of the two wins
  * comes first. Below them, what this person can do with it now.
  */
-import { $, component$, useSignal, useVisibleTask$, type QRL } from "@builder.io/qwik";
+import {
+  $,
+  component$,
+  useSignal,
+  useVisibleTask$,
+  type QRL,
+} from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
@@ -24,6 +30,8 @@ import {
   outLine,
 } from "~/lib/agreements";
 import { whatChanged } from "~/lib/versions";
+import { ToolRow } from "~/components/teams/ToolRow";
+import { endingSentences, leavingSentences, whoText } from "~/lib/teams";
 
 /** The states in which a new version can be suggested. */
 const SUGGEST_IN = ["waiting", "partly_signed", "in_force", "ending"];
@@ -230,11 +238,13 @@ export const Reading = component$<{
   const loadPlaces = $(async () => {
     if (row.state !== "draft") return;
     places.value = await invoke<
-      { email: string; role: string; state: string; without_waiting?: boolean }[]
-    >(
-      "agreement_email_places",
-      { key: row.key },
-    ).catch(() => []);
+      {
+        email: string;
+        role: string;
+        state: string;
+        without_waiting?: boolean;
+      }[]
+    >("agreement_email_places", { key: row.key }).catch(() => []);
   });
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(() => {
@@ -460,6 +470,41 @@ export const Reading = component$<{
         </Card>
       )}
 
+      {detail.team && (
+        <Card data-testid="agreement-team">
+          <SectionLabel>How this team works</SectionLabel>
+          {detail.team.tools.length > 0 && (
+            <div class="flex flex-col gap-2.5">
+              {detail.team.tools.map((tool) => (
+                <ToolRow
+                  key={tool.tool}
+                  tool={tool}
+                  line=""
+                  who={tool.pause ? whoText(tool.pause, "", []) : ""}
+                  busy={null}
+                  onPause$={$(() => {})}
+                />
+              ))}
+            </div>
+          )}
+          <details>
+            <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
+              If you leave or are removed
+            </summary>
+            <div class="mt-2 flex flex-col gap-2">
+              {[
+                ...leavingSentences(detail.team.keeping, "you"),
+                ...endingSentences(detail.team.keeping),
+              ].map((sentence) => (
+                <span key={sentence} class="text-[13px] text-fg-2">
+                  {sentence}
+                </span>
+              ))}
+            </div>
+          </details>
+        </Card>
+      )}
+
       {summary && (
         <Card data-testid="agreement-enforced">
           <SectionLabel>What the Vault enforces</SectionLabel>
@@ -640,7 +685,10 @@ export const Reading = component$<{
             </label>
           )}
           {noted.length === 1 && withoutWaiting.value && (
-            <p class="text-sm text-fg-2" data-testid="agreement-without-waiting-says">
+            <p
+              class="text-sm text-fg-2"
+              data-testid="agreement-without-waiting-says"
+            >
               Your Vault can be closed. The email holds the key, so anyone who
               can read that email could read this, Flowsta's mail service
               included.
