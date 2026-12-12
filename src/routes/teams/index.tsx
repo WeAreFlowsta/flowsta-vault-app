@@ -492,23 +492,55 @@ export default component$(() => {
             {(team.works?.ais ?? []).map((ai) => {
               const [aiId, aiName, aiUntil] = [ai.did, name(ai.did), ai.until];
               return (
-                <AiRow
-                  key={ai.did}
-                  ai={ai}
-                  name={aiName}
-                  answers={
-                    ai.answers_to
-                      ? name(ai.answers_to)
-                      : ai.answers_to_role
-                        ? `whoever holds the role ${ai.answers_to_role}`
-                        : ""
-                  }
-                  line={pauseLine(ai, me, known.value)}
-                  busy={busy.value}
-                  until={untilText(ai.until, Date.now())}
-                  onPause$={(resume) => pause(teamId, aiId, aiName, resume)}
-                  onRenew$={() => renew(teamId, aiId, aiName, aiUntil)}
-                />
+                <div key={ai.did} class="flex flex-col gap-2.5">
+                  <AiRow
+                    ai={ai}
+                    name={aiName}
+                    answers={
+                      ai.answers_to
+                        ? name(ai.answers_to)
+                        : ai.answers_to_role
+                          ? `whoever holds the role ${ai.answers_to_role}`
+                          : ""
+                    }
+                    line={pauseLine(ai, me, known.value)}
+                    busy={busy.value}
+                    until={untilText(ai.until, Date.now())}
+                    onPause$={(resume) => pause(teamId, aiId, aiName, resume)}
+                    onRenew$={() => renew(teamId, aiId, aiName, aiUntil)}
+                    canRemove={
+                      team.i_may.includes("remove_member") &&
+                      confirming.value !== `remove:${aiId}`
+                    }
+                    onRemoveOpen$={() => (confirming.value = `remove:${aiId}`)}
+                  />
+                  {confirming.value === `remove:${aiId}` && (
+                    <div
+                      class="flex flex-wrap items-center justify-end gap-2.5"
+                      data-testid="team-ai-remove-confirm"
+                    >
+                      <span class="text-[13px] text-fg-2">
+                        It stops acting for the team at once. Whoever answers
+                        for it is told.
+                      </span>
+                      <Button
+                        kind="secondary"
+                        disabled={busy.value !== null}
+                        onClick$={() => (confirming.value = null)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        kind="primary"
+                        disabled={busy.value !== null}
+                        data-testid="team-ai-remove"
+                        onClick$={() => change(teamId, "remove", aiId, aiName)}
+                      >
+                        Remove {aiName}
+                      </Button>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -876,44 +908,70 @@ const AiRow = component$<{
   busy: string | null;
   onPause$: QRL<(resume: boolean) => void>;
   onRenew$: QRL<() => void>;
-}>(({ ai, name, answers, line, until, busy, onPause$, onRenew$ }) => (
-  <Inset data-testid="team-ai">
-    <div class="flex flex-wrap items-center justify-between gap-4">
-      <div class="flex min-w-0 flex-col gap-0.5">
-        <span class="text-[15px] font-bold text-fg">{name}</span>
-        <span class="text-[13px] text-fg-2">
-          An AI{answers ? `, answering to ${answers}` : ""} · {listed(ai.roles)}
-          {line ? ` · ${line}` : ""}
-        </span>
-        {until && (
-          <span class="text-[13px] text-fg-2" data-testid="team-ai-until">
-            {until}
+  canRemove: boolean;
+  onRemoveOpen$: QRL<() => void>;
+}>(
+  ({
+    ai,
+    name,
+    answers,
+    line,
+    until,
+    busy,
+    onPause$,
+    onRenew$,
+    canRemove,
+    onRemoveOpen$,
+  }) => (
+    <Inset data-testid="team-ai">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div class="flex min-w-0 flex-col gap-0.5">
+          <span class="text-[15px] font-bold text-fg">{name}</span>
+          <span class="text-[13px] text-fg-2">
+            An AI{answers ? `, answering to ${answers}` : ""} ·{" "}
+            {listed(ai.roles)}
+            {line ? ` · ${line}` : ""}
           </span>
-        )}
+          {until && (
+            <span class="text-[13px] text-fg-2" data-testid="team-ai-until">
+              {until}
+            </span>
+          )}
+        </div>
+        <div class="flex items-center gap-3">
+          {ai.paused_by && <StateMark mark="off">Paused</StateMark>}
+          {ai.i_can_renew && ai.until !== null && (
+            <Button
+              kind="quiet"
+              disabled={busy !== null}
+              data-testid="team-ai-renew"
+              onClick$={() => onRenew$()}
+            >
+              {busy === `renew:${ai.did}` ? "One moment…" : "Renew for 90 days"}
+            </Button>
+          )}
+          {canRemove && (
+            <Button
+              kind="quiet"
+              disabled={busy !== null}
+              data-testid="team-ai-remove-open"
+              onClick$={() => onRemoveOpen$()}
+            >
+              Remove
+            </Button>
+          )}
+          <PauseButton
+            id={ai.did}
+            paused={ai.paused_by !== null}
+            may={ai.i_can_pause}
+            busy={busy}
+            onPause$={onPause$}
+          />
+        </div>
       </div>
-      <div class="flex items-center gap-3">
-        {ai.paused_by && <StateMark mark="off">Paused</StateMark>}
-        {ai.i_can_renew && ai.until !== null && (
-          <Button
-            kind="quiet"
-            disabled={busy !== null}
-            data-testid="team-ai-renew"
-            onClick$={() => onRenew$()}
-          >
-            {busy === `renew:${ai.did}` ? "One moment…" : "Renew for 90 days"}
-          </Button>
-        )}
-        <PauseButton
-          id={ai.did}
-          paused={ai.paused_by !== null}
-          may={ai.i_can_pause}
-          busy={busy}
-          onPause$={onPause$}
-        />
-      </div>
-    </div>
-  </Inset>
-));
+    </Inset>
+  ),
+);
 
 export const head: DocumentHead = {
   title: "Teams - Flowsta Vault",
