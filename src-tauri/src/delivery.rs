@@ -626,10 +626,18 @@ pub async fn blocked_identities(state: State<'_, Arc<AppState>>) -> Result<Vec<B
 #[tauri::command]
 pub async fn agreement_block_sender(key: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let Some((kept, action_hash, _)) = agreements::find(&state, &key).await? else { return Ok(()) };
-    if !kept.request {
+    // A later use of an emailed invite reads as made by this identity:
+    // whoever opened the link is the one to block.
+    let me = agreements::me(&state).unwrap_or_default();
+    let held = agreements::all(&state).await?;
+    let second_use = agreements::second_use_at(&kept, &held.iter().map(|(kept, _, _)| kept).collect::<Vec<_>>()).is_some();
+    if !kept.request && !second_use {
         return Err("Only a request from someone you have never dealt with can be blocked here.".into());
     }
-    let maker = kept.document.get("made_by").and_then(Value::as_str).ok_or("This agreement does not say who made it.")?.to_string();
+    let maker = match second_use {
+        true => agreements::other_person(&kept.document, &me).ok_or("This agreement names nobody else.")?,
+        false => kept.document.get("made_by").and_then(Value::as_str).ok_or("This agreement does not say who made it.")?.to_string(),
+    };
     if !blocked(&state).await?.iter().any(|(did, _)| *did == maker) {
         let now = agreements::now_ms();
         crate::sealed::sealed_store_spec(

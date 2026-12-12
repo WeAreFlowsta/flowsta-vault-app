@@ -373,7 +373,9 @@ export default component$(() => {
             </p>
           )}
           {brought.value.proof.look_again && !looking.value && (
-            <p class="mt-2">Open the file again in a while to look once more.</p>
+            <p class="mt-2">
+              Open the file again in a while to look once more.
+            </p>
           )}
           <p class="mt-2 text-[13px] text-fg-2">
             Checked on this device. Nothing from the file was kept.
@@ -487,6 +489,9 @@ const Row = component$<{
                 : row.written_by_program
                   ? " · written by a program"
                   : ""}
+              {row.second_use_at !== null
+                ? " · a second use of an invite you emailed"
+                : ""}
             </span>
           </div>
           <StateMark mark={state.mark}>{state.label}</StateMark>

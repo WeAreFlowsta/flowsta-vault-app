@@ -39,6 +39,8 @@ export interface AgreementRow {
   waiting_for_me: boolean;
   /** From an identity this person has never dealt with. */
   request: boolean;
+  /** Set when an emailed invite that already made an agreement made this one too: when. */
+  second_use_at: number | null;
   /** The hash of the version this one replaces. */
   replaces: string | null;
   /** The key of a newer version this identity holds. */

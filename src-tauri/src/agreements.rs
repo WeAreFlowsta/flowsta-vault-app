@@ -173,6 +173,9 @@ pub struct Row {
     pub waiting_for_me: bool,
     /// From an identity this person has never dealt with.
     pub request: bool,
+    /// Set when an emailed invite that already made an agreement was used
+    /// again to make this one: when this one was made.
+    pub second_use_at: Option<u64>,
     /// The hash of the version this one replaces, if it is a new version.
     pub replaces: Option<String>,
     /// The key of a newer version this identity holds, if there is one.
@@ -358,6 +361,47 @@ fn state_name(state: format::State) -> &'static str {
     }
 }
 
+/// The key of an emailed invite and the time, when this agreement's
+/// "made" record was signed with one: the sender's Vault did not write it,
+/// whoever opened the invite's link did, under the sender's certificate.
+fn made_with_invite(kept: &Kept) -> Option<(String, u64)> {
+    let made = kept.signed.iter().find(|record| record.get("act").and_then(Value::as_str) == Some("made") && record.get("certificate").is_some_and(|certificate| !certificate.is_null()))?;
+    Some((made.get("device_key").filter(|key| !key.is_null())?.to_string(), made.get("at").and_then(Value::as_u64)?))
+}
+
+/// When an emailed invite made more than one agreement (its link was
+/// opened by more than one person, or twice): for every one after the
+/// first, when it was made. The first is the one made earliest; two made
+/// in the same millisecond are told apart by their keys, so every device
+/// names the same one.
+pub(crate) fn second_use_at(kept: &Kept, held: &[&Kept]) -> Option<u64> {
+    if kept.draft {
+        return None;
+    }
+    let (invite, at) = made_with_invite(kept)?;
+    held.iter()
+        .filter(|other| !other.draft && other.key != kept.key)
+        .filter_map(|other| made_with_invite(other).filter(|(key, _)| *key == invite).map(|(_, other_at)| (other_at, other.key.as_str())))
+        .any(|first| first < (at, kept.key.as_str()))
+        .then_some(at)
+}
+
+/// The one person an agreement names beside `me`, when there is exactly one.
+pub(crate) fn other_person(document: &Value, me: &str) -> Option<String> {
+    let agreement = format::check(document).ok()?;
+    let mut others: Vec<String> = agreement.parties().into_iter().filter_map(|party| if let format::Party::Person(did) = party { Some(did.clone()) } else { None }).filter(|did| did != me).collect();
+    others.sort();
+    others.dedup();
+    (others.len() == 1).then(|| others.remove(0))
+}
+
+/// Marks each row that is a later use of an emailed invite.
+fn mark_second_uses(rows: &mut [Row], held: &[&Kept]) {
+    for row in rows.iter_mut() {
+        row.second_use_at = held.iter().find(|kept| kept.key == row.key).and_then(|kept| second_use_at(kept, held));
+    }
+}
+
 /// The row of one kept agreement, for the identity `me` at the time `now`.
 pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> Row {
     let untitled = || kept.document.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).unwrap_or("Untitled").chars().take(200).collect::<String>();
@@ -372,6 +416,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 parties: Vec::new(),
                 waiting_for_me: false,
                 request: false,
+                second_use_at: None,
                 replaces: None,
                 newer: None,
                 made_by_me: kept.came == Came::Here,
@@ -432,6 +477,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
         state: if kept.draft { "draft" } else { state_name(standing.state) },
         waiting_for_me: !kept.draft && open && parties.iter().any(|p| p.is_me && p.state == "waiting"),
         request: kept.request,
+        second_use_at: None,
         replaces: agreement.replaces.clone(),
         newer: None,
         made_by_me: kept.came == Came::Here || (me.is_some() && agreement.made_by.as_deref() == me),
@@ -921,7 +967,9 @@ pub(crate) fn name_parties(rows: &mut [Row], found: &std::collections::HashMap<S
 #[tauri::command]
 pub async fn agreements_list(state: State<'_, Arc<AppState>>) -> Result<Vec<Row>, String> {
     let (me, now) = (me(&state), now_ms());
-    let mut rows: Vec<Row> = all(&state).await?.iter().map(|(kept, _, updated_at)| row(kept, *updated_at, me.as_deref(), now)).collect();
+    let held = all(&state).await?;
+    let mut rows: Vec<Row> = held.iter().map(|(kept, _, updated_at)| row(kept, *updated_at, me.as_deref(), now)).collect();
+    mark_second_uses(&mut rows, &held.iter().map(|(kept, _, _)| kept).collect::<Vec<_>>());
     link_versions(&mut rows);
     name_parties(&mut rows, &crate::delivery::found_names(&state.identity_root()));
     // Every version of one agreement is one row: the newest this identity holds.
@@ -1077,6 +1125,7 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
     let (me, now) = (me(&state), now_ms());
     let held = all(&state).await?;
     let mut rows: Vec<Row> = held.iter().map(|(kept, _, updated_at)| row(kept, *updated_at, me.as_deref(), now)).collect();
+    mark_second_uses(&mut rows, &held.iter().map(|(kept, _, _)| kept).collect::<Vec<_>>());
     link_versions(&mut rows);
     name_parties(&mut rows, &crate::delivery::found_names(&state.identity_root()));
     let Some(this) = rows.into_iter().find(|row| row.key == kept.key) else { return Ok(None) };
@@ -1799,6 +1848,32 @@ mod tests {
         let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
+    }
+
+    #[test]
+    fn an_invite_that_made_two_agreements_marks_every_one_after_the_first() {
+        let kept = |key: &str, invite: Option<&str>, at: u64, draft: bool| {
+            let mut made = json!({ "act": "made", "at": at });
+            if let Some(invite) = invite {
+                made["device_key"] = json!(invite);
+                made["certificate"] = json!({ "by": "the sender" });
+            }
+            Kept { key: key.into(), draft, document: document(), signed: vec![made, json!({ "act": "sign", "at": at + 1 })], came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None }
+        };
+        let (first, second, third) = (kept("bb", Some("invite-1"), NOW, false), kept("aa", Some("invite-1"), NOW + 5000, false), kept("cc", Some("invite-1"), NOW + 9000, false));
+        let (other_invite, own, draft) = (kept("dd", Some("invite-2"), NOW + 1, false), kept("ee", None, NOW + 2, false), kept("ff", Some("invite-1"), NOW - 1, true));
+        let held = [&first, &second, &third, &other_invite, &own, &draft];
+        assert_eq!(second_use_at(&first, &held), None, "the first to be made is the agreement");
+        assert_eq!(second_use_at(&second, &held), Some(NOW + 5000));
+        assert_eq!(second_use_at(&third, &held), Some(NOW + 9000));
+        assert_eq!(second_use_at(&other_invite, &held), None, "another invite's is its own first");
+        assert_eq!(second_use_at(&own, &held), None, "one this Vault made itself was made by no invite");
+        assert_eq!(second_use_at(&draft, &held), None);
+        // Made in the same millisecond: every device names the same one as first.
+        let (x, y) = (kept("aa", Some("invite-3"), NOW, false), kept("bb", Some("invite-3"), NOW, false));
+        assert_eq!((second_use_at(&x, &[&x, &y]), second_use_at(&y, &[&x, &y])), (None, Some(NOW)));
+        // Alone, nothing is a second use.
+        assert_eq!(second_use_at(&second, &[&second]), None);
     }
 
     #[test]

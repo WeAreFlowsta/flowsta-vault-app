@@ -380,6 +380,44 @@ export const Reading = component$<{
         </Card>
       )}
 
+      {row.second_use_at !== null && (
+        <Alert
+          tone="warn"
+          title="This invite was used a second time"
+          data-testid="agreement-second-use"
+        >
+          On{" "}
+          {new Date(row.second_use_at).toLocaleDateString(undefined, {
+            day: "numeric",
+            month: "long",
+            year: "numeric",
+          })}{" "}
+          the link you emailed was opened again, by someone else. It already
+          made an agreement with the first person who opened it. You have signed
+          nothing with this one.
+          <div class="mt-3 flex flex-wrap justify-end gap-2.5">
+            <Button
+              kind="secondary"
+              disabled={busy.value}
+              data-testid="agreement-second-use-block"
+              onClick$={block}
+            >
+              Block this identity
+            </Button>
+            {open && row.made_by_me && (
+              <Button
+                kind="primary"
+                disabled={busy.value}
+                data-testid="agreement-second-use-withdraw"
+                onClick$={() => act("withdraw")}
+              >
+                Withdraw it
+              </Button>
+            )}
+          </div>
+        </Alert>
+      )}
+
       {row.request && (
         <Alert
           tone="info"
