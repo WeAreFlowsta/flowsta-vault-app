@@ -1502,6 +1502,113 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
     Ok(out)
 }
 
+/// The most people a team is started with from the page. More join by invite.
+pub(crate) const MAX_STARTING: usize = 20;
+
+/// The founding agreement of a new team, as a draft: this identity and
+/// the people named, everyone a member, as the library's group agreement
+/// states it. Who made it and when are filled in when it is sent.
+pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String]) -> Result<Value, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("Give the team a name.".into());
+    }
+    if title.chars().count() > flowsta_agreements::MAX_TITLE {
+        return Err(format!("A team's name is {} characters at most.", flowsta_agreements::MAX_TITLE));
+    }
+    if people.is_empty() {
+        return Err("Name at least one other person. A team starts with two or more.".into());
+    }
+    if people.len() > MAX_STARTING {
+        return Err(format!("Start with {MAX_STARTING} people at most. Others can be invited once the team exists."));
+    }
+    let mut everyone = vec![me.to_string()];
+    for person in people {
+        if flowsta_agreements::did_key(person).is_none() {
+            return Err("One of the people named is not a Flowsta identity.".into());
+        }
+        if everyone.contains(person) {
+            return Err(if person == me { "You are in the team already. Name the others.".into() } else { "Someone is named twice.".into() });
+        }
+        everyone.push(person.clone());
+    }
+    let mut document = teams::group_agreement(title, &everyone, "", "", &[]);
+    if let Some(map) = document.as_object_mut() {
+        for member in ["made_by", "made_at", "open_until"] {
+            map.remove(member);
+        }
+    }
+    Ok(document)
+}
+
+/// Starts a team: its founding agreement is made, signed by this identity
+/// and sent to the others. The team exists once each of them has signed.
+/// Gives the agreement's key.
+#[tauri::command]
+pub(crate) async fn team_new(title: String, people: Vec<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
+    let me = crate::agreements::me(state.inner()).ok_or("Unlock your Vault first.")?;
+    let draft = crate::agreements::keep_draft(state.inner(), new_team_draft(&title, &me, &people)?).await?;
+    match crate::agreements::make_final(state.inner(), &draft, true, None).await? {
+        Ok(key) => Ok(key),
+        Err(problems) => Err(format!("{} The team's agreement is kept as a draft in Agreements.", problems.iter().map(|problem| problem.says.as_str()).collect::<Vec<_>>().join(" "))),
+    }
+}
+
+/// A team whose founding agreement is out for signatures.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct StartingOut {
+    /// The identity reading it.
+    pub me: String,
+    /// The agreement's key: the team's id once it exists.
+    pub key: String,
+    pub title: String,
+    pub made_by: Option<String>,
+    pub signed: Vec<String>,
+    pub waiting_for: Vec<String>,
+    pub declined: Vec<String>,
+    /// "waiting" while it can still be signed; "declined", "expired" or "withdrawn" when it cannot start as it is.
+    pub state: &'static str,
+}
+
+/// What a sent agreement says about a team being started, when it is a
+/// team's founding agreement that is not complete yet.
+pub(crate) fn starting_of(document: &Value, signed: &[Value], now: u64) -> Option<StartingOut> {
+    let (rules, _) = teams::rules(document).ok()?;
+    let agreement = flowsta_agreements::check(document).ok()?;
+    if agreement.replaces.is_some() {
+        return None;
+    }
+    let checked: Vec<flowsta_agreements::Checked> = signed.iter().filter_map(|record| flowsta_agreements::check_signed(&agreement, record, &flowsta_certificates::NoRecords).ok()).collect();
+    let standing = flowsta_agreements::standing(&agreement, &checked, now, &|_, _, _| None);
+    let state = match standing.state {
+        flowsta_agreements::State::Waiting | flowsta_agreements::State::PartlySigned => "waiting",
+        flowsta_agreements::State::Declined => "declined",
+        flowsta_agreements::State::Expired => "expired",
+        flowsta_agreements::State::Withdrawn => "withdrawn",
+        _ => return None,
+    };
+    let people = |wanted: &dyn Fn(&flowsta_agreements::PartyState) -> bool| -> Vec<String> {
+        standing.parties.iter().filter(|(_, state)| wanted(state)).filter_map(|(party, _)| if let flowsta_agreements::Party::Person(did) = party { Some(did.clone()) } else { None }).collect()
+    };
+    Some(StartingOut {
+        me: String::new(),
+        key: agreement.hash.clone(),
+        title: rules.title,
+        made_by: agreement.made_by.clone(),
+        signed: people(&|state| matches!(state, flowsta_agreements::PartyState::Signed(_))),
+        waiting_for: people(&|state| matches!(state, flowsta_agreements::PartyState::Waiting)),
+        declined: people(&|state| matches!(state, flowsta_agreements::PartyState::Declined(_))),
+        state,
+    })
+}
+
+/// The teams being started that this identity is part of.
+#[tauri::command]
+pub(crate) async fn teams_starting(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<StartingOut>, String> {
+    let (now, me) = (crate::agreements::now_ms(), crate::agreements::me(state.inner()).unwrap_or_default());
+    Ok(crate::agreements::all(state.inner()).await?.into_iter().filter(|(kept, _, _)| !kept.draft).filter_map(|(kept, _, _)| starting_of(&kept.document, &kept.signed, now)).map(|starting| StartingOut { me: me.clone(), ..starting }).collect())
+}
+
 /// The teams this identity holds, for the Teams page.
 #[tauri::command]
 pub(crate) async fn teams_list(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<TeamOut>, String> {
@@ -1734,6 +1841,53 @@ mod tests {
         assert_eq!(record.applied.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
         let paused = works(&record.state, &did(3));
         assert_eq!((paused.tools[1].paused_by.clone(), paused.tools[0].paused_by.clone()), (Some(did(2)), None));
+    }
+
+    #[test]
+    fn a_new_team_is_the_group_agreement_and_reads_as_starting_until_everyone_signed() {
+        let (me, dana, erin) = (did(1), did(2), did(3));
+        // What the page can get wrong is said in words.
+        for (title, people, why) in [
+            ("  ", vec![dana.clone()], "Give the team a name."),
+            ("Acme", vec![], "Name at least one other person"),
+            ("Acme", vec![me.clone()], "You are in the team already"),
+            ("Acme", vec![dana.clone(), dana.clone()], "named twice"),
+            ("Acme", vec!["did:flowsta:unobody".to_string()], "not a Flowsta identity"),
+        ] {
+            let said = new_team_draft(title, &me, &people).unwrap_err();
+            assert!(said.contains(why), "{said}");
+        }
+        assert!(new_team_draft("Acme", &me, &vec![dana.clone(); MAX_STARTING + 1]).is_err());
+
+        // The draft is made final as any agreement is, and is a team's founding agreement.
+        let draft = new_team_draft(" Acme ", &me, &[dana.clone(), erin.clone()]).unwrap();
+        assert!(draft.get("made_by").is_none() && draft.get("made_at").is_none());
+        let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
+        assert!(agreement.before_signing().is_empty());
+        let (rules, founders) = teams::rules(&document).expect("a team's agreement");
+        assert_eq!((rules.title.as_str(), founders.len()), ("Acme", 3));
+
+        let record = |seed: u8, act: flowsta_agreements::Act| {
+            use ed25519_dalek::Signer;
+            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+            record.signature = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+            record.to_value()
+        };
+        let mut signed = vec![record(1, flowsta_agreements::Act::Made), record(1, flowsta_agreements::Act::Sign)];
+        let starting = starting_of(&document, &signed, T0 + 2000).expect("it is being started");
+        assert_eq!((starting.key.as_str(), starting.title.as_str(), starting.state), (agreement.hash.as_str(), "Acme", "waiting"));
+        assert_eq!((starting.signed, starting.waiting_for, starting.made_by), (vec![me.clone()], vec![dana.clone(), erin.clone()], Some(me.clone())));
+        // One declines: it cannot start as it is.
+        let mut declined = signed.clone();
+        declined.push(record(2, flowsta_agreements::Act::Decline));
+        let stopped = starting_of(&document, &declined, T0 + 2000).unwrap();
+        assert_eq!((stopped.state, stopped.declined), ("declined", vec![dana.clone()]));
+        // Everyone signed: it is a team now, and no longer one being started.
+        signed.extend([record(2, flowsta_agreements::Act::Sign), record(3, flowsta_agreements::Act::Sign)]);
+        assert_eq!(starting_of(&document, &signed, T0 + 2000), None);
+        assert!(teams::found(&document, &signed, &flowsta_certificates::NoRecords).is_ok());
+        // An ordinary agreement is nobody's team.
+        assert_eq!(starting_of(&json!({ "format": "flowsta.agreement.v1", "title": "x", "blocks": [] }), &[], T0), None);
     }
 
     #[test]

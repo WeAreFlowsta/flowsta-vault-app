@@ -12,6 +12,8 @@ import {
   toolName,
   waitingForMe,
   whoText,
+  startingLine,
+  type Starting,
   type Held,
   type Team,
   type Tool,
@@ -97,4 +99,14 @@ test("the list says what waits for the person first", () => {
   assert.equal(teamLine(team({ ended: true })), "Ended");
   assert.equal(changeWord("pause_tool"), "Pause a tool");
   assert.equal(changeWord("something_new"), "A change to the team");
+});
+
+test("a team being started says who it waits for", () => {
+  const starting = (over: Partial<Starting>): Starting => ({ me: ME, key: "ab".repeat(32), title: "Acme", made_by: ME, signed: [ME], waiting_for: [SAM, DANA], declined: [], state: "waiting", ...over });
+  assert.equal(startingLine(starting({}), ME, known), "Waiting for @sam and uhCAkDANA...DANADA to sign.");
+  assert.equal(startingLine(starting({ made_by: SAM, signed: [SAM], waiting_for: [ME, DANA] }), ME, known), "Waiting for you to sign its agreement, under Agreements.");
+  assert.equal(startingLine(starting({ waiting_for: [] }), ME, known), "Everyone has signed. It starts in a moment.");
+  assert.equal(startingLine(starting({ state: "declined", declined: [SAM] }), ME, known), "@sam declined. It cannot start as it is.");
+  assert.equal(startingLine(starting({ state: "expired" }), ME, known), "Not everyone signed in time. It did not start.");
+  assert.equal(startingLine(starting({ state: "withdrawn" }), ME, known), "It was taken back before everyone signed.");
 });

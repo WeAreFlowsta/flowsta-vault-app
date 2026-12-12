@@ -251,3 +251,26 @@ export function teamLine(team: Team): string {
   if (paused > 0) return paused === 1 ? "1 paused" : `${paused} paused`;
   return team.members.length === 1 ? "1 member" : `${team.members.length} members`;
 }
+
+/** A team whose founding agreement is out for signatures. */
+export interface Starting {
+  me: string;
+  key: string;
+  title: string;
+  made_by: string | null;
+  signed: string[];
+  waiting_for: string[];
+  declined: string[];
+  state: "waiting" | "declined" | "expired" | "withdrawn";
+}
+
+/** Where a team being started stands, for the person reading. */
+export function startingLine(starting: Starting, me: string, known: KnownPerson[]): string {
+  const names = (dids: string[]) => listed(dids.map((did) => nameOf(did, me, known)));
+  if (starting.state === "declined") return `${names(starting.declined)} declined. It cannot start as it is.`;
+  if (starting.state === "expired") return "Not everyone signed in time. It did not start.";
+  if (starting.state === "withdrawn") return "It was taken back before everyone signed.";
+  if (starting.waiting_for.includes(me)) return "Waiting for you to sign its agreement, under Agreements.";
+  const others = starting.waiting_for;
+  return others.length === 0 ? "Everyone has signed. It starts in a moment." : `Waiting for ${names(others)} to sign.`;
+}

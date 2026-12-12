@@ -12,6 +12,7 @@ import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
+import { NewTeam } from "~/components/teams/NewTeam";
 import {
   failureToShow,
   READ_AGAIN_MS,
@@ -28,7 +29,9 @@ import {
   toolName,
   waitingForMe,
   whoText,
+  startingLine,
   type Ai,
+  type Starting,
   type Team,
   type TeamInvite,
   type Tool,
@@ -44,6 +47,9 @@ import {
 export default component$(() => {
   const teams = useSignal<Team[]>([]);
   const invites = useSignal<TeamInvite[]>([]);
+  const starting = useSignal<Starting[]>([]);
+  const making = useSignal(false);
+  const me = useSignal("");
   const known = useSignal<KnownPerson[]>([]);
   const loading = useSignal(true);
   const failed = useSignal<string | null>(null);
@@ -62,7 +68,11 @@ export default component$(() => {
       invites.value = await invoke<TeamInvite[]>("team_invites_list").catch(
         () => [],
       );
+      starting.value = await invoke<Starting[]>("teams_starting").catch(
+        () => [],
+      );
       known.value = await invoke<KnownPerson[]>("people_known").catch(() => []);
+      me.value = teams.value[0]?.me ?? starting.value[0]?.me ?? "";
       failures.value = 0;
       failed.value = null;
       loading.value = false;
@@ -325,12 +335,59 @@ export default component$(() => {
 
   return (
     <div class="flex flex-col gap-5" data-testid="teams-page">
-      <div class="flex flex-col gap-1.5">
-        <h1 class="text-2xl font-bold text-fg">Teams</h1>
-        <span class="text-sm text-fg-2">
-          The teams you are in, and what waits for you in each.
-        </span>
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="flex flex-col gap-1.5">
+          <h1 class="text-2xl font-bold text-fg">Teams</h1>
+          <span class="text-sm text-fg-2">
+            The teams you are in, and what waits for you in each.
+          </span>
+        </div>
+        {!making.value && (
+          <Button
+            kind="primary"
+            data-testid="team-new-open"
+            onClick$={() => ((making.value = true), (said.value = null))}
+          >
+            New team
+          </Button>
+        )}
       </div>
+
+      {making.value && (
+        <NewTeam
+          onDone$={async (started) => {
+            making.value = false;
+            if (started) {
+              said.value = {
+                tone: "ok",
+                title: "Signed and sent",
+                line: "The team starts once everyone has signed its agreement.",
+              };
+              await load();
+            }
+          }}
+        />
+      )}
+
+      {starting.value.length > 0 && (
+        <Card data-testid="teams-starting">
+          <SectionLabel>Being started</SectionLabel>
+          <div class="flex flex-col gap-2.5">
+            {starting.value.map((s) => (
+              <Inset key={s.key}>
+                <div class="flex flex-col gap-0.5">
+                  <span class="truncate text-[15px] font-bold text-fg">
+                    {s.title || "A team"}
+                  </span>
+                  <span class="text-[13px] text-fg-2">
+                    {startingLine(s, me.value, known.value)}
+                  </span>
+                </div>
+              </Inset>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {failed.value && (
         <Alert tone="warn" title="The teams could not be read">
@@ -400,10 +457,11 @@ export default component$(() => {
         <Card>
           <span class="text-sm text-fg-2">Loading…</span>
         </Card>
-      ) : teams.value.length === 0 ? (
+      ) : teams.value.length === 0 && starting.value.length > 0 ? null : teams
+          .value.length === 0 ? (
         <Card data-testid="teams-empty">
           <span class="text-center text-sm text-fg-2">
-            No teams yet. One you are invited to shows up here.
+            No teams yet. Start one, or one you are invited to shows up here.
           </span>
         </Card>
       ) : (

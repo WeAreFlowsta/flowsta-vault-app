@@ -674,6 +674,13 @@ pub async fn agreement_new(template: String, title: String, other: String, text:
     Ok(kept.key)
 }
 
+/// Keeps a document as a new draft of this identity's own. Gives its key.
+pub(crate) async fn keep_draft(state: &Arc<AppState>, document: Value) -> Result<String, String> {
+    let kept = Kept { key: new_draft_key(), draft: true, document, signed: Vec::new(), came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None };
+    keep(state, &kept).await?;
+    Ok(kept.key)
+}
+
 /// A moment written as the format wants it, to the whole minute.
 fn moment_text(ms: u64) -> String {
     // "2027-01-10 09:00 UTC" -> "2027-01-10T09:00:00Z"

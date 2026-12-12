@@ -593,6 +593,8 @@ pub fn run() {
             delivery::find_person,
             agreements::people_known,
             team_home::teams_list,
+            team_home::team_new,
+            team_home::teams_starting,
             team_home::team_invites_list,
             team_home::team_invite_accept,
             team_home::team_invite_decline,
