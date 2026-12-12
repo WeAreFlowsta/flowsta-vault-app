@@ -641,10 +641,7 @@ pub async fn agreement_email_take_back(key: String, state: tauri::State<'_, Arc<
 /// An identity nobody holds, standing in the invited place while the
 /// cover is worked out for the agreement as it will be once someone is named.
 fn placeholder_did() -> String {
-    let mut raw = vec![0x84, 0x20, 0x24];
-    raw.extend_from_slice(&Sha256::digest(b"flowsta-invite-placeholder"));
-    raw.extend_from_slice(&[0; 4]);
-    format!("did:flowsta:u{}", B64URL.encode(raw))
+    flowsta_agreements::did_of(&Sha256::digest(b"flowsta-invite-placeholder").into())
 }
 
 /// The draft as it will go out, with everything but the invited person
@@ -1080,10 +1077,7 @@ mod tests {
 
     fn did(seed: u8) -> String {
         let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
-        let mut raw = vec![0x84, 0x20, 0x24];
-        raw.extend_from_slice(&key.verifying_key().to_bytes());
-        raw.extend_from_slice(&[0; 4]);
-        format!("did:flowsta:u{}", B64URL.encode(raw))
+        flowsta_agreements::did_of(&key.verifying_key().to_bytes())
     }
 
     #[test]

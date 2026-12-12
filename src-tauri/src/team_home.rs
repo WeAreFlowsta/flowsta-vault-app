@@ -1343,10 +1343,7 @@ mod tests {
         use ed25519_dalek::Signer;
         let s = secrets(3);
         let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-        let mut raw = vec![0x84, 0x20, 0x24];
-        raw.extend_from_slice(&key.verifying_key().to_bytes());
-        raw.extend_from_slice(&[0; 4]);
-        let by = format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw));
+        let by = flowsta_agreements::did_of(&key.verifying_key().to_bytes());
         let at = 1_799_000_000_000u64;
         let signed = teams::Signature { signer: by.clone(), at, device_key: None, certificate: None, signature: key.sign(hand_over_text(&s, &by, at).as_bytes()).to_bytes().to_vec() };
         let mail: Value = serde_json::from_slice(&key_mail("flowsta.mail.v1", &s, &signed, None)).unwrap();
@@ -1419,10 +1416,7 @@ mod tests {
 
     fn did(seed: u8) -> String {
         let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
-        let mut raw = vec![0x84, 0x20, 0x24];
-        raw.extend_from_slice(&key.verifying_key().to_bytes());
-        raw.extend_from_slice(&[0; 4]);
-        format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+        flowsta_agreements::did_of(&key.verifying_key().to_bytes())
     }
 
     fn sign(seed: u8, text: &str, at: u64) -> teams::Signature {

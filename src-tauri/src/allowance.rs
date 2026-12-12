@@ -338,7 +338,6 @@ async fn report(state: &Arc<AppState>, seed: &[u8; 32], keys: &[String]) -> Resu
 mod tests {
     use super::*;
     use crate::agreements::Came;
-    use base64::Engine as _;
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::{json, Value};
 
@@ -347,10 +346,7 @@ mod tests {
     const NOW: u64 = 1_799_200_000_000;
 
     fn did(seed: &[u8; 32]) -> String {
-        let mut raw = vec![0x84, 0x20, 0x24];
-        raw.extend_from_slice(&SigningKey::from_bytes(seed).verifying_key().to_bytes());
-        raw.extend_from_slice(&[0; 4]);
-        format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+        flowsta_agreements::did_of(&SigningKey::from_bytes(seed).verifying_key().to_bytes())
     }
 
     fn document(cover: Option<Value>) -> Value {

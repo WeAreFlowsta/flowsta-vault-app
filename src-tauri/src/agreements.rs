@@ -526,8 +526,21 @@ fn new_draft_key() -> String {
     format!("draft-{}", hex::encode(bytes))
 }
 
+/// This Vault's identity as agreements name it.
 pub(crate) fn me(state: &AppState) -> Option<String> {
-    state.vault_config.lock().unwrap().as_ref().map(|c| c.did.clone())
+    state.vault_config.lock().unwrap().as_ref().map(|c| written_one_way(&c.did))
+}
+
+/// An identity in the one spelling agreements read. A stored identity
+/// that ends its key another way (one first made by a conductor) names the
+/// same key, so it is written again from the key; anything else is left.
+pub(crate) fn written_one_way(did: &str) -> String {
+    use base64::Engine;
+    did.strip_prefix("did:flowsta:u")
+        .and_then(|text| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text).ok())
+        .filter(|raw| raw.len() == 39 && raw[..3] == [0x84, 0x20, 0x24])
+        .and_then(|raw| <[u8; 32]>::try_from(&raw[3..35]).ok())
+        .map_or_else(|| did.to_string(), |key| flowsta_agreements::did_of(&key))
 }
 
 /// Every agreement this identity holds, with the record's hash and time.
@@ -1432,10 +1445,23 @@ mod tests {
     const NOW: u64 = 1_799_323_200_000; // 2027-01-07T12:00:00Z
 
     fn did(seed: &[u8; 32]) -> String {
-        let mut raw = vec![0x84, 0x20, 0x24];
-        raw.extend_from_slice(&SigningKey::from_bytes(seed).verifying_key().to_bytes());
-        raw.extend_from_slice(&[0; 4]);
-        format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+        flowsta_agreements::did_of(&SigningKey::from_bytes(seed).verifying_key().to_bytes())
+    }
+
+    #[test]
+    fn this_vaults_identity_is_written_the_one_way_agreements_read() {
+        let key = SigningKey::from_bytes(&ME).verifying_key().to_bytes();
+        // What this Vault writes for an identity is what agreements read.
+        assert_eq!(crate::names::did_of(&key), did(&ME));
+        assert_eq!(flowsta_agreements::did_key(&did(&ME)), Some(key));
+        assert_eq!(written_one_way(&did(&ME)), did(&ME));
+        // The same key as a conductor ends it reads as the same identity.
+        let network = format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crate::key_derivation::holo_agent_pub_key_bytes(&key)));
+        assert_ne!(network, did(&ME));
+        assert_eq!(flowsta_agreements::did_key(&network), None);
+        assert_eq!(written_one_way(&network), did(&ME));
+        // What is not an identity is left as it is.
+        assert_eq!(written_one_way("did:flowsta:unothing"), "did:flowsta:unothing");
     }
 
     fn document() -> Value {
