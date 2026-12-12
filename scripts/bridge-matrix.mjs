@@ -2971,6 +2971,9 @@ async function runAgreementLeg() {
       record('A hands the new key to nobody: nobody else is left in the team', (movedA.got?.handed_to || []).length === 0, short(movedA.got?.handed_to));
       const outB = await until(async () => { const t = await teamOn(b); return t?.number === 1 && t.in_team === false ? t : null; }, 600);
       record('B reads its removal in the old home and is no longer in the team', outB.ok && outB.got?.generation === 1 && outB.got?.members?.length === 1, `${outB.secs} s ${short(outB.got || await teamOn(b))}`);
+      record('B\'s Vault holds what its page says of a past team: removed by A, when, and what the agreement lets B keep', outB.got?.me === B.did && outB.got?.history?.[0]?.act === 'remove' && outB.got.history[0].about === B.did && outB.got.history[0].by === A.did && outB.got.history[0].at > 0 && outB.got?.keeping?.added === 'team_keeps_and_copy', short(outB.got?.history));
+      const historyA = (await teamOn(a))?.history || [];
+      record('A\'s Vault lists the removal in the team\'s history, with who signed it and its note', historyA[0]?.act === 'remove' && historyA[0]?.about === B.did && historyA[0]?.signed_by?.includes(A.did) && historyA[0]?.note === 'The run removes B', short(historyA));
       // A's note on where the history stands was written after the move.
       await until(async () => null, 60);
       const laterB = await teamOn(b);
@@ -3122,6 +3125,7 @@ async function runAgreementLeg() {
       const invitesOn = async (port) => ((await ag(port, { do: 'team-invites' })).data || []).find((i) => i.proposal === invite.data?.proposal);
       const gotInvite = await until(async () => invitesOn(b), 300);
       record('the invite reaches B\'s Vault, which reads who is in the team and who invites', gotInvite.ok && gotInvite.got?.state === 'waiting' && gotInvite.got?.by === A.did && gotInvite.got?.title === 'The two of us' && gotInvite.got?.members?.length === 1 && gotInvite.got?.roles?.join() === 'member' && !gotInvite.got?.problem, `${gotInvite.secs} s ${short(gotInvite.got || (await ag(b, { do: 'team-invites' })).data)}`);
+      record('the invite carries what the team\'s agreement says is kept, for B to read before accepting', gotInvite.got?.keeping?.added === 'team_keeps_and_copy' && gotInvite.got?.keeping?.received === 'keep' && Array.isArray(gotInvite.got?.works?.tools), short(gotInvite.got?.keeping));
       await round(a);
       await round(b);
       const newInvites = (await teamInvitesB()).filter((i) => !hadInvites.includes(i.proposal));
