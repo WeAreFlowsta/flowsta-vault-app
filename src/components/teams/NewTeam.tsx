@@ -5,7 +5,12 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
 import { shortDid, type Person } from "~/lib/agreements";
-import { SETUP_FILLED, setupSentences, type Setup } from "~/lib/teams";
+import {
+  IS_A_OFFERED,
+  SETUP_FILLED,
+  setupSentences,
+  type Setup,
+} from "~/lib/teams";
 
 const PICK =
   "v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg";
@@ -99,6 +104,12 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
             people: people.value.map((person) => person.did),
             setup: {
               ...setup.value,
+              is_a: setup.value.is_a?.trim() || null,
+              owner_name: setup.value.owner_name?.trim() || null,
+              member_name: setup.value.member_name?.trim() || null,
+              owners: setup.value.owners.filter((did) =>
+                people.value.some((person) => person.did === did),
+              ),
               // Someone taken off the list is not who takes over.
               successor: people.value.some(
                 (person) => person.did === setup.value.successor,
@@ -196,11 +207,96 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
               testid="team-new-kind"
               choices={[
                 ["owner", "You own it, the others are members"],
+                ["owners", "Several owners who decide together"],
                 ["equals", "Everyone together, as equals"],
               ]}
               onPick$={(v) => set({ kind: v as Setup["kind"] })}
             />
-            {setup.value.kind === "owner" && (
+            <div class="flex flex-wrap items-end gap-2.5">
+              <div class="min-w-0 flex-1">
+                <Field
+                  label="What it is, in your own word (you can leave this empty)"
+                  value={setup.value.is_a ?? ""}
+                  placeholder="a cooperative"
+                  onInput$={(v) => set({ is_a: v })}
+                  data-testid="team-new-is"
+                />
+              </div>
+              <div class="w-56">
+                <Pick
+                  label="Or pick one"
+                  value={
+                    IS_A_OFFERED.includes(setup.value.is_a ?? "")
+                      ? (setup.value.is_a ?? "")
+                      : ""
+                  }
+                  testid="team-new-is-offered"
+                  choices={[
+                    ["", ""],
+                    ...IS_A_OFFERED.map(
+                      (word) => [word, word] as [string, string],
+                    ),
+                  ]}
+                  onPick$={(v) => set({ is_a: v || null })}
+                />
+              </div>
+            </div>
+            {setup.value.kind === "owners" && (
+              <div class="flex flex-col gap-1.5" data-testid="team-new-owners">
+                <span class="text-[13px] font-bold text-fg-2">
+                  Who owns it with you
+                </span>
+                {people.value.length === 0 && (
+                  <span class="text-[13px] text-fg-2">
+                    Add the people first.
+                  </span>
+                )}
+                {people.value.map((person) => {
+                  const did = person.did;
+                  const on = setup.value.owners.includes(did);
+                  return (
+                    <label key={person.did} class="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        class="v-focus size-5"
+                        checked={on}
+                        onChange$={() =>
+                          set({
+                            owners: on
+                              ? setup.value.owners.filter((o) => o !== did)
+                              : [...setup.value.owners, did],
+                          })
+                        }
+                      />
+                      <span class="text-[15px] text-fg">{person.name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+            {setup.value.kind !== "equals" && (
+              <div class="flex flex-wrap gap-2.5">
+                <div class="min-w-0 flex-1">
+                  <Field
+                    label="What an owner is called"
+                    value={setup.value.owner_name ?? ""}
+                    placeholder="owner"
+                    onInput$={(v) => set({ owner_name: v })}
+                    data-testid="team-new-owner-name"
+                  />
+                </div>
+                <div class="min-w-0 flex-1">
+                  <Field
+                    label="What a member is called"
+                    value={setup.value.member_name ?? ""}
+                    placeholder="member"
+                    onInput$={(v) => set({ member_name: v })}
+                    data-testid="team-new-member-name"
+                  />
+                </div>
+              </div>
+            )}
+            {setup.value.kind !== "equals" && (
               <>
                 <Pick
                   label="Who can remove a member"
@@ -226,7 +322,7 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
                   ]}
                   onPick$={(v) => set({ added: v as Setup["added"] })}
                 />
-                {people.value.length > 0 && (
+                {people.value.length > 0 && setup.value.kind === "owner" && (
                   <Pick
                     label="Who takes over if you cannot act"
                     value={
@@ -242,7 +338,11 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
                   />
                 )}
                 <Pick
-                  label="How long before they take over"
+                  label={
+                    setup.value.kind === "owners"
+                      ? "How long before the others can replace an owner who cannot act"
+                      : "How long before they take over"
+                  }
                   value={String(setup.value.after_days)}
                   testid="team-new-after"
                   choices={[

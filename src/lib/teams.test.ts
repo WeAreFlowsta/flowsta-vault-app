@@ -17,6 +17,8 @@ import {
   endingSentences,
   pastWord,
   setupSentences,
+  roleNameOf,
+  IS_A_OFFERED,
   SETUP_FILLED,
   pastTeamLine,
   keptSentences,
@@ -38,7 +40,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], history: [], ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], is_a: null, history: [], ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");
@@ -201,15 +203,15 @@ test("a team a person is no longer in says how that came about, and what they ke
 test("the setup reads as sentences, filled in and after each answer is changed", () => {
   const people = [{ did: SAM, name: "@sam" }, { did: DANA, name: "Dana" }];
   assert.deepEqual(setupSentences(SETUP_FILLED, people), [
-    "You own the team. The others are members.",
-    "Any owner can remove a member.",
+    "You hold the role owner. The others hold the role member.",
+    "Any one owner can remove someone.",
     "Someone who leaves or is removed keeps a copy of what they added.",
     "If you cannot act, @sam takes over after 30 days.",
     "Any person in the team can pause an AI that is in it.",
   ]);
   assert.equal(setupSentences(SETUP_FILLED, [])[3], "If you cannot act, the first person you add takes over after 30 days.");
-  assert.deepEqual(setupSentences({ kind: "owner", remove: "every_owner", added: "goes_with_them", successor: DANA, after_days: 90, pause: "owners" }, people).slice(1), [
-    "Removing a member takes every owner.",
+  assert.deepEqual(setupSentences({ ...SETUP_FILLED, remove: "every_owner", added: "goes_with_them", successor: DANA, after_days: 90, pause: "owners" }, people).slice(1), [
+    "Removing someone takes every owner.",
     "Someone who leaves or is removed takes what they added with them.",
     "If you cannot act, Dana takes over after 90 days.",
     "Only an owner can pause an AI that is in the team.",
@@ -217,4 +219,22 @@ test("the setup reads as sentences, filled in and after each answer is changed",
   assert.equal(setupSentences({ ...SETUP_FILLED, added: "team_keeps" }, people)[2], "Someone who leaves or is removed has no rights any more to what they added.");
   assert.equal(setupSentences({ ...SETUP_FILLED, successor: "did:flowsta:ugone" }, people)[3], "If you cannot act, @sam takes over after 30 days.", "someone taken off the list is not who takes over");
   assert.equal(setupSentences({ ...SETUP_FILLED, kind: "equals" }, people)[0], "Everyone runs the team together, in one role.");
+});
+
+test("several owners, the team's own names for its roles, and its own word for what it is", () => {
+  const people = [{ did: SAM, name: "@sam" }, { did: DANA, name: "Dana" }];
+  const board = { ...SETUP_FILLED, kind: "owners" as const, owners: [SAM], owner_name: " Steward ", member_name: "Working Member", is_a: " a cooperative ", pause: "owners" as const };
+  assert.deepEqual(setupSentences(board, people), [
+    "It calls itself a cooperative. That is a name: it changes no rule.",
+    "You and @sam hold the role steward and decide together. The others hold the role working_member.",
+    "Any one steward can remove someone.",
+    "Someone who leaves or is removed keeps a copy of what they added.",
+    "If one of you cannot act, the others can replace them after 30 days.",
+    "Only a steward can pause an AI that is in the team.",
+  ]);
+  assert.equal(setupSentences({ ...board, owners: [SAM, DANA] }, people)[1], "You, @sam and Dana hold the role steward and decide together.");
+  assert.equal(setupSentences({ ...board, owners: [] }, people)[1], "You hold the role steward. The others hold the role working_member.", "nobody picked yet: one owner");
+  assert.equal(setupSentences({ ...board, kind: "equals" }, people)[0], "It calls itself a cooperative. That is a name: it changes no rule.");
+  assert.deepEqual([roleNameOf(null, "owner"), roleNameOf("  ", "owner"), roleNameOf("Board  Member", "owner")], ["owner", "owner", "board_member"]);
+  assert.ok(IS_A_OFFERED.includes("an organisation") && IS_A_OFFERED.includes("an organization"));
 });

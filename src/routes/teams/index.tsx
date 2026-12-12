@@ -255,7 +255,8 @@ export default component$(() => {
               {team.title || "A team"}
             </h1>
             <span class="text-sm text-fg-2" data-testid="team-line">
-              {pastTeamLine(team, known.value) || teamLine(team)}
+              {pastTeamLine(team, known.value) ||
+                [team.is_a, teamLine(team)].filter(Boolean).join(" · ")}
             </span>
           </div>
           <Button
@@ -794,6 +795,7 @@ export default component$(() => {
                           {invite.title || "A team"}
                         </span>
                         <span class="text-[13px] text-fg-2">
+                          {invite.is_a ? `${invite.is_a} · ` : ""}
                           {nameOf(invite.by, "", known.value)} invited you as{" "}
                           {listed(invite.roles)} ·{" "}
                           {invite.members.length === 1

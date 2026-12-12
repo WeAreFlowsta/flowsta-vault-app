@@ -894,6 +894,8 @@ pub(crate) struct InviteOut {
     pub keeping: Option<KeepingOut>,
     /// The team's tools and how each role holds them, as the agreement stands.
     pub works: Option<WorksOut>,
+    /// What the team calls itself, in its own word, when its agreement says.
+    pub is_a: Option<String>,
 }
 
 pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>, String> {
@@ -918,6 +920,7 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
                 answer_sent_to: invite.sent_to.clone(),
                 keeping: read.as_ref().ok().map(|(_, team)| keeping(&team.rules)),
                 works: read.as_ref().ok().map(|(_, team)| works(team, &me)),
+                is_a: read.as_ref().ok().and_then(|(_, team)| team.rules.is_a.clone()),
                 problem: read.err(),
             }
         })
@@ -1283,6 +1286,8 @@ pub(crate) struct TeamOut {
     pub keeping: Option<KeepingOut>,
     /// Every role the agreement names.
     pub roles: Vec<String>,
+    /// What the team calls itself, in its own word, when its agreement says.
+    pub is_a: Option<String>,
     /// The roles this identity may give or take away: none above its own.
     pub can_give: Vec<String>,
     /// The changes in the team's history, newest first.
@@ -1596,6 +1601,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
         let record = pieces.as_ref().map_err(Clone::clone).and_then(|pieces| pieces.read(&held.team, &flowsta_certificates::NoRecords));
         let (people, i_may, can_invite_as) = record.as_ref().map(|record| standing_in(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default();
         out.push(TeamOut {
+            is_a: record.as_ref().ok().and_then(|record| record.state.rules.is_a.clone()),
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
             can_give: record.as_ref().map(|record| can_give(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default(),
             history: record.as_ref().map(history_out).unwrap_or_default(),
@@ -1648,16 +1654,30 @@ pub(crate) const MAX_STARTING: usize = 20;
 #[derive(serde::Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct Setup {
     /// "owner": the starter owns the team and the others are members.
+    /// "owners": the starter and the people in `owners` own it and decide
+    /// together; the rest are members.
     /// "equals": one role held by everyone, with no setup.
     pub kind: String,
+    /// What the team calls itself, in its own word ("a cooperative"). It
+    /// changes no rule.
+    #[serde(default)]
+    pub is_a: Option<String>,
+    /// With "owners": who owns the team beside the starter.
+    #[serde(default)]
+    pub owners: Vec<String>,
+    /// What the two roles are called, when not "owner" and "member".
+    #[serde(default)]
+    pub owner_name: Option<String>,
+    #[serde(default)]
+    pub member_name: Option<String>,
     /// Who removes a member: "any_owner" or "every_owner".
     pub remove: String,
     /// What becomes of what a leaver added, in the library's words.
     pub added: String,
-    /// Who takes over when the owner cannot act: one of the people named.
-    /// The first of them when not said.
+    /// With one owner: who takes over when they cannot act, one of the
+    /// people named. The first of them when not said.
     pub successor: Option<String>,
-    /// The wait before they do: 7, 30 or 90 days.
+    /// The wait before an owner who cannot act is replaced: 7, 30 or 90 days.
     pub after_days: u32,
     /// Who may pause an AI: "every_person" or "owners".
     pub pause: String,
@@ -1666,16 +1686,39 @@ pub(crate) struct Setup {
 impl Setup {
     /// A group with no setup: what a team started without answers is.
     pub(crate) fn equals() -> Setup {
-        Setup { kind: "equals".into(), remove: "any_owner".into(), added: "team_keeps_and_copy".into(), successor: None, after_days: 30, pause: "every_person".into() }
+        Setup { kind: "equals".into(), is_a: None, owners: Vec::new(), owner_name: None, member_name: None, remove: "any_owner".into(), added: "team_keeps_and_copy".into(), successor: None, after_days: 30, pause: "every_person".into() }
     }
 }
 
-/// The agreement of a team with an owner, written from the setup's
-/// answers: every sentence a person signs says what the rule beside it does.
+/// A role's name as a person typed it: lower case, words joined by "_".
+fn role_name(typed: Option<&str>, filled: &str) -> Result<String, String> {
+    let name = typed.map(str::trim).filter(|name| !name.is_empty()).unwrap_or(filled).to_lowercase().split_whitespace().collect::<Vec<_>>().join("_");
+    if name.chars().count() > 32 || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+        return Err("A role's name is letters and numbers, 32 at most.".into());
+    }
+    Ok(name)
+}
+
+/// The agreement of a team with one owner or several, written from the
+/// setup's answers: every sentence a person signs says what the rule
+/// beside it does.
 fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> Result<Value, String> {
+    let (owner, member) = (role_name(setup.owner_name.as_deref(), "owner")?, role_name(setup.member_name.as_deref(), "member")?);
+    if owner == member {
+        return Err("The two roles need different names.".into());
+    }
+    let several = setup.kind == "owners";
+    let also: Vec<String> = if several { people.iter().filter(|who| setup.owners.contains(who)).cloned().collect() } else { Vec::new() };
+    if several && also.is_empty() {
+        return Err("Say who owns the team with you. With nobody else it has one owner.".into());
+    }
+    if several && setup.owners.iter().any(|who| !people.contains(who)) {
+        return Err("An owner is one of the people in the team.".into());
+    }
+    let members: Vec<&String> = people.iter().filter(|who| !also.contains(who)).collect();
     let remove = match setup.remove.as_str() {
-        "any_owner" => (json!(1), "Any owner can remove a member."),
-        "every_owner" => (json!("all"), "Removing a member takes every owner."),
+        "any_owner" => (json!(1), "Any one of them can remove a member."),
+        "every_owner" => (json!("all"), "Removing a member takes all of them."),
         _ => return Err("Say who can remove a member: any owner, or every owner together.".into()),
     };
     let added = match setup.added.as_str() {
@@ -1685,23 +1728,40 @@ fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> R
         _ => return Err("Say what becomes of what someone added when they leave or are removed.".into()),
     };
     if ![7, 30, 90].contains(&setup.after_days) {
-        return Err("The wait before someone takes over for an owner is 7, 30 or 90 days.".into());
+        return Err("The wait before an owner who cannot act is replaced is 7, 30 or 90 days.".into());
     }
-    let successor = setup.successor.clone().or_else(|| people.first().cloned()).filter(|who| people.contains(who)).ok_or("The person who takes over when you cannot act is one of the people in the team.")?;
+    let cannot_act = if several {
+        (json!({ "others_after_days": setup.after_days }), format!("If one of them cannot act, the others can replace them after {} days.", setup.after_days))
+    } else {
+        let successor = setup.successor.clone().or_else(|| people.first().cloned()).filter(|who| people.contains(who)).ok_or("The person who takes over when you cannot act is one of the people in the team.")?;
+        (json!({ "named": successor, "after_days": setup.after_days }), format!("If they cannot act, the person this agreement names for it takes over after {} days.", setup.after_days))
+    };
     let pause = match setup.pause.as_str() {
-        "every_person" => (json!({ "ais": "every_person" }), "Any person in the team can pause an AI that is in it."),
-        "owners" => (json!({ "ais": { "roles": ["owner"] } }), "An owner can pause an AI that is in the team."),
+        "every_person" => (json!({ "ais": "every_person" }), "Any person in the team can pause an AI that is in it.".to_string()),
+        "owners" => (json!({ "ais": { "roles": [owner] } }), format!("Whoever holds the role {owner} can pause an AI that is in the team.")),
         _ => return Err("Say who can pause an AI: any person in the team, or its owners.".into()),
     };
+    let mut owners = vec![me.to_string()];
+    owners.extend(also);
+    let mut parties = json!({ &owner: owners });
+    let mut roles = json!({ &owner: ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "read", "contribute"] });
+    // A role nobody holds yet is still written: people are invited into it.
+    roles[&member] = json!(["read", "contribute"]);
+    if !members.is_empty() {
+        parties[&member] = json!(members);
+    }
+    let mut custom = json!({ "roles": roles });
+    if let Some(word) = setup.is_a.as_deref().map(str::trim).filter(|word| !word.is_empty()) {
+        custom["is"] = json!(word);
+    }
     Ok(json!({
         "format": "flowsta.agreement.v1",
         "title": title,
         "blocks": [
-            { "block": "parties", "roles": { "owner": [me], "member": people } },
-            { "block": "roles", "text": "Owners run the team: they invite and remove people, give roles, and can change this agreement or end the team. Members read and add to what the team shares.",
-              "custom": { "roles": { "owner": ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "read", "contribute"], "member": ["read", "contribute"] } } },
-            { "block": "who_may", "text": format!("Any owner can invite someone or give a role. {} Changing this agreement in any way, or ending the team, takes every owner. If an owner cannot act, the person this agreement names for it takes over after {} days. {}", remove.1, setup.after_days, pause.1),
-              "custom": { "needed": { "add_member": 1, "remove_member": remove.0, "give_role": 1, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": { "named": successor, "after_days": setup.after_days }, "pause": pause.0 } },
+            { "block": "parties", "roles": parties },
+            { "block": "roles", "text": format!("Those who hold the role {owner} run the team: they invite and remove people, give roles, and can change this agreement or end the team. Those who hold the role {member} read and add to what the team shares."), "custom": custom },
+            { "block": "who_may", "text": format!("Any one holder of the role {owner} can invite someone or give a role. {} Changing this agreement in any way, or ending the team, takes every holder of the role {owner}. {} {}", remove.1, cannot_act.1, pause.1),
+              "custom": { "needed": { "add_member": 1, "remove_member": remove.0, "give_role": 1, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": cannot_act.0, "pause": pause.0 } },
             { "block": "keeping", "text": format!("{added} They keep whatever they had already received. If the team ends, everyone keeps what they have. Nothing is deleted after a set time."),
               "custom": { "added": setup.added, "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
         ]
@@ -1733,9 +1793,9 @@ pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String], setup: &S
         everyone.push(person.clone());
     }
     let mut document = match setup.kind.as_str() {
-        "owner" => owner_agreement(title, me, people, setup)?,
+        "owner" | "owners" => owner_agreement(title, me, people, setup)?,
         "equals" => teams::group_agreement(title, &everyone, "", "", &[]),
-        _ => return Err("Say how the team is run: with an owner, or by everyone together.".into()),
+        _ => return Err("Say how the team is run: by one owner, by several, or by everyone together.".into()),
     };
     if let Some(map) = document.as_object_mut() {
         for member in ["made_by", "made_at", "open_until"] {
@@ -2142,7 +2202,7 @@ mod tests {
         assert!(rules.may("member").iter().all(|may| matches!(may, teams::May::Read | teams::May::Contribute)));
 
         // Each answer changed, and the words signed say the same as the rule beside them.
-        let other = Setup { kind: "owner".into(), remove: "every_owner".into(), added: "goes_with_them".into(), successor: Some(erin.clone()), after_days: 90, pause: "owners".into() };
+        let other = Setup { kind: "owner".into(), remove: "every_owner".into(), added: "goes_with_them".into(), successor: Some(erin.clone()), after_days: 90, pause: "owners".into(), ..Setup::equals() };
         let draft = new_team_draft("Acme", &me, &people, &other).unwrap();
         let (document, _) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
         let (rules, _) = teams::rules(&document).expect("a team's agreement");
@@ -2151,7 +2211,7 @@ mod tests {
         assert_eq!(keeping(&rules).added, "goes_with_them");
         assert_eq!(who_out(&rules.pause.ais), WhoOut { every_person: false, roles: vec!["owner".into()], people: vec![] });
         let text = document["blocks"].as_array().unwrap().iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join(" ");
-        for said in ["Removing a member takes every owner.", "takes over after 90 days", "An owner can pause an AI", "goes with them"] {
+        for said in ["Removing a member takes all of them.", "takes over after 90 days", "Whoever holds the role owner can pause an AI", "goes with them"] {
             assert!(text.contains(said), "{said}: {text}");
         }
 
@@ -2164,10 +2224,32 @@ mod tests {
             (Setup { successor: Some(me.clone()), ..setup.clone() }, "one of the people in the team"),
             (Setup { pause: "an_ai".into(), ..setup.clone() }, "who can pause"),
             (Setup { kind: "empire".into(), ..setup.clone() }, "how the team is run"),
+            (Setup { kind: "owners".into(), ..setup.clone() }, "who owns the team with you"),
+            (Setup { kind: "owners".into(), owners: vec![did(9)], ..setup.clone() }, "who owns the team with you"),
+            (Setup { owner_name: Some("member".into()), ..setup.clone() }, "different names"),
+            (Setup { member_name: Some("staff!".into()), ..setup.clone() }, "letters and numbers"),
+            (Setup { is_a: Some("x".repeat(41)), ..setup.clone() }, "what the team calls itself"),
         ] {
-            let said = new_team_draft("Acme", &me, &people, &change).unwrap_err();
+            let said = new_team_draft("Acme", &me, &people, &change).and_then(|draft| crate::agreements::final_document(&draft, &me, T0).map_err(|problems| format!("{problems:?}")).and_then(|(document, _)| teams::rules(&document).map(|_| document).map_err(|problems| format!("{problems:?}")))).unwrap_err();
             assert!(said.contains(why), "{said}");
         }
+
+        // Several owners who decide together, under the names the team uses, saying what it is.
+        let board = Setup { kind: "owners".into(), is_a: Some(" a cooperative ".into()), owners: vec![dana.clone()], owner_name: Some("Steward".into()), member_name: Some("Working Member".into()), ..Setup::equals() };
+        let draft = new_team_draft("Acme", &me, &people, &board).unwrap();
+        let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
+        assert!(agreement.before_signing().is_empty());
+        let (rules, founders) = teams::rules(&document).expect("a team's agreement");
+        assert_eq!(rules.is_a.as_deref(), Some("a cooperative"));
+        let holds = |role: &str| founders.iter().filter(|(_, roles)| roles.contains(&role.to_string())).map(|(who, _)| who.clone()).collect::<Vec<_>>();
+        assert_eq!((holds("steward"), holds("working_member")), (vec![me.clone(), dana.clone()], vec![erin.clone()]));
+        assert_eq!(rules.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::OthersAfter { days: 30 });
+        assert_eq!(format!("{:?}", rules.needed(teams::May::ChangeAgreement)), "Some(All)");
+        // Everyone an owner: the second role is still there to invite people into.
+        let all = Setup { owners: people.to_vec(), ..board.clone() };
+        let (document, _) = crate::agreements::final_document(&new_team_draft("Acme", &me, &people, &all).unwrap(), &me, T0).expect("it can be sent");
+        let (rules, founders) = teams::rules(&document).expect("a team's agreement");
+        assert!(rules.has_role("working_member") && founders.iter().all(|(_, roles)| roles == &vec!["steward".to_string()]));
     }
 
     #[test]
