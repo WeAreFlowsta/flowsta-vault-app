@@ -520,8 +520,7 @@ export default component$(() => {
                       data-testid="team-ai-remove-confirm"
                     >
                       <span class="text-[13px] text-fg-2">
-                        It stops acting for the team at once. Whoever answers
-                        for it is told.
+                        Anything it writes to the team from then on is ignored.
                       </span>
                       <Button
                         kind="secondary"
