@@ -1233,10 +1233,10 @@ mod tests {
         let (me, now) = (did(1), 1_800_000_000_000u64);
         let founding = teams::group_agreement("Acme", &[me.clone(), did(3)], "2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z", &[]);
         let team = flowsta_agreements::check(&founding).expect("the founding agreement reads").hash;
-        let signed = [1u8, 3]
+        let signed = [(1u8, flowsta_agreements::Act::Made), (1, flowsta_agreements::Act::Sign), (3, flowsta_agreements::Act::Sign)]
             .iter()
-            .map(|seed| {
-                let mut record = flowsta_agreements::Signed { act: flowsta_agreements::Act::Sign, party: did(*seed), signer: did(*seed), at: now - 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+            .map(|(seed, act)| {
+                let mut record = flowsta_agreements::Signed { act: *act, party: did(*seed), signer: did(*seed), at: now - 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
                 record.signature = ed25519_dalek::SigningKey::from_bytes(&[*seed; 32]).sign(record.statement(&team).as_bytes()).to_bytes().to_vec();
                 record.to_value()
             })

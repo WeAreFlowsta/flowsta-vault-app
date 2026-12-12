@@ -1430,11 +1430,14 @@ mod tests {
         let people: Vec<String> = seeds.iter().map(|seed| did(*seed)).collect();
         let document = teams::group_agreement("The three of us", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[]);
         let hash = flowsta_agreements::check(&document).expect("the agreement reads").hash;
-        let signed = seeds
+        // The first of them made it: their record of that, then everyone's signature.
+        let signed = seeds[..1]
             .iter()
-            .map(|seed| {
+            .map(|seed| (seed, flowsta_agreements::Act::Made))
+            .chain(seeds.iter().map(|seed| (seed, flowsta_agreements::Act::Sign)))
+            .map(|(seed, act)| {
                 let signer = did(*seed);
-                let mut record = flowsta_agreements::Signed { act: flowsta_agreements::Act::Sign, party: signer.clone(), signer, at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+                let mut record = flowsta_agreements::Signed { act, party: signer.clone(), signer, at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
                 record.signature = ed25519_dalek::SigningKey::from_bytes(&[*seed; 32]).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
                 record.to_value()
             })

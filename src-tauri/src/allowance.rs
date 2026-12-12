@@ -368,9 +368,18 @@ mod tests {
     }
 
     fn sign(document: &Value, seed: &[u8; 32], covered: bool, at: u64) -> Value {
+        record(document, format::Act::Sign, seed, covered, at)
+    }
+
+    /// The maker's record that the agreement is theirs.
+    fn made(document: &Value) -> Value {
+        record(document, format::Act::Made, &MAKER, false, NOW - 1000)
+    }
+
+    fn record(document: &Value, act: format::Act, seed: &[u8; 32], covered: bool, at: u64) -> Value {
         let agreement = format::check(document).unwrap();
         let signer = did(seed);
-        let mut signed = format::Signed { act: format::Act::Sign, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }
@@ -404,7 +413,7 @@ mod tests {
         let open = kept(doc.clone(), vec![sign(&doc, &MAKER, false, NOW)]);
         assert!(keys_owed(&open, &did(&MAKER), &key).is_empty());
         assert_eq!(reserved(&[open], &did(&MAKER), NOW), 1, "my signature on an open agreement is set aside");
-        let done = kept(doc.clone(), vec![sign(&doc, &MAKER, false, NOW), sign(&doc, &DANA, false, NOW + 1)]);
+        let done = kept(doc.clone(), vec![made(&doc), sign(&doc, &MAKER, false, NOW), sign(&doc, &DANA, false, NOW + 1)]);
         assert_eq!(keys_owed(&done, &did(&MAKER), &key).len(), 1);
         assert_eq!(keys_owed(&done, &did(&DANA), &allowance_key(&DANA)).len(), 1);
         assert_eq!(reserved(&[done], &did(&MAKER), NOW + 2), 0, "in force: counted, no longer set aside");
@@ -413,7 +422,7 @@ mod tests {
     #[test]
     fn a_covered_signature_is_owed_by_the_maker() {
         let doc = document(Some(json!({ "when": "signer_is_out", "up_to": 1 })));
-        let done = kept(doc.clone(), vec![sign(&doc, &MAKER, false, NOW), sign(&doc, &DANA, true, NOW + 1)]);
+        let done = kept(doc.clone(), vec![made(&doc), sign(&doc, &MAKER, false, NOW), sign(&doc, &DANA, true, NOW + 1)]);
         assert_eq!(keys_owed(&done, &did(&MAKER), &allowance_key(&MAKER)).len(), 2);
         assert!(keys_owed(&done, &did(&DANA), &allowance_key(&DANA)).is_empty());
     }

@@ -512,6 +512,13 @@ pub(crate) fn kept_from_file(text: &str, draft_key: &str) -> Result<Kept, Vec<fo
         }
         return Ok(Kept { key: draft_key.to_string(), draft: true, document, signed: Vec::new(), came: Came::Program, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None });
     }
+    // A signed agreement is kept only with its maker's own record, as one
+    // that arrives by delivery is: without it nothing shows who made it,
+    // and it could never come into force.
+    let made = file.signed.iter().filter_map(|record| format::check_signed(&file.agreement, record, &NoRecords).ok()).any(|c| c.signed.act == format::Act::Made);
+    if !made {
+        return Err(vec![format::Problem { at: "signed".into(), says: "has no record from the one who made this agreement, so nothing shows it is theirs.".into() }]);
+    }
     Ok(Kept { key: file.agreement.hash, draft: false, document: file.document, signed: file.signed, came: Came::File, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None })
 }
 
@@ -1505,8 +1512,8 @@ mod tests {
         assert_eq!(holding, vec![crate::allowance::Holding { key: waiting.key.clone(), title: "Freelance web design".into(), held: 1 }]);
         assert!(crate::allowance::holding(std::slice::from_ref(&waiting), &dana, NOW).is_empty());
         // Both signed: each signature counts on its own signer, nothing is held.
-        let in_force = kept(vec![sign(&ME, format::Act::Sign, NOW - 2000), sign(&DANA, format::Act::Sign, NOW - 1000)]);
-        assert_eq!(signature_records(&in_force, &me, NOW)[0].counts, "own");
+        let in_force = kept(vec![sign(&ME, format::Act::Made, NOW - 3000), sign(&ME, format::Act::Sign, NOW - 2000), sign(&DANA, format::Act::Sign, NOW - 1000)]);
+        assert_eq!(signature_records(&in_force, &me, NOW).iter().find(|record| record.act == "sign").unwrap().counts, "own");
         assert_eq!(signature_records(&in_force, &dana, NOW)[0].counts, "own");
         assert!(crate::allowance::holding(std::slice::from_ref(&in_force), &me, NOW).is_empty());
         // Dana declined: my signature never counted, and her record is no signature.
@@ -1549,8 +1556,11 @@ mod tests {
 
         let i_signed = row(&kept(vec![sign(&ME, format::Act::Sign, NOW - 1000)]), 5, Some(&me), NOW);
         assert_eq!((i_signed.state, i_signed.waiting_for_me), ("partly_signed", false));
-        let both = row(&kept(vec![sign(&ME, format::Act::Sign, NOW - 1000), sign(&DANA, format::Act::Sign, NOW - 500)]), 5, Some(&me), NOW);
+        let both = row(&kept(vec![sign(&ME, format::Act::Made, NOW - 2000), sign(&ME, format::Act::Sign, NOW - 1000), sign(&DANA, format::Act::Sign, NOW - 500)]), 5, Some(&me), NOW);
         assert_eq!((both.state, both.waiting_for_me), ("in_force", false));
+        // Signed by both without the maker's own record: it is not in force.
+        let unmade = row(&kept(vec![sign(&ME, format::Act::Sign, NOW - 1000), sign(&DANA, format::Act::Sign, NOW - 500)]), 5, Some(&me), NOW);
+        assert_eq!(unmade.state, "partly_signed");
         let declined = row(&kept(vec![sign(&DANA, format::Act::Decline, NOW - 500)]), 5, Some(&me), NOW);
         assert_eq!((declined.state, declined.waiting_for_me), ("declined", false));
         // Past the day it was open until, unanswered.
@@ -1642,7 +1652,7 @@ mod tests {
             signed.to_value()
         };
         let with = |signed: Vec<Value>| Kept { key: hash.clone(), document: doc.clone(), signed, ..kept(vec![]) };
-        let both = vec![rec(&ME, format::Act::Sign, NOW), rec(&DANA, format::Act::Sign, NOW)];
+        let both = vec![rec(&ME, format::Act::Sign, NOW), rec(&DANA, format::Act::Sign, NOW), rec(&ME, format::Act::Made, NOW - 1000)];
         // Not in force yet: no review.
         assert_eq!(review_out(&with(both[..1].to_vec()), Some(&me), NOW), None);
         // First period: nobody is asked.
@@ -1682,8 +1692,11 @@ mod tests {
 
         // A file another Vault wrote is kept as it is, under its hash.
         let hash = format::check(&document()).unwrap().hash;
-        let text = format::write_file(&document(), &[sign(&ME, format::Act::Sign, NOW - 1000)]);
+        let text = format::write_file(&document(), &[sign(&ME, format::Act::Made, NOW - 2000), sign(&ME, format::Act::Sign, NOW - 1000)]);
         let kept = kept_from_file(&text, "draft-9").unwrap();
+        // Signed, with no record from its maker: not kept, and it says why.
+        let unmade = format::write_file(&document(), &[sign(&ME, format::Act::Sign, NOW - 1000)]);
+        assert!(kept_from_file(&unmade, "draft-9").unwrap_err()[0].says.contains("no record from the one who made this agreement"));
         assert_eq!((kept.key, kept.draft, kept.came, kept.document), (hash, false, Came::File, document()));
 
         // A text that is not an agreement: what is wrong, ready to hand back.
