@@ -1262,6 +1262,8 @@ pub(crate) struct TeamOut {
     pub heads: usize,
     /// The changes proposed and not in the history.
     pub changes: Vec<ChangeOut>,
+    /// How the team works with tools and AIs, once its history reads.
+    pub works: Option<WorksOut>,
 }
 
 /// A proposed change as it stands.
@@ -1275,6 +1277,185 @@ pub(crate) struct ChangeOut {
     pub needed: usize,
     pub could_sign: Vec<String>,
     pub must_sign: Vec<String>,
+}
+
+/// How a team works with tools and AIs, as its agreement states it and
+/// as it stands now: what a page shows under "How this team works".
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct WorksOut {
+    /// Each tool some role may use, in the order of its name.
+    pub tools: Vec<ToolOut>,
+    pub ais: Vec<AiOut>,
+    /// Who may pause an AI, as the agreement states it.
+    pub pause_ais: WhoOut,
+}
+
+/// A tool an app runs for the team (`app:<app>:<tool>`), or a single
+/// power of an app's own (`app:<app>:<word>`).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct ToolOut {
+    pub tool: String,
+    pub app: String,
+    /// Who paused it, when it is paused: the tool itself or everything its app does.
+    pub paused_by: Option<String>,
+    /// Who may pause it, as the agreement states it.
+    pub pause: Option<WhoOut>,
+    /// The people who can pause it now, by identity.
+    pub can_pause: Vec<String>,
+    pub i_can_pause: bool,
+    pub parts: Vec<PartOut>,
+}
+
+/// One thing a tool does, in the words the agreement was signed with.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct PartOut {
+    pub power: String,
+    pub says: String,
+    /// Each role that holds it, and how.
+    pub held: Vec<HeldOut>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct HeldOut {
+    pub role: String,
+    /// An AI can be given this role.
+    pub open_to_ais: bool,
+    /// The members who hold the role now, people and AIs.
+    pub holders: Vec<String>,
+    /// `do`: whoever holds it acts. `ask`: each use takes a yes.
+    pub how: &'static str,
+    pub ask: Option<AskOut>,
+    /// The app's own limits, as signed. The app checks them; the Vault shows them.
+    pub limits: Option<Value>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AskOut {
+    /// True when a person holding it asks too; false when only an AI asks.
+    pub everyone: bool,
+    pub yes_from: Vec<String>,
+    /// How many must say yes. None: every one of them.
+    pub needed: Option<u32>,
+    /// Whether the people who answer for an AI can say yes to its ask: `may`, `at_most_one`, `may_not`.
+    pub those_who_answer: &'static str,
+    pub waits_hours: u32,
+    pub standing_yes_hours: Option<u32>,
+    pub emergency: bool,
+}
+
+/// Who may pause, as written: every person, or these roles and people.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct WhoOut {
+    pub every_person: bool,
+    pub roles: Vec<String>,
+    pub people: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AiOut {
+    pub did: String,
+    pub roles: Vec<String>,
+    pub answers_to: Option<String>,
+    pub answers_to_role: Option<String>,
+    pub until: Option<u64>,
+    pub paused_by: Option<String>,
+    pub can_pause: Vec<String>,
+    pub i_can_pause: bool,
+}
+
+fn who_out(who: &teams::WhoMayPause) -> WhoOut {
+    match who {
+        teams::WhoMayPause::EveryPerson => WhoOut { every_person: true, roles: Vec::new(), people: Vec::new() },
+        teams::WhoMayPause::Named { roles, people } => WhoOut { every_person: false, roles: roles.clone(), people: people.clone() },
+    }
+}
+
+/// The view of a team for "How this team works", read for `me`.
+pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
+    let rules = &state.rules;
+    let people = |members: Vec<&teams::Member>| -> Vec<String> { members.into_iter().filter(|member| member.kind == teams::Kind::Person).map(|member| member.did.clone()).collect() };
+    let mut powers: Vec<&String> = rules.app_powers.iter().flat_map(|(_, held)| held.iter()).collect();
+    powers.sort();
+    powers.dedup();
+    let mut tools: Vec<ToolOut> = Vec::new();
+    for power in powers {
+        let tool = teams::tool_of(power);
+        let part = PartOut {
+            power: power.clone(),
+            says: rules.says(power).unwrap_or_default().to_string(),
+            held: rules
+                .app_powers
+                .iter()
+                .filter(|(_, held)| held.contains(power))
+                .map(|(role, _)| {
+                    let (how, ask) = match rules.how(role, power) {
+                        teams::How::Do => ("do", None),
+                        teams::How::Ask(ask) => (
+                            "ask",
+                            Some(AskOut {
+                                everyone: ask.everyone,
+                                yes_from: ask.yes_from.clone(),
+                                needed: match ask.needed {
+                                    flowsta_agreements::Needed::All => None,
+                                    flowsta_agreements::Needed::Count(count) => Some(count),
+                                },
+                                those_who_answer: match ask.those_who_answer {
+                                    teams::ThoseWhoAnswer::May => "may",
+                                    teams::ThoseWhoAnswer::AtMostOne => "at_most_one",
+                                    teams::ThoseWhoAnswer::MayNot => "may_not",
+                                },
+                                waits_hours: ask.waits_hours,
+                                standing_yes_hours: ask.standing_yes_hours,
+                                emergency: ask.emergency,
+                            }),
+                        ),
+                    };
+                    HeldOut {
+                        role: role.clone(),
+                        open_to_ais: rules.open_to_an_ai(role),
+                        holders: state.members.iter().filter(|member| member.roles.contains(role)).map(|member| member.did.clone()).collect(),
+                        how,
+                        ask,
+                        limits: rules.limits(role, power).and_then(|text| serde_json::from_str(text).ok()),
+                    }
+                })
+                .collect(),
+        };
+        match tools.iter_mut().find(|out| out.tool == tool) {
+            Some(out) => out.parts.push(part),
+            None => {
+                let can_pause = people(state.may_pause_tool(tool));
+                tools.push(ToolOut {
+                    tool: tool.to_string(),
+                    app: tool.split(':').nth(1).unwrap_or_default().to_string(),
+                    paused_by: state.tool_paused(power).map(|paused| paused.by.clone()),
+                    pause: rules.pause.for_tool(tool).map(who_out),
+                    i_can_pause: can_pause.iter().any(|did| did == me),
+                    can_pause,
+                    parts: vec![part],
+                });
+            }
+        }
+    }
+    let ais = state
+        .members
+        .iter()
+        .filter(|member| member.kind == teams::Kind::Ai)
+        .map(|ai| {
+            let can_pause = people(state.may_pause_ai(ai));
+            AiOut {
+                did: ai.did.clone(),
+                roles: ai.roles.clone(),
+                answers_to: ai.answers_to.clone(),
+                answers_to_role: ai.answers_to_role.clone(),
+                until: ai.until,
+                paused_by: ai.paused.as_ref().map(|paused| paused.by.clone()),
+                i_can_pause: can_pause.iter().any(|did| did == me),
+                can_pause,
+            }
+        })
+        .collect();
+    WorksOut { tools, ais, pause_ais: who_out(&rules.pause.ais) }
 }
 
 pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, String> {
@@ -1311,6 +1492,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                     .collect(),
                 _ => Vec::new(),
             },
+            works: record.as_ref().ok().map(|record| works(&record.state, &me)),
             waiting: record.err(),
         });
     }
@@ -1426,9 +1608,15 @@ mod tests {
 
     /// A group of these people, founded: the pieces a home would hold.
     fn group(seeds: &[u8]) -> Pieces {
+        group_with(seeds, &[], &|_| ())
+    }
+
+    /// The same, with powers of an app's own, and the agreement edited before anyone signs.
+    fn group_with(seeds: &[u8], powers: &[(String, String)], edit: &dyn Fn(&mut Value)) -> Pieces {
         use ed25519_dalek::Signer;
         let people: Vec<String> = seeds.iter().map(|seed| did(*seed)).collect();
-        let document = teams::group_agreement("The three of us", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[]);
+        let mut document = teams::group_agreement("The three of us", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", powers);
+        edit(&mut document);
         let hash = flowsta_agreements::check(&document).expect("the agreement reads").hash;
         // The first of them made it: their record of that, then everyone's signature.
         let signed = seeds[..1]
@@ -1455,6 +1643,48 @@ mod tests {
         let signatures = signers.iter().map(|seed| sign(*seed, &teams::sign_text(&team, &hash, &did(*seed), at + 1), at + 1)).collect();
         let placed = sign(placer, &teams::place_text(&team, &hash, &state.head, state.number + 1, &did(placer), at + 2), at + 2);
         pieces.entries.push(teams::Entry { proposal, signatures, previous: state.head.clone(), number: state.number + 1, placed });
+    }
+
+    #[test]
+    fn how_a_team_works_lists_each_tool_its_parts_in_words_and_who_can_pause_it() {
+        const STAGING: &str = "app:your-own-ai:gcloud:deploy_staging";
+        const PROD: &str = "app:your-own-ai:gcloud:deploy_prod";
+        const PIN: &str = "app:notes:pin";
+        let powers = [(PROD.to_string(), "Deploy to production".to_string()), (STAGING.to_string(), "Deploy to staging".to_string()), (PIN.to_string(), "Pin a note".to_string())];
+        // Production takes a yes from two members each time and waits a day; the tool has its own answer for who may pause it.
+        let pieces = group_with(&[1, 2, 3], &powers, &|document| {
+            let custom = &mut document["blocks"][2]["custom"];
+            custom["how"] = json!({ "member": { PROD: { "ask": "everyone", "yes_from": ["member"], "needed": 2, "those_who_answer": "may_not", "waits_hours": 24, "standing_yes": { "up_to_hours": 8 }, "emergency": "no" } } });
+            custom["pause"]["for"] = json!({ "app:your-own-ai:gcloud": { "roles": [], "people": [did(2)] } });
+            custom["limits"] = json!({ "member": { STAGING: { "projects": ["acme-staging"] } } });
+        });
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let state = pieces.read(&team, &flowsta_certificates::NoRecords).expect("the team reads").state;
+        let seen = works(&state, &did(3));
+
+        assert_eq!(seen.tools.iter().map(|tool| (tool.tool.as_str(), tool.app.as_str(), tool.parts.len())).collect::<Vec<_>>(), [("app:notes:pin", "notes", 1), ("app:your-own-ai:gcloud", "your-own-ai", 2)]);
+        let (pin, gcloud) = (&seen.tools[0], &seen.tools[1]);
+        // A plain power: every member acts, and every person can pause it.
+        assert_eq!((pin.parts[0].says.as_str(), pin.parts[0].held[0].how, pin.parts[0].held[0].ask.as_ref()), ("Pin a note", "do", None));
+        assert_eq!(pin.parts[0].held[0].holders, [did(1), did(2), did(3)]);
+        assert_eq!((pin.pause.as_ref().map(|who| who.every_person), pin.i_can_pause, pin.can_pause.len()), (Some(true), true, 3));
+        // The tool: its parts in the agreement's words, how each is held, and the limits as signed.
+        let (prod, staging) = (&gcloud.parts[0], &gcloud.parts[1]);
+        assert_eq!((prod.power.as_str(), prod.says.as_str(), prod.held[0].how), (PROD, "Deploy to production", "ask"));
+        assert_eq!(prod.held[0].ask, Some(AskOut { everyone: true, yes_from: vec!["member".into()], needed: Some(2), those_who_answer: "may_not", waits_hours: 24, standing_yes_hours: Some(8), emergency: false }));
+        assert_eq!((staging.says.as_str(), staging.held[0].how, staging.held[0].limits.clone()), ("Deploy to staging", "do", Some(json!({ "projects": ["acme-staging"] }))));
+        // Who may pause it is the tool's own answer; whoever can say yes to an ask on it can pause it too.
+        assert_eq!(gcloud.pause, Some(WhoOut { every_person: false, roles: Vec::new(), people: vec![did(2)] }));
+        assert!(gcloud.can_pause.contains(&did(2)) && gcloud.i_can_pause, "{:?}", gcloud.can_pause);
+        assert_eq!((gcloud.paused_by.clone(), seen.ais.len(), seen.pause_ais.every_person), (None, 0, true));
+
+        // Paused by one of them: the page reads who paused it.
+        let mut pieces = pieces;
+        change(&mut pieces, teams::Act::PauseTool { tool: "app:your-own-ai:gcloud".into() }, 2, &[2], 2);
+        let record = pieces.read(&team, &flowsta_certificates::NoRecords).unwrap();
+        assert_eq!(record.applied.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+        let paused = works(&record.state, &did(3));
+        assert_eq!((paused.tools[1].paused_by.clone(), paused.tools[0].paused_by.clone()), (Some(did(2)), None));
     }
 
     #[test]
