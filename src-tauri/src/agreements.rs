@@ -728,7 +728,7 @@ pub(crate) async fn keep_draft(state: &Arc<AppState>, document: Value) -> Result
 }
 
 /// A moment written as the format wants it, to the whole minute.
-fn moment_text(ms: u64) -> String {
+pub(crate) fn moment_text(ms: u64) -> String {
     // "2027-01-10 09:00 UTC" -> "2027-01-10T09:00:00Z"
     let utc = format::utc_text(ms);
     format!("{}T{}:00Z", &utc[..10], &utc[11..16])

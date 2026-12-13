@@ -17,6 +17,9 @@ import {
   endingSentences,
   pastWord,
   setupSentences,
+  newStep,
+  stepsOut,
+  type Step,
   roleNameOf,
   IS_A_OFFERED,
   SETUP_FILLED,
@@ -109,7 +112,7 @@ test("someone who cannot pause reads who can, by name", () => {
 });
 
 test("the list says what waits for the person first", () => {
-  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [], stage: null };
+  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [], stage: null, changed: null };
   assert.equal(teamLine(team({})), "3 members");
   assert.equal(teamLine(team({ members: [ME] })), "1 member");
   assert.equal(teamLine(team({ changes: [change] })), "1 change waits for you");
@@ -158,7 +161,7 @@ test("leaving is said as the agreement states it, and promises nothing a Vault c
 });
 
 test("the history says who each change was about, who made it and who else signed", () => {
-  const past = (over: Partial<Past>): Past => ({ number: 1, act: "add", by: ME, at: 0, about: SAM, roles: ["member"], tool: null, signed_by: [ME, SAM], note: null, brought: null, ...over });
+  const past = (over: Partial<Past>): Past => ({ number: 1, act: "add", by: ME, at: 0, about: SAM, roles: ["member"], tool: null, signed_by: [ME, SAM], note: null, brought: null, changed: null, ...over });
   assert.equal(pastWord("add"), "Joined");
   assert.equal(pastLine(past({}), ME, known), "@sam, member · Invited by You");
   assert.equal(pastLine(past({ act: "remove", roles: [], by: SAM, about: DANA, signed_by: [SAM, ME] }), ME, known), `${nameOf(DANA, ME, known)} · By @sam · Also signed by You`);
@@ -195,7 +198,7 @@ test("an AI's end date reads as a date, and says so once it has passed", () => {
 test("a team a person is no longer in says how that came about, and what they keep", () => {
   const at = Date.UTC(2027, 2, 12, 12);
   const day = new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
-  const past = (over: Partial<Past>): Past => ({ number: 4, act: "remove", by: SAM, at, about: ME, roles: [], tool: null, signed_by: [SAM], note: null, brought: null, ...over });
+  const past = (over: Partial<Past>): Past => ({ number: 4, act: "remove", by: SAM, at, about: ME, roles: [], tool: null, signed_by: [SAM], note: null, brought: null, changed: null, ...over });
   assert.equal(pastTeamLine(team({ history: [past({})] }), known), "", "still in the team as this Vault reads it");
   const removed = team({ in_team: false, history: [past({}), past({ number: 2, act: "remove", about: DANA })] });
   assert.equal(pastTeamLine(removed, known), `You were removed from Acme on ${day} by @sam.`);
@@ -259,7 +262,7 @@ test("what changes later says where it stands, and who can confirm it", () => {
   assert.equal(laterLine(later({ state: "came" }), ME, known), "Came into force earlier.");
   assert.match(laterLine(later({ state: "passed_over" }), ME, known), /no longer comes/);
   // In the history: the change that confirmed it, and a change that brought one by itself.
-  const past = (over: Partial<Past>): Past => ({ number: 2, act: "happened", by: ME, at: 0, about: null, roles: [], tool: null, signed_by: [ME, SAM], note: null, brought: "Once the team has 3 people, everyone in the team runs it together.", ...over });
+  const past = (over: Partial<Past>): Past => ({ number: 2, act: "happened", by: ME, at: 0, about: null, roles: [], tool: null, signed_by: [ME, SAM], note: null, brought: "Once the team has 3 people, everyone in the team runs it together.", changed: null, ...over });
   assert.equal(pastWord("happened"), "A later part of the agreement came into force");
   assert.equal(pastLine(past({}), ME, known), "Once the team has 3 people, everyone in the team runs it together. · By You · Also signed by @sam");
   assert.equal(pastLine(past({ act: "add", about: SAM, roles: ["member"] }), ME, known), "@sam, member · Invited by You · With it: Once the team has 3 people, everyone in the team runs it together.");
@@ -267,8 +270,22 @@ test("what changes later says where it stands, and who can confirm it", () => {
   // At setup: the sentence a person reads before they sign.
   const people = [{ did: SAM, name: "@sam" }];
   assert.ok(!setupSentences(SETUP_FILLED, people).some((sentence) => sentence.includes("runs it together")));
-  assert.ok(setupSentences({ ...SETUP_FILLED, later: { when: "people", people: 5, what: null, decide: "two_thirds" } }, people).includes("Once the team has 5 people, everyone in the team runs it together. Nobody signs again for that. From then on, changing the agreement or ending the team takes two thirds of the team."));
-  assert.ok(setupSentences({ ...SETUP_FILLED, later: { when: "confirmed", people: null, what: " the cooperative is registered. ", decide: "all" } }, people).includes("Once every owner confirms that the cooperative is registered, everyone in the team runs it together. Nobody signs again for that. From then on, changing the agreement or ending the team takes everyone."));
+  const step = (over: Partial<Step>): Step => ({ ...newStep(2, false), ...over });
+  assert.deepEqual(newStep(2, false), { when: "people", date: null, day: "", people: 5, what: null, run: "everyone", decide: "two_thirds", remove: null });
+  assert.ok(setupSentences({ ...SETUP_FILLED, later: [step({})] }, people).includes("Once the team has 5 people, everyone in the team runs it together, and changing the agreement or ending the team takes two thirds of the team. Nobody signs again for that."));
+  assert.ok(setupSentences({ ...SETUP_FILLED, later: [step({ when: "confirmed", people: null, what: " the cooperative is registered. ", decide: "all" })] }, people).includes("Once every owner confirms that the cooperative is registered, everyone in the team runs it together. Nobody signs again for that."));
+  // Several steps, each said from what the one before leaves.
+  const several = setupSentences({ ...SETUP_FILLED, everyone_signs: true, later: [step({ when: "confirmed", people: null, what: "the cooperative is registered", run: "owners", decide: null, remove: "every_owner" }), step({ people: 8 }), step({ people: 20, decide: "more_than_half" }), step({ people: 30, decide: null })] }, people);
+  assert.deepEqual(several.slice(-5), [
+    "A new version of the agreement is also signed by every person in the team.",
+    "Once every owner confirms that the cooperative is registered, removing someone takes all of those who run it. Nobody signs again for that.",
+    "Once the team has 8 people, everyone in the team runs it together, and changing the agreement or ending the team takes two thirds of the team. Nobody signs again for that.",
+    "Once the team has 20 people, changing the agreement or ending the team takes more than half of the team. Nobody signs again for that.",
+    "Once the team has 30 people, nothing changes yet: say what does.",
+  ]);
+  assert.ok(setupSentences({ ...SETUP_FILLED, kind: "owners", owners: [SAM], decide: "two_thirds" }, people).includes("Changing the agreement or ending the team takes two thirds of those who hold the role owner."));
+  // What the Vault is sent carries no field of the page's own.
+  assert.deepEqual(stepsOut([step({ when: "date", day: "2028-01-31", date: Date.UTC(2028, 0, 31), people: null })]), [{ when: "date", date: Date.UTC(2028, 0, 31), people: null, what: null, run: "everyone", decide: "two_thirds", remove: null }]);
 });
 
 test("an ask to pause says who asks and what, and is offered only to someone who cannot pause it", () => {
@@ -316,7 +333,7 @@ test("a day for a later change is a real day after today, read as the start of t
   assert.equal(parseDay(" 2027-01-06 ", now), Date.UTC(2027, 0, 6));
   for (const bad of ["2027-01-05", "2026-12-31", "2027-02-30", "31/01/2028", "2028-1-31", ""]) assert.equal(parseDay(bad, now), null, bad);
   assert.equal(dayWords(Date.UTC(2027, 11, 28)), "28 December 2027");
-  const later = { when: "date" as const, date: Date.UTC(2027, 11, 28), people: null, what: null, decide: "all" as const };
+  const later: Step[] = [{ ...newStep(2, false), when: "date", date: Date.UTC(2027, 11, 28), people: null, decide: "all" }];
   assert.ok(setupSentences({ ...SETUP_FILLED, later }, []).some((line) => line.startsWith("From 28 December 2027 (the start of that day, UTC), everyone in the team runs it together.")));
 });
 

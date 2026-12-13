@@ -438,6 +438,13 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
             log::info!("[team home] a later stage came into force (notification not shown: {})", e);
         }
     }
+    if crate::team_home::take_version_notice() {
+        use tauri_plugin_notification::NotificationExt;
+        // No name and nothing of the team, as above.
+        if let Err(e) = app.notification().builder().title("Flowsta Vault").body("One of your teams changed its agreement.").show() {
+            log::info!("[team home] a team's agreement changed (notification not shown: {})", e);
+        }
+    }
     if changed {
         let _ = app.emit("agreements-changed", json!({}));
     }

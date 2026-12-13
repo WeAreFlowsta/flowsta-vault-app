@@ -13,6 +13,7 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
 import { NewTeam } from "~/components/teams/NewTeam";
+import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
 import { AskPause, PauseButton, ToolRow } from "~/components/teams/ToolRow";
 import {
@@ -71,6 +72,7 @@ export default component$(() => {
   const failures = useSignal(0);
   const open = useSignal<string | null>(null);
   const busy = useSignal<string | null>(null);
+  const changing = useSignal(false);
   const said = useSignal<{
     tone: "ok" | "warn";
     title: string;
@@ -322,6 +324,12 @@ export default component$(() => {
     const name = (did: string) => nameOf(did, me, known.value);
     const mine = waitingForMe(team);
     const others = team.changes.filter((change) => !mine.includes(change));
+    // One new version at a time: while one waits for signatures, it is signed or left, not written over.
+    const mayChange =
+      team.in_team &&
+      !team.ended &&
+      team.i_may.includes("change_agreement") &&
+      !team.changes.some((change) => change.act === "change_agreement");
     return (
       <div class="flex flex-col gap-5" data-testid="team-page">
         <div class="flex flex-wrap items-start justify-between gap-4">
@@ -481,6 +489,12 @@ export default component$(() => {
                         </span>
                         {change.stage && (
                           <span class="text-sm text-fg">{change.stage}</span>
+                        )}
+                        {change.changed && (
+                          <ChangedLines
+                            changed={change.changed}
+                            tense="would"
+                          />
                         )}
                         <span class="text-[13px] text-fg-2">
                           Proposed by {name(change.by)} · {change.have} of{" "}
@@ -779,34 +793,83 @@ export default component$(() => {
           </div>
         </Card>
 
-        {team.works && team.works.tools.length > 0 && (
+        {((team.works && team.works.tools.length > 0) || mayChange) && (
           <Card data-testid="team-works">
-            <SectionLabel>How this team works</SectionLabel>
-            <span class="text-[13px] text-fg-2">
-              The tools the team's apps may use, as its agreement says.
-            </span>
-            <div class="flex flex-col gap-2.5">
-              {team.works.tools.map((tool) => {
-                const [toolId, name] = [tool.tool, toolName(tool.tool)];
-                return (
-                  <ToolRow
-                    key={tool.tool}
-                    tool={tool}
-                    line={pauseLine(tool, me, known.value)}
-                    who={tool.pause ? whoText(tool.pause, me, known.value) : ""}
-                    busy={busy.value}
-                    onPause$={(resume) => pause(teamId, toolId, name, resume)}
-                    canAsk={canAskToPause(tool, me)}
-                    onAsk$={(why) => ask(teamId, toolId, name, why)}
-                  />
-                );
-              })}
-            </div>
-            {team.works.ais.length > 0 && (
-              <span class="text-[13px] text-fg-2" data-testid="team-pause-ais">
-                {whoText(team.works.pause_ais, me, known.value)} can pause an
-                AI, and so can whoever answers for it.
-              </span>
+            {changing.value ? (
+              <ChangeTeam
+                team={teamId}
+                me={me}
+                known={known.value}
+                onDone$={async (signed, inForce) => {
+                  changing.value = false;
+                  if (!signed) return;
+                  said.value = {
+                    tone: "ok",
+                    title: inForce
+                      ? "The team's agreement changed"
+                      : "You signed the change",
+                    line: inForce
+                      ? "The new version holds from now. It is in the team's history."
+                      : "It holds once the others who must sign have signed.",
+                  };
+                  await load();
+                }}
+              />
+            ) : (
+              <>
+                <SectionLabel>How this team works</SectionLabel>
+                {team.works && team.works.tools.length > 0 && (
+                  <>
+                    <span class="text-[13px] text-fg-2">
+                      The tools the team's apps may use, as its agreement says.
+                    </span>
+                    <div class="flex flex-col gap-2.5">
+                      {team.works.tools.map((tool) => {
+                        const [toolId, name] = [tool.tool, toolName(tool.tool)];
+                        return (
+                          <ToolRow
+                            key={tool.tool}
+                            tool={tool}
+                            line={pauseLine(tool, me, known.value)}
+                            who={
+                              tool.pause
+                                ? whoText(tool.pause, me, known.value)
+                                : ""
+                            }
+                            busy={busy.value}
+                            onPause$={(resume) =>
+                              pause(teamId, toolId, name, resume)
+                            }
+                            canAsk={canAskToPause(tool, me)}
+                            onAsk$={(why) => ask(teamId, toolId, name, why)}
+                          />
+                        );
+                      })}
+                    </div>
+                    {team.works.ais.length > 0 && (
+                      <span
+                        class="text-[13px] text-fg-2"
+                        data-testid="team-pause-ais"
+                      >
+                        {whoText(team.works.pause_ais, me, known.value)} can
+                        pause an AI, and so can whoever answers for it.
+                      </span>
+                    )}
+                  </>
+                )}
+                {mayChange && (
+                  <div class="flex justify-end">
+                    <Button
+                      kind="secondary"
+                      disabled={busy.value !== null}
+                      data-testid="team-change-open"
+                      onClick$={() => (changing.value = true)}
+                    >
+                      Change how this team works
+                    </Button>
+                  </div>
+                )}
+              </>
             )}
           </Card>
         )}
@@ -954,6 +1017,19 @@ export default component$(() => {
                         {past.note && (
                           <span class="text-[13px] text-fg-2">{past.note}</span>
                         )}
+                        {past.changed && (
+                          <details data-testid="team-history-changed">
+                            <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
+                              What changed
+                            </summary>
+                            <div class="mt-2">
+                              <ChangedLines
+                                changed={past.changed}
+                                tense="did"
+                              />
+                            </div>
+                          </details>
+                        )}
                       </div>
                       <span class="text-[13px] text-fg-2">
                         {new Date(past.at).toLocaleDateString(undefined, {
@@ -983,6 +1059,19 @@ export default component$(() => {
                     {change.stage && (
                       <span class="text-sm text-fg">{change.stage}</span>
                     )}
+                    {change.changed && (
+                      <details data-testid="team-change-what">
+                        <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
+                          What it changes
+                        </summary>
+                        <div class="mt-2">
+                          <ChangedLines
+                            changed={change.changed}
+                            tense="would"
+                          />
+                        </div>
+                      </details>
+                    )}
                     <span class="text-[13px] text-fg-2">
                       Proposed by {name(change.by)} · {change.have} of{" "}
                       {change.needed} signed
@@ -990,6 +1079,15 @@ export default component$(() => {
                         ? ` (${listed(change.signed_by.map(name))})`
                         : ""}
                     </span>
+                    {change.must_sign.length > 0 && (
+                      <span
+                        class="text-[13px] text-fg-2"
+                        data-testid="team-change-waits"
+                      >
+                        Waiting for {listed(change.must_sign.map(name))} to
+                        sign.
+                      </span>
+                    )}
                   </div>
                 </Inset>
               ))}

@@ -98,6 +98,14 @@ export interface Change {
   must_sign: string[];
   /** When it confirms a later part of the agreement: what that part says. */
   stage: string | null;
+  /** For a new version of the agreement: what it would change. */
+  changed: Changed | null;
+}
+
+/** What a new version of an agreement says that the one before did not, and what it no longer says. */
+export interface Changed {
+  now: string[];
+  before: string[];
 }
 
 /** Something the team's agreement says changes later. */
@@ -277,6 +285,8 @@ export interface Past {
   note: string | null;
   /** What a later part of the agreement says, when it came into force with this change. */
   brought: string | null;
+  /** For a new version of the agreement: what it changed. */
+  changed: Changed | null;
 }
 
 /** The agreement's lines on who keeps what. */
@@ -534,10 +544,43 @@ export function keptSentences(keeping: Keeping): string[] {
   ];
 }
 
-/** The answers on "How this team works" when a team is started. */
+/** Something a team's agreement says changes later, as the setup asks for it. */
+export interface Step {
+  when: "date" | "people" | "confirmed";
+  date: number | null;
+  /** The day as typed, while it is being typed. */
+  day: string;
+  people: number | null;
+  what: string | null;
+  /** Who runs the team from then on. */
+  run: "everyone" | "owners";
+  /** What changing the agreement takes from then on. Null: as before the step. */
+  decide: "all" | Share | null;
+  /** Who removes a member from then on. Null: as before the step. */
+  remove: "any_owner" | "every_owner" | null;
+}
+
+/** The most steps one agreement lists. */
+export const MAX_STEPS = 8;
+
+/** A step as it starts when someone adds one: the team reaching a size. */
+export function newStep(people: number, everyone: boolean): Step {
+  return { when: "people", date: null, day: "", people: Math.max(people + 1, 5), what: null, run: "everyone", decide: everyone ? "more_than_half" : "two_thirds", remove: null };
+}
+
+/** The steps as the Vault takes them. */
+export function stepsOut(steps: Step[]): object[] {
+  return steps.map((step) => ({ when: step.when, date: step.date, people: step.people, what: step.what, run: step.run, decide: step.decide, remove: step.remove }));
+}
+
+/** The answers on "How this team works" when a team is started, or changed. */
 export interface Setup {
-  /** One owner, several who decide together, or everyone in one role. */
-  kind: "owner" | "owners" | "equals";
+  /**
+   * One owner, several who decide together, or everyone in one role.
+   * "everyone": a team with two roles where both run it now (a team is
+   * not started that way; a step brings it).
+   */
+  kind: "owner" | "owners" | "equals" | "everyone";
   /** What the team calls itself, in its own word. It changes no rule. */
   is_a: string | null;
   /** With "owners": who owns the team beside the starter. */
@@ -551,8 +594,21 @@ export interface Setup {
   successor: string | null;
   after_days: 7 | 30 | 90;
   pause: "every_person" | "owners";
-  /** What changes later: from then on everyone in the team runs it together. Null: nothing. */
-  later: { when: "date" | "people" | "confirmed"; date?: number | null; people: number | null; what: string | null; decide: "all" | Share } | null;
+  /** What changing the agreement or ending the team takes of those who run it. */
+  decide: "all" | Share;
+  /** A new version of the agreement is also signed by every person in the team. */
+  everyone_signs: boolean;
+  /** What changes later, in the order it comes. */
+  later: Step[];
+}
+
+/** What the Change screen opens with: the answers as they hold now, and the steps still to come. */
+export interface ChangeAnswers {
+  setup: Setup;
+  steps: { id: string; says: string }[];
+  /** Who could be named to take over from a single owner. */
+  successors: string[];
+  people: number;
 }
 
 /** The most characters of the thing owners confirm. */
@@ -570,7 +626,9 @@ export const SETUP_FILLED: Setup = {
   successor: null,
   after_days: 30,
   pause: "every_person",
-  later: null,
+  decide: "all",
+  everyone_signs: false,
+  later: [],
 };
 
 /** Words offered for what a team is, for someone who wants a start. Any other word can be typed. */
@@ -615,17 +673,38 @@ export function setupSentences(setup: Setup, people: { did: string; name: string
       ? `If one of you cannot act, the others can replace them after ${setup.after_days} days.`
       : `If you cannot act, ${takes ? takes.name : "the first person you add"} takes over after ${setup.after_days} days.`,
     setup.pause === "every_person" ? "Any person in the team can pause an AI that is in it." : `Only an ${owner} can pause an AI that is in the team.`.replace(/Only an (?![aeiou])/, "Only a "),
-    ...(setup.later === null
-      ? []
-      : [
-          (setup.later.when === "date"
-            ? `From ${setup.later.date ? dayWords(setup.later.date) : "…"} (the start of that day, UTC)`
-            : setup.later.when === "people"
-              ? `Once the team has ${setup.later.people ?? "…"} people`
-              : `Once every ${owner} confirms that ${(setup.later.what ?? "").trim().replace(/\.+$/, "") || "…"}`) +
-            `, everyone in the team runs it together. Nobody signs again for that. From then on, changing the agreement or ending the team takes ${setup.later.decide === "all" ? "everyone" : `${shareWords(setup.later.decide)} of the team`}.`,
-        ]),
+    ...(setup.decide === "all" ? [] : [`Changing the agreement or ending the team takes ${shareWords(setup.decide)} of those who hold the role ${owner}.`]),
+    ...(setup.everyone_signs ? ["A new version of the agreement is also signed by every person in the team."] : []),
+    ...stepSentences(setup, owner),
   ];
+}
+
+/**
+ * The steps of a setup, each as its one sentence, the way the agreement
+ * will say it. "…" stands where an answer is still missing.
+ */
+export function stepSentences(setup: Setup, owner: string): string[] {
+  let before = { everyone: setup.kind === "everyone", remove: setup.remove as string, decide: setup.decide as string };
+  return setup.later.map((step) => {
+    const opens =
+      step.when === "date"
+        ? `From ${step.date ? dayWords(step.date) : "…"} (the start of that day, UTC)`
+        : step.when === "people"
+          ? `Once the team has ${step.people ?? "…"} people`
+          : `Once every ${owner} confirms that ${(step.what ?? "").trim().replace(/\.+$/, "") || "…"}`;
+    const everyone = before.everyone || step.run === "everyone";
+    const then = { everyone, remove: step.remove ?? before.remove, decide: step.decide ?? (everyone && !before.everyone ? "all" : before.decide) };
+    const parts: string[] = [];
+    if (then.everyone && !before.everyone) parts.push("everyone in the team runs it together");
+    if (then.remove !== before.remove) parts.push(then.remove === "any_owner" ? "any one of those who run it can remove someone" : "removing someone takes all of those who run it");
+    if (then.decide !== before.decide || (then.everyone && !before.everyone && then.decide !== "all")) {
+      const of = then.everyone ? "the team" : `those who hold the role ${owner}`;
+      parts.push(`changing the agreement or ending the team takes ${then.decide === "all" ? (then.everyone ? "everyone" : `every ${owner}`) : `${shareWords(then.decide as Share)} of ${of}`}`);
+    }
+    before = then;
+    if (parts.length === 0) return `${opens}, nothing changes yet: say what does.`;
+    return `${opens}, ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`}. Nobody signs again for that.`;
+  });
 }
 
 /** A team whose founding agreement is out for signatures. */

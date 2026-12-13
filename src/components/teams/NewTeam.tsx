@@ -7,40 +7,15 @@ import { Field } from "~/components/ui/Field";
 import { shortDid, type Person } from "~/lib/agreements";
 import {
   IS_A_OFFERED,
-  MAX_WHAT,
+  MAX_STEPS,
   SETUP_FILLED,
   setupSentences,
+  stepsOut,
   type Setup,
-  type Share,
-  parseDay,
 } from "~/lib/teams";
-
-const PICK =
-  "v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg";
-
-/** One answer of the setup: a label and its choices. */
-const Pick = component$<{
-  label: string;
-  value: string;
-  choices: [string, string][];
-  testid: string;
-  onPick$: QRL<(value: string) => void>;
-}>(({ label, value, choices, testid, onPick$ }) => (
-  <label class="flex flex-col gap-1.5">
-    <span class="text-[13px] font-bold text-fg-2">{label}</span>
-    <select
-      class={PICK}
-      data-testid={testid}
-      onChange$={(_, el) => onPick$(el.value)}
-    >
-      {choices.map(([key, words]) => (
-        <option key={key} value={key} selected={key === value}>
-          {words}
-        </option>
-      ))}
-    </select>
-  </label>
-));
+import { Pick } from "./Pick";
+import { SetupRules } from "./SetupRules";
+import { Steps } from "./Steps";
 
 /**
  * Start a team: a name, the people, and how the team works. Each answer
@@ -52,7 +27,6 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
   ({ onDone$ }) => {
     const title = useSignal("");
     const typed = useSignal("");
-    const day = useSignal("");
     const people = useSignal<{ did: string; name: string }[]>([]);
     const busy = useSignal(false);
     const failed = useSignal<string | null>(null);
@@ -100,8 +74,7 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
     const start = $(async () => {
       if (
         setup.value.kind !== "equals" &&
-        setup.value.later?.when === "date" &&
-        !setup.value.later.date
+        setup.value.later.some((step) => step.when === "date" && !step.date)
       ) {
         failed.value =
           "Type the day the change comes as year-month-day, like 2028-01-31. It has to be after today.";
@@ -120,7 +93,10 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
               is_a: setup.value.is_a?.trim() || null,
               owner_name: setup.value.owner_name?.trim() || null,
               member_name: setup.value.member_name?.trim() || null,
-              later: setup.value.kind === "equals" ? null : setup.value.later,
+              later:
+                setup.value.kind === "equals"
+                  ? []
+                  : stepsOut(setup.value.later),
               owners: setup.value.owners.filter((did) =>
                 people.value.some((person) => person.did === did),
               ),
@@ -312,197 +288,22 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
             )}
             {setup.value.kind !== "equals" && (
               <>
-                <Pick
-                  label="Who can remove a member"
-                  value={setup.value.remove}
-                  testid="team-new-remove"
-                  choices={[
-                    ["any_owner", "Any owner"],
-                    ["every_owner", "Every owner together"],
-                  ]}
-                  onPick$={(v) => set({ remove: v as Setup["remove"] })}
+                <SetupRules
+                  setup={setup.value}
+                  takeover={people.value}
+                  testid="team-new"
+                  mine
+                  onSet$={set}
                 />
-                <Pick
-                  label="What someone takes when they leave or are removed"
-                  value={setup.value.added}
-                  testid="team-new-added"
-                  choices={[
-                    ["team_keeps_and_copy", "A copy of what they added"],
-                    ["team_keeps", "Nothing: what they added is the team's"],
-                    [
-                      "goes_with_them",
-                      "What they added, and the team keeps none of it",
-                    ],
-                  ]}
-                  onPick$={(v) => set({ added: v as Setup["added"] })}
-                />
-                {people.value.length > 0 && setup.value.kind === "owner" && (
-                  <Pick
-                    label="Who takes over if you cannot act"
-                    value={
-                      people.value.find(
-                        (person) => person.did === setup.value.successor,
-                      )?.did ?? people.value[0].did
-                    }
-                    testid="team-new-successor"
-                    choices={people.value.map(
-                      (person) => [person.did, person.name] as [string, string],
-                    )}
-                    onPick$={(v) => set({ successor: v })}
-                  />
-                )}
-                <Pick
-                  label={
-                    setup.value.kind === "owners"
-                      ? "How long before the others can replace an owner who cannot act"
-                      : "How long before they take over"
-                  }
-                  value={String(setup.value.after_days)}
-                  testid="team-new-after"
-                  choices={[
-                    ["7", "7 days"],
-                    ["30", "30 days"],
-                    ["90", "90 days"],
-                  ]}
-                  onPick$={(v) =>
-                    set({ after_days: Number(v) as Setup["after_days"] })
-                  }
-                />
-                <Pick
-                  label="Who can pause an AI that is in the team"
-                  value={setup.value.pause}
-                  testid="team-new-pause"
-                  choices={[
-                    ["every_person", "Any person in the team"],
-                    ["owners", "Its owners"],
-                  ]}
-                  onPick$={(v) => set({ pause: v as Setup["pause"] })}
-                />
-                <Pick
-                  label="What changes later"
-                  value={setup.value.later?.when ?? "nothing"}
+                <Steps
+                  steps={setup.value.later}
+                  everyone={false}
+                  people={people.value.length + 1}
+                  room={MAX_STEPS - setup.value.later.length}
                   testid="team-new-later"
-                  choices={[
-                    ["nothing", "Nothing, unless the agreement is changed"],
-                    ["date", "From a date, everyone runs the team together"],
-                    ["people", "At a size, everyone runs the team together"],
-                    [
-                      "confirmed",
-                      "When the owners confirm something, everyone runs it together",
-                    ],
-                  ]}
-                  onPick$={(v) =>
-                    set({
-                      later:
-                        v === "date"
-                          ? {
-                              when: "date",
-                              date: parseDay(day.value, Date.now()),
-                              people: null,
-                              what: null,
-                              decide: setup.value.later?.decide ?? "two_thirds",
-                            }
-                          : v === "people"
-                            ? {
-                                when: "people",
-                                people: Math.max(people.value.length + 2, 5),
-                                what: null,
-                                decide:
-                                  setup.value.later?.decide ?? "two_thirds",
-                              }
-                            : v === "confirmed"
-                              ? {
-                                  when: "confirmed",
-                                  people: null,
-                                  what: "",
-                                  decide:
-                                    setup.value.later?.decide ?? "two_thirds",
-                                }
-                              : null,
-                    })
-                  }
+                  disabled={busy.value}
+                  onSteps$={(later) => set({ later })}
                 />
-                {setup.value.later?.when === "date" && (
-                  <Field
-                    label="The day, as year-month-day. It starts at 00:00 UTC."
-                    value={day.value}
-                    placeholder="2028-01-31"
-                    onInput$={(v) => {
-                      day.value = v.slice(0, 10);
-                      set({
-                        later: {
-                          when: "date",
-                          date: parseDay(v, Date.now()),
-                          people: null,
-                          what: null,
-                          decide: setup.value.later?.decide ?? "two_thirds",
-                        },
-                      });
-                    }}
-                    data-testid="team-new-later-date"
-                  />
-                )}
-                {setup.value.later?.when === "people" && (
-                  <Field
-                    label="How many people the team has by then"
-                    value={String(setup.value.later.people ?? "")}
-                    placeholder="5"
-                    onInput$={(v) =>
-                      set({
-                        later: {
-                          when: "people",
-                          people: /^\d{1,3}$/.test(v.trim())
-                            ? Number(v.trim())
-                            : null,
-                          what: null,
-                          decide: setup.value.later?.decide ?? "two_thirds",
-                        },
-                      })
-                    }
-                    data-testid="team-new-later-people"
-                  />
-                )}
-                {setup.value.later?.when === "confirmed" && (
-                  <Field
-                    label="What they confirm, in a few words"
-                    value={setup.value.later.what ?? ""}
-                    placeholder="the cooperative is registered"
-                    onInput$={(v) =>
-                      set({
-                        later: {
-                          when: "confirmed",
-                          people: null,
-                          what: v.slice(0, MAX_WHAT),
-                          decide: setup.value.later?.decide ?? "two_thirds",
-                        },
-                      })
-                    }
-                    data-testid="team-new-later-what"
-                  />
-                )}
-                {setup.value.later && (
-                  <Pick
-                    label="From then on, changing the agreement takes"
-                    value={setup.value.later.decide}
-                    testid="team-new-later-decide"
-                    choices={[
-                      ["more_than_half", "More than half of the team"],
-                      ["two_thirds", "Two thirds of the team"],
-                      ["three_quarters", "Three quarters of the team"],
-                      ["all", "Everyone"],
-                    ]}
-                    onPick$={(v) =>
-                      set({
-                        later: setup.value.later
-                          ? {
-                              ...setup.value.later,
-                              decide: v as "all" | Share,
-                            }
-                          : null,
-                      })
-                    }
-                  />
-                )}
               </>
             )}
           </div>
