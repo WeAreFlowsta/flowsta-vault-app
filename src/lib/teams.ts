@@ -614,6 +614,14 @@ export interface Setup {
   everyone_signs: boolean;
   /** What changes later, in the order it comes. */
   later: Step[];
+  /** The apps the team uses and who may do what in each. Carried as read: no screen edits them yet. */
+  apps?: AppSetup[];
+}
+
+/** One app in a team: each thing it lets someone do there, in the app's words, and who may do it. */
+export interface AppSetup {
+  app: string;
+  powers: { power: string; says: string; who: "run" | "everyone" }[];
 }
 
 /** What the Change screen opens with: the answers as they hold now, and the steps still to come. */

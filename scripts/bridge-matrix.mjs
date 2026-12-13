@@ -6658,11 +6658,17 @@ async function runPauseLeg() {
     do: "team-new",
     title: "Tool Co",
     people: [B.did],
-    tool: power,
-    tool_says: "Pin a note",
+    setup: {
+      kind: "owner",
+      remove: "any_owner",
+      added: "team_keeps_and_copy",
+      successor: null,
+      after_days: 30,
+      pause: "owners",
+    },
   });
   record(
-    "A starts a team whose members hold a tool only its owners may pause",
+    "A starts a team it owns, with no app in it yet",
     started.ok && /^[0-9a-f]{64}$/.test(started.data?.key || ""),
     `${started.why} ${short(started.data)}`,
   );
@@ -6695,9 +6701,52 @@ async function runPauseLeg() {
     `${homeA.secs} s ${homeB.secs} s`,
   );
   if (!homeA.ok || !homeB.ok) return;
+  // The owner adds an app: a new version of the agreement, in its own sentences.
+  const notes = {
+    app: "notes",
+    powers: [{ power, says: "Pin a note", who: "everyone" }],
+  };
+  const fromB = await ag(b, { do: "team-app-add", team, app: notes });
+  record(
+    "B, a member, cannot add an app to the team",
+    !fromB.ok && /Only those who run the team/.test(fromB.why),
+    `${fromB.why} ${short(fromB.data)}`,
+  );
+  const preview = await ag(a, { do: "team-app-preview", team, app: notes });
+  record(
+    "A reads what adding the app would change: who can do what in it, and who can pause it",
+    preview.ok &&
+      preview.data?.before?.length === 0 &&
+      preview.data?.now?.length === 2 &&
+      /In the app notes, everyone in the team can do this: "Pin a note"\./.test(
+        preview.data.now[0],
+      ) &&
+      /can pause what an app does in the team/.test(preview.data.now[1]),
+    `${preview.why} ${short(preview.data)}`,
+  );
+  const added = await ag(a, { do: "team-app-add", team, app: notes });
+  record(
+    "A adds the app: the new version holds at once",
+    added.ok && added.data?.placed === true,
+    `${added.why} ${short(added.data)}`,
+  );
+  const withA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.works?.tools?.length ? t : null;
+  }, 120);
+  const withB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.works?.tools?.length ? t : null;
+  }, 600);
+  record(
+    "both Vaults read the app's tool in the team",
+    withA.ok && withB.ok,
+    `${withA.secs} s ${withB.secs} s`,
+  );
+  if (!withA.ok || !withB.ok) return;
   const [toolA, toolB] = [
-    homeA.got.works?.tools?.[0],
-    homeB.got.works?.tools?.[0],
+    withA.got.works?.tools?.[0],
+    withB.got.works?.tools?.[0],
   ];
   const what = toolB?.tool;
   record(
@@ -6721,7 +6770,7 @@ async function runPauseLeg() {
     !tryB.ok &&
       /cannot pause this/.test(tryB.why) &&
       afterTry?.works?.tools?.[0]?.paused_by === null &&
-      afterTry?.number === 0,
+      afterTry?.number === 1,
     `${tryB.why} ${short(tryB.data)} ${afterTry?.number}`,
   );
   const selfA = await ag(a, {

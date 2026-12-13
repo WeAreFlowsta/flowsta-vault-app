@@ -613,6 +613,8 @@ pub fn run() {
             team_home::team_invite_decline,
             team_home::team_change_sign,
             team_home::team_change_clear,
+            team_home::team_app_preview,
+            team_home::team_app_add,
             team_home::team_pause,
             names::name_findable,
             names::name_set_findable,

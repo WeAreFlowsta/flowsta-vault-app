@@ -2678,6 +2678,79 @@ pub(crate) struct Setup {
     /// brings it and what holds from then on.
     #[serde(default, deserialize_with = "one_or_many")]
     pub later: Vec<LaterSetup>,
+    /// The apps the team uses, and who may do what in each.
+    #[serde(default)]
+    pub apps: Vec<AppSetup>,
+}
+
+/// One app in a team: each thing the app lets someone do there, in the
+/// app's own words, and who may do it.
+#[derive(serde::Deserialize, Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AppSetup {
+    /// The app's id.
+    pub app: String,
+    pub powers: Vec<AppPowerSetup>,
+}
+
+#[derive(serde::Deserialize, Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AppPowerSetup {
+    /// `app:<the app's id>:<word>` or `app:<the app's id>:<tool>:<part>`.
+    pub power: String,
+    /// What it lets someone do, in one line: the words people sign.
+    pub says: String,
+    /// "run": those who run the team. "everyone": everyone in it.
+    pub who: String,
+}
+
+/// An app's power as the agreement writer takes it: checked, and in a fixed order.
+#[derive(Clone, Debug, PartialEq)]
+struct AppPower {
+    power: String,
+    says: String,
+    everyone: bool,
+}
+
+/// The powers of apps' own a team's answers name, checked and sorted, so
+/// the same answers always write the same agreement.
+fn app_powers(apps: &[AppSetup]) -> Result<Vec<AppPower>, String> {
+    let mut all: Vec<AppPower> = Vec::new();
+    for app in apps {
+        if app.powers.is_empty() {
+            return Err("An app in a team has at least one thing it lets someone do.".into());
+        }
+        for one in &app.powers {
+            let fits = one.power.strip_prefix("app:").and_then(|rest| rest.strip_prefix(app.app.as_str())).is_some_and(|rest| rest.starts_with(':')) && teams::is_app_power(&one.power);
+            if !fits {
+                return Err(format!("\"{}\" is not something the app {} can name: its own start with app:{}:", one.power, app.app, app.app));
+            }
+            let says = one.says.trim();
+            if says.is_empty() || says.chars().count() > teams::MAX_SAYS || says.contains('\n') || says.contains('"') || says.ends_with('.') || [". ", "! ", "? "].iter().any(|end| says.contains(end)) {
+                return Err(format!("What \"{}\" lets someone do is said in one line of {} characters at most, with no full stop and no quote marks.", one.power, teams::MAX_SAYS));
+            }
+            let everyone = match one.who.as_str() {
+                "run" => false,
+                "everyone" => true,
+                _ => return Err("Say who may do each thing: those who run the team, or everyone.".into()),
+            };
+            if all.iter().any(|have| have.power == one.power) {
+                return Err(format!("\"{}\" is listed twice.", one.power));
+            }
+            all.push(AppPower { power: one.power.clone(), says: says.to_string(), everyone });
+        }
+    }
+    if all.len() > MAX_APP_POWERS {
+        return Err(format!("A team's agreement holds {MAX_APP_POWERS} things apps let people do at most."));
+    }
+    all.sort_by(|a, b| a.power.cmp(&b.power));
+    Ok(all)
+}
+
+/// A role holds at most this many powers of apps' own.
+const MAX_APP_POWERS: usize = 64;
+
+/// The app a power is of.
+fn app_of(power: &str) -> &str {
+    power.split(':').nth(1).unwrap_or_default()
 }
 
 /// One step a team's agreement says comes later: what brings it, and
@@ -2741,6 +2814,8 @@ struct Shared<'a> {
     after_days: u32,
     /// While the owners run the team: what the agreement states and says.
     cannot_act: &'a (Value, String),
+    /// What apps let people do in the team.
+    apps: &'a [AppPower],
 }
 
 const RUN: [&str; 7] = ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "read", "contribute"];
@@ -2771,15 +2846,40 @@ fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &st
     if let Some(word) = is_a {
         roles_custom["is"] = json!(word);
     }
+    // What apps let people do: each in the app's words, held by those
+    // who run the team or by everyone, and paused by those who run it.
+    let (mut apps_say, mut pause, mut tools_say) = (String::new(), shared.pause.clone(), String::new());
+    if !shared.apps.is_empty() {
+        let mut says = serde_json::Map::new();
+        for one in shared.apps {
+            let both = one.everyone || holds.everyone;
+            for role in [Some(owner), both.then_some(member)].into_iter().flatten() {
+                if let Some(list) = roles_custom["roles"][role].as_array_mut() {
+                    list.push(json!(one.power));
+                }
+            }
+            says.insert(one.power.clone(), json!(one.says));
+            let who = if both { "everyone in the team".to_string() } else { format!("whoever holds the role {owner}") };
+            apps_say.push_str(&format!(" In the app {}, {who} can do this: \"{}\".", app_of(&one.power), one.says));
+        }
+        roles_custom["says"] = Value::Object(says);
+        if holds.everyone {
+            pause["tools"] = json!("every_person");
+            tools_say = " Any person in the team can pause what an app does in it.".into();
+        } else {
+            pause["tools"] = json!({ "roles": [owner] });
+            tools_say = format!(" Whoever holds the role {owner} can pause what an app does in the team.");
+        }
+    }
     if holds.everyone {
         return Ok(vec![
-            json!({ "block": "roles", "text": format!("Everyone in the team runs it: those who hold the role {owner} and those who hold the role {member} alike invite and remove people, give roles, and can change this agreement or end the team."), "custom": roles_custom }),
-            json!({ "block": "who_may", "text": format!("Any one person in the team can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}. If one of them cannot act, the others can replace them after {} days. {}{tail}", shared.after_days, shared.pause_says),
-                "custom": { "needed": needed, "if_an_owner_cannot_act": { "others_after_days": shared.after_days }, "pause": shared.pause } }),
+            json!({ "block": "roles", "text": format!("Everyone in the team runs it: those who hold the role {owner} and those who hold the role {member} alike invite and remove people, give roles, and can change this agreement or end the team.{apps_say}"), "custom": roles_custom }),
+            json!({ "block": "who_may", "text": format!("Any one person in the team can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}. If one of them cannot act, the others can replace them after {} days. {}{tools_say}{tail}", shared.after_days, shared.pause_says),
+                "custom": { "needed": needed, "if_an_owner_cannot_act": { "others_after_days": shared.after_days }, "pause": pause } }),
             keeping,
         ]);
     }
-    let mut who_may = json!({ "needed": needed, "if_an_owner_cannot_act": shared.cannot_act.0, "pause": shared.pause });
+    let mut who_may = json!({ "needed": needed, "if_an_owner_cannot_act": shared.cannot_act.0, "pause": pause });
     let signs = if holds.everyone_signs {
         who_may["a_new_agreement_needs"] = json!("every_person");
         " A new version of this agreement also needs the signature of every person in the team."
@@ -2787,8 +2887,8 @@ fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &st
         ""
     };
     Ok(vec![
-        json!({ "block": "roles", "text": format!("Those who hold the role {owner} run the team: they invite and remove people, give roles, and can change this agreement or end the team. Those who hold the role {member} read and add to what the team shares."), "custom": roles_custom }),
-        json!({ "block": "who_may", "text": format!("Any one holder of the role {owner} can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}.{signs} {} {}{tail}", shared.cannot_act.1, shared.pause_says), "custom": who_may }),
+        json!({ "block": "roles", "text": format!("Those who hold the role {owner} run the team: they invite and remove people, give roles, and can change this agreement or end the team. Those who hold the role {member} read and add to what the team shares.{apps_say}"), "custom": roles_custom }),
+        json!({ "block": "who_may", "text": format!("Any one holder of the role {owner} can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}.{signs} {} {}{tools_say}{tail}", shared.cannot_act.1, shared.pause_says), "custom": who_may }),
         keeping,
     ])
 }
@@ -2959,7 +3059,7 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<LaterSet
 impl Setup {
     /// A group with no setup: what a team started without answers is.
     pub(crate) fn equals() -> Setup {
-        Setup { kind: "equals".into(), is_a: None, owners: Vec::new(), owner_name: None, member_name: None, remove: "any_owner".into(), added: "team_keeps_and_copy".into(), successor: None, after_days: 30, pause: "every_person".into(), decide: None, everyone_signs: false, later: Vec::new() }
+        Setup { kind: "equals".into(), is_a: None, owners: Vec::new(), owner_name: None, member_name: None, remove: "any_owner".into(), added: "team_keeps_and_copy".into(), successor: None, after_days: 30, pause: "every_person".into(), decide: None, everyone_signs: false, later: Vec::new(), apps: Vec::new() }
     }
 }
 
@@ -2999,7 +3099,8 @@ fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> R
     }
     let members: Vec<&String> = people.iter().filter(|who| !also.contains(who)).collect();
     let (added, pause, cannot_act) = shared_answers(setup, &owner, several, people)?;
-    let shared = Shared { owner: &owner, member: &member, added: &setup.added, added_says: added, pause: &pause.0, pause_says: &pause.1, after_days: setup.after_days, cannot_act: &cannot_act };
+    let apps = app_powers(&setup.apps)?;
+    let shared = Shared { owner: &owner, member: &member, added: &setup.added, added_says: added, pause: &pause.0, pause_says: &pause.1, after_days: setup.after_days, cannot_act: &cannot_act, apps: &apps };
     let start = Holds { everyone: false, remove: setup.remove.clone(), decide: setup.decide.clone().unwrap_or_else(|| "all".into()), everyone_signs: setup.everyone_signs };
     let mut owners = vec![me.to_string()];
     owners.extend(also);
@@ -3129,7 +3230,8 @@ fn write_rules(setup: &Setup, owner: &str, member: &str, successors: &[String], 
     // one who cannot act; a single owner names who takes over.
     let several = everyone || setup.kind == "owners";
     let (added, pause, cannot_act) = shared_answers(setup, owner, several, successors)?;
-    let shared = Shared { owner, member, added: &setup.added, added_says: added, pause: &pause.0, pause_says: &pause.1, after_days: setup.after_days, cannot_act: &cannot_act };
+    let apps = app_powers(&setup.apps)?;
+    let shared = Shared { owner, member, added: &setup.added, added_says: added, pause: &pause.0, pause_says: &pause.1, after_days: setup.after_days, cannot_act: &cannot_act, apps: &apps };
     let start = Holds { everyone, remove: setup.remove.clone(), decide: setup.decide.clone().unwrap_or_else(|| "all".into()), everyone_signs: !everyone && setup.everyone_signs };
     let later = steps(&shared, &start, later)?;
     let says: Vec<String> = later.iter().filter_map(|stage| stage["says"].as_str().map(String::from)).collect();
@@ -3171,11 +3273,23 @@ fn read_as(blocks: &[Value], owner: &str, member: &str) -> Option<Written> {
         (None, None, Some(days)) => (None, days as u32, true),
         _ => return None,
     };
-    let pause = match &custom["pause"] {
-        every if *every == json!({ "ais": "every_person" }) => "every_person",
-        owners if *owners == json!({ "ais": { "roles": [owner] } }) => "owners",
+    let pause = match &custom["pause"]["ais"] {
+        every if *every == json!("every_person") => "every_person",
+        owners if *owners == json!({ "roles": [owner] }) => "owners",
         _ => return None,
     };
+    // What apps let people do, by app: held by everyone where the second role holds it too.
+    let mut apps: Vec<AppSetup> = Vec::new();
+    if let Some(says) = blocks[1]["custom"]["says"].as_object() {
+        let theirs = blocks[1]["custom"]["roles"][member].as_array()?;
+        for (power, words) in says {
+            let one = AppPowerSetup { power: power.clone(), says: words.as_str()?.to_string(), who: if theirs.iter().any(|have| have == power) { "everyone" } else { "run" }.into() };
+            match apps.iter_mut().find(|app| app.app == app_of(power)) {
+                Some(app) => app.powers.push(one),
+                None => apps.push(AppSetup { app: app_of(power).to_string(), powers: vec![one] }),
+            }
+        }
+    }
     let setup = Setup {
         kind: if holds.everyone { "everyone" } else if several { "owners" } else { "owner" }.into(),
         is_a: blocks[1]["custom"]["is"].as_str().map(String::from),
@@ -3190,6 +3304,7 @@ fn read_as(blocks: &[Value], owner: &str, member: &str) -> Option<Written> {
         decide: Some(holds.decide.clone()),
         everyone_signs: holds.everyone_signs,
         later: Vec::new(),
+        apps,
     };
     // Each stage as the step it was written from: its sentence opens the
     // way it was written and ends with what it changes.
@@ -3367,6 +3482,53 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
     }
 }
 
+/// The team's answers with one app put in: added, or in place of what
+/// the agreement says of that app now. Every step still to come is kept.
+fn with_app(answers: &Answers, app: AppSetup) -> (Setup, Vec<String>) {
+    let mut setup = answers.setup.clone();
+    setup.apps.retain(|have| have.app != app.app);
+    setup.apps.push(app);
+    (setup, answers.steps.iter().map(|step| step.id.clone()).collect())
+}
+
+const NOT_FROM_HERE: &str = "This team's agreement was written another way, so Flowsta Vault cannot add an app to it.";
+
+/// The team's answers, for someone who may add an app to it.
+async fn answers_for_app(state: &Arc<AppState>, team: &str) -> Result<Answers, String> {
+    let (me, _, _, _, record) = open_team(state, team).await?;
+    if !record.state.is_owner(&me) {
+        return Err("Only those who run the team can add an app to it.".into());
+    }
+    change_open(state, team).await?.ok_or_else(|| NOT_FROM_HERE.to_string())
+}
+
+/// What adding an app to a team would change, in the agreement's sentences.
+pub(crate) async fn app_preview(state: &Arc<AppState>, team: &str, app: AppSetup) -> Result<ChangedOut, String> {
+    let answers = answers_for_app(state, team).await?;
+    let (setup, keep) = with_app(&answers, app);
+    change_preview(state, team, &setup, &keep).await
+}
+
+/// Adds an app to a team: a new version of its agreement, signed by this
+/// identity. True when it holds at once, false while others must sign.
+pub(crate) async fn app_add(state: &Arc<AppState>, team: &str, app: AppSetup) -> Result<bool, String> {
+    let answers = answers_for_app(state, team).await?;
+    let (setup, keep) = with_app(&answers, app);
+    change_agreement(state, team, &setup, &keep).await
+}
+
+/// What adding an app to a team would change.
+#[tauri::command]
+pub(crate) async fn team_app_preview(team: String, app: AppSetup, state: tauri::State<'_, Arc<AppState>>) -> Result<ChangedOut, String> {
+    app_preview(state.inner(), &team, app).await
+}
+
+/// Adds an app to a team as a new version of its agreement.
+#[tauri::command]
+pub(crate) async fn team_app_add(team: String, app: AppSetup, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    app_add(state.inner(), &team, app).await
+}
+
 /// The Change screen's opening state for a team. `None` when this
 /// identity may not change its agreement, or the agreement is not one
 /// the screen writes.
@@ -3462,23 +3624,6 @@ pub(crate) async fn start(state: &Arc<AppState>, title: &str, people: &[String],
     match crate::agreements::make_final(state, &draft, true, None).await? {
         Ok(key) => Ok(key),
         Err(problems) => Err(format!("{} The team's agreement is kept as a draft in Agreements.", problems.iter().map(|problem| problem.says.as_str()).collect::<Vec<_>>().join(" "))),
-    }
-}
-
-/// For the tests between Vaults: a team with an owner, whose members
-/// hold one power of an app's own that only its owners may pause. No
-/// screen writes an app's powers into an agreement yet.
-pub(crate) async fn start_with_tool(state: &Arc<AppState>, title: &str, people: &[String], power: &str, says: &str) -> Result<String, String> {
-    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
-    let setup = Setup { kind: "owner".into(), pause: "owners".into(), ..Setup::equals() };
-    let mut draft = new_team_draft(title, &me, people, &setup)?;
-    draft["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", power]);
-    draft["blocks"][1]["custom"]["says"] = json!({ power: says });
-    draft["blocks"][2]["custom"]["pause"]["tools"] = json!({ "roles": ["owner"] });
-    let draft = crate::agreements::keep_draft(state, draft).await?;
-    match crate::agreements::make_final(state, &draft, true, None).await? {
-        Ok(key) => Ok(key),
-        Err(problems) => Err(problems.iter().map(|problem| problem.says.as_str()).collect::<Vec<_>>().join(" ")),
     }
 }
 
@@ -4440,6 +4585,65 @@ mod tests {
         let many: Vec<LaterSetup> = (0..=teams::MAX_LATER).map(|n| LaterSetup { people: Some(3 + n as u32), run: Some("owners".into()), remove: Some(if n % 2 == 0 { "every_owner" } else { "any_owner" }.into()), ..step("people") }).collect();
         assert!(new_team_draft("Acme", &did(1), &[did(2)], &Setup { kind: "owner".into(), later: many[..teams::MAX_LATER].to_vec(), ..Setup::equals() }).is_ok());
         assert_eq!(refused(many), "A team's agreement lists 8 steps at most.");
+    }
+
+    #[test]
+    fn an_apps_powers_are_written_into_a_teams_agreement_read_back_and_added_later() {
+        let me = did(1);
+        let power = |power: &str, says: &str, who: &str| AppPowerSetup { power: power.into(), says: says.into(), who: who.into() };
+        let polls = AppSetup { app: "proofpoll".into(), powers: vec![power("app:proofpoll:polls:vote", "Vote in a poll", "everyone"), power("app:proofpoll:polls:create", "Create a poll", "run")] };
+
+        // A team started with nothing of an app's own, then the app is added: a new version, shown in the agreement's sentences.
+        let plain = Setup { kind: "owner".into(), pause: "owners".into(), later: vec![LaterSetup { when: "people".into(), people: Some(5), ..Default::default() }], ..Setup::equals() };
+        let (document, _, state) = started(&plain, &[2, 3]);
+        let stands = read_setup(&document, &state).expect("the screen wrote this agreement");
+        assert!(stands.setup.apps.is_empty());
+        let keep: Vec<String> = stands.steps.iter().map(|step| step.id.clone()).collect();
+        let with = Setup { apps: vec![polls.clone()], ..stands.setup.clone() };
+        let next = changed_agreement(&document, &state, &me, &with, &keep, T0 + 5000).expect("a new version with the app");
+        let (rules, _) = teams::rules(&next).expect("the team library takes it");
+        assert_eq!(rules.app_may_of(&["owner".to_string()]), vec!["app:proofpoll:polls:create".to_string(), "app:proofpoll:polls:vote".to_string()]);
+        assert_eq!(rules.app_may_of(&["member".to_string()]), vec!["app:proofpoll:polls:vote".to_string()]);
+        assert_eq!(rules.later[0].then.app_may_of(&["member".to_string()]).len(), 2, "once everyone runs the team, everyone holds what those who run it hold");
+        let changed = shown_change(&document, Some(&state), &next);
+        assert!(!changed.unreadable && changed.before.is_empty(), "{changed:?}");
+        assert_eq!(
+            changed.now,
+            vec![
+                "In the app proofpoll, whoever holds the role owner can do this: \"Create a poll\".".to_string(),
+                "In the app proofpoll, everyone in the team can do this: \"Vote in a poll\".".to_string(),
+                "Whoever holds the role owner can pause what an app does in the team.".to_string(),
+            ]
+        );
+
+        // The same team started with the app reads back the same answers, whatever order they were given in.
+        let (document, _, state) = started(&Setup { apps: vec![polls.clone()], ..plain.clone() }, &[2, 3]);
+        assert_eq!(document["blocks"].as_array().unwrap()[1..], next["blocks"].as_array().unwrap()[1..], "adding it later writes what starting with it writes");
+        let stands = read_setup(&document, &state).expect("an agreement with an app's powers reads back");
+        assert_eq!(stands.setup.apps, vec![AppSetup { app: "proofpoll".into(), powers: vec![polls.powers[1].clone(), polls.powers[0].clone()] }]);
+        assert_eq!(pause_asks_can(&state, "app:proofpoll:polls"), Some(vec![me.clone()]), "its tool is paused by those who run the team");
+
+        // Who may do one thing changes: one sentence goes and one comes. Taking the app out says so too.
+        let mut wider = stands.setup.clone();
+        wider.apps[0].powers[0].who = "everyone".into();
+        let changed = shown_change(&document, Some(&state), &changed_agreement(&document, &state, &me, &wider, &keep, T0 + 5000).unwrap());
+        assert_eq!((changed.now.len(), changed.before.len()), (1, 1), "{changed:?}");
+        assert!(changed.now[0].contains("everyone in the team can do this: \"Create a poll\""));
+        let without = shown_change(&document, Some(&state), &changed_agreement(&document, &state, &me, &Setup { apps: Vec::new(), ..stands.setup.clone() }, &keep, T0 + 5000).unwrap());
+        assert_eq!((without.now.len(), without.before.len()), (0, 3), "{without:?}");
+
+        // What an app may name is its own, said in one line, once.
+        let refused = |apps: Vec<AppSetup>| new_team_draft("Acme", &me, &[did(2)], &Setup { apps, ..plain.clone() }).unwrap_err();
+        assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:proofpoll:polls:vote", "Vote", "everyone")] }]).contains("its own start with app:notes:"));
+        assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", "Pin a note. And more", "everyone")] }]).contains("one line"));
+        assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", "Pin", "members")] }]).contains("those who run the team, or everyone"));
+        assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", "Pin", "run"), power("app:notes:pin", "Pin", "run")] }]).contains("listed twice"));
+        assert!(refused(vec![AppSetup { app: "notes".into(), powers: Vec::new() }]).contains("at least one"));
+    }
+
+    /// Who can pause a tool as the team stands.
+    fn pause_asks_can(state: &teams::State, tool: &str) -> Option<Vec<String>> {
+        crate::pause_asks::can_pause(state, tool).map(|(who, _)| who)
     }
 
     #[test]

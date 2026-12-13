@@ -5648,9 +5648,6 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         }
         "team-new" => {
             let people: Vec<String> = body.get("people").and_then(|v| v.as_array()).map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            if let Some(power) = body.get("tool").and_then(|v| v.as_str()) {
-                return out(crate::team_home::start_with_tool(&app, &text("title"), &people, power, &text("tool_says")).await.map(|key| json!({ "key": key })));
-            }
             match body.get("setup").filter(|v| !v.is_null()).map(|v| serde_json::from_value::<crate::team_home::Setup>(v.clone())).transpose() {
                 Ok(setup) => out(crate::team_home::start(&app, &text("title"), &people, setup).await.map(|key| json!({ "key": key }))),
                 Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
@@ -5676,6 +5673,11 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "email-take-back" => out(crate::email_invites::take_back(&app, &text("key")).await.map(|taken| json!({ "taken": taken }))),
         "email-invites" => out(crate::email_invites::sent_out(&app).await.map(|list| to(&list))),
         "email-invite-open" => out(crate::email_invites::open(&app, &text("link")).await.map(|opened| to(&opened))),
+        "team-app-preview" | "team-app-add" => match serde_json::from_value::<crate::team_home::AppSetup>(body.get("app").cloned().unwrap_or(serde_json::Value::Null)) {
+            Ok(one) if text("do") == "team-app-preview" => out(crate::team_home::app_preview(&app, &text("team"), one).await.map(|changed| to(&changed))),
+            Ok(one) => out(crate::team_home::app_add(&app, &text("team"), one).await.map(|placed| json!({ "placed": placed }))),
+            Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
+        },
         "team-clear" => out(crate::team_home::clear_change(&app, &text("team"), &text("proposal")).await.map(|_| json!({}))),
         "team-sign" => out(crate::team_home::sign_change(&app, &text("team"), &text("proposal")).await.map(|placed| json!({ "placed": placed }))),
         "blocked" => out(delivery::blocked_identities(held()).await.map(|list| to(&list))),
