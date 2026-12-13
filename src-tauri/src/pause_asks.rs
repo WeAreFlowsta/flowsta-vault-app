@@ -101,6 +101,17 @@ pub(crate) fn can_pause(state: &teams::State, what: &str) -> Option<(Vec<String>
     Some((people(state.may_pause_tool(what)), state.tool_paused(what).is_some()))
 }
 
+/// True when `act` pauses a tool or an AI of the team that `me` may not
+/// pause: a change that could never be placed.
+pub(crate) fn not_theirs_to_pause(state: &teams::State, act: &teams::Act, me: &str) -> bool {
+    let what = match act {
+        teams::Act::PauseTool { tool } => tool,
+        teams::Act::PauseAi { ai } => ai,
+        _ => return false,
+    };
+    matches!(can_pause(state, what), Some((who, _)) if !who.iter().any(|did| did == me))
+}
+
 /// Who asks and when, when the ask holds for `me` in the team as it
 /// stands at `now`: the signer is another person in the team, the
 /// signature is theirs over these words, the thing is not paused, and
@@ -337,6 +348,10 @@ mod tests {
         let state = team();
         const TOOL: &str = "app:notes:pin";
         assert_eq!(can_pause(&state, TOOL), Some((vec![did(1)], false)), "only the owner pauses it");
+        let pause = teams::Act::PauseTool { tool: TOOL.into() };
+        assert!(not_theirs_to_pause(&state, &pause, &did(2)), "a member's pause would wait for good");
+        assert!(!not_theirs_to_pause(&state, &pause, &did(1)));
+        assert!(!not_theirs_to_pause(&state, &teams::Act::ResumeTool { tool: TOOL.into() }, &did(2)), "only a pause is looked at");
         assert_eq!(can_pause(&state, "app:other"), None, "a tool the agreement gives nobody is nothing to pause");
         assert_eq!(can_pause(&state, &did(9)), None);
         // Only the id a page lists a tool under: not its app, not a prefix, not one part of it.

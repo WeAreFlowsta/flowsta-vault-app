@@ -1813,6 +1813,10 @@ pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value:
     if record.state.ended {
         return Err("The team has ended.".into());
     }
+    // A pause by someone who may not make it would wait for good.
+    if crate::pause_asks::not_theirs_to_pause(&record.state, &proposal.act, &me) {
+        return Err("You cannot pause this. Ask someone who can.".into());
+    }
     // The end of a wait is not written before the wait is over: once
     // written it is placed by itself when its time is found.
     if matches!(proposal.act, teams::Act::ReplaceFinish { .. }) {

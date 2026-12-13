@@ -6717,8 +6717,9 @@ async function runPauseLeg() {
   });
   const afterTry = await teamOn(a);
   record(
-    "B trying to pause it pauses nothing",
-    tryB.data?.placed !== true &&
+    "B trying to pause it is refused and pauses nothing",
+    !tryB.ok &&
+      /cannot pause this/.test(tryB.why) &&
       afterTry?.works?.tools?.[0]?.paused_by === null &&
       afterTry?.number === 0,
     `${tryB.why} ${short(tryB.data)} ${afterTry?.number}`,
