@@ -3,6 +3,7 @@ mod activity_sync;
 mod backup;
 mod backup_lane;
 mod backup_sync;
+mod bundles;
 mod agreements;
 mod allowance;
 mod words;

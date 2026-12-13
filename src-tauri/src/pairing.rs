@@ -253,6 +253,11 @@ pub struct DeviceIntro {
     pub install_id: String,
     /// The key this device's conductor will run (standard base64, 32 bytes).
     pub device_key: String,
+    /// This Vault can run an identity that loads the newest identity and
+    /// signing bundles alone (`bundles`). Absent from a Vault that cannot:
+    /// added to such an identity it would find none of its records.
+    #[serde(default)]
+    pub newest_bundles: bool,
 }
 
 /// What the existing device hands over once the person approves:
@@ -272,6 +277,10 @@ pub struct Handover {
     pub web_username: Option<String>,
     pub display_name: Option<String>,
     pub approval: crate::device_registry::Approval,
+    /// The identity loads the newest identity and signing bundles alone
+    /// (`bundles`): the new device does the same from its first start.
+    #[serde(default)]
+    pub newest_only: bool,
 }
 
 impl Drop for Handover {
@@ -296,6 +305,7 @@ impl Handover {
     pub fn from_config(
         config: Option<&crate::vault::VaultConfig>,
         approval: crate::device_registry::Approval,
+        newest_only: bool,
     ) -> Result<Handover, HandoverGap> {
         let cfg = config.ok_or(HandoverGap::Locked)?;
         let identity_seed = cfg.device_seed.clone().filter(|s| s.len() == 32).ok_or(HandoverGap::Locked)?;
@@ -319,6 +329,7 @@ impl Handover {
             web_username: cfg.web_username.clone(),
             display_name: cfg.display_name.clone(),
             approval,
+            newest_only,
         })
     }
 
@@ -558,6 +569,7 @@ pub(crate) async fn pair_begin_inner(
         platform: std::env::consts::OS.to_string(),
         install_id,
         device_key: crate::key_derivation::base64_standard_encode(&crate::key_derivation::public_key_of_seed(&conductor_seed)),
+        newest_bundles: true,
     };
     let (mut mailbox, mailbox_id) = Mailbox::open(&api_url).await?;
     let code_password = new_password().map_err(|e| e.to_string())?;
@@ -609,6 +621,7 @@ pub(crate) async fn pair_confirm_begin_inner(api_url: String, app_handle: tauri:
         platform: std::env::consts::OS.to_string(),
         install_id: crate::paths::install_id(&state.data_dir).ok_or("no install id")?,
         device_key: crate::key_derivation::base64_standard_encode(&crate::key_derivation::public_key_of_seed(&conductor_seed)),
+        newest_bundles: true,
     };
     let (mut mailbox, mailbox_id) = Mailbox::open(&api_url).await?;
     let code_password = new_password().map_err(|e| e.to_string())?;
@@ -671,6 +684,7 @@ fn join_identity(
         false,
         Some(conductor_seed),
         false, // added to an identity that exists elsewhere
+        handover.newest_only,
         app_handle,
         state,
     );
@@ -721,12 +735,26 @@ pub(crate) async fn pair_claim_inner(api_url: String, code: String, state: &Arc<
     }
     let mut mailbox = Mailbox::claim(&api_url, &mailbox_id).await?;
     let (channel, intro) = meet_new_device(&mut mailbox, &mailbox_id, &code_password).await?;
+    // A Vault from before this identity's bundles would be handed the
+    // identity and find none of its records: it is told no at once, and
+    // the person here is told why.
+    if needs_update_first(crate::bundles::newest_only(&state.identity_root()), &intro) {
+        mailbox.close().await;
+        return Err("update_that_vault_first".into());
+    }
     let mut met = MET.lock().await;
     if let Some(mut earlier) = met.take() {
         earlier.mailbox.close().await;
     }
     *met = Some(Met { mailbox, channel, intro: intro.clone() });
     Ok(intro)
+}
+
+/// Whether the device asking to be added must update its Vault first: the
+/// identity loads the newest bundles alone and that Vault does not say it
+/// can.
+fn needs_update_first(newest_only: bool, intro: &DeviceIntro) -> bool {
+    newest_only && !intro.newest_bundles
 }
 
 /// Existing device: the person approved. Hands the identity over.
@@ -758,7 +786,7 @@ pub(crate) async fn pair_approve_inner(state: &Arc<AppState>) -> Result<(), Stri
         // This device's own certificate goes with its approval, so the new
         // device's certificate can show who vouched for it.
         approval.approver_certificate = crate::certificate::held(state);
-        Handover::from_config(Some(cfg), approval).map_err(|gap| match gap {
+        Handover::from_config(Some(cfg), approval, crate::bundles::newest_only(&state.identity_root())).map_err(|gap| match gap {
             HandoverGap::Locked => "vault_locked".to_string(),
             HandoverGap::NeedsPhraseOnce => "needs_phrase_once".to_string(),
         })?
@@ -834,6 +862,7 @@ mod tests {
             platform: "windows".into(),
             install_id: "0123456789abcdef0123456789abcdef".into(),
             device_key: "a2V5".into(),
+            newest_bundles: true,
         }
     }
 
@@ -856,7 +885,24 @@ mod tests {
                 timestamp: 7,
                 approver_certificate: None,
             },
+            newest_only: true,
         }
+    }
+
+    #[test]
+    fn a_vault_that_cannot_run_the_newest_bundles_alone_is_told_to_update_first() {
+        // An introduction as a Vault from before this version writes it.
+        let old: DeviceIntro = serde_json::from_str(r#"{"name":"Office PC","platform":"windows","install_id":"0123456789abcdef0123456789abcdef","device_key":"a2V5"}"#).unwrap();
+        assert!(!old.newest_bundles);
+        assert!(needs_update_first(true, &old), "it would find none of the identity's records");
+        assert!(!needs_update_first(false, &old), "an identity that loads every bundle takes any Vault");
+        assert!(!needs_update_first(true, &intro()));
+        // A hand-over from a Vault that does not say: every bundle.
+        let mut plain = serde_json::to_value(handover()).unwrap();
+        plain.as_object_mut().unwrap().remove("newest_only");
+        let from_old: Handover = serde_json::from_value(plain).unwrap();
+        assert!(!from_old.newest_only);
+        assert!(handover().newest_only);
     }
 
     #[test]
@@ -936,16 +982,16 @@ mod tests {
     #[test]
     fn a_device_without_the_shared_keys_says_what_it_needs_first() {
         let approval = handover().approval.clone();
-        assert_eq!(Handover::from_config(None, approval.clone()).err(), Some(HandoverGap::Locked));
+        assert_eq!(Handover::from_config(None, approval.clone(), false).err(), Some(HandoverGap::Locked));
         let mut cfg: crate::vault::VaultConfig = serde_json::from_str(
             r#"{"agent_pub_key":"uhCAkTest","did":"did:flowsta:uhCAkTest","installed_app_ids":[],"created_at":1}"#,
         )
         .unwrap();
         cfg.device_seed = Some(vec![1; 32]);
-        assert_eq!(Handover::from_config(Some(&cfg), approval.clone()).err(), Some(HandoverGap::NeedsPhraseOnce));
+        assert_eq!(Handover::from_config(Some(&cfg), approval.clone(), false).err(), Some(HandoverGap::NeedsPhraseOnce));
         cfg.data_key = Some(vec![2; 32]);
         cfg.backup_key = Some(vec![3; 32]);
         cfg.private_network_seed = Some("seed".into());
-        assert!(Handover::from_config(Some(&cfg), approval).is_ok());
+        assert!(Handover::from_config(Some(&cfg), approval, false).is_ok());
     }
 }

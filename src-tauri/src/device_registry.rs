@@ -505,7 +505,7 @@ pub async fn register_this_device(state: &Arc<AppState>, api_url: &str) -> Resul
                 match crate::identity_07::publish_enrollment_key(state, &keys.identity_seed, &enrollment_public, created_at_ms).await {
                     Ok(_) => {}
                     Err(e) => {
-                        log::info!("[identity 1.5] enrollment key not published yet: {} - the devices round tries again", e.chars().take(140).collect::<String>());
+                        log::info!("[identity] enrollment key not published yet: {} - the devices round tries again", e.chars().take(140).collect::<String>());
                         hold_pending_enrollment(state, &enrollment_public, created_at_ms);
                     }
                 }
@@ -571,7 +571,7 @@ pub(crate) async fn publish_pending_enrollment_with(state: &Arc<AppState>, ident
         Ok(_) => {
             let _ = std::fs::remove_file(&path);
         }
-        Err(e) => log::info!("[identity 1.5] enrollment key not published yet: {}", e.chars().take(140).collect::<String>()),
+        Err(e) => log::info!("[identity] enrollment key not published yet: {}", e.chars().take(140).collect::<String>()),
     }
 }
 

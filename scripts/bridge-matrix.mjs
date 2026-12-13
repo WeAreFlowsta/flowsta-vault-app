@@ -1542,7 +1542,7 @@ async function devicesLeg() {
       record('both on 1.7.0: 0.7 serving and 0.6 off on A and B', linesA['holochain-0.7'] === 'serving' && linesA['holochain-0.6'] === 'off' && linesB['holochain-0.7'] === 'serving' && linesB['holochain-0.6'] === 'off', JSON.stringify({ a: linesA, b: linesB }));
       const devA = await devOf(a);
       record('markers: A born here, B joined (restored) - neither needs a 0.6 line', devA.move?.marker?.born === true && devB.move?.marker?.born === false && devB.move?.marker?.restored === true && devA.move?.marker?.line_06_needed === false && devB.move?.marker?.line_06_needed === false, JSON.stringify({ a: devA.move?.marker, b: devB.move?.marker }));
-      record("A's enrollment key published on identity 1.5", await until(async () => (await devOf(a)).enrollment_07 === 'published', 150), `enrollment_07=${(await devOf(a)).enrollment_07}`);
+      record("A's enrollment key published on the identity network it writes on (1.6 for an identity made on this version)", await until(async () => (await devOf(a)).enrollment_07 === 'published', 480), `enrollment_07=${(await devOf(a)).enrollment_07}`);
     }
   }
   const installB = stB.install_id;

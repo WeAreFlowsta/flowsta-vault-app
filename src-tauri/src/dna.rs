@@ -913,6 +913,33 @@ pub async fn ensure_apps_enabled(
 /// agent key the 0.6 conductor runs as (the key lives in both lairs; the DNA
 /// hashes differ, so one key on two conductors is allowed). Idempotent: an
 /// installed app is re-enabled. Nothing is linked or carried here (B4).
+/// The identity and signing bundles a 0.7 start installs, as (app id,
+/// file): the newest of each alone, or with the older ones an identity
+/// that has records on them reads.
+fn bundles_07(newest_only: bool) -> Vec<(String, &'static str)> {
+    let mut all = vec![
+        (make_app_id("identity", BUNDLED_IDENTITY_VERSION_07), BUNDLED_IDENTITY_V1_5_HAPP_FILE, false),
+        (make_app_id("identity", BUNDLED_IDENTITY_VERSION_V16), identity_v16_file(), true),
+        (make_app_id("signing", BUNDLED_SIGNING_VERSION_07), BUNDLED_SIGNING_V1_5_HAPP_FILE, false),
+        (make_app_id("signing", BUNDLED_SIGNING_VERSION_V16), BUNDLED_SIGNING_V1_6_HAPP_FILE, false),
+        (make_app_id("signing", BUNDLED_SIGNING_VERSION_V17), BUNDLED_SIGNING_V1_7_HAPP_FILE, true),
+    ];
+    all.retain(|(_, _, newest)| *newest || !newest_only);
+    all.into_iter().map(|(id, file, _)| (id, file)).collect()
+}
+
+/// The signing app a 0.7 start waits for before it says the line is up:
+/// the one every identity that loads the older bundles has, else the
+/// newest.
+fn signing_app_waited_for(apps: &[String]) -> String {
+    let v15 = make_app_id("signing", BUNDLED_SIGNING_VERSION_07);
+    if apps.contains(&v15) {
+        v15
+    } else {
+        make_app_id("signing", BUNDLED_SIGNING_VERSION_V17)
+    }
+}
+
 /// The 0.7 apps after [`install_dnas_07`]: every app id, and how many were
 /// installed this time (not found on the conductor).
 pub struct Apps07 {
@@ -936,6 +963,9 @@ pub async fn install_dnas_07(
     agent_key_raw32: &[u8],
     private_v2_seed: Option<&str>,
     join_new: bool,
+    // The identity has no records on the older identity and signing
+    // bundles (`bundles`): they are not installed for it.
+    newest_only: bool,
 ) -> Result<Apps07, String> {
     use holochain_types_07::prelude::AgentPubKey;
 
@@ -946,13 +976,7 @@ pub async fn install_dnas_07(
     let agent_key = AgentPubKey::from_raw_32(agent_key_raw32.to_vec());
     let mut installed = Vec::new();
     let mut new = 0;
-    for (app_id, file) in [
-        (make_app_id("identity", BUNDLED_IDENTITY_VERSION_07), BUNDLED_IDENTITY_V1_5_HAPP_FILE),
-        (make_app_id("identity", BUNDLED_IDENTITY_VERSION_V16), identity_v16_file()),
-        (make_app_id("signing", BUNDLED_SIGNING_VERSION_07), BUNDLED_SIGNING_V1_5_HAPP_FILE),
-        (make_app_id("signing", BUNDLED_SIGNING_VERSION_V16), BUNDLED_SIGNING_V1_6_HAPP_FILE),
-        (make_app_id("signing", BUNDLED_SIGNING_VERSION_V17), BUNDLED_SIGNING_V1_7_HAPP_FILE),
-    ] {
+    for (app_id, file) in bundles_07(newest_only) {
         if existing.iter().any(|a| a.app_id == app_id) {
             admin
                 .enable(&app_id)
@@ -1356,7 +1380,8 @@ async fn probe_cells_07(admin_port: u16, state: &std::sync::Arc<crate::commands:
             }
         }
     }
-    let mut asking = Asking::new(Line::V07, cells, make_app_id("signing", BUNDLED_SIGNING_VERSION_07), signing_ready);
+    let waited_for = signing_app_waited_for(&cells.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
+    let mut asking = Asking::new(Line::V07, cells, waited_for, signing_ready);
     loop {
         let mut i = 0;
         while i < asking.pending.len() {
@@ -1456,6 +1481,16 @@ mod cell_wait_tests {
         wait_for_cell(&state, Line::V07, || answered(&state)).await;
         assert!((Duration::from_secs(1)..Duration::from_secs(3)).contains(&t.elapsed()), "{:?}", t.elapsed());
         assert_eq!(state.cell_probes_07.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_identity_with_nothing_on_the_older_bundles_installs_the_newest_of_each_alone() {
+        let ids = |newest_only| bundles_07(newest_only).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(false), ["flowsta_identity_v1_5", "flowsta_identity_v1_6", "flowsta_signing_v1_5", "flowsta_signing_v1_6", "flowsta_signing_v1_7"]);
+        assert_eq!(ids(true), ["flowsta_identity_v1_6", "flowsta_signing_v1_7"]);
+        // The start waits for the signing app the identity has.
+        assert_eq!(signing_app_waited_for(&ids(false)), "flowsta_signing_v1_5");
+        assert_eq!(signing_app_waited_for(&ids(true)), "flowsta_signing_v1_7");
     }
 
     #[test]

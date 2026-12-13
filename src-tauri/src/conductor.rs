@@ -905,7 +905,8 @@ impl VaultLines {
         // start asks for; once that restart has been asked, a new app joins
         // at once (nothing restarts a second time).
         let restart_asked = self.restart_asked.load(std::sync::atomic::Ordering::SeqCst);
-        let apps = match dna::install_dnas_07(admin_port, &self.resource_dir, &pub_key[..], self.private_v2_seed.as_deref(), restart_asked).await {
+        let newest_only = crate::bundles::newest_only(&self.data_dir);
+        let apps = match dna::install_dnas_07(admin_port, &self.resource_dir, &pub_key[..], self.private_v2_seed.as_deref(), restart_asked, newest_only).await {
             Ok(apps) => apps,
             Err(e) => return Err(format!("0.7 DNA installation failed: {}", e)),
         };

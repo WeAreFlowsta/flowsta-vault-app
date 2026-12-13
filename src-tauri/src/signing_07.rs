@@ -291,14 +291,18 @@ fn signature_json(record: &RecordView, entry: &SignatureEntry, label: &str, revo
 /// them. `Err` when the cell cannot be reached (the caller keeps the 0.6
 /// view rather than showing a partial count).
 pub(crate) async fn own_signatures(state: &Arc<AppState>) -> Result<Vec<serde_json::Value>, String> {
-    let (client, role) = signing_client(state, Line::V07).await?;
-    let mut all = own_on(&client, &role, &signing_app_label(Line::V07)).await?;
     let (on_v16, on_v17) = versions_read(&state.identity_root());
-    let v16 = async {
-        let (client16, role16) = crate::signing_v16::client(state).await?;
-        own_on(&client16, &role16, &v16_label()).await
-    };
-    all = merge_versions(later_version(v16.await, on_v16, "1.6")?, all);
+    let mut all = Vec::new();
+    // An identity that loads v1.7 alone has nothing on the earlier two.
+    if !crate::bundles::newest_only(&state.identity_root()) {
+        let (client, role) = signing_client(state, Line::V07).await?;
+        all = own_on(&client, &role, &signing_app_label(Line::V07)).await?;
+        let v16 = async {
+            let (client16, role16) = crate::signing_v16::client(state).await?;
+            own_on(&client16, &role16, &v16_label()).await
+        };
+        all = merge_versions(later_version(v16.await, on_v16, "1.6")?, all);
+    }
     let v17 = async {
         let (client17, role17) = crate::signing_v17::client(state).await?;
         own_on(&client17, &role17, &crate::signing_v17::label()).await
@@ -327,8 +331,12 @@ fn later_version(read: Result<Vec<serde_json::Value>, String>, must: bool, versi
 /// Which of v1.6 and v1.7 a read must answer for: the ones this device has
 /// written on. v1.7 once this device writes there. v1.6 once it wrote
 /// there, and also once it writes on v1.7 having never done so. The other
-/// is read too, as an extra (`later_version`).
+/// is read too, as an extra (`later_version`). An identity that loads
+/// v1.7 alone (`bundles`) answers for that one only.
 pub(crate) fn versions_read(root: &std::path::Path) -> (bool, bool) {
+    if crate::bundles::newest_only(root) {
+        return (false, true);
+    }
     let on_v17 = crate::signing_v17::switched(root);
     (crate::signing_v16::switched(root) || on_v17, on_v17)
 }
@@ -371,14 +379,17 @@ pub(crate) fn merge_versions(v16: Vec<serde_json::Value>, mut v15: Vec<serde_jso
 /// Signatures of linked agents (a migrated web account's key) on the 0.7
 /// cell: carried there by Flowsta's node, or native once the account moved.
 pub(crate) async fn linked_signatures(state: &Arc<AppState>, linked_keys: &[AgentPubKey]) -> Result<Vec<serde_json::Value>, String> {
-    let (client, role) = signing_client(state, Line::V07).await?;
-    let mut all = linked_on(&client, &role, &signing_app_label(Line::V07), linked_keys).await?;
     let (on_v16, on_v17) = versions_read(&state.identity_root());
-    let v16 = async {
-        let (client16, role16) = crate::signing_v16::client(state).await?;
-        linked_on(&client16, &role16, &v16_label(), linked_keys).await
-    };
-    all = merge_versions(later_version(v16.await, on_v16, "1.6")?, all);
+    let mut all = Vec::new();
+    if !crate::bundles::newest_only(&state.identity_root()) {
+        let (client, role) = signing_client(state, Line::V07).await?;
+        all = linked_on(&client, &role, &signing_app_label(Line::V07), linked_keys).await?;
+        let v16 = async {
+            let (client16, role16) = crate::signing_v16::client(state).await?;
+            linked_on(&client16, &role16, &v16_label(), linked_keys).await
+        };
+        all = merge_versions(later_version(v16.await, on_v16, "1.6")?, all);
+    }
     let v17 = async {
         let (client17, role17) = crate::signing_v17::client(state).await?;
         linked_on(&client17, &role17, &crate::signing_v17::label(), linked_keys).await

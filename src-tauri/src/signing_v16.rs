@@ -346,6 +346,10 @@ pub(crate) fn schedule(state: Arc<AppState>) {
     if cfg!(debug_assertions) && std::env::var_os("VAULT_TEST_HOLD_V16").is_some() && !HOLD_RELEASED.load(Ordering::SeqCst) {
         return;
     }
+    // Nothing to move for an identity that loads neither v1.5 nor v1.6.
+    if crate::bundles::newest_only(&state.identity_root()) {
+        return;
+    }
     if switched(&state.identity_root()) || RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }

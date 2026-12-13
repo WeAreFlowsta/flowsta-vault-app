@@ -32,6 +32,9 @@ const APP_ID_V16: &str = "flowsta_identity_v1_6";
 const ENROLLMENT_PREFIX: &str = "flowsta-enrollment-register:v1:";
 const REMOVED_PREFIX: &str = "flowsta-device-removed:v1:";
 const WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+/// How long a devices round waits for identity 1.6 to take the enrollment
+/// key before it leaves it for the next round.
+const REGISTER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 async fn identity_client(state: &Arc<AppState>) -> Result<(AppClient, String), String> {
     let (admin_port, app_port) = crate::hc::line_ports(state, Line::V07)?;
@@ -63,12 +66,28 @@ pub(crate) fn removal_statement(identity_public: &[u8; 32], device_key_32: &[u8;
     format!("{}{}:{}:{}", REMOVED_PREFIX, base64_standard_encode(identity_public), hex::encode(Sha256::digest(device_key_32)), at_ms)
 }
 
-/// Publish the identity's enrollment key on identity 1.5, once per device
-/// (a marker beside the identity's files; the first publish also looks on
-/// the network so a second device of the identity does not add a second
-/// first key). Only the key's public half is needed: the statement is
-/// signed by the identity key. The 0.7 line must be up; otherwise the
-/// registration keeps a pending note and the devices round tries again
+/// Whether one identity network already lists this enrollment key for the
+/// identity. False when it could not be asked in time.
+async fn lists_enrollment_key(client: &AppClient, role: &str, identity: &AgentPubKey, enrollment_public: &[u8; 32]) -> Result<bool, String> {
+    #[derive(serde::Deserialize)]
+    struct EnrollmentKeyEntry {
+        enrollment_key: Vec<u8>,
+    }
+    let listed = tokio::time::timeout(WAIT, client.call(role, "devices", "get_enrollment_keys", mp(identity)?)).await;
+    let Ok(Ok(bytes)) = listed else { return Ok(false) };
+    Ok(crate::hc::records(Line::V07, &bytes)?.iter().filter_map(|r| r.entry_as::<EnrollmentKeyEntry>().ok()).any(|e| e.enrollment_key == enrollment_public.to_vec()))
+}
+
+/// Publish the identity's enrollment key, once per device (a marker beside
+/// the identity's files; the first publish also looks on the network so a
+/// second device of the identity does not add a second first key). It goes
+/// on identity 1.5, from where it is copied to 1.6; an identity that loads
+/// the newest bundles alone (`bundles`) publishes it on 1.6. Identity 1.6
+/// is looked at first either way: a device that restored such an identity
+/// from its phrase does not know what it is, and the key is there. Only
+/// the key's public half is needed: the statement is signed by the
+/// identity key. The 0.7 line must be up; otherwise the registration keeps
+/// a pending note and the devices round tries again
 /// (`device_registry::publish_pending_enrollment`).
 pub(crate) async fn publish_enrollment_key(state: &Arc<AppState>, identity_seed: &[u8; 32], enrollment_public: &[u8; 32], created_at_ms: i64) -> Result<bool, String> {
     let marker = state.identity_root().join("enrollment-published-07");
@@ -77,22 +96,19 @@ pub(crate) async fn publish_enrollment_key(state: &Arc<AppState>, identity_seed:
     }
     let identity = identity_agent(identity_seed);
     let enrollment_public = *enrollment_public;
-    let (client, role) = identity_client(state).await?;
+    let newest_only = crate::bundles::newest_only(&state.identity_root());
     // Already there (this identity's other device published it)?
-    #[derive(serde::Deserialize)]
-    struct EnrollmentKeyEntry {
-        enrollment_key: Vec<u8>,
-    }
-    let listed = tokio::time::timeout(WAIT, client.call(&role, "devices", "get_enrollment_keys", rmp_serde::to_vec_named(&identity).map_err(|e| e.to_string())?)).await;
-    if let Ok(Ok(bytes)) = listed {
-        let known = crate::hc::records(Line::V07, &bytes)?
-            .iter()
-            .filter_map(|r| r.entry_as::<EnrollmentKeyEntry>().ok())
-            .any(|e| e.enrollment_key == enrollment_public.to_vec());
-        if known {
+    let on_v16 = identity_client_v16(state).await;
+    if let Ok((client16, role16)) = &on_v16 {
+        if lists_enrollment_key(client16, role16, &identity, &enrollment_public).await? {
             let _ = std::fs::write(&marker, b"");
             return Ok(false);
         }
+    }
+    let (client, role) = if newest_only { on_v16? } else { identity_client(state).await? };
+    if !newest_only && lists_enrollment_key(&client, &role, &identity, &enrollment_public).await? {
+        let _ = std::fs::write(&marker, b"");
+        return Ok(false);
     }
     #[derive(Serialize)]
     struct RegisterEnrollmentKeyInput {
@@ -110,10 +126,20 @@ pub(crate) async fn publish_enrollment_key(state: &Arc<AppState>, identity_seed:
         previous: None,
         identity_signature: sign_with_device_seed(identity_seed, statement.as_bytes()).to_vec(),
     };
-    client.call(&role, "devices", "register_enrollment_key", rmp_serde::to_vec_named(&input).map_err(|e| e.to_string())?).await?;
+    let register = client.call(&role, "devices", "register_enrollment_key", rmp_serde::to_vec_named(&input).map_err(|e| e.to_string())?);
+    if newest_only {
+        // 1.6 looks on the network for the statement before it writes, and
+        // a conductor that has just started can take minutes over its
+        // first network read. The devices round is not held for that: the
+        // next round asks again, and 1.6 answers a statement it already
+        // holds with the record it has.
+        tokio::time::timeout(REGISTER_WAIT, register).await.map_err(|_| format!("identity 1.6 did not answer in {} s", REGISTER_WAIT.as_secs()))??;
+    } else {
+        register.await?;
+    }
     let _ = std::fs::write(&marker, b"");
     carry_soon();
-    log::info!("[identity 1.5] this identity's enrollment key is published");
+    log::info!("[identity {}] this identity's enrollment key is published", if newest_only { "1.6" } else { "1.5" });
     Ok(true)
 }
 
@@ -150,14 +176,19 @@ pub(crate) async fn publish_removal_on_v15_alone(state: &Arc<AppState>, identity
 }
 
 /// Publish that the identity removed a device (signed by the identity key),
-/// on identity 1.5 and on 1.6. An error when either did not take it: the
-/// caller keeps the removal as owed and this is called again, writing only
-/// where it is missing.
+/// on identity 1.5 and on 1.6; on 1.6 alone for an identity that loads the
+/// newest bundles alone. An error when either did not take it: the caller
+/// keeps the removal as owed and this is called again, writing only where
+/// it is missing.
 pub(crate) async fn publish_removal(state: &Arc<AppState>, identity_seed: &[u8; 32], device_key_32: &[u8; 32], at_ms: i64) -> Result<(), String> {
     let identity_public = public_key_of_seed(identity_seed);
     let payload = removal_payload(identity_seed, device_key_32, at_ms)?;
+    let newest_only = crate::bundles::newest_only(&state.identity_root());
     // 1.5 takes the same removal twice as two records, so it is asked first.
     let on_v15 = async {
+        if newest_only {
+            return Ok(());
+        }
         if removed_on(state, Network::V15, &identity_public, device_key_32).await == Some(true) {
             return Ok(());
         }
@@ -178,11 +209,13 @@ pub(crate) async fn publish_removal(state: &Arc<AppState>, identity_seed: &[u8; 
     on_v15.and(on_v16)
 }
 
-/// Whether both networks hold this identity's removal of a device: a
-/// removal that was owed is settled then.
+/// Whether every network this identity writes removals on holds its
+/// removal of a device (both; 1.6 alone for an identity that loads the
+/// newest bundles alone): a removal that was owed is settled then.
 pub(crate) async fn removal_published(state: &Arc<AppState>, device_key_32: &[u8; 32]) -> bool {
     let Some(identity) = my_identity(state) else { return false };
-    removed_on(state, Network::V15, &identity, device_key_32).await == Some(true) && removed_on(state, Network::V16, &identity, device_key_32).await == Some(true)
+    let on_v15 = crate::bundles::newest_only(&state.identity_root()) || removed_on(state, Network::V15, &identity, device_key_32).await == Some(true);
+    on_v15 && removed_on(state, Network::V16, &identity, device_key_32).await == Some(true)
 }
 
 /// The identity this Vault is, locked or unlocked.
@@ -268,8 +301,8 @@ fn either(v16: Option<bool>, v15: Option<bool>) -> Option<bool> {
 pub(crate) async fn removed_on_07(state: &Arc<AppState>, device_key_32: &[u8; 32]) -> Option<bool> {
     let identity = my_identity(state)?;
     let v16 = removed_on(state, Network::V16, &identity, device_key_32).await;
-    if v16 == Some(true) {
-        return Some(true);
+    if v16 == Some(true) || crate::bundles::newest_only(&state.identity_root()) {
+        return v16;
     }
     either(v16, removed_on(state, Network::V15, &identity, device_key_32).await)
 }
@@ -285,6 +318,10 @@ const CARRY_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 *
 
 /// Copy in the background, unless one is running or one went through lately.
 pub(crate) fn schedule_carry(state: Arc<AppState>) {
+    // An identity that loads 1.6 alone has nothing on 1.5.
+    if crate::bundles::newest_only(&state.identity_root()) {
+        return;
+    }
     if CARRIED_AT.lock().unwrap().is_some_and(|at| at.elapsed() < CARRY_EVERY) {
         return;
     }

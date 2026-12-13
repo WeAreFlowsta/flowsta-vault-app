@@ -988,6 +988,7 @@ pub(crate) fn setup_vault_inner(
         pending_registration,
         joining.then(|| crate::device_registry::take_joining_seed().unwrap_or_else(crate::key_derivation::new_conductor_seed)),
         born_here && !joining,
+        false,
         app_handle,
         state,
     );
@@ -1051,6 +1052,9 @@ pub(crate) fn setup_vault_from_keys(
     // not added from another device, not an account from the web): it is
     // born on the 0.7 line and never has a 0.6 one.
     born_here: bool,
+    // The device that added this one said the identity loads the newest
+    // identity and signing bundles alone (`bundles`).
+    handed_newest_only: bool,
     app_handle: tauri::AppHandle,
     state: &Arc<AppState>,
 ) -> Result<SetupResult, String> {
@@ -1159,6 +1163,13 @@ pub(crate) fn setup_vault_from_keys(
         *state.backup_key_identity.lock().unwrap() = Some(backup_identity_key);
     }
     write_active_identity_marker(&state.data_dir, &agent_pub_key);
+    // Before the first start, which installs by it.
+    if (born_here && crate::bundles::born_newest_only()) || handed_newest_only {
+        match crate::bundles::mark_newest_only(&state.identity_root()) {
+            Ok(()) => log::info!("This identity loads the newest identity and signing bundles alone"),
+            Err(e) => log::warn!("That this identity needs only the newest bundles was not written ({}); it loads every bundle", e),
+        }
+    }
     if born_here {
         // Before the first start: the start reads it and runs 0.7 alone.
         match crate::move_07::mark_born(&state.identity_root()) {

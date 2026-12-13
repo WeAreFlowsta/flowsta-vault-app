@@ -25,8 +25,11 @@ pub(crate) fn app_id() -> String {
 /// wrote before v1.7: from then on its writes go to v1.7.
 const SWITCHED: &str = "signing-v17";
 
+/// Whether this device's writes go to v1.7: once a pass has carried what
+/// it wrote before, and from the first write for an identity that loads
+/// no earlier signing bundle (`bundles`).
 pub(crate) fn switched(root: &Path) -> bool {
-    root.join(SWITCHED).exists()
+    root.join(SWITCHED).exists() || crate::bundles::newest_only(root)
 }
 
 /// The v1.7 cell's app client, with its role.
