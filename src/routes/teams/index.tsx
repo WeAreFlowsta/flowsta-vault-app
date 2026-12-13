@@ -248,6 +248,12 @@ export default component$(() => {
         : { title: "Signed", line: "It waits for the others who must sign." };
     }),
   );
+  const clear = $((team: string, proposal: string) =>
+    act(`clear:${proposal}`, async () => {
+      await invoke("team_change_clear", { team, proposal });
+      return { title: "Taken off the list", line: "" };
+    }),
+  );
   const change = $(
     (
       team: string,
@@ -1062,61 +1068,75 @@ export default component$(() => {
           <Card data-testid="team-changes-others">
             <SectionLabel>Changes on their way</SectionLabel>
             <div class="flex flex-col gap-2.5">
-              {others.map((change) => (
-                <Inset key={change.proposal}>
-                  <div class="flex flex-col gap-0.5">
-                    <span class="text-[15px] font-bold text-fg">
-                      {changeWord(change.act)}
-                    </span>
-                    {change.stage && (
-                      <span class="text-sm text-fg">{change.stage}</span>
-                    )}
-                    {change.changed && (
-                      <details data-testid="team-change-what">
-                        <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
-                          What it changes
-                        </summary>
-                        <div class="mt-2">
-                          <ChangedLines
-                            changed={change.changed}
-                            tense="would"
-                            takesOver={
-                              change.changed.takes_over
-                                ? name(change.changed.takes_over)
-                                : null
-                            }
-                          />
+              {others.map((change) => {
+                const proposal = change.proposal;
+                return (
+                  <Inset key={change.proposal}>
+                    <div class="flex flex-col gap-0.5">
+                      <span class="text-[15px] font-bold text-fg">
+                        {changeWord(change.act)}
+                      </span>
+                      {change.stage && (
+                        <span class="text-sm text-fg">{change.stage}</span>
+                      )}
+                      {change.changed && (
+                        <details data-testid="team-change-what">
+                          <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
+                            What it changes
+                          </summary>
+                          <div class="mt-2">
+                            <ChangedLines
+                              changed={change.changed}
+                              tense="would"
+                              takesOver={
+                                change.changed.takes_over
+                                  ? name(change.changed.takes_over)
+                                  : null
+                              }
+                            />
+                          </div>
+                        </details>
+                      )}
+                      <span class="text-[13px] text-fg-2">
+                        Proposed by {name(change.by)} · {change.have} of{" "}
+                        {change.needed} signed
+                        {change.signed_by.length > 0
+                          ? ` (${listed(change.signed_by.map(name))})`
+                          : ""}
+                      </span>
+                      {change.stale && (
+                        <span
+                          class="text-sm text-fg"
+                          data-testid="team-change-stale"
+                        >
+                          The team's agreement changed since you proposed this,
+                          so it can no longer be made. Propose it again.
+                        </span>
+                      )}
+                      {change.stale && (
+                        <div>
+                          <Button
+                            disabled={busy.value !== null}
+                            data-testid="team-change-clear"
+                            onClick$={() => clear(teamId, proposal)}
+                          >
+                            Take it off the list
+                          </Button>
                         </div>
-                      </details>
-                    )}
-                    <span class="text-[13px] text-fg-2">
-                      Proposed by {name(change.by)} · {change.have} of{" "}
-                      {change.needed} signed
-                      {change.signed_by.length > 0
-                        ? ` (${listed(change.signed_by.map(name))})`
-                        : ""}
-                    </span>
-                    {change.stale && (
-                      <span
-                        class="text-sm text-fg"
-                        data-testid="team-change-stale"
-                      >
-                        The team's agreement changed since you proposed this, so
-                        it can no longer be made. Propose it again.
-                      </span>
-                    )}
-                    {!change.stale && change.must_sign.length > 0 && (
-                      <span
-                        class="text-[13px] text-fg-2"
-                        data-testid="team-change-waits"
-                      >
-                        Waiting for {listed(change.must_sign.map(name))} to
-                        sign.
-                      </span>
-                    )}
-                  </div>
-                </Inset>
-              ))}
+                      )}
+                      {!change.stale && change.must_sign.length > 0 && (
+                        <span
+                          class="text-[13px] text-fg-2"
+                          data-testid="team-change-waits"
+                        >
+                          Waiting for {listed(change.must_sign.map(name))} to
+                          sign.
+                        </span>
+                      )}
+                    </div>
+                  </Inset>
+                );
+              })}
             </div>
           </Card>
         )}

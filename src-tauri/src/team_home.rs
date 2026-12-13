@@ -280,6 +280,10 @@ pub(crate) struct Held {
     /// mailbox for the person invited.
     #[serde(default)]
     pub invited: Vec<String>,
+    /// Changes of this identity's own (by hash) that can no longer be
+    /// made and that it took off its list.
+    #[serde(default)]
+    pub cleared: Vec<String>,
 }
 
 /// One hand-over left in the mailbox.
@@ -1833,6 +1837,28 @@ pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value:
     Ok((hash, placed))
 }
 
+/// Takes a change of this identity's own off its list, once the team's
+/// agreement changed and it can no longer be made. Nothing in the team
+/// changes: nobody else was shown it.
+pub(crate) async fn clear_change(state: &Arc<AppState>, team: &str, proposal: &str) -> Result<(), String> {
+    let (me, mut held, _, pieces, record) = open_team(state, team).await?;
+    let waiting = pieces.waiting(&record);
+    let (found, _) = waiting.iter().find(|(waiting, _)| waiting.hash() == proposal).ok_or("That change is not waiting in this team.")?;
+    if !may_clear(found, &record.state, &me) {
+        return Err("Only a change of your own that can no longer be made is taken off the list.".into());
+    }
+    if !held.cleared.iter().any(|hash| hash == proposal) {
+        held.cleared.push(proposal.to_string());
+        keep_held(state, &held).await?;
+    }
+    Ok(())
+}
+
+/// True for a change `me` proposed that the agreement has moved on from.
+fn may_clear(proposal: &teams::Proposal, state: &teams::State, me: &str) -> bool {
+    proposal.by == me && made_under_another(&proposal.act, state)
+}
+
 /// The team's history as mail carries it, as this Vault reads it now.
 pub(crate) async fn history_for(state: &Arc<AppState>, team: &str) -> Option<History> {
     let (_, _, _, pieces, record) = open_team(state, team).await.ok()?;
@@ -2559,6 +2585,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                     .into_iter()
                     // One made under an earlier version of the agreement can no longer be made: whoever proposed it is told, nobody else is asked.
                     .filter(|(proposal, _)| proposal.by == me || !made_under_another(&proposal.act, &record.state))
+                    .filter(|(proposal, _)| !held.cleared.contains(&proposal.hash()))
                     .map(|(proposal, signatures)| {
                         let signed_by: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
                         let progress = record.state.progress(&proposal.act, &signed_by);
@@ -3547,6 +3574,12 @@ pub(crate) async fn team_invite_accept(proposal: String, state: tauri::State<'_,
 #[tauri::command]
 pub(crate) async fn team_invite_decline(proposal: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
     decline(state.inner(), &proposal).await
+}
+
+/// Takes a change of one's own that can no longer be made off the list.
+#[tauri::command]
+pub(crate) async fn team_change_clear(team: String, proposal: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    clear_change(state.inner(), &team, &proposal).await
 }
 
 /// Signs a change that waits for signatures. True when it went into the history.
@@ -4736,6 +4769,12 @@ mod tests {
         stale.signatures = vec![sign(1, &teams::sign_text(&team, &other.hash(), &did(1), T0 + 5001), T0 + 5001).to_value()];
         stale.proposal = other.to_value();
         assert!(stale.reads(&did(3), &none).unwrap_err().contains("agreement changed since this invite was made"));
+        // Only whoever proposed it takes it off their list, and only once it can no longer be made.
+        assert!(may_clear(&other, &record.state, &did(1)));
+        assert!(!may_clear(&other, &record.state, &did(2)), "not someone else's");
+        assert!(!may_clear(&teams::Proposal::from_value(&invite.proposal).unwrap(), &record.state, &did(1)), "not one that can still be made");
+        let kept: Held = serde_json::from_value(json!({ "team": team, "generations": [] })).expect("what was kept before reads");
+        assert!(kept.cleared.is_empty());
         // A signature lifted from another change does not stand in.
         let mut lifted = invite.clone();
         lifted.signatures = vec![sign(1, &teams::sign_text(&team, "another change", &did(1), T0 + 5001), T0 + 5001).to_value()];
