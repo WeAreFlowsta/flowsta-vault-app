@@ -28,6 +28,7 @@ import {
   untilText,
   pastLine,
   roleChoices,
+  inviteLater,
   laterLine,
   pauseAskTitle,
   canAskToPause,
@@ -344,4 +345,15 @@ test("a later part whose change is made says it waits for the network's time", (
   assert.equal(laterLine(later, ME, [], [made]), TIME_WAIT);
   assert.equal(laterLine(later, ME, [], [{ ...made, event: "e2" }]), "It happens by itself from 28 December 2027, when that day starts (UTC).");
   assert.equal(laterLine({ ...later, state: "in_force" }, ME, [], [made]), "In force now.");
+});
+
+test("an invite says which later part holds now, then what is still to come", () => {
+  const parts = [
+    { state: "came" as const, says: "One" },
+    { state: "to_come" as const, says: "Three" },
+    { state: "in_force" as const, says: "Two" },
+    { state: "passed_over" as const, says: "Zero" },
+  ];
+  assert.deepEqual(inviteLater(parts), ["In force now: Two", "Later: Three"]);
+  assert.deepEqual(inviteLater([]), []);
 });

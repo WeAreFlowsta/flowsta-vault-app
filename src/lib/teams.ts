@@ -133,6 +133,14 @@ export interface Later {
   i_can_confirm: boolean;
 }
 
+/** What someone invited reads of the agreement's later parts: the one whose rules hold now, then those still to come. */
+export function inviteLater(later: Pick<Later, "state" | "says">[]): string[] {
+  return [
+    ...later.filter((one) => one.state === "in_force").map((one) => `In force now: ${one.says}`),
+    ...later.filter((one) => one.state === "to_come").map((one) => `Later: ${one.says}`),
+  ];
+}
+
 /** The line under a later part of the agreement: where it stands, or what brings it. */
 export function laterLine(later: Later, me: string, known: KnownPerson[], timing: Timing[] = []): string {
   if (later.state === "in_force") return "In force now.";

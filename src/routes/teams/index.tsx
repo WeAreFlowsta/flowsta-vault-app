@@ -24,6 +24,7 @@ import {
 import {
   canAskToPause,
   changeWord,
+  inviteLater,
   laterLine,
   replacingLines,
   TIME_WAIT,
@@ -1268,9 +1269,7 @@ export default component$(() => {
                           {[
                             ...leavingSentences(invite.keeping, "you"),
                             ...endingSentences(invite.keeping),
-                            ...invite.later
-                              .filter((later) => later.state === "to_come")
-                              .map((later) => `Later: ${later.says}`),
+                            ...inviteLater(invite.later),
                           ].map((sentence) => (
                             <span key={sentence} class="text-[13px] text-fg-2">
                               {sentence}
