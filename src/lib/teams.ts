@@ -198,7 +198,7 @@ export interface Replacing {
 }
 
 /** What a change says while the network has not confirmed its time. */
-export const TIME_WAIT = "Waiting for the network to confirm the time. This usually takes 10 to 20 minutes.";
+export const TIME_WAIT = "Waiting for the network to confirm the time. This usually takes 10 to 30 minutes.";
 
 const dayText = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
 

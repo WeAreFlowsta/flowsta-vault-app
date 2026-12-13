@@ -160,8 +160,10 @@ pub(crate) struct History {
 
 impl History {
     pub(crate) fn of(pieces: &Pieces, record: &teams::Record) -> Option<History> {
-        let heads: Vec<&teams::Head> = pieces.heads.iter().filter(|head| pieces.timed.iter().any(|timed| timed.about == head_about(head))).collect();
-        let timed = pieces.timed.iter().filter(|timed| record.applied.iter().any(|applied| applied.hash == timed.about) || heads.iter().any(|head| timed.about == head_about(head))).cloned().collect();
+        let about: std::collections::BTreeSet<&str> = pieces.timed.iter().map(|timed| timed.about.as_str()).collect();
+        let heads: Vec<&teams::Head> = pieces.heads.iter().filter(|head| about.contains(head_about(head).as_str())).collect();
+        let wanted: std::collections::BTreeSet<String> = record.applied.iter().map(|applied| applied.hash.clone()).chain(heads.iter().map(|head| head_about(head))).collect();
+        let timed = pieces.telling(&|about| wanted.contains(about));
         Some(History { founding: pieces.founding.clone()?, signed: pieces.founding_signed.clone(), entries: record.applied.iter().map(|applied| applied.entry.to_value()).collect(), timed, heads: heads.into_iter().map(head_value).collect() })
     }
 
@@ -492,9 +494,10 @@ impl Pieces {
                     }
                 }
                 Piece::Timed(timed) => {
-                    if out.timed.len() < TIMED_MAX && !out.timed.contains(&timed) {
-                        out.timed.push(timed);
-                    }
+                    // No cap here: one that junk could fill would shut out
+                    // every real proof. What is read is bounded where it
+                    // is read ([`Pieces::words`]).
+                    out.timed.push(timed);
                 }
             }
         }
@@ -517,24 +520,67 @@ impl Pieces {
             return BTreeMap::new();
         }
         let about: std::collections::BTreeSet<String> = self.entries.iter().map(teams::Entry::hash).chain(self.heads.iter().map(head_about)).collect();
-        let mut words: BTreeMap<String, Vec<([u8; 32], u64)>> = BTreeMap::new();
+        // Of each node, its earliest word and its latest: all a time is
+        // read from, and a bound no number of proofs can pass.
+        let mut ends: BTreeMap<(&str, [u8; 32]), (u64, u64)> = BTreeMap::new();
         for timed in self.timed.iter().filter(|timed| about.contains(&timed.about)) {
-            words.entry(timed.about.clone()).or_default().extend(timed.words(holders));
+            for (node, at) in timed.words(holders) {
+                let have = ends.entry((timed.about.as_str(), node)).or_insert((at, at));
+                *have = (have.0.min(at), have.1.max(at));
+            }
+        }
+        let mut words: BTreeMap<String, Vec<([u8; 32], u64)>> = BTreeMap::new();
+        for ((about, node), (first, last)) in ends {
+            let of = words.entry(about.to_string()).or_default();
+            of.push((node, first));
+            if last != first {
+                of.push((node, last));
+            }
         }
         words
+    }
+
+    /// The proofs worth passing on for the things `wanted` names: for each
+    /// thing and node, one proof that holds the node's earliest word and
+    /// one that holds its latest. Read with the same list, they give the
+    /// same times as everything in the home.
+    pub(crate) fn telling(&self, wanted: &dyn Fn(&str) -> bool) -> Vec<crate::node_time::Timed> {
+        let Some(holders) = &self.holders else { return Vec::new() };
+        let mut ends: BTreeMap<(&str, [u8; 32]), ((u64, usize), (u64, usize))> = BTreeMap::new();
+        for (index, timed) in self.timed.iter().enumerate().filter(|(_, timed)| wanted(&timed.about)) {
+            for (node, at) in timed.words(holders) {
+                let have = ends.entry((timed.about.as_str(), node)).or_insert(((at, index), (at, index)));
+                if at < have.0.0 {
+                    have.0 = (at, index);
+                }
+                if at > have.1.0 {
+                    have.1 = (at, index);
+                }
+            }
+        }
+        let keep: std::collections::BTreeSet<usize> = ends.values().flat_map(|(first, last)| [first.1, last.1]).collect();
+        keep.into_iter().map(|index| self.timed[index].clone()).collect()
     }
 
     /// True when a note on where the history stands names a point at or
     /// after the change `hash` (placed as number `number`) in the same
     /// history: whoever wrote it had seen that change.
-    fn follows(&self, head: &teams::Head, hash: &str, number: u64) -> bool {
-        let (mut at, mut n) = (head.head.clone(), head.number);
+    fn follows(&self, chain: &Chain, head: &teams::Head, hash: &str, number: u64) -> bool {
+        let (mut at, mut n) = (head.head.as_str(), head.number);
         while n > number {
-            let Some(entry) = self.entries.iter().find(|entry| entry.number == n && entry.hash() == at) else { return false };
-            at = entry.previous.clone();
+            let Some((previous, placed)) = chain.get(at) else { return false };
+            if *placed != n {
+                return false;
+            }
+            at = previous;
             n -= 1;
         }
         n == number && at == hash
+    }
+
+    /// Every placed change by its hash: the point before it and its number.
+    fn chain(&self) -> Chain {
+        self.entries.iter().map(|entry| (entry.hash(), (entry.previous.clone(), entry.number))).collect()
     }
 
     /// When the wait to replace an owner began, for the change that began
@@ -546,7 +592,7 @@ impl Pieces {
     /// the two people concerned, that follows it. So a wait cannot run out
     /// before anyone else knew of it. In a team of only those two there is
     /// nobody else, and the nodes' time on the change stands alone.
-    fn began(&self, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, crate::node_time::Times>, records: &impl flowsta_certificates::Records) -> Option<u64> {
+    fn began(&self, chain: &Chain, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, crate::node_time::Times>, records: &impl flowsta_certificates::Records) -> Option<u64> {
         let teams::Act::ReplaceStart { owner, .. } = &start.proposal.act else { return None };
         let hash = start.hash();
         let held = times.get(&hash)?.from;
@@ -557,7 +603,7 @@ impl Pieces {
         let seen = self
             .heads
             .iter()
-            .filter(|head| head.team == state.team && others.contains(&head.signed.signer.as_str()) && self.follows(head, &hash, start.number))
+            .filter(|head| head.team == state.team && others.contains(&head.signed.signer.as_str()) && self.follows(chain, head, &hash, start.number))
             .filter(|head| head.signed.holds(&teams::head_text(&head.team, head.number, &head.head, &head.signed.signer, head.signed.at), records).is_ok())
             .filter_map(|head| times.get(&head_about(head)).map(|times| times.from))
             .min()?;
@@ -584,6 +630,7 @@ impl Pieces {
         let times = self.times();
         let starts: Vec<String> = self.entries.iter().filter(|entry| matches!(entry.proposal.act, teams::Act::ReplaceStart { .. })).map(teams::Entry::hash).collect();
         let mut began: BTreeMap<String, u64> = BTreeMap::new();
+        let chain = self.chain();
         let mut passes = 0;
         let record = loop {
             let sealed = |hash: &str| if starts.iter().any(|start| start == hash) { began.get(hash).copied() } else { times.get(hash).map(|times| times.by) };
@@ -601,7 +648,7 @@ impl Pieces {
             for applied in &record.applied {
                 let Ok(next) = teams::apply(&state, &applied.entry, records, &sealed) else { break };
                 state = next;
-                if let Some(at) = self.began(&applied.entry, &state, &times, records) {
+                if let Some(at) = self.began(&chain, &applied.entry, &state, &times, records) {
                     found.insert(applied.hash.clone(), at);
                 }
             }
@@ -1240,7 +1287,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
     }
     // A date the agreement sets, once this device's clock is past it.
-    if let Some(event) = date_to_say(&pieces, &record, me, crate::agreements::now_ms()) {
+    if let Some(event) = date_to_say(&pieces, &record, &known, me, crate::agreements::now_ms(), &first_seen) {
         match propose(state, &held.team, json!({ "act": "happened", "event": event, "agreement": record.state.rules.hash }), None).await {
             Ok(_) => {
                 pieces = read(state, held).await?;
@@ -1372,14 +1419,18 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
 /// A change that needs a time is placed only once the wait or the date is
 /// over by this much on this device's own clock: the nodes' clocks decide,
 /// and a change placed a moment early would be set aside for good.
+/// Every placed change in a home by its hash: the point before it and its number.
+type Chain = BTreeMap<String, (String, u64)>;
+
 const PLACE_TIMED_AFTER_MS: u64 = 15 * 60 * 1000;
 
 /// How long nothing is placed after a change that waits for its time.
 const TIMED_HOLDS_PLACE_MS: u64 = 2 * 60 * 60 * 1000;
 
-/// When this Vault first saw each placed change that waits for its time
-/// (by the change's hash, as milliseconds). A change's own "placed at" is
-/// its writer's word and is not asked.
+/// When this Vault first saw a change wait for its time at each point of
+/// a history (by the point's hash, as milliseconds), and when it first
+/// saw each such change. A change's own "placed at" is its writer's word
+/// and is not asked.
 static FIRST_SEEN: std::sync::Mutex<BTreeMap<String, u64>> = std::sync::Mutex::new(BTreeMap::new());
 
 fn first_seen(hash: &str) -> u64 {
@@ -1403,8 +1454,14 @@ fn would_stand_now(entry: &teams::Entry, state: &teams::State, known: &BTreeMap<
 /// time from the nodes and would then stand: nothing is placed beside it
 /// meanwhile, or the two would compete once its time is found. It holds
 /// its place for two hours from when this Vault first saw it (`seen`).
+///
+/// The two hours are counted for the point, not for each change, so one
+/// change after another cannot keep the place held. With no list of nodes
+/// no time can come, and nothing is held.
 fn waits_for_time<'a>(pieces: &'a Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, now: u64, seen: &dyn Fn(&str) -> u64) -> Option<&'a teams::Entry> {
-    pieces.entries.iter().find(|entry| would_stand_now(entry, &record.state, known, now) && seen(&entry.hash()).saturating_add(TIMED_HOLDS_PLACE_MS) > now)
+    pieces.holders.as_ref()?;
+    let waiting = pieces.entries.iter().find(|entry| would_stand_now(entry, &record.state, known, now))?;
+    (seen(&record.state.head).saturating_add(TIMED_HOLDS_PLACE_MS) > now).then_some(waiting)
 }
 
 /// Places in the history each waiting change that has every signature it
@@ -1468,10 +1525,10 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
 /// Each Vault waits a time of its own past the date (up to half an hour,
 /// from its identity and the stage), so the Vaults of a team do not all
 /// say it at once. Not said again within a day of a change that said it.
-pub(crate) fn date_to_say(pieces: &Pieces, record: &teams::Record, me: &str, now: u64) -> Option<String> {
+pub(crate) fn date_to_say(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, me: &str, now: u64, seen: &dyn Fn(&str) -> u64) -> Option<String> {
     use sha2::{Digest, Sha256};
     let state = &record.state;
-    if state.ended || state.person(me).is_none() {
+    if state.ended || state.person(me).is_none() || pieces.holders.is_none() {
         return None;
     }
     // Stages come in the agreement's order: the next one to come is the
@@ -1484,7 +1541,20 @@ pub(crate) fn date_to_say(pieces: &Pieces, record: &teams::Record, me: &str, now
         return None;
     }
     let says_it = |act: &teams::Act| matches!(act, teams::Act::Happened { event, agreement } if *event == stage.id && *agreement == state.rules.hash);
-    if pieces.waiting(record).iter().any(|(proposal, _)| says_it(&proposal.act)) || pieces.entries.iter().any(|entry| says_it(&entry.proposal.act) && entry.placed.at.saturating_add(DAY_MS) > now) {
+    // Said already, and still on its way: a change that would stand now
+    // and that this Vault first saw under a day ago, or one waiting to be
+    // placed that a person in the team proposed and signed under a day
+    // ago. Anything else in the home that names the stage is not asked.
+    let recent = |at: u64| at <= now.saturating_add(DAY_MS) && at.saturating_add(DAY_MS) > now;
+    let placed = pieces.entries.iter().any(|entry| says_it(&entry.proposal.act) && would_stand_now(entry, state, known, now) && recent(seen(&entry.hash())));
+    let waiting = pieces.waiting(record).iter().any(|(proposal, signatures)| {
+        says_it(&proposal.act)
+            && proposal.team == state.team
+            && state.person(&proposal.by).is_some()
+            && recent(proposal.at)
+            && signatures.iter().any(|signature| signature.signer == proposal.by && signature.holds(&teams::sign_text(&state.team, &proposal.hash(), &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_ok())
+    });
+    if placed || waiting {
         return None;
     }
     Some(stage.id.clone())
@@ -1510,6 +1580,7 @@ const TIMES_A_ROUND: usize = 4;
 /// device's clock is anyone's to time.
 pub(crate) fn times_wanted(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, me: &str, now: u64) -> Vec<String> {
     let times = pieces.times();
+    let chain = pieces.chain();
     let state = &record.state;
     let mut wanted: Vec<String> = Vec::new();
     for entry in &pieces.entries {
@@ -1523,7 +1594,7 @@ pub(crate) fn times_wanted(pieces: &Pieces, record: &teams::Record, known: &BTre
     }
     for wait in state.replacing.iter().filter(|wait| wait.by != me && wait.owner != me) {
         let Some(start) = pieces.entries.iter().find(|entry| entry.hash() == wait.entry) else { continue };
-        let mine: Vec<&teams::Head> = pieces.heads.iter().filter(|head| head.signed.signer == me && head.team == state.team && pieces.follows(head, &wait.entry, start.number)).collect();
+        let mine: Vec<&teams::Head> = pieces.heads.iter().filter(|head| head.signed.signer == me && head.team == state.team && pieces.follows(&chain, head, &wait.entry, start.number)).collect();
         if mine.iter().any(|head| times.contains_key(&head_about(head))) {
             continue;
         }
@@ -3106,14 +3177,33 @@ mod tests {
         {
             let unsaid = Pieces { entries: Vec::new(), ..pieces.clone() };
             let fresh = unsaid.read(&team, &none).unwrap();
-            assert_eq!(date_to_say(&unsaid, &fresh, &me, date + PLACE_TIMED_AFTER_MS - 1), None, "not before the date is well past");
+            assert_eq!(date_to_say(&unsaid, &fresh, &known, &me, date + PLACE_TIMED_AFTER_MS - 1, &|_| date), None, "not before the date is well past");
             let due = date + PLACE_TIMED_AFTER_MS + 30 * 60 * 1000;
-            assert_eq!(date_to_say(&unsaid, &fresh, &me, due), Some(said.proposal.act.clone()).and_then(|act| match act { teams::Act::Happened { event, .. } => Some(event), _ => None }));
-            assert_eq!(date_to_say(&unsaid, &fresh, &did(9), due), None, "nobody outside the team says it");
-            let mut recent = pieces.clone();
-            recent.entries[0].placed.at = due - 1000;
-            assert_eq!(date_to_say(&recent, &record, &me, due), None, "it has been said");
-            assert!(date_to_say(&pieces, &record, &me, due).is_some(), "said again a day on, when that came to nothing");
+            assert_eq!(date_to_say(&unsaid, &fresh, &known, &me, due, &|_| due), Some(said.proposal.act.clone()).and_then(|act| match act { teams::Act::Happened { event, .. } => Some(event), _ => None }));
+            assert_eq!(date_to_say(&unsaid, &fresh, &known, &did(9), due, &|_| due), None, "nobody outside the team says it");
+            assert_eq!(date_to_say(&pieces, &record, &known, &me, due, &|_| due - 1000), None, "it has been said");
+            assert!(date_to_say(&pieces, &record, &known, &me, due, &|_| due - DAY_MS).is_some(), "said again a day on, when that came to nothing");
+            // What names the stage and could never stand does not keep it from being said.
+            let mut junk = unsaid.clone();
+            junk.entries.push(teams::Entry { number: 7, ..said.clone() });
+            junk.proposals.push(teams::Proposal { by: did(9), ..said.proposal.clone() });
+            junk.proposals.push(teams::Proposal { at: said.proposal.at + 1, ..said.proposal.clone() });
+            assert!(date_to_say(&junk, &fresh, &known, &me, due, &|_| due).is_some(), "an entry out of place, a stranger's proposal and one nobody signed");
+            assert_eq!(date_to_say(&Pieces { holders: None, ..unsaid.clone() }, &fresh, &known, &me, due, &|_| due), None, "with no list of nodes no time can come");
+        }
+        // Any number of proofs that say nothing shuts no real one out, and
+        // what is passed on is one proof for each end of each node's words.
+        {
+            let junk = crate::node_time::Timed { held: Vec::new(), ..held_at(&said.hash(), date as i64) };
+            let mut flooded = pieces.clone();
+            flooded.timed.extend((0..3000).map(|n| crate::node_time::Timed { about: if n % 2 == 0 { said.hash() } else { format!("{n}") }, ..junk.clone() }));
+            flooded.timed.push(held_at(&said.hash(), (date + 60_000) as i64));
+            flooded.timed.push(held_at(&said.hash(), (date + 120_000) as i64));
+            flooded.timed.push(held_at(&said.hash(), (date + 90_000) as i64));
+            assert!(in_force(&flooded));
+            let hash = said.hash();
+            assert_eq!(flooded.telling(&|about| about == hash).len(), 2);
+            assert_eq!(flooded.words(flooded.holders.as_ref().unwrap())[&hash].len(), 4);
         }
         // Held by two nodes the day before: the date has not come.
         let mut early = pieces.clone();

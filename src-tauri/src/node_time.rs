@@ -258,7 +258,7 @@ pub(crate) async fn refresh(data_dir: &Path) {
     match read(data_dir).await {
         Ok(sequence) => {
             *NEXT_READ.lock().unwrap() = Some(Instant::now() + READ_AGAIN);
-            *IN_USE.lock().unwrap() = None;
+            *IN_USE.lock().unwrap() = Some(kept(data_dir).map(|(_, holders)| holders));
             log::info!("[node time] the list of nodes is at #{sequence}");
         }
         Err(why) => log::info!("[node time] the list of nodes was not read: {why}"),
@@ -347,9 +347,10 @@ struct FileHeldInput {
 const SINCE_BEFORE_MS: u64 = 60 * 60 * 1000;
 
 /// The held records of the nodes on the list that list one record, each
-/// checked here ([`word_of`]), one per node. Words already filed under the
-/// record are read first; a node with none filed is looked up on its own
-/// chain, and what is found is filed so it is read the next round.
+/// checked here ([`word_of`]), each node's earliest and latest. Words
+/// already filed under the record are read first; then each node's chain
+/// is looked up for a word (a later one, where one is filed), and what is
+/// found is filed so it is read the next round.
 /// `written_at` is the record's own time.
 pub(crate) async fn words(state: &Arc<AppState>, holders: &Holders, record: &ActionHash, written_at: u64) -> Result<Vec<RecordView>, String> {
     let (client, role) = crate::signing_v17::client(state).await?;
@@ -377,9 +378,9 @@ pub(crate) async fn words(state: &Arc<AppState>, holders: &Holders, record: &Act
     let found = kept;
     let since = written_at.saturating_sub(SINCE_BEFORE_MS) as i64;
     for node in &holders.nodes {
-        if found.iter().any(|(who, _, _)| who == node) {
-            continue;
-        }
+        // A node that has a word filed is asked for a later one: the
+        // latest word is what says a wait is over or a date has come.
+        let since = found.iter().filter(|(who, _, _)| who == node).map(|(_, at, _)| *at as i64 + 1).max().unwrap_or(since);
         let input = HeldByInput { node: agent(node), record: record.clone(), since };
         let answer = match client.call(&role, "signing", "held_by", mp(&input)?).await {
             Ok(answer) => answer,
@@ -436,7 +437,7 @@ impl Shown {
 }
 
 /// The most held records one proof of a time carries.
-const TIMED_HELD_MAX: usize = NODES_MAX;
+const TIMED_HELD_MAX: usize = 2 * NODES_MAX;
 
 /// The proof of when something private existed, whole: anyone holding it
 /// and the list of nodes reads the time with no network and no trust in
@@ -482,9 +483,10 @@ impl Timed {
         };
         // A proof is checked once: it is read at every reading of its team,
         // and checking it is some dozens of signatures.
+        let Ok(bytes) = serde_json::to_vec(self) else { return Vec::new() };
         let key: [u8; 32] = {
             use sha2::Digest;
-            sha2::Sha256::digest(serde_json::to_vec(self).unwrap_or_default()).into()
+            sha2::Sha256::digest(bytes).into()
         };
         let cached = CHECKED.lock().unwrap().get(&key).cloned();
         let words = cached.unwrap_or_else(|| {
