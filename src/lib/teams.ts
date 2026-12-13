@@ -203,13 +203,19 @@ export const TIME_WAIT = "Waiting for the network to confirm the time. This usua
 const dayText = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
 
 /** A wait to replace an owner, in sentences: who began it, and what happens when. */
-export function replacingLines(wait: Replacing, me: string, known: KnownPerson[], now: number, ending: boolean): string[] {
+export function replacingLines(wait: Replacing, me: string, known: KnownPerson[], now: number, ending: boolean, onlyTwo = false): string[] {
   const [by, owner] = [nameOf(wait.by, me, known), nameOf(wait.owner, me, known)];
   const mine = wait.owner === me;
   const first = `${by} began replacing ${mine ? "you" : owner}, in case ${mine ? "you" : "they"} cannot act.`;
   if (ending) return [first, TIME_WAIT];
   if (wait.began === null || wait.over_at === null) {
-    return [first, `The wait of ${wait.days} days starts once the network has confirmed when this began.`];
+    // With nobody else in the team to have seen it, the wait counts from when the owner's own Vault has.
+    return [
+      first,
+      onlyTwo && !mine
+        ? `The wait of ${wait.days} days starts once ${owner}'s own Vault has seen this and the network has confirmed when.`
+        : `The wait of ${wait.days} days starts once the network has confirmed when this began.`,
+    ];
   }
   const leaves = mine ? "you leave the team" : `${owner} leaves the team`;
   const takes = wait.takes === null ? null : wait.takes === me ? "you take" : `${nameOf(wait.takes, me, known)} takes`;

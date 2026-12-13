@@ -25,6 +25,7 @@ import {
   changeWord,
   laterLine,
   replacingLines,
+  TIME_WAIT,
   pauseAskTitle,
   pastLine,
   pastWord,
@@ -219,7 +220,11 @@ export default component$(() => {
           title: "Signed",
           line: "It takes effect once the team's history has it.",
         };
-        if (!placed) return waits;
+        if (!placed) {
+          return what === "finish"
+            ? { title: "Finishing", line: TIME_WAIT }
+            : waits;
+        }
         return what === "start"
           ? {
               title: `The wait to replace ${who} has begun`,
@@ -227,10 +232,7 @@ export default component$(() => {
             }
           : what === "cancel"
             ? { title: "Canceled: nothing changes", line: "" }
-            : {
-                title: "Finished",
-                line: "It takes effect once the network has confirmed the time.",
-              };
+            : { title: "Finished", line: "" };
       }),
   );
   const sign = $((team: string, proposal: string) =>
@@ -420,9 +422,14 @@ export default component$(() => {
               }
               data-testid="team-replacing"
             >
-              {replacingLines(wait, me, known.value, Date.now(), ending).join(
-                " ",
-              )}
+              {replacingLines(
+                wait,
+                me,
+                known.value,
+                Date.now(),
+                ending,
+                team.people.filter((person) => !person.ai).length <= 2,
+              ).join(" ")}
               {(wait.i_may_cancel ||
                 (wait.i_may_finish && over && !ending)) && (
                 <div class="mt-3 flex flex-wrap justify-end gap-2.5">

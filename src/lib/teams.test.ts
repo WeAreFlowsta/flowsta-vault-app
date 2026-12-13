@@ -292,6 +292,8 @@ test("a wait to replace an owner says who began it and what happens when", () =>
   const sam = nameOf(SAM, ME, []);
   const dana = nameOf(DANA, ME, []);
   assert.deepEqual(replacingLines(wait, ME, [], 0, false), [`${dana} began replacing ${sam}, in case they cannot act.`, "The wait of 30 days starts once the network has confirmed when this began."]);
+  assert.equal(replacingLines(wait, ME, [], 0, false, true)[1], `The wait of 30 days starts once ${sam}'s own Vault has seen this and the network has confirmed when.`);
+  assert.equal(replacingLines({ ...wait, owner: ME }, ME, [], 0, false, true)[1], "The wait of 30 days starts once the network has confirmed when this began.");
   const began = Date.UTC(2027, 0, 5);
   const over = began + 30 * 86400000;
   const timed = { ...wait, began, over_at: over };
