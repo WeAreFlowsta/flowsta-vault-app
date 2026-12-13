@@ -2840,8 +2840,20 @@ pub(crate) async fn team_stage_happened(team: String, event: String, state: taur
 }
 
 pub(crate) async fn stage_happened(state: &Arc<AppState>, team: &str, event: &str) -> Result<(String, bool), String> {
-    let (_, _, _, _, record) = open_team(state, team).await?;
+    let (_, _, _, pieces, record) = open_team(state, team).await?;
+    // Said already by someone's Vault, placed and waiting for its time:
+    // that change is the one, and a second would only wait behind it.
+    if let Some(said) = said_and_waiting(&pieces, team, event, crate::agreements::now_ms()) {
+        return Ok((said, true));
+    }
     propose(state, team, json!({ "act": "happened", "event": event, "agreement": record.state.rules.hash }), None).await
+}
+
+/// The proposal of a placed change that says the stage `event` has come,
+/// would stand now and waits only for its time from the nodes.
+pub(crate) fn said_and_waiting(pieces: &Pieces, team: &str, event: &str, now: u64) -> Option<String> {
+    let (record, known) = pieces.read_timed(team, &flowsta_certificates::NoRecords).ok()?;
+    pieces.entries.iter().find(|entry| matches!(&entry.proposal.act, teams::Act::Happened { event: of, .. } if of == event) && would_stand_now(entry, &record.state, &known, now)).map(|entry| entry.proposal.hash())
 }
 
 pub(crate) fn pause_change(what: &str, resume: bool) -> Value {
@@ -3223,6 +3235,9 @@ mod tests {
         assert!(waits_for_time(&pieces, &record, &known, date - 1, &|_| date - 1).is_none() && times_wanted(&pieces, &record, &known, &dana, date - 1).is_empty());
         assert!(waits_for_time(&pieces, &record, &known, date + 1000, &|_| date).is_some());
         assert_eq!(times_wanted(&pieces, &record, &known, &dana, date + 1000), vec![said.hash()]);
+        let stage_id = later_out(&state, &dana)[0].id.clone();
+        assert_eq!(said_and_waiting(&pieces, &team, &stage_id, date + 1000), Some(said.proposal.hash()));
+        assert_eq!((said_and_waiting(&pieces, &team, &stage_id, date - 1), said_and_waiting(&pieces, &team, "another", date + 1000)), (None, None));
         let in_force = |pieces: &Pieces| pieces.read(&team, &none).unwrap().state.is_owner(&dana);
         // A Vault says a date has come by itself, a while past it, once.
         {

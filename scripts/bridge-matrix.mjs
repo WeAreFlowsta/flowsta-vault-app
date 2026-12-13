@@ -2718,10 +2718,13 @@ async function runTimeLeg() {
   record('the stage is to come, on a date, and B is a member', lb?.state === 'to_come' && lb.when === 'date' && !homeB.got.i_may?.includes('change_agreement'), `${short(lb)} ${short(homeB.got.i_may)}`);
 
   // B says the date has come. Its own clock decides nothing: the change is
-  // placed and waits for the nodes' time.
+  // placed and waits for the nodes' time. The date is past, so either
+  // Vault may have said it by itself first; B's own then waits its turn,
+  // and one change saying so is what both read.
   const said = await ag(b, { do: 'team-stage', team, event: lb?.id });
   const waitingB = await teamOn(b);
-  record('B says the date has come: the change is placed and waits for its time', said.ok && waitingB?.timing?.length === 1 && waitingB.timing[0].act === 'happened' && waitingB.timing[0].by === B.did && waitingB.later?.[0]?.state === 'to_come' && waitingB.number === 0, `${said.why} ${short(said.data)} ${short(waitingB?.timing)}`);
+  const saidBy = waitingB?.timing?.[0]?.by;
+  record('the date is said to have come, by B or by a Vault itself: one change is placed and waits for its time', said.ok && waitingB?.timing?.length === 1 && waitingB.timing[0].act === 'happened' && [A.did, B.did].includes(saidBy) && (saidBy !== B.did || said.data?.placed === true) && waitingB.later?.[0]?.state === 'to_come' && waitingB.number === 0, `${said.why} ${short(said.data)} ${short(waitingB?.timing)}`);
   const seenA = await until(async () => { const t = await teamOn(a); return t?.timing?.length === 1 ? t : null; }, 300);
   record('A reads the same change waiting, and nothing is in force on A either', seenA.ok && seenA.got.later?.[0]?.state === 'to_come', `${seenA.secs} s ${short(seenA.got?.timing)}`);
   const inForceB = await until(async () => { const t = await teamOn(b); return t?.later?.[0]?.state === 'in_force' ? t : null; }, 2400, 20000);
