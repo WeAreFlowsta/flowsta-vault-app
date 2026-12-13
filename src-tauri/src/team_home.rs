@@ -1811,6 +1811,7 @@ fn names(change: &Value) -> Option<(&'static str, &'static str)> {
         "add" => ("agreement", "add"),
         "give_role" => ("agreement", "give_role"),
         "renew_ai" => ("agreement", "renew_ai"),
+        "replace_start" => ("agreement", "replace_start"),
         "resume_ai" => ("since", "resume_ai"),
         "resume_tool" => ("since", "resume_tool"),
         _ => return None,
@@ -2335,7 +2336,7 @@ pub(crate) struct ChangeOut {
 /// the team is under.
 pub(crate) fn made_under_another(act: &teams::Act, state: &teams::State) -> bool {
     match act {
-        teams::Act::Add { agreement, .. } | teams::Act::GiveRole { agreement, .. } | teams::Act::Happened { agreement, .. } | teams::Act::RenewAi { agreement, .. } => *agreement != state.rules.hash,
+        teams::Act::Add { agreement, .. } | teams::Act::GiveRole { agreement, .. } | teams::Act::Happened { agreement, .. } | teams::Act::RenewAi { agreement, .. } | teams::Act::ReplaceStart { agreement, .. } => *agreement != state.rules.hash,
         // A resume written before something later in the team: it lifts nothing now.
         teams::Act::ResumeAi { since, .. } | teams::Act::ResumeTool { since, .. } => *since != state.asks_from,
         _ => false,
@@ -3809,6 +3810,11 @@ mod tests {
         let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
         let state = pieces.read(&team, &flowsta_certificates::NoRecords).unwrap().state;
         let at = T0 + 10_000 + state.number * 1000;
+        // A wait to replace an owner begins under the agreement as it stands.
+        let act = match act {
+            teams::Act::ReplaceStart { owner, takes, agreement } if agreement.is_empty() => teams::Act::ReplaceStart { owner, takes, agreement: state.rules.hash.clone() },
+            other => other,
+        };
         let proposal = teams::Proposal { team: team.clone(), act, by: did(by), at, open_until: None, note: None, using: None, rests_on: None };
         let hash = proposal.hash();
         let signatures = signers.iter().map(|seed| sign(*seed, &teams::sign_text(&team, &hash, &did(*seed), at + 1), at + 1)).collect();
@@ -3850,7 +3856,7 @@ mod tests {
             other => panic!("the test team's rule: {other:?}"),
         };
         // 1 begins the wait to replace 3, and at once places its end too.
-        change(&mut pieces, teams::Act::ReplaceStart { owner: did(3), takes: None }, 1, &[1], 1);
+        change(&mut pieces, teams::Act::ReplaceStart { owner: did(3), takes: None, agreement: String::new() }, 1, &[1], 1);
         let start = pieces.entries[0].clone();
         let (record, known) = pieces.read_timed(&team, &none).unwrap();
         assert_eq!(record.state.replacing.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
@@ -4122,7 +4128,7 @@ mod tests {
         let mut pieces = group(&[1, 3]);
         pieces.holders = Some(nodes(2));
         let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
-        change(&mut pieces, teams::Act::ReplaceStart { owner: did(3), takes: None }, 1, &[1], 1);
+        change(&mut pieces, teams::Act::ReplaceStart { owner: did(3), takes: None, agreement: String::new() }, 1, &[1], 1);
         let start = pieces.entries[0].clone();
         change(&mut pieces, teams::Act::ReplaceFinish { start: start.proposal.hash() }, 1, &[1], 1);
         let finish = pieces.entries[1].clone();
@@ -4167,7 +4173,7 @@ mod tests {
         // The owner cancels, and a change the other person placed beside
         // it and vouched for goes first: the owner's Vault cancels again.
         let mut began = group(&[1, 3]);
-        change(&mut began, teams::Act::ReplaceStart { owner: did(3), takes: None }, 1, &[1], 1);
+        change(&mut began, teams::Act::ReplaceStart { owner: did(3), takes: None, agreement: String::new() }, 1, &[1], 1);
         assert_eq!(cancel_again(&began, &began.read(&team, &none).unwrap(), &did(3)), None);
         // A cancel in the owner's name that nobody signed is not one of theirs.
         let mut forged = began.clone();
