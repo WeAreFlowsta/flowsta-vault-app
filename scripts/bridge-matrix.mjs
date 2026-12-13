@@ -34,7 +34,8 @@
  *       the month's signatures (MATRIX_PHASE=agreement scripts/matrix-devices.sh). It calls the staging
  *       test door eight times, and the door takes 10 calls in 15 minutes: leave 15 minutes between runs.
  *   node scripts/bridge-matrix.mjs --phase=stage     # 2.0: a team whose agreement says what changes later; the
- *       owner confirms it and both Vaults read the later rules in force (MATRIX_PHASE=stage scripts/matrix-devices.sh).
+ *       owner changes the agreement twice (the second takes every person's signature), then confirms the step and
+ *       both Vaults read the later rules in force (MATRIX_PHASE=stage scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=username  # 2.0: a throwaway staging identity takes a username and a
  *       second finds it, from Flowsta and from the identity network alone. Two FRESH instances as for devices
  *       (MATRIX_PHASE=username scripts/matrix-devices.sh).
@@ -2809,10 +2810,37 @@ async function runStageLeg() {
   const [la, lb] = [homeA.got.later?.[0], homeB.got.later?.[0]];
   record('A, the owner, can confirm it; B reads that A can', la?.state === 'to_come' && la.i_can_confirm === true && lb?.state === 'to_come' && lb.i_can_confirm === false && lb.can_confirm?.length === 1 && lb.can_confirm[0] === A.did, `${short(la)} ${short(lb)}`);
   record('before it, B holds what a member holds', homeB.got.is_a === 'a cooperative' && !homeB.got.i_may?.includes('change_agreement'), short(homeB.got.i_may));
+  // The owner changes how the team works. Under the agreement as it stands the owner's signature is enough.
+  const openA = (await ag(a, { do: 'team-change-open', team })).data;
+  const openB = await ag(b, { do: 'team-change-open', team });
+  record('A opens Change with the answers the team has now; B, a member, is offered none', openA?.setup?.kind === 'owner' && openA.setup.after_days === 30 && openA.setup.everyone_signs === false && openA.steps?.length === 1 && openA.steps[0].says === says && openA.successors?.[0] === B.did && openB.ok && openB.data === null, `${short(openA)} ${openB.why} ${short(openB.data)}`);
+  const keep = (openA?.steps || []).map((step) => step.id);
+  const same = await ag(a, { do: 'team-change-preview', team, setup: openA?.setup, keep });
+  record('the same answers change nothing', !same.ok && /Nothing is changed yet/.test(`${same.why} ${short(same.data)}`), `${same.why} ${short(same.data)}`);
+  const first = { ...(openA?.setup || {}), after_days: 90, everyone_signs: true };
+  const preview = (await ag(a, { do: 'team-change-preview', team, setup: first, keep })).data;
+  record('before signing, A reads what the new version would say and no longer say', preview?.now?.some((line) => /after 90 days/.test(line)) && preview.now.some((line) => /signature of every person in the team/.test(line)) && preview.before?.some((line) => /after 30 days/.test(line)) && !preview.now.concat(preview.before).includes(says), short(preview));
+  const changed1 = await ag(a, { do: 'team-change-agreement', team, setup: first, keep });
+  record('A signs the change, and it holds at once', changed1.ok && changed1.data?.placed === true, `${changed1.why} ${short(changed1.data)}`);
+  const readB = await until(async () => { const t = await teamOn(b); return t?.history?.[0]?.act === 'change_agreement' ? t : null; }, 600);
+  record('B\'s Vault reads the new version, what it changed, and the step still to come', readB.ok && readB.got.history[0].changed?.now?.some((line) => /after 90 days/.test(line)) && readB.got.later?.[0]?.state === 'to_come' && readB.got.later[0].says === says, `${readB.secs} s ${short(readB.got?.history?.[0])}`);
+  // From now on a new version takes every person's signature: A's is not enough.
+  const second = { ...first, pause: 'owners' };
+  const changed2 = await ag(a, { do: 'team-change-agreement', team, setup: second, keep });
+  const waitsA = ((await teamOn(a))?.changes || []).find((change) => change.act === 'change_agreement');
+  record('A signs a second change: it waits for B, and A reads that it does', changed2.ok && changed2.data?.placed === false && waitsA?.must_sign?.length === 1 && waitsA.must_sign[0] === B.did && waitsA.changed?.now?.length > 0, `${changed2.why} ${short(changed2.data)} ${short(waitsA)}`);
+  const askedB = await until(async () => ((await teamOn(b))?.changes || []).find((change) => change.act === 'change_agreement' && change.must_sign?.includes(B.did)) || null, 600);
+  record('B is asked to sign it and reads what it changes', askedB.ok && askedB.got.changed?.now?.some((line) => /pause an AI/.test(line)), `${askedB.secs} s ${short(askedB.got)}`);
+  const signedB = askedB.ok ? await ag(b, { do: 'team-sign', team, proposal: askedB.got.proposal }) : { ok: false, why: 'never asked' };
+  record('B signs it, and it holds', signedB.ok && signedB.data?.placed === true, `${signedB.why} ${short(signedB.data)}`);
+  const twiceA = await until(async () => { const t = await teamOn(a); return t?.number === 2 && t.history?.[0]?.act === 'change_agreement' ? t : null; }, 600);
+  const reopened = (await ag(a, { do: 'team-change-open', team })).data;
+  record('A\'s Vault reads both versions in the history, and Change opens with the new answers', twiceA.ok && reopened?.setup?.after_days === 90 && reopened.setup.everyone_signs === true && reopened.setup.pause === 'owners' && reopened.steps?.length === 1, `${twiceA.secs} s ${short(reopened?.setup)}`);
+  const numberBefore = (await teamOn(a))?.number;
   const tryB = await ag(b, { do: 'team-stage', team, event: lb?.id });
   const stillA = await until(async () => null, 20);
   const afterTry = await teamOn(a);
-  record('B saying it has happened brings nothing into force', afterTry?.later?.[0]?.state === 'to_come' && afterTry?.number === 0 && !stillA.ok, `${tryB.why} ${short(tryB.data)} ${short(afterTry?.later?.[0]?.state)}`);
+  record('B saying it has happened brings nothing into force', afterTry?.later?.[0]?.state === 'to_come' && afterTry?.number === numberBefore && !stillA.ok, `${tryB.why} ${short(tryB.data)} ${short(afterTry?.later?.[0]?.state)}`);
   const confirmed = await ag(a, { do: 'team-stage', team, event: la?.id });
   record('A confirms it, and it is in the team\'s history at once', confirmed.ok && confirmed.data?.placed === true, `${confirmed.why} ${short(confirmed.data)}`);
   const nowA = await teamOn(a);

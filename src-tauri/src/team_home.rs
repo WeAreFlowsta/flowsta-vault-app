@@ -3150,9 +3150,8 @@ pub(crate) fn changed_sentences(before: &Value, after: &Value) -> ChangedOut {
 /// The Change screen's opening state for a team. `None` when this
 /// identity may not change its agreement, or the agreement is not one
 /// the screen writes.
-#[tauri::command]
-pub(crate) async fn team_change_open(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<Option<Answers>, String> {
-    let (me, _, _, pieces, record) = open_team(state.inner(), &team).await?;
+pub(crate) async fn change_open(state: &Arc<AppState>, team: &str) -> Result<Option<Answers>, String> {
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
     if record.state.ended || !record.state.is_owner(&me) {
         return Ok(None);
     }
@@ -3161,22 +3160,35 @@ pub(crate) async fn team_change_open(team: String, state: tauri::State<'_, Arc<A
 
 /// What the answers would change, in the agreement's sentences, before
 /// anything is signed.
-#[tauri::command]
-pub(crate) async fn team_change_preview(team: String, setup: Setup, keep: Vec<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<ChangedOut, String> {
-    let (me, _, _, pieces, record) = open_team(state.inner(), &team).await?;
+pub(crate) async fn change_preview(state: &Arc<AppState>, team: &str, setup: &Setup, keep: &[String]) -> Result<ChangedOut, String> {
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
     let current = current_agreement(&pieces, &record).ok_or("The team's agreement is not here yet.")?;
-    let next = changed_agreement(&current, &record.state, &me, &setup, &keep, crate::agreements::now_ms())?;
+    let next = changed_agreement(&current, &record.state, &me, setup, keep, crate::agreements::now_ms())?;
     Ok(changed_sentences(&current, &next))
 }
 
 /// Proposes the new version and signs it. It holds once everyone the
 /// agreement asks has signed. Gives whether it is in force already.
+pub(crate) async fn change_agreement(state: &Arc<AppState>, team: &str, setup: &Setup, keep: &[String]) -> Result<bool, String> {
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
+    let current = current_agreement(&pieces, &record).ok_or("The team's agreement is not here yet.")?;
+    let next = changed_agreement(&current, &record.state, &me, setup, keep, crate::agreements::now_ms())?;
+    propose(state, team, json!({ "act": "change_agreement", "document": next }), None).await.map(|(_, placed)| placed)
+}
+
+#[tauri::command]
+pub(crate) async fn team_change_open(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<Option<Answers>, String> {
+    change_open(state.inner(), &team).await
+}
+
+#[tauri::command]
+pub(crate) async fn team_change_preview(team: String, setup: Setup, keep: Vec<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<ChangedOut, String> {
+    change_preview(state.inner(), &team, &setup, &keep).await
+}
+
 #[tauri::command]
 pub(crate) async fn team_change_agreement(team: String, setup: Setup, keep: Vec<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
-    let (me, _, _, pieces, record) = open_team(state.inner(), &team).await?;
-    let current = current_agreement(&pieces, &record).ok_or("The team's agreement is not here yet.")?;
-    let next = changed_agreement(&current, &record.state, &me, &setup, &keep, crate::agreements::now_ms())?;
-    propose(state.inner(), &team, json!({ "act": "change_agreement", "document": next }), None).await.map(|(_, placed)| placed)
+    change_agreement(state.inner(), &team, &setup, &keep).await
 }
 
 pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String], setup: &Setup) -> Result<Value, String> {

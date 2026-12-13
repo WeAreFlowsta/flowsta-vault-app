@@ -5637,6 +5637,15 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         }
         "teams" => out(crate::team_home::teams_out(&app).await.map(|list| to(&list))),
         "team-change" => out(crate::team_home::propose(&app, &text("team"), body.get("change").cloned().unwrap_or(serde_json::Value::Null), body.get("note").and_then(serde_json::Value::as_str).map(str::to_string)).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
+        "team-change-open" => out(crate::team_home::change_open(&app, &text("team")).await.map(|answers| to(&answers))),
+        "team-change-preview" | "team-change-agreement" => {
+            let keep: Vec<String> = body.get("keep").and_then(|v| v.as_array()).map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            match serde_json::from_value::<crate::team_home::Setup>(body.get("setup").cloned().unwrap_or(serde_json::Value::Null)) {
+                Ok(setup) if text("do") == "team-change-preview" => out(crate::team_home::change_preview(&app, &text("team"), &setup, &keep).await.map(|changed| to(&changed))),
+                Ok(setup) => out(crate::team_home::change_agreement(&app, &text("team"), &setup, &keep).await.map(|placed| json!({ "placed": placed }))),
+                Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
+            }
+        }
         "team-new" => {
             let people: Vec<String> = body.get("people").and_then(|v| v.as_array()).map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
             match body.get("setup").filter(|v| !v.is_null()).map(|v| serde_json::from_value::<crate::team_home::Setup>(v.clone())).transpose() {
