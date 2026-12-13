@@ -120,6 +120,10 @@ pub struct VerifiedAppInfo {
     /// refused.
     #[serde(default)]
     pub allowed_origins: Vec<String>,
+    /// What the app's maker says it lets people do in a team, as the
+    /// registration gives it. Read and checked where it is used.
+    #[serde(default)]
+    pub team_powers: Option<serde_json::Value>,
 }
 
 /// A third-party app that has been linked via /link-identity.

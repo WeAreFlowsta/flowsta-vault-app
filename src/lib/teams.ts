@@ -614,7 +614,7 @@ export interface Setup {
   everyone_signs: boolean;
   /** What changes later, in the order it comes. */
   later: Step[];
-  /** The apps the team uses and who may do what in each. Carried as read: no screen edits them yet. */
+  /** The apps the team uses and who may do what in each. Carried as read: "Add an app" changes them. */
   apps?: AppSetup[];
 }
 
@@ -622,6 +622,43 @@ export interface Setup {
 export interface AppSetup {
   app: string;
   powers: { power: string; says: string; who: "run" | "everyone" }[];
+}
+
+/** An app that can be added to a team, filled in with who would hold each power. */
+export interface AppOffer {
+  setup: AppSetup;
+  /** The app's name and who registered it, as Flowsta's registry gives them. */
+  name: string;
+  by: string | null;
+  /** The team's agreement names this app already. */
+  added: boolean;
+}
+
+/** What the "Add an app" screen opens with. */
+export interface AppsOffered {
+  apps: AppOffer[];
+  /** Everyone in the team runs it, so there is no one else to give a power to. */
+  everyone_runs: boolean;
+}
+
+/** The app with one of its powers held by someone else. */
+export function withWho(app: AppSetup, power: string, who: string): AppSetup {
+  return {
+    ...app,
+    powers: app.powers.map((one) =>
+      one.power === power
+        ? { ...one, who: who === "everyone" ? "everyone" : "run" }
+        : one,
+    ),
+  };
+}
+
+/** Whose words the lines under it are: the app's, as registered with Flowsta. */
+export function appBy(offer: AppOffer): string {
+  const from = offer.by ? `${offer.name}, from ${offer.by}` : offer.name;
+  return offer.added
+    ? `${from}. This team has it already. These are the app's own words for what it lets people do now.`
+    : `${from}. These are the app's own words for what it lets people do.`;
 }
 
 /** What the Change screen opens with: the answers as they hold now, and the steps still to come. */

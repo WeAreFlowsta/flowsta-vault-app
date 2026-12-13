@@ -1004,6 +1004,37 @@ struct AuthenticateResponse {
     device_signature: Option<String>,
 }
 
+/// What the API says of a registered app now. `None` when the API cannot
+/// be reached or does not know the app.
+pub(crate) async fn fetch_verified_app(client_id: &str) -> Option<crate::commands::VerifiedAppInfo> {
+    let api_url = option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com");
+    let url = format!("{}/api/v1/apps/verify?client_id={}", api_url.trim_end_matches('/'), client_id);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let body: serde_json::Value = client.get(&url).send().await.ok()?.json().await.ok()?;
+    if !body.get("valid").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    let app = body.get("app")?;
+    Some(crate::commands::VerifiedAppInfo {
+        name: app.get("name").and_then(|v| v.as_str()).unwrap_or(client_id).to_string(),
+        description: app.get("description").and_then(|v| v.as_str()).map(String::from),
+        app_type: app.get("app_type").and_then(|v| v.as_str()).unwrap_or("oauth").to_string(),
+        logo_url: app.get("logo_url").and_then(|v| v.as_str()).map(String::from),
+        scopes: app
+            .get("scopes")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default(),
+        organization_name: app.get("organization_name").and_then(|v| v.as_str()).map(String::from),
+        companion_client_id: app.get("companion_client_id").and_then(|v| v.as_str()).filter(|c| !c.is_empty()).map(String::from),
+        team_powers: app.get("team_powers").filter(|v| v.is_object()).cloned(),
+        allowed_origins: app.get("allowed_origins").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+    })
+}
+
 /// Resolve what an /authenticate caller may ask for: the registered app's
 /// allowed scopes (fresh from the API, or the offline cache) ∩ requested.
 async fn resolve_requested_scopes(
@@ -1014,35 +1045,7 @@ async fn resolve_requested_scopes(
     if requested.is_empty() {
         return vec![];
     }
-    let api_url = option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com");
-    let url = format!("{}/api/v1/apps/verify?client_id={}", api_url.trim_end_matches('/'), client_id);
-    let fetched = async {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
-            .build()
-            .ok()?;
-        let body: serde_json::Value = client.get(&url).send().await.ok()?.json().await.ok()?;
-        if !body.get("valid").and_then(|v| v.as_bool()).unwrap_or(false) {
-            return None;
-        }
-        let app = body.get("app")?;
-        let info = crate::commands::VerifiedAppInfo {
-            name: app.get("name").and_then(|v| v.as_str()).unwrap_or(client_id).to_string(),
-            description: app.get("description").and_then(|v| v.as_str()).map(String::from),
-            app_type: app.get("app_type").and_then(|v| v.as_str()).unwrap_or("oauth").to_string(),
-            logo_url: app.get("logo_url").and_then(|v| v.as_str()).map(String::from),
-            scopes: app
-                .get("scopes")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default(),
-            organization_name: app.get("organization_name").and_then(|v| v.as_str()).map(String::from),
-            companion_client_id: app.get("companion_client_id").and_then(|v| v.as_str()).filter(|c| !c.is_empty()).map(String::from),
-            allowed_origins: app.get("allowed_origins").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
-        };
-        Some(info)
-    }
-    .await;
+    let fetched = fetch_verified_app(client_id).await;
     let allowed: Vec<String> = match fetched {
         Some(info) => {
             state.verified_apps.lock().unwrap().insert(client_id.to_string(), info.clone());
@@ -1695,6 +1698,7 @@ async fn link_identity_handler(
                         .collect()
                 })
                 .unwrap_or_default(),
+            team_powers: app_obj.get("team_powers").filter(|v| v.is_object()).cloned(),
             organization_name: app_obj
                 .get("organization_name")
                 .and_then(|v| v.as_str())
@@ -5678,6 +5682,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
             Ok(one) => out(crate::team_home::app_add(&app, &text("team"), one).await.map(|placed| json!({ "placed": placed }))),
             Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
         },
+        "team-apps" => out(crate::team_home::apps_offered(&app, &text("team")).await.map(|offered| to(&offered))),
         "team-clear" => out(crate::team_home::clear_change(&app, &text("team"), &text("proposal")).await.map(|_| json!({}))),
         "team-sign" => out(crate::team_home::sign_change(&app, &text("team"), &text("proposal")).await.map(|placed| json!({ "placed": placed }))),
         "blocked" => out(delivery::blocked_identities(held()).await.map(|list| to(&list))),

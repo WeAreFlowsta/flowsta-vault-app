@@ -13,6 +13,7 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
 import { NewTeam } from "~/components/teams/NewTeam";
+import { AddApp } from "~/components/teams/AddApp";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
 import { AskPause, PauseButton, ToolRow } from "~/components/teams/ToolRow";
@@ -74,6 +75,7 @@ export default component$(() => {
   const open = useSignal<string | null>(null);
   const busy = useSignal<string | null>(null);
   const changing = useSignal(false);
+  const adding = useSignal(false);
   const said = useSignal<{
     tone: "ok" | "warn";
     title: string;
@@ -829,6 +831,26 @@ export default component$(() => {
                   await load();
                 }}
               />
+            ) : adding.value ? (
+              <AddApp
+                team={teamId}
+                me={me}
+                known={known.value}
+                onDone$={async (signed, inForce) => {
+                  adding.value = false;
+                  if (!signed) return;
+                  said.value = {
+                    tone: "ok",
+                    title: inForce
+                      ? "The team's agreement changed"
+                      : "You signed the change",
+                    line: inForce
+                      ? "The new version holds from now. It is in the team's history."
+                      : "It holds once the others who must sign have signed.",
+                  };
+                  await load();
+                }}
+              />
             ) : (
               <>
                 <SectionLabel>How this team works</SectionLabel>
@@ -872,7 +894,15 @@ export default component$(() => {
                   </>
                 )}
                 {mayChange && (
-                  <div class="flex justify-end">
+                  <div class="flex flex-wrap justify-end gap-2.5">
+                    <Button
+                      kind="secondary"
+                      disabled={busy.value !== null}
+                      data-testid="team-app-open"
+                      onClick$={() => (adding.value = true)}
+                    >
+                      Add an app
+                    </Button>
                     <Button
                       kind="secondary"
                       disabled={busy.value !== null}

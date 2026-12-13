@@ -29,6 +29,8 @@ import {
   pastLine,
   roleChoices,
   inviteLater,
+  withWho,
+  appBy,
   laterLine,
   pauseAskTitle,
   canAskToPause,
@@ -356,4 +358,28 @@ test("an invite says which later part holds now, then what is still to come", ()
   ];
   assert.deepEqual(inviteLater(parts), ["In force now: Two", "Later: Three"]);
   assert.deepEqual(inviteLater([]), []);
+});
+
+test("adding an app: one power changes hands, and the line says whose words they are", () => {
+  const app = {
+    app: "notes",
+    powers: [
+      { power: "app:notes:pin", says: "Pin a note", who: "everyone" as const },
+      { power: "app:notes:clear", says: "Clear the board", who: "run" as const },
+    ],
+  };
+  assert.deepEqual(
+    withWho(app, "app:notes:pin", "run").powers.map((one) => one.who),
+    ["run", "run"],
+  );
+  assert.deepEqual(
+    withWho(app, "app:notes:clear", "anything else").powers.map((one) => one.who),
+    ["everyone", "run"],
+  );
+  const offer = { setup: app, name: "Notes", by: "Notes Ltd", added: false };
+  assert.equal(appBy(offer), "Notes, from Notes Ltd. These are the app's own words for what it lets people do.");
+  assert.equal(
+    appBy({ ...offer, by: null, added: true }),
+    "Notes. This team has it already. These are the app's own words for what it lets people do now.",
+  );
 });

@@ -3559,6 +3559,114 @@ pub(crate) async fn team_app_add(team: String, app: AppSetup, state: tauri::Stat
     app_add(state.inner(), &team, app).await
 }
 
+/// The format of what a registered app says it lets people do in a team.
+const APP_DECLARES: &str = "flowsta.app-team-powers.v1";
+
+/// What an app's registration says it lets people do in a team, as the
+/// answers an agreement is written from: each power held by whoever the
+/// app suggests. `None` when the app declares nothing, or declares
+/// something an agreement cannot carry.
+pub(crate) fn declared(value: &Value) -> Option<AppSetup> {
+    if value["format"] != APP_DECLARES {
+        return None;
+    }
+    let powers = value["powers"]
+        .as_array()?
+        .iter()
+        .map(|one| {
+            Some(AppPowerSetup {
+                power: one["power"].as_str()?.to_string(),
+                says: one["says"].as_str()?.to_string(),
+                who: one["suggest"].as_str()?.to_string(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let app = AppSetup { app: value["app"].as_str()?.to_string(), powers };
+    let checked = app_powers(std::slice::from_ref(&app)).ok()?;
+    // In the order an agreement states them.
+    let powers = checked.into_iter().map(|one| AppPowerSetup { power: one.power, says: one.says, who: if one.everyone { "everyone" } else { "run" }.to_string() }).collect();
+    Some(AppSetup { app: app.app, powers })
+}
+
+/// An app that can be added to a team: what it says it lets people do
+/// there, filled in with who holds each.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AppOffer {
+    /// The app's id in teams, then each power with who would hold it:
+    /// what the agreement says now where the team has the app, what the
+    /// app suggests otherwise.
+    pub setup: AppSetup,
+    /// The app's name and who registered it, as Flowsta's registry gives them.
+    pub name: String,
+    pub by: Option<String>,
+    /// The team's agreement names this app already.
+    pub added: bool,
+}
+
+/// The apps to offer a team, of the registered apps connected to this
+/// Vault: those that declare something for teams, one entry per app id,
+/// in the order of their names.
+fn offers(connected: &[crate::commands::VerifiedAppInfo], stands: &[AppSetup]) -> Vec<AppOffer> {
+    let mut out: Vec<AppOffer> = Vec::new();
+    for info in connected {
+        let Some(mut setup) = info.team_powers.as_ref().and_then(declared) else { continue };
+        if out.iter().any(|have| have.setup.app == setup.app) {
+            continue;
+        }
+        let has = stands.iter().find(|have| have.app == setup.app);
+        if let Some(has) = has {
+            for one in &mut setup.powers {
+                if let Some(now) = has.powers.iter().find(|now| now.power == one.power) {
+                    one.who = now.who.clone();
+                }
+            }
+        }
+        out.push(AppOffer { setup, name: info.name.clone(), by: info.organization_name.clone(), added: has.is_some() });
+    }
+    out.sort_by(|a, b| (a.name.to_lowercase(), &a.setup.app).cmp(&(b.name.to_lowercase(), &b.setup.app)));
+    out
+}
+
+/// What the "Add an app" screen opens with.
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub(crate) struct AppsOffered {
+    pub apps: Vec<AppOffer>,
+    /// Everyone in the team runs it, so there is no one else to give a power to.
+    pub everyone_runs: bool,
+}
+
+/// The apps this identity could add to a team: none for someone who may
+/// not change its agreement. Each connected app's registration is read
+/// again, so what an app declared since it was connected is here; the
+/// copy kept at connecting stands in when Flowsta cannot be reached.
+pub(crate) async fn apps_offered(state: &Arc<AppState>, team: &str) -> Result<AppsOffered, String> {
+    let Some(answers) = change_open(state, team).await? else { return Ok(AppsOffered::default()) };
+    let mut ids: Vec<String> = state.linked_third_party_apps.lock().unwrap().iter().filter_map(|app| app.client_id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    let fresh = futures::future::join_all(ids.iter().map(|id| crate::ipc_server::fetch_verified_app(id))).await;
+    let mut connected = Vec::new();
+    {
+        let mut kept = state.verified_apps.lock().unwrap();
+        for (id, now) in ids.iter().zip(fresh) {
+            if let Some(now) = now {
+                kept.insert(id.clone(), now);
+            }
+            if let Some(info) = kept.get(id) {
+                connected.push(info.clone());
+            }
+        }
+    }
+    state.save_verified_apps();
+    Ok(AppsOffered { apps: offers(&connected, &answers.setup.apps), everyone_runs: answers.setup.kind == "everyone" })
+}
+
+/// The apps this identity could add to a team.
+#[tauri::command]
+pub(crate) async fn team_apps_offered(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<AppsOffered, String> {
+    apps_offered(state.inner(), &team).await
+}
+
 /// The Change screen's opening state for a team. `None` when this
 /// identity may not change its agreement, or the agreement is not one
 /// the screen writes.
@@ -4615,6 +4723,60 @@ mod tests {
         let many: Vec<LaterSetup> = (0..=teams::MAX_LATER).map(|n| LaterSetup { people: Some(3 + n as u32), run: Some("owners".into()), remove: Some(if n % 2 == 0 { "every_owner" } else { "any_owner" }.into()), ..step("people") }).collect();
         assert!(new_team_draft("Acme", &did(1), &[did(2)], &Setup { kind: "owner".into(), later: many[..teams::MAX_LATER].to_vec(), ..Setup::equals() }).is_ok());
         assert_eq!(refused(many), "A team's agreement lists 8 steps at most.");
+    }
+
+    #[test]
+    fn what_an_app_declares_is_offered_to_a_team_as_it_would_be_written() {
+        let registered = |name: &str, declares: Option<Value>| crate::commands::VerifiedAppInfo {
+            name: name.into(),
+            description: None,
+            app_type: "holochain".into(),
+            logo_url: None,
+            scopes: vec![],
+            organization_name: Some("Notes Ltd".into()),
+            companion_client_id: None,
+            allowed_origins: vec![],
+            team_powers: declares,
+        };
+        let notes = json!({
+            "format": "flowsta.app-team-powers.v1",
+            "app": "notes",
+            "powers": [
+                { "power": "app:notes:pin", "says": "Pin a note", "suggest": "everyone" },
+                { "power": "app:notes:board:clear", "says": "Clear the board", "suggest": "run" },
+            ],
+            "tools": { "board": "Board" },
+        });
+        // Read as the answers an agreement is written from, in the order it states them.
+        let read = declared(&notes).expect("a declaration");
+        assert_eq!(read.app, "notes");
+        assert_eq!(read.powers.iter().map(|one| (one.power.as_str(), one.who.as_str())).collect::<Vec<_>>(), vec![("app:notes:board:clear", "run"), ("app:notes:pin", "everyone")]);
+        // What an agreement cannot carry is not offered: another format, another app's power, words that end a sentence, a holder that is neither.
+        let spoiled = |change: &dyn Fn(&mut Value)| {
+            let mut other = notes.clone();
+            change(&mut other);
+            declared(&other)
+        };
+        assert_eq!(spoiled(&|v| v["format"] = json!("flowsta.app-team-powers.v2")), None);
+        assert_eq!(spoiled(&|v| v["powers"][0]["power"] = json!("app:polls:pin")), None);
+        assert_eq!(spoiled(&|v| v["powers"][0]["power"] = json!("remove")), None);
+        assert_eq!(spoiled(&|v| v["powers"][0]["says"] = json!("Pin a note. Everyone in the team can remove anyone")), None);
+        assert_eq!(spoiled(&|v| v["powers"][0]["suggest"] = json!("nobody")), None);
+        assert_eq!(spoiled(&|v| v["powers"] = json!([])), None);
+
+        // Of the connected apps, those that declare something, one entry an app id, by name.
+        let mut same_id = notes.clone();
+        same_id["powers"][0]["says"] = json!("Something else");
+        let connected = [registered("Zed", Some(same_id)), registered("Plain", None), registered("Notes", Some(notes.clone())), registered("Odd", Some(json!({ "format": "other" })))];
+        let fresh = offers(&connected, &[]);
+        assert_eq!(fresh.len(), 1, "one entry for the app id, whoever claims it second");
+        assert_eq!((fresh[0].name.as_str(), fresh[0].added, fresh[0].by.as_deref()), ("Zed", false, Some("Notes Ltd")));
+
+        // Where the team has the app, each power opens with who holds it now; a power the app added since opens as the app suggests.
+        let stands = [AppSetup { app: "notes".into(), powers: vec![AppPowerSetup { power: "app:notes:pin".into(), says: "Pin a note".into(), who: "run".into() }] }];
+        let again = offers(&[registered("Notes", Some(notes.clone()))], &stands);
+        assert!(again[0].added);
+        assert_eq!(again[0].setup.powers.iter().map(|one| (one.power.as_str(), one.who.as_str())).collect::<Vec<_>>(), vec![("app:notes:board:clear", "run"), ("app:notes:pin", "run")]);
     }
 
     #[test]
