@@ -5648,6 +5648,9 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         }
         "team-new" => {
             let people: Vec<String> = body.get("people").and_then(|v| v.as_array()).map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            if let Some(power) = body.get("tool").and_then(|v| v.as_str()) {
+                return out(crate::team_home::start_with_tool(&app, &text("title"), &people, power, &text("tool_says")).await.map(|key| json!({ "key": key })));
+            }
             match body.get("setup").filter(|v| !v.is_null()).map(|v| serde_json::from_value::<crate::team_home::Setup>(v.clone())).transpose() {
                 Ok(setup) => out(crate::team_home::start(&app, &text("title"), &people, setup).await.map(|key| json!({ "key": key }))),
                 Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),

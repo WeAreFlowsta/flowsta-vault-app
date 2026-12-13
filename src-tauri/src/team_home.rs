@@ -3413,6 +3413,23 @@ pub(crate) async fn start(state: &Arc<AppState>, title: &str, people: &[String],
     }
 }
 
+/// For the tests between Vaults: a team with an owner, whose members
+/// hold one power of an app's own that only its owners may pause. No
+/// screen writes an app's powers into an agreement yet.
+pub(crate) async fn start_with_tool(state: &Arc<AppState>, title: &str, people: &[String], power: &str, says: &str) -> Result<String, String> {
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let setup = Setup { kind: "owner".into(), pause: "owners".into(), ..Setup::equals() };
+    let mut draft = new_team_draft(title, &me, people, &setup)?;
+    draft["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", power]);
+    draft["blocks"][1]["custom"]["says"] = json!({ power: says });
+    draft["blocks"][2]["custom"]["pause"]["tools"] = json!({ "roles": ["owner"] });
+    let draft = crate::agreements::keep_draft(state, draft).await?;
+    match crate::agreements::make_final(state, &draft, true, None).await? {
+        Ok(key) => Ok(key),
+        Err(problems) => Err(problems.iter().map(|problem| problem.says.as_str()).collect::<Vec<_>>().join(" ")),
+    }
+}
+
 /// A team whose founding agreement is out for signatures.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct StartingOut {

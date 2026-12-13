@@ -36,6 +36,8 @@
  *   node scripts/bridge-matrix.mjs --phase=stage     # 2.0: a team whose agreement says what changes later; the
  *       owner changes the agreement twice (the second takes every person's signature), then confirms the step and
  *       both Vaults read the later rules in force (MATRIX_PHASE=stage scripts/matrix-devices.sh).
+ *   node scripts/bridge-matrix.mjs --phase=pause     # 2.0: a member who cannot pause a tool asks the owner, who sees
+ *       the ask and pauses (MATRIX_PHASE=pause scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=username  # 2.0: a throwaway staging identity takes a username and a
  *       second finds it, from Flowsta and from the identity network alone. Two FRESH instances as for devices
  *       (MATRIX_PHASE=username scripts/matrix-devices.sh).
@@ -73,37 +75,45 @@
  *                         changes it and changes it back)
  */
 
-import crypto from 'node:crypto';
-import fs from 'node:fs';
+import crypto from "node:crypto";
+import fs from "node:fs";
 
-const ORIGIN = process.env.VAULT_MATRIX_ORIGIN || 'https://ourtest.flowsta.com';
-const EVIL_ORIGIN = 'https://example.com';
-const API = process.env.VAULT_MATRIX_API || 'https://auth-api-staging.flowsta.com';
-const PHASE = (process.argv.find((a) => a.startsWith('--phase=')) || '--phase=all').split('=')[1];
+const ORIGIN = process.env.VAULT_MATRIX_ORIGIN || "https://ourtest.flowsta.com";
+const EVIL_ORIGIN = "https://example.com";
+const API =
+  process.env.VAULT_MATRIX_API || "https://auth-api-staging.flowsta.com";
+const PHASE = (
+  process.argv.find((a) => a.startsWith("--phase=")) || "--phase=all"
+).split("=")[1];
 
 const TINY_PNG =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const TINY_PNG_2 =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 let PORT = null;
 const results = [];
 let failures = 0;
 
-function record(name, ok, detail = '') {
+function record(name, ok, detail = "") {
   results.push({ name, ok, detail });
   if (!ok) failures++;
-  console.log(`${ok ? '  ✓' : '  ✗ FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+  console.log(
+    `${ok ? "  ✓" : "  ✗ FAIL"} ${name}${detail ? ` — ${detail}` : ""}`,
+  );
 }
 
 function randomHash() {
-  return crypto.randomBytes(32).toString('hex');
+  return crypto.randomBytes(32).toString("hex");
 }
 
-async function api(path, { method = 'GET', body, origin = ORIGIN, deny = false } = {}) {
-  const headers = { 'content-type': 'application/json' };
+async function api(
+  path,
+  { method = "GET", body, origin = ORIGIN, deny = false } = {},
+) {
+  const headers = { "content-type": "application/json" };
   if (origin) headers.origin = origin;
-  if (deny) headers['x-flowsta-test-deny'] = '1';
+  if (deny) headers["x-flowsta-test-deny"] = "1";
   const resp = await fetch(`http://127.0.0.1:${PORT}${path}`, {
     method,
     headers,
@@ -130,30 +140,45 @@ async function findPort() {
       }
     } catch {}
   }
-  throw new Error('Vault bridge not reachable on 27777-27779. Is the vault running?');
+  throw new Error(
+    "Vault bridge not reachable on 27777-27779. Is the vault running?",
+  );
 }
 
 async function submitJob(path, body, opts = {}) {
-  const { status, data } = await api(path, { method: 'POST', body: { ...body, job: true }, ...opts });
+  const { status, data } = await api(path, {
+    method: "POST",
+    body: { ...body, job: true },
+    ...opts,
+  });
   if (status !== 200 || !data?.job_id) {
-    throw new Error(`job submit ${path} failed: ${status} ${JSON.stringify(data)}`);
+    throw new Error(
+      `job submit ${path} failed: ${status} ${JSON.stringify(data)}`,
+    );
   }
   return data.job_id;
 }
 
 /** Poll a job to completion. Returns { stages, final } where final is the
  * last snapshot (stage done or failed). */
-async function pollJob(jobId, { timeoutMs = 15 * 60 * 1000, intervalMs = 750 } = {}) {
+async function pollJob(
+  jobId,
+  { timeoutMs = 15 * 60 * 1000, intervalMs = 750 } = {},
+) {
   const stages = [];
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const { status, data } = await api(`/op-status/${jobId}`);
     if (status === 404) throw new Error(`job ${jobId} expired/unknown`);
-    if (data?.stage && data.stage !== stages[stages.length - 1]) stages.push(data.stage);
-    if (data?.stage === 'done' || data?.stage === 'failed') return { stages, final: data };
+    if (data?.stage && data.stage !== stages[stages.length - 1])
+      stages.push(data.stage);
+    if (data?.stage === "done" || data?.stage === "failed")
+      return { stages, final: data };
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  throw new Error(`job ${jobId} did not finish within ${timeoutMs / 1000}s (stages: ${stages})`);
+  throw new Error(
+    `job ${jobId} did not finish within ${timeoutMs / 1000}s (stages: ${stages})`,
+  );
 }
 
 async function runJob(path, body, opts = {}) {
@@ -166,11 +191,13 @@ async function runJob(path, body, opts = {}) {
 async function getSignatures({ attempts = 20, delayMs = 3000 } = {}) {
   let last;
   for (let i = 0; i < attempts; i++) {
-    last = await api('/signatures');
+    last = await api("/signatures");
     if (last.status === 200) return last.data.signatures;
     await new Promise((r) => setTimeout(r, delayMs));
   }
-  throw new Error(`/signatures unavailable: ${last.status} ${JSON.stringify(last.data)}`);
+  throw new Error(
+    `/signatures unavailable: ${last.status} ${JSON.stringify(last.data)}`,
+  );
 }
 
 async function findRecord(fileHash, { attempts = 10, delayMs = 1000 } = {}) {
@@ -199,9 +226,9 @@ async function serverQuota(agentKey) {
 function signBody(fileHash, extra = {}) {
   return {
     file_hash: fileHash,
-    label: 'bridge-matrix.txt',
-    app_name: 'Bridge matrix',
-    comment: 'automated bridge matrix run',
+    label: "bridge-matrix.txt",
+    app_name: "Bridge matrix",
+    comment: "automated bridge matrix run",
     thumbnail: TINY_PNG,
     commit: true,
     ...extra,
@@ -211,118 +238,210 @@ function signBody(fileHash, extra = {}) {
 // ───────────────────────── legs ─────────────────────────
 
 async function preflight() {
-  console.log('\n── Preflight');
+  console.log("\n── Preflight");
   const status = await findPort();
-  record('bridge reachable', true, `port ${PORT}`);
-  record('vault unlocked', status.unlocked === true);
-  if (!status.unlocked) throw new Error('Unlock the vault first, then re-run.');
+  record("bridge reachable", true, `port ${PORT}`);
+  record("vault unlocked", status.unlocked === true);
+  if (!status.unlocked) throw new Error("Unlock the vault first, then re-run.");
 
   // Dev endpoints active = the auto-approve flag is actually on.
   // GET /dev/status is nondestructive (a POST probe once re-unlocked a live
   // vault and respawned the conductor mid-run).
-  const devProbe = await api('/dev/status');
+  const devProbe = await api("/dev/status");
   const devActive = devProbe.status === 200 && devProbe.data?.harness === true;
-  record('dev harness endpoints active (auto-approve flag on)', devActive,
-    devActive ? '' : `got ${devProbe.status} — start the vault with FLOWSTA_VAULT_AUTO_APPROVE=1`);
-  if (!devActive) throw new Error('auto-approve flag missing');
+  record(
+    "dev harness endpoints active (auto-approve flag on)",
+    devActive,
+    devActive
+      ? ""
+      : `got ${devProbe.status} — start the vault with FLOWSTA_VAULT_AUTO_APPROVE=1`,
+  );
+  if (!devActive) throw new Error("auto-approve flag missing");
 
   const sigs = await getSignatures();
-  record('GET /signatures (flowsta origin)', Array.isArray(sigs), `${sigs.length} records`);
+  record(
+    "GET /signatures (flowsta origin)",
+    Array.isArray(sigs),
+    `${sigs.length} records`,
+  );
 
-  const evil = await api('/signatures', { origin: EVIL_ORIGIN });
-  record('GET /signatures refused for non-Flowsta origin', evil.status === 403 && evil.data?.error === 'tier_forbidden');
+  const evil = await api("/signatures", { origin: EVIL_ORIGIN });
+  record(
+    "GET /signatures refused for non-Flowsta origin",
+    evil.status === 403 && evil.data?.error === "tier_forbidden",
+  );
 
-  const noOrigin = await api('/signatures', { origin: null });
-  record('GET /signatures refused without origin', noOrigin.status === 403);
+  const noOrigin = await api("/signatures", { origin: null });
+  record("GET /signatures refused without origin", noOrigin.status === 403);
 
   return { status, baseline: sigs };
 }
 
 async function guardLegs() {
-  console.log('\n── Guards');
-  const evilCommit = await api('/sign-document', {
-    method: 'POST',
+  console.log("\n── Guards");
+  const evilCommit = await api("/sign-document", {
+    method: "POST",
     body: signBody(randomHash()),
     origin: EVIL_ORIGIN,
   });
-  record('commit refused for non-Flowsta origin', evilCommit.status === 403 && evilCommit.data?.error === 'tier_forbidden');
+  record(
+    "commit refused for non-Flowsta origin",
+    evilCommit.status === 403 && evilCommit.data?.error === "tier_forbidden",
+  );
 
-  const badHash = await api('/sign-document', { method: 'POST', body: signBody('nothex') });
-  record('invalid file_hash refused', badHash.status === 400 && badHash.data?.error === 'invalid_file_hash');
-
-  const reserved = Buffer.from('flowsta-auth-challenge:v1:xx1234', 'ascii').toString('hex');
-  const reservedResp = await api('/sign-document', { method: 'POST', body: signBody(reserved) });
-  record('reserved-prefix hash refused', reservedResp.status === 403 && reservedResp.data?.error === 'reserved_prefix');
-
-  const unknownJob = await api('/op-status/sign-0-deadbeef');
-  record('unknown job id → 404', unknownJob.status === 404);
-
-  const badSupersedes = await api('/sign-document', {
-    method: 'POST',
-    body: signBody(randomHash(), { supersedes: 'zz' }),
+  const badHash = await api("/sign-document", {
+    method: "POST",
+    body: signBody("nothex"),
   });
-  record('invalid supersedes refused', badSupersedes.status === 400);
+  record(
+    "invalid file_hash refused",
+    badHash.status === 400 && badHash.data?.error === "invalid_file_hash",
+  );
+
+  const reserved = Buffer.from(
+    "flowsta-auth-challenge:v1:xx1234",
+    "ascii",
+  ).toString("hex");
+  const reservedResp = await api("/sign-document", {
+    method: "POST",
+    body: signBody(reserved),
+  });
+  record(
+    "reserved-prefix hash refused",
+    reservedResp.status === 403 &&
+      reservedResp.data?.error === "reserved_prefix",
+  );
+
+  const unknownJob = await api("/op-status/sign-0-deadbeef");
+  record("unknown job id → 404", unknownJob.status === 404);
+
+  const badSupersedes = await api("/sign-document", {
+    method: "POST",
+    body: signBody(randomHash(), { supersedes: "zz" }),
+  });
+  record("invalid supersedes refused", badSupersedes.status === 400);
 
   // /authenticate reserved-prefix carve-out. This endpoint IS the web
   // vault-grant login, so it must sign the `flowsta-auth-challenge:v1:`
   // string - but ONLY for a first-party origin, and no other reserved
   // prefix, ever. (A 2026-07-09 hardening blanket-refused all of them and
   // silently broke Chromium desktop login until 2026-08-02.)
-  const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
-  const loginFromFlowsta = await api('/authenticate', {
-    method: 'POST', origin: ORIGIN,
-    body: { app_name: 'Flowsta', challenge: b64('flowsta-auth-challenge:v1:matrixnonce:flowsta'), reason: 'matrix login' },
+  const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
+  const loginFromFlowsta = await api("/authenticate", {
+    method: "POST",
+    origin: ORIGIN,
+    body: {
+      app_name: "Flowsta",
+      challenge: b64("flowsta-auth-challenge:v1:matrixnonce:flowsta"),
+      reason: "matrix login",
+    },
   });
-  record('login challenge signs from a Flowsta origin',
+  record(
+    "login challenge signs from a Flowsta origin",
     loginFromFlowsta.status === 200 && !!loginFromFlowsta.data?.signature,
-    `${loginFromFlowsta.status} ${loginFromFlowsta.data?.error || ''}`);
+    `${loginFromFlowsta.status} ${loginFromFlowsta.data?.error || ""}`,
+  );
 
-  const loginFromEvil = await api('/authenticate', {
-    method: 'POST', origin: EVIL_ORIGIN,
-    body: { app_name: 'Evil', challenge: b64('flowsta-auth-challenge:v1:matrixnonce:flowsta'), reason: 'matrix login' },
+  const loginFromEvil = await api("/authenticate", {
+    method: "POST",
+    origin: EVIL_ORIGIN,
+    body: {
+      app_name: "Evil",
+      challenge: b64("flowsta-auth-challenge:v1:matrixnonce:flowsta"),
+      reason: "matrix login",
+    },
   });
-  record('login challenge refused from a non-Flowsta origin',
-    loginFromEvil.status === 400 && loginFromEvil.data?.error === 'reserved_prefix',
-    `${loginFromEvil.status} ${loginFromEvil.data?.error || ''}`);
+  record(
+    "login challenge refused from a non-Flowsta origin",
+    loginFromEvil.status === 400 &&
+      loginFromEvil.data?.error === "reserved_prefix",
+    `${loginFromEvil.status} ${loginFromEvil.data?.error || ""}`,
+  );
 
-  const relayFromFlowsta = await api('/authenticate', {
-    method: 'POST', origin: ORIGIN,
-    body: { app_name: 'Flowsta', challenge: b64('flowsta-relay-login:v1:matrixnonce'), reason: 'matrix relay' },
+  const relayFromFlowsta = await api("/authenticate", {
+    method: "POST",
+    origin: ORIGIN,
+    body: {
+      app_name: "Flowsta",
+      challenge: b64("flowsta-relay-login:v1:matrixnonce"),
+      reason: "matrix relay",
+    },
   });
-  record('other reserved prefixes refused even from Flowsta',
-    relayFromFlowsta.status === 400 && relayFromFlowsta.data?.error === 'reserved_prefix',
-    `${relayFromFlowsta.status} ${relayFromFlowsta.data?.error || ''}`);
+  record(
+    "other reserved prefixes refused even from Flowsta",
+    relayFromFlowsta.status === 400 &&
+      relayFromFlowsta.data?.error === "reserved_prefix",
+    `${relayFromFlowsta.status} ${relayFromFlowsta.data?.error || ""}`,
+  );
 }
 
 async function quotaRefusalLeg(agentKey) {
-  console.log('\n── Quota refusal (expects the account at/over its limit)');
+  console.log("\n── Quota refusal (expects the account at/over its limit)");
   const before = await serverQuota(agentKey);
-  if (before) console.log(`  server quota: ${before.used}/${before.limit} (${before.tier})`);
+  if (before)
+    console.log(
+      `  server quota: ${before.used}/${before.limit} (${before.tier})`,
+    );
   if (before && before.used < before.limit) {
-    record(`quota refusal skipped - account not exhausted (${before.used}/${before.limit} ${before.tier}); run --phase=refusal on an at-limit account to exercise it`, true);
+    record(
+      `quota refusal skipped - account not exhausted (${before.used}/${before.limit} ${before.tier}); run --phase=refusal on an at-limit account to exercise it`,
+      true,
+    );
     return;
   }
-  const { stages, final } = await runJob('/sign-document', signBody(randomHash()));
-  record('sign at exhausted quota fails', final.stage === 'failed', JSON.stringify(final));
-  record('…with quota_exceeded', final.error === 'quota_exceeded', final.error || '');
-  record('…refused BEFORE the approval dialog', !stages.includes('awaiting_approval'), `stages: ${stages}`);
+  const { stages, final } = await runJob(
+    "/sign-document",
+    signBody(randomHash()),
+  );
+  record(
+    "sign at exhausted quota fails",
+    final.stage === "failed",
+    JSON.stringify(final),
+  );
+  record(
+    "…with quota_exceeded",
+    final.error === "quota_exceeded",
+    final.error || "",
+  );
+  record(
+    "…refused BEFORE the approval dialog",
+    !stages.includes("awaiting_approval"),
+    `stages: ${stages}`,
+  );
 }
 
 async function happyRow(profileName) {
-  console.log('\n── Happy row (one of each op)');
+  console.log("\n── Happy row (one of each op)");
   const hashA = randomHash();
 
-  const sign = await runJob('/sign-document', signBody(hashA));
-  record('sign publishes', sign.final.stage === 'done' && !!sign.final.result?.action_hash, JSON.stringify(sign.final).slice(0, 200));
+  const sign = await runJob("/sign-document", signBody(hashA));
+  record(
+    "sign publishes",
+    sign.final.stage === "done" && !!sign.final.result?.action_hash,
+    JSON.stringify(sign.final).slice(0, 200),
+  );
   // Stages may be too brief to OBSERVE (fast pipeline vs 750ms polls) —
   // truthfulness means every stage we did see is a known stage in pipeline
   // order, ending at done.
-  const PIPELINE = ['waiting_unlock', 'preparing', 'awaiting_approval', 'publishing', 'done'];
+  const PIPELINE = [
+    "waiting_unlock",
+    "preparing",
+    "awaiting_approval",
+    "publishing",
+    "done",
+  ];
   const idxs = sign.stages.map((st) => PIPELINE.indexOf(st));
   const ordered = idxs.every((v, i) => v >= 0 && (i === 0 || v >= idxs[i - 1]));
-  record('sign stages truthful', ordered && sign.stages[sign.stages.length - 1] === 'done', `stages: ${sign.stages}`);
+  record(
+    "sign stages truthful",
+    ordered && sign.stages[sign.stages.length - 1] === "done",
+    `stages: ${sign.stages}`,
+  );
   const recA = await findRecord(hashA);
-  record('signature visible in Vault-first read within seconds', recA.hits.length === 1);
+  record(
+    "signature visible in Vault-first read within seconds",
+    recA.hits.length === 1,
+  );
   // The thumbnail rides BEHIND the publish (background task) — poll for it.
   let thumbSeen = false;
   for (let i = 0; i < 30 && !thumbSeen; i++) {
@@ -330,189 +449,326 @@ async function happyRow(profileName) {
     thumbSeen = !!check.hits[0]?.thumbnail;
     if (!thumbSeen) await new Promise((r) => setTimeout(r, 3000));
   }
-  record('…thumbnail lands shortly after (background ride)', thumbSeen);
+  record("…thumbnail lands shortly after (background ride)", thumbSeen);
   const aHash = sign.final.result?.action_hash;
 
-  const amend = await runJob('/sign-document', signBody(hashA, { supersedes: aHash, thumbnail: TINY_PNG_2, comment: 'amended by matrix' }));
-  record('amend publishes', amend.final.stage === 'done' && !!amend.final.result?.action_hash, JSON.stringify(amend.final).slice(0, 200));
+  const amend = await runJob(
+    "/sign-document",
+    signBody(hashA, {
+      supersedes: aHash,
+      thumbnail: TINY_PNG_2,
+      comment: "amended by matrix",
+    }),
+  );
+  record(
+    "amend publishes",
+    amend.final.stage === "done" && !!amend.final.result?.action_hash,
+    JSON.stringify(amend.final).slice(0, 200),
+  );
   const bHash = amend.final.result?.action_hash;
   const recAfterAmend = await findRecord(hashA);
   const recB = recAfterAmend.hits.find((s) => s.action_hash === bHash);
-  record('amend record carries supersedes marker', recB?.supersedes === aHash, `got ${recB?.supersedes}`);
+  record(
+    "amend record carries supersedes marker",
+    recB?.supersedes === aHash,
+    `got ${recB?.supersedes}`,
+  );
 
-  const thumb = await runJob('/set-thumbnail', { action_hash: bHash, thumbnail: TINY_PNG });
-  record('thumbnail publishes', thumb.final.stage === 'done' && !!thumb.final.result?.thumbnail_hash, JSON.stringify(thumb.final).slice(0, 200));
+  const thumb = await runJob("/set-thumbnail", {
+    action_hash: bHash,
+    thumbnail: TINY_PNG,
+  });
+  record(
+    "thumbnail publishes",
+    thumb.final.stage === "done" && !!thumb.final.result?.thumbnail_hash,
+    JSON.stringify(thumb.final).slice(0, 200),
+  );
 
-  const revoke = await runJob('/revoke-signature', { action_hash: aHash, reason: 'matrix: superseded original' });
-  record('revoke publishes', revoke.final.stage === 'done' && !!revoke.final.result?.revocation_hash, JSON.stringify(revoke.final).slice(0, 200));
+  const revoke = await runJob("/revoke-signature", {
+    action_hash: aHash,
+    reason: "matrix: superseded original",
+  });
+  record(
+    "revoke publishes",
+    revoke.final.stage === "done" && !!revoke.final.result?.revocation_hash,
+    JSON.stringify(revoke.final).slice(0, 200),
+  );
   const recAfterRevoke = await findRecord(hashA);
   const revokedA = recAfterRevoke.hits.find((s) => s.action_hash === aHash);
-  record('revocation visible in Vault-first read', revokedA?.revoked === true);
+  record("revocation visible in Vault-first read", revokedA?.revoked === true);
 
-  const profile = await runJob('/profile-update', { display_name: profileName });
-  record('profile update lands', profile.final.stage === 'done', JSON.stringify(profile.final).slice(0, 200));
+  const profile = await runJob("/profile-update", {
+    display_name: profileName,
+  });
+  record(
+    "profile update lands",
+    profile.final.stage === "done",
+    JSON.stringify(profile.final).slice(0, 200),
+  );
 
   return { hashA, aHash, bHash };
 }
 
 async function deniedRow(ctx, profileName) {
-  console.log('\n── Denied row');
+  console.log("\n── Denied row");
   const freshHash = randomHash();
-  const sign = await runJob('/sign-document', signBody(freshHash), { deny: true });
-  record('denied sign fails with user_denied', sign.final.stage === 'failed' && sign.final.error === 'user_denied', JSON.stringify(sign.final).slice(0, 160));
+  const sign = await runJob("/sign-document", signBody(freshHash), {
+    deny: true,
+  });
+  record(
+    "denied sign fails with user_denied",
+    sign.final.stage === "failed" && sign.final.error === "user_denied",
+    JSON.stringify(sign.final).slice(0, 160),
+  );
   const rec = await findRecord(freshHash, { attempts: 2, delayMs: 1000 });
-  record('denied sign published NOTHING', rec.hits.length === 0);
+  record("denied sign published NOTHING", rec.hits.length === 0);
 
-  const amend = await runJob('/sign-document', signBody(ctx.hashA, { supersedes: ctx.bHash }), { deny: true });
-  record('denied amend fails with user_denied', amend.final.stage === 'failed' && amend.final.error === 'user_denied');
+  const amend = await runJob(
+    "/sign-document",
+    signBody(ctx.hashA, { supersedes: ctx.bHash }),
+    { deny: true },
+  );
+  record(
+    "denied amend fails with user_denied",
+    amend.final.stage === "failed" && amend.final.error === "user_denied",
+  );
 
-  const revoke = await runJob('/revoke-signature', { action_hash: ctx.bHash, reason: 'matrix denied' }, { deny: true });
-  record('denied revoke fails with user_denied', revoke.final.stage === 'failed' && revoke.final.error === 'user_denied');
+  const revoke = await runJob(
+    "/revoke-signature",
+    { action_hash: ctx.bHash, reason: "matrix denied" },
+    { deny: true },
+  );
+  record(
+    "denied revoke fails with user_denied",
+    revoke.final.stage === "failed" && revoke.final.error === "user_denied",
+  );
   const recB = await findRecord(ctx.hashA, { attempts: 1 });
-  record('denied revoke changed nothing', recB.hits.find((s) => s.action_hash === ctx.bHash)?.revoked !== true);
+  record(
+    "denied revoke changed nothing",
+    recB.hits.find((s) => s.action_hash === ctx.bHash)?.revoked !== true,
+  );
 
-  const thumb = await runJob('/set-thumbnail', { action_hash: ctx.bHash, thumbnail: TINY_PNG_2 }, { deny: true });
-  record('denied thumbnail fails with user_denied', thumb.final.stage === 'failed' && thumb.final.error === 'user_denied');
+  const thumb = await runJob(
+    "/set-thumbnail",
+    { action_hash: ctx.bHash, thumbnail: TINY_PNG_2 },
+    { deny: true },
+  );
+  record(
+    "denied thumbnail fails with user_denied",
+    thumb.final.stage === "failed" && thumb.final.error === "user_denied",
+  );
 
-  const profile = await runJob('/profile-update', { display_name: `${profileName} DENIED` }, { deny: true });
-  record('denied profile fails with user_denied', profile.final.stage === 'failed' && profile.final.error === 'user_denied');
+  const profile = await runJob(
+    "/profile-update",
+    { display_name: `${profileName} DENIED` },
+    { deny: true },
+  );
+  record(
+    "denied profile fails with user_denied",
+    profile.final.stage === "failed" && profile.final.error === "user_denied",
+  );
 }
 
 async function doubleSubmitRow(profileName) {
-  console.log('\n── Double-submit row');
+  console.log("\n── Double-submit row");
   const hashC = randomHash();
   const body = signBody(hashC);
   const [id1, id2] = await Promise.all([
-    submitJob('/sign-document', body),
-    submitJob('/sign-document', body),
+    submitJob("/sign-document", body),
+    submitJob("/sign-document", body),
   ]);
-  record('double sign submit coalesces to one job', id1 === id2, `${id1} vs ${id2}`);
+  record(
+    "double sign submit coalesces to one job",
+    id1 === id2,
+    `${id1} vs ${id2}`,
+  );
   const done = await pollJob(id1);
-  record('coalesced sign completes', done.final.stage === 'done' && !!done.final.result?.action_hash);
+  record(
+    "coalesced sign completes",
+    done.final.stage === "done" && !!done.final.result?.action_hash,
+  );
   const rec = await findRecord(hashC);
-  record('exactly ONE record published for double submit', rec.hits.length === 1, `${rec.hits.length} records`);
+  record(
+    "exactly ONE record published for double submit",
+    rec.hits.length === 1,
+    `${rec.hits.length} records`,
+  );
   const cHash = done.final.result?.action_hash;
 
   const [t1, t2] = await Promise.all([
-    submitJob('/set-thumbnail', { action_hash: cHash, thumbnail: TINY_PNG_2 }),
-    submitJob('/set-thumbnail', { action_hash: cHash, thumbnail: TINY_PNG_2 }),
+    submitJob("/set-thumbnail", { action_hash: cHash, thumbnail: TINY_PNG_2 }),
+    submitJob("/set-thumbnail", { action_hash: cHash, thumbnail: TINY_PNG_2 }),
   ]);
-  record('double thumbnail coalesces', t1 === t2);
+  record("double thumbnail coalesces", t1 === t2);
   const tDone = await pollJob(t1);
-  record('coalesced thumbnail completes', tDone.final.stage === 'done');
+  record("coalesced thumbnail completes", tDone.final.stage === "done");
 
   const [r1, r2] = await Promise.all([
-    submitJob('/revoke-signature', { action_hash: cHash, reason: 'matrix double revoke' }),
-    submitJob('/revoke-signature', { action_hash: cHash, reason: 'matrix double revoke' }),
+    submitJob("/revoke-signature", {
+      action_hash: cHash,
+      reason: "matrix double revoke",
+    }),
+    submitJob("/revoke-signature", {
+      action_hash: cHash,
+      reason: "matrix double revoke",
+    }),
   ]);
-  record('double revoke coalesces', r1 === r2);
+  record("double revoke coalesces", r1 === r2);
   const rDone = await pollJob(r1);
-  record('coalesced revoke completes', rDone.final.stage === 'done');
+  record("coalesced revoke completes", rDone.final.stage === "done");
 
   const [p1, p2] = await Promise.all([
-    submitJob('/profile-update', { display_name: profileName }),
-    submitJob('/profile-update', { display_name: profileName }),
+    submitJob("/profile-update", { display_name: profileName }),
+    submitJob("/profile-update", { display_name: profileName }),
   ]);
-  record('double profile coalesces', p1 === p2);
+  record("double profile coalesces", p1 === p2);
   const pDone = await pollJob(p1);
-  record('coalesced profile completes', pDone.final.stage === 'done');
+  record("coalesced profile completes", pDone.final.stage === "done");
 
   return { hashC, cHash };
 }
 
 async function lockedRow(ctx, profileName) {
-  console.log('\n── Locked row (submit while locked, then unlock)');
-  const lock = await api('/dev/lock', { method: 'POST', body: {} });
-  record('/dev/lock', lock.status === 200, JSON.stringify(lock.data));
+  console.log("\n── Locked row (submit while locked, then unlock)");
+  const lock = await api("/dev/lock", { method: "POST", body: {} });
+  record("/dev/lock", lock.status === 200, JSON.stringify(lock.data));
 
-  const st = await api('/status');
-  record('status reports locked', st.data?.unlocked === false);
-  const readLocked = await api('/signatures');
-  record('locked read refuses without popping unlock', readLocked.status === 403 && readLocked.data?.error === 'vault_locked');
+  const st = await api("/status");
+  record("status reports locked", st.data?.unlocked === false);
+  const readLocked = await api("/signatures");
+  record(
+    "locked read refuses without popping unlock",
+    readLocked.status === 403 && readLocked.data?.error === "vault_locked",
+  );
 
   const hashE = randomHash();
   const jobs = {
-    sign: await submitJob('/sign-document', signBody(hashE)),
-    thumbnail: await submitJob('/set-thumbnail', { action_hash: ctx.bHash, thumbnail: TINY_PNG }),
-    revoke: await submitJob('/revoke-signature', { action_hash: ctx.bHash, reason: 'matrix: locked-row revoke' }),
-    profile: await submitJob('/profile-update', { display_name: profileName }),
+    sign: await submitJob("/sign-document", signBody(hashE)),
+    thumbnail: await submitJob("/set-thumbnail", {
+      action_hash: ctx.bHash,
+      thumbnail: TINY_PNG,
+    }),
+    revoke: await submitJob("/revoke-signature", {
+      action_hash: ctx.bHash,
+      reason: "matrix: locked-row revoke",
+    }),
+    profile: await submitJob("/profile-update", { display_name: profileName }),
   };
 
   // Every job should truthfully report waiting_unlock while locked.
   await new Promise((r) => setTimeout(r, 2500));
   for (const [op, id] of Object.entries(jobs)) {
     const snap = await api(`/op-status/${id}`);
-    record(`${op} job reports waiting_unlock while locked`, snap.data?.stage === 'waiting_unlock', `stage: ${snap.data?.stage}`);
+    record(
+      `${op} job reports waiting_unlock while locked`,
+      snap.data?.stage === "waiting_unlock",
+      `stage: ${snap.data?.stage}`,
+    );
   }
 
   // Login challenge arriving while LOCKED is HELD through the unlock (the
   // sign-in page's zero-click promise): /authenticate must not answer
   // vault_locked straight away - it raises the unlock screen, waits, and
   // carries the same request into approval once unlocked.
-  const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+  const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
   let heldSettled = false;
-  const heldLogin = api('/authenticate', {
-    method: 'POST', origin: ORIGIN,
-    body: { app_name: 'Flowsta', challenge: b64('flowsta-auth-challenge:v1:matrixheld:flowsta'), reason: 'matrix: held through unlock' },
-  }).then((r) => { heldSettled = true; return r; });
+  const heldLogin = api("/authenticate", {
+    method: "POST",
+    origin: ORIGIN,
+    body: {
+      app_name: "Flowsta",
+      challenge: b64("flowsta-auth-challenge:v1:matrixheld:flowsta"),
+      reason: "matrix: held through unlock",
+    },
+  }).then((r) => {
+    heldSettled = true;
+    return r;
+  });
   await new Promise((r) => setTimeout(r, 2500));
-  record('login challenge is HELD while locked (no immediate vault_locked)', !heldSettled);
+  record(
+    "login challenge is HELD while locked (no immediate vault_locked)",
+    !heldSettled,
+  );
 
-  const unlock = await api('/dev/unlock', { method: 'POST', body: {} });
-  record('/dev/unlock', unlock.status === 200, JSON.stringify(unlock.data).slice(0, 120));
+  const unlock = await api("/dev/unlock", { method: "POST", body: {} });
+  record(
+    "/dev/unlock",
+    unlock.status === 200,
+    JSON.stringify(unlock.data).slice(0, 120),
+  );
 
   const heldResult = await heldLogin;
-  record('held login challenge signs after unlock',
+  record(
+    "held login challenge signs after unlock",
     heldResult.status === 200 && !!heldResult.data?.signature,
-    `${heldResult.status} ${heldResult.data?.error || ''}`);
+    `${heldResult.status} ${heldResult.data?.error || ""}`,
+  );
 
   for (const [op, id] of Object.entries(jobs)) {
     const done = await pollJob(id);
-    record(`${op} job rides through unlock to done`, done.final.stage === 'done', `${JSON.stringify(done.final).slice(0, 160)} stages: ${done.stages}`);
+    record(
+      `${op} job rides through unlock to done`,
+      done.final.stage === "done",
+      `${JSON.stringify(done.final).slice(0, 160)} stages: ${done.stages}`,
+    );
   }
   const recE = await findRecord(hashE);
-  record('locked-row sign visible in Vault-first read', recE.hits.length === 1);
+  record("locked-row sign visible in Vault-first read", recE.hits.length === 1);
 }
 
 async function coldStartRow(ctx, profileName) {
-  console.log('\n── Cold-start row (submit immediately after unlock)');
-  const lock = await api('/dev/lock', { method: 'POST', body: {} });
-  record('/dev/lock (cold prep)', lock.status === 200);
-  const unlock = await api('/dev/unlock', { method: 'POST', body: {} });
-  record('/dev/unlock (cold prep)', unlock.status === 200);
+  console.log("\n── Cold-start row (submit immediately after unlock)");
+  const lock = await api("/dev/lock", { method: "POST", body: {} });
+  record("/dev/lock (cold prep)", lock.status === 200);
+  const unlock = await api("/dev/unlock", { method: "POST", body: {} });
+  record("/dev/unlock (cold prep)", unlock.status === 200);
 
   const hashF = randomHash();
   const jobs = {
-    sign: await submitJob('/sign-document', signBody(hashF)),
-    thumbnail: await submitJob('/set-thumbnail', { action_hash: ctx.cHash, thumbnail: TINY_PNG }),
-    profile: await submitJob('/profile-update', { display_name: profileName }),
+    sign: await submitJob("/sign-document", signBody(hashF)),
+    thumbnail: await submitJob("/set-thumbnail", {
+      action_hash: ctx.cHash,
+      thumbnail: TINY_PNG,
+    }),
+    profile: await submitJob("/profile-update", { display_name: profileName }),
   };
 
   const outcomes = {};
   for (const [op, id] of Object.entries(jobs)) {
     outcomes[op] = await pollJob(id);
-    record(`${op} cold-start job completes`, outcomes[op].final.stage === 'done', `${JSON.stringify(outcomes[op].final).slice(0, 160)} stages: ${outcomes[op].stages}`);
+    record(
+      `${op} cold-start job completes`,
+      outcomes[op].final.stage === "done",
+      `${JSON.stringify(outcomes[op].final).slice(0, 160)} stages: ${outcomes[op].stages}`,
+    );
   }
-  record('cold-start jobs saw a preparing stage', Object.values(outcomes).some((o) => o.stages.includes('preparing')),
-    Object.entries(outcomes).map(([k, o]) => `${k}: ${o.stages}`).join(' | '));
+  record(
+    "cold-start jobs saw a preparing stage",
+    Object.values(outcomes).some((o) => o.stages.includes("preparing")),
+    Object.entries(outcomes)
+      .map(([k, o]) => `${k}: ${o.stages}`)
+      .join(" | "),
+  );
   const recF = await findRecord(hashF);
-  record('cold-start sign visible in Vault-first read', recF.hits.length === 1);
+  record("cold-start sign visible in Vault-first read", recF.hits.length === 1);
 }
 
 async function signatureOnlyLeg(baselineCount) {
-  console.log('\n── Signature-only (non-Flowsta app, no publish)');
+  console.log("\n── Signature-only (non-Flowsta app, no publish)");
   const h = randomHash();
-  const resp = await api('/sign-document', {
-    method: 'POST',
-    body: { file_hash: h, app_name: 'Matrix third-party', commit: false },
+  const resp = await api("/sign-document", {
+    method: "POST",
+    body: { file_hash: h, app_name: "Matrix third-party", commit: false },
     origin: EVIL_ORIGIN,
   });
-  record('signature-only sign works for any origin', resp.status === 200 && !!resp.data?.signature);
-  record('…and returns no action_hash', !resp.data?.action_hash);
+  record(
+    "signature-only sign works for any origin",
+    resp.status === 200 && !!resp.data?.signature,
+  );
+  record("…and returns no action_hash", !resp.data?.action_hash);
   const sigs = await getSignatures();
-  record('…and published nothing', !sigs.some((s) => s.file_hash === h));
+  record("…and published nothing", !sigs.some((s) => s.file_hash === h));
 }
-
 
 // ── Profile sync leg: a bridge write must land in the vault's own state
 // (the config mirror the app UI and header chip read), and at rest the
@@ -522,9 +778,13 @@ async function signatureOnlyLeg(baselineCount) {
 // Picture writes are NOT exercised here: /dev/identity exposes only the
 // picture length, so a test could not restore a real avatar it clobbered.
 async function profileSyncLeg(trueBaseline) {
-  console.log('\n── Profile sync leg');
-  const before = await api('/dev/identity');
-  record('identity read-back available', before.status === 200 && !!before.data, JSON.stringify(before.data)?.slice(0, 140));
+  console.log("\n── Profile sync leg");
+  const before = await api("/dev/identity");
+  record(
+    "identity read-back available",
+    before.status === 200 && !!before.data,
+    JSON.stringify(before.data)?.slice(0, 140),
+  );
   if (before.status !== 200) return;
   // Earlier legs rename the vault to profileName — restore to the name
   // the vault held BEFORE the matrix ran, not to their leftovers.
@@ -532,20 +792,23 @@ async function profileSyncLeg(trueBaseline) {
   const originalPicLen = before.data.profile_picture_len;
 
   const testName = `Matrix Sync ${Date.now() % 100000}`;
-  const set = await runJob('/profile-update', { display_name: testName });
-  record('sync: bridge write lands', set.final.stage === 'done');
-  let ident = await api('/dev/identity');
-  record('sync: vault state reflects the write immediately (no reload)',
-    ident.data?.display_name === testName, `vault now "${ident.data?.display_name}"`);
+  const set = await runJob("/profile-update", { display_name: testName });
+  record("sync: bridge write lands", set.final.stage === "done");
+  let ident = await api("/dev/identity");
+  record(
+    "sync: vault state reflects the write immediately (no reload)",
+    ident.data?.display_name === testName,
+    `vault now "${ident.data?.display_name}"`,
+  );
 
-  const restore = await runJob('/profile-update', { display_name: original });
-  record('sync: baseline name restored', restore.final.stage === 'done');
-  ident = await api('/dev/identity');
-  record('sync: vault back to baseline', ident.data?.display_name === original);
+  const restore = await runJob("/profile-update", { display_name: original });
+  record("sync: baseline name restored", restore.final.stage === "done");
+  ident = await api("/dev/identity");
+  record("sync: vault back to baseline", ident.data?.display_name === original);
 
   const uname = ident.data?.web_username;
   if (!uname) {
-    record('server cache cross-check skipped (no username set)', true);
+    record("server cache cross-check skipped (no username set)", true);
     return;
   }
   // The cache is an async best-effort projection (vault frontend pushes it
@@ -553,16 +816,26 @@ async function profileSyncLeg(trueBaseline) {
   let prof = null;
   let cacheOk = false;
   for (let i = 0; i < 5; i++) {
-    const resp = await fetch(`${API}/api/v1/profiles/by-username/${encodeURIComponent(uname)}`);
+    const resp = await fetch(
+      `${API}/api/v1/profiles/by-username/${encodeURIComponent(uname)}`,
+    );
     prof = resp.ok ? (await resp.json().catch(() => null))?.profile : null;
-    if (prof?.display_name === original) { cacheOk = true; break; }
+    if (prof?.display_name === original) {
+      cacheOk = true;
+      break;
+    }
     await new Promise((r) => setTimeout(r, 2000));
   }
-  record('server profile cache agrees with vault at rest', cacheOk,
-    `cache "${prof?.display_name}" vs vault "${original}"`);
-  record('server cache has an avatar when the vault does',
+  record(
+    "server profile cache agrees with vault at rest",
+    cacheOk,
+    `cache "${prof?.display_name}" vs vault "${original}"`,
+  );
+  record(
+    "server cache has an avatar when the vault does",
     prof && (originalPicLen > 0 ? !!prof?.profile_picture : true),
-    `vault pic len ${originalPicLen}, cache pic ${prof?.profile_picture ? 'present' : 'absent'}`);
+    `vault pic len ${originalPicLen}, cache pic ${prof?.profile_picture ? "present" : "absent"}`,
+  );
 }
 
 // ───────────────────────── backup leg ─────────────────────────
@@ -574,22 +847,25 @@ async function profileSyncLeg(trueBaseline) {
 // link. Needs a client_id registered on the API the vault points at
 // (auto-approve resolves the link dialog):
 //   VAULT_MATRIX_APP_CLIENT_ID   registered third-party app client_id
-const APP_CLIENT_ID = process.env.VAULT_MATRIX_APP_CLIENT_ID || '';
-const APP_ORIGIN = 'https://backup-matrix.example';
+const APP_CLIENT_ID = process.env.VAULT_MATRIX_APP_CLIENT_ID || "";
+const APP_ORIGIN = "https://backup-matrix.example";
 
 function canonicalPayload(records) {
   return {
     version: 1,
     _summary: { countsByEntryType: { Test: records }, totalRecords: records },
     cells: [],
-    app: { name: 'Matrix Backup Fixture', client_id: APP_CLIENT_ID },
+    app: { name: "Matrix Backup Fixture", client_id: APP_CLIENT_ID },
   };
 }
 
 async function backupLegs() {
-  console.log('\n── Backups (third-party surface)');
+  console.log("\n── Backups (third-party surface)");
   if (!APP_CLIENT_ID) {
-    record('backup leg skipped - set VAULT_MATRIX_APP_CLIENT_ID (a registered app client_id)', true);
+    record(
+      "backup leg skipped - set VAULT_MATRIX_APP_CLIENT_ID (a registered app client_id)",
+      true,
+    );
     return;
   }
 
@@ -600,163 +876,259 @@ async function backupLegs() {
   linkKeyRaw[0] = 0x84;
   linkKeyRaw[1] = 0x20;
   linkKeyRaw[2] = 0x24;
-  const linkKey = `u${linkKeyRaw.toString('base64url')}`;
-  const link = await api('/link-identity', {
-    method: 'POST',
+  const linkKey = `u${linkKeyRaw.toString("base64url")}`;
+  const link = await api("/link-identity", {
+    method: "POST",
     origin: APP_ORIGIN,
     body: {
-      app_name: 'Matrix Backup Fixture',
+      app_name: "Matrix Backup Fixture",
       client_id: APP_CLIENT_ID,
       app_agent_pub_key: linkKey,
     },
   });
-  record('fixture app links (auto-approved)', link.status === 200 && link.data?.success === true,
-    `${link.status} ${JSON.stringify(link.data)?.slice(0, 120)}`);
+  record(
+    "fixture app links (auto-approved)",
+    link.status === 200 && link.data?.success === true,
+    `${link.status} ${JSON.stringify(link.data)?.slice(0, 120)}`,
+  );
   if (link.status !== 200) return;
 
   // Unlinked origins stay out.
-  const evilWrite = await api('/backup', {
-    method: 'POST', origin: EVIL_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, app_name: 'x', label: 'evil', data: {} },
+  const evilWrite = await api("/backup", {
+    method: "POST",
+    origin: EVIL_ORIGIN,
+    body: { client_id: APP_CLIENT_ID, app_name: "x", label: "evil", data: {} },
   });
-  record('write refused for unlinked origin', evilWrite.status === 403 && evilWrite.data?.error === 'not_linked');
+  record(
+    "write refused for unlinked origin",
+    evilWrite.status === 403 && evilWrite.data?.error === "not_linked",
+  );
 
-  const crossId = await api('/backup', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: 'someone_else', app_name: 'x', label: 'evil', data: {} },
+  const crossId = await api("/backup", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: { client_id: "someone_else", app_name: "x", label: "evil", data: {} },
   });
-  record('write refused for foreign client_id', crossId.status === 403 && crossId.data?.error === 'client_id_mismatch');
+  record(
+    "write refused for foreign client_id",
+    crossId.status === 403 && crossId.data?.error === "client_id_mismatch",
+  );
 
   // Absent slot reads as 404 backup_not_found - THE contract the slot
   // gates build on (absent must be distinguishable from unreadable).
-  const absent = await api('/backup/retrieve', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, label: 'matrix-absent' },
+  const absent = await api("/backup/retrieve", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: { client_id: APP_CLIENT_ID, label: "matrix-absent" },
   });
-  record('absent slot -> 404 backup_not_found', absent.status === 404 && absent.data?.error === 'backup_not_found');
+  record(
+    "absent slot -> 404 backup_not_found",
+    absent.status === 404 && absent.data?.error === "backup_not_found",
+  );
 
   // Write + read back.
-  const wrote = await api('/backup', {
-    method: 'POST', origin: APP_ORIGIN,
+  const wrote = await api("/backup", {
+    method: "POST",
+    origin: APP_ORIGIN,
     body: {
-      client_id: APP_CLIENT_ID, app_name: 'Matrix Backup Fixture',
-      label: 'matrix-test', data: canonicalPayload(3),
+      client_id: APP_CLIENT_ID,
+      app_name: "Matrix Backup Fixture",
+      label: "matrix-test",
+      data: canonicalPayload(3),
     },
   });
-  record('write accepted for linked origin', wrote.status === 200 && wrote.data?.success === true,
-    `${wrote.status}`);
+  record(
+    "write accepted for linked origin",
+    wrote.status === 200 && wrote.data?.success === true,
+    `${wrote.status}`,
+  );
 
-  const readBack = await api('/backup/retrieve', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, label: 'matrix-test' },
+  const readBack = await api("/backup/retrieve", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: { client_id: APP_CLIENT_ID, label: "matrix-test" },
   });
-  record('round-trip preserves the payload',
-    readBack.status === 200 && readBack.data?.data?._summary?.totalRecords === 3);
+  record(
+    "round-trip preserves the payload",
+    readBack.status === 200 &&
+      readBack.data?.data?._summary?.totalRecords === 3,
+  );
 
   // /backup/limits advertises the incremental contract.
-  const limits = await api('/backup/limits', { origin: APP_ORIGIN });
-  record('limits advertised (named labels never rotate)',
+  const limits = await api("/backup/limits", { origin: APP_ORIGIN });
+  record(
+    "limits advertised (named labels never rotate)",
     limits.status === 200 && limits.data?.named_labels_rotate === false,
-    `${limits.status} ${JSON.stringify(limits.data)?.slice(0, 80)}`);
+    `${limits.status} ${JSON.stringify(limits.data)?.slice(0, 80)}`,
+  );
 
   // Delete semantics: gone -> 404 on the second attempt (never a silent 200).
-  const del = await api('/backup/delete', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, label: 'matrix-test' },
+  const del = await api("/backup/delete", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: { client_id: APP_CLIENT_ID, label: "matrix-test" },
   });
-  record('single-label delete succeeds', del.status === 200 && del.data?.success === true);
-  const delAgain = await api('/backup/delete', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, label: 'matrix-test' },
+  record(
+    "single-label delete succeeds",
+    del.status === 200 && del.data?.success === true,
+  );
+  const delAgain = await api("/backup/delete", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: { client_id: APP_CLIENT_ID, label: "matrix-test" },
   });
-  record('deleting an absent label -> 404', delAgain.status === 404 && delAgain.data?.error === 'backup_not_found');
+  record(
+    "deleting an absent label -> 404",
+    delAgain.status === 404 && delAgain.data?.error === "backup_not_found",
+  );
 
   // ── Identity contract: header on every response, expected_identity gate ──
   const vaultKey = link.data?.vault_agent_pub_key;
   const hdrResp = await fetch(`http://127.0.0.1:${PORT}/backup/limits`, {
     headers: { origin: APP_ORIGIN },
   });
-  record('responses state the vault identity in a header',
-    hdrResp.headers.get('x-flowsta-vault-identity') === vaultKey,
-    `got ${hdrResp.headers.get('x-flowsta-vault-identity')}`);
+  record(
+    "responses state the vault identity in a header",
+    hdrResp.headers.get("x-flowsta-vault-identity") === vaultKey,
+    `got ${hdrResp.headers.get("x-flowsta-vault-identity")}`,
+  );
 
-  const expOk = await api('/backup/retrieve', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, label: 'matrix-exp-absent', expected_identity: vaultKey },
-  });
-  record('matching expected_identity passes the gate',
-    expOk.status === 404 && expOk.data?.error === 'backup_not_found',
-    `${expOk.status} ${expOk.data?.error}`);
-
-  const expWrong = await api('/backup/retrieve', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, label: 'matrix-exp-absent', expected_identity: linkKey },
-  });
-  record('foreign expected_identity refused 409',
-    expWrong.status === 409 && expWrong.data?.error === 'identity_mismatch',
-    `${expWrong.status} ${expWrong.data?.error}`);
-
-  const expWrite = await api('/backup', {
-    method: 'POST', origin: APP_ORIGIN,
+  const expOk = await api("/backup/retrieve", {
+    method: "POST",
+    origin: APP_ORIGIN,
     body: {
-      client_id: APP_CLIENT_ID, app_name: 'Matrix Backup Fixture',
-      label: 'matrix-exp-write', data: canonicalPayload(1), expected_identity: linkKey,
+      client_id: APP_CLIENT_ID,
+      label: "matrix-exp-absent",
+      expected_identity: vaultKey,
     },
   });
-  const expWriteProbe = await api('/backup/retrieve', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, label: 'matrix-exp-write' },
-  });
-  record('write with foreign expected_identity refused and nothing written',
-    expWrite.status === 409 && expWriteProbe.status === 404,
-    `write ${expWrite.status}, probe ${expWriteProbe.status}`);
+  record(
+    "matching expected_identity passes the gate",
+    expOk.status === 404 && expOk.data?.error === "backup_not_found",
+    `${expOk.status} ${expOk.data?.error}`,
+  );
 
-  const expGarbage = await api('/backup/retrieve', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, label: 'matrix-exp-absent', expected_identity: 'not-a-key' },
+  const expWrong = await api("/backup/retrieve", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: {
+      client_id: APP_CLIENT_ID,
+      label: "matrix-exp-absent",
+      expected_identity: linkKey,
+    },
   });
-  record('undecodable expected_identity refused',
-    expGarbage.status === 409, `${expGarbage.status} ${expGarbage.data?.error}`);
+  record(
+    "foreign expected_identity refused 409",
+    expWrong.status === 409 && expWrong.data?.error === "identity_mismatch",
+    `${expWrong.status} ${expWrong.data?.error}`,
+  );
+
+  const expWrite = await api("/backup", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: {
+      client_id: APP_CLIENT_ID,
+      app_name: "Matrix Backup Fixture",
+      label: "matrix-exp-write",
+      data: canonicalPayload(1),
+      expected_identity: linkKey,
+    },
+  });
+  const expWriteProbe = await api("/backup/retrieve", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: { client_id: APP_CLIENT_ID, label: "matrix-exp-write" },
+  });
+  record(
+    "write with foreign expected_identity refused and nothing written",
+    expWrite.status === 409 && expWriteProbe.status === 404,
+    `write ${expWrite.status}, probe ${expWriteProbe.status}`,
+  );
+
+  const expGarbage = await api("/backup/retrieve", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: {
+      client_id: APP_CLIENT_ID,
+      label: "matrix-exp-absent",
+      expected_identity: "not-a-key",
+    },
+  });
+  record(
+    "undecodable expected_identity refused",
+    expGarbage.status === 409,
+    `${expGarbage.status} ${expGarbage.data?.error}`,
+  );
 
   // Locked vault: the gate answers from the active-identity marker (backups
   // deliberately keep working while locked).
-  const lockForGate = await api('/dev/lock', { method: 'POST', body: {} });
-  record('lock for identity-gate leg', lockForGate.status === 200);
-  const lockedOk = await api('/backup/retrieve', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, label: 'matrix-exp-absent', expected_identity: vaultKey },
+  const lockForGate = await api("/dev/lock", { method: "POST", body: {} });
+  record("lock for identity-gate leg", lockForGate.status === 200);
+  const lockedOk = await api("/backup/retrieve", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: {
+      client_id: APP_CLIENT_ID,
+      label: "matrix-exp-absent",
+      expected_identity: vaultKey,
+    },
   });
-  record('locked: matching expected_identity passes via the marker',
-    lockedOk.status === 404 && lockedOk.data?.error === 'backup_not_found',
-    `${lockedOk.status} ${lockedOk.data?.error}`);
-  const lockedWrong = await api('/backup/retrieve', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, label: 'matrix-exp-absent', expected_identity: linkKey },
+  record(
+    "locked: matching expected_identity passes via the marker",
+    lockedOk.status === 404 && lockedOk.data?.error === "backup_not_found",
+    `${lockedOk.status} ${lockedOk.data?.error}`,
+  );
+  const lockedWrong = await api("/backup/retrieve", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: {
+      client_id: APP_CLIENT_ID,
+      label: "matrix-exp-absent",
+      expected_identity: linkKey,
+    },
   });
-  record('locked: foreign expected_identity still refused',
-    lockedWrong.status === 409 && lockedWrong.data?.error === 'identity_mismatch',
-    `${lockedWrong.status} ${lockedWrong.data?.error}`);
-  const unlockAfterGate = await api('/dev/unlock', { method: 'POST', body: {} });
-  record('unlock after identity-gate leg', unlockAfterGate.status === 200);
+  record(
+    "locked: foreign expected_identity still refused",
+    lockedWrong.status === 409 &&
+      lockedWrong.data?.error === "identity_mismatch",
+    `${lockedWrong.status} ${lockedWrong.data?.error}`,
+  );
+  const unlockAfterGate = await api("/dev/unlock", {
+    method: "POST",
+    body: {},
+  });
+  record("unlock after identity-gate leg", unlockAfterGate.status === 200);
 
   // An app may revoke ITS OWN link (and only from its own origin).
-  const evilRevoke = await api('/revoke-identity', {
-    method: 'POST', origin: EVIL_ORIGIN,
-    body: { app_name: 'Matrix Backup Fixture', app_agent_pub_key: linkKey },
+  const evilRevoke = await api("/revoke-identity", {
+    method: "POST",
+    origin: EVIL_ORIGIN,
+    body: { app_name: "Matrix Backup Fixture", app_agent_pub_key: linkKey },
   });
-  record('another origin\'s unlink removes nothing', evilRevoke.status === 200 && evilRevoke.data?.removed === false, `${evilRevoke.status} ${JSON.stringify(evilRevoke.data)}`);
-  const revoke = await api('/revoke-identity', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { app_name: 'Matrix Backup Fixture', app_agent_pub_key: linkKey },
+  record(
+    "another origin's unlink removes nothing",
+    evilRevoke.status === 200 && evilRevoke.data?.removed === false,
+    `${evilRevoke.status} ${JSON.stringify(evilRevoke.data)}`,
+  );
+  const revoke = await api("/revoke-identity", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: { app_name: "Matrix Backup Fixture", app_agent_pub_key: linkKey },
   });
-  record('app revokes its own link', revoke.status === 200 && revoke.data?.removed === true,
-    `${revoke.status} ${JSON.stringify(revoke.data)}`);
-  const afterRevoke = await api('/backup', {
-    method: 'POST', origin: APP_ORIGIN,
-    body: { client_id: APP_CLIENT_ID, app_name: 'x', label: 'after', data: {} },
+  record(
+    "app revokes its own link",
+    revoke.status === 200 && revoke.data?.removed === true,
+    `${revoke.status} ${JSON.stringify(revoke.data)}`,
+  );
+  const afterRevoke = await api("/backup", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: { client_id: APP_CLIENT_ID, app_name: "x", label: "after", data: {} },
   });
-  record('writes refused after the app unlinked itself',
-    afterRevoke.status === 403 && afterRevoke.data?.error === 'not_linked');
+  record(
+    "writes refused after the app unlinked itself",
+    afterRevoke.status === 403 && afterRevoke.data?.error === "not_linked",
+  );
 }
 
 // ── Password leg ─────────────────────────────────────────────────────
@@ -775,72 +1147,133 @@ async function waitForConductor(want, { timeoutMs = 5 * 60 * 1000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let last = null;
   while (Date.now() < deadline) {
-    const r = await api('/dev/status');
+    const r = await api("/dev/status");
     last = r.data?.conductor;
     if (last?.status === want) return last;
-    if (last?.status === 'error') return last;
+    if (last?.status === "error") return last;
     await new Promise((res) => setTimeout(res, 1000));
   }
   return last;
 }
 
 async function passwordLeg(current = process.env.VAULT_MATRIX_PASSWORD) {
-  console.log('\n── Password leg (change → lock → unlock with new → ready → change back)');
+  console.log(
+    "\n── Password leg (change → lock → unlock with new → ready → change back)",
+  );
   const CURRENT = current;
   if (!CURRENT) {
-    record('password leg', true, 'skipped - set VAULT_MATRIX_PASSWORD to run it');
+    record(
+      "password leg",
+      true,
+      "skipped - set VAULT_MATRIX_PASSWORD to run it",
+    );
     return;
   }
-  const TEMP = `Matrix-${crypto.randomBytes(6).toString('hex')}-Aa1!`;
+  const TEMP = `Matrix-${crypto.randomBytes(6).toString("hex")}-Aa1!`;
 
-  const wrong = await api('/dev/change-password', {
-    method: 'POST', body: { current_password: 'definitely-not-it-9', new_password: TEMP },
+  const wrong = await api("/dev/change-password", {
+    method: "POST",
+    body: { current_password: "definitely-not-it-9", new_password: TEMP },
   });
-  record('change refused with the wrong current password', wrong.status === 400 && /incorrect/i.test(wrong.data?.description || ''),
-    `${wrong.status} ${wrong.data?.description || ''}`);
+  record(
+    "change refused with the wrong current password",
+    wrong.status === 400 && /incorrect/i.test(wrong.data?.description || ""),
+    `${wrong.status} ${wrong.data?.description || ""}`,
+  );
 
   const t0 = Date.now();
-  const change = await api('/dev/change-password', {
-    method: 'POST', body: { current_password: CURRENT, new_password: TEMP },
+  const change = await api("/dev/change-password", {
+    method: "POST",
+    body: { current_password: CURRENT, new_password: TEMP },
   });
-  record('change_vault_password succeeds', change.status === 200 && change.data?.success === true,
-    `${change.status} ${change.data?.description || ''} in ${Math.round((Date.now() - t0) / 1000)}s`);
+  record(
+    "change_vault_password succeeds",
+    change.status === 200 && change.data?.success === true,
+    `${change.status} ${change.data?.description || ""} in ${Math.round((Date.now() - t0) / 1000)}s`,
+  );
   if (change.status !== 200) return;
 
-  let st = await waitForConductor('ready');
-  record('conductor ready after the change (command returned only once it was)', st?.status === 'ready', JSON.stringify(st));
-  const dev = await api('/dev/status');
-  record('previous keystore removed after the new stack came up', dev.data?.old_keystores === 0,
-    `old_keystores=${dev.data?.old_keystores}`);
+  let st = await waitForConductor("ready");
+  record(
+    "conductor ready after the change (command returned only once it was)",
+    st?.status === "ready",
+    JSON.stringify(st),
+  );
+  const dev = await api("/dev/status");
+  record(
+    "previous keystore removed after the new stack came up",
+    dev.data?.old_keystores === 0,
+    `old_keystores=${dev.data?.old_keystores}`,
+  );
 
   // Full lock stops conductor + lair; the unlock re-inits/starts lair under
   // the cached passphrase and decrypts the vault file - the relaunch path.
-  const lock = await api('/dev/lock', { method: 'POST', body: {} });
-  record('/dev/lock', lock.status === 200);
-  const old = await api('/dev/unlock-with-password', { method: 'POST', body: { password: CURRENT } });
-  record('OLD password refused after the change', old.status === 403, `${old.status}`);
-  const fresh = await api('/dev/unlock-with-password', { method: 'POST', body: { password: TEMP } });
-  record('NEW password unlocks the vault', fresh.status === 200 && fresh.data?.success === true,
-    `${fresh.status} ${fresh.data?.description || ''}`);
-  st = await waitForConductor('ready');
-  record('conductor + key store come up under the NEW password', st?.status === 'ready', JSON.stringify(st));
+  const lock = await api("/dev/lock", { method: "POST", body: {} });
+  record("/dev/lock", lock.status === 200);
+  const old = await api("/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: CURRENT },
+  });
+  record(
+    "OLD password refused after the change",
+    old.status === 403,
+    `${old.status}`,
+  );
+  const fresh = await api("/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: TEMP },
+  });
+  record(
+    "NEW password unlocks the vault",
+    fresh.status === 200 && fresh.data?.success === true,
+    `${fresh.status} ${fresh.data?.description || ""}`,
+  );
+  st = await waitForConductor("ready");
+  record(
+    "conductor + key store come up under the NEW password",
+    st?.status === "ready",
+    JSON.stringify(st),
+  );
 
   // A sign still works (lair holds the device key it re-imported).
-  const probe = await api('/status');
-  record('/status unlocked after the round trip', probe.status === 200 && probe.data?.unlocked === true);
+  const probe = await api("/status");
+  record(
+    "/status unlocked after the round trip",
+    probe.status === 200 && probe.data?.unlocked === true,
+  );
 
   // Change back so the dev vault keeps its known password.
-  const back = await api('/dev/change-password', {
-    method: 'POST', body: { current_password: TEMP, new_password: CURRENT },
+  const back = await api("/dev/change-password", {
+    method: "POST",
+    body: { current_password: TEMP, new_password: CURRENT },
   });
-  record('changed back to the original password', back.status === 200, `${back.status} ${back.data?.description || ''}`);
-  st = await waitForConductor('ready');
-  record('conductor ready after changing back', st?.status === 'ready', JSON.stringify(st));
-  const lock2 = await api('/dev/lock', { method: 'POST', body: {} });
-  const orig = await api('/dev/unlock-with-password', { method: 'POST', body: { password: CURRENT } });
-  record('original password unlocks again', lock2.status === 200 && orig.status === 200, `${orig.status}`);
-  st = await waitForConductor('ready');
-  record('conductor ready on the original password', st?.status === 'ready', JSON.stringify(st));
+  record(
+    "changed back to the original password",
+    back.status === 200,
+    `${back.status} ${back.data?.description || ""}`,
+  );
+  st = await waitForConductor("ready");
+  record(
+    "conductor ready after changing back",
+    st?.status === "ready",
+    JSON.stringify(st),
+  );
+  const lock2 = await api("/dev/lock", { method: "POST", body: {} });
+  const orig = await api("/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: CURRENT },
+  });
+  record(
+    "original password unlocks again",
+    lock2.status === 200 && orig.status === 200,
+    `${orig.status}`,
+  );
+  st = await waitForConductor("ready");
+  record(
+    "conductor ready on the original password",
+    st?.status === "ready",
+    JSON.stringify(st),
+  );
 }
 
 // ── Email grants leg ─────────────────────────────────────────────────
@@ -855,29 +1288,62 @@ async function passwordLeg(current = process.env.VAULT_MATRIX_PASSWORD) {
 // app and a verified staging identity.
 
 async function grantsLeg() {
-  console.log('\n── Email grants leg');
-  const first = await api('/status');
-  record('/status (Flowsta origin) has no `email` field without a grant', first.status === 200 && !('email' in (first.data || {})),
-    JSON.stringify(Object.keys(first.data || {})));
-  const evil = await api('/status', { origin: EVIL_ORIGIN });
-  record('/status (other origin) has no `email` and no `web_email`',
-    evil.status === 200 && !('email' in (evil.data || {})) && evil.data?.web_email == null);
+  console.log("\n── Email grants leg");
+  const first = await api("/status");
+  record(
+    "/status (Flowsta origin) has no `email` field without a grant",
+    first.status === 200 && !("email" in (first.data || {})),
+    JSON.stringify(Object.keys(first.data || {})),
+  );
+  const evil = await api("/status", { origin: EVIL_ORIGIN });
+  record(
+    "/status (other origin) has no `email` and no `web_email`",
+    evil.status === 200 &&
+      !("email" in (evil.data || {})) &&
+      evil.data?.web_email == null,
+  );
 
-  const challenge = Buffer.from(`matrix-grants-${randomHash().slice(0, 16)}`).toString('base64');
-  const noApp = await api('/authenticate', {
-    method: 'POST',
-    body: { app_name: 'Matrix', challenge, reason: 'grants leg', scopes: ['email'] },
+  const challenge = Buffer.from(
+    `matrix-grants-${randomHash().slice(0, 16)}`,
+  ).toString("base64");
+  const noApp = await api("/authenticate", {
+    method: "POST",
+    body: {
+      app_name: "Matrix",
+      challenge,
+      reason: "grants leg",
+      scopes: ["email"],
+    },
   });
-  record('/authenticate with scopes but no client_id: signs, shares no email',
-    noApp.status === 200 && !!noApp.data?.signature && noApp.data?.email === undefined, `${noApp.status}`);
-  const unknownApp = await api('/authenticate', {
-    method: 'POST',
-    body: { app_name: 'Matrix', challenge, reason: 'grants leg', client_id: 'flowsta_app_does_not_exist', scopes: ['email'] },
+  record(
+    "/authenticate with scopes but no client_id: signs, shares no email",
+    noApp.status === 200 &&
+      !!noApp.data?.signature &&
+      noApp.data?.email === undefined,
+    `${noApp.status}`,
+  );
+  const unknownApp = await api("/authenticate", {
+    method: "POST",
+    body: {
+      app_name: "Matrix",
+      challenge,
+      reason: "grants leg",
+      client_id: "flowsta_app_does_not_exist",
+      scopes: ["email"],
+    },
   });
-  record('/authenticate with an unregistered client_id + email scope: signs, shares no email',
-    unknownApp.status === 200 && !!unknownApp.data?.signature && unknownApp.data?.email === undefined, `${unknownApp.status}`);
-  const after = await api('/status');
-  record('still no `email` on /status afterwards', after.status === 200 && !('email' in (after.data || {})));
+  record(
+    "/authenticate with an unregistered client_id + email scope: signs, shares no email",
+    unknownApp.status === 200 &&
+      !!unknownApp.data?.signature &&
+      unknownApp.data?.email === undefined,
+    `${unknownApp.status}`,
+  );
+  const after = await api("/status");
+  record(
+    "still no `email` on /status afterwards",
+    after.status === 200 && !("email" in (after.data || {})),
+  );
 
   // A grant belongs to the page that asked. With a registered app that has
   // the email scope and a vault whose email is verified (a staging
@@ -886,40 +1352,77 @@ async function grantsLeg() {
   // for that one answer, but files NO grant under the app's client_id; a
   // Flowsta page does. Observed through /dev/status.email_grants.
   if (APP_CLIENT_ID) {
-    const dev0 = await api('/dev/status');
+    const dev0 = await api("/dev/status");
     const grants0 = dev0.data?.email_grants || [];
     if (dev0.status !== 200) {
-      record('grant binding probe skipped - /dev/status unavailable (needs FLOWSTA_VAULT_AUTO_APPROVE=1)', true);
+      record(
+        "grant binding probe skipped - /dev/status unavailable (needs FLOWSTA_VAULT_AUTO_APPROVE=1)",
+        true,
+      );
     } else if (grants0.includes(APP_CLIENT_ID)) {
-      record(`grant binding probe skipped - ${APP_CLIENT_ID.slice(0, 20)}… already holds a grant in this vault`, true);
+      record(
+        `grant binding probe skipped - ${APP_CLIENT_ID.slice(0, 20)}… already holds a grant in this vault`,
+        true,
+      );
     } else {
-      const ch2 = Buffer.from(`matrix-bind-${randomHash().slice(0, 16)}`).toString('base64');
-      const evilAuth = await api('/authenticate', {
-        method: 'POST', origin: EVIL_ORIGIN,
-        body: { app_name: 'Matrix', challenge: ch2, reason: 'grants leg', client_id: APP_CLIENT_ID, scopes: ['email'] },
+      const ch2 = Buffer.from(
+        `matrix-bind-${randomHash().slice(0, 16)}`,
+      ).toString("base64");
+      const evilAuth = await api("/authenticate", {
+        method: "POST",
+        origin: EVIL_ORIGIN,
+        body: {
+          app_name: "Matrix",
+          challenge: ch2,
+          reason: "grants leg",
+          client_id: APP_CLIENT_ID,
+          scopes: ["email"],
+        },
       });
-      const dev1 = await api('/dev/status');
-      record('unbound origin + registered app + email scope: signs, files NO grant',
-        evilAuth.status === 200 && !!evilAuth.data?.signature && !(dev1.data?.email_grants || []).includes(APP_CLIENT_ID),
-        `${evilAuth.status} email=${evilAuth.data?.email ? 'shared for this answer' : 'none'} grants=${JSON.stringify(dev1.data?.email_grants || [])}`);
-      const boundAuth = await api('/authenticate', {
-        method: 'POST',
-        body: { app_name: 'Matrix', challenge: ch2, reason: 'grants leg', client_id: APP_CLIENT_ID, scopes: ['email'] },
+      const dev1 = await api("/dev/status");
+      record(
+        "unbound origin + registered app + email scope: signs, files NO grant",
+        evilAuth.status === 200 &&
+          !!evilAuth.data?.signature &&
+          !(dev1.data?.email_grants || []).includes(APP_CLIENT_ID),
+        `${evilAuth.status} email=${evilAuth.data?.email ? "shared for this answer" : "none"} grants=${JSON.stringify(dev1.data?.email_grants || [])}`,
+      );
+      const boundAuth = await api("/authenticate", {
+        method: "POST",
+        body: {
+          app_name: "Matrix",
+          challenge: ch2,
+          reason: "grants leg",
+          client_id: APP_CLIENT_ID,
+          scopes: ["email"],
+        },
       });
-      const dev2 = await api('/dev/status');
-      const boundRecorded = (dev2.data?.email_grants || []).includes(APP_CLIENT_ID);
-      record('Flowsta origin + same app: signs and (verified email) files the grant',
-        boundAuth.status === 200 && !!boundAuth.data?.signature && (boundRecorded || !boundAuth.data?.email),
-        `${boundAuth.status} email=${boundAuth.data?.email ? 'shared' : 'none (unverified vault → nothing to grant)'} recorded=${boundRecorded}`);
+      const dev2 = await api("/dev/status");
+      const boundRecorded = (dev2.data?.email_grants || []).includes(
+        APP_CLIENT_ID,
+      );
+      record(
+        "Flowsta origin + same app: signs and (verified email) files the grant",
+        boundAuth.status === 200 &&
+          !!boundAuth.data?.signature &&
+          (boundRecorded || !boundAuth.data?.email),
+        `${boundAuth.status} email=${boundAuth.data?.email ? "shared" : "none (unverified vault → nothing to grant)"} recorded=${boundRecorded}`,
+      );
       // The Vault's activity log saw both: the sign-in and, when a grant was
       // filed, the email share (newest first on /dev/status.activity).
       const acts = dev2.data?.activity || [];
-      record('activity log recorded the sign-in (and the email share when granted)',
-        acts.includes('sign_in') && (!boundRecorded || acts.includes('email_shared')),
-        JSON.stringify(acts.slice(0, 5)));
+      record(
+        "activity log recorded the sign-in (and the email share when granted)",
+        acts.includes("sign_in") &&
+          (!boundRecorded || acts.includes("email_shared")),
+        JSON.stringify(acts.slice(0, 5)),
+      );
     }
   } else {
-    record('grant binding probe skipped - set VAULT_MATRIX_APP_CLIENT_ID (a registered app with the email scope)', true);
+    record(
+      "grant binding probe skipped - set VAULT_MATRIX_APP_CLIENT_ID (a registered app with the email scope)",
+      true,
+    );
   }
 }
 
@@ -930,35 +1433,85 @@ async function grantsLeg() {
 // and forgetting it brings the dialog back. Runs inside the full phase.
 
 async function rememberedSiteLeg() {
-  console.log('\n── Remembered-site leg');
-  const origin = 'https://remembered.example';
-  const dev0 = await api('/dev/status');
-  if (dev0.status !== 200) { record('remembered-site leg skipped - not a harness build', true); return; }
+  console.log("\n── Remembered-site leg");
+  const origin = "https://remembered.example";
+  const dev0 = await api("/dev/status");
+  if (dev0.status !== 200) {
+    record("remembered-site leg skipped - not a harness build", true);
+    return;
+  }
   const signIn = async () => {
-    const challenge = Buffer.from(`matrix-remember-${randomHash().slice(0, 16)}`).toString('base64');
-    const r = await api('/authenticate', { method: 'POST', origin, body: { app_name: 'Remembered', challenge, reason: 'Sign in to Remembered' } });
-    const d = await api('/dev/status');
+    const challenge = Buffer.from(
+      `matrix-remember-${randomHash().slice(0, 16)}`,
+    ).toString("base64");
+    const r = await api("/authenticate", {
+      method: "POST",
+      origin,
+      body: {
+        app_name: "Remembered",
+        challenge,
+        reason: "Sign in to Remembered",
+      },
+    });
+    const d = await api("/dev/status");
     return { status: r.status, last: d.data?.activity_last };
   };
   const before = await signIn();
-  record('not remembered yet: sign-in logged without the "remembered" note',
-    before.status === 200 && before.last?.kind === 'sign_in' && !(before.last?.detail || '').includes('Remembered'), JSON.stringify(before.last));
-  const rem = await api('/dev/remember-origin', { method: 'POST', body: { origin } });
-  record('remember the origin (what the tick does)', rem.status === 200 && rem.data?.remembered === true);
+  record(
+    'not remembered yet: sign-in logged without the "remembered" note',
+    before.status === 200 &&
+      before.last?.kind === "sign_in" &&
+      !(before.last?.detail || "").includes("Remembered"),
+    JSON.stringify(before.last),
+  );
+  const rem = await api("/dev/remember-origin", {
+    method: "POST",
+    body: { origin },
+  });
+  record(
+    "remember the origin (what the tick does)",
+    rem.status === 200 && rem.data?.remembered === true,
+  );
   const after = await signIn();
-  record('remembered: the sign-in is logged as "Remembered site - no dialog"',
-    after.status === 200 && after.last?.kind === 'sign_in' && (after.last?.detail || '').includes('Remembered'), JSON.stringify(after.last));
+  record(
+    'remembered: the sign-in is logged as "Remembered site - no dialog"',
+    after.status === 200 &&
+      after.last?.kind === "sign_in" &&
+      (after.last?.detail || "").includes("Remembered"),
+    JSON.stringify(after.last),
+  );
   // Survives a lock + unlock (the store is on disk, not in the session).
-  await api('/dev/lock', { method: 'POST' });
-  const unl = await api('/dev/unlock', { method: 'POST' });
-  record('unlock after lock (harness)', unl.status === 200);
-  const ready = await (async () => { const deadline = Date.now() + 120_000; while (Date.now() < deadline) { const d = await api('/dev/status'); if (d.data?.conductor?.status === 'ready') return true; await new Promise((r) => setTimeout(r, 2000)); } return false; })();
-  record('conductor ready after relock', ready);
+  await api("/dev/lock", { method: "POST" });
+  const unl = await api("/dev/unlock", { method: "POST" });
+  record("unlock after lock (harness)", unl.status === 200);
+  const ready = await (async () => {
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      const d = await api("/dev/status");
+      if (d.data?.conductor?.status === "ready") return true;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    return false;
+  })();
+  record("conductor ready after relock", ready);
   const again = await signIn();
-  record('still remembered after lock + unlock', again.status === 200 && (again.last?.detail || '').includes('Remembered'), JSON.stringify(again.last));
-  const forget = await api('/dev/remember-origin', { method: 'POST', body: { origin, forget: true } });
+  record(
+    "still remembered after lock + unlock",
+    again.status === 200 && (again.last?.detail || "").includes("Remembered"),
+    JSON.stringify(again.last),
+  );
+  const forget = await api("/dev/remember-origin", {
+    method: "POST",
+    body: { origin, forget: true },
+  });
   const gone = await signIn();
-  record('forgotten: the next sign-in asks again (no "remembered" note)', forget.status === 200 && gone.status === 200 && !(gone.last?.detail || '').includes('Remembered'), JSON.stringify(gone.last));
+  record(
+    'forgotten: the next sign-in asks again (no "remembered" note)',
+    forget.status === 200 &&
+      gone.status === 200 &&
+      !(gone.last?.detail || "").includes("Remembered"),
+    JSON.stringify(gone.last),
+  );
 }
 
 // ── Create-identity leg ──────────────────────────────────────────────
@@ -971,10 +1524,18 @@ async function rememberedSiteLeg() {
 // lands on the same agent key and logs "Restored", and the account layer
 // (email) reattaches from Flowsta by itself.
 
-async function vaultFetch(port, path, { method = 'GET', body, origin = ORIGIN } = {}) {
-  const headers = { 'content-type': 'application/json' };
+async function vaultFetch(
+  port,
+  path,
+  { method = "GET", body, origin = ORIGIN } = {},
+) {
+  const headers = { "content-type": "application/json" };
   if (origin) headers.origin = origin;
-  const resp = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const resp = await fetch(`http://127.0.0.1:${port}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   const data = await resp.json().catch(() => null);
   return { status: resp.status, data };
 }
@@ -982,8 +1543,8 @@ async function vaultFetch(port, path, { method = 'GET', body, origin = ORIGIN } 
 async function waitConductorReady(port, secs) {
   const deadline = Date.now() + secs * 1000;
   while (Date.now() < deadline) {
-    const d = await vaultFetch(port, '/dev/status').catch(() => null);
-    if (d?.data?.conductor?.status === 'ready') return true;
+    const d = await vaultFetch(port, "/dev/status").catch(() => null);
+    if (d?.data?.conductor?.status === "ready") return true;
     await new Promise((r) => setTimeout(r, 2000));
   }
   return false;
@@ -998,8 +1559,9 @@ async function waitCellsReady(port, secs) {
   const t0 = Date.now();
   const deadline = t0 + secs * 1000;
   while (Date.now() < deadline) {
-    const r = await vaultFetch(port, '/signatures').catch(() => null);
-    if (r?.status === 200 && Array.isArray(r.data?.signatures)) return Math.round((Date.now() - t0) / 1000);
+    const r = await vaultFetch(port, "/signatures").catch(() => null);
+    if (r?.status === 200 && Array.isArray(r.data?.signatures))
+      return Math.round((Date.now() - t0) / 1000);
     await new Promise((r2) => setTimeout(r2, 2000));
   }
   return -1;
@@ -1008,8 +1570,8 @@ async function waitCellsReady(port, secs) {
 async function waitFor(port, predicate, secs) {
   const deadline = Date.now() + secs * 1000;
   while (Date.now() < deadline) {
-    const d = await vaultFetch(port, '/dev/status').catch(() => null);
-    const st = await vaultFetch(port, '/status').catch(() => null);
+    const d = await vaultFetch(port, "/dev/status").catch(() => null);
+    const st = await vaultFetch(port, "/status").catch(() => null);
     if (predicate(st?.data, d?.data)) return true;
     await new Promise((r) => setTimeout(r, 2000));
   }
@@ -1018,133 +1580,342 @@ async function waitFor(port, predicate, secs) {
 
 /** The two network lines as /dev/status reports them: { 'holochain-0.6': state, 'holochain-0.7': state }. */
 async function linesOf(port) {
-  const d = await vaultFetch(port, '/dev/status').catch(() => null);
-  return Object.fromEntries((d?.data?.holochain_lines || []).map((l) => [l.generation, l.state]));
+  const d = await vaultFetch(port, "/dev/status").catch(() => null);
+  return Object.fromEntries(
+    (d?.data?.holochain_lines || []).map((l) => [l.generation, l.state]),
+  );
 }
-async function devOf(port) { return (await vaultFetch(port, '/dev/status').catch(() => null))?.data || {}; }
+async function devOf(port) {
+  return (await vaultFetch(port, "/dev/status").catch(() => null))?.data || {};
+}
 /** Current rows and amendments the way the Overview counts them: a row named by
  *  another row's `supersedes` is folded under it. Returns what did not fold too. */
 function foldCounts(signatures) {
   const hashes = new Set(signatures.map((x) => x.action_hash));
-  const superseded = new Set(signatures.map((x) => x.supersedes).filter((h) => h && hashes.has(h)));
-  const dangling = signatures.filter((x) => x.supersedes && !hashes.has(x.supersedes)).map((x) => x.supersedes);
-  return { total: signatures.length, current: signatures.length - superseded.size, amendments: superseded.size, dangling };
+  const superseded = new Set(
+    signatures.map((x) => x.supersedes).filter((h) => h && hashes.has(h)),
+  );
+  const dangling = signatures
+    .filter((x) => x.supersedes && !hashes.has(x.supersedes))
+    .map((x) => x.supersedes);
+  return {
+    total: signatures.length,
+    current: signatures.length - superseded.size,
+    amendments: superseded.size,
+    dangling,
+  };
 }
 /** 1.7.0: what a born identity's instance must say once its conductor is ready. */
 async function bornLineChecks(port) {
   const cellSecs = await waitCellsReady(port, 120);
-  record('cells ready on the new network within two minutes', cellSecs >= 0, `${cellSecs} s`);
+  record(
+    "cells ready on the new network within two minutes",
+    cellSecs >= 0,
+    `${cellSecs} s`,
+  );
   const dev = await devOf(port);
-  record('/dev/status.cells_ready (the badge\'s measure) is true once the cells answered', dev.cells_ready === true, JSON.stringify({ cells_ready: dev.cells_ready }));
+  record(
+    "/dev/status.cells_ready (the badge's measure) is true once the cells answered",
+    dev.cells_ready === true,
+    JSON.stringify({ cells_ready: dev.cells_ready }),
+  );
   const lines = await linesOf(port);
-  record('lines: 0.7 serving, 0.6 off for an identity born on 1.7.0', lines['holochain-0.7'] === 'serving' && lines['holochain-0.6'] === 'off', JSON.stringify(lines));
-  record('move marker: born here, 0.7 is the line, no 0.6 line needed', dev.move?.moved === true && dev.move?.marker?.born === true && dev.move?.marker?.line_06_needed === false && dev.move?.line === 'V07',
-    JSON.stringify({ moved: dev.move?.moved, born: dev.move?.marker?.born, line_06_needed: dev.move?.marker?.line_06_needed, line: dev.move?.line }));
-  const published = await (async () => { const deadline = Date.now() + 150_000; while (Date.now() < deadline) { const d = await devOf(port); if (d.enrollment_07 === 'published') return true; await new Promise((r) => setTimeout(r, 5000)); } return false; })();
-  record('enrollment key published on identity 1.5 within a devices round (pending note, then published)', published, `enrollment_07=${(await devOf(port)).enrollment_07}`);
+  record(
+    "lines: 0.7 serving, 0.6 off for an identity born on 1.7.0",
+    lines["holochain-0.7"] === "serving" && lines["holochain-0.6"] === "off",
+    JSON.stringify(lines),
+  );
+  record(
+    "move marker: born here, 0.7 is the line, no 0.6 line needed",
+    dev.move?.moved === true &&
+      dev.move?.marker?.born === true &&
+      dev.move?.marker?.line_06_needed === false &&
+      dev.move?.line === "V07",
+    JSON.stringify({
+      moved: dev.move?.moved,
+      born: dev.move?.marker?.born,
+      line_06_needed: dev.move?.marker?.line_06_needed,
+      line: dev.move?.line,
+    }),
+  );
+  const published = await (async () => {
+    const deadline = Date.now() + 150_000;
+    while (Date.now() < deadline) {
+      const d = await devOf(port);
+      if (d.enrollment_07 === "published") return true;
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+    return false;
+  })();
+  record(
+    "enrollment key published on identity 1.5 within a devices round (pending note, then published)",
+    published,
+    `enrollment_07=${(await devOf(port)).enrollment_07}`,
+  );
 }
 
 async function createLeg() {
-  console.log('\n── Create-identity leg');
+  console.log("\n── Create-identity leg");
   const port = Number(process.env.VAULT_MATRIX_PORT || 0);
-  if (!port) { record('create leg skipped - set VAULT_MATRIX_PORT to a FRESH test instance', true); return; }
+  if (!port) {
+    record(
+      "create leg skipped - set VAULT_MATRIX_PORT to a FRESH test instance",
+      true,
+    );
+    return;
+  }
   const restorePort = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  const password = process.env.VAULT_MATRIX_PASSWORD || `Matrix-create-${randomHash().slice(0, 12)}!`;
+  const password =
+    process.env.VAULT_MATRIX_PASSWORD ||
+    `Matrix-create-${randomHash().slice(0, 12)}!`;
   const email = `matrix-create-${Date.now()}@example.com`;
 
-  const fresh = await vaultFetch(port, '/status');
-  record('fresh instance: no identity yet', fresh.status === 200 && fresh.data?.initialized === false, JSON.stringify(fresh.data));
-  const dev0 = await vaultFetch(port, '/dev/status');
-  if (dev0.status !== 200) { record('create leg skipped - instance is not a harness build (/dev/status 404)', true); return; }
-  if (fresh.data?.initialized !== false) { record('create leg skipped - instance already holds an identity', true); return; }
+  const fresh = await vaultFetch(port, "/status");
+  record(
+    "fresh instance: no identity yet",
+    fresh.status === 200 && fresh.data?.initialized === false,
+    JSON.stringify(fresh.data),
+  );
+  const dev0 = await vaultFetch(port, "/dev/status");
+  if (dev0.status !== 200) {
+    record(
+      "create leg skipped - instance is not a harness build (/dev/status 404)",
+      true,
+    );
+    return;
+  }
+  if (fresh.data?.initialized !== false) {
+    record("create leg skipped - instance already holds an identity", true);
+    return;
+  }
 
   const t0 = Date.now();
-  const created = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, email, display_name: 'Matrix Create' } });
-  record('create: registered with Flowsta + vault built (wizard path, headless)', created.status === 200 && !!created.data?.agent_pub_key && !!created.data?.phrase,
-    `${created.status} ${created.data?.error || ''} ${created.data?.description || ''} in ${Date.now() - t0} ms`);
+  const created = await vaultFetch(port, "/dev/setup-identity", {
+    method: "POST",
+    body: { api_url: API, password, email, display_name: "Matrix Create" },
+  });
+  record(
+    "create: registered with Flowsta + vault built (wizard path, headless)",
+    created.status === 200 &&
+      !!created.data?.agent_pub_key &&
+      !!created.data?.phrase,
+    `${created.status} ${created.data?.error || ""} ${created.data?.description || ""} in ${Date.now() - t0} ms`,
+  );
   if (created.status !== 200) return;
   const { agent_pub_key: agent, did, phrase } = created.data;
 
-  record('conductor ready after create', await waitConductorReady(port, 120));
+  record("conductor ready after create", await waitConductorReady(port, 120));
   await bornLineChecks(port);
-  const st = await vaultFetch(port, '/status');
-  record('/status: unlocked, initialized, the new agent key + DID, email held for Flowsta pages',
-    st.data?.unlocked === true && st.data?.initialized === true && st.data?.agent_pub_key === agent && st.data?.did === did && st.data?.web_email === email,
-    JSON.stringify({ agent: st.data?.agent_pub_key === agent, did: st.data?.did === did, email: st.data?.web_email }));
+  const st = await vaultFetch(port, "/status");
+  record(
+    "/status: unlocked, initialized, the new agent key + DID, email held for Flowsta pages",
+    st.data?.unlocked === true &&
+      st.data?.initialized === true &&
+      st.data?.agent_pub_key === agent &&
+      st.data?.did === did &&
+      st.data?.web_email === email,
+    JSON.stringify({
+      agent: st.data?.agent_pub_key === agent,
+      did: st.data?.did === did,
+      email: st.data?.web_email,
+    }),
+  );
 
   // Flowsta knows the key: a login challenge signed by this vault is accepted.
-  const chResp = await fetch(`${API}/auth/vault/challenge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_id: 'flowsta' }) }).catch(() => null);
+  const chResp = await fetch(`${API}/auth/vault/challenge`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_id: "flowsta" }),
+  }).catch(() => null);
   const ch = chResp ? await chResp.json().catch(() => ({})) : {};
   if (!ch.challenge) {
-    record(`Flowsta challenge unavailable (${chResp?.status || 'no response'}${chResp?.status === 429 ? ' - staging limiter; wait 15 min' : ''}) - the sign-in, reattach and confirm checks below cannot pass`, false, JSON.stringify(ch).slice(0, 120));
+    record(
+      `Flowsta challenge unavailable (${chResp?.status || "no response"}${chResp?.status === 429 ? " - staging limiter; wait 15 min" : ""}) - the sign-in, reattach and confirm checks below cannot pass`,
+      false,
+      JSON.stringify(ch).slice(0, 120),
+    );
   }
-  const signed = await vaultFetch(port, '/authenticate', { method: 'POST', body: { app_name: 'Flowsta', challenge: Buffer.from(ch.challenge || '').toString('base64'), reason: 'Sign in to Matrix' } });
-  const tok = await fetch(`${API}/auth/vault/token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ challenge: ch.challenge, agent_pub_key: agent, signature: signed.data?.signature }) }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => ({})) }));
-  record('Flowsta signs the new identity in (registration is real)', signed.status === 200 && tok.status === 200 && !!tok.data?.token,
-    `authenticate ${signed.status}, token ${tok.status} ${tok.data?.error || ''}`);
-  record('…and it is a device-hosted account', tok.data?.user?.hostingModel === 'device-hosted', `hostingModel=${tok.data?.user?.hostingModel}`);
+  const signed = await vaultFetch(port, "/authenticate", {
+    method: "POST",
+    body: {
+      app_name: "Flowsta",
+      challenge: Buffer.from(ch.challenge || "").toString("base64"),
+      reason: "Sign in to Matrix",
+    },
+  });
+  const tok = await fetch(`${API}/auth/vault/token`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      challenge: ch.challenge,
+      agent_pub_key: agent,
+      signature: signed.data?.signature,
+    }),
+  }).then(async (r) => ({
+    status: r.status,
+    data: await r.json().catch(() => ({})),
+  }));
+  record(
+    "Flowsta signs the new identity in (registration is real)",
+    signed.status === 200 && tok.status === 200 && !!tok.data?.token,
+    `authenticate ${signed.status}, token ${tok.status} ${tok.data?.error || ""}`,
+  );
+  record(
+    "…and it is a device-hosted account",
+    tok.data?.user?.hostingModel === "device-hosted",
+    `hostingModel=${tok.data?.user?.hostingModel}`,
+  );
 
-  const dev1 = await vaultFetch(port, '/dev/status');
-  record('activity log says the identity was created here', (dev1.data?.activity || []).includes('identity_created'), JSON.stringify(dev1.data?.activity || []));
+  const dev1 = await vaultFetch(port, "/dev/status");
+  record(
+    "activity log says the identity was created here",
+    (dev1.data?.activity || []).includes("identity_created"),
+    JSON.stringify(dev1.data?.activity || []),
+  );
 
   // Lock; the wrong password is refused; the right one unlocks and the conductor returns.
-  const locked = await vaultFetch(port, '/dev/lock', { method: 'POST' });
-  const stL = await vaultFetch(port, '/status');
-  record('lock: /status reports locked, identity still initialized', locked.status === 200 && stL.data?.unlocked === false && stL.data?.initialized === true);
-  const wrong = await vaultFetch(port, '/dev/unlock-with-password', { method: 'POST', body: { password: password + 'x' } });
-  record('wrong password refused', wrong.status !== 200 || wrong.data?.success !== true, `${wrong.status}`);
-  const right = await vaultFetch(port, '/dev/unlock-with-password', { method: 'POST', body: { password } });
-  record('right password unlocks the new vault', right.status === 200 && right.data?.success === true && (right.data?.agent_pub_key === agent || right.data?.already_unlocked), `${right.status} ${right.data?.error || ''}`);
-  record('conductor ready again after unlock', await waitConductorReady(port, 120));
+  const locked = await vaultFetch(port, "/dev/lock", { method: "POST" });
+  const stL = await vaultFetch(port, "/status");
+  record(
+    "lock: /status reports locked, identity still initialized",
+    locked.status === 200 &&
+      stL.data?.unlocked === false &&
+      stL.data?.initialized === true,
+  );
+  const wrong = await vaultFetch(port, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: password + "x" },
+  });
+  record(
+    "wrong password refused",
+    wrong.status !== 200 || wrong.data?.success !== true,
+    `${wrong.status}`,
+  );
+  const right = await vaultFetch(port, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password },
+  });
+  record(
+    "right password unlocks the new vault",
+    right.status === 200 &&
+      right.data?.success === true &&
+      (right.data?.agent_pub_key === agent || right.data?.already_unlocked),
+    `${right.status} ${right.data?.error || ""}`,
+  );
+  record(
+    "conductor ready again after unlock",
+    await waitConductorReady(port, 120),
+  );
   // Phase 2: the first unlock of a legacy layout moves the identity into
   // identities/<partition key>/ (relocate.rs). The harness reports the layout.
-  const devAfter = await vaultFetch(port, '/dev/status');
-  record('unlock moved the identity into its partition (layout: partitioned)', devAfter.data?.layout === 'partitioned',
-    `${devAfter.data?.layout} ${(devAfter.data?.identity_root || '').split('/').slice(-2).join('/')}`);
+  const devAfter = await vaultFetch(port, "/dev/status");
+  record(
+    "unlock moved the identity into its partition (layout: partitioned)",
+    devAfter.data?.layout === "partitioned",
+    `${devAfter.data?.layout} ${(devAfter.data?.identity_root || "").split("/").slice(-2).join("/")}`,
+  );
 
   // The password leg on an identity with only the 0.7 key store and db.key.
   PORT = port;
   await passwordLeg(password);
-  if (!restorePort) { record('restore twin skipped - set VAULT_MATRIX_RESTORE_PORT to a second FRESH instance', true); return; }
-  const fresh2 = await vaultFetch(restorePort, '/status');
-  if (fresh2.data?.initialized !== false) { record('restore twin skipped - second instance already holds an identity', true); return; }
+  if (!restorePort) {
+    record(
+      "restore twin skipped - set VAULT_MATRIX_RESTORE_PORT to a second FRESH instance",
+      true,
+    );
+    return;
+  }
+  const fresh2 = await vaultFetch(restorePort, "/status");
+  if (fresh2.data?.initialized !== false) {
+    record(
+      "restore twin skipped - second instance already holds an identity",
+      true,
+    );
+    return;
+  }
   const t1 = Date.now();
-  const restored = await vaultFetch(restorePort, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, phrase, restore: true } });
-  record('restore (offline path) from the same phrase on a second fresh instance', restored.status === 200 && restored.data?.restored === true,
-    `${restored.status} ${restored.data?.error || ''} in ${Date.now() - t1} ms`);
+  const restored = await vaultFetch(restorePort, "/dev/setup-identity", {
+    method: "POST",
+    body: { api_url: API, password, phrase, restore: true },
+  });
+  record(
+    "restore (offline path) from the same phrase on a second fresh instance",
+    restored.status === 200 && restored.data?.restored === true,
+    `${restored.status} ${restored.data?.error || ""} in ${Date.now() - t1} ms`,
+  );
   if (restored.status !== 200) return;
-  record('same agent key and DID as the created identity', restored.data?.agent_pub_key === agent && restored.data?.did === did,
-    `${(restored.data?.agent_pub_key || '').slice(0, 16)}… vs ${agent.slice(0, 16)}…`);
-  record('conductor ready after restore', await waitConductorReady(restorePort, 120));
-  const dev2 = await vaultFetch(restorePort, '/dev/status');
-  record('activity log says the identity was restored here', (dev2.data?.activity || []).includes('identity_restored'), JSON.stringify(dev2.data?.activity || []));
+  record(
+    "same agent key and DID as the created identity",
+    restored.data?.agent_pub_key === agent && restored.data?.did === did,
+    `${(restored.data?.agent_pub_key || "").slice(0, 16)}… vs ${agent.slice(0, 16)}…`,
+  );
+  record(
+    "conductor ready after restore",
+    await waitConductorReady(restorePort, 120),
+  );
+  const dev2 = await vaultFetch(restorePort, "/dev/status");
+  record(
+    "activity log says the identity was restored here",
+    (dev2.data?.activity || []).includes("identity_restored"),
+    JSON.stringify(dev2.data?.activity || []),
+  );
   // The account layer (display name, picture, username) reattaches from
   // Flowsta by itself once the vault is unlocked online. The EMAIL does not:
   // Flowsta holds only its hash, so a restored vault has none until the
   // person re-enters it on the Overview, where it is checked against the
   // hash. Both facts are asserted.
-  await vaultFetch(restorePort, '/dev/lock', { method: 'POST', body: {} });
-  await vaultFetch(restorePort, '/dev/unlock', { method: 'POST', body: {} });
+  await vaultFetch(restorePort, "/dev/lock", { method: "POST", body: {} });
+  await vaultFetch(restorePort, "/dev/unlock", { method: "POST", body: {} });
   // The reconcile is chained behind the post-unlock network checks, so it
   // can take a few minutes on staging - wait generously.
   // /status filters profile fields by the caller's granted scopes, so the
   // harness reads the config itself via /dev/identity.
-  const devIdentity = async () => (await vaultFetch(restorePort, '/dev/identity')).data || {};
-  const reattached = await (async () => { const deadline = Date.now() + 300_000; while (Date.now() < deadline) { const id = await devIdentity(); if (id.display_name === 'Matrix Create') return true; await new Promise((r) => setTimeout(r, 3000)); } return false; })();
+  const devIdentity = async () =>
+    (await vaultFetch(restorePort, "/dev/identity")).data || {};
+  const reattached = await (async () => {
+    const deadline = Date.now() + 300_000;
+    while (Date.now() < deadline) {
+      const id = await devIdentity();
+      if (id.display_name === "Matrix Create") return true;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    return false;
+  })();
   const idR = await devIdentity();
-  record('account layer reattached by itself after unlock: display name (and picture) are back', reattached && idR.profile_picture_len > 0, `display_name=${idR.display_name} picture_len=${idR.profile_picture_len}`);
-  record('the email is NOT back by itself (Flowsta holds only its hash) - the Overview asks for it', idR.web_email == null, `web_email=${idR.web_email}`);
+  record(
+    "account layer reattached by itself after unlock: display name (and picture) are back",
+    reattached && idR.profile_picture_len > 0,
+    `display_name=${idR.display_name} picture_len=${idR.profile_picture_len}`,
+  );
+  record(
+    "the email is NOT back by itself (Flowsta holds only its hash) - the Overview asks for it",
+    idR.web_email == null,
+    `web_email=${idR.web_email}`,
+  );
   // The Overview's step: re-enter the address; the server checks the hash.
-  const wrongEmail = await vaultFetch(restorePort, '/dev/confirm-email', { method: 'POST', body: { api_url: API, email: `wrong-${email}` } });
-  record('re-entering a WRONG email is refused (email_mismatch)', wrongEmail.status === 403 && wrongEmail.data?.error === 'email_mismatch', `${wrongEmail.status} ${wrongEmail.data?.error || ''}`);
-  const rightEmail = await vaultFetch(restorePort, '/dev/confirm-email', { method: 'POST', body: { api_url: API, email: email.toUpperCase() } });
+  const wrongEmail = await vaultFetch(restorePort, "/dev/confirm-email", {
+    method: "POST",
+    body: { api_url: API, email: `wrong-${email}` },
+  });
+  record(
+    "re-entering a WRONG email is refused (email_mismatch)",
+    wrongEmail.status === 403 && wrongEmail.data?.error === "email_mismatch",
+    `${wrongEmail.status} ${wrongEmail.data?.error || ""}`,
+  );
+  const rightEmail = await vaultFetch(restorePort, "/dev/confirm-email", {
+    method: "POST",
+    body: { api_url: API, email: email.toUpperCase() },
+  });
   const idE = await devIdentity();
-  const devE = await vaultFetch(restorePort, '/dev/status');
-  record('re-entering the registered email (any case) is confirmed and stored; activity says so',
-    rightEmail.status === 200 && idE.web_email === email && (devE.data?.activity || []).includes('email_added'),
-    `${rightEmail.status} web_email=${idE.web_email} activity=${JSON.stringify((devE.data?.activity || []).slice(0, 3))}`);
+  const devE = await vaultFetch(restorePort, "/dev/status");
+  record(
+    "re-entering the registered email (any case) is confirmed and stored; activity says so",
+    rightEmail.status === 200 &&
+      idE.web_email === email &&
+      (devE.data?.activity || []).includes("email_added"),
+    `${rightEmail.status} web_email=${idE.web_email} activity=${JSON.stringify((devE.data?.activity || []).slice(0, 3))}`,
+  );
 }
-
 
 // ───────────────────────── 1.5.0 switcher leg ─────────────────────────
 //
@@ -1154,267 +1925,730 @@ async function createLeg() {
 // per-identity link lists, the one-agent-one-identity refusal, GET
 // expected_identity, the claim nonce. A second fresh instance (optional)
 // proves claims never cross instances and runs reset -> restore -> email.
-const SWITCHER_CLIENT_ID = process.env.VAULT_MATRIX_APP_CLIENT_ID
-  || 'flowsta_app_2f0660aa9c7afdda85e8e8fc88e59cbcce79921cdecf9c81a2cbba8e34420a9b'; // staging fixture app
-const SWITCHER_APP_ORIGIN = 'https://switcher-matrix.example';
+const SWITCHER_CLIENT_ID =
+  process.env.VAULT_MATRIX_APP_CLIENT_ID ||
+  "flowsta_app_2f0660aa9c7afdda85e8e8fc88e59cbcce79921cdecf9c81a2cbba8e34420a9b"; // staging fixture app
+const SWITCHER_APP_ORIGIN = "https://switcher-matrix.example";
 function fakeAgentKey() {
   // 39 bytes: 0x84 0x20 0x24 prefix + 32 random + 4 - the Vault only needs it to decode.
-  const raw = Buffer.concat([Buffer.from([0x84, 0x20, 0x24]), crypto.randomBytes(36)]);
-  return 'u' + raw.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const raw = Buffer.concat([
+    Buffer.from([0x84, 0x20, 0x24]),
+    crypto.randomBytes(36),
+  ]);
+  return (
+    "u" +
+    raw
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "")
+  );
 }
 async function switcherLeg() {
-  console.log('\n── 1.5.0 switcher leg');
+  console.log("\n── 1.5.0 switcher leg");
   const port = Number(process.env.VAULT_MATRIX_PORT || 0);
-  if (!port) { record('switcher leg skipped - set VAULT_MATRIX_PORT to a FRESH test instance', true); return; }
+  if (!port) {
+    record(
+      "switcher leg skipped - set VAULT_MATRIX_PORT to a FRESH test instance",
+      true,
+    );
+    return;
+  }
   const port2 = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  const dev0 = await vaultFetch(port, '/dev/status');
-  if (dev0.status !== 200) { record('switcher leg skipped - not a harness build (/dev/status 404)', true); return; }
-  const fresh = await vaultFetch(port, '/status');
-  if (fresh.data?.initialized !== false) { record('switcher leg skipped - instance already holds an identity', true); return; }
+  const dev0 = await vaultFetch(port, "/dev/status");
+  if (dev0.status !== 200) {
+    record(
+      "switcher leg skipped - not a harness build (/dev/status 404)",
+      true,
+    );
+    return;
+  }
+  const fresh = await vaultFetch(port, "/status");
+  if (fresh.data?.initialized !== false) {
+    record("switcher leg skipped - instance already holds an identity", true);
+    return;
+  }
   const stamp = Date.now();
   const pwA = `Matrix-A-${randomHash().slice(0, 10)}!`;
   const pwB = `Matrix-B-${randomHash().slice(0, 10)}!`;
   const emailA = `matrix-sw-a-${stamp}@example.com`;
   const emailB = `matrix-sw-b-${stamp}@example.com`;
-  const ids = async (p = port) => (await vaultFetch(p, '/dev/identities')).data || {};
-  const status = async (p = port) => (await vaultFetch(p, '/status')).data || {};
-  const devStatus = async (p = port) => (await vaultFetch(p, '/dev/status')).data || {};
-  const link = async (agent, opts = {}) => vaultFetch(port, '/link-identity', {
-    method: 'POST', origin: SWITCHER_APP_ORIGIN,
-    body: { app_name: 'Matrix switcher app', client_id: SWITCHER_CLIENT_ID, app_agent_pub_key: agent, ...opts },
-  });
-  const linkStatus = async (agent, expected) => vaultFetch(port,
-    `/link-status?client_id=${encodeURIComponent(SWITCHER_CLIENT_ID)}&app_agent_pub_key=${encodeURIComponent(agent)}${expected ? `&expected_identity=${encodeURIComponent(expected)}` : ''}`,
-    { origin: SWITCHER_APP_ORIGIN });
+  const ids = async (p = port) =>
+    (await vaultFetch(p, "/dev/identities")).data || {};
+  const status = async (p = port) =>
+    (await vaultFetch(p, "/status")).data || {};
+  const devStatus = async (p = port) =>
+    (await vaultFetch(p, "/dev/status")).data || {};
+  const link = async (agent, opts = {}) =>
+    vaultFetch(port, "/link-identity", {
+      method: "POST",
+      origin: SWITCHER_APP_ORIGIN,
+      body: {
+        app_name: "Matrix switcher app",
+        client_id: SWITCHER_CLIENT_ID,
+        app_agent_pub_key: agent,
+        ...opts,
+      },
+    });
+  const linkStatus = async (agent, expected) =>
+    vaultFetch(
+      port,
+      `/link-status?client_id=${encodeURIComponent(SWITCHER_CLIENT_ID)}&app_agent_pub_key=${encodeURIComponent(agent)}${expected ? `&expected_identity=${encodeURIComponent(expected)}` : ""}`,
+      { origin: SWITCHER_APP_ORIGIN },
+    );
 
   // 1. A is created; born in its own partition; the status fields exist.
-  const a = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwA, email: emailA, display_name: 'Matrix A' } });
-  record('A created (registered with Flowsta, vault built)', a.status === 200 && !!a.data?.agent_pub_key, `${a.status} ${a.data?.error || ''} ${a.data?.description || ''}`);
+  const a = await vaultFetch(port, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: pwA,
+      email: emailA,
+      display_name: "Matrix A",
+    },
+  });
+  record(
+    "A created (registered with Flowsta, vault built)",
+    a.status === 200 && !!a.data?.agent_pub_key,
+    `${a.status} ${a.data?.error || ""} ${a.data?.description || ""}`,
+  );
   if (a.status !== 200) return;
-  const agentA = a.data.agent_pub_key; const phraseA = a.data.phrase;
-  record('conductor ready after A', await waitConductorReady(port, 120));
-  { const secs = await waitCellsReady(port, 300); record('cells ready after A is created (budget 300 s)', secs >= 0, `${secs} s`); }
+  const agentA = a.data.agent_pub_key;
+  const phraseA = a.data.phrase;
+  record("conductor ready after A", await waitConductorReady(port, 120));
+  {
+    const secs = await waitCellsReady(port, 300);
+    record(
+      "cells ready after A is created (budget 300 s)",
+      secs >= 0,
+      `${secs} s`,
+    );
+  }
   let st = await status();
   const e0 = Number(st.identity_epoch);
-  record('/status carries active_identity (= A), instance_id, identity_epoch, claims[]',
-    st.active_identity === agentA && typeof st.instance_id === 'string' && st.instance_id.length > 0 && Number.isInteger(e0) && Array.isArray(st.claims),
-    JSON.stringify({ active: st.active_identity === agentA, instance: !!st.instance_id, epoch: st.identity_epoch, claims: st.claims }));
+  record(
+    "/status carries active_identity (= A), instance_id, identity_epoch, claims[]",
+    st.active_identity === agentA &&
+      typeof st.instance_id === "string" &&
+      st.instance_id.length > 0 &&
+      Number.isInteger(e0) &&
+      Array.isArray(st.claims),
+    JSON.stringify({
+      active: st.active_identity === agentA,
+      instance: !!st.instance_id,
+      epoch: st.identity_epoch,
+      claims: st.claims,
+    }),
+  );
   const instanceId = st.instance_id;
   let l = await ids();
   const keyA = (l.identities || []).find((x) => x.active)?.key;
-  record('one identity on the device, A active, born partitioned (16-hex key, no legacy root)',
-    (l.identities || []).length === 1 && /^[0-9a-f]{16}$/.test(keyA || ''), JSON.stringify((l.identities || []).map((x) => [x.key, x.active])));
-  record('/dev/status layout: partitioned', (await devStatus()).layout === 'partitioned');
+  record(
+    "one identity on the device, A active, born partitioned (16-hex key, no legacy root)",
+    (l.identities || []).length === 1 && /^[0-9a-f]{16}$/.test(keyA || ""),
+    JSON.stringify((l.identities || []).map((x) => [x.key, x.active])),
+  );
+  record(
+    "/dev/status layout: partitioned",
+    (await devStatus()).layout === "partitioned",
+  );
 
   // An app linked under A alone, from its own origin (for the picker checks below).
-  const ONLY_A = 'https://only-a-matrix.example';
-  await vaultFetch(port, '/dev/devices', { method: 'POST', body: { op: 'connect', client_id: 'matrix_only_a', app_name: 'Matrix Only A', origin: ONLY_A, app_agent_pub_key: 'matrix-only-a-key' } });
+  const ONLY_A = "https://only-a-matrix.example";
+  await vaultFetch(port, "/dev/devices", {
+    method: "POST",
+    body: {
+      op: "connect",
+      client_id: "matrix_only_a",
+      app_name: "Matrix Only A",
+      origin: ONLY_A,
+      app_agent_pub_key: "matrix-only-a-key",
+    },
+  });
 
   // 2. One live vault: adding while UNLOCKED is refused.
-  const addUnlocked = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwB, email: emailB, display_name: 'Matrix B' } });
-  record('adding an identity while unlocked is refused (one live vault)', addUnlocked.status === 409 && addUnlocked.data?.error === 'already_set_up', `${addUnlocked.status} ${addUnlocked.data?.error}`);
+  const addUnlocked = await vaultFetch(port, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: pwB,
+      email: emailB,
+      display_name: "Matrix B",
+    },
+  });
+  record(
+    "adding an identity while unlocked is refused (one live vault)",
+    addUnlocked.status === 409 && addUnlocked.data?.error === "already_set_up",
+    `${addUnlocked.status} ${addUnlocked.data?.error}`,
+  );
 
   // 3. Lock, add B beside A.
-  await vaultFetch(port, '/dev/lock', { method: 'POST' });
+  await vaultFetch(port, "/dev/lock", { method: "POST" });
   st = await status();
-  record('locked: /status still names the identity it holds (active_identity = A while locked)', st.unlocked === false && st.active_identity === agentA, JSON.stringify({ unlocked: st.unlocked, active: st.active_identity === agentA }));
-  const b = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwB, email: emailB, display_name: 'Matrix B' } });
-  record('B added while locked (second partition, its own keys)', b.status === 200 && !!b.data?.agent_pub_key && b.data.agent_pub_key !== agentA, `${b.status} ${b.data?.error || ''} ${b.data?.description || ''}`);
+  record(
+    "locked: /status still names the identity it holds (active_identity = A while locked)",
+    st.unlocked === false && st.active_identity === agentA,
+    JSON.stringify({
+      unlocked: st.unlocked,
+      active: st.active_identity === agentA,
+    }),
+  );
+  const b = await vaultFetch(port, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: pwB,
+      email: emailB,
+      display_name: "Matrix B",
+    },
+  });
+  record(
+    "B added while locked (second partition, its own keys)",
+    b.status === 200 &&
+      !!b.data?.agent_pub_key &&
+      b.data.agent_pub_key !== agentA,
+    `${b.status} ${b.data?.error || ""} ${b.data?.description || ""}`,
+  );
   if (b.status !== 200) return;
-  const agentB = b.data.agent_pub_key; const phraseB = b.data.phrase;
-  record('conductor ready after B', await waitConductorReady(port, 120));
-  { const secs = await waitCellsReady(port, 300); record('cells ready after B is added (budget 300 s)', secs >= 0, `${secs} s`); }
+  const agentB = b.data.agent_pub_key;
+  const phraseB = b.data.phrase;
+  record("conductor ready after B", await waitConductorReady(port, 120));
+  {
+    const secs = await waitCellsReady(port, 300);
+    record(
+      "cells ready after B is added (budget 300 s)",
+      secs >= 0,
+      `${secs} s`,
+    );
+  }
   l = await ids();
   const keyB = (l.identities || []).find((x) => x.active)?.key;
-  record('two identities on the device, B active, both partitioned, labels carry the names',
-    (l.identities || []).length === 2 && keyB && keyB !== keyA && (l.identities || []).every((x) => /^[0-9a-f]{16}$/.test(x.key)) &&
-      (l.identities || []).some((x) => x.label?.display_name === 'Matrix A') && (l.identities || []).some((x) => x.label?.display_name === 'Matrix B'),
-    JSON.stringify((l.identities || []).map((x) => [x.key, x.active, x.label?.display_name])));
+  record(
+    "two identities on the device, B active, both partitioned, labels carry the names",
+    (l.identities || []).length === 2 &&
+      keyB &&
+      keyB !== keyA &&
+      (l.identities || []).every((x) => /^[0-9a-f]{16}$/.test(x.key)) &&
+      (l.identities || []).some((x) => x.label?.display_name === "Matrix A") &&
+      (l.identities || []).some((x) => x.label?.display_name === "Matrix B"),
+    JSON.stringify(
+      (l.identities || []).map((x) => [x.key, x.active, x.label?.display_name]),
+    ),
+  );
   st = await status();
-  record('/status: active_identity = B, epoch +1, same instance_id', st.active_identity === agentB && Number(st.identity_epoch) === e0 + 1 && st.instance_id === instanceId,
-    JSON.stringify({ active: st.active_identity === agentB, epoch: st.identity_epoch, want: e0 + 1, sameInstance: st.instance_id === instanceId }));
+  record(
+    "/status: active_identity = B, epoch +1, same instance_id",
+    st.active_identity === agentB &&
+      Number(st.identity_epoch) === e0 + 1 &&
+      st.instance_id === instanceId,
+    JSON.stringify({
+      active: st.active_identity === agentB,
+      epoch: st.identity_epoch,
+      want: e0 + 1,
+      sameInstance: st.instance_id === instanceId,
+    }),
+  );
 
   // 4. An app links its agent X under B.
-  const X = fakeAgentKey(); const Y = fakeAgentKey();
+  const X = fakeAgentKey();
+  const Y = fakeAgentKey();
   const lx = await link(X);
-  record('app agent X links under B', lx.status === 200 && lx.data?.vault_agent_pub_key === agentB, `${lx.status} ${lx.data?.error || ''} ${lx.data?.description || ''}`);
+  record(
+    "app agent X links under B",
+    lx.status === 200 && lx.data?.vault_agent_pub_key === agentB,
+    `${lx.status} ${lx.data?.error || ""} ${lx.data?.description || ""}`,
+  );
   const lsB = await linkStatus(X);
-  record('link-status: X is linked under B', lsB.status === 200 && (lsB.data?.linked === true || lsB.data?.state === 'linked'), `${lsB.status} ${JSON.stringify(lsB.data)}`);
+  record(
+    "link-status: X is linked under B",
+    lsB.status === 200 &&
+      (lsB.data?.linked === true || lsB.data?.state === "linked"),
+    `${lsB.status} ${JSON.stringify(lsB.data)}`,
+  );
   const lsWrong = await linkStatus(X, agentA);
-  record('GET link-status with expected_identity = A while B is active -> 409 identity_mismatch', lsWrong.status === 409 && lsWrong.data?.error === 'identity_mismatch', `${lsWrong.status} ${lsWrong.data?.error}`);
+  record(
+    "GET link-status with expected_identity = A while B is active -> 409 identity_mismatch",
+    lsWrong.status === 409 && lsWrong.data?.error === "identity_mismatch",
+    `${lsWrong.status} ${lsWrong.data?.error}`,
+  );
   const lsRight = await linkStatus(X, agentB);
-  record('GET link-status with expected_identity = B -> 200', lsRight.status === 200, `${lsRight.status}`);
+  record(
+    "GET link-status with expected_identity = B -> 200",
+    lsRight.status === 200,
+    `${lsRight.status}`,
+  );
 
   // An app linked under B alone, from its own origin (for the picker and
   // the erased-identity checks below).
-  const ONLY_B = 'https://only-b-matrix.example';
-  await vaultFetch(port, '/dev/devices', { method: 'POST', body: { op: 'connect', client_id: 'matrix_only_b', app_name: 'Matrix Only B', origin: ONLY_B, app_agent_pub_key: 'matrix-only-b-key' } });
+  const ONLY_B = "https://only-b-matrix.example";
+  await vaultFetch(port, "/dev/devices", {
+    method: "POST",
+    body: {
+      op: "connect",
+      client_id: "matrix_only_b",
+      app_name: "Matrix Only B",
+      origin: ONLY_B,
+      app_agent_pub_key: "matrix-only-b-key",
+    },
+  });
   // (origin null: a local program, no Origin header)
-  const guess = (origin, key) => vaultFetch(port, `/status?expected_identity=${encodeURIComponent(key)}`, { origin });
-  const sameAnswer = (x, y) => x.status === y.status && JSON.stringify({ ...x.data, instance_id: undefined }) === JSON.stringify({ ...y.data, instance_id: undefined });
+  const guess = (origin, key) =>
+    vaultFetch(port, `/status?expected_identity=${encodeURIComponent(key)}`, {
+      origin,
+    });
+  const sameAnswer = (x, y) =>
+    x.status === y.status &&
+    JSON.stringify({ ...x.data, instance_id: undefined }) ===
+      JSON.stringify({ ...y.data, instance_id: undefined });
 
   // 5. Switch to A the picker's way: lock, select, unlock with A's password.
-  const selUnlocked = await vaultFetch(port, '/dev/select-identity', { method: 'POST', body: { key: keyA } });
-  record('select while unlocked is refused', selUnlocked.status === 409, `${selUnlocked.status} ${selUnlocked.data?.description || ''}`);
-  await vaultFetch(port, '/dev/lock', { method: 'POST' });
-  const selA = await vaultFetch(port, '/dev/select-identity', { method: 'POST', body: { key: keyA } });
-  record('locked: select A', selA.status === 200 && selA.data?.selected?.key === keyA, `${selA.status} ${selA.data?.description || ''}`);
+  const selUnlocked = await vaultFetch(port, "/dev/select-identity", {
+    method: "POST",
+    body: { key: keyA },
+  });
+  record(
+    "select while unlocked is refused",
+    selUnlocked.status === 409,
+    `${selUnlocked.status} ${selUnlocked.data?.description || ""}`,
+  );
+  await vaultFetch(port, "/dev/lock", { method: "POST" });
+  const selA = await vaultFetch(port, "/dev/select-identity", {
+    method: "POST",
+    body: { key: keyA },
+  });
+  record(
+    "locked: select A",
+    selA.status === 200 && selA.data?.selected?.key === keyA,
+    `${selA.status} ${selA.data?.description || ""}`,
+  );
   // The picker state: A is selected and nothing is unlocked. Until A is
   // unlocked this Vault still holds B: /status and the identity check say
   // so alike. Who is entitled to an answer at entry is read from the folder
   // of the identity the request NAMES, not from the lists now loaded (A's).
   {
     const stPick = await status();
-    record('picker: A selected, not unlocked - /status says locked and still names B', stPick.unlocked === false && stPick.active_identity === agentB, JSON.stringify({ unlocked: stPick.unlocked, namesB: stPick.active_identity === agentB, namesA: stPick.active_identity === agentA }));
+    record(
+      "picker: A selected, not unlocked - /status says locked and still names B",
+      stPick.unlocked === false && stPick.active_identity === agentB,
+      JSON.stringify({
+        unlocked: stPick.unlocked,
+        namesB: stPick.active_identity === agentB,
+        namesA: stPick.active_identity === agentA,
+      }),
+    );
     const okB = await guess(null, agentB);
     const noA = await guess(null, agentA);
-    record('picker: the identity check agrees with /status (expecting B passes, expecting A is refused)', okB.status === 200 && noA.status === 409 && noA.data?.error === 'identity_mismatch', `${okB.status} ${noA.status} ${noA.data?.error}`);
+    record(
+      "picker: the identity check agrees with /status (expecting B passes, expecting A is refused)",
+      okB.status === 200 &&
+        noA.status === 409 &&
+        noA.data?.error === "identity_mismatch",
+      `${okB.status} ${noA.status} ${noA.data?.error}`,
+    );
     const appA = await guess(ONLY_A, agentA);
-    record('picker: an app linked under A, naming A, is told at once that this Vault holds another identity', appA.status === 409 && appA.data?.error === 'identity_mismatch', `${appA.status} ${appA.data?.error}`);
+    record(
+      "picker: an app linked under A, naming A, is told at once that this Vault holds another identity",
+      appA.status === 409 && appA.data?.error === "identity_mismatch",
+      `${appA.status} ${appA.data?.error}`,
+    );
     const appBnamesA = await guess(ONLY_B, agentA);
     const appBnamesNobody = await guess(ONLY_B, fakeAgentKey());
-    record('picker: an app with no history under A gets no early answer about A', appBnamesA.status === 200 && sameAnswer(appBnamesA, appBnamesNobody), `${appBnamesA.status} ${appBnamesNobody.status}`);
-    const strangerA = await guess('https://stranger.example', agentA);
-    const strangerB = await guess('https://stranger.example', agentB);
-    record('picker: a site with no history cannot tell which identity is held or selected', strangerA.status === 200 && sameAnswer(strangerA, strangerB) && !strangerA.data?.active_identity && !strangerA.data?.agent_pub_key, `${strangerA.status} ${strangerB.status}`);
+    record(
+      "picker: an app with no history under A gets no early answer about A",
+      appBnamesA.status === 200 && sameAnswer(appBnamesA, appBnamesNobody),
+      `${appBnamesA.status} ${appBnamesNobody.status}`,
+    );
+    const strangerA = await guess("https://stranger.example", agentA);
+    const strangerB = await guess("https://stranger.example", agentB);
+    record(
+      "picker: a site with no history cannot tell which identity is held or selected",
+      strangerA.status === 200 &&
+        sameAnswer(strangerA, strangerB) &&
+        !strangerA.data?.active_identity &&
+        !strangerA.data?.agent_pub_key,
+      `${strangerA.status} ${strangerB.status}`,
+    );
   }
-  const wrongPw = await vaultFetch(port, '/dev/unlock-with-password', { method: 'POST', body: { password: pwB } });
-  record("B's password does not open A", wrongPw.status !== 200 || wrongPw.data?.success !== true, `${wrongPw.status}`);
-  const unA = await vaultFetch(port, '/dev/unlock-with-password', { method: 'POST', body: { password: pwA } });
-  record("A's password opens A", unA.status === 200 && unA.data?.agent_pub_key === agentA, `${unA.status} ${unA.data?.error || ''}`);
-  record('conductor ready after switch to A', await waitConductorReady(port, 120));
-  { const secs = await waitCellsReady(port, 300); record('cells ready after the switch back to A (a returning identity) (budget 300 s)', secs >= 0, `${secs} s`); }
+  const wrongPw = await vaultFetch(port, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: pwB },
+  });
+  record(
+    "B's password does not open A",
+    wrongPw.status !== 200 || wrongPw.data?.success !== true,
+    `${wrongPw.status}`,
+  );
+  const unA = await vaultFetch(port, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: pwA },
+  });
+  record(
+    "A's password opens A",
+    unA.status === 200 && unA.data?.agent_pub_key === agentA,
+    `${unA.status} ${unA.data?.error || ""}`,
+  );
+  record(
+    "conductor ready after switch to A",
+    await waitConductorReady(port, 120),
+  );
+  {
+    const secs = await waitCellsReady(port, 300);
+    record(
+      "cells ready after the switch back to A (a returning identity) (budget 300 s)",
+      secs >= 0,
+      `${secs} s`,
+    );
+  }
   st = await status();
-  record('/status: active_identity = A, epoch +2', st.active_identity === agentA && Number(st.identity_epoch) === e0 + 2, JSON.stringify({ active: st.active_identity === agentA, epoch: st.identity_epoch }));
+  record(
+    "/status: active_identity = A, epoch +2",
+    st.active_identity === agentA && Number(st.identity_epoch) === e0 + 2,
+    JSON.stringify({
+      active: st.active_identity === agentA,
+      epoch: st.identity_epoch,
+    }),
+  );
   const dsA = await devStatus();
-  record('activity narrates the switch (identity_switched)', (dsA.activity || []).includes('identity_switched'), JSON.stringify((dsA.activity || []).slice(0, 4)));
+  record(
+    "activity narrates the switch (identity_switched)",
+    (dsA.activity || []).includes("identity_switched"),
+    JSON.stringify((dsA.activity || []).slice(0, 4)),
+  );
 
   // 6. One agent, one identity: X cannot link under A; Y can.
   const lxA = await link(X);
-  record('X asks to link under A -> 409 agent_linked_elsewhere, naming B', lxA.status === 409 && lxA.data?.error === 'agent_linked_elsewhere' && /Matrix B/.test(lxA.data?.description || ''), `${lxA.status} ${lxA.data?.error} ${lxA.data?.description || ''}`);
+  record(
+    "X asks to link under A -> 409 agent_linked_elsewhere, naming B",
+    lxA.status === 409 &&
+      lxA.data?.error === "agent_linked_elsewhere" &&
+      /Matrix B/.test(lxA.data?.description || ""),
+    `${lxA.status} ${lxA.data?.error} ${lxA.data?.description || ""}`,
+  );
   const lyA = await link(Y);
-  record('a different agent Y links under A (many agents to one identity is fine)', lyA.status === 200 && lyA.data?.vault_agent_pub_key === agentA, `${lyA.status} ${lyA.data?.error || ''}`);
+  record(
+    "a different agent Y links under A (many agents to one identity is fine)",
+    lyA.status === 200 && lyA.data?.vault_agent_pub_key === agentA,
+    `${lyA.status} ${lyA.data?.error || ""}`,
+  );
   const lsXA = await linkStatus(X);
-  record('link lists are per identity: X is not linked under A', lsXA.status === 200 && !(lsXA.data?.linked === true || lsXA.data?.state === 'linked'), `${lsXA.status} ${JSON.stringify(lsXA.data)}`);
+  record(
+    "link lists are per identity: X is not linked under A",
+    lsXA.status === 200 &&
+      !(lsXA.data?.linked === true || lsXA.data?.state === "linked"),
+    `${lsXA.status} ${JSON.stringify(lsXA.data)}`,
+  );
 
   {
     const told = await guess(ONLY_B, agentB);
-    record('an app linked under B, while A is unlocked and B is still on this device, is told at once', told.status === 409 && told.data?.error === 'identity_mismatch', `${told.status} ${told.data?.error}`);
+    record(
+      "an app linked under B, while A is unlocked and B is still on this device, is told at once",
+      told.status === 409 && told.data?.error === "identity_mismatch",
+      `${told.status} ${told.data?.error}`,
+    );
   }
 
   // 7. Back to B: the epoch keeps counting; B still holds X.
-  await vaultFetch(port, '/dev/lock', { method: 'POST' });
-  await vaultFetch(port, '/dev/select-identity', { method: 'POST', body: { key: keyB } });
-  const unB = await vaultFetch(port, '/dev/unlock-with-password', { method: 'POST', body: { password: pwB } });
-  record("B's password opens B again", unB.status === 200 && unB.data?.agent_pub_key === agentB, `${unB.status}`);
-  record('conductor ready after switch back to B', await waitConductorReady(port, 120));
-  { const secs = await waitCellsReady(port, 300); record('cells ready after the switch back to B (budget 300 s)', secs >= 0, `${secs} s`); }
+  await vaultFetch(port, "/dev/lock", { method: "POST" });
+  await vaultFetch(port, "/dev/select-identity", {
+    method: "POST",
+    body: { key: keyB },
+  });
+  const unB = await vaultFetch(port, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: pwB },
+  });
+  record(
+    "B's password opens B again",
+    unB.status === 200 && unB.data?.agent_pub_key === agentB,
+    `${unB.status}`,
+  );
+  record(
+    "conductor ready after switch back to B",
+    await waitConductorReady(port, 120),
+  );
+  {
+    const secs = await waitCellsReady(port, 300);
+    record(
+      "cells ready after the switch back to B (budget 300 s)",
+      secs >= 0,
+      `${secs} s`,
+    );
+  }
   st = await status();
-  record('/status: active_identity = B, epoch +3 (A->B->A->B counted, never equal to a past value)', st.active_identity === agentB && Number(st.identity_epoch) === e0 + 3, JSON.stringify({ epoch: st.identity_epoch, want: e0 + 3 }));
+  record(
+    "/status: active_identity = B, epoch +3 (A->B->A->B counted, never equal to a past value)",
+    st.active_identity === agentB && Number(st.identity_epoch) === e0 + 3,
+    JSON.stringify({ epoch: st.identity_epoch, want: e0 + 3 }),
+  );
   const lsXB = await linkStatus(X);
-  record('X is still linked under B', lsXB.status === 200 && (lsXB.data?.linked === true || lsXB.data?.state === 'linked'));
+  record(
+    "X is still linked under B",
+    lsXB.status === 200 &&
+      (lsXB.data?.linked === true || lsXB.data?.state === "linked"),
+  );
   const lsYB = await linkStatus(Y);
-  record('Y is not linked under B', lsYB.status === 200 && !(lsYB.data?.linked === true || lsYB.data?.state === 'linked'));
+  record(
+    "Y is not linked under B",
+    lsYB.status === 200 &&
+      !(lsYB.data?.linked === true || lsYB.data?.state === "linked"),
+  );
 
   // 8. Claims: this instance lists its nonce; junk is refused; another instance never lists it.
-  const nonce = crypto.randomBytes(16).toString('hex');
-  const cl = await vaultFetch(port, '/dev/claim', { method: 'POST', body: { url: `flowsta://claim/v1?nonce=${nonce}` } });
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const cl = await vaultFetch(port, "/dev/claim", {
+    method: "POST",
+    body: { url: `flowsta://claim/v1?nonce=${nonce}` },
+  });
   st = await status();
-  record('flowsta://claim/v1?nonce= is recorded and listed in /status.claims', cl.status === 200 && Array.isArray(st.claims) && st.claims.includes(nonce), `${cl.status} claims=${JSON.stringify(st.claims)}`);
-  const badClaim = await vaultFetch(port, '/dev/claim', { method: 'POST', body: { url: 'flowsta://claim/v1?nonce=zzzz' } });
-  const relayNotClaim = await vaultFetch(port, '/dev/claim', { method: 'POST', body: { url: 'flowsta://relay/v1?code=ABCD-EFGH' } });
-  record('a bad nonce and a relay URL are not claims', badClaim.status === 400 && relayNotClaim.status === 400, `${badClaim.status} ${relayNotClaim.status}`);
+  record(
+    "flowsta://claim/v1?nonce= is recorded and listed in /status.claims",
+    cl.status === 200 && Array.isArray(st.claims) && st.claims.includes(nonce),
+    `${cl.status} claims=${JSON.stringify(st.claims)}`,
+  );
+  const badClaim = await vaultFetch(port, "/dev/claim", {
+    method: "POST",
+    body: { url: "flowsta://claim/v1?nonce=zzzz" },
+  });
+  const relayNotClaim = await vaultFetch(port, "/dev/claim", {
+    method: "POST",
+    body: { url: "flowsta://relay/v1?code=ABCD-EFGH" },
+  });
+  record(
+    "a bad nonce and a relay URL are not claims",
+    badClaim.status === 400 && relayNotClaim.status === 400,
+    `${badClaim.status} ${relayNotClaim.status}`,
+  );
   if (port2) {
     const st2 = await status(port2);
-    record('the second instance never lists the first instance\'s nonce', Array.isArray(st2.claims) && !st2.claims.includes(nonce), JSON.stringify(st2.claims));
+    record(
+      "the second instance never lists the first instance's nonce",
+      Array.isArray(st2.claims) && !st2.claims.includes(nonce),
+      JSON.stringify(st2.claims),
+    );
   } else {
-    record('claims isolation across instances skipped - set VAULT_MATRIX_RESTORE_PORT', true);
+    record(
+      "claims isolation across instances skipped - set VAULT_MATRIX_RESTORE_PORT",
+      true,
+    );
   }
 
   // 8b. Two identities: removing the selected one selects the other (the
   // next launch lands on the picker, not an empty wizard); erasing the
   // device clears both.
-  await vaultFetch(port, '/dev/lock', { method: 'POST' });
-  const rm = await vaultFetch(port, '/dev/reset', { method: 'POST' });
+  await vaultFetch(port, "/dev/lock", { method: "POST" });
+  const rm = await vaultFetch(port, "/dev/reset", { method: "POST" });
   const afterRm = await ids();
   const stRm = await status();
-  record('remove the selected identity (B): one remains and A is selected, marker and all',
-    rm.status === 200 && rm.data?.remaining === 1 && (afterRm.identities || []).length === 1 && afterRm.identities?.[0]?.key === keyA && afterRm.identities?.[0]?.active === true && stRm.active_identity === agentA && stRm.initialized === true && stRm.unlocked === false,
-    `${rm.status} remaining=${rm.data?.remaining} ids=${JSON.stringify((afterRm.identities || []).map((x) => [x.key, x.active]))} active=${stRm.active_identity === agentA}`);
+  record(
+    "remove the selected identity (B): one remains and A is selected, marker and all",
+    rm.status === 200 &&
+      rm.data?.remaining === 1 &&
+      (afterRm.identities || []).length === 1 &&
+      afterRm.identities?.[0]?.key === keyA &&
+      afterRm.identities?.[0]?.active === true &&
+      stRm.active_identity === agentA &&
+      stRm.initialized === true &&
+      stRm.unlocked === false,
+    `${rm.status} remaining=${rm.data?.remaining} ids=${JSON.stringify((afterRm.identities || []).map((x) => [x.key, x.active]))} active=${stRm.active_identity === agentA}`,
+  );
   // B is erased from this device. The app that was linked under B alone
   // is a caller with no history now: its guess is not answered at entry
   // (the same answer as for a key nobody holds).
   {
     const erased = await guess(ONLY_B, agentB);
     const nobody = await guess(ONLY_B, fakeAgentKey());
-    record('erased identity: its app is no longer told at entry, and a right guess reads as a wrong one', erased.status === 200 && sameAnswer(erased, nobody), `${erased.status} ${nobody.status}`);
+    record(
+      "erased identity: its app is no longer told at entry, and a right guess reads as a wrong one",
+      erased.status === 200 && sameAnswer(erased, nobody),
+      `${erased.status} ${nobody.status}`,
+    );
   }
-  const unAgain = await vaultFetch(port, '/dev/unlock-with-password', { method: 'POST', body: { password: pwA } });
-  record("A's password opens the remaining identity", unAgain.status === 200 && unAgain.data?.agent_pub_key === agentA, `${unAgain.status}`);
+  const unAgain = await vaultFetch(port, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: pwA },
+  });
+  record(
+    "A's password opens the remaining identity",
+    unAgain.status === 200 && unAgain.data?.agent_pub_key === agentA,
+    `${unAgain.status}`,
+  );
   // And a request that needs consent is refused after it: the person
   // allows (the harness does), the Vault holds A, nothing is signed or stored.
   {
-    const challenge = Buffer.from(`matrix-erased:${randomHash().slice(0, 16)}`, 'utf8').toString('base64');
-    const signed = await vaultFetch(port, '/authenticate', { method: 'POST', origin: ONLY_B, body: { app_name: 'Matrix Only B', reason: 'erased identity', challenge, expected_identity: agentB } });
-    record('erased identity: a sign-in for it is refused after consent, nothing signed', signed.status === 409 && signed.data?.error === 'identity_mismatch' && !signed.data?.signature, `${signed.status} ${JSON.stringify(signed.data).slice(0, 140)}`);
+    const challenge = Buffer.from(
+      `matrix-erased:${randomHash().slice(0, 16)}`,
+      "utf8",
+    ).toString("base64");
+    const signed = await vaultFetch(port, "/authenticate", {
+      method: "POST",
+      origin: ONLY_B,
+      body: {
+        app_name: "Matrix Only B",
+        reason: "erased identity",
+        challenge,
+        expected_identity: agentB,
+      },
+    });
+    record(
+      "erased identity: a sign-in for it is refused after consent, nothing signed",
+      signed.status === 409 &&
+        signed.data?.error === "identity_mismatch" &&
+        !signed.data?.signature,
+      `${signed.status} ${JSON.stringify(signed.data).slice(0, 140)}`,
+    );
     const Z = fakeAgentKey();
-    const linkZ = await vaultFetch(port, '/link-identity', { method: 'POST', origin: ONLY_B, body: { app_name: 'Matrix Only B', client_id: SWITCHER_CLIENT_ID, app_agent_pub_key: Z, expected_identity: agentB } });
-    const storedZ = await vaultFetch(port, `/link-status?app_agent_pub_key=${encodeURIComponent(Z)}`, { origin: null });
-    record('erased identity: a link for it is refused after consent, nothing stored', linkZ.status === 409 && linkZ.data?.error === 'identity_mismatch' && !(storedZ.data?.linked === true || storedZ.data?.state === 'linked'), `${linkZ.status} ${linkZ.data?.error} stored=${JSON.stringify(storedZ.data).slice(0, 80)}`);
+    const linkZ = await vaultFetch(port, "/link-identity", {
+      method: "POST",
+      origin: ONLY_B,
+      body: {
+        app_name: "Matrix Only B",
+        client_id: SWITCHER_CLIENT_ID,
+        app_agent_pub_key: Z,
+        expected_identity: agentB,
+      },
+    });
+    const storedZ = await vaultFetch(
+      port,
+      `/link-status?app_agent_pub_key=${encodeURIComponent(Z)}`,
+      { origin: null },
+    );
+    record(
+      "erased identity: a link for it is refused after consent, nothing stored",
+      linkZ.status === 409 &&
+        linkZ.data?.error === "identity_mismatch" &&
+        !(storedZ.data?.linked === true || storedZ.data?.state === "linked"),
+      `${linkZ.status} ${linkZ.data?.error} stored=${JSON.stringify(storedZ.data).slice(0, 80)}`,
+    );
   }
   // The lock comes while the unlock's conductor is still starting: that
   // start stops, and the erase leaves nothing behind.
   const rootA = afterRm.identities?.[0]?.root;
-  await vaultFetch(port, '/dev/lock', { method: 'POST' });
-  const er = await vaultFetch(port, '/dev/erase-device', { method: 'POST' });
+  await vaultFetch(port, "/dev/lock", { method: "POST" });
+  const er = await vaultFetch(port, "/dev/erase-device", { method: "POST" });
   const afterEr = await ids();
   const stEr = await status();
-  record('erase everything: no identities on the device, /status reports none',
-    er.status === 200 && (afterEr.identities || []).length === 0 && stEr.initialized === false && !stEr.active_identity,
-    `${er.status} ids=${(afterEr.identities || []).length} initialized=${stEr.initialized}`);
+  record(
+    "erase everything: no identities on the device, /status reports none",
+    er.status === 200 &&
+      (afterEr.identities || []).length === 0 &&
+      stEr.initialized === false &&
+      !stEr.active_identity,
+    `${er.status} ids=${(afterEr.identities || []).length} initialized=${stEr.initialized}`,
+  );
   await new Promise((r) => setTimeout(r, 35_000));
   const devEr = await devStatus();
   const conductorEr = JSON.stringify(devEr.conductor);
-  record('35 s after the erase: no conductor came up, and A\'s folder is still gone',
-    devEr.conductor?.status === 'stopped' && !!rootA && !fs.existsSync(rootA),
-    `conductor=${conductorEr} folder=${rootA && fs.existsSync(rootA) ? 'back' : 'gone'}`);
+  record(
+    "35 s after the erase: no conductor came up, and A's folder is still gone",
+    devEr.conductor?.status === "stopped" && !!rootA && !fs.existsSync(rootA),
+    `conductor=${conductorEr} folder=${rootA && fs.existsSync(rootA) ? "back" : "gone"}`,
+  );
 
   // 9. Reset -> restore B -> the email is checked against B, not the identity that was there before.
-  if (!port2) { record('reset -> restore -> email leg skipped - set VAULT_MATRIX_RESTORE_PORT to a second FRESH instance', true); return; }
-  const fresh2 = await status(port2);
-  if (fresh2.initialized !== false) { record('reset -> restore -> email leg skipped - second instance already holds an identity', true); return; }
-  const emailC = `matrix-sw-c-${stamp}@example.com`;
-  const c = await vaultFetch(port2, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwA, email: emailC, display_name: 'Matrix C' } });
-  record('second instance: C created', c.status === 200 && !!c.data?.agent_pub_key, `${c.status} ${c.data?.error || ''}`);
-  if (c.status !== 200) return;
-  record('conductor ready after C', await waitConductorReady(port2, 120));
-  // Warm the grant cache under C (the 2026-09-28 bug: a token issued for C confirmed B's email against C).
-  await vaultFetch(port2, '/dev/confirm-email', { method: 'POST', body: { api_url: API, email: emailC } });
-  const rs = await vaultFetch(port2, '/dev/reset', { method: 'POST' });
-  const afterReset = await status(port2);
-  record('Reset Vault wipes the device: /status reports no identity', rs.status === 200 && afterReset.initialized === false, `${rs.status} ${JSON.stringify({ initialized: afterReset.initialized })}`);
-  const rb = await vaultFetch(port2, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwB, phrase: phraseB, restore: true } });
-  record('restore B from its phrase on the reset device', rb.status === 200 && rb.data?.agent_pub_key === agentB, `${rb.status} ${rb.data?.error || ''} ${rb.data?.description || ''}`);
-  if (rb.status !== 200) return;
-  record('conductor ready after restoring B', await waitConductorReady(port2, 120));
-  await vaultFetch(port2, '/dev/lock', { method: 'POST' });
-  await vaultFetch(port2, '/dev/unlock', { method: 'POST', body: {} });
-  const wrongC = await vaultFetch(port2, '/dev/confirm-email', { method: 'POST', body: { api_url: API, email: emailC } });
-  if (wrongC.status !== 403 && /rate_limited/.test(wrongC.data?.description || '')) {
-    record("email refusal check skipped - staging grant limiter (rate_limited); wait 15 min and rerun the leg to cover it", true, `${wrongC.status}`);
-  } else {
-    record("the previous identity's email is refused for B (grant follows the identity, not the device)", wrongC.status === 403 && wrongC.data?.error === 'email_mismatch', `${wrongC.status} ${wrongC.data?.error}`);
+  if (!port2) {
+    record(
+      "reset -> restore -> email leg skipped - set VAULT_MATRIX_RESTORE_PORT to a second FRESH instance",
+      true,
+    );
+    return;
   }
-  const rightB = await vaultFetch(port2, '/dev/confirm-email', { method: 'POST', body: { api_url: API, email: emailB.toUpperCase() } });
-  const idB = (await vaultFetch(port2, '/dev/identity')).data || {};
-  if (rightB.status !== 200 && /rate_limited/.test(rightB.data?.description || '')) {
+  const fresh2 = await status(port2);
+  if (fresh2.initialized !== false) {
+    record(
+      "reset -> restore -> email leg skipped - second instance already holds an identity",
+      true,
+    );
+    return;
+  }
+  const emailC = `matrix-sw-c-${stamp}@example.com`;
+  const c = await vaultFetch(port2, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: pwA,
+      email: emailC,
+      display_name: "Matrix C",
+    },
+  });
+  record(
+    "second instance: C created",
+    c.status === 200 && !!c.data?.agent_pub_key,
+    `${c.status} ${c.data?.error || ""}`,
+  );
+  if (c.status !== 200) return;
+  record("conductor ready after C", await waitConductorReady(port2, 120));
+  // Warm the grant cache under C (the 2026-09-28 bug: a token issued for C confirmed B's email against C).
+  await vaultFetch(port2, "/dev/confirm-email", {
+    method: "POST",
+    body: { api_url: API, email: emailC },
+  });
+  const rs = await vaultFetch(port2, "/dev/reset", { method: "POST" });
+  const afterReset = await status(port2);
+  record(
+    "Reset Vault wipes the device: /status reports no identity",
+    rs.status === 200 && afterReset.initialized === false,
+    `${rs.status} ${JSON.stringify({ initialized: afterReset.initialized })}`,
+  );
+  const rb = await vaultFetch(port2, "/dev/setup-identity", {
+    method: "POST",
+    body: { api_url: API, password: pwB, phrase: phraseB, restore: true },
+  });
+  record(
+    "restore B from its phrase on the reset device",
+    rb.status === 200 && rb.data?.agent_pub_key === agentB,
+    `${rb.status} ${rb.data?.error || ""} ${rb.data?.description || ""}`,
+  );
+  if (rb.status !== 200) return;
+  record(
+    "conductor ready after restoring B",
+    await waitConductorReady(port2, 120),
+  );
+  await vaultFetch(port2, "/dev/lock", { method: "POST" });
+  await vaultFetch(port2, "/dev/unlock", { method: "POST", body: {} });
+  const wrongC = await vaultFetch(port2, "/dev/confirm-email", {
+    method: "POST",
+    body: { api_url: API, email: emailC },
+  });
+  if (
+    wrongC.status !== 403 &&
+    /rate_limited/.test(wrongC.data?.description || "")
+  ) {
+    record(
+      "email refusal check skipped - staging grant limiter (rate_limited); wait 15 min and rerun the leg to cover it",
+      true,
+      `${wrongC.status}`,
+    );
+  } else {
+    record(
+      "the previous identity's email is refused for B (grant follows the identity, not the device)",
+      wrongC.status === 403 && wrongC.data?.error === "email_mismatch",
+      `${wrongC.status} ${wrongC.data?.error}`,
+    );
+  }
+  const rightB = await vaultFetch(port2, "/dev/confirm-email", {
+    method: "POST",
+    body: { api_url: API, email: emailB.toUpperCase() },
+  });
+  const idB = (await vaultFetch(port2, "/dev/identity")).data || {};
+  if (
+    rightB.status !== 200 &&
+    /rate_limited/.test(rightB.data?.description || "")
+  ) {
     // The staging API's vault-grant limiter, not the Vault: several matrix
     // runs from one address in an hour trip it. The refusal above already
     // proved the grant is bound to the identity; the accept case passed on
     // the first run of the day.
-    record("B's own email confirm skipped - staging grant limiter (rate_limited); wait 15 min and rerun the leg to cover it", true, `${rightB.status}`);
+    record(
+      "B's own email confirm skipped - staging grant limiter (rate_limited); wait 15 min and rerun the leg to cover it",
+      true,
+      `${rightB.status}`,
+    );
   } else {
-    record("B's own email is confirmed and stored on the restored device", rightB.status === 200 && idB.web_email === emailB, `${rightB.status} web_email=${idB.web_email}`);
+    record(
+      "B's own email is confirmed and stored on the restored device",
+      rightB.status === 200 && idB.web_email === emailB,
+      `${rightB.status} web_email=${idB.web_email}`,
+    );
   }
   void phraseA;
 }
@@ -1428,101 +2662,247 @@ async function switcherLeg() {
 // its record again, and a removed device that stays locked.
 
 async function devicesLeg() {
-  console.log('\n── Devices leg (one identity, two devices)');
+  console.log("\n── Devices leg (one identity, two devices)");
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) { record('devices leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT to two FRESH test instances', true); return; }
-  const op = async (port, body) => (await vaultFetch(port, '/dev/devices', { method: 'POST', body })).data || {};
+  if (!a || !b) {
+    record(
+      "devices leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT to two FRESH test instances",
+      true,
+    );
+    return;
+  }
+  const op = async (port, body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (fn, secs) => {
     const deadline = Date.now() + secs * 1000;
-    while (Date.now() < deadline) { if (await fn().catch(() => false)) return true; await sleep(2000); }
+    while (Date.now() < deadline) {
+      if (await fn().catch(() => false)) return true;
+      await sleep(2000);
+    }
     return false;
   };
   // Signing and reading signatures on a named instance.
   const signOn = async (port, fileHash) => {
-    const sub = await vaultFetch(port, '/sign-document', { method: 'POST', body: { ...signBody(fileHash), job: true } });
-    if (sub.status !== 200 || !sub.data?.job_id) return { stage: 'failed', error: `${sub.status} ${JSON.stringify(sub.data)}` };
+    const sub = await vaultFetch(port, "/sign-document", {
+      method: "POST",
+      body: { ...signBody(fileHash), job: true },
+    });
+    if (sub.status !== 200 || !sub.data?.job_id)
+      return {
+        stage: "failed",
+        error: `${sub.status} ${JSON.stringify(sub.data)}`,
+      };
     let last = {};
-    await until(async () => { last = (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {}; return last.stage === 'done' || last.stage === 'failed'; }, 300);
+    await until(async () => {
+      last =
+        (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {};
+      return last.stage === "done" || last.stage === "failed";
+    }, 300);
     return last;
   };
-  const sigsOn = async (port) => ((await vaultFetch(port, '/signatures')).data?.signatures) || [];
+  const sigsOn = async (port) =>
+    (await vaultFetch(port, "/signatures")).data?.signatures || [];
   const hashSignedOnA = randomHash();
   const hashSignedOnB = randomHash();
   const pwA = `Matrix-dev-a-${randomHash().slice(0, 10)}!`;
   const pwB = `Matrix-dev-b-${randomHash().slice(0, 10)}!`;
 
   for (const port of [a, b]) {
-    const st = await vaultFetch(port, '/status');
-    if (st.data?.initialized !== false) { record(`devices leg skipped - the instance on ${port} already holds an identity`, true); return; }
+    const st = await vaultFetch(port, "/status");
+    if (st.data?.initialized !== false) {
+      record(
+        `devices leg skipped - the instance on ${port} already holds an identity`,
+        true,
+      );
+      return;
+    }
   }
 
   // 1. A creates the identity.
-  const created = await vaultFetch(a, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwA, email: `matrix-devices-${Date.now()}@example.com`, display_name: 'Matrix Devices' } });
-  record('A: identity created', created.status === 200 && !!created.data?.phrase, `${created.status} ${created.data?.description || ''}`);
+  const created = await vaultFetch(a, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: pwA,
+      email: `matrix-devices-${Date.now()}@example.com`,
+      display_name: "Matrix Devices",
+    },
+  });
+  record(
+    "A: identity created",
+    created.status === 200 && !!created.data?.phrase,
+    `${created.status} ${created.data?.description || ""}`,
+  );
   if (created.status !== 200) return;
   const phrase = created.data.phrase;
-  record('A: its records answer', await until(async () => Array.isArray((await op(a, { op: 'list' })).devices), 240));
-  const standingA = await op(a, { op: 'standing' });
-  record('A: registered with the account, enrollment key in force from the start',
-    standingA.standing?.device === 'registered' && standingA.standing?.enrollment === 'in_force', JSON.stringify(standingA.standing));
-  const stA = await op(a, { op: 'status' });
-  record('A: the first device runs the identity key', stA.own_conductor_key === false && stA.joined_existing === false);
-  await op(a, { op: 'write', text: 'from A, before B' });
-  await op(a, { op: 'connect', client_id: 'matrix_app', app_name: 'Matrix App' });
-  await vaultFetch(a, '/dev/remember-origin', { method: 'POST', body: { origin: 'https://remembered.example' } });
-  await op(a, { op: 'backup', client_id: 'matrix_app', label: 'recovery', text: 'A recovery v1' });
-  const oldPicture = 'data:image/svg+xml;base64,PHN2Zy8+';
+  record(
+    "A: its records answer",
+    await until(
+      async () => Array.isArray((await op(a, { op: "list" })).devices),
+      240,
+    ),
+  );
+  const standingA = await op(a, { op: "standing" });
+  record(
+    "A: registered with the account, enrollment key in force from the start",
+    standingA.standing?.device === "registered" &&
+      standingA.standing?.enrollment === "in_force",
+    JSON.stringify(standingA.standing),
+  );
+  const stA = await op(a, { op: "status" });
+  record(
+    "A: the first device runs the identity key",
+    stA.own_conductor_key === false && stA.joined_existing === false,
+  );
+  await op(a, { op: "write", text: "from A, before B" });
+  await op(a, {
+    op: "connect",
+    client_id: "matrix_app",
+    app_name: "Matrix App",
+  });
+  await vaultFetch(a, "/dev/remember-origin", {
+    method: "POST",
+    body: { origin: "https://remembered.example" },
+  });
+  await op(a, {
+    op: "backup",
+    client_id: "matrix_app",
+    label: "recovery",
+    text: "A recovery v1",
+  });
+  const oldPicture = "data:image/svg+xml;base64,PHN2Zy8+";
   const signedA = await signOn(a, hashSignedOnA);
-  record('A: signs a file', signedA.stage === 'done' && !!signedA.result?.action_hash, JSON.stringify(signedA).slice(0, 200));
-  record('A: lists its signature', await until(async () => (await sigsOn(a)).some((x) => x.file_hash === hashSignedOnA), 60));
-  record('A: a round says what it holds', (await op(a, { op: 'round' })).round === 'done');
+  record(
+    "A: signs a file",
+    signedA.stage === "done" && !!signedA.result?.action_hash,
+    JSON.stringify(signedA).slice(0, 200),
+  );
+  record(
+    "A: lists its signature",
+    await until(
+      async () => (await sigsOn(a)).some((x) => x.file_hash === hashSignedOnA),
+      60,
+    ),
+  );
+  record(
+    "A: a round says what it holds",
+    (await op(a, { op: "round" })).round === "done",
+  );
   // After A's first round: a 1.6.1 A writes its own identicon in that round
   // when its list has not seen this record yet, and the newer version wins
   // (mixed leg, 10-27). Written now, this is the newest and has no device.
   // Both carry whole seconds: in the round's second they tie, and the hash
   // decides (gate 11-03), so the next second.
   await sleep(1100);
-  record('A: holds a picture record written before devices were named',!!(await op(a, { op: 'old-picture', picture: oldPicture })).action_hash);
+  record(
+    "A: holds a picture record written before devices were named",
+    !!(await op(a, { op: "old-picture", picture: oldPicture })).action_hash,
+  );
 
   // 2. B joins with a code. A cancelled code is refused at once.
-  const cancelled = (await op(b, { op: 'pair-begin', password: pwB })).code;
-  await op(b, { op: 'pair-cancel' });
-  const refused = await vaultFetch(a, '/dev/devices', { method: 'POST', body: { op: 'pair-claim', code: cancelled } });
-  record('a cancelled code is not found', refused.status === 400 && /code_not_found/.test(refused.data?.description || ''), JSON.stringify(refused.data));
-  const code = (await op(b, { op: 'pair-begin', password: pwB })).code;
-  record('B: shows a code in three groups', /^[A-Z]{4}-[A-Z]{4}-[A-Z]{4}$/.test(code || ''), code);
-  const claim = await op(a, { op: 'pair-claim', code: (code || '').toLowerCase().replace(/-/g, ' ') });
-  record('A: the typed code (lower case, spaces) names the new device', !!claim.intro?.install_id && !!claim.intro?.name, JSON.stringify(claim));
+  const cancelled = (await op(b, { op: "pair-begin", password: pwB })).code;
+  await op(b, { op: "pair-cancel" });
+  const refused = await vaultFetch(a, "/dev/devices", {
+    method: "POST",
+    body: { op: "pair-claim", code: cancelled },
+  });
+  record(
+    "a cancelled code is not found",
+    refused.status === 400 &&
+      /code_not_found/.test(refused.data?.description || ""),
+    JSON.stringify(refused.data),
+  );
+  const code = (await op(b, { op: "pair-begin", password: pwB })).code;
+  record(
+    "B: shows a code in three groups",
+    /^[A-Z]{4}-[A-Z]{4}-[A-Z]{4}$/.test(code || ""),
+    code,
+  );
+  const claim = await op(a, {
+    op: "pair-claim",
+    code: (code || "").toLowerCase().replace(/-/g, " "),
+  });
+  record(
+    "A: the typed code (lower case, spaces) names the new device",
+    !!claim.intro?.install_id && !!claim.intro?.name,
+    JSON.stringify(claim),
+  );
   // While B starts, commands that find its conductor down ask for it to be
   // started too. One start wins; what follows a start still happens.
   let hammering = true;
-  const hammer = (async () => { while (hammering) { await op(b, { op: 'watchdog' }).catch(() => {}); await sleep(150); } })();
-  record('A: approves', (await op(a, { op: 'pair-approve' })).approved === true);
-  record('B: holds the identity', await until(async () => (await op(b, { op: 'status' })).unlocked === true, 60));
+  const hammer = (async () => {
+    while (hammering) {
+      await op(b, { op: "watchdog" }).catch(() => {});
+      await sleep(150);
+    }
+  })();
+  record(
+    "A: approves",
+    (await op(a, { op: "pair-approve" })).approved === true,
+  );
+  record(
+    "B: holds the identity",
+    await until(
+      async () => (await op(b, { op: "status" })).unlocked === true,
+      60,
+    ),
+  );
   // The Overview's "Your private data is on its way" card follows this
   // flag alone (10-27: it stayed for good when it also waited on the
   // email). The joining device is being set up from the moment it holds
   // the identity; the first device never is.
-  const setupOf = async (port) => (await vaultFetch(port, '/dev/status')).data?.setup || {};
-  record('B: reads as being set up from the moment it joins (the card shows)', (await setupOf(b)).pending === true, JSON.stringify(await setupOf(b)));
+  const setupOf = async (port) =>
+    (await vaultFetch(port, "/dev/status")).data?.setup || {};
+  record(
+    "B: reads as being set up from the moment it joins (the card shows)",
+    (await setupOf(b)).pending === true,
+    JSON.stringify(await setupOf(b)),
+  );
   // A 1.6.1 first device has no `setup` field: never true is the rule.
-  record('A: the first device never reads as being set up (no card)', (await setupOf(a)).pending !== true && (await setupOf(a)).joined !== true, JSON.stringify(await setupOf(a)));
-  record('B: its conductor comes up once, under competing starts', await until(async () => (await op(b, { op: 'status' })).conductor?.status === 'ready', 180));
+  record(
+    "A: the first device never reads as being set up (no card)",
+    (await setupOf(a)).pending !== true && (await setupOf(a)).joined !== true,
+    JSON.stringify(await setupOf(a)),
+  );
+  record(
+    "B: its conductor comes up once, under competing starts",
+    await until(
+      async () => (await op(b, { op: "status" })).conductor?.status === "ready",
+      180,
+    ),
+  );
   await sleep(5000);
   hammering = false;
   await hammer;
-  record('B: the conductor is still the one that started', (await op(b, { op: 'status' })).conductor?.status === 'ready');
-  const stB = await op(b, { op: 'status' });
-  record('B: same identity, its own conductor key, joined', stB.agent_pub_key === stA.agent_pub_key && stB.own_conductor_key === true && stB.joined_existing === true, JSON.stringify(stB));
-  record('B: registered with the account (approved by A)', await until(async () => (await op(b, { op: 'standing' })).standing?.device === 'registered', 90));
+  record(
+    "B: the conductor is still the one that started",
+    (await op(b, { op: "status" })).conductor?.status === "ready",
+  );
+  const stB = await op(b, { op: "status" });
+  record(
+    "B: same identity, its own conductor key, joined",
+    stB.agent_pub_key === stA.agent_pub_key &&
+      stB.own_conductor_key === true &&
+      stB.joined_existing === true,
+    JSON.stringify(stB),
+  );
+  record(
+    "B: registered with the account (approved by A)",
+    await until(
+      async () =>
+        (await op(b, { op: "standing" })).standing?.device === "registered",
+      90,
+    ),
+  );
   // 1.7.0 lines on a pair. Both on 1.7.0 (born here): 0.7 only on both, A's
   // enrollment key published. Mixed (VAULT_MATRIX_MIXED=1, A on 1.6.1): B
   // runs both lines - it moved its own records to 0.7 and keeps 0.6 while
   // its sibling is on it.
   {
-    const mixed = process.env.VAULT_MATRIX_MIXED === '1';
+    const mixed = process.env.VAULT_MATRIX_MIXED === "1";
     const linesB = await linesOf(b);
     const devB = await devOf(b);
     if (mixed) {
@@ -1531,268 +2911,901 @@ async function devicesLeg() {
       // minutes after the unlock while its records might still arrive on
       // 0.7, then attach it (~6 min: the hold, the next round, ~20 s for the
       // 0.6 start), then the carry each round. The attach writes the marker.
-      const both = await until(async () => (await linesOf(b))['holochain-0.6'] === 'serving' && (await linesOf(b))['holochain-0.7'] === 'serving', 480);
-      record('mixed: B (1.7.0) attaches the 0.6 line and serves BOTH beside a 1.6.1 sibling', both, JSON.stringify(await linesOf(b)));
-      await until(async () => (await devOf(b)).move?.marker?.line_06_needed === true, 30);
+      const both = await until(
+        async () =>
+          (await linesOf(b))["holochain-0.6"] === "serving" &&
+          (await linesOf(b))["holochain-0.7"] === "serving",
+        480,
+      );
+      record(
+        "mixed: B (1.7.0) attaches the 0.6 line and serves BOTH beside a 1.6.1 sibling",
+        both,
+        JSON.stringify(await linesOf(b)),
+      );
+      await until(
+        async () => (await devOf(b)).move?.marker?.line_06_needed === true,
+        30,
+      );
       const mB = (await devOf(b)).move || {};
-      record('mixed: B runs on 0.7 (restored there) and its marker says the 0.6 line is needed', mB.moved === true && mB.marker?.line_06_needed === true, JSON.stringify(mB.marker || null));
-      record("mixed: a carry pass ran on B (A's records reach 0.7 through B's 0.6 line)", await until(async () => ((await devOf(b)).move?.last_pass?.private_06 || 0) > 0, 240), JSON.stringify((await devOf(b)).move?.last_pass || null).slice(0, 200));
+      record(
+        "mixed: B runs on 0.7 (restored there) and its marker says the 0.6 line is needed",
+        mB.moved === true && mB.marker?.line_06_needed === true,
+        JSON.stringify(mB.marker || null),
+      );
+      record(
+        "mixed: a carry pass ran on B (A's records reach 0.7 through B's 0.6 line)",
+        await until(
+          async () => ((await devOf(b)).move?.last_pass?.private_06 || 0) > 0,
+          240,
+        ),
+        JSON.stringify((await devOf(b)).move?.last_pass || null).slice(0, 200),
+      );
       void linesB;
     } else {
       const linesA = await linesOf(a);
-      record('both on 1.7.0: 0.7 serving and 0.6 off on A and B', linesA['holochain-0.7'] === 'serving' && linesA['holochain-0.6'] === 'off' && linesB['holochain-0.7'] === 'serving' && linesB['holochain-0.6'] === 'off', JSON.stringify({ a: linesA, b: linesB }));
+      record(
+        "both on 1.7.0: 0.7 serving and 0.6 off on A and B",
+        linesA["holochain-0.7"] === "serving" &&
+          linesA["holochain-0.6"] === "off" &&
+          linesB["holochain-0.7"] === "serving" &&
+          linesB["holochain-0.6"] === "off",
+        JSON.stringify({ a: linesA, b: linesB }),
+      );
       const devA = await devOf(a);
-      record('markers: A born here, B joined (restored) - neither needs a 0.6 line', devA.move?.marker?.born === true && devB.move?.marker?.born === false && devB.move?.marker?.restored === true && devA.move?.marker?.line_06_needed === false && devB.move?.marker?.line_06_needed === false, JSON.stringify({ a: devA.move?.marker, b: devB.move?.marker }));
-      record("A's enrollment key published on the identity network it writes on (1.6 for an identity made on this version)", await until(async () => (await devOf(a)).enrollment_07 === 'published', 480), `enrollment_07=${(await devOf(a)).enrollment_07}`);
+      record(
+        "markers: A born here, B joined (restored) - neither needs a 0.6 line",
+        devA.move?.marker?.born === true &&
+          devB.move?.marker?.born === false &&
+          devB.move?.marker?.restored === true &&
+          devA.move?.marker?.line_06_needed === false &&
+          devB.move?.marker?.line_06_needed === false,
+        JSON.stringify({ a: devA.move?.marker, b: devB.move?.marker }),
+      );
+      record(
+        "A's enrollment key published on the identity network it writes on (1.6 for an identity made on this version)",
+        await until(
+          async () => (await devOf(a)).enrollment_07 === "published",
+          480,
+        ),
+        `enrollment_07=${(await devOf(a)).enrollment_07}`,
+      );
     }
   }
   const installB = stB.install_id;
 
   // 3. Records, devices, connections, backups reach B.
-  record("B: A's record arrives", await until(async () => ((await op(b, { op: 'notes' })).notes || []).some((n) => n.text === 'from A, before B'), 240));
+  record(
+    "B: A's record arrives",
+    await until(
+      async () =>
+        ((await op(b, { op: "notes" })).notes || []).some(
+          (n) => n.text === "from A, before B",
+        ),
+      240,
+    ),
+  );
   // Real records only: a joined device lists itself as "being set up" before its own record exists.
-  const written = async (x) => ((await op(x, { op: 'list' })).devices || []).filter((d) => d.state !== 'this_device_setting_up').length;
-  if (process.env.VAULT_MATRIX_MIXED === '1') {
+  const written = async (x) =>
+    ((await op(x, { op: "list" })).devices || []).filter(
+      (d) => d.state !== "this_device_setting_up",
+    ).length;
+  if (process.env.VAULT_MATRIX_MIXED === "1") {
     // B's device record goes to the 0.6 line too while that line runs, so A
     // (1.6.1) lists B as a device needing the update; private records and
     // signatures flow 0.6 → 0.7 only.
-    record("mixed: both list two devices (B's record reaches A through the 0.6 line)", await until(async () => (await written(a)) === 2 && (await written(b)) === 2, 360), `A ${await written(a)}, B ${await written(b)}`);
+    record(
+      "mixed: both list two devices (B's record reaches A through the 0.6 line)",
+      await until(
+        async () => (await written(a)) === 2 && (await written(b)) === 2,
+        360,
+      ),
+      `A ${await written(a)}, B ${await written(b)}`,
+    );
   } else {
-    record('both list two devices', await until(async () => (await written(a)) === 2 && (await written(b)) === 2, 180));
+    record(
+      "both list two devices",
+      await until(
+        async () => (await written(a)) === 2 && (await written(b)) === 2,
+        180,
+      ),
+    );
   }
   // Its round says it has everything (records matched, or the profile seen,
   // or - with no sibling heard - ten minutes): the card leaves.
-  record('B: stops reading as being set up once its round has everything (the card leaves)', await until(async () => (await setupOf(b)).pending === false, process.env.VAULT_MATRIX_MIXED === '1' ? 600 : 300), JSON.stringify(await setupOf(b)));
-  record('B: lists itself without being asked to run a round', ((await op(b, { op: 'list' })).devices || []).some((d) => d.state === 'this_device'));
+  record(
+    "B: stops reading as being set up once its round has everything (the card leaves)",
+    await until(
+      async () => (await setupOf(b)).pending === false,
+      process.env.VAULT_MATRIX_MIXED === "1" ? 600 : 300,
+    ),
+    JSON.stringify(await setupOf(b)),
+  );
+  record(
+    "B: lists itself without being asked to run a round",
+    ((await op(b, { op: "list" })).devices || []).some(
+      (d) => d.state === "this_device",
+    ),
+  );
   // Signatures belong to the identity: made on either device, listed on both.
-  record("B: lists the signature made on A before it joined", await until(async () => (await sigsOn(b)).some((x) => x.file_hash === hashSignedOnA), 300));
+  record(
+    "B: lists the signature made on A before it joined",
+    await until(
+      async () => (await sigsOn(b)).some((x) => x.file_hash === hashSignedOnA),
+      300,
+    ),
+  );
   const signedB = await signOn(b, hashSignedOnB);
-  record('B: the added device signs a file', signedB.stage === 'done' && !!signedB.result?.action_hash, JSON.stringify(signedB).slice(0, 200));
-  record('B: lists both signatures', await until(async () => { const l = await sigsOn(b); return l.some((x) => x.file_hash === hashSignedOnA) && l.some((x) => x.file_hash === hashSignedOnB); }, 120));
+  record(
+    "B: the added device signs a file",
+    signedB.stage === "done" && !!signedB.result?.action_hash,
+    JSON.stringify(signedB).slice(0, 200),
+  );
+  record(
+    "B: lists both signatures",
+    await until(async () => {
+      const l = await sigsOn(b);
+      return (
+        l.some((x) => x.file_hash === hashSignedOnA) &&
+        l.some((x) => x.file_hash === hashSignedOnB)
+      );
+    }, 120),
+  );
   // One row per original on the list apps read: a carried record appears
   // once however many devices carried it (Team Flowsta, beta13: three).
-  const oneRowPerOriginal = (l) => { const seen = new Set(); return l.every((x) => !x.original_action_hash || (!seen.has(x.original_action_hash) && seen.add(x.original_action_hash))); };
-  record('B: no two rows name the same original', oneRowPerOriginal(await sigsOn(b)), JSON.stringify((await sigsOn(b)).map((x) => [x.action_hash?.slice(0, 8), x.original_action_hash?.slice(0, 8) || null])));
+  const oneRowPerOriginal = (l) => {
+    const seen = new Set();
+    return l.every(
+      (x) =>
+        !x.original_action_hash ||
+        (!seen.has(x.original_action_hash) && seen.add(x.original_action_hash)),
+    );
+  };
+  record(
+    "B: no two rows name the same original",
+    oneRowPerOriginal(await sigsOn(b)),
+    JSON.stringify(
+      (await sigsOn(b)).map((x) => [
+        x.action_hash?.slice(0, 8),
+        x.original_action_hash?.slice(0, 8) || null,
+      ]),
+    ),
+  );
   // An older sibling on the 0.7 line (VAULT_MATRIX_OLD_A) holds signing
   // v1.5 only; B writes to v1.6, so A lists B's signature after it updates.
-  const oldA = process.env.VAULT_MATRIX_OLD_A === '1';
-  if (process.env.VAULT_MATRIX_MIXED === '1') record("mixed: A (1.6.1) does not see B's 0.7 signature until it updates - by design", true);
-  else if (oldA) record("older sibling: A (signing v1.5 only) does not list B's v1.6 signature until it updates - by design", true);
-  else record('A: lists the signature made on B', await until(async () => (await sigsOn(a)).some((x) => x.file_hash === hashSignedOnB), 300));
-  const countA = (await sigsOn(a)).length, countB = (await sigsOn(b)).length;
-  if (process.env.VAULT_MATRIX_MIXED === '1') record("mixed: B lists both signatures, A (1.6.1) its own only", countA === 1 && countB === 2, `A ${countA}, B ${countB}`);
-  else if (oldA) record("older sibling: B lists both signatures, A its own only", countA === 1 && countB === 2, `A ${countA}, B ${countB}`);
-  else record("both list the identity's two signatures and nothing else", countA === 2 && countB === 2, `A ${countA}, B ${countB}`);
-  await op(b, { op: 'round' });
-  const connB = await op(b, { op: 'connections' });
-  record('B: the picture written before devices were named arrives', await until(async () => { await op(b, { op: 'round' }); return (await op(b, { op: 'status' })).profile_picture === oldPicture; }, 120));
-  record('B: the remembered site carried over; the app is NOT connected here', (connB.sites || []).includes('https://remembered.example') && !(connB.apps || []).includes('matrix_app'), JSON.stringify(connB));
-  record('B: knows the app is used on A, so a link here says so', (connB.elsewhere || []).includes('matrix_app'), JSON.stringify(connB.elsewhere));
-  const heldB = await until(async () => { await op(b, { op: 'round' }); return ((await op(b, { op: 'backups', client_id: 'matrix_app' })).held || []).some((h) => h.from && h.opens_as === 'A recovery v1'); }, process.env.VAULT_MATRIX_MIXED === '1' ? 360 : 120);
+  const oldA = process.env.VAULT_MATRIX_OLD_A === "1";
+  if (process.env.VAULT_MATRIX_MIXED === "1")
+    record(
+      "mixed: A (1.6.1) does not see B's 0.7 signature until it updates - by design",
+      true,
+    );
+  else if (oldA)
+    record(
+      "older sibling: A (signing v1.5 only) does not list B's v1.6 signature until it updates - by design",
+      true,
+    );
+  else
+    record(
+      "A: lists the signature made on B",
+      await until(
+        async () =>
+          (await sigsOn(a)).some((x) => x.file_hash === hashSignedOnB),
+        300,
+      ),
+    );
+  const countA = (await sigsOn(a)).length,
+    countB = (await sigsOn(b)).length;
+  if (process.env.VAULT_MATRIX_MIXED === "1")
+    record(
+      "mixed: B lists both signatures, A (1.6.1) its own only",
+      countA === 1 && countB === 2,
+      `A ${countA}, B ${countB}`,
+    );
+  else if (oldA)
+    record(
+      "older sibling: B lists both signatures, A its own only",
+      countA === 1 && countB === 2,
+      `A ${countA}, B ${countB}`,
+    );
+  else
+    record(
+      "both list the identity's two signatures and nothing else",
+      countA === 2 && countB === 2,
+      `A ${countA}, B ${countB}`,
+    );
+  await op(b, { op: "round" });
+  const connB = await op(b, { op: "connections" });
+  record(
+    "B: the picture written before devices were named arrives",
+    await until(async () => {
+      await op(b, { op: "round" });
+      return (await op(b, { op: "status" })).profile_picture === oldPicture;
+    }, 120),
+  );
+  record(
+    "B: the remembered site carried over; the app is NOT connected here",
+    (connB.sites || []).includes("https://remembered.example") &&
+      !(connB.apps || []).includes("matrix_app"),
+    JSON.stringify(connB),
+  );
+  record(
+    "B: knows the app is used on A, so a link here says so",
+    (connB.elsewhere || []).includes("matrix_app"),
+    JSON.stringify(connB.elsewhere),
+  );
+  const heldB = await until(
+    async () => {
+      await op(b, { op: "round" });
+      return (
+        (await op(b, { op: "backups", client_id: "matrix_app" })).held || []
+      ).some((h) => h.from && h.opens_as === "A recovery v1");
+    },
+    process.env.VAULT_MATRIX_MIXED === "1" ? 360 : 120,
+  );
   record("B: holds and opens a copy of A's app backup", heldB);
   // 3b. 1.6.1: an app secret is the SAME on both devices of the identity
   // (through the real route, from a linked origin), and a named device's
   // backup copy can be read as such.
-  const APP_ORIGIN_MD = 'https://matrix-app.example';
-  await op(a, { op: 'connect', client_id: 'matrix_app', app_name: 'Matrix App', origin: APP_ORIGIN_MD });
-  await op(b, { op: 'connect', client_id: 'matrix_app', app_name: 'Matrix App', origin: APP_ORIGIN_MD });
-  const secretOn = (port, label, origin = APP_ORIGIN_MD) => vaultFetch(port, '/app-secret', { method: 'POST', body: { label }, origin });
-  const sA = await secretOn(a, 'network');
-  const sB = await secretOn(b, 'network');
-  record('A: derives an app secret for a linked app', sA.status === 200 && /^[0-9a-f]{64}$/.test(sA.data?.secret_hex || ''), JSON.stringify(sA.data));
-  record('B: derives the SAME secret for the same app and label', sB.status === 200 && sB.data?.secret_hex === sA.data?.secret_hex, `${sB.status}`);
-  record('another label is another secret', (await secretOn(a, 'data')).data?.secret_hex !== sA.data?.secret_hex);
-  record('an unlinked origin gets no secret', (await secretOn(a, 'network', 'https://evil.example')).status === 403);
-  record('a bad label is refused', (await secretOn(a, 'has space')).status === 400);
+  const APP_ORIGIN_MD = "https://matrix-app.example";
+  await op(a, {
+    op: "connect",
+    client_id: "matrix_app",
+    app_name: "Matrix App",
+    origin: APP_ORIGIN_MD,
+  });
+  await op(b, {
+    op: "connect",
+    client_id: "matrix_app",
+    app_name: "Matrix App",
+    origin: APP_ORIGIN_MD,
+  });
+  const secretOn = (port, label, origin = APP_ORIGIN_MD) =>
+    vaultFetch(port, "/app-secret", {
+      method: "POST",
+      body: { label },
+      origin,
+    });
+  const sA = await secretOn(a, "network");
+  const sB = await secretOn(b, "network");
+  record(
+    "A: derives an app secret for a linked app",
+    sA.status === 200 && /^[0-9a-f]{64}$/.test(sA.data?.secret_hex || ""),
+    JSON.stringify(sA.data),
+  );
+  record(
+    "B: derives the SAME secret for the same app and label",
+    sB.status === 200 && sB.data?.secret_hex === sA.data?.secret_hex,
+    `${sB.status}`,
+  );
+  record(
+    "another label is another secret",
+    (await secretOn(a, "data")).data?.secret_hex !== sA.data?.secret_hex,
+  );
+  record(
+    "an unlinked origin gets no secret",
+    (await secretOn(a, "network", "https://evil.example")).status === 403,
+  );
+  record(
+    "a bad label is refused",
+    (await secretOn(a, "has space")).status === 400,
+  );
   const installA = stA.install_id;
-  const named = await vaultFetch(b, '/backup/retrieve', { method: 'POST', origin: APP_ORIGIN_MD, body: { client_id: 'matrix_app', label: 'recovery', across: 'devices', device: installA } });
-  const namedText = typeof named.data?.data === 'string' ? Buffer.from(named.data.data, 'hex').toString('utf8') : '';
-  record("B: reads A's copy by naming the device", named.status === 200 && named.data?.from_device === installA && namedText === 'A recovery v1', `${named.status} ${JSON.stringify(named.data).slice(0, 160)}`);
-  const listB = await vaultFetch(b, '/backup/list', { origin: APP_ORIGIN_MD });
-  const heldA = (listB.data?.other_devices || []).find((d) => d.device === installA);
-  record("B: the list names A's device and its network generation", !!heldA && typeof heldA.name === 'string' && heldA.name.length > 0 && heldA.generation === (process.env.VAULT_MATRIX_MIXED === '1' ? 'holochain-0.6' : 'holochain-0.7'), JSON.stringify(heldA));
-  const unknownDev = await vaultFetch(b, '/backup/retrieve', { method: 'POST', origin: APP_ORIGIN_MD, body: { client_id: 'matrix_app', label: 'recovery', across: 'devices', device: 'no-such-device' } });
-  record('an unknown device is not found', unknownDev.status === 404 && unknownDev.data?.error === 'backup_not_found', `${unknownDev.status}`);
+  const named = await vaultFetch(b, "/backup/retrieve", {
+    method: "POST",
+    origin: APP_ORIGIN_MD,
+    body: {
+      client_id: "matrix_app",
+      label: "recovery",
+      across: "devices",
+      device: installA,
+    },
+  });
+  const namedText =
+    typeof named.data?.data === "string"
+      ? Buffer.from(named.data.data, "hex").toString("utf8")
+      : "";
+  record(
+    "B: reads A's copy by naming the device",
+    named.status === 200 &&
+      named.data?.from_device === installA &&
+      namedText === "A recovery v1",
+    `${named.status} ${JSON.stringify(named.data).slice(0, 160)}`,
+  );
+  const listB = await vaultFetch(b, "/backup/list", { origin: APP_ORIGIN_MD });
+  const heldA = (listB.data?.other_devices || []).find(
+    (d) => d.device === installA,
+  );
+  record(
+    "B: the list names A's device and its network generation",
+    !!heldA &&
+      typeof heldA.name === "string" &&
+      heldA.name.length > 0 &&
+      heldA.generation ===
+        (process.env.VAULT_MATRIX_MIXED === "1"
+          ? "holochain-0.6"
+          : "holochain-0.7"),
+    JSON.stringify(heldA),
+  );
+  const unknownDev = await vaultFetch(b, "/backup/retrieve", {
+    method: "POST",
+    origin: APP_ORIGIN_MD,
+    body: {
+      client_id: "matrix_app",
+      label: "recovery",
+      across: "devices",
+      device: "no-such-device",
+    },
+  });
+  record(
+    "an unknown device is not found",
+    unknownDev.status === 404 && unknownDev.data?.error === "backup_not_found",
+    `${unknownDev.status}`,
+  );
   // A removal reaches the other device too: a delete wakes the devices loop
   // the way a save does (10-29; before, it waited for the next pass). From a
   // 1.6.1 A (mixed) it crosses through B's 0.6 line and its carry, so slower.
   {
-    const label = 'to-delete';
-    const copyOnB = async () => (await vaultFetch(b, '/backup/retrieve', { method: 'POST', origin: APP_ORIGIN_MD, body: { client_id: 'matrix_app', label, across: 'devices', device: installA } })).status === 200;
-    await op(a, { op: 'backup', client_id: 'matrix_app', label, text: 'A, about to be deleted' });
+    const label = "to-delete";
+    const copyOnB = async () =>
+      (
+        await vaultFetch(b, "/backup/retrieve", {
+          method: "POST",
+          origin: APP_ORIGIN_MD,
+          body: {
+            client_id: "matrix_app",
+            label,
+            across: "devices",
+            device: installA,
+          },
+        })
+      ).status === 200;
+    await op(a, {
+      op: "backup",
+      client_id: "matrix_app",
+      label,
+      text: "A, about to be deleted",
+    });
     record("B: gets A's new backup", await until(copyOnB, 300));
-    const del = await op(a, { op: 'backup-delete', client_id: 'matrix_app', label });
+    const del = await op(a, {
+      op: "backup-delete",
+      client_id: "matrix_app",
+      label,
+    });
     const t0 = Date.now();
     const gone = await until(async () => !(await copyOnB()), 300);
-    record('B: drops its copy once A deletes the backup', del.deleted === true && gone, `${del.deleted === true ? 'deleted' : JSON.stringify(del)}; ${Math.round((Date.now() - t0) / 1000)} s`);
-    console.log(`   a removal on A reached B in ${Math.round((Date.now() - t0) / 1000)} s`);
+    record(
+      "B: drops its copy once A deletes the backup",
+      del.deleted === true && gone,
+      `${del.deleted === true ? "deleted" : JSON.stringify(del)}; ${Math.round((Date.now() - t0) / 1000)} s`,
+    );
+    console.log(
+      `   a removal on A reached B in ${Math.round((Date.now() - t0) / 1000)} s`,
+    );
   }
-  const actB = (await vaultFetch(b, '/dev/status')).data?.activity || [];
-  record('B: is not told that the devices already there were "added"', !actB.includes('device_added_elsewhere'), JSON.stringify(actB));
-  const actA = (await vaultFetch(a, '/dev/status')).data?.activity || [];
-  record('A: logs that it added B, not that B was added elsewhere', actA.includes('device_added') && !actA.includes('device_added_elsewhere'), JSON.stringify(actA));
+  const actB = (await vaultFetch(b, "/dev/status")).data?.activity || [];
+  record(
+    'B: is not told that the devices already there were "added"',
+    !actB.includes("device_added_elsewhere"),
+    JSON.stringify(actB),
+  );
+  const actA = (await vaultFetch(a, "/dev/status")).data?.activity || [];
+  record(
+    "A: logs that it added B, not that B was added elsewhere",
+    actA.includes("device_added") && !actA.includes("device_added_elsewhere"),
+    JSON.stringify(actA),
+  );
 
   // 4. Disconnect applies on every device.
-  await op(b, { op: 'connect', client_id: 'matrix_app', app_name: 'Matrix App' });
-  await op(b, { op: 'round' });
-  await op(a, { op: 'disconnect', client_id: 'matrix_app' });
-  await op(a, { op: 'round' });
-  record('a Disconnect on A disconnects the app on B', await until(async () => { await op(b, { op: 'round' }); return !((await op(b, { op: 'connections' })).apps || []).includes('matrix_app'); }, 120));
+  await op(b, {
+    op: "connect",
+    client_id: "matrix_app",
+    app_name: "Matrix App",
+  });
+  await op(b, { op: "round" });
+  await op(a, { op: "disconnect", client_id: "matrix_app" });
+  await op(a, { op: "round" });
+  record(
+    "a Disconnect on A disconnects the app on B",
+    await until(async () => {
+      await op(b, { op: "round" });
+      return !((await op(b, { op: "connections" })).apps || []).includes(
+        "matrix_app",
+      );
+    }, 120),
+  );
 
   // 4b. The app's own unlink (`/revoke-identity`, no dialog) on A reaches
   // B too: the connection goes there, with the email shared with the app.
   {
-    await op(a, { op: 'connect', client_id: 'matrix_unlinker', app_name: 'Matrix Unlinker', origin: 'https://unlinker-matrix.example', app_agent_pub_key: 'matrix-unlinker-key', give_email_grant: true });
-    await op(b, { op: 'connect', client_id: 'matrix_unlinker', app_name: 'Matrix Unlinker', give_email_grant: true });
-    await op(a, { op: 'round' });
-    await op(b, { op: 'round' });
-    const before = await op(b, { op: 'connections' });
-    const own = await vaultFetch(a, '/revoke-identity', { method: 'POST', origin: 'https://unlinker-matrix.example', body: { app_name: 'Matrix Unlinker', app_agent_pub_key: 'matrix-unlinker-key' } });
+    await op(a, {
+      op: "connect",
+      client_id: "matrix_unlinker",
+      app_name: "Matrix Unlinker",
+      origin: "https://unlinker-matrix.example",
+      app_agent_pub_key: "matrix-unlinker-key",
+      give_email_grant: true,
+    });
+    await op(b, {
+      op: "connect",
+      client_id: "matrix_unlinker",
+      app_name: "Matrix Unlinker",
+      give_email_grant: true,
+    });
+    await op(a, { op: "round" });
+    await op(b, { op: "round" });
+    const before = await op(b, { op: "connections" });
+    const own = await vaultFetch(a, "/revoke-identity", {
+      method: "POST",
+      origin: "https://unlinker-matrix.example",
+      body: {
+        app_name: "Matrix Unlinker",
+        app_agent_pub_key: "matrix-unlinker-key",
+      },
+    });
     // A Vault from before 1.8.0 (A on a mixed run) answers `success` and has no `removed` field.
-    const saidRemoved = own.data?.removed === true || (process.env.VAULT_MATRIX_MIXED === '1' && own.data?.success === true);
-    record("A: an app's own unlink removes its link", own.status === 200 && saidRemoved && !((await op(a, { op: 'connections' })).apps || []).includes('matrix_unlinker'), `${own.status} ${JSON.stringify(own.data)}`);
-    await op(a, { op: 'round' });
-    const reached = await until(async () => { await op(b, { op: 'round' }); return !((await op(b, { op: 'connections' })).apps || []).includes('matrix_unlinker'); }, 180);
-    const after = await op(b, { op: 'connections' });
-    record("B: the app's own unlink on A disconnects it here", (before.apps || []).includes('matrix_unlinker') && reached, JSON.stringify(after.apps));
-    record('B: the email shared with that app stops here too', (before.email_grants || []).includes('matrix_unlinker') && !(after.email_grants || []).includes('matrix_unlinker'), `${JSON.stringify(before.email_grants)} -> ${JSON.stringify(after.email_grants)}`);
-    record('B: its activity says the app was disconnected on another device', ((await vaultFetch(b, '/dev/status')).data?.activity || []).includes('app_unlinked_elsewhere'), JSON.stringify(((await vaultFetch(b, '/dev/status')).data?.activity || []).slice(0, 5)));
+    const saidRemoved =
+      own.data?.removed === true ||
+      (process.env.VAULT_MATRIX_MIXED === "1" && own.data?.success === true);
+    record(
+      "A: an app's own unlink removes its link",
+      own.status === 200 &&
+        saidRemoved &&
+        !((await op(a, { op: "connections" })).apps || []).includes(
+          "matrix_unlinker",
+        ),
+      `${own.status} ${JSON.stringify(own.data)}`,
+    );
+    await op(a, { op: "round" });
+    const reached = await until(async () => {
+      await op(b, { op: "round" });
+      return !((await op(b, { op: "connections" })).apps || []).includes(
+        "matrix_unlinker",
+      );
+    }, 180);
+    const after = await op(b, { op: "connections" });
+    record(
+      "B: the app's own unlink on A disconnects it here",
+      (before.apps || []).includes("matrix_unlinker") && reached,
+      JSON.stringify(after.apps),
+    );
+    record(
+      "B: the email shared with that app stops here too",
+      (before.email_grants || []).includes("matrix_unlinker") &&
+        !(after.email_grants || []).includes("matrix_unlinker"),
+      `${JSON.stringify(before.email_grants)} -> ${JSON.stringify(after.email_grants)}`,
+    );
+    record(
+      "B: its activity says the app was disconnected on another device",
+      ((await vaultFetch(b, "/dev/status")).data?.activity || []).includes(
+        "app_unlinked_elsewhere",
+      ),
+      JSON.stringify(
+        ((await vaultFetch(b, "/dev/status")).data?.activity || []).slice(0, 5),
+      ),
+    );
   }
 
   // 5. Locked but still syncing. The app is connected again first (4 above
   // disconnected it on both): its backups are what 5b passes.
-  await op(a, { op: 'connect', client_id: 'matrix_app', app_name: 'Matrix App', origin: APP_ORIGIN_MD });
-  await op(b, { op: 'connect', client_id: 'matrix_app', app_name: 'Matrix App', origin: APP_ORIGIN_MD });
-  await op(a, { op: 'round' });
-  await op(b, { op: 'round' });
-  await op(a, { op: 'earlier-web-key', key: 'uhCAkHARNESS' });
-  await op(a, { op: 'lock' });
-  const lockedA = await op(a, { op: 'status' });
-  record('A locked: the earlier web key is forgotten', lockedA.earlier_web_key == null, JSON.stringify(lockedA.earlier_web_key));
-  record('A locked: still syncing, conductor up', lockedA.unlocked === false && lockedA.syncing_while_locked === true && lockedA.conductor?.status === 'ready', JSON.stringify(lockedA));
-  const refusedRead = await vaultFetch(a, '/dev/devices', { method: 'POST', body: { op: 'notes' } });
-  record('A locked: reads are refused', refusedRead.status === 400 && /vault_locked/.test(refusedRead.data?.description || ''));
-  await op(b, { op: 'write', text: 'from B, while A was locked' });
+  await op(a, {
+    op: "connect",
+    client_id: "matrix_app",
+    app_name: "Matrix App",
+    origin: APP_ORIGIN_MD,
+  });
+  await op(b, {
+    op: "connect",
+    client_id: "matrix_app",
+    app_name: "Matrix App",
+    origin: APP_ORIGIN_MD,
+  });
+  await op(a, { op: "round" });
+  await op(b, { op: "round" });
+  await op(a, { op: "earlier-web-key", key: "uhCAkHARNESS" });
+  await op(a, { op: "lock" });
+  const lockedA = await op(a, { op: "status" });
+  record(
+    "A locked: the earlier web key is forgotten",
+    lockedA.earlier_web_key == null,
+    JSON.stringify(lockedA.earlier_web_key),
+  );
+  record(
+    "A locked: still syncing, conductor up",
+    lockedA.unlocked === false &&
+      lockedA.syncing_while_locked === true &&
+      lockedA.conductor?.status === "ready",
+    JSON.stringify(lockedA),
+  );
+  const refusedRead = await vaultFetch(a, "/dev/devices", {
+    method: "POST",
+    body: { op: "notes" },
+  });
+  record(
+    "A locked: reads are refused",
+    refusedRead.status === 400 &&
+      /vault_locked/.test(refusedRead.data?.description || ""),
+  );
+  await op(b, { op: "write", text: "from B, while A was locked" });
   await sleep(15000);
   // 5b. App backups keep passing while a Vault is locked and still syncing
   // (1.8.0). Not on a mixed run: a Vault from before it writes no open list.
-  if (process.env.VAULT_MATRIX_MIXED !== '1' && process.env.VAULT_MATRIX_OLD_A !== '1') {
+  if (
+    process.env.VAULT_MATRIX_MIXED !== "1" &&
+    process.env.VAULT_MATRIX_OLD_A !== "1"
+  ) {
     const copyOn = async (port, label, device) => {
-      const r = await vaultFetch(port, '/backup/retrieve', { method: 'POST', origin: APP_ORIGIN_MD, body: { client_id: 'matrix_app', label, across: 'devices', device } });
-      return r.status === 200 ? Buffer.from(r.data?.data || '', 'hex').toString('utf8') : null;
+      const r = await vaultFetch(port, "/backup/retrieve", {
+        method: "POST",
+        origin: APP_ORIGIN_MD,
+        body: { client_id: "matrix_app", label, across: "devices", device },
+      });
+      return r.status === 200
+        ? Buffer.from(r.data?.data || "", "hex").toString("utf8")
+        : null;
     };
-    const stLocked = await vaultFetch(a, '/status', { origin: APP_ORIGIN_MD });
-    record('A locked: /status tells the linked app it is still syncing', stLocked.data?.unlocked === false && stLocked.data?.syncing_while_locked === true, JSON.stringify(stLocked.data).slice(0, 160));
-    const listLocked = await vaultFetch(a, '/backup/list', { origin: APP_ORIGIN_MD });
-    record('A locked: /backup/list answers', listLocked.status === 200 && Array.isArray(listLocked.data?.apps), `${listLocked.status} ${JSON.stringify(listLocked.data).slice(0, 160)}`);
-    const devsLocked = await vaultFetch(a, '/devices', { origin: APP_ORIGIN_MD });
-    record('A locked: /devices answers from the last unlocked round, and says so', devsLocked.status === 200 && devsLocked.data?.locked === true && (devsLocked.data?.devices || []).some((d) => d.device === installB) && devsLocked.data?.as_of > 0, `${devsLocked.status} ${JSON.stringify(devsLocked.data).slice(0, 200)}`);
+    const stLocked = await vaultFetch(a, "/status", { origin: APP_ORIGIN_MD });
+    record(
+      "A locked: /status tells the linked app it is still syncing",
+      stLocked.data?.unlocked === false &&
+        stLocked.data?.syncing_while_locked === true,
+      JSON.stringify(stLocked.data).slice(0, 160),
+    );
+    const listLocked = await vaultFetch(a, "/backup/list", {
+      origin: APP_ORIGIN_MD,
+    });
+    record(
+      "A locked: /backup/list answers",
+      listLocked.status === 200 && Array.isArray(listLocked.data?.apps),
+      `${listLocked.status} ${JSON.stringify(listLocked.data).slice(0, 160)}`,
+    );
+    const devsLocked = await vaultFetch(a, "/devices", {
+      origin: APP_ORIGIN_MD,
+    });
+    record(
+      "A locked: /devices answers from the last unlocked round, and says so",
+      devsLocked.status === 200 &&
+        devsLocked.data?.locked === true &&
+        (devsLocked.data?.devices || []).some((d) => d.device === installB) &&
+        devsLocked.data?.as_of > 0,
+      `${devsLocked.status} ${JSON.stringify(devsLocked.data).slice(0, 200)}`,
+    );
     // B (unlocked) makes a backup: A, locked, fetches it.
     let t = Date.now();
-    await op(b, { op: 'backup', client_id: 'matrix_app', label: 'while-a-locked', text: 'from B, A locked' });
-    record("A locked: gets B's new app backup", await until(async () => (await copyOn(a, 'while-a-locked', installB)) === 'from B, A locked', 420), `${Math.round((Date.now() - t) / 1000)} s`);
-    console.log(`   a backup made on B reached locked A in ${Math.round((Date.now() - t) / 1000)} s`);
-    const listLocked2 = await vaultFetch(a, '/backup/list', { origin: APP_ORIGIN_MD });
-    const fromB = (listLocked2.data?.other_devices || []).find((d) => d.device === installB);
-    record("A locked: its list names B's device and the copy it fetched while locked", !!fromB && typeof fromB.name === 'string' && fromB.name.length > 0 && (fromB.backups || []).some((x) => x.label === 'while-a-locked'), JSON.stringify(fromB).slice(0, 200));
+    await op(b, {
+      op: "backup",
+      client_id: "matrix_app",
+      label: "while-a-locked",
+      text: "from B, A locked",
+    });
+    record(
+      "A locked: gets B's new app backup",
+      await until(
+        async () =>
+          (await copyOn(a, "while-a-locked", installB)) === "from B, A locked",
+        420,
+      ),
+      `${Math.round((Date.now() - t) / 1000)} s`,
+    );
+    console.log(
+      `   a backup made on B reached locked A in ${Math.round((Date.now() - t) / 1000)} s`,
+    );
+    const listLocked2 = await vaultFetch(a, "/backup/list", {
+      origin: APP_ORIGIN_MD,
+    });
+    const fromB = (listLocked2.data?.other_devices || []).find(
+      (d) => d.device === installB,
+    );
+    record(
+      "A locked: its list names B's device and the copy it fetched while locked",
+      !!fromB &&
+        typeof fromB.name === "string" &&
+        fromB.name.length > 0 &&
+        (fromB.backups || []).some((x) => x.label === "while-a-locked"),
+      JSON.stringify(fromB).slice(0, 200),
+    );
     // An app on A stores a backup in the locked Vault: B gets it.
     t = Date.now();
-    const savedLocked = await op(a, { op: 'backup', client_id: 'matrix_app', label: 'made-on-locked-a', text: 'from locked A' });
-    record('A locked: an app backup is stored', savedLocked.saved === 'made-on-locked-a', JSON.stringify(savedLocked));
-    record("B: gets the backup stored in A's locked Vault", await until(async () => (await copyOn(b, 'made-on-locked-a', installA)) === 'from locked A', 420), `${Math.round((Date.now() - t) / 1000)} s`);
-    console.log(`   a backup stored in locked A reached B in ${Math.round((Date.now() - t) / 1000)} s`);
+    const savedLocked = await op(a, {
+      op: "backup",
+      client_id: "matrix_app",
+      label: "made-on-locked-a",
+      text: "from locked A",
+    });
+    record(
+      "A locked: an app backup is stored",
+      savedLocked.saved === "made-on-locked-a",
+      JSON.stringify(savedLocked),
+    );
+    record(
+      "B: gets the backup stored in A's locked Vault",
+      await until(
+        async () =>
+          (await copyOn(b, "made-on-locked-a", installA)) === "from locked A",
+        420,
+      ),
+      `${Math.round((Date.now() - t) / 1000)} s`,
+    );
+    console.log(
+      `   a backup stored in locked A reached B in ${Math.round((Date.now() - t) / 1000)} s`,
+    );
     // Both locked.
-    await op(b, { op: 'lock' });
-    const bLocked = await op(b, { op: 'status' });
-    record('B locked too: still syncing', bLocked.unlocked === false && bLocked.syncing_while_locked === true, JSON.stringify(bLocked).slice(0, 160));
+    await op(b, { op: "lock" });
+    const bLocked = await op(b, { op: "status" });
+    record(
+      "B locked too: still syncing",
+      bLocked.unlocked === false && bLocked.syncing_while_locked === true,
+      JSON.stringify(bLocked).slice(0, 160),
+    );
     t = Date.now();
-    await op(a, { op: 'backup', client_id: 'matrix_app', label: 'both-locked', text: 'from A, both locked' });
-    record('both locked: a backup stored on A reaches B', await until(async () => (await copyOn(b, 'both-locked', installA)) === 'from A, both locked', 420), `${Math.round((Date.now() - t) / 1000)} s`);
-    console.log(`   with both locked a backup crossed in ${Math.round((Date.now() - t) / 1000)} s`);
-    const unlockedB = await vaultFetch(b, '/dev/unlock', { method: 'POST' });
-    record('B unlocks again', unlockedB.status === 200, `${unlockedB.status}`);
+    await op(a, {
+      op: "backup",
+      client_id: "matrix_app",
+      label: "both-locked",
+      text: "from A, both locked",
+    });
+    record(
+      "both locked: a backup stored on A reaches B",
+      await until(
+        async () =>
+          (await copyOn(b, "both-locked", installA)) === "from A, both locked",
+        420,
+      ),
+      `${Math.round((Date.now() - t) / 1000)} s`,
+    );
+    console.log(
+      `   with both locked a backup crossed in ${Math.round((Date.now() - t) / 1000)} s`,
+    );
+    const unlockedB = await vaultFetch(b, "/dev/unlock", { method: "POST" });
+    record("B unlocks again", unlockedB.status === 200, `${unlockedB.status}`);
   }
   const t0 = Date.now();
-  const unlocked = await vaultFetch(a, '/dev/unlock', { method: 'POST' });
-  record('A unlocks onto the running conductor', unlocked.status === 200 && (await op(a, { op: 'status' })).conductor?.status === 'ready', `${Date.now() - t0} ms`);
-  record('A unlocked: the earlier web key is its own (none), not a leftover', (await op(a, { op: 'status' })).earlier_web_key == null);
+  const unlocked = await vaultFetch(a, "/dev/unlock", { method: "POST" });
+  record(
+    "A unlocks onto the running conductor",
+    unlocked.status === 200 &&
+      (await op(a, { op: "status" })).conductor?.status === "ready",
+    `${Date.now() - t0} ms`,
+  );
+  record(
+    "A unlocked: the earlier web key is its own (none), not a leftover",
+    (await op(a, { op: "status" })).earlier_web_key == null,
+  );
   // B's private records are mirrored to the 0.6 line while a sibling is on
   // it, so A (1.6.1) holds them too (a reset of B then recovers them).
-  record("A: B's record written while it was locked is there", await until(async () => ((await op(a, { op: 'notes' })).notes || []).some((n) => n.text === 'from B, while A was locked'), process.env.VAULT_MATRIX_MIXED === '1' ? 240 : 60));
+  record(
+    "A: B's record written while it was locked is there",
+    await until(
+      async () =>
+        ((await op(a, { op: "notes" })).notes || []).some(
+          (n) => n.text === "from B, while A was locked",
+        ),
+      process.env.VAULT_MATRIX_MIXED === "1" ? 240 : 60,
+    ),
+  );
 
   // 5c. An older Vault beside this one (A on 1.7.0, B here): nothing that
   // works today breaks. While B is locked, backups do not cross (A writes
   // and reads the sealed list only, which a locked Vault cannot); once B is
   // unlocked they cross both ways.
-  if (process.env.VAULT_MATRIX_OLD_A === '1') {
+  if (process.env.VAULT_MATRIX_OLD_A === "1") {
     const copyOn = async (port, label, device) => {
-      const r = await vaultFetch(port, '/backup/retrieve', { method: 'POST', origin: APP_ORIGIN_MD, body: { client_id: 'matrix_app', label, across: 'devices', device } });
-      return r.status === 200 ? Buffer.from(r.data?.data || '', 'hex').toString('utf8') : null;
+      const r = await vaultFetch(port, "/backup/retrieve", {
+        method: "POST",
+        origin: APP_ORIGIN_MD,
+        body: { client_id: "matrix_app", label, across: "devices", device },
+      });
+      return r.status === 200
+        ? Buffer.from(r.data?.data || "", "hex").toString("utf8")
+        : null;
     };
-    await op(b, { op: 'lock' });
-    const bSt = await vaultFetch(b, '/status', { origin: APP_ORIGIN_MD });
-    record('older sibling: B locked says it is still syncing', bSt.data?.syncing_while_locked === true, JSON.stringify(bSt.data).slice(0, 140));
-    await op(a, { op: 'backup', client_id: 'matrix_app', label: 'old-a-while-b-locked', text: 'from A (older), B locked' });
-    await op(b, { op: 'backup', client_id: 'matrix_app', label: 'b-locked-beside-old-a', text: 'from locked B, A older' });
-    for (let i = 0; i < 3; i++) { await op(a, { op: 'round' }); await sleep(50000); }
-    const aRound = await op(a, { op: 'list' });
-    record('older sibling: A keeps listing its devices while B is locked', (aRound.devices || []).length >= 2, JSON.stringify((aRound.devices || []).map((d) => d.state)));
-    console.log(`   while B was locked: B has A's new backup: ${(await copyOn(b, 'old-a-while-b-locked', installA)) !== null}; A has B's: ${(await copyOn(a, 'b-locked-beside-old-a', installB)) !== null} (neither is expected to)`);
-    const un = await vaultFetch(b, '/dev/unlock', { method: 'POST' });
-    record('older sibling: B unlocks', un.status === 200, `${un.status}`);
+    await op(b, { op: "lock" });
+    const bSt = await vaultFetch(b, "/status", { origin: APP_ORIGIN_MD });
+    record(
+      "older sibling: B locked says it is still syncing",
+      bSt.data?.syncing_while_locked === true,
+      JSON.stringify(bSt.data).slice(0, 140),
+    );
+    await op(a, {
+      op: "backup",
+      client_id: "matrix_app",
+      label: "old-a-while-b-locked",
+      text: "from A (older), B locked",
+    });
+    await op(b, {
+      op: "backup",
+      client_id: "matrix_app",
+      label: "b-locked-beside-old-a",
+      text: "from locked B, A older",
+    });
+    for (let i = 0; i < 3; i++) {
+      await op(a, { op: "round" });
+      await sleep(50000);
+    }
+    const aRound = await op(a, { op: "list" });
+    record(
+      "older sibling: A keeps listing its devices while B is locked",
+      (aRound.devices || []).length >= 2,
+      JSON.stringify((aRound.devices || []).map((d) => d.state)),
+    );
+    console.log(
+      `   while B was locked: B has A's new backup: ${(await copyOn(b, "old-a-while-b-locked", installA)) !== null}; A has B's: ${(await copyOn(a, "b-locked-beside-old-a", installB)) !== null} (neither is expected to)`,
+    );
+    const un = await vaultFetch(b, "/dev/unlock", { method: "POST" });
+    record("older sibling: B unlocks", un.status === 200, `${un.status}`);
     let t = Date.now();
-    record("older sibling: after B unlocks, A gets the backup B stored while locked", await until(async () => { await op(a, { op: 'round' }); return (await copyOn(a, 'b-locked-beside-old-a', installB)) === 'from locked B, A older'; }, 420), `${Math.round((Date.now() - t) / 1000)} s`);
+    record(
+      "older sibling: after B unlocks, A gets the backup B stored while locked",
+      await until(async () => {
+        await op(a, { op: "round" });
+        return (
+          (await copyOn(a, "b-locked-beside-old-a", installB)) ===
+          "from locked B, A older"
+        );
+      }, 420),
+      `${Math.round((Date.now() - t) / 1000)} s`,
+    );
     t = Date.now();
-    record("older sibling: after B unlocks, B gets the backup A made meanwhile", await until(async () => { await op(b, { op: 'round' }); return (await copyOn(b, 'old-a-while-b-locked', installA)) === 'from A (older), B locked'; }, 420), `${Math.round((Date.now() - t) / 1000)} s`);
+    record(
+      "older sibling: after B unlocks, B gets the backup A made meanwhile",
+      await until(async () => {
+        await op(b, { op: "round" });
+        return (
+          (await copyOn(b, "old-a-while-b-locked", installA)) ===
+          "from A (older), B locked"
+        );
+      }, 420),
+      `${Math.round((Date.now() - t) / 1000)} s`,
+    );
   }
 
   // 6. Remove. The removal holds even after the removed device's own round.
   // B is locked and still syncing when it is removed (1.8.0): it fetches
   // nothing more from then on, and A hands it nothing.
-  const lockedRemoval = process.env.VAULT_MATRIX_MIXED !== '1';
-  if (lockedRemoval) await op(b, { op: 'lock' });
-  const removed = await op(a, { op: 'remove', install_id: installB });
-  record('A: removes B', removed.removed === true, JSON.stringify(removed));
+  const lockedRemoval = process.env.VAULT_MATRIX_MIXED !== "1";
+  if (lockedRemoval) await op(b, { op: "lock" });
+  const removed = await op(a, { op: "remove", install_id: installB });
+  record("A: removes B", removed.removed === true, JSON.stringify(removed));
   if (lockedRemoval) {
-    await op(a, { op: 'backup', client_id: 'matrix_app', label: 'after-removal', text: 'made after B was removed' });
-    await op(a, { op: 'round' });
+    await op(a, {
+      op: "backup",
+      client_id: "matrix_app",
+      label: "after-removal",
+      text: "made after B was removed",
+    });
+    await op(a, { op: "round" });
     // Four locked rounds on B (one a minute), and A's own rounds between.
     await sleep(250000);
-    const got = await vaultFetch(b, '/backup/retrieve', { method: 'POST', origin: APP_ORIGIN_MD, body: { client_id: 'matrix_app', label: 'after-removal', across: 'devices', device: installA } });
-    record('B, removed while locked: does not get a backup made after its removal', got.status !== 200, `${got.status}`);
-    const unlockedB2 = await vaultFetch(b, '/dev/unlock', { method: 'POST' });
-    record('B unlocks (to stand down)', unlockedB2.status === 200 || /device_removed/.test(JSON.stringify(unlockedB2.data || {})), `${unlockedB2.status} ${JSON.stringify(unlockedB2.data || {}).slice(0, 120)}`);
+    const got = await vaultFetch(b, "/backup/retrieve", {
+      method: "POST",
+      origin: APP_ORIGIN_MD,
+      body: {
+        client_id: "matrix_app",
+        label: "after-removal",
+        across: "devices",
+        device: installA,
+      },
+    });
+    record(
+      "B, removed while locked: does not get a backup made after its removal",
+      got.status !== 200,
+      `${got.status}`,
+    );
+    const unlockedB2 = await vaultFetch(b, "/dev/unlock", { method: "POST" });
+    record(
+      "B unlocks (to stand down)",
+      unlockedB2.status === 200 ||
+        /device_removed/.test(JSON.stringify(unlockedB2.data || {})),
+      `${unlockedB2.status} ${JSON.stringify(unlockedB2.data || {}).slice(0, 120)}`,
+    );
   }
-  const rowB = async () => ((await op(a, { op: 'list' })).devices || []).find((d) => d.install_id === installB);
-  record('A: B reads as removed', (await rowB())?.state === 'removed');
-  await op(b, { op: 'round' });   // B's routine round: it may refresh its record before it has heard
+  const rowB = async () =>
+    ((await op(a, { op: "list" })).devices || []).find(
+      (d) => d.install_id === installB,
+    );
+  record("A: B reads as removed", (await rowB())?.state === "removed");
+  await op(b, { op: "round" }); // B's routine round: it may refresh its record before it has heard
   await sleep(20000);
-  await op(a, { op: 'round' });
-  record('A: B still reads as removed after B wrote its record again', (await rowB())?.state === 'removed', JSON.stringify(await rowB()));
-  const stood = await until(async () => { await op(b, { op: 'round' }).catch(() => {}); return (await op(b, { op: 'status' })).removed === true; }, 240);
-  record('B: stands down (locked, conductor stopped)', stood && (await op(b, { op: 'status' })).unlocked === false);
-  const tryUnlock = await vaultFetch(b, '/dev/unlock-with-password', { method: 'POST', body: { password: pwB } });
-  record('B: the password does not unlock a removed device', tryUnlock.status !== 200 && /device_removed/.test(JSON.stringify(tryUnlock.data || {})), JSON.stringify(tryUnlock.data));
+  await op(a, { op: "round" });
+  record(
+    "A: B still reads as removed after B wrote its record again",
+    (await rowB())?.state === "removed",
+    JSON.stringify(await rowB()),
+  );
+  const stood = await until(async () => {
+    await op(b, { op: "round" }).catch(() => {});
+    return (await op(b, { op: "status" })).removed === true;
+  }, 240);
+  record(
+    "B: stands down (locked, conductor stopped)",
+    stood && (await op(b, { op: "status" })).unlocked === false,
+  );
+  const tryUnlock = await vaultFetch(b, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: pwB },
+  });
+  record(
+    "B: the password does not unlock a removed device",
+    tryUnlock.status !== 200 &&
+      /device_removed/.test(JSON.stringify(tryUnlock.data || {})),
+    JSON.stringify(tryUnlock.data),
+  );
 
   // 7. The phrase door after a removal.
-  const reset = await vaultFetch(b, '/dev/reset', { method: 'POST' });
-  record('B: its copy is removed', reset.status === 200);
-  const door = await vaultFetch(b, '/dev/devices', { method: 'POST', body: { op: 'phrase-door', phrase, password: pwB } });
-  record('B: the recovery phrase adds it back although the account has removed a device', door.status === 200 && door.data?.agent_pub_key === stA.agent_pub_key, JSON.stringify(door.data));
-  record('B: registered with the account again', await until(async () => (await op(b, { op: 'standing' })).standing?.device === 'registered', 120));
+  const reset = await vaultFetch(b, "/dev/reset", { method: "POST" });
+  record("B: its copy is removed", reset.status === 200);
+  const door = await vaultFetch(b, "/dev/devices", {
+    method: "POST",
+    body: { op: "phrase-door", phrase, password: pwB },
+  });
+  record(
+    "B: the recovery phrase adds it back although the account has removed a device",
+    door.status === 200 && door.data?.agent_pub_key === stA.agent_pub_key,
+    JSON.stringify(door.data),
+  );
+  record(
+    "B: registered with the account again",
+    await until(
+      async () =>
+        (await op(b, { op: "standing" })).standing?.device === "registered",
+      120,
+    ),
+  );
   // On a mixed pair both notes come back through the 0.6 line: A's own, and
   // B's earlier note that B mirrored to 0.6 before the reset (A held it).
-  record('B: its records arrive again', await until(async () => ((await op(b, { op: 'notes' })).notes || []).length >= 2, process.env.VAULT_MATRIX_MIXED === '1' ? 720 : 300));
+  record(
+    "B: its records arrive again",
+    await until(
+      async () => ((await op(b, { op: "notes" })).notes || []).length >= 2,
+      process.env.VAULT_MATRIX_MIXED === "1" ? 720 : 300,
+    ),
+  );
   // Restored from the phrase (the 10-27 Billz path): being set up at
   // first, done once its round has everything, so that card leaves too.
-  record('B: restored from the phrase, it stops reading as being set up once its round has everything', (await setupOf(b)).joined === true && await until(async () => (await setupOf(b)).pending === false, process.env.VAULT_MATRIX_MIXED === '1' ? 720 : 420), JSON.stringify(await setupOf(b)));
-  record('A: lists B again as ONE device, not removed', await until(async () => { await op(a, { op: 'round' }); const rows = ((await op(a, { op: 'list' })).devices || []).filter((d) => d.install_id === installB); return rows.length === 1 && rows[0].state !== 'removed'; }, 300));
-  record('A: is told a device was added elsewhere', await until(async () => { await op(a, { op: 'round' }); return ((await vaultFetch(a, '/dev/status')).data?.activity || []).includes('device_added_elsewhere'); }, 120));
+  record(
+    "B: restored from the phrase, it stops reading as being set up once its round has everything",
+    (await setupOf(b)).joined === true &&
+      (await until(
+        async () => (await setupOf(b)).pending === false,
+        process.env.VAULT_MATRIX_MIXED === "1" ? 720 : 420,
+      )),
+    JSON.stringify(await setupOf(b)),
+  );
+  record(
+    "A: lists B again as ONE device, not removed",
+    await until(async () => {
+      await op(a, { op: "round" });
+      const rows = ((await op(a, { op: "list" })).devices || []).filter(
+        (d) => d.install_id === installB,
+      );
+      return rows.length === 1 && rows[0].state !== "removed";
+    }, 300),
+  );
+  record(
+    "A: is told a device was added elsewhere",
+    await until(async () => {
+      await op(a, { op: "round" });
+      return (
+        (await vaultFetch(a, "/dev/status")).data?.activity || []
+      ).includes("device_added_elsewhere");
+    }, 120),
+  );
   // Beside an older sibling nothing else holds signing v1.6, and A's v1.5
   // signature is a network read on a cold conductor: allow it ten minutes.
   // Otherwise five: a device added back reads its signatures from the
   // network on a conductor minutes old (11-16: the list came at 120 s).
-  record('B: after the phrase re-add, still no two rows name the same original', await until(async () => (await sigsOn(b)).length > 0 && oneRowPerOriginal(await sigsOn(b)), process.env.VAULT_MATRIX_OLD_A === '1' ? 600 : 300), JSON.stringify((await sigsOn(b)).map((x) => [x.action_hash?.slice(0, 8), x.original_action_hash?.slice(0, 8) || null])));
+  record(
+    "B: after the phrase re-add, still no two rows name the same original",
+    await until(
+      async () =>
+        (await sigsOn(b)).length > 0 && oneRowPerOriginal(await sigsOn(b)),
+      process.env.VAULT_MATRIX_OLD_A === "1" ? 600 : 300,
+    ),
+    JSON.stringify(
+      (await sigsOn(b)).map((x) => [
+        x.action_hash?.slice(0, 8),
+        x.original_action_hash?.slice(0, 8) || null,
+      ]),
+    ),
+  );
 }
 
 // ───────────────────────── main ─────────────────────────
@@ -1803,18 +3816,31 @@ async function devicesLeg() {
  * neither, the limits apply as they do to anyone. Never sent to production. */
 // The 0.7 conductor's own log files under an instance's identity (current
 // and the one rotated before it), for counting what the conductor said.
-const REFUSED = 'too many SQL variables';
+const REFUSED = "too many SQL variables";
 async function conductorLogs07(port) {
-  const root = (await devOf(port)).identity_root || '';
+  const root = (await devOf(port)).identity_root || "";
   const dirs = [`${root}/conductor-07`];
-  try { for (const id of fs.readdirSync(`${root}/identities`)) dirs.push(`${root}/identities/${id}/conductor-07`); } catch { /* partitioned root */ }
+  try {
+    for (const id of fs.readdirSync(`${root}/identities`))
+      dirs.push(`${root}/identities/${id}/conductor-07`);
+  } catch {
+    /* partitioned root */
+  }
   const files = [];
-  for (const d of dirs) for (const f of ['holochain-stderr.log', 'holochain-stderr.previous.log']) if (fs.existsSync(`${d}/${f}`)) files.push(`${d}/${f}`);
+  for (const d of dirs)
+    for (const f of ["holochain-stderr.log", "holochain-stderr.previous.log"])
+      if (fs.existsSync(`${d}/${f}`)) files.push(`${d}/${f}`);
   return files;
 }
 function countInLogs(files, needle) {
   if (!files.length) return -1;
-  return files.reduce((n, f) => { try { return n + fs.readFileSync(f, 'utf8').split(needle).length - 1; } catch { return n; } }, 0);
+  return files.reduce((n, f) => {
+    try {
+      return n + fs.readFileSync(f, "utf8").split(needle).length - 1;
+    } catch {
+      return n;
+    }
+  }, 0);
 }
 
 // The bulk leg (10-28, Eric's Mac short of ten backups): a Holochain 0.7.1
@@ -1828,53 +3854,122 @@ function countInLogs(files, needle) {
 // reaches the other. B must hold every record, neither conductor may drop a
 // batch, and a record written after the backlog must arrive too.
 async function bulkLeg() {
-  console.log('\n── Bulk leg (an identity past one gossip batch)');
+  console.log("\n── Bulk leg (an identity past one gossip batch)");
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) { record('bulk leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT to two FRESH test instances', true); return; }
+  if (!a || !b) {
+    record(
+      "bulk leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT to two FRESH test instances",
+      true,
+    );
+    return;
+  }
   const N = Number(process.env.VAULT_MATRIX_BULK_RECORDS || 2500);
   const waitMin = Number(process.env.VAULT_MATRIX_BULK_WAIT_MIN || 45);
-  const op = async (port, body) => (await vaultFetch(port, '/dev/devices', { method: 'POST', body })).data || {};
+  const op = async (port, body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (fn, secs) => {
     const deadline = Date.now() + secs * 1000;
-    while (Date.now() < deadline) { if (await fn().catch(() => false)) return true; await sleep(2000); }
+    while (Date.now() < deadline) {
+      if (await fn().catch(() => false)) return true;
+      await sleep(2000);
+    }
     return false;
   };
-  const notesOn = async (port) => (await vaultFetch(port, '/dev/sealed')).data?.counts_by_entry_type?.harness_note || 0;
-  const setupOf = async (port) => (await vaultFetch(port, '/dev/status')).data?.setup || {};
+  const notesOn = async (port) =>
+    (await vaultFetch(port, "/dev/sealed")).data?.counts_by_entry_type
+      ?.harness_note || 0;
+  const setupOf = async (port) =>
+    (await vaultFetch(port, "/dev/status")).data?.setup || {};
   const pwA = `Matrix-bulk-a-${randomHash().slice(0, 10)}!`;
   const pwB = `Matrix-bulk-b-${randomHash().slice(0, 10)}!`;
 
   for (const port of [a, b]) {
-    const st = await vaultFetch(port, '/status');
-    if (st.data?.initialized !== false) { record(`bulk leg skipped - the instance on ${port} already holds an identity`, true); return; }
+    const st = await vaultFetch(port, "/status");
+    if (st.data?.initialized !== false) {
+      record(
+        `bulk leg skipped - the instance on ${port} already holds an identity`,
+        true,
+      );
+      return;
+    }
   }
 
   // 1. A creates the identity and writes the backlog.
-  const created = await vaultFetch(a, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwA, email: `matrix-bulk-${Date.now()}@example.com`, display_name: 'Matrix Bulk' } });
-  record('A: identity created', created.status === 200 && !!created.data?.phrase, `${created.status} ${created.data?.description || ''}`);
+  const created = await vaultFetch(a, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: pwA,
+      email: `matrix-bulk-${Date.now()}@example.com`,
+      display_name: "Matrix Bulk",
+    },
+  });
+  record(
+    "A: identity created",
+    created.status === 200 && !!created.data?.phrase,
+    `${created.status} ${created.data?.description || ""}`,
+  );
   if (created.status !== 200) return;
-  record('A: its records answer', await until(async () => Array.isArray((await op(a, { op: 'list' })).devices), 240));
+  record(
+    "A: its records answer",
+    await until(
+      async () => Array.isArray((await op(a, { op: "list" })).devices),
+      240,
+    ),
+  );
   // ~7 writes a second: in requests of 250, each well inside fetch's 300 s.
   const writeStarted = Date.now();
   let written = 0;
   let writeFailed = null;
   while (written < N && !writeFailed) {
-    const part = await op(a, { op: 'write-many', count: Math.min(250, N - written), text: `bulk ${written}` });
+    const part = await op(a, {
+      op: "write-many",
+      count: Math.min(250, N - written),
+      text: `bulk ${written}`,
+    });
     written += part.written || 0;
-    writeFailed = part.failed || (part.written ? null : 'nothing written');
+    writeFailed = part.failed || (part.written ? null : "nothing written");
   }
-  record(`A: writes ${N} records`, written === N, `${written} in ${((Date.now() - writeStarted) / 60000).toFixed(1)} min${writeFailed ? `; ${writeFailed}` : ''}`);
-  record(`A: lists all ${N}`, await until(async () => (await notesOn(a)) >= N, 300), `${await notesOn(a)}`);
+  record(
+    `A: writes ${N} records`,
+    written === N,
+    `${written} in ${((Date.now() - writeStarted) / 60000).toFixed(1)} min${writeFailed ? `; ${writeFailed}` : ""}`,
+  );
+  record(
+    `A: lists all ${N}`,
+    await until(async () => (await notesOn(a)) >= N, 300),
+    `${await notesOn(a)}`,
+  );
 
   // 2. B joins with a code.
-  const code = (await op(b, { op: 'pair-begin', password: pwB })).code;
-  const claim = await op(a, { op: 'pair-claim', code });
-  record('A: the code names the new device', !!claim.intro?.install_id, JSON.stringify(claim).slice(0, 200));
-  record('A: approves', (await op(a, { op: 'pair-approve' })).approved === true);
-  record('B: holds the identity', await until(async () => (await op(b, { op: 'status' })).unlocked === true, 60));
-  record('B: its conductor comes up', await until(async () => (await op(b, { op: 'status' })).conductor?.status === 'ready', 180));
+  const code = (await op(b, { op: "pair-begin", password: pwB })).code;
+  const claim = await op(a, { op: "pair-claim", code });
+  record(
+    "A: the code names the new device",
+    !!claim.intro?.install_id,
+    JSON.stringify(claim).slice(0, 200),
+  );
+  record(
+    "A: approves",
+    (await op(a, { op: "pair-approve" })).approved === true,
+  );
+  record(
+    "B: holds the identity",
+    await until(
+      async () => (await op(b, { op: "status" })).unlocked === true,
+      60,
+    ),
+  );
+  record(
+    "B: its conductor comes up",
+    await until(
+      async () => (await op(b, { op: "status" })).conductor?.status === "ready",
+      180,
+    ),
+  );
   const logA = await conductorLogs07(a);
   const logB = await conductorLogs07(b);
 
@@ -1886,20 +3981,43 @@ async function bulkLeg() {
     held = await notesOn(b).catch(() => held);
     if (held >= N) break;
     if (Date.now() - printed > 60000) {
-      console.log(`   ${((Date.now() - started) / 60000).toFixed(0)} min: B holds ${held}/${N}; batches dropped A ${countInLogs(logA, REFUSED)}, B ${countInLogs(logB, REFUSED)}`);
+      console.log(
+        `   ${((Date.now() - started) / 60000).toFixed(0)} min: B holds ${held}/${N}; batches dropped A ${countInLogs(logA, REFUSED)}, B ${countInLogs(logB, REFUSED)}`,
+      );
       printed = Date.now();
     }
     await sleep(10000);
   }
   const mins = ((Date.now() - started) / 60000).toFixed(1);
   console.log(`   catch-up: ${held}/${N} in ${mins} min`);
-  record(`B: holds all ${N} of A's records`, held >= N, `${held}/${N} after ${mins} min`);
-  record(`neither conductor dropped a gossip batch ("${REFUSED}")`, countInLogs(logA, REFUSED) === 0 && countInLogs(logB, REFUSED) === 0, `A ${countInLogs(logA, REFUSED)}, B ${countInLogs(logB, REFUSED)}`);
+  record(
+    `B: holds all ${N} of A's records`,
+    held >= N,
+    `${held}/${N} after ${mins} min`,
+  );
+  record(
+    `neither conductor dropped a gossip batch ("${REFUSED}")`,
+    countInLogs(logA, REFUSED) === 0 && countInLogs(logB, REFUSED) === 0,
+    `A ${countInLogs(logA, REFUSED)}, B ${countInLogs(logB, REFUSED)}`,
+  );
 
   // 4. After the backlog: a new record arrives, and B stops being set up.
-  await op(a, { op: 'write', text: 'from A, after the backlog' });
-  record('B: a record A writes after the backlog arrives', await until(async () => ((await op(b, { op: 'notes' })).notes || []).some((n) => n.text === 'from A, after the backlog'), 600));
-  record('B: stops reading as being set up (the card leaves)', await until(async () => (await setupOf(b)).pending === false, 600), JSON.stringify(await setupOf(b)));
+  await op(a, { op: "write", text: "from A, after the backlog" });
+  record(
+    "B: a record A writes after the backlog arrives",
+    await until(
+      async () =>
+        ((await op(b, { op: "notes" })).notes || []).some(
+          (n) => n.text === "from A, after the backlog",
+        ),
+      600,
+    ),
+  );
+  record(
+    "B: stops reading as being set up (the card leaves)",
+    await until(async () => (await setupOf(b)).pending === false, 600),
+    JSON.stringify(await setupOf(b)),
+  );
 }
 
 // The bulk MOVE leg (10-28): Eric's case exactly. Two devices on 1.6.1 share
@@ -1915,78 +4033,181 @@ async function bulkMoveLeg(stage) {
   console.log(`\n── Bulk move leg (${stage})`);
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) { record('bulk move leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT', true); return; }
+  if (!a || !b) {
+    record(
+      "bulk move leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT",
+      true,
+    );
+    return;
+  }
   const N = Number(process.env.VAULT_MATRIX_BULK_RECORDS || 2500);
   const waitMin = Number(process.env.VAULT_MATRIX_BULK_WAIT_MIN || 45);
-  const stateFile = process.env.VAULT_MATRIX_MOVE_STATE || '/tmp/vault-matrix-bulk-move-state.json';
-  const op = async (port, body) => (await vaultFetch(port, '/dev/devices', { method: 'POST', body })).data || {};
+  const stateFile =
+    process.env.VAULT_MATRIX_MOVE_STATE ||
+    "/tmp/vault-matrix-bulk-move-state.json";
+  const op = async (port, body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (fn, secs) => {
     const deadline = Date.now() + secs * 1000;
-    while (Date.now() < deadline) { if (await fn().catch(() => false)) return true; await sleep(5000); }
+    while (Date.now() < deadline) {
+      if (await fn().catch(() => false)) return true;
+      await sleep(5000);
+    }
     return false;
   };
-  const notes = async (port) => ((await op(port, { op: 'notes' })).notes || []);
-  const has = async (port, text) => (await notes(port)).some((n) => n.text === text);
+  const notes = async (port) => (await op(port, { op: "notes" })).notes || [];
+  const has = async (port, text) =>
+    (await notes(port)).some((n) => n.text === text);
 
-  if (stage === 'bulk-move-before') {
+  if (stage === "bulk-move-before") {
     for (const port of [a, b]) {
-      const st = await vaultFetch(port, '/status');
-      if (st.data?.initialized !== false) { record(`bulk move leg skipped - the instance on ${port} already holds an identity`, true); return; }
+      const st = await vaultFetch(port, "/status");
+      if (st.data?.initialized !== false) {
+        record(
+          `bulk move leg skipped - the instance on ${port} already holds an identity`,
+          true,
+        );
+        return;
+      }
     }
     const pwA = `Matrix-bmove-a-${randomHash().slice(0, 10)}!`;
     const pwB = `Matrix-bmove-b-${randomHash().slice(0, 10)}!`;
     // Staging answered one registration with a 500 that a retry a minute
     // later did not repeat (10-28): one retry, said in the log. Registration
     // is not what this leg tests.
-    const setup = () => vaultFetch(a, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwA, email: `matrix-bmove-${Date.now()}@example.com`, display_name: 'Matrix Bulk Move' } });
+    const setup = () =>
+      vaultFetch(a, "/dev/setup-identity", {
+        method: "POST",
+        body: {
+          api_url: API,
+          password: pwA,
+          email: `matrix-bmove-${Date.now()}@example.com`,
+          display_name: "Matrix Bulk Move",
+        },
+      });
     let created = await setup();
-    if (created.status === 500) { console.log(`   setup-identity answered 500 (${created.data?.description || ''}); one retry in 20 s`); await sleep(20000); created = await setup(); }
-    record('1.6.1 A: identity created', created.status === 200, `${created.status} ${created.data?.description || ''}`);
+    if (created.status === 500) {
+      console.log(
+        `   setup-identity answered 500 (${created.data?.description || ""}); one retry in 20 s`,
+      );
+      await sleep(20000);
+      created = await setup();
+    }
+    record(
+      "1.6.1 A: identity created",
+      created.status === 200,
+      `${created.status} ${created.data?.description || ""}`,
+    );
     if (created.status !== 200) return;
-    record('1.6.1 A: its records answer', await until(async () => Array.isArray((await op(a, { op: 'list' })).devices), 240));
+    record(
+      "1.6.1 A: its records answer",
+      await until(
+        async () => Array.isArray((await op(a, { op: "list" })).devices),
+        240,
+      ),
+    );
     // 1.6.1 has no write-many: one write per request.
     const t0 = Date.now();
     let written = 0;
     for (let i = 0; i < N; i++) {
-      const w = await op(a, { op: 'write', text: `bulk ${i}` });
+      const w = await op(a, { op: "write", text: `bulk ${i}` });
       if (!w.action_hash) break;
       written++;
-      if (written % 500 === 0) console.log(`   A wrote ${written}/${N} (${((Date.now() - t0) / 60000).toFixed(1)} min)`);
+      if (written % 500 === 0)
+        console.log(
+          `   A wrote ${written}/${N} (${((Date.now() - t0) / 60000).toFixed(1)} min)`,
+        );
     }
-    record(`1.6.1 A: writes ${N} records on 0.6`, written === N, `${written} in ${((Date.now() - t0) / 60000).toFixed(1)} min`);
-    const code = (await op(b, { op: 'pair-begin', password: pwB })).code;
-    const claim = await op(a, { op: 'pair-claim', code });
-    record('1.6.1 A: the code names the new device', !!claim.intro?.install_id, JSON.stringify(claim).slice(0, 160));
-    record('1.6.1 A: approves', (await op(a, { op: 'pair-approve' })).approved === true);
-    record('1.6.1 B: holds the identity', await until(async () => (await op(b, { op: 'status' })).unlocked === true, 90));
+    record(
+      `1.6.1 A: writes ${N} records on 0.6`,
+      written === N,
+      `${written} in ${((Date.now() - t0) / 60000).toFixed(1)} min`,
+    );
+    const code = (await op(b, { op: "pair-begin", password: pwB })).code;
+    const claim = await op(a, { op: "pair-claim", code });
+    record(
+      "1.6.1 A: the code names the new device",
+      !!claim.intro?.install_id,
+      JSON.stringify(claim).slice(0, 160),
+    );
+    record(
+      "1.6.1 A: approves",
+      (await op(a, { op: "pair-approve" })).approved === true,
+    );
+    record(
+      "1.6.1 B: holds the identity",
+      await until(
+        async () => (await op(b, { op: "status" })).unlocked === true,
+        90,
+      ),
+    );
     const t1 = Date.now();
-    record(`1.6.1 B: holds all ${N} records on 0.6`, await until(async () => (await notes(b)).length >= N, 1200), `${(await notes(b)).length} after ${((Date.now() - t1) / 60000).toFixed(1)} min`);
-    record('1.6.1: both list two devices', await until(async () => ((await op(a, { op: 'list' })).devices || []).length >= 2 && ((await op(b, { op: 'list' })).devices || []).length >= 2, 300));
+    record(
+      `1.6.1 B: holds all ${N} records on 0.6`,
+      await until(async () => (await notes(b)).length >= N, 1200),
+      `${(await notes(b)).length} after ${((Date.now() - t1) / 60000).toFixed(1)} min`,
+    );
+    record(
+      "1.6.1: both list two devices",
+      await until(
+        async () =>
+          ((await op(a, { op: "list" })).devices || []).length >= 2 &&
+          ((await op(b, { op: "list" })).devices || []).length >= 2,
+        300,
+      ),
+    );
     fs.writeFileSync(stateFile, JSON.stringify({ pwA, pwB }, null, 2));
     record(`state written to ${stateFile}`, true);
     return;
   }
 
   // bulk-move-after: both on 1.7.0, opened at the same time.
-  const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
   // One after the other: two test instances on one box pick conductor
   // ports from the same list, and two unlocks in the same second chose the
   // same port (10-28; one Vault per machine never does). Each device moves
   // on its own unlock, so both still carry their own copies.
-  const ua = await vaultFetch(a, '/dev/unlock-with-password', { method: 'POST', body: { password: saved.pwA } });
+  const ua = await vaultFetch(a, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: saved.pwA },
+  });
   const readyA = await waitConductorReady(a, 240);
-  const ub = await vaultFetch(b, '/dev/unlock-with-password', { method: 'POST', body: { password: saved.pwB } });
+  const ub = await vaultFetch(b, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: saved.pwB },
+  });
   const readyB = await waitConductorReady(b, 240);
-  record('1.7.0: both unlock with their 1.6.1 passwords', ua.status === 200 && ub.status === 200, `${ua.status} ${ub.status}`);
-  record('1.7.0: both conductors ready', readyA && readyB, `A ${readyA}, B ${readyB}`);
+  record(
+    "1.7.0: both unlock with their 1.6.1 passwords",
+    ua.status === 200 && ub.status === 200,
+    `${ua.status} ${ub.status}`,
+  );
+  record(
+    "1.7.0: both conductors ready",
+    readyA && readyB,
+    `A ${readyA}, B ${readyB}`,
+  );
   const t0 = Date.now();
-  const moved = await until(async () => (await devOf(a)).move?.moved === true && (await devOf(b)).move?.moved === true, stage === 'bulk-move-after' ? 900 : 120);
-  const passOf = async (port) => JSON.stringify((await devOf(port)).move?.last_pass || null).slice(0, 160);
-  record(stage === 'bulk-move-after' ? '1.7.0: BOTH devices moved, each carrying the records itself' : '1.7.0: both still moved after the restart', moved, `${((Date.now() - t0) / 60000).toFixed(1)} min; A ${await passOf(a)}; B ${await passOf(b)}`);
+  const moved = await until(
+    async () =>
+      (await devOf(a)).move?.moved === true &&
+      (await devOf(b)).move?.moved === true,
+    stage === "bulk-move-after" ? 900 : 120,
+  );
+  const passOf = async (port) =>
+    JSON.stringify((await devOf(port)).move?.last_pass || null).slice(0, 160);
+  record(
+    stage === "bulk-move-after"
+      ? "1.7.0: BOTH devices moved, each carrying the records itself"
+      : "1.7.0: both still moved after the restart",
+    moved,
+    `${((Date.now() - t0) / 60000).toFixed(1)} min; A ${await passOf(a)}; B ${await passOf(b)}`,
+  );
   const logA = await conductorLogs07(a);
   const logB = await conductorLogs07(b);
-  if (stage === 'bulk-move-retired') {
+  if (stage === "bulk-move-retired") {
     // The household settled: both devices' records say 0.7, so neither
     // starts the 0.6 line - nothing written now can cross on 0.6 (in the
     // -after stage a write is mirrored to 0.6 and the other device's
@@ -1998,13 +4219,28 @@ async function bulkMoveLeg(stage) {
     // network: a record reaches a device with no 0.6 line only on 0.7, and a
     // device with no 0.6 line writes to 0.7 only. (On 10-28 A re-attached 0.6
     // at this start while B did not; both crossings still went on 0.7.)
-    console.log(`   lines: A ${JSON.stringify(linesA)}, B ${JSON.stringify(linesB)}`);
-    const off = linesA['holochain-0.6'] === 'off' || linesB['holochain-0.6'] === 'off';
-    record('settled: 0.6 off on at least one device, 0.7 serving on both', off && linesA['holochain-0.7'] === 'serving' && linesB['holochain-0.7'] === 'serving', JSON.stringify({ a: linesA, b: linesB }));
-    if (linesA['holochain-0.6'] !== 'off' && linesB['holochain-0.6'] !== 'off') console.log('   both devices run 0.6: the crossings below do not prove the 0.7 network');
+    console.log(
+      `   lines: A ${JSON.stringify(linesA)}, B ${JSON.stringify(linesB)}`,
+    );
+    const off =
+      linesA["holochain-0.6"] === "off" || linesB["holochain-0.6"] === "off";
+    record(
+      "settled: 0.6 off on at least one device, 0.7 serving on both",
+      off &&
+        linesA["holochain-0.7"] === "serving" &&
+        linesB["holochain-0.7"] === "serving",
+      JSON.stringify({ a: linesA, b: linesB }),
+    );
+    if (linesA["holochain-0.6"] !== "off" && linesB["holochain-0.6"] !== "off")
+      console.log(
+        "   both devices run 0.6: the crossings below do not prove the 0.7 network",
+      );
   }
   // Written after both moved: in the -retired stage they can only travel on the 0.7 network.
-  const tag = stage === 'bulk-move-retired' ? 'after the 0.6 line retired' : 'after the move';
+  const tag =
+    stage === "bulk-move-retired"
+      ? "after the 0.6 line retired"
+      : "after the move";
   // Checked and retried: right after a restart a write can be refused while
   // the cells come up, and an unchecked refusal reads as "never arrived"
   // (the 10-28 green run: neither stage-three write existed on its own device).
@@ -2012,7 +4248,10 @@ async function bulkMoveLeg(stage) {
     let last = {};
     const deadline = Date.now() + 180_000;
     while (Date.now() < deadline) {
-      last = await vaultFetch(port, '/dev/devices', { method: 'POST', body: { op: 'write', text } });
+      last = await vaultFetch(port, "/dev/devices", {
+        method: "POST",
+        body: { op: "write", text },
+      });
       if (last.data?.action_hash) return last.data.action_hash;
       await sleep(5000);
     }
@@ -2020,10 +4259,24 @@ async function bulkMoveLeg(stage) {
   };
   const wroteA = await writeOn(a, `from A, ${tag}`);
   const wroteB = await writeOn(b, `from B, ${tag}`);
-  record(`A: writes a record ${tag}`, !String(wroteA).startsWith('refused'), String(wroteA).slice(0, 80));
-  record(`B: writes a record ${tag}`, !String(wroteB).startsWith('refused'), String(wroteB).slice(0, 80));
-  record(`A: holds its own record ${tag}`, await until(async () => has(a, `from A, ${tag}`), 60));
-  record(`B: holds its own record ${tag}`, await until(async () => has(b, `from B, ${tag}`), 60));
+  record(
+    `A: writes a record ${tag}`,
+    !String(wroteA).startsWith("refused"),
+    String(wroteA).slice(0, 80),
+  );
+  record(
+    `B: writes a record ${tag}`,
+    !String(wroteB).startsWith("refused"),
+    String(wroteB).slice(0, 80),
+  );
+  record(
+    `A: holds its own record ${tag}`,
+    await until(async () => has(a, `from A, ${tag}`), 60),
+  );
+  record(
+    `B: holds its own record ${tag}`,
+    await until(async () => has(b, `from B, ${tag}`), 60),
+  );
   const t1 = Date.now();
   let aToB = false;
   let bToA = false;
@@ -2032,7 +4285,9 @@ async function bulkMoveLeg(stage) {
     aToB = aToB || (await has(b, `from A, ${tag}`).catch(() => false));
     bToA = bToA || (await has(a, `from B, ${tag}`).catch(() => false));
     if (Date.now() - printed > 60000) {
-      console.log(`   ${((Date.now() - t1) / 60000).toFixed(0)} min: A->B ${aToB}, B->A ${bToA}; batches dropped A ${countInLogs(logA, REFUSED)}, B ${countInLogs(logB, REFUSED)}; no peer for a publish A ${countInLogs(logA, 'NoPeersForLocation')}, B ${countInLogs(logB, 'NoPeersForLocation')}`);
+      console.log(
+        `   ${((Date.now() - t1) / 60000).toFixed(0)} min: A->B ${aToB}, B->A ${bToA}; batches dropped A ${countInLogs(logA, REFUSED)}, B ${countInLogs(logB, REFUSED)}; no peer for a publish A ${countInLogs(logA, "NoPeersForLocation")}, B ${countInLogs(logB, "NoPeersForLocation")}`,
+      );
       printed = Date.now();
     }
     if (!(aToB && bToA)) await sleep(15000);
@@ -2041,37 +4296,82 @@ async function bulkMoveLeg(stage) {
   console.log(`   ${tag}: A->B ${aToB}, B->A ${bToA} in ${mins} min`);
   record(`B: a record A writes ${tag} arrives`, aToB, `${mins} min`);
   record(`A: a record B writes ${tag} arrives`, bToA, `${mins} min`);
-  if (stage === 'bulk-move-after') {
+  if (stage === "bulk-move-after") {
     // Said, not asserted: the restart that follows is what retires 0.6 (the
     // -retired stage checks the lines); the markers still said true here on
     // the 10-28 runs.
-    console.log(`   markers line_06_needed: A ${(await devOf(a)).move?.marker?.line_06_needed}, B ${(await devOf(b)).move?.marker?.line_06_needed}`);
+    console.log(
+      `   markers line_06_needed: A ${(await devOf(a)).move?.marker?.line_06_needed}, B ${(await devOf(b)).move?.marker?.line_06_needed}`,
+    );
   }
-  record(`neither 0.7 conductor dropped a gossip batch ("${REFUSED}")`, countInLogs(logA, REFUSED) === 0 && countInLogs(logB, REFUSED) === 0, `A ${countInLogs(logA, REFUSED)}, B ${countInLogs(logB, REFUSED)}`);
+  record(
+    `neither 0.7 conductor dropped a gossip batch ("${REFUSED}")`,
+    countInLogs(logA, REFUSED) === 0 && countInLogs(logB, REFUSED) === 0,
+    `A ${countInLogs(logA, REFUSED)}, B ${countInLogs(logB, REFUSED)}`,
+  );
 }
 
 async function askForRateLimitExemption() {
   if (!/staging/.test(API)) return;
-  let key = process.env.VAULT_MATRIX_TEST_KEY || '';
+  let key = process.env.VAULT_MATRIX_TEST_KEY || "";
   if (!key) {
-    try { key = (await import('node:fs')).readFileSync(`${process.env.HOME}/.config/flowsta/staging-test-key`, 'utf8').trim(); } catch { /* none */ }
+    try {
+      key = (await import("node:fs"))
+        .readFileSync(
+          `${process.env.HOME}/.config/flowsta/staging-test-key`,
+          "utf8",
+        )
+        .trim();
+    } catch {
+      /* none */
+    }
   }
-  if (!key) { console.log('No staging test key: the rate limits apply.'); return; }
+  if (!key) {
+    console.log("No staging test key: the rate limits apply.");
+    return;
+  }
   // The Vaults may reach the API over IPv4 or IPv6: ask from both.
-  const https = await import('node:https');
-  const ask = (family) => new Promise((done) => {
-    const req = https.request(`${API}/api/v1/test/rate-limit-exemption`, { method: 'POST', family, headers: { 'x-flowsta-test-key': key, 'content-length': 0 }, timeout: 15000 }, (res) => {
-      let body = '';
-      res.on('data', (c) => { body += c; });
-      res.on('end', () => { let until = null; try { until = JSON.parse(body).exempt_until; } catch { /* not JSON */ } done({ status: res.statusCode, until }); });
+  const https = await import("node:https");
+  const ask = (family) =>
+    new Promise((done) => {
+      const req = https.request(
+        `${API}/api/v1/test/rate-limit-exemption`,
+        {
+          method: "POST",
+          family,
+          headers: { "x-flowsta-test-key": key, "content-length": 0 },
+          timeout: 15000,
+        },
+        (res) => {
+          let body = "";
+          res.on("data", (c) => {
+            body += c;
+          });
+          res.on("end", () => {
+            let until = null;
+            try {
+              until = JSON.parse(body).exempt_until;
+            } catch {
+              /* not JSON */
+            }
+            done({ status: res.statusCode, until });
+          });
+        },
+      );
+      req.on("error", () => done({ status: null }));
+      req.on("timeout", () => {
+        req.destroy();
+        done({ status: null });
+      });
+      req.end();
     });
-    req.on('error', () => done({ status: null }));
-    req.on('timeout', () => { req.destroy(); done({ status: null }); });
-    req.end();
-  });
   for (const family of [4, 6]) {
     const r = await ask(family);
-    console.log(r.status === 200 ? `IPv${family}: left out of the staging rate limits until ${r.until}` : `IPv${family}: no exemption (${r.status ?? 'unreachable'}) - the limits apply on that route.`);
+    console.log(
+      r.status === 200
+        ? `IPv${family}: left out of the staging rate limits until ${r.until}`
+        : `IPv${family}: no exemption (${r.status ?? "unreachable"}) - the limits apply on that route.`,
+    );
   }
 }
 
@@ -2086,100 +4386,275 @@ async function askForRateLimitExemption() {
  *  record what the two conductors did, whatever it was.
  *  Env: VAULT_MATRIX_PORT (A), VAULT_MATRIX_RESTORE_PORT (B), both FRESH. */
 async function sameKeyLeg() {
-  console.log('\n── Two installs on one key (set up by phrase before a device had a key of its own)');
+  console.log(
+    "\n── Two installs on one key (set up by phrase before a device had a key of its own)",
+  );
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) { record('same-key leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT to two FRESH instances', false); return; }
-  const op = async (port, body) => { const r = await vaultFetch(port, '/dev/devices', { method: 'POST', body }); return r.status === 200 ? (r.data || {}) : { failed: `${r.status} ${r.data?.description || r.data?.error || ''}` }; };
-  const until = async (fn, secs, every = 5000) => { const end = Date.now() + secs * 1000; while (Date.now() < end) { try { if (await fn()) return true; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, every)); } return false; };
+  if (!a || !b) {
+    record(
+      "same-key leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT to two FRESH instances",
+      false,
+    );
+    return;
+  }
+  const op = async (port, body) => {
+    const r = await vaultFetch(port, "/dev/devices", { method: "POST", body });
+    return r.status === 200
+      ? r.data || {}
+      : { failed: `${r.status} ${r.data?.description || r.data?.error || ""}` };
+  };
+  const until = async (fn, secs, every = 5000) => {
+    const end = Date.now() + secs * 1000;
+    while (Date.now() < end) {
+      try {
+        if (await fn()) return true;
+      } catch {
+        /* not yet */
+      }
+      await new Promise((r) => setTimeout(r, every));
+    }
+    return false;
+  };
   const signOn = async (port, what) => {
     PORT = port;
     const hash = randomHash();
     try {
-      const job = await runJob('/sign-document', signBody(hash, { comment: what }), { timeoutMs: 6 * 60 * 1000 });
-      return { hash, ok: job.final?.stage === 'done', detail: JSON.stringify(job.final || {}).slice(0, 240) };
-    } catch (e) { return { hash, ok: false, detail: String(e).slice(0, 240) }; }
+      const job = await runJob(
+        "/sign-document",
+        signBody(hash, { comment: what }),
+        { timeoutMs: 6 * 60 * 1000 },
+      );
+      return {
+        hash,
+        ok: job.final?.stage === "done",
+        detail: JSON.stringify(job.final || {}).slice(0, 240),
+      };
+    } catch (e) {
+      return { hash, ok: false, detail: String(e).slice(0, 240) };
+    }
   };
-  const signaturesOn = async (port) => ((await vaultFetch(port, '/signatures')).data?.signatures || []).map((x) => x.file_hash);
-  const notesOn = async (port) => ((await op(port, { op: 'notes' })).notes || []).map((n) => n.text);
-  const chains = async (port) => Object.fromEntries(((await op(port, { op: 'chains-07' })).apps || []).map((x) => [x.app, x]));
+  const signaturesOn = async (port) =>
+    ((await vaultFetch(port, "/signatures")).data?.signatures || []).map(
+      (x) => x.file_hash,
+    );
+  const notesOn = async (port) =>
+    ((await op(port, { op: "notes" })).notes || []).map((n) => n.text);
+  const chains = async (port) =>
+    Object.fromEntries(
+      ((await op(port, { op: "chains-07" })).apps || []).map((x) => [x.app, x]),
+    );
   /** For each 0.7 app both hold: how far each chain goes and the seqs where the two differ. */
-  const compare = (ca, cb) => Object.keys(ca).filter((id) => cb[id]).map((id) => {
-    const rows = (x) => Object.fromEntries((x.cells?.[0]?.actions || []).filter((r) => r.hash).map((r) => [r.seq, r.hash]));
-    const [ra, rb] = [rows(ca[id]), rows(cb[id])];
-    const seqs = [...new Set([...Object.keys(ra), ...Object.keys(rb)])].map(Number).sort((x, y) => x - y);
-    const differ = seqs.filter((q) => ra[q] && rb[q] && ra[q] !== rb[q]);
-    return { app: id.replace(/@.*$/, ''), same_agent: ca[id].agent === cb[id].agent, a_len: Object.keys(ra).length, b_len: Object.keys(rb).length, differ_from_seq: differ.length ? differ[0] : null, differing: differ.length };
-  });
+  const compare = (ca, cb) =>
+    Object.keys(ca)
+      .filter((id) => cb[id])
+      .map((id) => {
+        const rows = (x) =>
+          Object.fromEntries(
+            (x.cells?.[0]?.actions || [])
+              .filter((r) => r.hash)
+              .map((r) => [r.seq, r.hash]),
+          );
+        const [ra, rb] = [rows(ca[id]), rows(cb[id])];
+        const seqs = [...new Set([...Object.keys(ra), ...Object.keys(rb)])]
+          .map(Number)
+          .sort((x, y) => x - y);
+        const differ = seqs.filter((q) => ra[q] && rb[q] && ra[q] !== rb[q]);
+        return {
+          app: id.replace(/@.*$/, ""),
+          same_agent: ca[id].agent === cb[id].agent,
+          a_len: Object.keys(ra).length,
+          b_len: Object.keys(rb).length,
+          differ_from_seq: differ.length ? differ[0] : null,
+          differing: differ.length,
+        };
+      });
 
   // A: created here. A created identity's conductor runs as its phrase key.
-  const [pwA, pwB] = [`Matrix-same-A-${randomHash().slice(0, 10)}!`, `Matrix-same-B-${randomHash().slice(0, 10)}!`];
-  const created = await vaultFetch(a, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwA, email: `same-key-${Date.now()}@example.com`, display_name: 'Same key' } });
-  const phrase = created.data?.phrase || '';
-  record('A: creates a throwaway identity', created.status === 200 && phrase.split(/\s+/).length === 24, `${created.status} ${created.data?.error || ''}`);
+  const [pwA, pwB] = [
+    `Matrix-same-A-${randomHash().slice(0, 10)}!`,
+    `Matrix-same-B-${randomHash().slice(0, 10)}!`,
+  ];
+  const created = await vaultFetch(a, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: pwA,
+      email: `same-key-${Date.now()}@example.com`,
+      display_name: "Same key",
+    },
+  });
+  const phrase = created.data?.phrase || "";
+  record(
+    "A: creates a throwaway identity",
+    created.status === 200 && phrase.split(/\s+/).length === 24,
+    `${created.status} ${created.data?.error || ""}`,
+  );
   if (phrase.split(/\s+/).length !== 24) return;
-  record('A: conductor and cells ready', (await waitConductorReady(a, 240)) && (await waitCellsReady(a, 300)) >= 0);
-  const stA = await op(a, { op: 'status' });
-  record('A: its conductor runs as the identity\'s phrase key (no key of its own)', stA.own_conductor_key === false, JSON.stringify({ own: stA.own_conductor_key, agent: stA.agent_pub_key }));
+  record(
+    "A: conductor and cells ready",
+    (await waitConductorReady(a, 240)) && (await waitCellsReady(a, 300)) >= 0,
+  );
+  const stA = await op(a, { op: "status" });
+  record(
+    "A: its conductor runs as the identity's phrase key (no key of its own)",
+    stA.own_conductor_key === false,
+    JSON.stringify({ own: stA.own_conductor_key, agent: stA.agent_pub_key }),
+  );
   // VAULT_MATRIX_SAME_KEY_V16=1: A signs only once its writes go to signing
   // v1.6, so its signature is one the DNA cannot carry as a copy and the
   // device signs again with its own key after the change (board V11).
-  if (process.env.VAULT_MATRIX_SAME_KEY_V16) record('A: its signing writes go to v1.6 before it signs', await until(async () => (await op(a, { op: 'v16-release' })).switched === true, 600));
+  if (process.env.VAULT_MATRIX_SAME_KEY_V16)
+    record(
+      "A: its signing writes go to v1.6 before it signs",
+      await until(
+        async () => (await op(a, { op: "v16-release" })).switched === true,
+        600,
+      ),
+    );
   // VAULT_MATRIX_SAME_KEY_V17=1 (instances started with VAULT_TEST_HOLD_V17=1):
   // the move to signing v1.7 is held, so both sign on v1.6 as the identity's
   // key. The first to take a key of its own does it BEFORE its move to v1.7,
   // the other AFTER its move.
   const V17 = !!process.env.VAULT_MATRIX_SAME_KEY_V17;
-  const signingLines = async (port) => op(port, { op: 'signing-lines' });
-  if (V17) record('A: writes on signing v1.6 with the move to v1.7 held', (await until(async () => (await op(a, { op: 'v16-release' })).switched === true, 900, 10_000)) && (await signingLines(a)).v17 === false, JSON.stringify(await signingLines(a)));
-  const signA1 = await signOn(a, 'A, alone');
-  record('A: signs a file while it is the only install', signA1.ok, signA1.detail);
-  const wroteA1 = await op(a, { op: 'write', text: 'from A, alone' });
-  record('A: writes a private record', !!wroteA1.action_hash, JSON.stringify(wroteA1).slice(0, 200));
+  const signingLines = async (port) => op(port, { op: "signing-lines" });
+  if (V17)
+    record(
+      "A: writes on signing v1.6 with the move to v1.7 held",
+      (await until(
+        async () => (await op(a, { op: "v16-release" })).switched === true,
+        900,
+        10_000,
+      )) && (await signingLines(a)).v17 === false,
+      JSON.stringify(await signingLines(a)),
+    );
+  const signA1 = await signOn(a, "A, alone");
+  record(
+    "A: signs a file while it is the only install",
+    signA1.ok,
+    signA1.detail,
+  );
+  const wroteA1 = await op(a, { op: "write", text: "from A, alone" });
+  record(
+    "A: writes a private record",
+    !!wroteA1.action_hash,
+    JSON.stringify(wroteA1).slice(0, 200),
+  );
   await new Promise((r) => setTimeout(r, 20_000));
 
   // B: the same phrase, as a Vault set up before 1.6.0 holds it.
-  const legacy = await vaultFetch(b, '/dev/setup-legacy-vault', { method: 'POST', body: { phrase, password: pwB, keep_device_hosted: true } });
-  record('B: a second install from the same phrase', legacy.status === 200, `${legacy.status} ${legacy.data?.error || ''} ${legacy.data?.description || ''}`);
+  const legacy = await vaultFetch(b, "/dev/setup-legacy-vault", {
+    method: "POST",
+    body: { phrase, password: pwB, keep_device_hosted: true },
+  });
+  record(
+    "B: a second install from the same phrase",
+    legacy.status === 200,
+    `${legacy.status} ${legacy.data?.error || ""} ${legacy.data?.description || ""}`,
+  );
   if (legacy.status !== 200) return;
-  record('B: conductor and cells ready', (await waitConductorReady(b, 300)) && (await waitCellsReady(b, 300)) >= 0);
-  const stB = await op(b, { op: 'status' });
-  if (V17) record('B: writes on signing v1.6 with the move to v1.7 held', (await until(async () => (await op(b, { op: 'v16-release' })).switched === true, 900, 10_000)) && (await signingLines(b)).v17 === false, JSON.stringify(await signingLines(b)));
-  record('B: runs as the same key, with none of its own', stB.own_conductor_key === false && !!stB.agent_pub_key && stB.agent_pub_key === stA.agent_pub_key, JSON.stringify({ own: stB.own_conductor_key, a: stA.agent_pub_key, b: stB.agent_pub_key }));
+  record(
+    "B: conductor and cells ready",
+    (await waitConductorReady(b, 300)) && (await waitCellsReady(b, 300)) >= 0,
+  );
+  const stB = await op(b, { op: "status" });
+  if (V17)
+    record(
+      "B: writes on signing v1.6 with the move to v1.7 held",
+      (await until(
+        async () => (await op(b, { op: "v16-release" })).switched === true,
+        900,
+        10_000,
+      )) && (await signingLines(b)).v17 === false,
+      JSON.stringify(await signingLines(b)),
+    );
+  record(
+    "B: runs as the same key, with none of its own",
+    stB.own_conductor_key === false &&
+      !!stB.agent_pub_key &&
+      stB.agent_pub_key === stA.agent_pub_key,
+    JSON.stringify({
+      own: stB.own_conductor_key,
+      a: stA.agent_pub_key,
+      b: stB.agent_pub_key,
+    }),
+  );
   const before = compare(await chains(a), await chains(b));
   console.log(`  seen, as B came up: ${JSON.stringify(before)}`);
-  record('seen: both conductors hold a chain for each 0.7 app under the one key', before.length > 0 && before.every((x) => x.same_agent && x.a_len > 0 && x.b_len > 0), JSON.stringify(before));
+  record(
+    "seen: both conductors hold a chain for each 0.7 app under the one key",
+    before.length > 0 &&
+      before.every((x) => x.same_agent && x.a_len > 0 && x.b_len > 0),
+    JSON.stringify(before),
+  );
 
   // What a person with two such computers needs to hold true.
-  const signB = await signOn(b, 'B, the second install');
-  record('B: signs a file', signB.ok, signB.detail);
-  const wroteB = await op(b, { op: 'write', text: 'from B, the second install' });
-  record('B: writes a private record', !!wroteB.action_hash, JSON.stringify(wroteB).slice(0, 200));
+  const signB = await signOn(b, "B, the second install");
+  record("B: signs a file", signB.ok, signB.detail);
+  const wroteB = await op(b, {
+    op: "write",
+    text: "from B, the second install",
+  });
+  record(
+    "B: writes a private record",
+    !!wroteB.action_hash,
+    JSON.stringify(wroteB).slice(0, 200),
+  );
   // (No third signature: a free identity has two a period, and A and B
   // share one identity.)
-  const wroteA2 = await op(a, { op: 'write', text: 'from A, with B up' });
-  record('A: still writes a private record with B up', !!wroteA2.action_hash, JSON.stringify(wroteA2).slice(0, 200));
+  const wroteA2 = await op(a, { op: "write", text: "from A, with B up" });
+  record(
+    "A: still writes a private record with B up",
+    !!wroteA2.action_hash,
+    JSON.stringify(wroteA2).slice(0, 200),
+  );
   // Under one key each conductor keeps its own chain: private records do not
   // cross, and a signature may or may not (both did on the morning of 11-13,
   // neither that afternoon).
   await new Promise((r) => setTimeout(r, 180_000));
-  console.log(`  seen, 3 min on: B lists A's signature: ${(await signaturesOn(b)).includes(signA1.hash)}; A lists B's: ${(await signaturesOn(a)).includes(signB.hash)}`);
+  console.log(
+    `  seen, 3 min on: B lists A's signature: ${(await signaturesOn(b)).includes(signA1.hash)}; A lists B's: ${(await signaturesOn(a)).includes(signB.hash)}`,
+  );
   const [apart_a, apart_b] = [await notesOn(a), await notesOn(b)];
-  console.log(`  seen, 3 min on: A holds ${JSON.stringify(apart_a)}; B holds ${JSON.stringify(apart_b)}`);
+  console.log(
+    `  seen, 3 min on: A holds ${JSON.stringify(apart_a)}; B holds ${JSON.stringify(apart_b)}`,
+  );
   const after = compare(await chains(a), await chains(b));
   console.log(`  seen, before the fix: ${JSON.stringify(after)}`);
 
   // Each install's keeper reads the rendezvous once a minute: the other
   // conductor's note for our agent, signed after ours, twice (a note is
   // signed again about every 15 minutes).
-  const sameKey = async (port) => (await op(port, { op: 'same-key' }));
+  const sameKey = async (port) => await op(port, { op: "same-key" });
   const t0 = Date.now();
   let first = 0;
-  await until(async () => { for (const port of [a, b]) { if ((await sameKey(port)).status?.elsewhere === true) { first = port; return true; } } return false; }, 50 * 60, 20_000);
-  record('one install sees that another runs as its key', first !== 0, `${first === a ? 'A' : first === b ? 'B' : 'neither'} after ${Math.round((Date.now() - t0) / 1000)} s; A ${JSON.stringify(await sameKey(a))} B ${JSON.stringify(await sameKey(b))}`);
+  await until(
+    async () => {
+      for (const port of [a, b]) {
+        if ((await sameKey(port)).status?.elsewhere === true) {
+          first = port;
+          return true;
+        }
+      }
+      return false;
+    },
+    50 * 60,
+    20_000,
+  );
+  record(
+    "one install sees that another runs as its key",
+    first !== 0,
+    `${first === a ? "A" : first === b ? "B" : "neither"} after ${Math.round((Date.now() - t0) / 1000)} s; A ${JSON.stringify(await sameKey(a))} B ${JSON.stringify(await sameKey(b))}`,
+  );
   if (!first) return;
-  const [x, y, nx, ny] = first === a ? [a, b, 'A', 'B'] : [b, a, 'B', 'A'];
-  const [mine, theirs] = first === a ? [['from A, alone', 'from A, with B up'], ['from B, the second install']] : [['from B, the second install'], ['from A, alone', 'from A, with B up']];
+  const [x, y, nx, ny] = first === a ? [a, b, "A", "B"] : [b, a, "B", "A"];
+  const [mine, theirs] =
+    first === a
+      ? [["from A, alone", "from A, with B up"], ["from B, the second install"]]
+      : [
+          ["from B, the second install"],
+          ["from A, alone", "from A, with B up"],
+        ];
 
   // The button: this install takes a key of its own and carries its records.
   const t1 = Date.now();
@@ -2187,90 +4662,307 @@ async function sameKeyLeg() {
   // starting, try again in a minute"): the leg tries again as they would.
   const askOwnKey = async (inst) => {
     for (let i = 0; ; i++) {
-      const r = await op(inst, { op: 'own-key' });
-      if (i >= 15 || !/not_ready|already_running/.test(String(r.failed ?? ''))) return { ...r, tries: i + 1 };
+      const r = await op(inst, { op: "own-key" });
+      if (i >= 15 || !/not_ready|already_running/.test(String(r.failed ?? "")))
+        return { ...r, tries: i + 1 };
       await new Promise((res) => setTimeout(res, 20_000));
     }
   };
   const own = await askOwnKey(x);
-  record(`${nx}: is given a key of its own`, typeof own.carried === 'number' && own.carried > 0, `${JSON.stringify(own).slice(0, 240)} in ${Math.round((Date.now() - t1) / 1000)} s`);
-  if (typeof own.carried !== 'number') return;
-  record(`${nx}: conductor and cells ready under the new key`, (await waitConductorReady(x, 300)) && (await waitCellsReady(x, 300)) >= 0);
-  const stX = await op(x, { op: 'status' });
-  record(`${nx}: runs as a key of its own, the same identity`, stX.own_conductor_key === true && stX.agent_pub_key === stA.agent_pub_key, JSON.stringify({ own: stX.own_conductor_key, agent: stX.agent_pub_key }));
-  const stY = await op(y, { op: 'status' });
-  record(`${ny}: is as it was`, stY.own_conductor_key === false && stY.agent_pub_key === stA.agent_pub_key, JSON.stringify({ own: stY.own_conductor_key }));
-  record(`${nx}: holds the private records it wrote before (carried)`, await until(async () => { const n = await notesOn(x); return mine.every((t) => n.includes(t)); }, 420), JSON.stringify(await notesOn(x)));
+  record(
+    `${nx}: is given a key of its own`,
+    typeof own.carried === "number" && own.carried > 0,
+    `${JSON.stringify(own).slice(0, 240)} in ${Math.round((Date.now() - t1) / 1000)} s`,
+  );
+  if (typeof own.carried !== "number") return;
+  record(
+    `${nx}: conductor and cells ready under the new key`,
+    (await waitConductorReady(x, 300)) && (await waitCellsReady(x, 300)) >= 0,
+  );
+  const stX = await op(x, { op: "status" });
+  record(
+    `${nx}: runs as a key of its own, the same identity`,
+    stX.own_conductor_key === true && stX.agent_pub_key === stA.agent_pub_key,
+    JSON.stringify({ own: stX.own_conductor_key, agent: stX.agent_pub_key }),
+  );
+  const stY = await op(y, { op: "status" });
+  record(
+    `${ny}: is as it was`,
+    stY.own_conductor_key === false && stY.agent_pub_key === stA.agent_pub_key,
+    JSON.stringify({ own: stY.own_conductor_key }),
+  );
+  record(
+    `${nx}: holds the private records it wrote before (carried)`,
+    await until(async () => {
+      const n = await notesOn(x);
+      return mine.every((t) => n.includes(t));
+    }, 420),
+    JSON.stringify(await notesOn(x)),
+  );
   // Instances held on signing v1.5 (VAULT_TEST_HOLD_V16) move to v1.6 now, as
   // an updated Vault does by itself: the copies are read from there.
-  await op(x, { op: 'v16-release' });
+  await op(x, { op: "v16-release" });
   // Its move to v1.7 comes after its own key: it carries what it now holds
   // under that key.
   if (V17) {
     const tv = Date.now();
-    record(`${nx}: took its own key first, then moves to signing v1.7`, await until(async () => (await op(x, { op: 'v17-release' })).switched === true, 1200, 10_000), `${Math.round((Date.now() - tv) / 1000)} s ${JSON.stringify(await signingLines(x))}`);
+    record(
+      `${nx}: took its own key first, then moves to signing v1.7`,
+      await until(
+        async () => (await op(x, { op: "v17-release" })).switched === true,
+        1200,
+        10_000,
+      ),
+      `${Math.round((Date.now() - tv) / 1000)} s ${JSON.stringify(await signingLines(x))}`,
+    );
   }
   // The first carry waits for the new conductor's first network reads (minutes, cold).
   const t2 = Date.now();
-  record(`${nx}: nothing is left to carry`, await until(async () => (await sameKey(x)).status?.carrying === false, 900), `${Math.round((Date.now() - t2) / 1000)} s; ${JSON.stringify((await sameKey(x)).status)}`);
-  record(`${nx}: holds ${ny}'s private records`, await until(async () => { const n = await notesOn(x); return theirs.every((t) => n.includes(t)); }, 900), JSON.stringify(await notesOn(x)));
-  record(`${ny}: holds ${nx}'s private records`, await until(async () => { const n = await notesOn(y); return mine.every((t) => n.includes(t)); }, 900), JSON.stringify(await notesOn(y)));
+  record(
+    `${nx}: nothing is left to carry`,
+    await until(async () => (await sameKey(x)).status?.carrying === false, 900),
+    `${Math.round((Date.now() - t2) / 1000)} s; ${JSON.stringify((await sameKey(x)).status)}`,
+  );
+  record(
+    `${nx}: holds ${ny}'s private records`,
+    await until(async () => {
+      const n = await notesOn(x);
+      return theirs.every((t) => n.includes(t));
+    }, 900),
+    JSON.stringify(await notesOn(x)),
+  );
+  record(
+    `${ny}: holds ${nx}'s private records`,
+    await until(async () => {
+      const n = await notesOn(y);
+      return mine.every((t) => n.includes(t));
+    }, 900),
+    JSON.stringify(await notesOn(y)),
+  );
   // And from here on, both ways.
-  const newX = await op(x, { op: 'write', text: `from ${nx}, its own device now` });
-  const newY = await op(y, { op: 'write', text: `from ${ny}, after ${nx} changed` });
-  record('both write a private record after the change', !!newX.action_hash && !!newY.action_hash, JSON.stringify({ x: newX, y: newY }).slice(0, 240));
-  record(`${ny}: holds what ${nx} wrote after`, await until(async () => (await notesOn(y)).includes(`from ${nx}, its own device now`), 600), JSON.stringify(await notesOn(y)));
-  record(`${nx}: holds what ${ny} wrote after`, await until(async () => (await notesOn(x)).includes(`from ${ny}, after ${nx} changed`), 600), JSON.stringify(await notesOn(x)));
+  const newX = await op(x, {
+    op: "write",
+    text: `from ${nx}, its own device now`,
+  });
+  const newY = await op(y, {
+    op: "write",
+    text: `from ${ny}, after ${nx} changed`,
+  });
+  record(
+    "both write a private record after the change",
+    !!newX.action_hash && !!newY.action_hash,
+    JSON.stringify({ x: newX, y: newY }).slice(0, 240),
+  );
+  record(
+    `${ny}: holds what ${nx} wrote after`,
+    await until(
+      async () => (await notesOn(y)).includes(`from ${nx}, its own device now`),
+      600,
+    ),
+    JSON.stringify(await notesOn(y)),
+  );
+  record(
+    `${nx}: holds what ${ny} wrote after`,
+    await until(
+      async () =>
+        (await notesOn(x)).includes(`from ${ny}, after ${nx} changed`),
+      600,
+    ),
+    JSON.stringify(await notesOn(x)),
+  );
   // Its own signature may have been held by no other peer: it is carried as
   // a checked copy when it was signed on v1.5 (VAULT_TEST_HOLD_V16 makes the
   // instances sign there, as every Vault before 1.8.0 did). One signed on
   // v1.6 itself under the shared key cannot be a copy (board V11).
-  record(`${nx}: still lists both signatures`, await until(async () => { const l = await signaturesOn(x); return l.includes(signA1.hash) && l.includes(signB.hash); }, 420), JSON.stringify(await signaturesOn(x)));
+  record(
+    `${nx}: still lists both signatures`,
+    await until(async () => {
+      const l = await signaturesOn(x);
+      return l.includes(signA1.hash) && l.includes(signB.hash);
+    }, 420),
+    JSON.stringify(await signaturesOn(x)),
+  );
   // The other install: left on the identity's key it keeps what two chains
   // under one key left in its conductor (publish fails after each restart;
   // a peer may hold a warrant against the key). The first leaves it word in
   // a private record, and it is asked to take a key of its own too.
   const t3 = Date.now();
-  record(`${ny}: is told by ${nx} and asks for the same step`, await until(async () => { const st = (await sameKey(y)).status; return st?.elsewhere === true && st?.told_by_other === true; }, 900, 10_000), `${Math.round((Date.now() - t3) / 1000)} s; ${JSON.stringify((await sameKey(y)).status)}`);
+  record(
+    `${ny}: is told by ${nx} and asks for the same step`,
+    await until(
+      async () => {
+        const st = (await sameKey(y)).status;
+        return st?.elsewhere === true && st?.told_by_other === true;
+      },
+      900,
+      10_000,
+    ),
+    `${Math.round((Date.now() - t3) / 1000)} s; ${JSON.stringify((await sameKey(y)).status)}`,
+  );
   // The other way round: this one moves to v1.7 while it still runs as the
   // identity's key, and takes a key of its own after.
   if (V17) {
     const tv = Date.now();
-    record(`${ny}: moves to signing v1.7 first, still as the identity's key`, await until(async () => (await op(y, { op: 'v17-release' })).switched === true, 1200, 10_000), `${Math.round((Date.now() - tv) / 1000)} s ${JSON.stringify(await signingLines(y))}`);
-    record(`${ny}: lists both signatures after its move`, await until(async () => { const l = await signaturesOn(y); return l.includes(signA1.hash) && l.includes(signB.hash); }, 600), JSON.stringify(await signaturesOn(y)));
+    record(
+      `${ny}: moves to signing v1.7 first, still as the identity's key`,
+      await until(
+        async () => (await op(y, { op: "v17-release" })).switched === true,
+        1200,
+        10_000,
+      ),
+      `${Math.round((Date.now() - tv) / 1000)} s ${JSON.stringify(await signingLines(y))}`,
+    );
+    record(
+      `${ny}: lists both signatures after its move`,
+      await until(async () => {
+        const l = await signaturesOn(y);
+        return l.includes(signA1.hash) && l.includes(signB.hash);
+      }, 600),
+      JSON.stringify(await signaturesOn(y)),
+    );
   }
   const t4 = Date.now();
   const ownY = await askOwnKey(y);
-  record(`${ny}: is given a key of its own`, typeof ownY.carried === 'number' && ownY.carried > 0, `${JSON.stringify(ownY).slice(0, 240)} in ${Math.round((Date.now() - t4) / 1000)} s`);
-  if (typeof ownY.carried !== 'number') return;
-  record(`${ny}: conductor and cells ready under the new key`, (await waitConductorReady(y, 300)) && (await waitCellsReady(y, 300)) >= 0);
-  const [endX, endY] = [await op(x, { op: 'status' }), await op(y, { op: 'status' })];
-  record('nothing runs as the identity\'s key any more: each has a key of its own, one identity', endX.own_conductor_key === true && endY.own_conductor_key === true && endX.agent_pub_key === stA.agent_pub_key && endY.agent_pub_key === stA.agent_pub_key, JSON.stringify({ x: endX.own_conductor_key, y: endY.own_conductor_key }));
-  await op(y, { op: 'v16-release' });
-  const everything = [...mine, ...theirs, `from ${nx}, its own device now`, `from ${ny}, after ${nx} changed`];
+  record(
+    `${ny}: is given a key of its own`,
+    typeof ownY.carried === "number" && ownY.carried > 0,
+    `${JSON.stringify(ownY).slice(0, 240)} in ${Math.round((Date.now() - t4) / 1000)} s`,
+  );
+  if (typeof ownY.carried !== "number") return;
+  record(
+    `${ny}: conductor and cells ready under the new key`,
+    (await waitConductorReady(y, 300)) && (await waitCellsReady(y, 300)) >= 0,
+  );
+  const [endX, endY] = [
+    await op(x, { op: "status" }),
+    await op(y, { op: "status" }),
+  ];
+  record(
+    "nothing runs as the identity's key any more: each has a key of its own, one identity",
+    endX.own_conductor_key === true &&
+      endY.own_conductor_key === true &&
+      endX.agent_pub_key === stA.agent_pub_key &&
+      endY.agent_pub_key === stA.agent_pub_key,
+    JSON.stringify({ x: endX.own_conductor_key, y: endY.own_conductor_key }),
+  );
+  await op(y, { op: "v16-release" });
+  const everything = [
+    ...mine,
+    ...theirs,
+    `from ${nx}, its own device now`,
+    `from ${ny}, after ${nx} changed`,
+  ];
   const t5 = Date.now();
-  record(`${ny}: holds every private record again (its own carried, the rest from ${nx})`, await until(async () => { const n = await notesOn(y); return everything.every((t) => n.includes(t)); }, 900), `${Math.round((Date.now() - t5) / 1000)} s; ${JSON.stringify(await notesOn(y))}`);
-  record(`${ny}: nothing is left to carry`, await until(async () => (await sameKey(y)).status?.carrying === false, 900), JSON.stringify((await sameKey(y)).status));
-  const lateY = await op(y, { op: 'write', text: `from ${ny}, its own device too` });
-  const lateX = await op(x, { op: 'write', text: `from ${nx}, with both changed` });
-  record('both write a private record with both changed', !!lateY.action_hash && !!lateX.action_hash, JSON.stringify({ y: lateY, x: lateX }).slice(0, 240));
+  record(
+    `${ny}: holds every private record again (its own carried, the rest from ${nx})`,
+    await until(async () => {
+      const n = await notesOn(y);
+      return everything.every((t) => n.includes(t));
+    }, 900),
+    `${Math.round((Date.now() - t5) / 1000)} s; ${JSON.stringify(await notesOn(y))}`,
+  );
+  record(
+    `${ny}: nothing is left to carry`,
+    await until(async () => (await sameKey(y)).status?.carrying === false, 900),
+    JSON.stringify((await sameKey(y)).status),
+  );
+  const lateY = await op(y, {
+    op: "write",
+    text: `from ${ny}, its own device too`,
+  });
+  const lateX = await op(x, {
+    op: "write",
+    text: `from ${nx}, with both changed`,
+  });
+  record(
+    "both write a private record with both changed",
+    !!lateY.action_hash && !!lateX.action_hash,
+    JSON.stringify({ y: lateY, x: lateX }).slice(0, 240),
+  );
   const t6 = Date.now();
-  record(`${nx}: holds what ${ny} wrote`, await until(async () => (await notesOn(x)).includes(`from ${ny}, its own device too`), 900), `${Math.round((Date.now() - t6) / 1000)} s`);
-  record(`${ny}: holds what ${nx} wrote`, await until(async () => (await notesOn(y)).includes(`from ${nx}, with both changed`), 900), `${Math.round((Date.now() - t6) / 1000)} s`);
-  record(`${ny}: lists both signatures`, await until(async () => { const l = await signaturesOn(y); return l.includes(signA1.hash) && l.includes(signB.hash); }, 600), JSON.stringify(await signaturesOn(y)));
-  record(`${nx}: still lists both signatures with both changed`, await until(async () => { const l = await signaturesOn(x); return l.includes(signA1.hash) && l.includes(signB.hash); }, 600), JSON.stringify(await signaturesOn(x)));
-  record('neither asks for anything more', (await sameKey(x)).status?.elsewhere === false && (await sameKey(y)).status?.elsewhere === false, JSON.stringify({ x: (await sameKey(x)).status, y: (await sameKey(y)).status }));
-  record(`${nx}: no longer says another install runs as its key`, (await sameKey(x)).status?.elsewhere === false, JSON.stringify(await sameKey(x)));
+  record(
+    `${nx}: holds what ${ny} wrote`,
+    await until(
+      async () => (await notesOn(x)).includes(`from ${ny}, its own device too`),
+      900,
+    ),
+    `${Math.round((Date.now() - t6) / 1000)} s`,
+  );
+  record(
+    `${ny}: holds what ${nx} wrote`,
+    await until(
+      async () => (await notesOn(y)).includes(`from ${nx}, with both changed`),
+      900,
+    ),
+    `${Math.round((Date.now() - t6) / 1000)} s`,
+  );
+  record(
+    `${ny}: lists both signatures`,
+    await until(async () => {
+      const l = await signaturesOn(y);
+      return l.includes(signA1.hash) && l.includes(signB.hash);
+    }, 600),
+    JSON.stringify(await signaturesOn(y)),
+  );
+  record(
+    `${nx}: still lists both signatures with both changed`,
+    await until(async () => {
+      const l = await signaturesOn(x);
+      return l.includes(signA1.hash) && l.includes(signB.hash);
+    }, 600),
+    JSON.stringify(await signaturesOn(x)),
+  );
+  record(
+    "neither asks for anything more",
+    (await sameKey(x)).status?.elsewhere === false &&
+      (await sameKey(y)).status?.elsewhere === false,
+    JSON.stringify({
+      x: (await sameKey(x)).status,
+      y: (await sameKey(y)).status,
+    }),
+  );
+  record(
+    `${nx}: no longer says another install runs as its key`,
+    (await sameKey(x)).status?.elsewhere === false,
+    JSON.stringify(await sameKey(x)),
+  );
   if (V17) {
     // Whichever order each took, every signature is one row on each.
-    const rowsOf = async (port) => { const l = await signaturesOn(port); return [signA1.hash, signB.hash].map((h) => l.filter((x) => x === h).length); };
-    record('both write on signing v1.7', (await signingLines(x)).writes_on === '1.7' && (await signingLines(y)).writes_on === '1.7', JSON.stringify({ x: await signingLines(x), y: await signingLines(y) }));
-    record('each lists each signature exactly once', await until(async () => [...(await rowsOf(x)), ...(await rowsOf(y))].every((n) => n === 1), 600, 15_000), JSON.stringify({ x: await rowsOf(x), y: await rowsOf(y) }));
+    const rowsOf = async (port) => {
+      const l = await signaturesOn(port);
+      return [signA1.hash, signB.hash].map(
+        (h) => l.filter((x) => x === h).length,
+      );
+    };
+    record(
+      "both write on signing v1.7",
+      (await signingLines(x)).writes_on === "1.7" &&
+        (await signingLines(y)).writes_on === "1.7",
+      JSON.stringify({ x: await signingLines(x), y: await signingLines(y) }),
+    );
+    record(
+      "each lists each signature exactly once",
+      await until(
+        async () =>
+          [...(await rowsOf(x)), ...(await rowsOf(y))].every((n) => n === 1),
+        600,
+        15_000,
+      ),
+      JSON.stringify({ x: await rowsOf(x), y: await rowsOf(y) }),
+    );
     await new Promise((r) => setTimeout(r, 180_000));
-    record('and still exactly once 3 minutes on', [...(await rowsOf(x)), ...(await rowsOf(y))].every((n) => n === 1), JSON.stringify({ x: await rowsOf(x), y: await rowsOf(y) }));
+    record(
+      "and still exactly once 3 minutes on",
+      [...(await rowsOf(x)), ...(await rowsOf(y))].every((n) => n === 1),
+      JSON.stringify({ x: await rowsOf(x), y: await rowsOf(y) }),
+    );
   }
   const full = { a: await chains(a), b: await chains(b) };
-  if (process.env.VAULT_MATRIX_SAME_KEY_OUT) (await import('node:fs')).writeFileSync(process.env.VAULT_MATRIX_SAME_KEY_OUT, JSON.stringify(full, null, 1));
+  if (process.env.VAULT_MATRIX_SAME_KEY_OUT)
+    (await import("node:fs")).writeFileSync(
+      process.env.VAULT_MATRIX_SAME_KEY_OUT,
+      JSON.stringify(full, null, 1),
+    );
 }
 
 /** Web-era signatures on a 0.7-only session: a migrated identity (its phrase
@@ -2278,16 +4970,36 @@ async function sameKeyLeg() {
  *  restored on a FRESH instance; the Overview's counts must come from the
  *  0.7 read alone. VAULT_MATRIX_WEBERA_EXPECT="current,amendments" pins the counts. */
 async function webEraLeg() {
-  console.log('\n── Web-era leg (migrated identity restored on 1.7.0, counts from the 0.7 read)');
+  console.log(
+    "\n── Web-era leg (migrated identity restored on 1.7.0, counts from the 0.7 read)",
+  );
   const port = Number(process.env.VAULT_MATRIX_PORT || 0);
-  if (!port) { record('web-era leg skipped - set VAULT_MATRIX_PORT to a FRESH test instance', true); return; }
-  const fs = await import('node:fs');
-  const file = process.env.VAULT_MATRIX_WEBERA_PHRASE_FILE || `${process.env.HOME}/.config/flowsta/staging-webera-phrase`;
-  let phrase = '';
-  try { phrase = fs.readFileSync(file, 'utf8').trim(); } catch { /* none */ }
-  if (phrase.split(/\s+/).length !== 24) { record('web-era leg skipped - no 24-word phrase in ' + file, true); return; }
-  const fresh = await vaultFetch(port, '/status');
-  if (fresh.data?.initialized !== false) { record('web-era leg skipped - instance already holds an identity', true); return; }
+  if (!port) {
+    record(
+      "web-era leg skipped - set VAULT_MATRIX_PORT to a FRESH test instance",
+      true,
+    );
+    return;
+  }
+  const fs = await import("node:fs");
+  const file =
+    process.env.VAULT_MATRIX_WEBERA_PHRASE_FILE ||
+    `${process.env.HOME}/.config/flowsta/staging-webera-phrase`;
+  let phrase = "";
+  try {
+    phrase = fs.readFileSync(file, "utf8").trim();
+  } catch {
+    /* none */
+  }
+  if (phrase.split(/\s+/).length !== 24) {
+    record("web-era leg skipped - no 24-word phrase in " + file, true);
+    return;
+  }
+  const fresh = await vaultFetch(port, "/status");
+  if (fresh.data?.initialized !== false) {
+    record("web-era leg skipped - instance already holds an identity", true);
+    return;
+  }
   const password = `Matrix-webera-${randomHash().slice(0, 12)}!`;
   const t0 = Date.now();
   // Two doors. `restore` (default): the phrase of an identity that already
@@ -2300,52 +5012,126 @@ async function webEraLeg() {
   // runs as the phrase's own key, and every run on a FRESH instance starts
   // another chain under that key on the network (until 2026-11-13 this leg
   // did so to the fixture identity on every run).
-  const mode = process.env.VAULT_MATRIX_WEBERA_MODE || 'restore';
-  if (mode === 'migrate') {
-    const legacy = await vaultFetch(port, '/dev/setup-legacy-vault', { method: 'POST', body: { phrase, password } });
-    record('web account: a legacy-shaped vault from the phrase', legacy.status === 200, `${legacy.status} ${legacy.data?.error || ''} ${legacy.data?.description || ''}`);
+  const mode = process.env.VAULT_MATRIX_WEBERA_MODE || "restore";
+  if (mode === "migrate") {
+    const legacy = await vaultFetch(port, "/dev/setup-legacy-vault", {
+      method: "POST",
+      body: { phrase, password },
+    });
+    record(
+      "web account: a legacy-shaped vault from the phrase",
+      legacy.status === 200,
+      `${legacy.status} ${legacy.data?.error || ""} ${legacy.data?.description || ""}`,
+    );
     if (legacy.status !== 200) return;
-    record('conductor ready on the legacy vault', await waitConductorReady(port, 180));
+    record(
+      "conductor ready on the legacy vault",
+      await waitConductorReady(port, 180),
+    );
     const t1 = Date.now();
-    const up = await vaultFetch(port, '/dev/run-upgrade', { method: 'POST', body: { phrase } });
-    if (up.status !== 200 && /already upgraded|device_hosted/i.test(up.data?.description || '')) {
+    const up = await vaultFetch(port, "/dev/run-upgrade", {
+      method: "POST",
+      body: { phrase },
+    });
+    if (
+      up.status !== 200 &&
+      /already upgraded|device_hosted/i.test(up.data?.description || "")
+    ) {
       // The account was brought over on an earlier run: it lives in a Vault
       // now, so this is the restore of a moved web-era identity instead.
-      record('web account already brought over on an earlier run - restoring it instead', true, (up.data?.description || '').slice(0, 120));
-      await vaultFetch(port, '/dev/reset', { method: 'POST' });
-      const restored = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, phrase, restore: true } });
-      record('restore from the phrase on a fresh instance', restored.status === 200 && restored.data?.restored === true, `${restored.status} ${restored.data?.error || ''}`);
+      record(
+        "web account already brought over on an earlier run - restoring it instead",
+        true,
+        (up.data?.description || "").slice(0, 120),
+      );
+      await vaultFetch(port, "/dev/reset", { method: "POST" });
+      const restored = await vaultFetch(port, "/dev/setup-identity", {
+        method: "POST",
+        body: { api_url: API, password, phrase, restore: true },
+      });
+      record(
+        "restore from the phrase on a fresh instance",
+        restored.status === 200 && restored.data?.restored === true,
+        `${restored.status} ${restored.data?.error || ""}`,
+      );
       if (restored.status !== 200) return;
     } else {
-      record('web account: the phrase-first upgrade brings it over', up.status === 200 && !!up.data?.agent_pub_key, `${up.status} ${up.data?.error || ''} ${(up.data?.description || '').slice(0, 160)} in ${Date.now() - t1} ms; records_migrated=${up.data?.records_migrated}`);
+      record(
+        "web account: the phrase-first upgrade brings it over",
+        up.status === 200 && !!up.data?.agent_pub_key,
+        `${up.status} ${up.data?.error || ""} ${(up.data?.description || "").slice(0, 160)} in ${Date.now() - t1} ms; records_migrated=${up.data?.records_migrated}`,
+      );
       if (up.status !== 200) return;
     }
   } else {
-    const restored = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, phrase, restore: true } });
-    record('restore from the phrase on a fresh instance', restored.status === 200 && restored.data?.restored === true, `${restored.status} ${restored.data?.error || ''} in ${Date.now() - t0} ms`);
+    const restored = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: { api_url: API, password, phrase, restore: true },
+    });
+    record(
+      "restore from the phrase on a fresh instance",
+      restored.status === 200 && restored.data?.restored === true,
+      `${restored.status} ${restored.data?.error || ""} in ${Date.now() - t0} ms`,
+    );
     if (restored.status !== 200) return;
   }
-  record('conductor ready', await waitConductorReady(port, 240));
+  record("conductor ready", await waitConductorReady(port, 240));
   const cellSecs = await waitCellsReady(port, 240);
-  record('cells ready', cellSecs >= 0, `${cellSecs} s`);
+  record("cells ready", cellSecs >= 0, `${cellSecs} s`);
   const dev0 = await devOf(port);
-  record('move marker present (0.7 is the line)', dev0.move?.moved === true && dev0.move?.line === 'V07', JSON.stringify(dev0.move?.marker || null));
+  record(
+    "move marker present (0.7 is the line)",
+    dev0.move?.moved === true && dev0.move?.line === "V07",
+    JSON.stringify(dev0.move?.marker || null),
+  );
   // A migrated web account owes the web-era carry: the 0.6 line runs until
   // its signatures are on 0.7 (the first network reads of a cold conductor
   // land minutes in; one try per devices round).
-  const carried = await (async () => { const deadline = Date.now() + 720_000; while (Date.now() < deadline) { const d = await devOf(port); if (d.move?.marker?.web_era_carried === true) return true; await new Promise((r) => setTimeout(r, 10_000)); } return false; })();
+  const carried = await (async () => {
+    const deadline = Date.now() + 720_000;
+    while (Date.now() < deadline) {
+      const d = await devOf(port);
+      if (d.move?.marker?.web_era_carried === true) return true;
+      await new Promise((r) => setTimeout(r, 10_000));
+    }
+    return false;
+  })();
   const dev = await devOf(port);
-  record('web-era carry complete (marker: web_era_carried)', carried, JSON.stringify({ web_era_carried: dev.move?.marker?.web_era_carried, web_era_signatures: dev.move?.marker?.web_era_signatures, last_pass: dev.move?.last_pass && { web_era_06: dev.move.last_pass.web_era_06, web_era_carried: dev.move.last_pass.web_era_carried, error: dev.move.last_pass.error } }));
+  record(
+    "web-era carry complete (marker: web_era_carried)",
+    carried,
+    JSON.stringify({
+      web_era_carried: dev.move?.marker?.web_era_carried,
+      web_era_signatures: dev.move?.marker?.web_era_signatures,
+      last_pass: dev.move?.last_pass && {
+        web_era_06: dev.move.last_pass.web_era_06,
+        web_era_carried: dev.move.last_pass.web_era_carried,
+        error: dev.move.last_pass.error,
+      },
+    }),
+  );
   const lines = await linesOf(port);
-  record('lines: 0.7 serving', lines['holochain-0.7'] === 'serving', JSON.stringify(lines));
+  record(
+    "lines: 0.7 serving",
+    lines["holochain-0.7"] === "serving",
+    JSON.stringify(lines),
+  );
   // The first network reads of a cold conductor land minutes in: wait for a
   // non-empty list that holds still for 30 s.
-  let sigs = []; let stableSince = 0;
+  let sigs = [];
+  let stableSince = 0;
   const deadline = Date.now() + 480_000;
   while (Date.now() < deadline) {
-    const now = (await vaultFetch(port, '/signatures')).data?.signatures || [];
-    if (now.length && now.length === sigs.length) { if (!stableSince) stableSince = Date.now(); else if (Date.now() - stableSince > 30_000) { sigs = now; break; } }
-    else { stableSince = 0; }
+    const now = (await vaultFetch(port, "/signatures")).data?.signatures || [];
+    if (now.length && now.length === sigs.length) {
+      if (!stableSince) stableSince = Date.now();
+      else if (Date.now() - stableSince > 30_000) {
+        sigs = now;
+        break;
+      }
+    } else {
+      stableSince = 0;
+    }
     sigs = now;
     await new Promise((r) => setTimeout(r, 5000));
   }
@@ -2353,13 +5139,38 @@ async function webEraLeg() {
   // The carry pass says how many web-era records the 0.6 line held; the 0.7
   // read must list that many (an account with none reads none).
   const pass = (await devOf(port)).move?.last_pass || {};
-  record('the web-era carry pass ran and the 0.7 read lists what it carried', typeof pass.web_era_06 === 'number' && pass.web_era_complete === true && sigs.length === pass.web_era_06 && sigs.every((x) => /0\.7/.test(x.signing_app_id || '')), `${sigs.length} rows on 0.7; pass web_era_06=${pass.web_era_06} carried=${pass.web_era_carried} complete=${pass.web_era_complete}`);
-  record('every amendment folds onto a listed original (no supersedes names a hash that is not in the list)', counts.dangling.length === 0, JSON.stringify(counts));
-  const expect = (process.env.VAULT_MATRIX_WEBERA_EXPECT || '').split(',').map((n) => Number(n));
-  if (expect.length === 2 && expect.every((n) => Number.isFinite(n) && n >= 0) && process.env.VAULT_MATRIX_WEBERA_EXPECT) {
-    record(`Overview counts: ${expect[0]} signatures, ${expect[1]} amendments`, counts.current === expect[0] && counts.amendments === expect[1], JSON.stringify(counts));
+  record(
+    "the web-era carry pass ran and the 0.7 read lists what it carried",
+    typeof pass.web_era_06 === "number" &&
+      pass.web_era_complete === true &&
+      sigs.length === pass.web_era_06 &&
+      sigs.every((x) => /0\.7/.test(x.signing_app_id || "")),
+    `${sigs.length} rows on 0.7; pass web_era_06=${pass.web_era_06} carried=${pass.web_era_carried} complete=${pass.web_era_complete}`,
+  );
+  record(
+    "every amendment folds onto a listed original (no supersedes names a hash that is not in the list)",
+    counts.dangling.length === 0,
+    JSON.stringify(counts),
+  );
+  const expect = (process.env.VAULT_MATRIX_WEBERA_EXPECT || "")
+    .split(",")
+    .map((n) => Number(n));
+  if (
+    expect.length === 2 &&
+    expect.every((n) => Number.isFinite(n) && n >= 0) &&
+    process.env.VAULT_MATRIX_WEBERA_EXPECT
+  ) {
+    record(
+      `Overview counts: ${expect[0]} signatures, ${expect[1]} amendments`,
+      counts.current === expect[0] && counts.amendments === expect[1],
+      JSON.stringify(counts),
+    );
   } else {
-    record(`Overview counts noted (set VAULT_MATRIX_WEBERA_EXPECT="${counts.current},${counts.amendments}" to pin them)`, true, JSON.stringify(counts));
+    record(
+      `Overview counts noted (set VAULT_MATRIX_WEBERA_EXPECT="${counts.current},${counts.amendments}" to pin them)`,
+      true,
+      JSON.stringify(counts),
+    );
   }
   // The listen window (matrix-webera.sh gives the app a short one): restored,
   // the only device, nobody heard - once the window closes and a pass has
@@ -2367,14 +5178,30 @@ async function webEraLeg() {
   if (process.env.VAULT_TEST_ALONE_WINDOW) {
     const t1 = Date.now();
     let linesNow = await linesOf(port);
-    while (Date.now() - t1 < 420_000 && linesNow['holochain-0.6'] !== 'off') { await new Promise((r) => setTimeout(r, 5000)); linesNow = await linesOf(port); }
-    record(`alone window (${process.env.VAULT_TEST_ALONE_WINDOW} s,rounds): the 0.6 line stops in-session once it closes (nobody heard)`, linesNow['holochain-0.6'] === 'off' && linesNow['holochain-0.7'] === 'serving', `${Math.round((Date.now() - t1) / 1000)} s; ${JSON.stringify(linesNow)}`);
+    while (Date.now() - t1 < 420_000 && linesNow["holochain-0.6"] !== "off") {
+      await new Promise((r) => setTimeout(r, 5000));
+      linesNow = await linesOf(port);
+    }
+    record(
+      `alone window (${process.env.VAULT_TEST_ALONE_WINDOW} s,rounds): the 0.6 line stops in-session once it closes (nobody heard)`,
+      linesNow["holochain-0.6"] === "off" &&
+        linesNow["holochain-0.7"] === "serving",
+      `${Math.round((Date.now() - t1) / 1000)} s; ${JSON.stringify(linesNow)}`,
+    );
     // The line reads off as its stop begins; the marker records the
     // retirement once the stop is done (up to its 5 s grace, gate 11-03).
     let m = {};
     const t2 = Date.now();
-    while (Date.now() - t2 < 30_000) { m = (await devOf(port)).move?.marker || {}; if (m.line_06_needed === false) break; await new Promise((r) => setTimeout(r, 1000)); }
-    record('alone window: the marker says restored, no 0.6 line needed', m.restored === true && m.line_06_needed === false, JSON.stringify(m));
+    while (Date.now() - t2 < 30_000) {
+      m = (await devOf(port)).move?.marker || {};
+      if (m.line_06_needed === false) break;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    record(
+      "alone window: the marker says restored, no 0.6 line needed",
+      m.restored === true && m.line_06_needed === false,
+      JSON.stringify(m),
+    );
   }
 }
 
@@ -2389,90 +5216,276 @@ async function webEraLeg() {
 async function moveLeg(stage) {
   console.log(`\n── Move leg (${stage})`);
   const port = Number(process.env.VAULT_MATRIX_PORT || 0);
-  if (!port) { record('move leg skipped - set VAULT_MATRIX_PORT', true); return; }
-  const fs = await import('node:fs');
-  const stateFile = process.env.VAULT_MATRIX_MOVE_STATE || '/tmp/vault-matrix-move-state.json';
+  if (!port) {
+    record("move leg skipped - set VAULT_MATRIX_PORT", true);
+    return;
+  }
+  const fs = await import("node:fs");
+  const stateFile =
+    process.env.VAULT_MATRIX_MOVE_STATE || "/tmp/vault-matrix-move-state.json";
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const sigsOn = async () => ((await vaultFetch(port, '/signatures')).data?.signatures) || [];
+  const sigsOn = async () =>
+    (await vaultFetch(port, "/signatures")).data?.signatures || [];
   const signOn = async (body) => {
-    const sub = await vaultFetch(port, '/sign-document', { method: 'POST', body: { ...body, job: true } });
-    if (sub.status !== 200 || !sub.data?.job_id) return { stage: 'failed', error: `${sub.status} ${JSON.stringify(sub.data)}` };
+    const sub = await vaultFetch(port, "/sign-document", {
+      method: "POST",
+      body: { ...body, job: true },
+    });
+    if (sub.status !== 200 || !sub.data?.job_id)
+      return {
+        stage: "failed",
+        error: `${sub.status} ${JSON.stringify(sub.data)}`,
+      };
     let last = {};
     const deadline = Date.now() + 300_000;
-    while (Date.now() < deadline) { last = (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {}; if (last.stage === 'done' || last.stage === 'failed') break; await sleep(1000); }
+    while (Date.now() < deadline) {
+      last =
+        (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {};
+      if (last.stage === "done" || last.stage === "failed") break;
+      await sleep(1000);
+    }
     return last;
   };
-  if (stage === 'move-before') {
-    const fresh = await vaultFetch(port, '/status');
-    if (fresh.data?.initialized !== false) { record('move-before skipped - instance already holds an identity', true); return; }
+  if (stage === "move-before") {
+    const fresh = await vaultFetch(port, "/status");
+    if (fresh.data?.initialized !== false) {
+      record("move-before skipped - instance already holds an identity", true);
+      return;
+    }
     const password = `Matrix-move-${randomHash().slice(0, 12)}!`;
-    const created = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, email: `matrix-move-${Date.now()}@example.com`, display_name: 'Matrix Move' } });
-    record('1.6.1: identity created', created.status === 200 && !!created.data?.agent_pub_key, `${created.status} ${created.data?.error || ''}`);
+    const created = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password,
+        email: `matrix-move-${Date.now()}@example.com`,
+        display_name: "Matrix Move",
+      },
+    });
+    record(
+      "1.6.1: identity created",
+      created.status === 200 && !!created.data?.agent_pub_key,
+      `${created.status} ${created.data?.error || ""}`,
+    );
     if (created.status !== 200) return;
-    record('1.6.1: conductor ready', await waitConductorReady(port, 180));
-    record('1.6.1: cells ready', (await waitCellsReady(port, 180)) >= 0);
+    record("1.6.1: conductor ready", await waitConductorReady(port, 180));
+    record("1.6.1: cells ready", (await waitCellsReady(port, 180)) >= 0);
     const d = await devOf(port);
-    record('1.6.1: no move marker, no lines field (a 1.6.1 build)', d.move === undefined && d.holochain_lines === undefined, JSON.stringify({ move: d.move, lines: d.holochain_lines }));
+    record(
+      "1.6.1: no move marker, no lines field (a 1.6.1 build)",
+      d.move === undefined && d.holochain_lines === undefined,
+      JSON.stringify({ move: d.move, lines: d.holochain_lines }),
+    );
     const hashA = randomHash();
     const sign = await signOn(signBody(hashA));
-    record('1.6.1: sign publishes on 0.6', sign.stage === 'done' && !!sign.result?.action_hash, JSON.stringify(sign).slice(0, 160));
+    record(
+      "1.6.1: sign publishes on 0.6",
+      sign.stage === "done" && !!sign.result?.action_hash,
+      JSON.stringify(sign).slice(0, 160),
+    );
     const aHash = sign.result?.action_hash;
-    const amend = await signOn(signBody(hashA, { supersedes: aHash, thumbnail: TINY_PNG_2, comment: 'amended before the move' }));
-    record('1.6.1: amend publishes on 0.6', amend.stage === 'done' && !!amend.result?.action_hash, JSON.stringify(amend).slice(0, 160));
+    const amend = await signOn(
+      signBody(hashA, {
+        supersedes: aHash,
+        thumbnail: TINY_PNG_2,
+        comment: "amended before the move",
+      }),
+    );
+    record(
+      "1.6.1: amend publishes on 0.6",
+      amend.stage === "done" && !!amend.result?.action_hash,
+      JSON.stringify(amend).slice(0, 160),
+    );
     const bHash = amend.result?.action_hash;
-    let sigs = []; for (let i = 0; i < 20 && sigs.length < 2; i++) { sigs = await sigsOn(); if (sigs.length < 2) await sleep(3000); }
+    let sigs = [];
+    for (let i = 0; i < 20 && sigs.length < 2; i++) {
+      sigs = await sigsOn();
+      if (sigs.length < 2) await sleep(3000);
+    }
     const counts = foldCounts(sigs);
-    record('1.6.1: the list reads 1 signature + 1 amendment', counts.total === 2 && counts.current === 1 && counts.amendments === 1, JSON.stringify(counts));
-    fs.writeFileSync(stateFile, JSON.stringify({ password, agent: created.data.agent_pub_key, did: created.data.did, hashA, aHash, bHash }, null, 2));
+    record(
+      "1.6.1: the list reads 1 signature + 1 amendment",
+      counts.total === 2 && counts.current === 1 && counts.amendments === 1,
+      JSON.stringify(counts),
+    );
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify(
+        {
+          password,
+          agent: created.data.agent_pub_key,
+          did: created.data.did,
+          hashA,
+          aHash,
+          bHash,
+        },
+        null,
+        2,
+      ),
+    );
     record(`state written to ${stateFile}`, true);
     return;
   }
-  const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-  const st0 = await vaultFetch(port, '/status');
-  record(`${stage}: the identity is there and locked`, st0.data?.initialized === true && st0.data?.unlocked === false, JSON.stringify({ initialized: st0.data?.initialized, unlocked: st0.data?.unlocked }));
-  const un = await vaultFetch(port, '/dev/unlock-with-password', { method: 'POST', body: { password: saved.password } });
-  record(`${stage}: unlocks with the 1.6.1 password`, un.status === 200 && un.data?.success === true, `${un.status} ${un.data?.error || ''}`);
+  const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  const st0 = await vaultFetch(port, "/status");
+  record(
+    `${stage}: the identity is there and locked`,
+    st0.data?.initialized === true && st0.data?.unlocked === false,
+    JSON.stringify({
+      initialized: st0.data?.initialized,
+      unlocked: st0.data?.unlocked,
+    }),
+  );
+  const un = await vaultFetch(port, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: saved.password },
+  });
+  record(
+    `${stage}: unlocks with the 1.6.1 password`,
+    un.status === 200 && un.data?.success === true,
+    `${un.status} ${un.data?.error || ""}`,
+  );
   record(`${stage}: conductor ready`, await waitConductorReady(port, 240));
-  if (stage === 'move-after') {
+  if (stage === "move-after") {
     const lines0 = await linesOf(port);
-    record('move-after: 0.6 is the line at first (serving), 0.7 coming up', lines0['holochain-0.6'] === 'serving' && ['starting', 'serving'].includes(lines0['holochain-0.7']), JSON.stringify(lines0));
+    record(
+      "move-after: 0.6 is the line at first (serving), 0.7 coming up",
+      lines0["holochain-0.6"] === "serving" &&
+        ["starting", "serving"].includes(lines0["holochain-0.7"]),
+      JSON.stringify(lines0),
+    );
     // The move needs the 0.7 cells and the first network reads of a cold
     // conductor: minutes. One pass per devices round.
     const t0 = Date.now();
     let dev = {};
     const deadline = Date.now() + 720_000;
-    while (Date.now() < deadline) { dev = await devOf(port); if (dev.move?.moved === true) break; await sleep(5000); }
-    record('move-after: the identity MOVED to the 0.7 line', dev.move?.moved === true, `${Math.round((Date.now() - t0) / 1000)} s; last_pass=${JSON.stringify(dev.move?.last_pass || null).slice(0, 200)}`);
+    while (Date.now() < deadline) {
+      dev = await devOf(port);
+      if (dev.move?.moved === true) break;
+      await sleep(5000);
+    }
+    record(
+      "move-after: the identity MOVED to the 0.7 line",
+      dev.move?.moved === true,
+      `${Math.round((Date.now() - t0) / 1000)} s; last_pass=${JSON.stringify(dev.move?.last_pass || null).slice(0, 200)}`,
+    );
     const m = dev.move?.marker || {};
-    record('move-after: marker counts the carried records (2 signatures, private records, not born, not restored)', m.signatures === 2 && m.private_records >= 1 && m.born === false && m.restored === false, JSON.stringify(m));
-    record('move-after: 0.7 serving now; 0.6 still attached while the move settles', (await linesOf(port))['holochain-0.7'] === 'serving', JSON.stringify(await linesOf(port)));
-    let sigs = []; for (let i = 0; i < 40; i++) { sigs = await sigsOn(); if (sigs.length === 2 && sigs.every((x) => x.original_action_hash)) break; await sleep(3000); }
+    record(
+      "move-after: marker counts the carried records (2 signatures, private records, not born, not restored)",
+      m.signatures === 2 &&
+        m.private_records >= 1 &&
+        m.born === false &&
+        m.restored === false,
+      JSON.stringify(m),
+    );
+    record(
+      "move-after: 0.7 serving now; 0.6 still attached while the move settles",
+      (await linesOf(port))["holochain-0.7"] === "serving",
+      JSON.stringify(await linesOf(port)),
+    );
+    let sigs = [];
+    for (let i = 0; i < 40; i++) {
+      sigs = await sigsOn();
+      if (sigs.length === 2 && sigs.every((x) => x.original_action_hash)) break;
+      await sleep(3000);
+    }
     const counts = foldCounts(sigs);
-    record('move-after: both records are the CARRIED copies (new hashes, each naming its original)', sigs.length === 2 && sigs.every((x) => x.original_action_hash && x.action_hash !== x.original_action_hash), JSON.stringify(sigs.map((x) => ({ h: (x.action_hash || '').slice(0, 10), orig: (x.original_action_hash || '').slice(0, 10), app: x.signing_app_id }))));
-    record('move-after: the originals they name are the 0.6 hashes', new Set(sigs.map((x) => x.original_action_hash)).size === 2 && sigs.some((x) => x.original_action_hash === saved.aHash) && sigs.some((x) => x.original_action_hash === saved.bHash), '');
-    record('move-after: the amendment folds onto the carried original (supersedes re-pointed) - 1 signature + 1 amendment', counts.current === 1 && counts.amendments === 1 && counts.dangling.length === 0, JSON.stringify(counts));
-    record('move-after: activity says the Vault synced to the new network', (dev.activity || []).includes('records_moved'), JSON.stringify(dev.activity || []));
-    fs.writeFileSync(stateFile, JSON.stringify({ ...saved, carried: sigs.map((x) => x.action_hash) }, null, 2));
+    record(
+      "move-after: both records are the CARRIED copies (new hashes, each naming its original)",
+      sigs.length === 2 &&
+        sigs.every(
+          (x) =>
+            x.original_action_hash && x.action_hash !== x.original_action_hash,
+        ),
+      JSON.stringify(
+        sigs.map((x) => ({
+          h: (x.action_hash || "").slice(0, 10),
+          orig: (x.original_action_hash || "").slice(0, 10),
+          app: x.signing_app_id,
+        })),
+      ),
+    );
+    record(
+      "move-after: the originals they name are the 0.6 hashes",
+      new Set(sigs.map((x) => x.original_action_hash)).size === 2 &&
+        sigs.some((x) => x.original_action_hash === saved.aHash) &&
+        sigs.some((x) => x.original_action_hash === saved.bHash),
+      "",
+    );
+    record(
+      "move-after: the amendment folds onto the carried original (supersedes re-pointed) - 1 signature + 1 amendment",
+      counts.current === 1 &&
+        counts.amendments === 1 &&
+        counts.dangling.length === 0,
+      JSON.stringify(counts),
+    );
+    record(
+      "move-after: activity says the Vault synced to the new network",
+      (dev.activity || []).includes("records_moved"),
+      JSON.stringify(dev.activity || []),
+    );
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify(
+        { ...saved, carried: sigs.map((x) => x.action_hash) },
+        null,
+        2,
+      ),
+    );
     return;
   }
   // The two records the move carried: each row is that v1.5 copy, or once
   // the device's pass has run (signing_v16) its v1.6 copy, which names the
   // same 0.6 original (the pass rebuilds a carried record's first original).
-  const sameTwo = (sigs) => sigs.length === 2
-    && [saved.aHash, saved.bHash].every((o) => sigs.some((x) => x.original_action_hash === o))
-    && sigs.every((x) => (saved.carried || []).includes(x.action_hash) || /v1_6/.test(x.signing_app_id || ''));
-  if (stage === 'move-retired') {
+  const sameTwo = (sigs) =>
+    sigs.length === 2 &&
+    [saved.aHash, saved.bHash].every((o) =>
+      sigs.some((x) => x.original_action_hash === o),
+    ) &&
+    sigs.every(
+      (x) =>
+        (saved.carried || []).includes(x.action_hash) ||
+        /v1_6/.test(x.signing_app_id || ""),
+    );
+  if (stage === "move-retired") {
     const lines = await linesOf(port);
     const dev = await devOf(port);
-    record('move-retired: 0.6 not started (nothing of this identity on it), 0.7 serving', lines['holochain-0.6'] === 'off' && lines['holochain-0.7'] === 'serving', JSON.stringify(lines));
-    record('move-retired: marker says no 0.6 line needed', dev.move?.moved === true && dev.move?.marker?.line_06_needed === false, JSON.stringify(dev.move?.marker || null));
-    record('move-retired: cells ready on 0.7 alone', (await waitCellsReady(port, 180)) >= 0);
-    let sigs = []; for (let i = 0; i < 40; i++) { sigs = await sigsOn(); if (sigs.length === 2) break; await sleep(3000); }
+    record(
+      "move-retired: 0.6 not started (nothing of this identity on it), 0.7 serving",
+      lines["holochain-0.6"] === "off" && lines["holochain-0.7"] === "serving",
+      JSON.stringify(lines),
+    );
+    record(
+      "move-retired: marker says no 0.6 line needed",
+      dev.move?.moved === true && dev.move?.marker?.line_06_needed === false,
+      JSON.stringify(dev.move?.marker || null),
+    );
+    record(
+      "move-retired: cells ready on 0.7 alone",
+      (await waitCellsReady(port, 180)) >= 0,
+    );
+    let sigs = [];
+    for (let i = 0; i < 40; i++) {
+      sigs = await sigsOn();
+      if (sigs.length === 2) break;
+      await sleep(3000);
+    }
     const counts = foldCounts(sigs);
-    record('move-retired: the same two carried records (or their v1.6 copies), 1 signature + 1 amendment, from the 0.7 read alone', sameTwo(sigs) && counts.current === 1 && counts.amendments === 1, JSON.stringify({ ...counts, rows: sigs.map((x) => ({ h: (x.action_hash || '').slice(0, 10), orig: (x.original_action_hash || '').slice(0, 10), app: x.signing_app_id })) }));
+    record(
+      "move-retired: the same two carried records (or their v1.6 copies), 1 signature + 1 amendment, from the 0.7 read alone",
+      sameTwo(sigs) && counts.current === 1 && counts.amendments === 1,
+      JSON.stringify({
+        ...counts,
+        rows: sigs.map((x) => ({
+          h: (x.action_hash || "").slice(0, 10),
+          orig: (x.original_action_hash || "").slice(0, 10),
+          app: x.signing_app_id,
+        })),
+      }),
+    );
     return;
   }
-  if (stage === 'move-update') {
+  if (stage === "move-update") {
     // A marker in 1.7.0's shape (matrix-move.sh rewrote it): nothing says a
     // pass carried everything, so the 0.6 line starts once beside the 0.7
     // primary, and the devices round after a complete pass stops it. Its
@@ -2480,23 +5493,60 @@ async function moveLeg(stage) {
     // the check stops it (4 s, 11-06), so a start is any state but off.
     const t1 = Date.now();
     let linesNow = await linesOf(port);
-    let sawStarted = (linesNow['holochain-0.6'] || 'off') !== 'off';
-    while (Date.now() - t1 < 360_000 && !(sawStarted && linesNow['holochain-0.6'] === 'off')) {
+    let sawStarted = (linesNow["holochain-0.6"] || "off") !== "off";
+    while (
+      Date.now() - t1 < 360_000 &&
+      !(sawStarted && linesNow["holochain-0.6"] === "off")
+    ) {
       await sleep(2000);
       linesNow = await linesOf(port);
-      sawStarted ||= (linesNow['holochain-0.6'] || 'off') !== 'off';
+      sawStarted ||= (linesNow["holochain-0.6"] || "off") !== "off";
     }
-    record('move-update: the 0.6 line starts once for a 1.7.0 marker (nothing recorded as carried)', sawStarted, JSON.stringify(linesNow));
-    record('move-update: the 0.6 line stops in-session once a pass has carried everything (no device on it)', sawStarted && linesNow['holochain-0.6'] === 'off' && linesNow['holochain-0.7'] === 'serving', `${Math.round((Date.now() - t1) / 1000)} s; ${JSON.stringify(linesNow)}`);
+    record(
+      "move-update: the 0.6 line starts once for a 1.7.0 marker (nothing recorded as carried)",
+      sawStarted,
+      JSON.stringify(linesNow),
+    );
+    record(
+      "move-update: the 0.6 line stops in-session once a pass has carried everything (no device on it)",
+      sawStarted &&
+        linesNow["holochain-0.6"] === "off" &&
+        linesNow["holochain-0.7"] === "serving",
+      `${Math.round((Date.now() - t1) / 1000)} s; ${JSON.stringify(linesNow)}`,
+    );
     // The marker records the retirement once the stop is done (up to its
     // 5 s grace), after the line already reads off (gate 11-03).
     let dev = {};
     const t2 = Date.now();
-    while (Date.now() - t2 < 30_000) { dev = await devOf(port); if (dev.move?.marker?.line_06_needed === false) break; await sleep(1000); }
-    record('move-update: marker says no 0.6 line needed', dev.move?.moved === true && dev.move?.marker?.line_06_needed === false, JSON.stringify(dev.move?.marker || null));
-    let sigs = []; for (let i = 0; i < 40; i++) { sigs = await sigsOn(); if (sigs.length === 2) break; await sleep(3000); }
+    while (Date.now() - t2 < 30_000) {
+      dev = await devOf(port);
+      if (dev.move?.marker?.line_06_needed === false) break;
+      await sleep(1000);
+    }
+    record(
+      "move-update: marker says no 0.6 line needed",
+      dev.move?.moved === true && dev.move?.marker?.line_06_needed === false,
+      JSON.stringify(dev.move?.marker || null),
+    );
+    let sigs = [];
+    for (let i = 0; i < 40; i++) {
+      sigs = await sigsOn();
+      if (sigs.length === 2) break;
+      await sleep(3000);
+    }
     const counts = foldCounts(sigs);
-    record('move-update: the same two carried records (or their v1.6 copies), 1 signature + 1 amendment, on 0.7 alone', sameTwo(sigs) && counts.current === 1 && counts.amendments === 1, JSON.stringify({ ...counts, rows: sigs.map((x) => ({ h: (x.action_hash || '').slice(0, 10), orig: (x.original_action_hash || '').slice(0, 10), app: x.signing_app_id })) }));
+    record(
+      "move-update: the same two carried records (or their v1.6 copies), 1 signature + 1 amendment, on 0.7 alone",
+      sameTwo(sigs) && counts.current === 1 && counts.amendments === 1,
+      JSON.stringify({
+        ...counts,
+        rows: sigs.map((x) => ({
+          h: (x.action_hash || "").slice(0, 10),
+          orig: (x.original_action_hash || "").slice(0, 10),
+          app: x.signing_app_id,
+        })),
+      }),
+    );
     return;
   }
   record(`unknown move stage ${stage}`, false);
@@ -2505,73 +5555,250 @@ async function moveLeg(stage) {
 async function signingV16Leg(stage) {
   console.log(`\n── Signing v1.6 leg (${stage})`);
   const port = Number(process.env.VAULT_MATRIX_PORT || 0);
-  if (!port) { record('signing v1.6 leg skipped - set VAULT_MATRIX_PORT', true); return; }
-  const fs = await import('node:fs');
-  const stateFile = process.env.VAULT_MATRIX_V16_STATE || '/tmp/vault-matrix-v16-state.json';
+  if (!port) {
+    record("signing v1.6 leg skipped - set VAULT_MATRIX_PORT", true);
+    return;
+  }
+  const fs = await import("node:fs");
+  const stateFile =
+    process.env.VAULT_MATRIX_V16_STATE || "/tmp/vault-matrix-v16-state.json";
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const sigsOn = async () => ((await vaultFetch(port, '/signatures')).data?.signatures) || [];
+  const sigsOn = async () =>
+    (await vaultFetch(port, "/signatures")).data?.signatures || [];
   const jobOn = async (path, body) => {
-    const sub = await vaultFetch(port, path, { method: 'POST', body: { ...body, job: true } });
-    if (sub.status !== 200 || !sub.data?.job_id) return { stage: 'failed', error: `${sub.status} ${JSON.stringify(sub.data)}` };
+    const sub = await vaultFetch(port, path, {
+      method: "POST",
+      body: { ...body, job: true },
+    });
+    if (sub.status !== 200 || !sub.data?.job_id)
+      return {
+        stage: "failed",
+        error: `${sub.status} ${JSON.stringify(sub.data)}`,
+      };
     let last = {};
     const deadline = Date.now() + 300_000;
-    while (Date.now() < deadline) { last = (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {}; if (last.stage === 'done' || last.stage === 'failed') break; await sleep(1000); }
+    while (Date.now() < deadline) {
+      last =
+        (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {};
+      if (last.stage === "done" || last.stage === "failed") break;
+      await sleep(1000);
+    }
     return last;
   };
-  const isV15 = (x) => /signing_v1_5/.test(x.signing_app_id || '');
-  const isV16 = (x) => /signing_v1_6/.test(x.signing_app_id || '');
-  if (stage === 'v16-before') {
-    const fresh = await vaultFetch(port, '/status');
-    if (fresh.data?.initialized !== false) { record('v16-before skipped - instance already holds an identity', true); return; }
+  const isV15 = (x) => /signing_v1_5/.test(x.signing_app_id || "");
+  const isV16 = (x) => /signing_v1_6/.test(x.signing_app_id || "");
+  if (stage === "v16-before") {
+    const fresh = await vaultFetch(port, "/status");
+    if (fresh.data?.initialized !== false) {
+      record("v16-before skipped - instance already holds an identity", true);
+      return;
+    }
     const password = `Matrix-v16-${randomHash().slice(0, 12)}!`;
-    const created = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, email: `matrix-v16-${Date.now()}@example.com`, display_name: 'Matrix V16' } });
-    record('v1.5: identity created', created.status === 200 && !!created.data?.agent_pub_key, `${created.status} ${created.data?.error || ''}`);
+    const created = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password,
+        email: `matrix-v16-${Date.now()}@example.com`,
+        display_name: "Matrix V16",
+      },
+    });
+    record(
+      "v1.5: identity created",
+      created.status === 200 && !!created.data?.agent_pub_key,
+      `${created.status} ${created.data?.error || ""}`,
+    );
     if (created.status !== 200) return;
-    record('v1.5: conductor ready', await waitConductorReady(port, 180));
-    record('v1.5: cells ready', (await waitCellsReady(port, 180)) >= 0);
+    record("v1.5: conductor ready", await waitConductorReady(port, 180));
+    record("v1.5: cells ready", (await waitCellsReady(port, 180)) >= 0);
     const d = await devOf(port);
-    record('v1.5: the pass is held (signing_v16 false)', d.signing_v16 === false, JSON.stringify({ signing_v16: d.signing_v16 }));
+    record(
+      "v1.5: the pass is held (signing_v16 false)",
+      d.signing_v16 === false,
+      JSON.stringify({ signing_v16: d.signing_v16 }),
+    );
     const hashA = randomHash();
     const hashB = randomHash();
-    const a = await jobOn('/sign-document', signBody(hashA));
-    record('v1.5: A signed', a.stage === 'done' && !!a.result?.action_hash, JSON.stringify(a).slice(0, 160));
-    const b = await jobOn('/sign-document', signBody(hashB));
-    record('v1.5: B signed', b.stage === 'done' && !!b.result?.action_hash, JSON.stringify(b).slice(0, 160));
-    const rev = await jobOn('/revoke-signature', { action_hash: a.result?.action_hash, reason: 'matrix: revoked on v1.5' });
-    record('v1.5: A revoked', rev.stage === 'done', JSON.stringify(rev).slice(0, 160));
-    const t1 = await jobOn('/set-thumbnail', { action_hash: b.result?.action_hash, thumbnail: TINY_PNG });
-    const t2 = await jobOn('/set-thumbnail', { action_hash: b.result?.action_hash, thumbnail: TINY_PNG_2 });
-    record('v1.5: B thumbnail set, then edited', t1.stage === 'done' && t2.stage === 'done', JSON.stringify([t1.stage, t2.stage]));
-    let sigs = []; for (let i = 0; i < 20; i++) { sigs = await sigsOn(); if (sigs.length === 2 && sigs.some((x) => x.revoked) && sigs.some((x) => x.thumbnail === TINY_PNG_2)) break; await sleep(3000); }
-    record('v1.5: the list reads A revoked, B with the edited thumbnail, both on v1.5', sigs.length === 2 && sigs.every(isV15) && sigs.find((x) => x.file_hash === hashA)?.revoked === true && sigs.find((x) => x.file_hash === hashB)?.thumbnail === TINY_PNG_2, JSON.stringify(sigs.map((x) => ({ f: (x.file_hash || '').slice(0, 8), app: x.signing_app_id, revoked: x.revoked, thumb: (x.thumbnail || '').slice(-12) }))));
-    fs.writeFileSync(stateFile, JSON.stringify({ password, hashA, hashB, aHash: a.result?.action_hash, bHash: b.result?.action_hash }, null, 2));
+    const a = await jobOn("/sign-document", signBody(hashA));
+    record(
+      "v1.5: A signed",
+      a.stage === "done" && !!a.result?.action_hash,
+      JSON.stringify(a).slice(0, 160),
+    );
+    const b = await jobOn("/sign-document", signBody(hashB));
+    record(
+      "v1.5: B signed",
+      b.stage === "done" && !!b.result?.action_hash,
+      JSON.stringify(b).slice(0, 160),
+    );
+    const rev = await jobOn("/revoke-signature", {
+      action_hash: a.result?.action_hash,
+      reason: "matrix: revoked on v1.5",
+    });
+    record(
+      "v1.5: A revoked",
+      rev.stage === "done",
+      JSON.stringify(rev).slice(0, 160),
+    );
+    const t1 = await jobOn("/set-thumbnail", {
+      action_hash: b.result?.action_hash,
+      thumbnail: TINY_PNG,
+    });
+    const t2 = await jobOn("/set-thumbnail", {
+      action_hash: b.result?.action_hash,
+      thumbnail: TINY_PNG_2,
+    });
+    record(
+      "v1.5: B thumbnail set, then edited",
+      t1.stage === "done" && t2.stage === "done",
+      JSON.stringify([t1.stage, t2.stage]),
+    );
+    let sigs = [];
+    for (let i = 0; i < 20; i++) {
+      sigs = await sigsOn();
+      if (
+        sigs.length === 2 &&
+        sigs.some((x) => x.revoked) &&
+        sigs.some((x) => x.thumbnail === TINY_PNG_2)
+      )
+        break;
+      await sleep(3000);
+    }
+    record(
+      "v1.5: the list reads A revoked, B with the edited thumbnail, both on v1.5",
+      sigs.length === 2 &&
+        sigs.every(isV15) &&
+        sigs.find((x) => x.file_hash === hashA)?.revoked === true &&
+        sigs.find((x) => x.file_hash === hashB)?.thumbnail === TINY_PNG_2,
+      JSON.stringify(
+        sigs.map((x) => ({
+          f: (x.file_hash || "").slice(0, 8),
+          app: x.signing_app_id,
+          revoked: x.revoked,
+          thumb: (x.thumbnail || "").slice(-12),
+        })),
+      ),
+    );
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify(
+        {
+          password,
+          hashA,
+          hashB,
+          aHash: a.result?.action_hash,
+          bHash: b.result?.action_hash,
+        },
+        null,
+        2,
+      ),
+    );
     record(`state written to ${stateFile}`, true);
     return;
   }
-  const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-  const un = await vaultFetch(port, '/dev/unlock-with-password', { method: 'POST', body: { password: saved.password } });
-  record('v1.6: unlocks', un.status === 200 && un.data?.success === true, `${un.status} ${un.data?.error || ''}`);
-  record('v1.6: conductor ready', await waitConductorReady(port, 240));
+  const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  const un = await vaultFetch(port, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password: saved.password },
+  });
+  record(
+    "v1.6: unlocks",
+    un.status === 200 && un.data?.success === true,
+    `${un.status} ${un.data?.error || ""}`,
+  );
+  record("v1.6: conductor ready", await waitConductorReady(port, 240));
   const t0 = Date.now();
   let dev = {};
   const deadline = Date.now() + 600_000;
-  while (Date.now() < deadline) { dev = await devOf(port); if (dev.signing_v16 === true) break; await sleep(5000); }
-  record('v1.6: the pass carried everything and switched the writes', dev.signing_v16 === true, `${Math.round((Date.now() - t0) / 1000)} s`);
-  let sigs = []; for (let i = 0; i < 40; i++) { sigs = await sigsOn(); if (sigs.length === 2 && sigs.every(isV16)) break; await sleep(3000); }
-  const show = JSON.stringify(sigs.map((x) => ({ f: (x.file_hash || '').slice(0, 8), app: x.signing_app_id, orig: (x.original_action_hash || '').slice(0, 10), revoked: x.revoked, thumb: (x.thumbnail || '').slice(-12) })));
-  record('v1.6: still two rows, both the v1.6 copies', sigs.length === 2 && sigs.every(isV16), show);
-  record('v1.6: each copy names its v1.5 original', sigs.some((x) => x.original_action_hash === saved.aHash) && sigs.some((x) => x.original_action_hash === saved.bHash), show);
-  record('v1.6: A is still revoked, B keeps the edited thumbnail', sigs.find((x) => x.file_hash === saved.hashA)?.revoked === true && sigs.find((x) => x.file_hash === saved.hashB)?.thumbnail === TINY_PNG_2, show);
+  while (Date.now() < deadline) {
+    dev = await devOf(port);
+    if (dev.signing_v16 === true) break;
+    await sleep(5000);
+  }
+  record(
+    "v1.6: the pass carried everything and switched the writes",
+    dev.signing_v16 === true,
+    `${Math.round((Date.now() - t0) / 1000)} s`,
+  );
+  let sigs = [];
+  for (let i = 0; i < 40; i++) {
+    sigs = await sigsOn();
+    if (sigs.length === 2 && sigs.every(isV16)) break;
+    await sleep(3000);
+  }
+  const show = JSON.stringify(
+    sigs.map((x) => ({
+      f: (x.file_hash || "").slice(0, 8),
+      app: x.signing_app_id,
+      orig: (x.original_action_hash || "").slice(0, 10),
+      revoked: x.revoked,
+      thumb: (x.thumbnail || "").slice(-12),
+    })),
+  );
+  record(
+    "v1.6: still two rows, both the v1.6 copies",
+    sigs.length === 2 && sigs.every(isV16),
+    show,
+  );
+  record(
+    "v1.6: each copy names its v1.5 original",
+    sigs.some((x) => x.original_action_hash === saved.aHash) &&
+      sigs.some((x) => x.original_action_hash === saved.bHash),
+    show,
+  );
+  record(
+    "v1.6: A is still revoked, B keeps the edited thumbnail",
+    sigs.find((x) => x.file_hash === saved.hashA)?.revoked === true &&
+      sigs.find((x) => x.file_hash === saved.hashB)?.thumbnail === TINY_PNG_2,
+    show,
+  );
   // Writes now go to v1.6 (a fresh identity has used its two free
   // signatures, so a revocation and a thumbnail, which use none).
   const bRow = sigs.find((x) => x.file_hash === saved.hashB);
   const aRow = sigs.find((x) => x.file_hash === saved.hashA);
-  const revB = await jobOn('/revoke-signature', { action_hash: bRow?.action_hash, reason: 'matrix: revoked on v1.6' });
-  record('v1.6: B revoked on its v1.6 copy', revB.stage === 'done', JSON.stringify(revB).slice(0, 160));
-  const thA = await jobOn('/set-thumbnail', { action_hash: aRow?.action_hash, thumbnail: TINY_PNG_2 });
-  record('v1.6: A given a thumbnail on its v1.6 copy', thA.stage === 'done', JSON.stringify(thA).slice(0, 160));
-  let after = []; for (let i = 0; i < 20; i++) { after = await sigsOn(); if (after.find((x) => x.file_hash === saved.hashB)?.revoked && after.find((x) => x.file_hash === saved.hashA)?.thumbnail === TINY_PNG_2) break; await sleep(3000); }
-  record('v1.6: the list reads both writes, still two rows on v1.6', after.length === 2 && after.every(isV16) && after.find((x) => x.file_hash === saved.hashB)?.revoked === true && after.find((x) => x.file_hash === saved.hashA)?.thumbnail === TINY_PNG_2, JSON.stringify(after.map((x) => ({ f: (x.file_hash || '').slice(0, 8), app: x.signing_app_id, revoked: x.revoked, thumb: (x.thumbnail || '').slice(-20) }))));
+  const revB = await jobOn("/revoke-signature", {
+    action_hash: bRow?.action_hash,
+    reason: "matrix: revoked on v1.6",
+  });
+  record(
+    "v1.6: B revoked on its v1.6 copy",
+    revB.stage === "done",
+    JSON.stringify(revB).slice(0, 160),
+  );
+  const thA = await jobOn("/set-thumbnail", {
+    action_hash: aRow?.action_hash,
+    thumbnail: TINY_PNG_2,
+  });
+  record(
+    "v1.6: A given a thumbnail on its v1.6 copy",
+    thA.stage === "done",
+    JSON.stringify(thA).slice(0, 160),
+  );
+  let after = [];
+  for (let i = 0; i < 20; i++) {
+    after = await sigsOn();
+    if (
+      after.find((x) => x.file_hash === saved.hashB)?.revoked &&
+      after.find((x) => x.file_hash === saved.hashA)?.thumbnail === TINY_PNG_2
+    )
+      break;
+    await sleep(3000);
+  }
+  record(
+    "v1.6: the list reads both writes, still two rows on v1.6",
+    after.length === 2 &&
+      after.every(isV16) &&
+      after.find((x) => x.file_hash === saved.hashB)?.revoked === true &&
+      after.find((x) => x.file_hash === saved.hashA)?.thumbnail === TINY_PNG_2,
+    JSON.stringify(
+      after.map((x) => ({
+        f: (x.file_hash || "").slice(0, 8),
+        app: x.signing_app_id,
+        revoked: x.revoked,
+        thumb: (x.thumbnail || "").slice(-20),
+      })),
+    ),
+  );
 }
 
 // ── Username leg (--phase=username) ──────────────────────────────────────
@@ -2583,72 +5810,174 @@ async function signingV16Leg(stage) {
 async function runUsernameLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) throw new Error('--phase=username needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)');
-  const { verifyEmail } = await import('./staging-verify-email.mjs');
-  let testKey = process.env.VAULT_MATRIX_TEST_KEY || '';
-  if (!testKey) { try { testKey = (await import('node:fs')).readFileSync(`${process.env.HOME}/.config/flowsta/staging-test-key`, 'utf8').trim(); } catch { /* none */ } }
-  if (!testKey) { record('the staging test key is on this machine', false); return; }
+  if (!a || !b)
+    throw new Error(
+      "--phase=username needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
+  const { verifyEmail } = await import("./staging-verify-email.mjs");
+  let testKey = process.env.VAULT_MATRIX_TEST_KEY || "";
+  if (!testKey) {
+    try {
+      testKey = (await import("node:fs"))
+        .readFileSync(
+          `${process.env.HOME}/.config/flowsta/staging-test-key`,
+          "utf8",
+        )
+        .trim();
+    } catch {
+      /* none */
+    }
+  }
+  if (!testKey) {
+    record("the staging test key is on this machine", false);
+    return;
+  }
   const stamp = Date.now();
   const make = async (port, tag) => {
-    const made = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: `Matrix-name-${randomHash().slice(0, 12)}!`, email: `matrix-name-${tag}-${stamp}@example.com`, display_name: `Matrix Name ${tag.toUpperCase()}` } });
-    record(`${tag.toUpperCase()} created on staging`, made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ''} ${made.data?.description || ''}`);
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-name-${randomHash().slice(0, 12)}!`,
+        email: `matrix-name-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Name ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
     if (made.status !== 200) return null;
-    record(`conductor ready after ${tag.toUpperCase()}`, await waitConductorReady(port, 180));
+    record(
+      `conductor ready after ${tag.toUpperCase()}`,
+      await waitConductorReady(port, 180),
+    );
     return made.data;
   };
-  const A = await make(a, 'a');
-  const B = await make(b, 'b');
+  const A = await make(a, "a");
+  const B = await make(b, "b");
   if (!A || !B) return;
   const name = `mx${stamp.toString(36)}`;
 
   // Without a verified email no username can be taken.
-  const early = await vaultFetch(a, '/dev/username', { method: 'POST', body: { api_url: API, username: name } });
-  record('a username is refused before the email is verified', early.status !== 200 && /verify your email/i.test(early.data?.description || ''), `${early.status} ${early.data?.description || ''}`);
+  const early = await vaultFetch(a, "/dev/username", {
+    method: "POST",
+    body: { api_url: API, username: name },
+  });
+  record(
+    "a username is refused before the email is verified",
+    early.status !== 200 &&
+      /verify your email/i.test(early.data?.description || ""),
+    `${early.status} ${early.data?.description || ""}`,
+  );
   const verified = await verifyEmail(A.agent_pub_key, testKey, API);
-  record('the staging test door marks A\'s email verified', verified.status === 200, `${verified.status} ${JSON.stringify(verified.body)}`);
-  const noKey = await verifyEmail(B.agent_pub_key, 'x'.repeat(40), API);
-  record('the door refuses a wrong key', noKey.status === 403, `${noKey.status}`);
-  const claimed = await vaultFetch(a, '/dev/username', { method: 'POST', body: { api_url: API, username: name } });
-  record(`A takes the username ${name}`, claimed.status === 200 && claimed.data?.data === name, `${claimed.status} ${claimed.data?.description || ''}`);
+  record(
+    "the staging test door marks A's email verified",
+    verified.status === 200,
+    `${verified.status} ${JSON.stringify(verified.body)}`,
+  );
+  const noKey = await verifyEmail(B.agent_pub_key, "x".repeat(40), API);
+  record(
+    "the door refuses a wrong key",
+    noKey.status === 403,
+    `${noKey.status}`,
+  );
+  const claimed = await vaultFetch(a, "/dev/username", {
+    method: "POST",
+    body: { api_url: API, username: name },
+  });
+  record(
+    `A takes the username ${name}`,
+    claimed.status === 200 && claimed.data?.data === name,
+    `${claimed.status} ${claimed.data?.description || ""}`,
+  );
   if (claimed.status !== 200) return;
 
   // The Settings card: the name, and on unless the person says otherwise.
-  const card = await vaultFetch(a, '/dev/findable');
-  record('Settings shows the username, findable by default', card.data?.data?.name === name && card.data?.data?.on === true, JSON.stringify(card.data?.data));
-  const none = await vaultFetch(b, '/dev/findable');
-  record('B, with no username, has no card to show', none.status === 200 && none.data?.data?.name == null, JSON.stringify(none.data?.data));
+  const card = await vaultFetch(a, "/dev/findable");
+  record(
+    "Settings shows the username, findable by default",
+    card.data?.data?.name === name && card.data?.data?.on === true,
+    JSON.stringify(card.data?.data),
+  );
+  const none = await vaultFetch(b, "/dev/findable");
+  record(
+    "B, with no username, has no card to show",
+    none.status === 200 && none.data?.data?.name == null,
+    JSON.stringify(none.data?.data),
+  );
 
   // B looks A up as a new agreement would.
-  const find = () => vaultFetch(b, '/dev/find-person', { method: 'POST', body: { who: name } });
+  const find = () =>
+    vaultFetch(b, "/dev/find-person", { method: "POST", body: { who: name } });
   const first = await find();
-  record('B finds A by the username (the card)', first.data?.data?.person?.did === A.did && first.data?.data?.person?.username === name, `${first.status} ${JSON.stringify(first.data?.data?.person || first.data)}`.slice(0, 200));
+  record(
+    "B finds A by the username (the card)",
+    first.data?.data?.person?.did === A.did &&
+      first.data?.data?.person?.username === name,
+    `${first.status} ${JSON.stringify(first.data?.data?.person || first.data)}`.slice(
+      0,
+      200,
+    ),
+  );
   const waitNetwork = async (want, minutes) => {
     const t0 = Date.now();
     let last = null;
     while (Date.now() - t0 < minutes * 60_000) {
       last = (await find()).data?.data?.network;
-      if (last?.answer === want) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), last };
+      if (last?.answer === want)
+        return { ok: true, secs: Math.round((Date.now() - t0) / 1000), last };
       await new Promise((r) => setTimeout(r, 15_000));
     }
     return { ok: false, secs: minutes * 60, last };
   };
   const minutes = Number(process.env.VAULT_MATRIX_NAME_WAIT_MIN || 12);
-  const onNet = await waitNetwork('holder', minutes);
-  record(`the identity network alone names A as the holder (budget ${minutes} min)`, onNet.ok && onNet.last?.did === A.did, `${onNet.secs} s, last ${JSON.stringify(onNet.last)}`);
-  const me = await vaultFetch(a, '/dev/find-person', { method: 'POST', body: { who: name } });
-  record('A looking itself up is told it is them', me.data?.data?.person?.is_me === true, JSON.stringify(me.data?.data?.person || {}).slice(0, 160));
+  const onNet = await waitNetwork("holder", minutes);
+  record(
+    `the identity network alone names A as the holder (budget ${minutes} min)`,
+    onNet.ok && onNet.last?.did === A.did,
+    `${onNet.secs} s, last ${JSON.stringify(onNet.last)}`,
+  );
+  const me = await vaultFetch(a, "/dev/find-person", {
+    method: "POST",
+    body: { who: name },
+  });
+  record(
+    "A looking itself up is told it is them",
+    me.data?.data?.person?.is_me === true,
+    JSON.stringify(me.data?.data?.person || {}).slice(0, 160),
+  );
 
   // The switch off: the statement is released on the network; the card stays.
-  const off = await vaultFetch(a, '/dev/findable', { method: 'POST', body: { on: false } });
-  record('A turns "people can find me by my username" off', off.data?.data?.on === false, JSON.stringify(off.data));
+  const off = await vaultFetch(a, "/dev/findable", {
+    method: "POST",
+    body: { on: false },
+  });
+  record(
+    'A turns "people can find me by my username" off',
+    off.data?.data?.on === false,
+    JSON.stringify(off.data),
+  );
   if (onNet.ok) {
-    const gone = await waitNetwork('nobody', minutes);
-    record(`the network stops naming a holder (budget ${minutes} min)`, gone.ok, `${gone.secs} s, last ${JSON.stringify(gone.last)}`);
+    const gone = await waitNetwork("nobody", minutes);
+    record(
+      `the network stops naming a holder (budget ${minutes} min)`,
+      gone.ok,
+      `${gone.secs} s, last ${JSON.stringify(gone.last)}`,
+    );
   } else {
-    record('the network stops naming a holder - skipped, it never named one', false);
+    record(
+      "the network stops naming a holder - skipped, it never named one",
+      false,
+    );
   }
-  const kept = await vaultFetch(a, '/dev/findable');
-  record('the choice is kept', kept.data?.data?.on === false && kept.data?.data?.name === name, JSON.stringify(kept.data?.data));
+  const kept = await vaultFetch(a, "/dev/findable");
+  record(
+    "the choice is kept",
+    kept.data?.data?.on === false && kept.data?.data?.name === name,
+    JSON.stringify(kept.data?.data),
+  );
 }
 
 // ── Agreement leg (--phase=agreement) ────────────────────────────────────
@@ -2672,219 +6001,884 @@ async function runUsernameLeg() {
 async function runTimeLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) throw new Error('--phase=time needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)');
+  if (!a || !b)
+    throw new Error(
+      "--phase=time needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
   const stamp = Date.now();
   const make = async (port, tag) => {
-    const made = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: `Matrix-time-${randomHash().slice(0, 12)}!`, email: `matrix-time-${tag}-${stamp}@example.com`, display_name: `Matrix Time ${tag.toUpperCase()}` } });
-    record(`${tag.toUpperCase()} created on staging`, made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ''} ${made.data?.description || ''}`);
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-time-${randomHash().slice(0, 12)}!`,
+        email: `matrix-time-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Time ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
     if (made.status !== 200) return null;
-    record(`conductor ready after ${tag.toUpperCase()}`, await waitConductorReady(port, 180));
+    record(
+      `conductor ready after ${tag.toUpperCase()}`,
+      await waitConductorReady(port, 180),
+    );
     return made.data;
   };
-  const A = await make(a, 'a');
-  const B = await make(b, 'b');
+  const A = await make(a, "a");
+  const B = await make(b, "b");
   if (!A || !B) return;
   const short = (v) => JSON.stringify(v ?? null).slice(0, 300);
   const ag = async (port, body) => {
-    const r = await vaultFetch(port, '/dev/agreement', { method: 'POST', body });
-    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || '' };
+    const r = await vaultFetch(port, "/dev/agreement", {
+      method: "POST",
+      body,
+    });
+    return {
+      ok: r.status === 200,
+      data: r.data?.data,
+      why: r.data?.description || "",
+    };
   };
-  const rowOf = async (port, key) => ((await ag(port, { do: 'list' })).data || []).find((row) => row.key === key);
+  const rowOf = async (port, key) =>
+    ((await ag(port, { do: "list" })).data || []).find(
+      (row) => row.key === key,
+    );
   const until = async (test, secs = 90, every = 3000) => {
     const t0 = Date.now();
     for (;;) {
-      await ag(a, { do: 'round' });
-      await ag(b, { do: 'round' });
+      await ag(a, { do: "round" });
+      await ag(b, { do: "round" });
       const got = await test();
-      if (got) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (got)
+        return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
       if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
       await new Promise((r) => setTimeout(r, every));
     }
   };
   // The start of today, UTC: a date that has come by any honest clock.
   const date = Math.floor(Date.now() / 86400000) * 86400000;
-  const started = await ag(a, { do: 'team-new', title: 'Dated Co', people: [B.did], setup: { kind: 'owner', is_a: 'a cooperative', remove: 'any_owner', added: 'team_keeps_and_copy', successor: null, after_days: 30, pause: 'every_person', later: { when: 'date', date, people: null, what: null } } });
-  record('A starts a team it owns, which everyone runs from a date', started.ok && /^[0-9a-f]{64}$/.test(started.data?.key || ''), `${started.why} ${short(started.data)}`);
+  const started = await ag(a, {
+    do: "team-new",
+    title: "Dated Co",
+    people: [B.did],
+    setup: {
+      kind: "owner",
+      is_a: "a cooperative",
+      remove: "any_owner",
+      added: "team_keeps_and_copy",
+      successor: null,
+      after_days: 30,
+      pause: "every_person",
+      later: { when: "date", date, people: null, what: null },
+    },
+  });
+  record(
+    "A starts a team it owns, which everyone runs from a date",
+    started.ok && /^[0-9a-f]{64}$/.test(started.data?.key || ""),
+    `${started.why} ${short(started.data)}`,
+  );
   const team = started.data?.key;
   if (!team) return;
   const arrived = await until(async () => rowOf(b, team));
-  const joined = arrived.ok ? await ag(b, { do: 'act', key: team, act: 'sign' }) : { ok: false, why: 'never arrived' };
-  record('B signs it: the team exists', joined.ok && joined.data?.state === 'in_force', `${joined.why} ${joined.data?.state}`);
-  const teamOn = async (port) => ((await ag(port, { do: 'teams' })).data || []).find((t) => t.team === team);
-  const homeA = await until(async () => { const t = await teamOn(a); return t?.home && t.founding_in_home && t.handed_to?.includes(B.did) ? t : null; }, 240);
-  const homeB = await until(async () => { const t = await teamOn(b); return t?.home && t.founding_in_home && t.in_team ? t : null; }, 600);
-  record('both Vaults are in the team\'s home', homeA.ok && homeB.ok, `${homeA.secs} s ${homeB.secs} s ${short(homeB.got || await teamOn(b))}`);
+  const joined = arrived.ok
+    ? await ag(b, { do: "act", key: team, act: "sign" })
+    : { ok: false, why: "never arrived" };
+  record(
+    "B signs it: the team exists",
+    joined.ok && joined.data?.state === "in_force",
+    `${joined.why} ${joined.data?.state}`,
+  );
+  const teamOn = async (port) =>
+    ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === team);
+  const homeA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.home && t.founding_in_home && t.handed_to?.includes(B.did)
+      ? t
+      : null;
+  }, 240);
+  const homeB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 600);
+  record(
+    "both Vaults are in the team's home",
+    homeA.ok && homeB.ok,
+    `${homeA.secs} s ${homeB.secs} s ${short(homeB.got || (await teamOn(b)))}`,
+  );
   if (!homeA.ok || !homeB.ok) return;
   const lb = homeB.got.later?.[0];
-  record('the stage is to come, on a date, and B is a member', lb?.state === 'to_come' && lb.when === 'date' && !homeB.got.i_may?.includes('change_agreement'), `${short(lb)} ${short(homeB.got.i_may)}`);
+  record(
+    "the stage is to come, on a date, and B is a member",
+    lb?.state === "to_come" &&
+      lb.when === "date" &&
+      !homeB.got.i_may?.includes("change_agreement"),
+    `${short(lb)} ${short(homeB.got.i_may)}`,
+  );
 
   // B says the date has come. Its own clock decides nothing: the change is
   // signed and waits for the nodes' time, and is placed once that is in
   // the home. The date is past, so either Vault may have said it by itself
   // first; saying it by hand then gives that change, not a second one.
-  const said = await ag(b, { do: 'team-stage', team, event: lb?.id });
+  const said = await ag(b, { do: "team-stage", team, event: lb?.id });
   const waitingB = await teamOn(b);
   const saidBy = waitingB?.timing?.[0]?.by;
-  record('the date is said to have come, by B or by a Vault itself: one change is signed and waits for its time', said.ok && waitingB?.timing?.length === 1 && waitingB.timing[0].act === 'happened' && [A.did, B.did].includes(saidBy) && waitingB.later?.[0]?.state === 'to_come' && waitingB.number === 0, `${said.why} ${short(said.data)} ${short(waitingB?.timing)}`);
-  const seenA = await until(async () => { const t = await teamOn(a); return t?.timing?.length === 1 ? t : null; }, 300);
-  record('A reads the same change waiting, and nothing is in force on A either', seenA.ok && seenA.got.later?.[0]?.state === 'to_come', `${seenA.secs} s ${short(seenA.got?.timing)}`);
-  const inForceB = await until(async () => { const t = await teamOn(b); return t?.later?.[0]?.state === 'in_force' ? t : null; }, 2400, 20000);
-  record('once both nodes have held it, B reads the stage in force', inForceB.ok && inForceB.got.timing?.length === 0 && inForceB.got.number === 1 && inForceB.got.i_may?.includes('change_agreement'), `${inForceB.secs} s ${short(inForceB.got?.later?.[0] || (await teamOn(b))?.timing)}`);
+  record(
+    "the date is said to have come, by B or by a Vault itself: one change is signed and waits for its time",
+    said.ok &&
+      waitingB?.timing?.length === 1 &&
+      waitingB.timing[0].act === "happened" &&
+      [A.did, B.did].includes(saidBy) &&
+      waitingB.later?.[0]?.state === "to_come" &&
+      waitingB.number === 0,
+    `${said.why} ${short(said.data)} ${short(waitingB?.timing)}`,
+  );
+  const seenA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.timing?.length === 1 ? t : null;
+  }, 300);
+  record(
+    "A reads the same change waiting, and nothing is in force on A either",
+    seenA.ok && seenA.got.later?.[0]?.state === "to_come",
+    `${seenA.secs} s ${short(seenA.got?.timing)}`,
+  );
+  const inForceB = await until(
+    async () => {
+      const t = await teamOn(b);
+      return t?.later?.[0]?.state === "in_force" ? t : null;
+    },
+    2400,
+    20000,
+  );
+  record(
+    "once both nodes have held it, B reads the stage in force",
+    inForceB.ok &&
+      inForceB.got.timing?.length === 0 &&
+      inForceB.got.number === 1 &&
+      inForceB.got.i_may?.includes("change_agreement"),
+    `${inForceB.secs} s ${short(inForceB.got?.later?.[0] || (await teamOn(b))?.timing)}`,
+  );
   if (!inForceB.ok) return;
-  const inForceA = await until(async () => { const t = await teamOn(a); return t?.later?.[0]?.state === 'in_force' ? t : null; }, 600);
-  record('A reads it in force from the proof in the team\'s home', inForceA.ok && inForceA.got.number === 1 && inForceA.got.timing?.length === 0, `${inForceA.secs} s ${short(inForceA.got?.later?.[0])}`);
+  const inForceA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.later?.[0]?.state === "in_force" ? t : null;
+  }, 600);
+  record(
+    "A reads it in force from the proof in the team's home",
+    inForceA.ok &&
+      inForceA.got.number === 1 &&
+      inForceA.got.timing?.length === 0,
+    `${inForceA.secs} s ${short(inForceA.got?.later?.[0])}`,
+  );
 
   // Everyone runs the team now. B begins the wait to replace A.
-  const begun = await ag(b, { do: 'team-change', team, change: { act: 'replace_start', owner: A.did } });
+  const begun = await ag(b, {
+    do: "team-change",
+    team,
+    change: { act: "replace_start", owner: A.did },
+  });
   const begunB = await teamOn(b);
-  record('B begins the wait to replace A: it has begun, and when is not known yet', begun.ok && begun.data?.placed === true && begunB?.replacing?.length === 1 && begunB.replacing[0].owner === A.did && begunB.replacing[0].began === null && begunB.replacing[0].days === 30, `${begun.why} ${short(begun.data)} ${short(begunB?.replacing)}`);
+  record(
+    "B begins the wait to replace A: it has begun, and when is not known yet",
+    begun.ok &&
+      begun.data?.placed === true &&
+      begunB?.replacing?.length === 1 &&
+      begunB.replacing[0].owner === A.did &&
+      begunB.replacing[0].began === null &&
+      begunB.replacing[0].days === 30,
+    `${begun.why} ${short(begun.data)} ${short(begunB?.replacing)}`,
+  );
   const start = begunB?.replacing?.[0]?.start;
   if (!start) return;
   // Before its time is known the wait cannot be ended.
-  const early = await ag(b, { do: 'team-change', team, change: { act: 'replace_finish', start } });
+  const early = await ag(b, {
+    do: "team-change",
+    team,
+    change: { act: "replace_finish", start },
+  });
   const afterEarly = await teamOn(b);
-  record('ending it now is refused: the wait is not over', !early.ok && /not over/.test(early.why || '') && afterEarly?.number === 2 && afterEarly.timing?.length === 0 && afterEarly.members?.includes(A.did), `${early.why} ${short(early.data)} ${afterEarly?.number}`);
-  const timedB = await until(async () => { const t = await teamOn(b); return t?.replacing?.[0]?.began ? t : null; }, 2400, 20000);
+  record(
+    "ending it now is refused: the wait is not over",
+    !early.ok &&
+      /not over/.test(early.why || "") &&
+      afterEarly?.number === 2 &&
+      afterEarly.timing?.length === 0 &&
+      afterEarly.members?.includes(A.did),
+    `${early.why} ${short(early.data)} ${afterEarly?.number}`,
+  );
+  const timedB = await until(
+    async () => {
+      const t = await teamOn(b);
+      return t?.replacing?.[0]?.began ? t : null;
+    },
+    2400,
+    20000,
+  );
   const wait = timedB.got?.replacing?.[0];
-  record('once both nodes have held its start and the note of A\'s own Vault that has seen it, B reads when the wait began and when it is over', timedB.ok && wait.over_at === wait.began + 30 * 86400000 && Math.abs(wait.began - Date.now()) < 3600000 && wait.i_may_finish === true && wait.i_may_cancel === false, `${timedB.secs} s ${short(wait)}`);
+  record(
+    "once both nodes have held its start and the note of A's own Vault that has seen it, B reads when the wait began and when it is over",
+    timedB.ok &&
+      wait.over_at === wait.began + 30 * 86400000 &&
+      Math.abs(wait.began - Date.now()) < 3600000 &&
+      wait.i_may_finish === true &&
+      wait.i_may_cancel === false,
+    `${timedB.secs} s ${short(wait)}`,
+  );
   if (!timedB.ok) return;
-  const timedA = await until(async () => { const t = await teamOn(a); return t?.replacing?.[0]?.began ? t : null; }, 600);
-  record('A reads the very same moment, and may cancel by acting', timedA.ok && timedA.got.replacing[0].began === wait.began && timedA.got.replacing[0].i_may_cancel === true && timedA.got.replacing[0].i_may_finish === false, `${timedA.secs} s ${short(timedA.got?.replacing?.[0])} vs ${wait.began}`);
-  const stillEarly = await ag(b, { do: 'team-change', team, change: { act: 'replace_finish', start }, note: 'again' });
+  const timedA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.replacing?.[0]?.began ? t : null;
+  }, 600);
+  record(
+    "A reads the very same moment, and may cancel by acting",
+    timedA.ok &&
+      timedA.got.replacing[0].began === wait.began &&
+      timedA.got.replacing[0].i_may_cancel === true &&
+      timedA.got.replacing[0].i_may_finish === false,
+    `${timedA.secs} s ${short(timedA.got?.replacing?.[0])} vs ${wait.began}`,
+  );
+  const stillEarly = await ag(b, {
+    do: "team-change",
+    team,
+    change: { act: "replace_finish", start },
+    note: "again",
+  });
   const afterStill = await teamOn(b);
-  record('with the wait running, ending it is still refused', !stillEarly.ok && /not over/.test(stillEarly.why || '') && afterStill?.timing?.length === 0 && afterStill.members?.includes(A.did), `${stillEarly.why} ${short(stillEarly.data)}`);
-  const cancelled = await ag(a, { do: 'team-change', team, change: { act: 'replace_cancel', start } });
-  record('A acts: the wait is cancelled', cancelled.ok && cancelled.data?.placed === true && (await teamOn(a))?.replacing?.length === 0, `${cancelled.why} ${short(cancelled.data)}`);
-  const goneB = await until(async () => { const t = await teamOn(b); return t?.replacing?.length === 0 ? t : null; }, 600);
-  record('B reads that no wait is running, and A is still in the team', goneB.ok && goneB.got.members?.includes(A.did), `${goneB.secs} s`);
+  record(
+    "with the wait running, ending it is still refused",
+    !stillEarly.ok &&
+      /not over/.test(stillEarly.why || "") &&
+      afterStill?.timing?.length === 0 &&
+      afterStill.members?.includes(A.did),
+    `${stillEarly.why} ${short(stillEarly.data)}`,
+  );
+  const cancelled = await ag(a, {
+    do: "team-change",
+    team,
+    change: { act: "replace_cancel", start },
+  });
+  record(
+    "A acts: the wait is cancelled",
+    cancelled.ok &&
+      cancelled.data?.placed === true &&
+      (await teamOn(a))?.replacing?.length === 0,
+    `${cancelled.why} ${short(cancelled.data)}`,
+  );
+  const goneB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.replacing?.length === 0 ? t : null;
+  }, 600);
+  record(
+    "B reads that no wait is running, and A is still in the team",
+    goneB.ok && goneB.got.members?.includes(A.did),
+    `${goneB.secs} s`,
+  );
 }
 
 async function runStageLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) throw new Error('--phase=stage needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)');
+  if (!a || !b)
+    throw new Error(
+      "--phase=stage needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
   const stamp = Date.now();
   const make = async (port, tag) => {
-    const made = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: `Matrix-stage-${randomHash().slice(0, 12)}!`, email: `matrix-stage-${tag}-${stamp}@example.com`, display_name: `Matrix Stage ${tag.toUpperCase()}` } });
-    record(`${tag.toUpperCase()} created on staging`, made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ''} ${made.data?.description || ''}`);
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-stage-${randomHash().slice(0, 12)}!`,
+        email: `matrix-stage-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Stage ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
     if (made.status !== 200) return null;
-    record(`conductor ready after ${tag.toUpperCase()}`, await waitConductorReady(port, 180));
+    record(
+      `conductor ready after ${tag.toUpperCase()}`,
+      await waitConductorReady(port, 180),
+    );
     return made.data;
   };
-  const A = await make(a, 'a');
-  const B = await make(b, 'b');
+  const A = await make(a, "a");
+  const B = await make(b, "b");
   if (!A || !B) return;
   const short = (v) => JSON.stringify(v ?? null).slice(0, 260);
   const ag = async (port, body) => {
-    const r = await vaultFetch(port, '/dev/agreement', { method: 'POST', body });
-    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || '' };
+    const r = await vaultFetch(port, "/dev/agreement", {
+      method: "POST",
+      body,
+    });
+    return {
+      ok: r.status === 200,
+      data: r.data?.data,
+      why: r.data?.description || "",
+    };
   };
-  const rowOf = async (port, key) => ((await ag(port, { do: 'list' })).data || []).find((row) => row.key === key);
+  const rowOf = async (port, key) =>
+    ((await ag(port, { do: "list" })).data || []).find(
+      (row) => row.key === key,
+    );
   const until = async (test, secs = 90) => {
     const t0 = Date.now();
     for (;;) {
-      await ag(a, { do: 'round' });
-      await ag(b, { do: 'round' });
+      await ag(a, { do: "round" });
+      await ag(b, { do: "round" });
       const got = await test();
-      if (got) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (got)
+        return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
       if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
       await new Promise((r) => setTimeout(r, 3000));
     }
   };
-  const says = 'Once every holder of the role owner confirms that the run says so, everyone in the team runs it together.';
-  const started = await ag(a, { do: 'team-new', title: 'Later Co', people: [B.did], setup: { kind: 'owner', is_a: 'a cooperative', remove: 'any_owner', added: 'team_keeps_and_copy', successor: null, after_days: 30, pause: 'every_person', later: { when: 'confirmed', people: null, what: 'the run says so' } } });
-  record('A starts a team it owns and says what changes later', started.ok && /^[0-9a-f]{64}$/.test(started.data?.key || ''), `${started.why} ${short(started.data)}`);
+  const says =
+    "Once every holder of the role owner confirms that the run says so, everyone in the team runs it together.";
+  const started = await ag(a, {
+    do: "team-new",
+    title: "Later Co",
+    people: [B.did],
+    setup: {
+      kind: "owner",
+      is_a: "a cooperative",
+      remove: "any_owner",
+      added: "team_keeps_and_copy",
+      successor: null,
+      after_days: 30,
+      pause: "every_person",
+      later: { when: "confirmed", people: null, what: "the run says so" },
+    },
+  });
+  record(
+    "A starts a team it owns and says what changes later",
+    started.ok && /^[0-9a-f]{64}$/.test(started.data?.key || ""),
+    `${started.why} ${short(started.data)}`,
+  );
   const team = started.data?.key;
   if (!team) return;
   const arrived = await until(async () => rowOf(b, team));
-  const reading = arrived.ok ? (await ag(b, { do: 'open', key: team })).data : null;
+  const reading = arrived.ok
+    ? (await ag(b, { do: "open", key: team })).data
+    : null;
   const written = reading?.detail?.team?.later;
-  record('B reads what changes later on the agreement before signing it', written?.length === 1 && written[0].says === says && written[0].state === 'to_come', `${arrived.secs} s ${short(written)}`);
-  const joined = arrived.ok ? await ag(b, { do: 'act', key: team, act: 'sign' }) : { ok: false, why: 'never arrived' };
-  record('B signs it: the team exists', joined.ok && joined.data?.state === 'in_force', `${joined.why} ${joined.data?.state}`);
-  const teamOn = async (port) => ((await ag(port, { do: 'teams' })).data || []).find((t) => t.team === team);
-  const homeA = await until(async () => { const t = await teamOn(a); return t?.home && t.founding_in_home && t.handed_to?.includes(B.did) ? t : null; }, 240);
-  const homeB = await until(async () => { const t = await teamOn(b); return t?.home && t.founding_in_home && t.in_team ? t : null; }, 600);
-  record('both Vaults are in the team\'s home', homeA.ok && homeB.ok, `${homeA.secs} s ${homeB.secs} s ${short(homeB.got || await teamOn(b))}`);
+  record(
+    "B reads what changes later on the agreement before signing it",
+    written?.length === 1 &&
+      written[0].says === says &&
+      written[0].state === "to_come",
+    `${arrived.secs} s ${short(written)}`,
+  );
+  const joined = arrived.ok
+    ? await ag(b, { do: "act", key: team, act: "sign" })
+    : { ok: false, why: "never arrived" };
+  record(
+    "B signs it: the team exists",
+    joined.ok && joined.data?.state === "in_force",
+    `${joined.why} ${joined.data?.state}`,
+  );
+  const teamOn = async (port) =>
+    ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === team);
+  const homeA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.home && t.founding_in_home && t.handed_to?.includes(B.did)
+      ? t
+      : null;
+  }, 240);
+  const homeB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 600);
+  record(
+    "both Vaults are in the team's home",
+    homeA.ok && homeB.ok,
+    `${homeA.secs} s ${homeB.secs} s ${short(homeB.got || (await teamOn(b)))}`,
+  );
   if (!homeA.ok || !homeB.ok) return;
   const [la, lb] = [homeA.got.later?.[0], homeB.got.later?.[0]];
-  record('A, the owner, can confirm it; B reads that A can', la?.state === 'to_come' && la.i_can_confirm === true && lb?.state === 'to_come' && lb.i_can_confirm === false && lb.can_confirm?.length === 1 && lb.can_confirm[0] === A.did, `${short(la)} ${short(lb)}`);
-  record('before it, B holds what a member holds', homeB.got.is_a === 'a cooperative' && !homeB.got.i_may?.includes('change_agreement'), short(homeB.got.i_may));
+  record(
+    "A, the owner, can confirm it; B reads that A can",
+    la?.state === "to_come" &&
+      la.i_can_confirm === true &&
+      lb?.state === "to_come" &&
+      lb.i_can_confirm === false &&
+      lb.can_confirm?.length === 1 &&
+      lb.can_confirm[0] === A.did,
+    `${short(la)} ${short(lb)}`,
+  );
+  record(
+    "before it, B holds what a member holds",
+    homeB.got.is_a === "a cooperative" &&
+      !homeB.got.i_may?.includes("change_agreement"),
+    short(homeB.got.i_may),
+  );
   // The owner changes how the team works. Under the agreement as it stands the owner's signature is enough.
-  const openA = (await ag(a, { do: 'team-change-open', team })).data;
-  const openB = await ag(b, { do: 'team-change-open', team });
-  record('A opens Change with the answers the team has now; B, a member, is offered none', openA?.setup?.kind === 'owner' && openA.setup.after_days === 30 && openA.setup.everyone_signs === false && openA.steps?.length === 1 && openA.steps[0].says === says && openA.successors?.[0] === B.did && openB.ok && openB.data === null, `${short(openA)} ${openB.why} ${short(openB.data)}`);
+  const openA = (await ag(a, { do: "team-change-open", team })).data;
+  const openB = await ag(b, { do: "team-change-open", team });
+  record(
+    "A opens Change with the answers the team has now; B, a member, is offered none",
+    openA?.setup?.kind === "owner" &&
+      openA.setup.after_days === 30 &&
+      openA.setup.everyone_signs === false &&
+      openA.steps?.length === 1 &&
+      openA.steps[0].says === says &&
+      openA.successors?.[0] === B.did &&
+      openB.ok &&
+      openB.data === null,
+    `${short(openA)} ${openB.why} ${short(openB.data)}`,
+  );
   const keep = (openA?.steps || []).map((step) => step.id);
-  const same = await ag(a, { do: 'team-change-preview', team, setup: openA?.setup, keep });
-  record('the same answers change nothing', !same.ok && /Nothing is changed yet/.test(`${same.why} ${short(same.data)}`), `${same.why} ${short(same.data)}`);
-  const first = { ...(openA?.setup || {}), after_days: 90, everyone_signs: true };
-  const preview = (await ag(a, { do: 'team-change-preview', team, setup: first, keep })).data;
-  record('before signing, A reads what the new version would say and no longer say', preview?.now?.some((line) => /after 90 days/.test(line)) && preview.now.some((line) => /signature of every person in the team/.test(line)) && preview.before?.some((line) => /after 30 days/.test(line)) && !preview.now.concat(preview.before).includes(says), short(preview));
-  const changed1 = await ag(a, { do: 'team-change-agreement', team, setup: first, keep });
-  record('A signs the change, and it holds at once', changed1.ok && changed1.data?.placed === true, `${changed1.why} ${short(changed1.data)}`);
-  const readB = await until(async () => { const t = await teamOn(b); return t?.history?.[0]?.act === 'change_agreement' ? t : null; }, 600);
-  record('B\'s Vault reads the new version, what it changed, and the step still to come', readB.ok && readB.got.history[0].changed?.now?.some((line) => /after 90 days/.test(line)) && readB.got.later?.[0]?.state === 'to_come' && readB.got.later[0].says === says, `${readB.secs} s ${short(readB.got?.history?.[0])}`);
+  const same = await ag(a, {
+    do: "team-change-preview",
+    team,
+    setup: openA?.setup,
+    keep,
+  });
+  record(
+    "the same answers change nothing",
+    !same.ok &&
+      /Nothing is changed yet/.test(`${same.why} ${short(same.data)}`),
+    `${same.why} ${short(same.data)}`,
+  );
+  const first = {
+    ...(openA?.setup || {}),
+    after_days: 90,
+    everyone_signs: true,
+  };
+  const preview = (
+    await ag(a, { do: "team-change-preview", team, setup: first, keep })
+  ).data;
+  record(
+    "before signing, A reads what the new version would say and no longer say",
+    preview?.now?.some((line) => /after 90 days/.test(line)) &&
+      preview.now.some((line) =>
+        /signature of every person in the team/.test(line),
+      ) &&
+      preview.before?.some((line) => /after 30 days/.test(line)) &&
+      !preview.now.concat(preview.before).includes(says),
+    short(preview),
+  );
+  const changed1 = await ag(a, {
+    do: "team-change-agreement",
+    team,
+    setup: first,
+    keep,
+  });
+  record(
+    "A signs the change, and it holds at once",
+    changed1.ok && changed1.data?.placed === true,
+    `${changed1.why} ${short(changed1.data)}`,
+  );
+  const readB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.history?.[0]?.act === "change_agreement" ? t : null;
+  }, 600);
+  record(
+    "B's Vault reads the new version, what it changed, and the step still to come",
+    readB.ok &&
+      readB.got.history[0].changed?.now?.some((line) =>
+        /after 90 days/.test(line),
+      ) &&
+      readB.got.later?.[0]?.state === "to_come" &&
+      readB.got.later[0].says === says,
+    `${readB.secs} s ${short(readB.got?.history?.[0])}`,
+  );
   // From now on a new version takes every person's signature: A's is not enough.
-  const second = { ...first, pause: 'owners' };
-  const changed2 = await ag(a, { do: 'team-change-agreement', team, setup: second, keep });
-  const waitsA = ((await teamOn(a))?.changes || []).find((change) => change.act === 'change_agreement');
-  record('A signs a second change: it waits for B, and A reads that it does', changed2.ok && changed2.data?.placed === false && waitsA?.must_sign?.length === 1 && waitsA.must_sign[0] === B.did && waitsA.changed?.now?.length > 0, `${changed2.why} ${short(changed2.data)} ${short(waitsA)}`);
-  const askedB = await until(async () => ((await teamOn(b))?.changes || []).find((change) => change.act === 'change_agreement' && change.must_sign?.includes(B.did)) || null, 600);
-  record('B is asked to sign it and reads what it changes', askedB.ok && askedB.got.changed?.now?.some((line) => /pause an AI/.test(line)), `${askedB.secs} s ${short(askedB.got)}`);
-  const signedB = askedB.ok ? await ag(b, { do: 'team-sign', team, proposal: askedB.got.proposal }) : { ok: false, why: 'never asked' };
-  record('B signs it, and it holds', signedB.ok && signedB.data?.placed === true, `${signedB.why} ${short(signedB.data)}`);
-  const twiceA = await until(async () => { const t = await teamOn(a); return t?.number === 2 && t.history?.[0]?.act === 'change_agreement' ? t : null; }, 600);
-  const reopened = (await ag(a, { do: 'team-change-open', team })).data;
-  record('A\'s Vault reads both versions in the history, and Change opens with the new answers', twiceA.ok && reopened?.setup?.after_days === 90 && reopened.setup.everyone_signs === true && reopened.setup.pause === 'owners' && reopened.steps?.length === 1, `${twiceA.secs} s ${short(reopened?.setup)}`);
+  const second = { ...first, pause: "owners" };
+  const changed2 = await ag(a, {
+    do: "team-change-agreement",
+    team,
+    setup: second,
+    keep,
+  });
+  const waitsA = ((await teamOn(a))?.changes || []).find(
+    (change) => change.act === "change_agreement",
+  );
+  record(
+    "A signs a second change: it waits for B, and A reads that it does",
+    changed2.ok &&
+      changed2.data?.placed === false &&
+      waitsA?.must_sign?.length === 1 &&
+      waitsA.must_sign[0] === B.did &&
+      waitsA.changed?.now?.length > 0,
+    `${changed2.why} ${short(changed2.data)} ${short(waitsA)}`,
+  );
+  const askedB = await until(
+    async () =>
+      ((await teamOn(b))?.changes || []).find(
+        (change) =>
+          change.act === "change_agreement" &&
+          change.must_sign?.includes(B.did),
+      ) || null,
+    600,
+  );
+  record(
+    "B is asked to sign it and reads what it changes",
+    askedB.ok &&
+      askedB.got.changed?.now?.some((line) => /pause an AI/.test(line)),
+    `${askedB.secs} s ${short(askedB.got)}`,
+  );
+  const signedB = askedB.ok
+    ? await ag(b, { do: "team-sign", team, proposal: askedB.got.proposal })
+    : { ok: false, why: "never asked" };
+  record(
+    "B signs it, and it holds",
+    signedB.ok && signedB.data?.placed === true,
+    `${signedB.why} ${short(signedB.data)}`,
+  );
+  const twiceA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.number === 2 && t.history?.[0]?.act === "change_agreement"
+      ? t
+      : null;
+  }, 600);
+  const reopened = (await ag(a, { do: "team-change-open", team })).data;
+  record(
+    "A's Vault reads both versions in the history, and Change opens with the new answers",
+    twiceA.ok &&
+      reopened?.setup?.after_days === 90 &&
+      reopened.setup.everyone_signs === true &&
+      reopened.setup.pause === "owners" &&
+      reopened.steps?.length === 1,
+    `${twiceA.secs} s ${short(reopened?.setup)}`,
+  );
   const numberBefore = (await teamOn(a))?.number;
-  const tryB = await ag(b, { do: 'team-stage', team, event: lb?.id });
+  const tryB = await ag(b, { do: "team-stage", team, event: lb?.id });
   const stillA = await until(async () => null, 20);
   const afterTry = await teamOn(a);
-  record('B saying it has happened brings nothing into force', afterTry?.later?.[0]?.state === 'to_come' && afterTry?.number === numberBefore && !stillA.ok, `${tryB.why} ${short(tryB.data)} ${short(afterTry?.later?.[0]?.state)}`);
-  const confirmed = await ag(a, { do: 'team-stage', team, event: la?.id });
-  record('A confirms it, and it is in the team\'s history at once', confirmed.ok && confirmed.data?.placed === true, `${confirmed.why} ${short(confirmed.data)}`);
+  record(
+    "B saying it has happened brings nothing into force",
+    afterTry?.later?.[0]?.state === "to_come" &&
+      afterTry?.number === numberBefore &&
+      !stillA.ok,
+    `${tryB.why} ${short(tryB.data)} ${short(afterTry?.later?.[0]?.state)}`,
+  );
+  const confirmed = await ag(a, { do: "team-stage", team, event: la?.id });
+  record(
+    "A confirms it, and it is in the team's history at once",
+    confirmed.ok && confirmed.data?.placed === true,
+    `${confirmed.why} ${short(confirmed.data)}`,
+  );
   const nowA = await teamOn(a);
-  record('A\'s Vault reads it in force, and the history says what it brought', nowA?.later?.[0]?.state === 'in_force' && nowA.history?.[0]?.act === 'happened' && nowA.history[0].brought === says, `${short(nowA?.later?.[0])} ${short(nowA?.history?.[0])}`);
-  const nowB = await until(async () => { const t = await teamOn(b); return t?.later?.[0]?.state === 'in_force' ? t : null; }, 600);
-  record('B\'s Vault reads it in force, and B now runs the team with A', nowB.ok && nowB.got.i_may?.includes('change_agreement') && nowB.got.history?.[0]?.brought === says, `${nowB.secs} s ${short(nowB.got?.i_may)}`);
+  record(
+    "A's Vault reads it in force, and the history says what it brought",
+    nowA?.later?.[0]?.state === "in_force" &&
+      nowA.history?.[0]?.act === "happened" &&
+      nowA.history[0].brought === says,
+    `${short(nowA?.later?.[0])} ${short(nowA?.history?.[0])}`,
+  );
+  const nowB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.later?.[0]?.state === "in_force" ? t : null;
+  }, 600);
+  record(
+    "B's Vault reads it in force, and B now runs the team with A",
+    nowB.ok &&
+      nowB.got.i_may?.includes("change_agreement") &&
+      nowB.got.history?.[0]?.brought === says,
+    `${nowB.secs} s ${short(nowB.got?.i_may)}`,
+  );
+}
+
+/**
+ * Asking someone to pause (MATRIX_PHASE=pause scripts/matrix-devices.sh):
+ * A owns a team whose members hold a tool only its owners may pause. B, a
+ * member, cannot pause it and asks; A's Vault shows the ask with B's
+ * reason; A pauses; the ask is gone and B reads who paused it.
+ */
+async function runPauseLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b)
+    throw new Error(
+      "--phase=pause needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
+  const stamp = Date.now();
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-pause-${randomHash().slice(0, 12)}!`,
+        email: `matrix-pause-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Pause ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
+    if (made.status !== 200) return null;
+    record(
+      `conductor ready after ${tag.toUpperCase()}`,
+      await waitConductorReady(port, 180),
+    );
+    return made.data;
+  };
+  const A = await make(a, "a");
+  const B = await make(b, "b");
+  if (!A || !B) return;
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 260);
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, "/dev/agreement", {
+      method: "POST",
+      body,
+    });
+    return {
+      ok: r.status === 200,
+      data: r.data?.data,
+      why: r.data?.description || "",
+    };
+  };
+  const rowOf = async (port, key) =>
+    ((await ag(port, { do: "list" })).data || []).find(
+      (row) => row.key === key,
+    );
+  const until = async (test, secs = 90) => {
+    const t0 = Date.now();
+    for (;;) {
+      await ag(a, { do: "round" });
+      await ag(b, { do: "round" });
+      const got = await test();
+      if (got)
+        return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  };
+  const power = "app:notes:pin";
+  const started = await ag(a, {
+    do: "team-new",
+    title: "Tool Co",
+    people: [B.did],
+    tool: power,
+    tool_says: "Pin a note",
+  });
+  record(
+    "A starts a team whose members hold a tool only its owners may pause",
+    started.ok && /^[0-9a-f]{64}$/.test(started.data?.key || ""),
+    `${started.why} ${short(started.data)}`,
+  );
+  const team = started.data?.key;
+  if (!team) return;
+  const arrived = await until(async () => rowOf(b, team));
+  const joined = arrived.ok
+    ? await ag(b, { do: "act", key: team, act: "sign" })
+    : { ok: false, why: "never arrived" };
+  record(
+    "B signs it: the team exists",
+    joined.ok && joined.data?.state === "in_force",
+    `${arrived.secs} s ${joined.why} ${joined.data?.state}`,
+  );
+  const teamOn = async (port) =>
+    ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === team);
+  const homeA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.home && t.founding_in_home && t.handed_to?.includes(B.did)
+      ? t
+      : null;
+  }, 240);
+  const homeB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 600);
+  record(
+    "both Vaults are in the team's home",
+    homeA.ok && homeB.ok,
+    `${homeA.secs} s ${homeB.secs} s`,
+  );
+  if (!homeA.ok || !homeB.ok) return;
+  const [toolA, toolB] = [
+    homeA.got.works?.tools?.[0],
+    homeB.got.works?.tools?.[0],
+  ];
+  const what = toolB?.tool;
+  record(
+    "both read the tool, what it does in the agreement's words, and that A can pause it and B cannot",
+    toolA?.i_can_pause === true &&
+      toolB?.i_can_pause === false &&
+      toolB?.can_pause?.length === 1 &&
+      toolB.can_pause[0] === A.did &&
+      toolB.parts?.[0]?.says === "Pin a note" &&
+      toolB.paused_by === null,
+    `${short(toolA)} ${short(toolB)}`,
+  );
+  const tryB = await ag(b, {
+    do: "team-change",
+    team,
+    change: { act: "pause_tool", tool: what },
+  });
+  const afterTry = await teamOn(a);
+  record(
+    "B trying to pause it pauses nothing",
+    tryB.data?.placed !== true &&
+      afterTry?.works?.tools?.[0]?.paused_by === null &&
+      afterTry?.number === 0,
+    `${tryB.why} ${short(tryB.data)} ${afterTry?.number}`,
+  );
+  const selfA = await ag(a, {
+    do: "team-ask-pause",
+    team,
+    what,
+    why: "testing",
+  });
+  record(
+    "A, who can pause it, is not offered asking",
+    !selfA.ok && /pause this yourself/.test(selfA.why),
+    `${selfA.why} ${short(selfA.data)}`,
+  );
+  const why = "it pins the wrong notes";
+  const asked = await ag(b, { do: "team-ask-pause", team, what, why });
+  record(
+    "B asks A to pause it, with a reason",
+    asked.ok,
+    `${asked.why} ${short(asked.data)}`,
+  );
+  const seen = await until(async () => {
+    const t = await teamOn(a);
+    return t?.pause_asks?.length ? t : null;
+  }, 300);
+  const ask = seen.got?.pause_asks?.[0];
+  record(
+    "A's Vault shows the ask: who, what and why",
+    seen.ok &&
+      ask?.by === B.did &&
+      ask.what === what &&
+      ask.why === why &&
+      ask.ai === false,
+    `${seen.secs} s ${short(seen.got?.pause_asks)}`,
+  );
+  const paused = await ag(a, {
+    do: "team-change",
+    team,
+    change: { act: "pause_tool", tool: what },
+  });
+  record(
+    "A pauses it",
+    paused.ok && paused.data?.placed === true,
+    `${paused.why} ${short(paused.data)}`,
+  );
+  const gone = await teamOn(a);
+  record(
+    "the ask is gone from A's Vault once it is paused",
+    gone?.pause_asks?.length === 0 &&
+      gone?.works?.tools?.[0]?.paused_by === A.did,
+    `${short(gone?.pause_asks)} ${short(gone?.works?.tools?.[0]?.paused_by)}`,
+  );
+  const readB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.works?.tools?.[0]?.paused_by === A.did ? t : null;
+  }, 600);
+  record(
+    "B's Vault reads that A paused it",
+    readB.ok,
+    `${readB.secs} s ${short((await teamOn(b))?.works?.tools?.[0])}`,
+  );
+  const again = await ag(b, { do: "team-ask-pause", team, what, why });
+  record(
+    "asking again says it is paused already",
+    !again.ok && /paused already/.test(again.why),
+    `${again.why} ${short(again.data)}`,
+  );
 }
 
 async function runAgreementLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) throw new Error('--phase=agreement needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)');
-  let testKey = process.env.VAULT_MATRIX_TEST_KEY || '';
-  if (!testKey) { try { testKey = (await import('node:fs')).readFileSync(`${process.env.HOME}/.config/flowsta/staging-test-key`, 'utf8').trim(); } catch { /* none */ } }
-  if (!testKey) { record('the staging test key is on this machine', false); return; }
+  if (!a || !b)
+    throw new Error(
+      "--phase=agreement needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
+  let testKey = process.env.VAULT_MATRIX_TEST_KEY || "";
+  if (!testKey) {
+    try {
+      testKey = (await import("node:fs"))
+        .readFileSync(
+          `${process.env.HOME}/.config/flowsta/staging-test-key`,
+          "utf8",
+        )
+        .trim();
+    } catch {
+      /* none */
+    }
+  }
+  if (!testKey) {
+    record("the staging test key is on this machine", false);
+    return;
+  }
   const stamp = Date.now();
   // B's address is one staging sends nothing to, so B can be invited at it.
-  const emailOf = (tag) => `matrix-agree-${tag}-${stamp}@${tag === 'b' ? 'invites.flowsta.test' : 'example.com'}`;
+  const emailOf = (tag) =>
+    `matrix-agree-${tag}-${stamp}@${tag === "b" ? "invites.flowsta.test" : "example.com"}`;
   const make = async (port, tag) => {
-    const made = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: `Matrix-agree-${randomHash().slice(0, 12)}!`, email: emailOf(tag), display_name: `Matrix Agree ${tag.toUpperCase()}` } });
-    record(`${tag.toUpperCase()} created on staging`, made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ''} ${made.data?.description || ''}`);
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-agree-${randomHash().slice(0, 12)}!`,
+        email: emailOf(tag),
+        display_name: `Matrix Agree ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
     if (made.status !== 200) return null;
-    record(`conductor ready after ${tag.toUpperCase()}`, await waitConductorReady(port, 180));
+    record(
+      `conductor ready after ${tag.toUpperCase()}`,
+      await waitConductorReady(port, 180),
+    );
     return made.data;
   };
-  const A = await make(a, 'a');
-  const B = await make(b, 'b');
+  const A = await make(a, "a");
+  const B = await make(b, "b");
   if (!A || !B) return;
 
   const short = (v) => JSON.stringify(v ?? null).slice(0, 220);
   // One action of the pages. `data` is what the page would be handed.
   const ag = async (port, body) => {
-    const r = await vaultFetch(port, '/dev/agreement', { method: 'POST', body });
-    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || '' };
+    const r = await vaultFetch(port, "/dev/agreement", {
+      method: "POST",
+      body,
+    });
+    return {
+      ok: r.status === 200,
+      data: r.data?.data,
+      why: r.data?.description || "",
+    };
   };
-  const round = (port) => ag(port, { do: 'round' });
-  const open = async (port, key) => (await ag(port, { do: 'open', key })).data;
-  const rowOf = async (port, key) => ((await ag(port, { do: 'list' })).data || []).find((row) => row.key === key);
-  const quota = async (port) => (await ag(port, { do: 'quota' })).data;
+  const round = (port) => ag(port, { do: "round" });
+  const open = async (port, key) => (await ag(port, { do: "open", key })).data;
+  const rowOf = async (port, key) =>
+    ((await ag(port, { do: "list" })).data || []).find(
+      (row) => row.key === key,
+    );
+  const quota = async (port) => (await ag(port, { do: "quota" })).data;
   // A makes an agreement naming the other and sends it. Returns its key.
   const send = async (port, other, title, sign = true) => {
-    const draft = await ag(port, { do: 'new', template: 'blank', title, other: other.did, text: `${title}: the two of us agree to try this out.` });
-    const final = await ag(port, { do: 'final', key: draft.data?.key, sign });
-    return { key: final.data?.key, draft: draft.data?.key, problems: final.data?.problems, why: draft.why || final.why };
+    const draft = await ag(port, {
+      do: "new",
+      template: "blank",
+      title,
+      other: other.did,
+      text: `${title}: the two of us agree to try this out.`,
+    });
+    const final = await ag(port, { do: "final", key: draft.data?.key, sign });
+    return {
+      key: final.data?.key,
+      draft: draft.data?.key,
+      problems: final.data?.problems,
+      why: draft.why || final.why,
+    };
   };
   // Until `test` passes, both Vaults doing their minute's round in turn.
   const until = async (test, secs = 90) => {
@@ -2893,242 +6887,736 @@ async function runAgreementLeg() {
       await round(a);
       await round(b);
       const got = await test();
-      if (got) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (got)
+        return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
       if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
       await new Promise((r) => setTimeout(r, 3000));
     }
   };
   const setUsed = async (who, used, key = testKey) => {
-    const response = await fetch(`${API}/api/v1/test/signs-used`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-flowsta-test-key': key }, body: JSON.stringify({ agent_pub_key: who.agent_pub_key, used }) });
-    return { status: response.status, body: await response.json().catch(() => null) };
+    const response = await fetch(`${API}/api/v1/test/signs-used`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-flowsta-test-key": key,
+      },
+      body: JSON.stringify({ agent_pub_key: who.agent_pub_key, used }),
+    });
+    return {
+      status: response.status,
+      body: await response.json().catch(() => null),
+    };
   };
 
   const qa0 = await quota(a);
   const qb0 = await quota(b);
-  record('each starts the month with nothing used', qa0?.used === 0 && qb0?.used === 0 && qa0?.limit >= 2, `${short(qa0)} ${short(qb0)}`);
+  record(
+    "each starts the month with nothing used",
+    qa0?.used === 0 && qb0?.used === 0 && qa0?.limit >= 2,
+    `${short(qa0)} ${short(qb0)}`,
+  );
   if (!(qa0?.limit >= 2)) return;
   const limit = qa0.limit;
 
   // 1. A stranger. B has never dealt with A: what B sends waits as a request.
-  const stranger = await send(b, A, 'From a stranger');
-  record('B makes an agreement naming A, signs it and sends it', !!stranger.key, short(stranger));
+  const stranger = await send(b, A, "From a stranger");
+  record(
+    "B makes an agreement naming A, signs it and sends it",
+    !!stranger.key,
+    short(stranger),
+  );
   if (!stranger.key) return;
   const asked = await until(async () => rowOf(a, stranger.key));
-  record('it reaches A through the mailbox, as a request waiting for A', asked.ok && asked.got?.request === true && asked.got?.waiting_for_me === true, `${asked.secs} s ${short(asked.got && { request: asked.got.request, waiting_for_me: asked.got.waiting_for_me, state: asked.got.state })}`);
-  const blocked = await ag(a, { do: 'block', key: stranger.key });
-  const list1 = (await ag(a, { do: 'blocked' })).data || [];
-  record('A blocks the sender: the request is gone and B is on A\'s list', blocked.ok && !(await rowOf(a, stranger.key)) && list1.some((x) => x.did === B.did), `${blocked.why} ${short(list1)}`);
+  record(
+    "it reaches A through the mailbox, as a request waiting for A",
+    asked.ok &&
+      asked.got?.request === true &&
+      asked.got?.waiting_for_me === true,
+    `${asked.secs} s ${short(asked.got && { request: asked.got.request, waiting_for_me: asked.got.waiting_for_me, state: asked.got.state })}`,
+  );
+  const blocked = await ag(a, { do: "block", key: stranger.key });
+  const list1 = (await ag(a, { do: "blocked" })).data || [];
+  record(
+    "A blocks the sender: the request is gone and B is on A's list",
+    blocked.ok &&
+      !(await rowOf(a, stranger.key)) &&
+      list1.some((x) => x.did === B.did),
+    `${blocked.why} ${short(list1)}`,
+  );
   // On the free plan a signature uses one of the signer's own and nothing
   // is set aside for the other party: B signs and sends a second. Both of
   // B's are then held for agreements waiting on an answer, and a third is
   // refused in those words, with "send without signing" offered.
-  const second = await send(b, A, 'From a blocked stranger');
+  const second = await send(b, A, "From a blocked stranger");
   const noCoverOnFree = (await open(b, second.key))?.kept?.cover;
-  record('B signs and sends a second: on the free plan nothing is set aside for the other party', !!second.key && noCoverOnFree == null, `${short(second)} ${short(noCoverOnFree)}`);
-  const full = await send(b, A, 'A third B cannot sign yet');
-  record('with both of B\'s signatures held by open agreements, a third is refused in those words', !full.key && /held for agreements still waiting on an answer/i.test(JSON.stringify(full.problems)) && /without signing/i.test(JSON.stringify(full.problems)), JSON.stringify(full.problems));
+  record(
+    "B signs and sends a second: on the free plan nothing is set aside for the other party",
+    !!second.key && noCoverOnFree == null,
+    `${short(second)} ${short(noCoverOnFree)}`,
+  );
+  const full = await send(b, A, "A third B cannot sign yet");
+  record(
+    "with both of B's signatures held by open agreements, a third is refused in those words",
+    !full.key &&
+      /held for agreements still waiting on an answer/i.test(
+        JSON.stringify(full.problems),
+      ) &&
+      /without signing/i.test(JSON.stringify(full.problems)),
+    JSON.stringify(full.problems),
+  );
   // The draft B could not sign names the two agreements that hold B's
   // signatures, and the Signatures lists show B's signature on each as held.
-  const heldFor = ((await open(b, full.draft))?.detail?.cost?.holding || []).map((h) => h.key).sort();
-  record('the draft B cannot sign names the two agreements holding B\'s signatures', heldFor.length === 2 && heldFor.join() === [stranger.key, second.key].sort().join(), `${short(heldFor)} of ${short((await open(b, full.draft))?.detail?.cost)}`);
-  const signedB1 = (await ag(b, { do: 'signatures' })).data || [];
-  record('B\'s Signatures list has its signature on each agreement, read as held', [stranger.key, second.key].every((key) => signedB1.some((r) => r.kind === 'agreement' && r.thing_id === key && r.act === 'sign' && r.counts === 'held')), JSON.stringify(signedB1).slice(0, 500));
-  const told = await until(async () => { const kept = (await open(b, second.key))?.kept; return kept?.sent?.[0]?.delivered_at ? kept : null; });
-  record('what B sends next is dropped by A, and B is told nothing (it reads "Delivered")', told.ok && !(await rowOf(a, second.key)), `${told.secs} s ${short(told.got?.sent)}`);
-  const unblocked = await ag(a, { do: 'unblock', did: B.did });
-  record('A unblocks B', unblocked.ok && !((await ag(a, { do: 'blocked' })).data || []).length, unblocked.why);
+  const heldFor = ((await open(b, full.draft))?.detail?.cost?.holding || [])
+    .map((h) => h.key)
+    .sort();
+  record(
+    "the draft B cannot sign names the two agreements holding B's signatures",
+    heldFor.length === 2 &&
+      heldFor.join() === [stranger.key, second.key].sort().join(),
+    `${short(heldFor)} of ${short((await open(b, full.draft))?.detail?.cost)}`,
+  );
+  const signedB1 = (await ag(b, { do: "signatures" })).data || [];
+  record(
+    "B's Signatures list has its signature on each agreement, read as held",
+    [stranger.key, second.key].every((key) =>
+      signedB1.some(
+        (r) =>
+          r.kind === "agreement" &&
+          r.thing_id === key &&
+          r.act === "sign" &&
+          r.counts === "held",
+      ),
+    ),
+    JSON.stringify(signedB1).slice(0, 500),
+  );
+  const told = await until(async () => {
+    const kept = (await open(b, second.key))?.kept;
+    return kept?.sent?.[0]?.delivered_at ? kept : null;
+  });
+  record(
+    'what B sends next is dropped by A, and B is told nothing (it reads "Delivered")',
+    told.ok && !(await rowOf(a, second.key)),
+    `${told.secs} s ${short(told.got?.sent)}`,
+  );
+  const unblocked = await ag(a, { do: "unblock", did: B.did });
+  record(
+    "A unblocks B",
+    unblocked.ok && !((await ag(a, { do: "blocked" })).data || []).length,
+    unblocked.why,
+  );
   // B takes both back. While they were open, B's own signature on each was
   // set aside from its month's two, so B had none free for anything else.
   const heldBack = (await open(b, second.key))?.detail?.row?.state;
-  const back1 = await ag(b, { do: 'act', key: stranger.key, act: 'withdraw' });
-  const back2 = await ag(b, { do: 'act', key: second.key, act: 'withdraw' });
-  record('B withdraws the two it sent', back1.ok && back2.ok && back2.data?.state === 'withdrawn', `${heldBack} ${back1.why} ${back2.why}`);
+  const back1 = await ag(b, { do: "act", key: stranger.key, act: "withdraw" });
+  const back2 = await ag(b, { do: "act", key: second.key, act: "withdraw" });
+  record(
+    "B withdraws the two it sent",
+    back1.ok && back2.ok && back2.data?.state === "withdrawn",
+    `${heldBack} ${back1.why} ${back2.why}`,
+  );
 
   // 2. Send, "Delivered", a signature coming back.
-  const main = await send(a, B, 'Shared studio');
-  record('A makes an agreement with B, signs it and sends it', !!main.key && (await rowOf(a, main.key))?.state === 'partly_signed', short(main));
+  const main = await send(a, B, "Shared studio");
+  record(
+    "A makes an agreement with B, signs it and sends it",
+    !!main.key && (await rowOf(a, main.key))?.state === "partly_signed",
+    short(main),
+  );
   if (!main.key) return;
   await round(a);
   const left = (await open(a, main.key))?.kept?.sent?.[0];
-  record('it is left in the mailbox, with a receipt', left?.to === B.did && (!!left?.receipt || !!left?.delivered_at), short(left));
+  record(
+    "it is left in the mailbox, with a receipt",
+    left?.to === B.did && (!!left?.receipt || !!left?.delivered_at),
+    short(left),
+  );
   const arrived = await until(async () => rowOf(b, main.key));
-  record('B collects it; from someone B has sent to before, it is not a request', arrived.ok && arrived.got?.request === false && arrived.got?.waiting_for_me === true, `${arrived.secs} s ${short(arrived.got && { request: arrived.got.request, waiting_for_me: arrived.got.waiting_for_me })}`);
-  const delivered = await until(async () => { const sent = (await open(a, main.key))?.kept?.sent?.[0]; return sent?.delivered_at ? sent : null; });
-  record('A reads "Delivered" from the receipt', delivered.ok && delivered.got?.receipt == null, `${delivered.secs} s ${short(delivered.got)}`);
+  record(
+    "B collects it; from someone B has sent to before, it is not a request",
+    arrived.ok &&
+      arrived.got?.request === false &&
+      arrived.got?.waiting_for_me === true,
+    `${arrived.secs} s ${short(arrived.got && { request: arrived.got.request, waiting_for_me: arrived.got.waiting_for_me })}`,
+  );
+  const delivered = await until(async () => {
+    const sent = (await open(a, main.key))?.kept?.sent?.[0];
+    return sent?.delivered_at ? sent : null;
+  });
+  record(
+    'A reads "Delivered" from the receipt',
+    delivered.ok && delivered.got?.receipt == null,
+    `${delivered.secs} s ${short(delivered.got)}`,
+  );
   const costB = (await open(b, main.key))?.detail?.cost;
-  record('B is shown that signing uses one of its own, with both left', costB?.kind === 'own' && costB?.left === limit, short(costB));
-  const signedB = await ag(b, { do: 'act', key: main.key, act: 'sign' });
-  record('B signs: in force on B\'s Vault at once', signedB.ok && signedB.data?.state === 'in_force', `${signedB.why} ${signedB.data?.state}`);
-  const back = await until(async () => { const row = await rowOf(a, main.key); return row?.state === 'in_force' ? row : null; });
-  record('B\'s signature comes back: in force on A\'s Vault', back.ok, `${back.secs} s`);
+  record(
+    "B is shown that signing uses one of its own, with both left",
+    costB?.kind === "own" && costB?.left === limit,
+    short(costB),
+  );
+  const signedB = await ag(b, { do: "act", key: main.key, act: "sign" });
+  record(
+    "B signs: in force on B's Vault at once",
+    signedB.ok && signedB.data?.state === "in_force",
+    `${signedB.why} ${signedB.data?.state}`,
+  );
+  const back = await until(async () => {
+    const row = await rowOf(a, main.key);
+    return row?.state === "in_force" ? row : null;
+  });
+  record(
+    "B's signature comes back: in force on A's Vault",
+    back.ok,
+    `${back.secs} s`,
+  );
 
   // 3. The count of signatures: each signature once, when it comes into force.
-  const counted = await until(async () => { const [qa, qb] = [await quota(a), await quota(b)]; return qa?.used === 1 && qb?.used === 1 ? { qa, qb } : null; });
-  const [ka, kb] = [(await open(a, main.key))?.kept, (await open(b, main.key))?.kept];
-  const ownA = ((await ag(a, { do: 'signatures' })).data || []).filter((r) => r.thing_id === main.key);
-  const ownB = ((await ag(b, { do: 'signatures' })).data || []).filter((r) => r.thing_id === main.key);
-  record('each one\'s Signatures list reads its signature on it as one of its own, and the withdrawn ones as using none', ownA.some((r) => r.act === 'sign' && r.counts === 'own' && r.state === 'in_force') && ownB.some((r) => r.act === 'sign' && r.counts === 'own') && ((await ag(b, { do: 'signatures' })).data || []).some((r) => r.thing_id === second.key && r.act === 'sign' && r.counts === 'none') && ((await ag(b, { do: 'signatures' })).data || []).some((r) => r.thing_id === second.key && r.act === 'withdraw' && r.counts === ''), `${JSON.stringify(ownA).slice(0, 300)} ${JSON.stringify(ownB).slice(0, 300)}`);
-  record('each one\'s signature is counted once by Flowsta', counted.ok && ka?.counted === 1 && ka?.count_reported === true && kb?.counted === 1 && kb?.count_reported === true, `${counted.secs} s A ${short({ c: ka?.counted, r: ka?.count_reported })} B ${short({ c: kb?.counted, r: kb?.count_reported })} ${short(await quota(a))} ${short(await quota(b))}`);
-  await round(a); await round(b); await round(a);
+  const counted = await until(async () => {
+    const [qa, qb] = [await quota(a), await quota(b)];
+    return qa?.used === 1 && qb?.used === 1 ? { qa, qb } : null;
+  });
+  const [ka, kb] = [
+    (await open(a, main.key))?.kept,
+    (await open(b, main.key))?.kept,
+  ];
+  const ownA = ((await ag(a, { do: "signatures" })).data || []).filter(
+    (r) => r.thing_id === main.key,
+  );
+  const ownB = ((await ag(b, { do: "signatures" })).data || []).filter(
+    (r) => r.thing_id === main.key,
+  );
+  record(
+    "each one's Signatures list reads its signature on it as one of its own, and the withdrawn ones as using none",
+    ownA.some(
+      (r) => r.act === "sign" && r.counts === "own" && r.state === "in_force",
+    ) &&
+      ownB.some((r) => r.act === "sign" && r.counts === "own") &&
+      ((await ag(b, { do: "signatures" })).data || []).some(
+        (r) =>
+          r.thing_id === second.key && r.act === "sign" && r.counts === "none",
+      ) &&
+      ((await ag(b, { do: "signatures" })).data || []).some(
+        (r) =>
+          r.thing_id === second.key && r.act === "withdraw" && r.counts === "",
+      ),
+    `${JSON.stringify(ownA).slice(0, 300)} ${JSON.stringify(ownB).slice(0, 300)}`,
+  );
+  record(
+    "each one's signature is counted once by Flowsta",
+    counted.ok &&
+      ka?.counted === 1 &&
+      ka?.count_reported === true &&
+      kb?.counted === 1 &&
+      kb?.count_reported === true,
+    `${counted.secs} s A ${short({ c: ka?.counted, r: ka?.count_reported })} B ${short({ c: kb?.counted, r: kb?.count_reported })} ${short(await quota(a))} ${short(await quota(b))}`,
+  );
+  await round(a);
+  await round(b);
+  await round(a);
   const again = [await quota(a), await quota(b)];
-  record('more rounds count nothing twice', again[0]?.used === 1 && again[1]?.used === 1, short(again));
+  record(
+    "more rounds count nothing twice",
+    again[0]?.used === 1 && again[1]?.used === 1,
+    short(again),
+  );
 
   // 4. The seal and the proof.
-  const seal = await ag(a, { do: 'seal', key: main.key });
-  record('A seals it on the public record now', seal.ok && seal.data?.state === 'sealed', `${seal.why} ${short(seal.data)}`);
-  const proof = await ag(a, { do: 'proof', key: main.key });
-  const show = async () => (proof.data?.text ? ag(b, { do: 'bring_in', text: proof.data.text }) : { ok: false, why: proof.why });
+  const seal = await ag(a, { do: "seal", key: main.key });
+  record(
+    "A seals it on the public record now",
+    seal.ok && seal.data?.state === "sealed",
+    `${seal.why} ${short(seal.data)}`,
+  );
+  const proof = await ag(a, { do: "proof", key: main.key });
+  const show = async () =>
+    proof.data?.text
+      ? ag(b, { do: "bring_in", text: proof.data.text })
+      : { ok: false, why: proof.why };
   let shown = await show();
-  record('A\'s proof, handed to B\'s Vault, is read: every record in it holds and nothing is kept', shown.ok && shown.data?.proof?.refused === 0 && shown.data?.proof?.sealed === true && shown.data?.key == null, `${shown.why} ${short(shown.data?.proof)}`);
+  record(
+    "A's proof, handed to B's Vault, is read: every record in it holds and nothing is kept",
+    shown.ok &&
+      shown.data?.proof?.refused === 0 &&
+      shown.data?.proof?.sealed === true &&
+      shown.data?.key == null,
+    `${shown.why} ${short(shown.data?.proof)}`,
+  );
   // The seal is read from the public signing network by B's own Vault,
   // which has to have heard of it from A's: asked again until it has.
   const sealMinutes = Number(process.env.VAULT_MATRIX_SEAL_WAIT_MIN || 10);
-  const firstLook = { proves: shown.data?.proof?.proves, looked_up: shown.data?.proof?.looked_up, says: (shown.data?.proof?.says || []).slice(-2) };
-  const onRecord = (p) => p?.sealed === true && p?.looked_up === true && p?.proves === true && p?.look_again === false && (p?.says || []).some((line) => /was sealed on the public record on/.test(line));
+  const firstLook = {
+    proves: shown.data?.proof?.proves,
+    looked_up: shown.data?.proof?.looked_up,
+    says: (shown.data?.proof?.says || []).slice(-2),
+  };
+  const onRecord = (p) =>
+    p?.sealed === true &&
+    p?.looked_up === true &&
+    p?.proves === true &&
+    p?.look_again === false &&
+    (p?.says || []).some((line) =>
+      /was sealed on the public record on/.test(line),
+    );
   // A seal a moment old that has not arrived is never called missing: the
   // first look either finds it, or holds and says it is looked for again.
   const firstProof = shown.data?.proof;
-  record('The first look at a seal made a moment ago finds it or says it is on its way, never that it is missing', onRecord(firstProof) || (firstProof?.proves === true && firstProof?.look_again === true && !(firstProof?.says || []).some((line) => /no such seal/.test(line))), JSON.stringify(firstProof || null).slice(0, 700));
+  record(
+    "The first look at a seal made a moment ago finds it or says it is on its way, never that it is missing",
+    onRecord(firstProof) ||
+      (firstProof?.proves === true &&
+        firstProof?.look_again === true &&
+        !(firstProof?.says || []).some((line) => /no such seal/.test(line))),
+    JSON.stringify(firstProof || null).slice(0, 700),
+  );
   const t0 = Date.now();
-  while (!onRecord(shown.data?.proof) && Date.now() - t0 < sealMinutes * 60_000) {
+  while (
+    !onRecord(shown.data?.proof) &&
+    Date.now() - t0 < sealMinutes * 60_000
+  ) {
     await new Promise((r) => setTimeout(r, 15_000));
     shown = await show();
   }
-  record(`B's Vault finds the proof's seal on the public record, and the proof proves (budget ${sealMinutes} min)`, onRecord(shown.data?.proof), `${Math.round((Date.now() - t0) / 1000)} s; first look ${short(firstLook)}; last ${JSON.stringify(shown.data?.proof || null).slice(0, 700)}`);
+  record(
+    `B's Vault finds the proof's seal on the public record, and the proof proves (budget ${sealMinutes} min)`,
+    onRecord(shown.data?.proof),
+    `${Math.round((Date.now() - t0) / 1000)} s; first look ${short(firstLook)}; last ${JSON.stringify(shown.data?.proof || null).slice(0, 700)}`,
+  );
 
   // 5. Decline.
-  const offer = await send(a, B, 'An offer B declines');
+  const offer = await send(a, B, "An offer B declines");
   const offered = await until(async () => rowOf(b, offer.key));
-  const declined = offered.ok ? await ag(b, { do: 'act', key: offer.key, act: 'decline', note: 'Not this time.' }) : { ok: false, why: 'never arrived' };
-  const seenDeclined = await until(async () => { const row = await rowOf(a, offer.key); return row?.state === 'declined' ? row : null; });
-  record('B declines an agreement and A sees it declined', declined.ok && declined.data?.state === 'declined' && seenDeclined.ok, `${declined.why} ${seenDeclined.secs} s`);
+  const declined = offered.ok
+    ? await ag(b, {
+        do: "act",
+        key: offer.key,
+        act: "decline",
+        note: "Not this time.",
+      })
+    : { ok: false, why: "never arrived" };
+  const seenDeclined = await until(async () => {
+    const row = await rowOf(a, offer.key);
+    return row?.state === "declined" ? row : null;
+  });
+  record(
+    "B declines an agreement and A sees it declined",
+    declined.ok && declined.data?.state === "declined" && seenDeclined.ok,
+    `${declined.why} ${seenDeclined.secs} s`,
+  );
 
   // 6. Withdraw, sent without signing yet.
-  const unsure = await send(a, B, 'One A takes back', false);
+  const unsure = await send(a, B, "One A takes back", false);
   const gotUnsure = await until(async () => rowOf(b, unsure.key));
-  record('A sends one without signing yet; B has it, waiting', gotUnsure.ok && gotUnsure.got?.state === 'waiting', `${short(unsure)} ${gotUnsure.got?.state}`);
-  const withdrawn = await ag(a, { do: 'act', key: unsure.key, act: 'withdraw' });
-  const seenWithdrawn = await until(async () => { const row = await rowOf(b, unsure.key); return row?.state === 'withdrawn' ? row : null; });
-  record('A withdraws it and B sees it withdrawn', withdrawn.ok && seenWithdrawn.ok, `${withdrawn.why} ${seenWithdrawn.secs} s`);
-  const sign_late = await ag(b, { do: 'act', key: unsure.key, act: 'sign' });
-  record('B cannot sign what was withdrawn', !sign_late.ok && /no longer open/i.test(sign_late.why), sign_late.why);
+  record(
+    "A sends one without signing yet; B has it, waiting",
+    gotUnsure.ok && gotUnsure.got?.state === "waiting",
+    `${short(unsure)} ${gotUnsure.got?.state}`,
+  );
+  const withdrawn = await ag(a, {
+    do: "act",
+    key: unsure.key,
+    act: "withdraw",
+  });
+  const seenWithdrawn = await until(async () => {
+    const row = await rowOf(b, unsure.key);
+    return row?.state === "withdrawn" ? row : null;
+  });
+  record(
+    "A withdraws it and B sees it withdrawn",
+    withdrawn.ok && seenWithdrawn.ok,
+    `${withdrawn.why} ${seenWithdrawn.secs} s`,
+  );
+  const sign_late = await ag(b, { do: "act", key: unsure.key, act: "sign" });
+  record(
+    "B cannot sign what was withdrawn",
+    !sign_late.ok && /no longer open/i.test(sign_late.why),
+    sign_late.why,
+  );
   const stillOne = [await quota(a), await quota(b)];
-  record('a declined and a withdrawn agreement count nothing', stillOne[0]?.used === 1 && stillOne[1]?.used === 1, short(stillOne));
+  record(
+    "a declined and a withdrawn agreement count nothing",
+    stillOne[0]?.used === 1 && stillOne[1]?.used === 1,
+    short(stillOne),
+  );
 
   // 6b. A draft a program wrote. A linked app (the way the command-line
   // tool does it) hands A's Vault an agreement. Nothing is signed or sent
   // until A does it; the app reads only what it proposed.
-  const APP = 'https://matrix-app.example';
-  await vaultFetch(a, '/dev/devices', { method: 'POST', body: { op: 'connect', client_id: 'matrix_app', app_name: 'Matrix App', origin: APP } });
-  const drafted = { format: 'flowsta.agreement.v1', title: 'Drafted by a program', blocks: [{ block: 'parties', roles: { client: [A.did], contractor: [B.did] } }, { block: 'clause', text: 'The contractor delivers the first stage this month.' }] };
-  const proposed = await vaultFetch(a, '/agreements/propose', { method: 'POST', origin: APP, body: { document: drafted } });
+  const APP = "https://matrix-app.example";
+  await vaultFetch(a, "/dev/devices", {
+    method: "POST",
+    body: {
+      op: "connect",
+      client_id: "matrix_app",
+      app_name: "Matrix App",
+      origin: APP,
+    },
+  });
+  const drafted = {
+    format: "flowsta.agreement.v1",
+    title: "Drafted by a program",
+    blocks: [
+      { block: "parties", roles: { client: [A.did], contractor: [B.did] } },
+      {
+        block: "clause",
+        text: "The contractor delivers the first stage this month.",
+      },
+    ],
+  };
+  const proposed = await vaultFetch(a, "/agreements/propose", {
+    method: "POST",
+    origin: APP,
+    body: { document: drafted },
+  });
   const proposal = proposed.data?.proposal;
-  const draftRow = ((await ag(a, { do: 'list' })).data || []).find((row) => row.title === 'Drafted by a program');
-  record('a linked app hands A\'s Vault a draft: it waits in A\'s drafts, named as the app\'s', proposed.status === 200 && /^[0-9a-f]{32}$/.test(proposal || '') && draftRow?.state === 'draft' && draftRow?.written_by_program === true && draftRow?.drafted_by === 'Matrix App', `${proposed.status} ${short(proposed.data)} ${short(draftRow && { state: draftRow.state, by: draftRow.drafted_by })}`);
-  const notValid = await vaultFetch(a, '/agreements/propose', { method: 'POST', origin: APP, body: { document: { ...drafted, blocks: [] } } });
-  const notLinked = await vaultFetch(a, '/agreements/propose', { method: 'POST', origin: 'https://stranger.example', body: { document: drafted } });
-  record('a document that is not an agreement is refused with what is wrong; an app that is not linked is refused', notValid.status === 400 && notValid.data?.error === 'not_valid' && (notValid.data?.problems || []).length > 0 && notLinked.status === 403, `${notValid.status} ${short(notValid.data)} ${notLinked.status}`);
-  const statusOf = async (origin = APP) => vaultFetch(a, `/agreements/status?proposal=${proposal}`, { origin });
+  const draftRow = ((await ag(a, { do: "list" })).data || []).find(
+    (row) => row.title === "Drafted by a program",
+  );
+  record(
+    "a linked app hands A's Vault a draft: it waits in A's drafts, named as the app's",
+    proposed.status === 200 &&
+      /^[0-9a-f]{32}$/.test(proposal || "") &&
+      draftRow?.state === "draft" &&
+      draftRow?.written_by_program === true &&
+      draftRow?.drafted_by === "Matrix App",
+    `${proposed.status} ${short(proposed.data)} ${short(draftRow && { state: draftRow.state, by: draftRow.drafted_by })}`,
+  );
+  const notValid = await vaultFetch(a, "/agreements/propose", {
+    method: "POST",
+    origin: APP,
+    body: { document: { ...drafted, blocks: [] } },
+  });
+  const notLinked = await vaultFetch(a, "/agreements/propose", {
+    method: "POST",
+    origin: "https://stranger.example",
+    body: { document: drafted },
+  });
+  record(
+    "a document that is not an agreement is refused with what is wrong; an app that is not linked is refused",
+    notValid.status === 400 &&
+      notValid.data?.error === "not_valid" &&
+      (notValid.data?.problems || []).length > 0 &&
+      notLinked.status === 403,
+    `${notValid.status} ${short(notValid.data)} ${notLinked.status}`,
+  );
+  const statusOf = async (origin = APP) =>
+    vaultFetch(a, `/agreements/status?proposal=${proposal}`, { origin });
   const asDraft = await statusOf();
-  const nothingAtB = !((await ag(b, { do: 'list' })).data || []).some((row) => row.title === 'Drafted by a program');
-  record('the app reads it as a draft, and nothing has gone to B', asDraft.status === 200 && asDraft.data?.state === 'draft' && asDraft.data?.hash == null && nothingAtB, `${asDraft.status} ${short(asDraft.data)}`);
-  await vaultFetch(a, '/dev/devices', { method: 'POST', body: { op: 'connect', client_id: 'other_app', app_name: 'Another App', origin: 'https://other-app.example' } });
-  const otherApp = await statusOf('https://other-app.example');
-  record('another linked app cannot read it', otherApp.status === 404, `${otherApp.status}`);
-  const sentDraft = draftRow ? await ag(a, { do: 'final', key: draftRow.key, sign: false }) : { ok: false, why: 'no draft' };
+  const nothingAtB = !((await ag(b, { do: "list" })).data || []).some(
+    (row) => row.title === "Drafted by a program",
+  );
+  record(
+    "the app reads it as a draft, and nothing has gone to B",
+    asDraft.status === 200 &&
+      asDraft.data?.state === "draft" &&
+      asDraft.data?.hash == null &&
+      nothingAtB,
+    `${asDraft.status} ${short(asDraft.data)}`,
+  );
+  await vaultFetch(a, "/dev/devices", {
+    method: "POST",
+    body: {
+      op: "connect",
+      client_id: "other_app",
+      app_name: "Another App",
+      origin: "https://other-app.example",
+    },
+  });
+  const otherApp = await statusOf("https://other-app.example");
+  record(
+    "another linked app cannot read it",
+    otherApp.status === 404,
+    `${otherApp.status}`,
+  );
+  const sentDraft = draftRow
+    ? await ag(a, { do: "final", key: draftRow.key, sign: false })
+    : { ok: false, why: "no draft" };
   const gotDraft = await until(async () => rowOf(b, sentDraft.data?.key));
-  const answered = gotDraft.ok ? await ag(b, { do: 'act', key: sentDraft.data.key, act: 'decline' }) : { ok: false, why: 'never arrived' };
-  const appSees = await until(async () => { const now = (await statusOf()).data; return now?.state === 'declined' ? now : null; });
-  record('A sends it; B answers; the app reads where it stands with each party\'s answer', sentDraft.ok && answered.ok && appSees.ok && appSees.got?.hash === sentDraft.data?.key && (appSees.got?.parties || []).some((p) => p.state === 'declined'), `${sentDraft.why} ${answered.why} ${appSees.secs} s ${short(appSees.got)}`);
-  const exported = await vaultFetch(a, `/agreements/export?proposal=${proposal}`, { origin: APP });
-  const exportedFile = (() => { try { return JSON.parse(exported.data?.file || 'null'); } catch { return null; } })();
-  record('the app exports it as an agreement file with the signed records', exported.status === 200 && exported.data?.draft === false && (exportedFile?.signed || []).length >= 2, `${exported.status} ${short({ draft: exported.data?.draft, name: exported.data?.name, signed: (exportedFile?.signed || []).length })}`);
+  const answered = gotDraft.ok
+    ? await ag(b, { do: "act", key: sentDraft.data.key, act: "decline" })
+    : { ok: false, why: "never arrived" };
+  const appSees = await until(async () => {
+    const now = (await statusOf()).data;
+    return now?.state === "declined" ? now : null;
+  });
+  record(
+    "A sends it; B answers; the app reads where it stands with each party's answer",
+    sentDraft.ok &&
+      answered.ok &&
+      appSees.ok &&
+      appSees.got?.hash === sentDraft.data?.key &&
+      (appSees.got?.parties || []).some((p) => p.state === "declined"),
+    `${sentDraft.why} ${answered.why} ${appSees.secs} s ${short(appSees.got)}`,
+  );
+  const exported = await vaultFetch(
+    a,
+    `/agreements/export?proposal=${proposal}`,
+    { origin: APP },
+  );
+  const exportedFile = (() => {
+    try {
+      return JSON.parse(exported.data?.file || "null");
+    } catch {
+      return null;
+    }
+  })();
+  record(
+    "the app exports it as an agreement file with the signed records",
+    exported.status === 200 &&
+      exported.data?.draft === false &&
+      (exportedFile?.signed || []).length >= 2,
+    `${exported.status} ${short({ draft: exported.data?.draft, name: exported.data?.name, signed: (exportedFile?.signed || []).length })}`,
+  );
   const stillOneB = [await quota(a), await quota(b)];
-  record('none of it used a signature', stillOneB[0]?.used === 1 && stillOneB[1]?.used === 1, short(stillOneB));
+  record(
+    "none of it used a signature",
+    stillOneB[0]?.used === 1 && stillOneB[1]?.used === 1,
+    short(stillOneB),
+  );
 
   // 7. A link, for someone with no Vault: Flowsta keeps a sealed copy and
   //    the key is in the link alone.
-  const link = await ag(a, { do: 'link', key: main.key });
-  const file = await ag(a, { do: 'file', key: main.key });
+  const link = await ag(a, { do: "link", key: main.key });
+  const file = await ag(a, { do: "file", key: main.key });
   let opened = null;
   let stored = null;
   try {
-    const [id, key64] = String(link.data?.url || '').split('#')[1].split('.');
+    const [id, key64] = String(link.data?.url || "")
+      .split("#")[1]
+      .split(".");
     stored = await fetch(`${API}/auth/mail/link/${id}`).then((r) => r.json());
-    const sealed = Buffer.from(stored.body, 'base64');
-    const { createDecipheriv } = await import('node:crypto');
-    const decipher = createDecipheriv('aes-256-gcm', Buffer.from(key64, 'base64url'), sealed.subarray(0, 12));
+    const sealed = Buffer.from(stored.body, "base64");
+    const { createDecipheriv } = await import("node:crypto");
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      Buffer.from(key64, "base64url"),
+      sealed.subarray(0, 12),
+    );
     decipher.setAuthTag(sealed.subarray(sealed.length - 16));
-    opened = Buffer.concat([decipher.update(sealed.subarray(12, sealed.length - 16)), decipher.final()]).toString('utf8');
-  } catch (e) { opened = `could not be opened: ${e.message}`; }
-  record('A makes a link; what Flowsta keeps opens with the link\'s key to the agreement and its records', link.ok && !!file.data?.text && opened === file.data.text, `${link.why} ${String(link.data?.url || '').split('#')[0]} kept ${stored?.body?.length ?? 0} chars; ${opened === file.data?.text ? 'same' : String(opened).slice(0, 80)}`);
-  record('what Flowsta keeps for the link does not hold the agreement\'s words', !!stored?.body && !Buffer.from(stored.body, 'base64').toString('latin1').includes('Shared studio'), '');
-  const sameLink = await ag(a, { do: 'link', key: main.key });
-  record('asking again gives the same link', sameLink.data?.url === link.data?.url, '');
+    opened = Buffer.concat([
+      decipher.update(sealed.subarray(12, sealed.length - 16)),
+      decipher.final(),
+    ]).toString("utf8");
+  } catch (e) {
+    opened = `could not be opened: ${e.message}`;
+  }
+  record(
+    "A makes a link; what Flowsta keeps opens with the link's key to the agreement and its records",
+    link.ok && !!file.data?.text && opened === file.data.text,
+    `${link.why} ${String(link.data?.url || "").split("#")[0]} kept ${stored?.body?.length ?? 0} chars; ${opened === file.data?.text ? "same" : String(opened).slice(0, 80)}`,
+  );
+  record(
+    "what Flowsta keeps for the link does not hold the agreement's words",
+    !!stored?.body &&
+      !Buffer.from(stored.body, "base64")
+        .toString("latin1")
+        .includes("Shared studio"),
+    "",
+  );
+  const sameLink = await ag(a, { do: "link", key: main.key });
+  record(
+    "asking again gives the same link",
+    sameLink.data?.url === link.data?.url,
+    "",
+  );
 
   // 8. A saved file, handed over by hand.
-  const handed = await ag(a, { do: 'file', key: unsure.key });
-  const taken = await ag(b, { do: 'bring_in', text: handed.data?.text || '' });
-  record('the saved file opens in B\'s Vault as the agreement it is', /\.flowsta-agreement$/.test(handed.data?.name || '') && taken.ok && taken.data?.key === unsure.key && taken.data?.draft === false, `${handed.data?.name} ${taken.why} ${short({ key: taken.data?.key, draft: taken.data?.draft })}`);
+  const handed = await ag(a, { do: "file", key: unsure.key });
+  const taken = await ag(b, { do: "bring_in", text: handed.data?.text || "" });
+  record(
+    "the saved file opens in B's Vault as the agreement it is",
+    /\.flowsta-agreement$/.test(handed.data?.name || "") &&
+      taken.ok &&
+      taken.data?.key === unsure.key &&
+      taken.data?.draft === false,
+    `${handed.data?.name} ${taken.why} ${short({ key: taken.data?.key, draft: taken.data?.draft })}`,
+  );
 
   // 9. A suggested change, and an ending. Both start the month again first.
   const fresh = [await setUsed(A, 0), await setUsed(B, 0)];
-  await quota(a); await quota(b);
+  await quota(a);
+  await quota(b);
   const sendAs = async (port, other, template, title) => {
-    const draft = await ag(port, { do: 'new', template, title, other: other.did, text: `${title}: one of us agrees to what the other asks, until they say otherwise.` });
-    const final = await ag(port, { do: 'final', key: draft.data?.key, sign: true });
-    return { key: final.data?.key, problems: final.data?.problems, why: draft.why || final.why };
+    const draft = await ag(port, {
+      do: "new",
+      template,
+      title,
+      other: other.did,
+      text: `${title}: one of us agrees to what the other asks, until they say otherwise.`,
+    });
+    const final = await ag(port, {
+      do: "final",
+      key: draft.data?.key,
+      sign: true,
+    });
+    return {
+      key: final.data?.key,
+      problems: final.data?.problems,
+      why: draft.why || final.why,
+    };
   };
-  const first = await sendAs(a, B, 'consent', 'Using the workshop');
+  const first = await sendAs(a, B, "consent", "Using the workshop");
   const gotFirst = await until(async () => rowOf(b, first.key));
-  const agreed = gotFirst.ok ? await ag(b, { do: 'act', key: first.key, act: 'sign' }) : { ok: false, why: 'never arrived' };
-  const inForce = await until(async () => { const row = await rowOf(a, first.key); return row?.state === 'in_force' ? row : null; });
-  record('an agreement that can be ended comes into force between them', fresh.every((r) => r.status === 200) && agreed.ok && inForce.ok, `${short(first)} ${agreed.why} ${inForce.secs} s`);
+  const agreed = gotFirst.ok
+    ? await ag(b, { do: "act", key: first.key, act: "sign" })
+    : { ok: false, why: "never arrived" };
+  const inForce = await until(async () => {
+    const row = await rowOf(a, first.key);
+    return row?.state === "in_force" ? row : null;
+  });
+  record(
+    "an agreement that can be ended comes into force between them",
+    fresh.every((r) => r.status === 200) && agreed.ok && inForce.ok,
+    `${short(first)} ${agreed.why} ${inForce.secs} s`,
+  );
   // B suggests a change: a new version, B's to send. The first stands meanwhile.
-  const suggestion = await ag(b, { do: 'suggest', key: first.key });
-  const sentNext = await ag(b, { do: 'final', key: suggestion.data?.key, sign: true });
+  const suggestion = await ag(b, { do: "suggest", key: first.key });
+  const sentNext = await ag(b, {
+    do: "final",
+    key: suggestion.data?.key,
+    sign: true,
+  });
   const next = sentNext.data?.key;
-  const gotNext = await until(async () => ((await open(a, next))?.detail?.row?.waiting_for_me ? true : null));
+  const gotNext = await until(async () =>
+    (await open(a, next))?.detail?.row?.waiting_for_me ? true : null,
+  );
   const meanwhile = (await open(a, first.key))?.detail?.row;
-  record('B suggests a change: A has the new version to sign, and the first still stands', !!next && next !== first.key && gotNext.ok && meanwhile?.state === 'in_force' && meanwhile?.newer === next, `${suggestion.why} ${sentNext.why} ${short(sentNext.data?.problems)} ${short(meanwhile && { state: meanwhile.state, newer: meanwhile.newer })}`);
-  const listA = ((await ag(a, { do: 'list' })).data || []).filter((row) => row.key === first.key || row.key === next).map((row) => row.key);
-  record('A\'s list shows the two versions as one row, the newest', listA.length === 1 && listA[0] === next, short(listA));
-  const acceptNext = await ag(a, { do: 'act', key: next, act: 'sign' });
-  const replaced = await until(async () => { const [ra, rb] = [(await open(a, first.key))?.detail?.row, (await open(b, first.key))?.detail?.row]; return ra?.state === 'replaced' && rb?.state === 'replaced' && (await rowOf(b, next))?.state === 'in_force' ? true : null; });
-  record('A signs the new version: it is in force and the first reads "replaced" on both', acceptNext.ok && acceptNext.data?.state === 'in_force' && replaced.ok, `${acceptNext.why} ${acceptNext.data?.state} ${replaced.secs} s`);
-  const ended = await ag(a, { do: 'act', key: next, act: 'end' });
-  const seenEnded = await until(async () => { const [ra, rb] = [await rowOf(a, next), await rowOf(b, next)]; return ra?.state === 'ended' && rb?.state === 'ended' ? true : null; });
-  record('A ends it (no notice asked) and both read it ended', ended.ok && seenEnded.ok, `${ended.why} ${ended.data?.state} ${seenEnded.secs} s ${(await rowOf(b, next))?.state}`);
-  const endAgain = await ag(b, { do: 'act', key: next, act: 'end' });
-  record('what has ended cannot be ended again', !endAgain.ok && /in force/i.test(endAgain.why), endAgain.why);
-  const afterTwo = await until(async () => { const [qa, qb] = [await quota(a), await quota(b)]; return qa?.used === 2 && qb?.used === 2 ? true : null; }, 60);
-  record('two agreements in force: two signatures counted for each, the ending none', afterTwo.ok, `${short(await quota(a))} ${short(await quota(b))}`);
+  record(
+    "B suggests a change: A has the new version to sign, and the first still stands",
+    !!next &&
+      next !== first.key &&
+      gotNext.ok &&
+      meanwhile?.state === "in_force" &&
+      meanwhile?.newer === next,
+    `${suggestion.why} ${sentNext.why} ${short(sentNext.data?.problems)} ${short(meanwhile && { state: meanwhile.state, newer: meanwhile.newer })}`,
+  );
+  const listA = ((await ag(a, { do: "list" })).data || [])
+    .filter((row) => row.key === first.key || row.key === next)
+    .map((row) => row.key);
+  record(
+    "A's list shows the two versions as one row, the newest",
+    listA.length === 1 && listA[0] === next,
+    short(listA),
+  );
+  const acceptNext = await ag(a, { do: "act", key: next, act: "sign" });
+  const replaced = await until(async () => {
+    const [ra, rb] = [
+      (await open(a, first.key))?.detail?.row,
+      (await open(b, first.key))?.detail?.row,
+    ];
+    return ra?.state === "replaced" &&
+      rb?.state === "replaced" &&
+      (await rowOf(b, next))?.state === "in_force"
+      ? true
+      : null;
+  });
+  record(
+    'A signs the new version: it is in force and the first reads "replaced" on both',
+    acceptNext.ok && acceptNext.data?.state === "in_force" && replaced.ok,
+    `${acceptNext.why} ${acceptNext.data?.state} ${replaced.secs} s`,
+  );
+  const ended = await ag(a, { do: "act", key: next, act: "end" });
+  const seenEnded = await until(async () => {
+    const [ra, rb] = [await rowOf(a, next), await rowOf(b, next)];
+    return ra?.state === "ended" && rb?.state === "ended" ? true : null;
+  });
+  record(
+    "A ends it (no notice asked) and both read it ended",
+    ended.ok && seenEnded.ok,
+    `${ended.why} ${ended.data?.state} ${seenEnded.secs} s ${(await rowOf(b, next))?.state}`,
+  );
+  const endAgain = await ag(b, { do: "act", key: next, act: "end" });
+  record(
+    "what has ended cannot be ended again",
+    !endAgain.ok && /in force/i.test(endAgain.why),
+    endAgain.why,
+  );
+  const afterTwo = await until(async () => {
+    const [qa, qb] = [await quota(a), await quota(b)];
+    return qa?.used === 2 && qb?.used === 2 ? true : null;
+  }, 60);
+  record(
+    "two agreements in force: two signatures counted for each, the ending none",
+    afterTwo.ok,
+    `${short(await quota(a))} ${short(await quota(b))}`,
+  );
 
   // 10. The end of the month's signatures. B has none left. A is put on a
   //     paid plan: setting a signature aside for the other party is what
   //     a paid plan does.
   const setPlan = async (who, tier) => {
-    const response = await fetch(`${API}/api/v1/test/plan`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-flowsta-test-key': testKey }, body: JSON.stringify({ agent_pub_key: who.agent_pub_key, tier }) });
-    return { status: response.status, body: await response.json().catch(() => null) };
+    const response = await fetch(`${API}/api/v1/test/plan`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-flowsta-test-key": testKey,
+      },
+      body: JSON.stringify({ agent_pub_key: who.agent_pub_key, tier }),
+    });
+    return {
+      status: response.status,
+      body: await response.json().catch(() => null),
+    };
   };
-  const wrongKey = await setUsed(B, limit, 'x'.repeat(40));
+  const wrongKey = await setUsed(B, limit, "x".repeat(40));
   const outB = await setUsed(B, limit);
   const fullA = await setUsed(A, 0);
-  const paidA = await setPlan(A, 'premium');
-  record('the staging test door sets what each has used and A\'s plan, and refuses a wrong key', wrongKey.status === 403 && outB.status === 200 && fullA.status === 200 && paidA.status === 200, `${wrongKey.status} ${outB.status} ${short(outB.body)} ${fullA.status} ${paidA.status} ${short(paidA.body)}`);
+  const paidA = await setPlan(A, "premium");
+  record(
+    "the staging test door sets what each has used and A's plan, and refuses a wrong key",
+    wrongKey.status === 403 &&
+      outB.status === 200 &&
+      fullA.status === 200 &&
+      paidA.status === 200,
+    `${wrongKey.status} ${outB.status} ${short(outB.body)} ${fullA.status} ${paidA.status} ${short(paidA.body)}`,
+  );
   const [qa1, qb1] = [await quota(a), await quota(b)];
-  record('each Vault hears it', qa1?.used === 0 && qa1?.tier === 'premium' && qa1?.limit > limit && qb1?.used === limit, `${short(qa1)} ${short(qb1)}`);
-  const coveredOne = await send(a, B, 'One A covers');
+  record(
+    "each Vault hears it",
+    qa1?.used === 0 &&
+      qa1?.tier === "premium" &&
+      qa1?.limit > limit &&
+      qb1?.used === limit,
+    `${short(qa1)} ${short(qb1)}`,
+  );
+  const coveredOne = await send(a, B, "One A covers");
   const cover = (await open(a, coveredOne.key))?.kept?.cover;
-  record('on a paid plan A\'s agreement sets aside a signature for a signer who has run out', !!coveredOne.key && cover?.when === 'signer_is_out' && cover?.up_to === 1, `${short(coveredOne)} ${short(cover)}`);
+  record(
+    "on a paid plan A's agreement sets aside a signature for a signer who has run out",
+    !!coveredOne.key && cover?.when === "signer_is_out" && cover?.up_to === 1,
+    `${short(coveredOne)} ${short(cover)}`,
+  );
   const gotCovered = await until(async () => rowOf(b, coveredOne.key));
-  const cost = gotCovered.ok ? (await open(b, coveredOne.key))?.detail?.cost : null;
-  record('B, out of signatures, is shown that A covers this one', cost?.kind === 'covered' && cost?.marked === true, short(cost));
-  const signedCovered = await ag(b, { do: 'act', key: coveredOne.key, act: 'sign' });
-  const mark = ((await open(b, coveredOne.key))?.kept?.signed || []).find((r) => r.act === 'sign' && r.signer === B.did);
-  record('B signs with none of its own left, and the signature says it is covered', signedCovered.ok && signedCovered.data?.state === 'in_force' && mark?.covered === true, `${signedCovered.why} ${short(mark && { covered: mark.covered })}`);
-  const paid = await until(async () => { const [qa, qb] = [await quota(a), await quota(b)]; return qa?.used === 2 && qb?.used === limit ? { qa, qb } : null; });
-  record('both signatures count on A, none on B', paid.ok, `${paid.secs} s ${short(await quota(a))} ${short(await quota(b))}`);
+  const cost = gotCovered.ok
+    ? (await open(b, coveredOne.key))?.detail?.cost
+    : null;
+  record(
+    "B, out of signatures, is shown that A covers this one",
+    cost?.kind === "covered" && cost?.marked === true,
+    short(cost),
+  );
+  const signedCovered = await ag(b, {
+    do: "act",
+    key: coveredOne.key,
+    act: "sign",
+  });
+  const mark = ((await open(b, coveredOne.key))?.kept?.signed || []).find(
+    (r) => r.act === "sign" && r.signer === B.did,
+  );
+  record(
+    "B signs with none of its own left, and the signature says it is covered",
+    signedCovered.ok &&
+      signedCovered.data?.state === "in_force" &&
+      mark?.covered === true,
+    `${signedCovered.why} ${short(mark && { covered: mark.covered })}`,
+  );
+  const paid = await until(async () => {
+    const [qa, qb] = [await quota(a), await quota(b)];
+    return qa?.used === 2 && qb?.used === limit ? { qa, qb } : null;
+  });
+  record(
+    "both signatures count on A, none on B",
+    paid.ok,
+    `${paid.secs} s ${short(await quota(a))} ${short(await quota(b))}`,
+  );
 
   // 11. A team's home. A group agreement naming both, signed by both, is a
   //     team's founding agreement: A's Vault, which made it, makes the
@@ -3138,42 +7626,156 @@ async function runAgreementLeg() {
   //     own copy of the agreement founds, joins the home, and reads there
   //     what A wrote. (A is on the paid plan here, so B's signature is
   //     covered.)
-  const group = await ag(a, { do: 'group', title: 'The two of us', other: B.did });
-  const founding = group.ok ? await ag(a, { do: 'final', key: group.data?.key, sign: true }) : { ok: false, why: group.why };
-  record('A makes a group agreement naming both and signs it', founding.ok && !!founding.data?.key, `${group.why} ${founding.why} ${short(founding.data)}`);
+  const group = await ag(a, {
+    do: "group",
+    title: "The two of us",
+    other: B.did,
+  });
+  const founding = group.ok
+    ? await ag(a, { do: "final", key: group.data?.key, sign: true })
+    : { ok: false, why: group.why };
+  record(
+    "A makes a group agreement naming both and signs it",
+    founding.ok && !!founding.data?.key,
+    `${group.why} ${founding.why} ${short(founding.data)}`,
+  );
   if (founding.data?.key) {
     const team = founding.data.key;
     const gotFounding = await until(async () => rowOf(b, team));
-    const joined = gotFounding.ok ? await ag(b, { do: 'act', key: team, act: 'sign' }) : { ok: false, why: 'never arrived' };
-    record('B signs it: the team exists', joined.ok && joined.data?.state === 'in_force', `${joined.why} ${joined.data?.state}`);
-    const teamOn = async (port) => ((await ag(port, { do: 'teams' })).data || []).find((t) => t.team === team);
-    const homeA = await until(async () => { const t = await teamOn(a); return t?.home && t.founding_in_home && t.founding_signatures_in_home >= 3 && t.handed_to?.includes(B.did) ? t : null; }, 240);
-    record('A\'s Vault makes the team\'s home, writes the agreement and its signatures into it, and leaves the key for B', homeA.ok && homeA.got?.generation === 1 && homeA.got?.members?.length === 2, `${homeA.secs} s ${short(homeA.got || await teamOn(a))}`);
-    const homeB = await until(async () => { const t = await teamOn(b); return t?.home && t.founding_in_home ? t : null; }, 600);
-    record('B\'s Vault takes the key from the mailbox, joins the home and reads there what A wrote', homeB.ok && homeB.got?.app_id === homeA.got?.app_id && homeB.got?.members?.length === 2 && homeB.got?.title === 'The two of us', `${homeB.secs} s ${short(homeB.got || await teamOn(b))}`);
-    record('B, who did not make the home, hands its key to nobody', (homeB.got?.handed_to || []).length === 0, short(homeB.got?.handed_to));
+    const joined = gotFounding.ok
+      ? await ag(b, { do: "act", key: team, act: "sign" })
+      : { ok: false, why: "never arrived" };
+    record(
+      "B signs it: the team exists",
+      joined.ok && joined.data?.state === "in_force",
+      `${joined.why} ${joined.data?.state}`,
+    );
+    const teamOn = async (port) =>
+      ((await ag(port, { do: "teams" })).data || []).find(
+        (t) => t.team === team,
+      );
+    const homeA = await until(async () => {
+      const t = await teamOn(a);
+      return t?.home &&
+        t.founding_in_home &&
+        t.founding_signatures_in_home >= 3 &&
+        t.handed_to?.includes(B.did)
+        ? t
+        : null;
+    }, 240);
+    record(
+      "A's Vault makes the team's home, writes the agreement and its signatures into it, and leaves the key for B",
+      homeA.ok &&
+        homeA.got?.generation === 1 &&
+        homeA.got?.members?.length === 2,
+      `${homeA.secs} s ${short(homeA.got || (await teamOn(a)))}`,
+    );
+    const homeB = await until(async () => {
+      const t = await teamOn(b);
+      return t?.home && t.founding_in_home ? t : null;
+    }, 600);
+    record(
+      "B's Vault takes the key from the mailbox, joins the home and reads there what A wrote",
+      homeB.ok &&
+        homeB.got?.app_id === homeA.got?.app_id &&
+        homeB.got?.members?.length === 2 &&
+        homeB.got?.title === "The two of us",
+      `${homeB.secs} s ${short(homeB.got || (await teamOn(b)))}`,
+    );
+    record(
+      "B, who did not make the home, hands its key to nobody",
+      (homeB.got?.handed_to || []).length === 0,
+      short(homeB.got?.handed_to),
+    );
 
     // A removes B. In a group of two, one member's signature is enough, so
     // the change goes into the history at once. A's Vault then moves the
     // home to a new seed and key that B is never given: B reads the
     // removal in the old home and nothing A writes afterwards.
     if (homeA.ok && homeB.ok) {
-      const removal = await ag(a, { do: 'team-change', team, change: { act: 'remove', member: B.did }, note: 'The run removes B' });
-      record('A removes B: the change is signed and placed in the team\'s history', removal.ok && removal.data?.placed === true && /^[0-9a-f]{64}$/.test(removal.data?.proposal || ''), `${removal.why} ${short(removal.data)}`);
-      const movedA = await until(async () => { const t = await teamOn(a); return t?.generation === 2 && t.home && t.heads >= 1 ? t : null; }, 240);
-      record('A\'s Vault moves the home to a new seed and key, with the whole history in it, and says where the history stands', movedA.ok && movedA.got?.members?.length === 1 && movedA.got?.members[0] === A.did && movedA.got?.number === 1 && movedA.got?.made?.includes(2) && movedA.got?.founding_in_home && movedA.got?.in_team === true, `${movedA.secs} s ${short(movedA.got || await teamOn(a))}`);
-      record('A hands the new key to nobody: nobody else is left in the team', (movedA.got?.handed_to || []).length === 0, short(movedA.got?.handed_to));
-      const outB = await until(async () => { const t = await teamOn(b); return t?.number === 1 && t.in_team === false ? t : null; }, 600);
-      record('B reads its removal in the old home and is no longer in the team', outB.ok && outB.got?.generation === 1 && outB.got?.members?.length === 1, `${outB.secs} s ${short(outB.got || await teamOn(b))}`);
-      record('B\'s Vault holds what its page says of a past team: removed by A, when, and what the agreement lets B keep', outB.got?.me === B.did && outB.got?.history?.[0]?.act === 'remove' && outB.got.history[0].about === B.did && outB.got.history[0].by === A.did && outB.got.history[0].at > 0 && outB.got?.keeping?.added === 'team_keeps_and_copy', short(outB.got?.history));
+      const removal = await ag(a, {
+        do: "team-change",
+        team,
+        change: { act: "remove", member: B.did },
+        note: "The run removes B",
+      });
+      record(
+        "A removes B: the change is signed and placed in the team's history",
+        removal.ok &&
+          removal.data?.placed === true &&
+          /^[0-9a-f]{64}$/.test(removal.data?.proposal || ""),
+        `${removal.why} ${short(removal.data)}`,
+      );
+      const movedA = await until(async () => {
+        const t = await teamOn(a);
+        return t?.generation === 2 && t.home && t.heads >= 1 ? t : null;
+      }, 240);
+      record(
+        "A's Vault moves the home to a new seed and key, with the whole history in it, and says where the history stands",
+        movedA.ok &&
+          movedA.got?.members?.length === 1 &&
+          movedA.got?.members[0] === A.did &&
+          movedA.got?.number === 1 &&
+          movedA.got?.made?.includes(2) &&
+          movedA.got?.founding_in_home &&
+          movedA.got?.in_team === true,
+        `${movedA.secs} s ${short(movedA.got || (await teamOn(a)))}`,
+      );
+      record(
+        "A hands the new key to nobody: nobody else is left in the team",
+        (movedA.got?.handed_to || []).length === 0,
+        short(movedA.got?.handed_to),
+      );
+      const outB = await until(async () => {
+        const t = await teamOn(b);
+        return t?.number === 1 && t.in_team === false ? t : null;
+      }, 600);
+      record(
+        "B reads its removal in the old home and is no longer in the team",
+        outB.ok &&
+          outB.got?.generation === 1 &&
+          outB.got?.members?.length === 1,
+        `${outB.secs} s ${short(outB.got || (await teamOn(b)))}`,
+      );
+      record(
+        "B's Vault holds what its page says of a past team: removed by A, when, and what the agreement lets B keep",
+        outB.got?.me === B.did &&
+          outB.got?.history?.[0]?.act === "remove" &&
+          outB.got.history[0].about === B.did &&
+          outB.got.history[0].by === A.did &&
+          outB.got.history[0].at > 0 &&
+          outB.got?.keeping?.added === "team_keeps_and_copy",
+        short(outB.got?.history),
+      );
       const historyA = (await teamOn(a))?.history || [];
-      record('A\'s Vault lists the removal in the team\'s history, with who signed it and its note', historyA[0]?.act === 'remove' && historyA[0]?.about === B.did && historyA[0]?.signed_by?.includes(A.did) && historyA[0]?.note === 'The run removes B', short(historyA));
+      record(
+        "A's Vault lists the removal in the team's history, with who signed it and its note",
+        historyA[0]?.act === "remove" &&
+          historyA[0]?.about === B.did &&
+          historyA[0]?.signed_by?.includes(A.did) &&
+          historyA[0]?.note === "The run removes B",
+        short(historyA),
+      );
       // A's note on where the history stands was written after the move.
       await until(async () => null, 60);
       const laterB = await teamOn(b);
-      record('B is never given the new home and reads nothing A wrote after the removal', laterB?.generation === 1 && laterB?.app_id === homeA.got?.app_id && laterB?.heads === 0, short(laterB));
-      const tryB = await ag(b, { do: 'team-change', team, change: { act: 'leave' } });
-      record('B can change nothing in the team any more', !tryB.ok && /not in this team/i.test(String(tryB.why)), `${tryB.why} ${short(tryB.data)}`);
+      record(
+        "B is never given the new home and reads nothing A wrote after the removal",
+        laterB?.generation === 1 &&
+          laterB?.app_id === homeA.got?.app_id &&
+          laterB?.heads === 0,
+        short(laterB),
+      );
+      const tryB = await ag(b, {
+        do: "team-change",
+        team,
+        change: { act: "leave" },
+      });
+      record(
+        "B can change nothing in the team any more",
+        !tryB.ok && /not in this team/i.test(String(tryB.why)),
+        `${tryB.why} ${short(tryB.data)}`,
+      );
 
       // A invites B back. The invite reaches B through the mailbox with
       // the history B needs to read the team; B's signature goes back the
@@ -3184,183 +7786,707 @@ async function runAgreementLeg() {
       // through the mailbox, and A's Vault then proposes the change that
       // adds whoever answered, which sends the invite itself.
       const uname = `inv${stamp.toString(36)}`;
-      const noName = await ag(a, { do: 'email-invite', team, email: `early-${stamp}@invites.flowsta.test`, roles: ['member'] });
-      record('inviting by email is refused before A has a username, and says why', !noName.ok && /username/i.test(noName.why), noName.why);
-      const { verifyEmail } = await import('./staging-verify-email.mjs');
+      const noName = await ag(a, {
+        do: "email-invite",
+        team,
+        email: `early-${stamp}@invites.flowsta.test`,
+        roles: ["member"],
+      });
+      record(
+        "inviting by email is refused before A has a username, and says why",
+        !noName.ok && /username/i.test(noName.why),
+        noName.why,
+      );
+      const { verifyEmail } = await import("./staging-verify-email.mjs");
       const door = await verifyEmail(A.agent_pub_key, testKey, API);
       // The link as the email would carry it, token and all: read through
       // the staging test door, since nothing is sent to these addresses.
       const emailedLink = async (email) => {
-        const response = await fetch(`${API}/api/v1/test/invite-link`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-flowsta-test-key': testKey }, body: JSON.stringify({ email }) });
+        const response = await fetch(`${API}/api/v1/test/invite-link`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-flowsta-test-key": testKey,
+          },
+          body: JSON.stringify({ email }),
+        });
         return (await response.json().catch(() => null))?.link || null;
       };
       const unameB = `inb${stamp.toString(36)}`;
-      const claimed = await vaultFetch(a, '/dev/username', { method: 'POST', body: { api_url: API, username: uname } });
-      record('A confirms its address and takes a username', door.status === 200 && claimed.status === 200 && claimed.data?.data === uname, `door ${door.status} ${claimed.status} ${claimed.data?.description || ''}`);
+      const claimed = await vaultFetch(a, "/dev/username", {
+        method: "POST",
+        body: { api_url: API, username: uname },
+      });
+      record(
+        "A confirms its address and takes a username",
+        door.status === 200 &&
+          claimed.status === 200 &&
+          claimed.data?.data === uname,
+        `door ${door.status} ${claimed.status} ${claimed.data?.description || ""}`,
+      );
       const address = `dana-${stamp}@invites.flowsta.test`;
-      const wordy = await ag(a, { do: 'email-invite', team, email: address, roles: ['member'], note: 'See https://elsewhere.example/invite' });
-      record('a note that holds a web address is refused: the only link in the email is the invite', !wordy.ok && /web address/i.test(wordy.why), wordy.why);
-      const emailed = await ag(a, { do: 'email-invite', team, email: address, roles: ['member'], note: 'Come back to the two of us' });
-      record('A invites an email address to the team', emailed.ok && /^[A-Za-z0-9_-]{43}$/.test(emailed.data?.code || ''), `${emailed.why} ${short(emailed.data)}`);
-      const sentOn = async () => ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.code === emailed.data?.code);
+      const wordy = await ag(a, {
+        do: "email-invite",
+        team,
+        email: address,
+        roles: ["member"],
+        note: "See https://elsewhere.example/invite",
+      });
+      record(
+        "a note that holds a web address is refused: the only link in the email is the invite",
+        !wordy.ok && /web address/i.test(wordy.why),
+        wordy.why,
+      );
+      const emailed = await ag(a, {
+        do: "email-invite",
+        team,
+        email: address,
+        roles: ["member"],
+        note: "Come back to the two of us",
+      });
+      record(
+        "A invites an email address to the team",
+        emailed.ok && /^[A-Za-z0-9_-]{43}$/.test(emailed.data?.code || ""),
+        `${emailed.why} ${short(emailed.data)}`,
+      );
+      const sentOn = async () =>
+        ((await ag(a, { do: "email-invites" })).data || []).find(
+          (i) => i.code === emailed.data?.code,
+        );
       const sentRow = await sentOn();
-      record('A\'s row reads sent, with the link the email carries', sentRow?.state === 'sent' && /\/invite#[A-Za-z0-9_-]+$/.test(sentRow?.link || '') && sentRow?.email === address, short(sentRow));
-      const twice = await ag(a, { do: 'email-invite', team, email: address.toUpperCase(), roles: ['member'] });
-      record('the same address is not invited to the same team twice while one waits', !twice.ok && /already waiting/i.test(twice.why), twice.why);
-      const own = await ag(a, { do: 'email-invite-open', link: sentRow?.link });
-      record('A cannot open its own invite', !own.ok && /sent yourself/i.test(own.why), own.why);
+      record(
+        "A's row reads sent, with the link the email carries",
+        sentRow?.state === "sent" &&
+          /\/invite#[A-Za-z0-9_-]+$/.test(sentRow?.link || "") &&
+          sentRow?.email === address,
+        short(sentRow),
+      );
+      const twice = await ag(a, {
+        do: "email-invite",
+        team,
+        email: address.toUpperCase(),
+        roles: ["member"],
+      });
+      record(
+        "the same address is not invited to the same team twice while one waits",
+        !twice.ok && /already waiting/i.test(twice.why),
+        twice.why,
+      );
+      const own = await ag(a, { do: "email-invite-open", link: sentRow?.link });
+      record(
+        "A cannot open its own invite",
+        !own.ok && /sent yourself/i.test(own.why),
+        own.why,
+      );
       const teamEmailed = await emailedLink(address);
-      record('the email\'s own link carries a second part the sender\'s Vault never sees', (() => { const [mine, theirs] = [(sentRow?.link || '').split('#')[1], (teamEmailed || '').split('#')[1] || '']; return !!mine && theirs.startsWith(`${mine}.`) && theirs.length >= mine.length + 17; })(), `${short(teamEmailed)} against ${short(sentRow?.link)}`);
+      record(
+        "the email's own link carries a second part the sender's Vault never sees",
+        (() => {
+          const [mine, theirs] = [
+            (sentRow?.link || "").split("#")[1],
+            (teamEmailed || "").split("#")[1] || "",
+          ];
+          return (
+            !!mine &&
+            theirs.startsWith(`${mine}.`) &&
+            theirs.length >= mine.length + 17
+          );
+        })(),
+        `${short(teamEmailed)} against ${short(sentRow?.link)}`,
+      );
       // A's Vault is locked when B opens the link. Locked, it holds nothing
       // of A's identity: only the invite's own key, the change that key
       // was certified for, and the team's history. It names B in the
       // change and sends B the invite.
-      const teamInvitesB = async () => (await ag(b, { do: 'team-invites' })).data || [];
+      const teamInvitesB = async () =>
+        (await ag(b, { do: "team-invites" })).data || [];
       const hadInvites = (await teamInvitesB()).map((i) => i.proposal);
       await round(a);
-      const lockedT = await vaultFetch(a, '/dev/lock', { method: 'POST', body: {} });
-      const openedB = await ag(b, { do: 'email-invite-open', link: teamEmailed || sentRow?.link });
-      const notYet = await vaultFetch(b, '/dev/username', { method: 'POST', body: { api_url: API, username: unameB } });
-      record('a link emailed to another address confirms nothing of B\'s own', notYet.status !== 200 && /verify your email/i.test(notYet.data?.description || ''), `${notYet.status} ${notYet.data?.description || ''}`);
-      record('B opens the link in its Vault: its answer is left for A', openedB.ok && openedB.data?.answered === true && openedB.data?.from === A.did, `${openedB.why} ${short(openedB.data)}`);
+      const lockedT = await vaultFetch(a, "/dev/lock", {
+        method: "POST",
+        body: {},
+      });
+      const openedB = await ag(b, {
+        do: "email-invite-open",
+        link: teamEmailed || sentRow?.link,
+      });
+      const notYet = await vaultFetch(b, "/dev/username", {
+        method: "POST",
+        body: { api_url: API, username: unameB },
+      });
+      record(
+        "a link emailed to another address confirms nothing of B's own",
+        notYet.status !== 200 &&
+          /verify your email/i.test(notYet.data?.description || ""),
+        `${notYet.status} ${notYet.data?.description || ""}`,
+      );
+      record(
+        "B opens the link in its Vault: its answer is left for A",
+        openedB.ok &&
+          openedB.data?.answered === true &&
+          openedB.data?.from === A.did,
+        `${openedB.why} ${short(openedB.data)}`,
+      );
       const tT = Date.now();
       let early = null;
-      while (Date.now() - tT < 240000 && !early) { await round(b); early = (await teamInvitesB()).find((i) => i.by === A.did && i.team === team && !hadInvites.includes(i.proposal)) || null; if (!early) await new Promise((r) => setTimeout(r, 5000)); }
-      record('with A\'s Vault locked, the invite reaches B\'s Vault, signed for A with the invite\'s own key', lockedT.status === 200 && early?.state === 'waiting' && early?.roles?.join() === 'member' && !early?.problem, `lock ${lockedT.status} ${Math.round((Date.now() - tT) / 1000)} s ${short(early || await teamInvitesB())}`);
-      const unlockedT = await vaultFetch(a, '/dev/unlock', { method: 'POST', body: {} });
-      record('A unlocks again, the team invite waiting', unlockedT.status === 200 && await waitConductorReady(a, 180), `${unlockedT.status}`);
-      const answered = await until(async () => { const r = await sentOn(); return r?.proposal ? r : null; }, 300);
-      record('unlocked, A\'s Vault proposes the very change B was sent: one invite, not two', answered.ok && answered.got?.proposal === early?.proposal, `A ${short(answered.got?.proposal)} B ${short(early?.proposal)}`);
-      record('A\'s Vault takes the answer: whoever opened the link is the person invited, and the change that adds them is proposed', answered.ok && answered.got?.answered_by === B.did && answered.got?.state === 'opened', `${answered.secs} s ${short(answered.got || await sentOn())}`);
+      while (Date.now() - tT < 240000 && !early) {
+        await round(b);
+        early =
+          (await teamInvitesB()).find(
+            (i) =>
+              i.by === A.did &&
+              i.team === team &&
+              !hadInvites.includes(i.proposal),
+          ) || null;
+        if (!early) await new Promise((r) => setTimeout(r, 5000));
+      }
+      record(
+        "with A's Vault locked, the invite reaches B's Vault, signed for A with the invite's own key",
+        lockedT.status === 200 &&
+          early?.state === "waiting" &&
+          early?.roles?.join() === "member" &&
+          !early?.problem,
+        `lock ${lockedT.status} ${Math.round((Date.now() - tT) / 1000)} s ${short(early || (await teamInvitesB()))}`,
+      );
+      const unlockedT = await vaultFetch(a, "/dev/unlock", {
+        method: "POST",
+        body: {},
+      });
+      record(
+        "A unlocks again, the team invite waiting",
+        unlockedT.status === 200 && (await waitConductorReady(a, 180)),
+        `${unlockedT.status}`,
+      );
+      const answered = await until(async () => {
+        const r = await sentOn();
+        return r?.proposal ? r : null;
+      }, 300);
+      record(
+        "unlocked, A's Vault proposes the very change B was sent: one invite, not two",
+        answered.ok && answered.got?.proposal === early?.proposal,
+        `A ${short(answered.got?.proposal)} B ${short(early?.proposal)}`,
+      );
+      record(
+        "A's Vault takes the answer: whoever opened the link is the person invited, and the change that adds them is proposed",
+        answered.ok &&
+          answered.got?.answered_by === B.did &&
+          answered.got?.state === "opened",
+        `${answered.secs} s ${short(answered.got || (await sentOn()))}`,
+      );
       // An agreement by email: A's draft holds a place open for someone it
       // knows only by an address. Whoever opens the link is named in that
       // place, and with nobody else still to open theirs the agreement
       // goes out for signing. A signs with the others, having seen who.
-      const draftE = await ag(a, { do: 'new', template: 'blank', title: 'One by email', other: '', text: 'One by email: the two of us agree to try this out.' });
-      const noPlace = await ag(a, { do: 'email-invite-agreement', key: draftE.data?.key, role: 'first_party', email: emailOf('b') });
-      record('a role with no open place takes no invite by email', !noPlace.ok && /no open place/i.test(noPlace.why), noPlace.why);
+      const draftE = await ag(a, {
+        do: "new",
+        template: "blank",
+        title: "One by email",
+        other: "",
+        text: "One by email: the two of us agree to try this out.",
+      });
+      const noPlace = await ag(a, {
+        do: "email-invite-agreement",
+        key: draftE.data?.key,
+        role: "first_party",
+        email: emailOf("b"),
+      });
+      record(
+        "a role with no open place takes no invite by email",
+        !noPlace.ok && /no open place/i.test(noPlace.why),
+        noPlace.why,
+      );
       // As the pages do it: the address is noted on the draft, and emailed
       // when the maker sends. Taken back, the draft can be edited and sent again.
-      const notedAg = await ag(a, { do: 'email-note', key: draftE.data?.key, email: emailOf('b') });
-      const twiceAg = await ag(a, { do: 'email-note', key: draftE.data?.key, email: emailOf('b').toUpperCase() });
-      record('an address is noted on the draft once, and nothing is emailed yet', notedAg.ok && !twiceAg.ok && /already on this draft/i.test(twiceAg.why) && ((await ag(a, { do: 'email-invites' })).data || []).some((i) => i.agreement === draftE.data?.key && i.state === 'to_send'), `${notedAg.why} ${twiceAg.why}`);
-      const firstSend = await ag(a, { do: 'email-send', key: draftE.data?.key });
-      const firstCode = ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.agreement === draftE.data?.key && i.state === 'sent')?.code;
-      const back = await ag(a, { do: 'email-take-back', key: draftE.data?.key });
-      const afterBack = ((await ag(a, { do: 'email-invites' })).data || []).filter((i) => i.agreement === draftE.data?.key);
-      record('sent, the invite can be taken back: the address stays noted and nothing waits', firstSend.data?.sent === 1 && back.data?.taken === 1 && afterBack.length === 1 && afterBack[0].state === 'to_send', `${firstSend.why} ${back.why} ${short(afterBack)}`);
-      const sendAg = await ag(a, { do: 'email-send', key: draftE.data?.key });
-      const emailedAg = { ok: sendAg.ok && sendAg.data?.sent === 1, why: sendAg.why, data: { code: ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.agreement === draftE.data?.key && i.state === 'sent')?.code } };
-      record('A invites an email address to a draft agreement', emailedAg.ok && /^[A-Za-z0-9_-]{43}$/.test(emailedAg.data?.code || '') && emailedAg.data.code !== firstCode, `${emailedAg.why} ${short(emailedAg.data)}`);
-      const full = await ag(a, { do: 'email-invite-agreement', key: draftE.data?.key, role: 'second_party', email: `finn-${stamp}@invites.flowsta.test` });
-      record('the one open place is not offered to a second address', !full.ok && /no open place/i.test(full.why), full.why);
-      const agRow = async () => ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.code === emailedAg.data?.code);
+      const notedAg = await ag(a, {
+        do: "email-note",
+        key: draftE.data?.key,
+        email: emailOf("b"),
+      });
+      const twiceAg = await ag(a, {
+        do: "email-note",
+        key: draftE.data?.key,
+        email: emailOf("b").toUpperCase(),
+      });
+      record(
+        "an address is noted on the draft once, and nothing is emailed yet",
+        notedAg.ok &&
+          !twiceAg.ok &&
+          /already on this draft/i.test(twiceAg.why) &&
+          ((await ag(a, { do: "email-invites" })).data || []).some(
+            (i) => i.agreement === draftE.data?.key && i.state === "to_send",
+          ),
+        `${notedAg.why} ${twiceAg.why}`,
+      );
+      const firstSend = await ag(a, {
+        do: "email-send",
+        key: draftE.data?.key,
+      });
+      const firstCode = (
+        (await ag(a, { do: "email-invites" })).data || []
+      ).find(
+        (i) => i.agreement === draftE.data?.key && i.state === "sent",
+      )?.code;
+      const back = await ag(a, {
+        do: "email-take-back",
+        key: draftE.data?.key,
+      });
+      const afterBack = (
+        (await ag(a, { do: "email-invites" })).data || []
+      ).filter((i) => i.agreement === draftE.data?.key);
+      record(
+        "sent, the invite can be taken back: the address stays noted and nothing waits",
+        firstSend.data?.sent === 1 &&
+          back.data?.taken === 1 &&
+          afterBack.length === 1 &&
+          afterBack[0].state === "to_send",
+        `${firstSend.why} ${back.why} ${short(afterBack)}`,
+      );
+      const sendAg = await ag(a, { do: "email-send", key: draftE.data?.key });
+      const emailedAg = {
+        ok: sendAg.ok && sendAg.data?.sent === 1,
+        why: sendAg.why,
+        data: {
+          code: ((await ag(a, { do: "email-invites" })).data || []).find(
+            (i) => i.agreement === draftE.data?.key && i.state === "sent",
+          )?.code,
+        },
+      };
+      record(
+        "A invites an email address to a draft agreement",
+        emailedAg.ok &&
+          /^[A-Za-z0-9_-]{43}$/.test(emailedAg.data?.code || "") &&
+          emailedAg.data.code !== firstCode,
+        `${emailedAg.why} ${short(emailedAg.data)}`,
+      );
+      const full = await ag(a, {
+        do: "email-invite-agreement",
+        key: draftE.data?.key,
+        role: "second_party",
+        email: `finn-${stamp}@invites.flowsta.test`,
+      });
+      record(
+        "the one open place is not offered to a second address",
+        !full.ok && /no open place/i.test(full.why),
+        full.why,
+      );
+      const agRow = async () =>
+        ((await ag(a, { do: "email-invites" })).data || []).find(
+          (i) => i.code === emailedAg.data?.code,
+        );
       const agLink = (await agRow())?.link;
-      record('its link says it is an agreement and gives its name', (() => { try { const v = JSON.parse(Buffer.from((agLink || '').split('#')[1] || '', 'base64url').toString('utf8')); return v.kind === 'agreement' && v.name === 'One by email' && v.from === A.did; } catch { return false; } })(), short(agLink));
-      const agEmailed = await emailedLink(emailOf('b'));
-      const openedAg = await ag(b, { do: 'email-invite-open', link: agEmailed || agLink });
-      record('B opens that link in its Vault', openedAg.ok && openedAg.data?.kind === 'agreement' && openedAg.data?.name === 'One by email', `${openedAg.why} ${short(openedAg.data)}`);
-      const namedB = await vaultFetch(b, '/dev/username', { method: 'POST', body: { api_url: API, username: unameB } });
-      record('the link emailed to B\'s own address confirmed it: B takes a username with no confirmation email', !!agEmailed && namedB.status === 200 && namedB.data?.data === unameB, `${namedB.status} ${namedB.data?.description || ''} ${short(agEmailed)}`);
-      const sentAg = await until(async () => { const r = await agRow(); return r?.proposal ? r : null; }, 300);
-      record('A\'s Vault names whoever opened it in the open place and sends the agreement, unsigned', sentAg.ok && sentAg.got?.answered_by === B.did && sentAg.got?.state === 'opened' && !(await rowOf(a, draftE.data?.key)), `${sentAg.secs} s ${short(sentAg.got || await agRow())}`);
-      const gotAg = sentAg.ok ? await until(async () => rowOf(b, sentAg.got.proposal), 300) : { ok: false, secs: 0 };
+      record(
+        "its link says it is an agreement and gives its name",
+        (() => {
+          try {
+            const v = JSON.parse(
+              Buffer.from(
+                (agLink || "").split("#")[1] || "",
+                "base64url",
+              ).toString("utf8"),
+            );
+            return (
+              v.kind === "agreement" &&
+              v.name === "One by email" &&
+              v.from === A.did
+            );
+          } catch {
+            return false;
+          }
+        })(),
+        short(agLink),
+      );
+      const agEmailed = await emailedLink(emailOf("b"));
+      const openedAg = await ag(b, {
+        do: "email-invite-open",
+        link: agEmailed || agLink,
+      });
+      record(
+        "B opens that link in its Vault",
+        openedAg.ok &&
+          openedAg.data?.kind === "agreement" &&
+          openedAg.data?.name === "One by email",
+        `${openedAg.why} ${short(openedAg.data)}`,
+      );
+      const namedB = await vaultFetch(b, "/dev/username", {
+        method: "POST",
+        body: { api_url: API, username: unameB },
+      });
+      record(
+        "the link emailed to B's own address confirmed it: B takes a username with no confirmation email",
+        !!agEmailed && namedB.status === 200 && namedB.data?.data === unameB,
+        `${namedB.status} ${namedB.data?.description || ""} ${short(agEmailed)}`,
+      );
+      const sentAg = await until(async () => {
+        const r = await agRow();
+        return r?.proposal ? r : null;
+      }, 300);
+      record(
+        "A's Vault names whoever opened it in the open place and sends the agreement, unsigned",
+        sentAg.ok &&
+          sentAg.got?.answered_by === B.did &&
+          sentAg.got?.state === "opened" &&
+          !(await rowOf(a, draftE.data?.key)),
+        `${sentAg.secs} s ${short(sentAg.got || (await agRow()))}`,
+      );
+      const gotAg = sentAg.ok
+        ? await until(async () => rowOf(b, sentAg.got.proposal), 300)
+        : { ok: false, secs: 0 };
       const madeAg = sentAg.ok ? await open(a, sentAg.got.proposal) : null;
-      record('the agreement reaches B\'s Vault naming B, with nobody\'s signature yet', gotAg.ok && JSON.stringify(madeAg?.detail?.document?.blocks?.[0]?.roles?.second_party) === JSON.stringify([B.did]) && madeAg?.kept?.records === 1, `${gotAg.secs} s ${short(gotAg.got)} ${short(madeAg?.detail?.document?.blocks?.[0])} records ${madeAg?.kept?.records}`);
+      record(
+        "the agreement reaches B's Vault naming B, with nobody's signature yet",
+        gotAg.ok &&
+          JSON.stringify(
+            madeAg?.detail?.document?.blocks?.[0]?.roles?.second_party,
+          ) === JSON.stringify([B.did]) &&
+          madeAg?.kept?.records === 1,
+        `${gotAg.secs} s ${short(gotAg.got)} ${short(madeAg?.detail?.document?.blocks?.[0])} records ${madeAg?.kept?.records}`,
+      );
       // The same with A's Vault locked when the link is opened: a locked
       // Vault holds nothing of A's identity, only the invite's own key and
       // what that key was certified for. It names B and sends the agreement.
-      const draftL = await ag(a, { do: 'new', template: 'blank', title: 'One while locked', other: '', text: 'One while locked: the two of us agree to try this out.' });
-      await ag(a, { do: 'email-note', key: draftL.data?.key, email: emailOf('b') });
-      const sendL = await ag(a, { do: 'email-send', key: draftL.data?.key });
+      const draftL = await ag(a, {
+        do: "new",
+        template: "blank",
+        title: "One while locked",
+        other: "",
+        text: "One while locked: the two of us agree to try this out.",
+      });
+      await ag(a, {
+        do: "email-note",
+        key: draftL.data?.key,
+        email: emailOf("b"),
+      });
+      const sendL = await ag(a, { do: "email-send", key: draftL.data?.key });
       await round(a);
-      const lockedA = await vaultFetch(a, '/dev/lock', { method: 'POST', body: {} });
-      const linkL = await emailedLink(emailOf('b'));
-      const openedL = await ag(b, { do: 'email-invite-open', link: linkL });
-      record('A sends the invite and locks its Vault; B opens the link', sendL.data?.sent === 1 && lockedA.status === 200 && openedL.ok && openedL.data?.name === 'One while locked', `${sendL.why} lock ${lockedA.status} ${openedL.why}`);
-      const titled = async (port, title) => ((await ag(port, { do: 'list' })).data || []).filter((row) => row.title === title && row.state !== 'draft');
+      const lockedA = await vaultFetch(a, "/dev/lock", {
+        method: "POST",
+        body: {},
+      });
+      const linkL = await emailedLink(emailOf("b"));
+      const openedL = await ag(b, { do: "email-invite-open", link: linkL });
+      record(
+        "A sends the invite and locks its Vault; B opens the link",
+        sendL.data?.sent === 1 &&
+          lockedA.status === 200 &&
+          openedL.ok &&
+          openedL.data?.name === "One while locked",
+        `${sendL.why} lock ${lockedA.status} ${openedL.why}`,
+      );
+      const titled = async (port, title) =>
+        ((await ag(port, { do: "list" })).data || []).filter(
+          (row) => row.title === title && row.state !== "draft",
+        );
       const tL = Date.now();
       let atB = [];
-      while (Date.now() - tL < 240000 && atB.length === 0) { await round(b); atB = await titled(b, 'One while locked'); if (atB.length === 0) await new Promise((r) => setTimeout(r, 5000)); }
+      while (Date.now() - tL < 240000 && atB.length === 0) {
+        await round(b);
+        atB = await titled(b, "One while locked");
+        if (atB.length === 0) await new Promise((r) => setTimeout(r, 5000));
+      }
       const kindsL = (await open(b, atB[0]?.key))?.kept?.signed || [];
-      record('with A\'s Vault still locked, the agreement reaches B naming B, made with the invite\'s own key', atB.length === 1 && atB[0].parties?.some((p) => p.is_me) && kindsL.length === 1 && kindsL[0]?.act === 'made' && kindsL[0]?.signer === A.did && /invite/.test(kindsL[0]?.certificate?.capabilities || '') && !/sign/.test(kindsL[0]?.certificate?.capabilities || ''), `${Math.round((Date.now() - tL) / 1000)} s ${short(atB[0])} ${short(kindsL[0])}`);
-      const unlockedA = await vaultFetch(a, '/dev/unlock', { method: 'POST', body: {} });
-      record('A unlocks again', unlockedA.status === 200 && await waitConductorReady(a, 180), `${unlockedA.status}`);
-      const atA = await until(async () => { const rows = await titled(a, 'One while locked'); return rows.length ? rows : null; }, 300);
-      const stillOne = await until(async () => { const rows = await titled(b, 'One while locked'); const records = (await open(b, rows[0]?.key))?.kept?.records; return rows.length === 1 && records >= 2 ? { rows, records } : null; }, 300);
-      record('unlocked, A\'s Vault takes the same answer and holds the same agreement: B has one, now with A\'s own record beside the invite\'s', atA.ok && stillOne.ok && atA.got?.[0]?.key === stillOne.got?.rows?.[0]?.key, `${atA.secs} s A ${short(atA.got?.[0]?.key)} B ${short(stillOne.got || await titled(b, 'One while locked'))}`);
+      record(
+        "with A's Vault still locked, the agreement reaches B naming B, made with the invite's own key",
+        atB.length === 1 &&
+          atB[0].parties?.some((p) => p.is_me) &&
+          kindsL.length === 1 &&
+          kindsL[0]?.act === "made" &&
+          kindsL[0]?.signer === A.did &&
+          /invite/.test(kindsL[0]?.certificate?.capabilities || "") &&
+          !/sign/.test(kindsL[0]?.certificate?.capabilities || ""),
+        `${Math.round((Date.now() - tL) / 1000)} s ${short(atB[0])} ${short(kindsL[0])}`,
+      );
+      const unlockedA = await vaultFetch(a, "/dev/unlock", {
+        method: "POST",
+        body: {},
+      });
+      record(
+        "A unlocks again",
+        unlockedA.status === 200 && (await waitConductorReady(a, 180)),
+        `${unlockedA.status}`,
+      );
+      const atA = await until(async () => {
+        const rows = await titled(a, "One while locked");
+        return rows.length ? rows : null;
+      }, 300);
+      const stillOne = await until(async () => {
+        const rows = await titled(b, "One while locked");
+        const records = (await open(b, rows[0]?.key))?.kept?.records;
+        return rows.length === 1 && records >= 2 ? { rows, records } : null;
+      }, 300);
+      record(
+        "unlocked, A's Vault takes the same answer and holds the same agreement: B has one, now with A's own record beside the invite's",
+        atA.ok &&
+          stillOne.ok &&
+          atA.got?.[0]?.key === stillOne.got?.rows?.[0]?.key,
+        `${atA.secs} s A ${short(atA.got?.[0]?.key)} B ${short(stillOne.got || (await titled(b, "One while locked")))}`,
+      );
       // "They can open it without waiting": the link carries the invite's
       // own secret and the service what it opens, sealed to that key. B's
       // Vault makes the agreement itself. A's Vault is locked and holds
       // nothing for this invite, so nothing of A's takes part.
       const addressW = `matrix-agree-w-${stamp}@invites.flowsta.test`;
-      const draftW = await ag(a, { do: 'new', template: 'blank', title: 'One without waiting', other: '', text: 'One without waiting: the two of us agree to try this out.' });
-      await ag(a, { do: 'email-note', key: draftW.data?.key, email: addressW });
-      const sendW = await ag(a, { do: 'email-send', key: draftW.data?.key, without_waiting: true });
-      const rowW = ((await ag(a, { do: 'email-invites' })).data || []).find((i) => i.agreement === draftW.data?.key && i.state === 'sent');
-      const lockedW = await vaultFetch(a, '/dev/lock', { method: 'POST', body: {} });
-      const forgotW = await ag(a, { do: 'email-locked-forget' });
+      const draftW = await ag(a, {
+        do: "new",
+        template: "blank",
+        title: "One without waiting",
+        other: "",
+        text: "One without waiting: the two of us agree to try this out.",
+      });
+      await ag(a, { do: "email-note", key: draftW.data?.key, email: addressW });
+      const sendW = await ag(a, {
+        do: "email-send",
+        key: draftW.data?.key,
+        without_waiting: true,
+      });
+      const rowW = ((await ag(a, { do: "email-invites" })).data || []).find(
+        (i) => i.agreement === draftW.data?.key && i.state === "sent",
+      );
+      const lockedW = await vaultFetch(a, "/dev/lock", {
+        method: "POST",
+        body: {},
+      });
+      const forgotW = await ag(a, { do: "email-locked-forget" });
       const linkW = await emailedLink(addressW);
-      const partOf = (link) => { try { return JSON.parse(Buffer.from((link || '').split('#')[1].split('.')[0], 'base64url').toString('utf8')); } catch { return {}; } };
-      record('A sends it to be opened without waiting: the emailed link carries the invite\'s secret, an ordinary one never does', sendW.data?.sent === 1 && rowW?.without_waiting === true && /^[A-Za-z0-9_-]{43}$/.test(partOf(linkW).s || '') && partOf(linkL).s === undefined && lockedW.status === 200 && forgotW.ok, `${sendW.why} ${short(rowW)} s ${short(partOf(linkW).s?.length)} lock ${lockedW.status} ${forgotW.why}`);
-      const openedW = await ag(b, { do: 'email-invite-open', link: linkW });
+      const partOf = (link) => {
+        try {
+          return JSON.parse(
+            Buffer.from(
+              (link || "").split("#")[1].split(".")[0],
+              "base64url",
+            ).toString("utf8"),
+          );
+        } catch {
+          return {};
+        }
+      };
+      record(
+        "A sends it to be opened without waiting: the emailed link carries the invite's secret, an ordinary one never does",
+        sendW.data?.sent === 1 &&
+          rowW?.without_waiting === true &&
+          /^[A-Za-z0-9_-]{43}$/.test(partOf(linkW).s || "") &&
+          partOf(linkL).s === undefined &&
+          lockedW.status === 200 &&
+          forgotW.ok,
+        `${sendW.why} ${short(rowW)} s ${short(partOf(linkW).s?.length)} lock ${lockedW.status} ${forgotW.why}`,
+      );
+      const openedW = await ag(b, { do: "email-invite-open", link: linkW });
       const tW = Date.now();
       let atBW = [];
-      while (Date.now() - tW < 120000 && atBW.length === 0) { await round(b); atBW = await titled(b, 'One without waiting'); if (atBW.length === 0) await new Promise((r) => setTimeout(r, 3000)); }
+      while (Date.now() - tW < 120000 && atBW.length === 0) {
+        await round(b);
+        atBW = await titled(b, "One without waiting");
+        if (atBW.length === 0) await new Promise((r) => setTimeout(r, 3000));
+      }
       const kindsW = (await open(b, atBW[0]?.key))?.kept?.signed || [];
-      record('B opens the link: its own Vault makes the agreement naming B, with A\'s Vault locked and holding nothing for it', openedW.ok && atBW.length === 1 && atBW[0].parties?.some((p) => p.is_me) && kindsW.length === 1 && kindsW[0]?.act === 'made' && kindsW[0]?.signer === A.did, `${openedW.why} ${Math.round((Date.now() - tW) / 1000)} s ${short(atBW[0])} ${short(kindsW[0])}`);
-      const unlockedW = await vaultFetch(a, '/dev/unlock', { method: 'POST', body: {} });
-      record('A unlocks again, the third time', unlockedW.status === 200 && await waitConductorReady(a, 180), `${unlockedW.status}`);
-      const atAW = await until(async () => { const rows = await titled(a, 'One without waiting'); return rows.length ? rows : null; }, 300);
-      const oneW = await until(async () => { const rows = await titled(b, 'One without waiting'); const records = (await open(b, rows[0]?.key))?.kept?.records; return rows.length === 1 && records >= 2 ? { rows, records } : null; }, 300);
-      record('unlocked, A\'s Vault takes B\'s answer and holds the same agreement; B still has one', atAW.ok && oneW.ok && atAW.got?.[0]?.key === oneW.got?.rows?.[0]?.key, `${atAW.secs} s A ${short(atAW.got?.[0]?.key)} B ${short(oneW.got || await titled(b, 'One without waiting'))}`);
-      const invite = { ok: answered.ok, data: { proposal: answered.got?.proposal, placed: false }, why: '' };
-      record('A invites B: the change waits for B\'s own signature', invite.ok && (await teamOn(a))?.changes?.some((c) => c.proposal === invite.data.proposal && c.must_sign?.includes(B.did)), short((await teamOn(a))?.changes));
-      const invitesOn = async (port) => ((await ag(port, { do: 'team-invites' })).data || []).find((i) => i.proposal === invite.data?.proposal);
+      record(
+        "B opens the link: its own Vault makes the agreement naming B, with A's Vault locked and holding nothing for it",
+        openedW.ok &&
+          atBW.length === 1 &&
+          atBW[0].parties?.some((p) => p.is_me) &&
+          kindsW.length === 1 &&
+          kindsW[0]?.act === "made" &&
+          kindsW[0]?.signer === A.did,
+        `${openedW.why} ${Math.round((Date.now() - tW) / 1000)} s ${short(atBW[0])} ${short(kindsW[0])}`,
+      );
+      const unlockedW = await vaultFetch(a, "/dev/unlock", {
+        method: "POST",
+        body: {},
+      });
+      record(
+        "A unlocks again, the third time",
+        unlockedW.status === 200 && (await waitConductorReady(a, 180)),
+        `${unlockedW.status}`,
+      );
+      const atAW = await until(async () => {
+        const rows = await titled(a, "One without waiting");
+        return rows.length ? rows : null;
+      }, 300);
+      const oneW = await until(async () => {
+        const rows = await titled(b, "One without waiting");
+        const records = (await open(b, rows[0]?.key))?.kept?.records;
+        return rows.length === 1 && records >= 2 ? { rows, records } : null;
+      }, 300);
+      record(
+        "unlocked, A's Vault takes B's answer and holds the same agreement; B still has one",
+        atAW.ok && oneW.ok && atAW.got?.[0]?.key === oneW.got?.rows?.[0]?.key,
+        `${atAW.secs} s A ${short(atAW.got?.[0]?.key)} B ${short(oneW.got || (await titled(b, "One without waiting")))}`,
+      );
+      const invite = {
+        ok: answered.ok,
+        data: { proposal: answered.got?.proposal, placed: false },
+        why: "",
+      };
+      record(
+        "A invites B: the change waits for B's own signature",
+        invite.ok &&
+          (await teamOn(a))?.changes?.some(
+            (c) =>
+              c.proposal === invite.data.proposal &&
+              c.must_sign?.includes(B.did),
+          ),
+        short((await teamOn(a))?.changes),
+      );
+      const invitesOn = async (port) =>
+        ((await ag(port, { do: "team-invites" })).data || []).find(
+          (i) => i.proposal === invite.data?.proposal,
+        );
       const gotInvite = await until(async () => invitesOn(b), 300);
-      record('the invite reaches B\'s Vault, which reads who is in the team and who invites', gotInvite.ok && gotInvite.got?.state === 'waiting' && gotInvite.got?.by === A.did && gotInvite.got?.title === 'The two of us' && gotInvite.got?.members?.length === 1 && gotInvite.got?.roles?.join() === 'member' && !gotInvite.got?.problem, `${gotInvite.secs} s ${short(gotInvite.got || (await ag(b, { do: 'team-invites' })).data)}`);
-      record('the invite carries what the team\'s agreement says is kept, for B to read before accepting', gotInvite.got?.keeping?.added === 'team_keeps_and_copy' && gotInvite.got?.keeping?.received === 'keep' && Array.isArray(gotInvite.got?.works?.tools), short(gotInvite.got?.keeping));
+      record(
+        "the invite reaches B's Vault, which reads who is in the team and who invites",
+        gotInvite.ok &&
+          gotInvite.got?.state === "waiting" &&
+          gotInvite.got?.by === A.did &&
+          gotInvite.got?.title === "The two of us" &&
+          gotInvite.got?.members?.length === 1 &&
+          gotInvite.got?.roles?.join() === "member" &&
+          !gotInvite.got?.problem,
+        `${gotInvite.secs} s ${short(gotInvite.got || (await ag(b, { do: "team-invites" })).data)}`,
+      );
+      record(
+        "the invite carries what the team's agreement says is kept, for B to read before accepting",
+        gotInvite.got?.keeping?.added === "team_keeps_and_copy" &&
+          gotInvite.got?.keeping?.received === "keep" &&
+          Array.isArray(gotInvite.got?.works?.tools),
+        short(gotInvite.got?.keeping),
+      );
       await round(a);
       await round(b);
-      const newInvites = (await teamInvitesB()).filter((i) => !hadInvites.includes(i.proposal));
-      record('A\'s own copy of the invite, sent once unlocked, adds nothing at B: still one', newInvites.length === 1, short(newInvites.map((i) => i.proposal)));
-      const accepted = gotInvite.ok ? await ag(b, { do: 'team-accept', proposal: invite.data.proposal }) : { ok: false, why: 'never arrived' };
-      record('B accepts: its signature is left for the team', accepted.ok && (await invitesOn(b))?.answer_sent_to?.includes(A.did), `${accepted.why} ${short(await invitesOn(b))}`);
-      const backA = await until(async () => { const t = await teamOn(a); return t?.number === 2 && t.members?.length === 2 && t.handed_to?.includes(B.did) ? t : null; }, 300);
-      record('A\'s Vault takes the answer, places the join in the history and hands B the new home\'s key', backA.ok && backA.got?.generation === 2 && backA.got?.changes?.length === 0, `${backA.secs} s ${short(backA.got || await teamOn(a))}`);
-      const backB = await until(async () => { const t = await teamOn(b); return t?.generation === 2 && t.in_team && t.number === 2 ? t : null; }, 600);
-      record('B takes the key from the home\'s maker, joins the new home and is in the team again', backB.ok && backB.got?.members?.length === 2 && backB.got?.app_id === movedA.got?.app_id, `${backB.secs} s ${short(backB.got || await teamOn(b))}`);
+      const newInvites = (await teamInvitesB()).filter(
+        (i) => !hadInvites.includes(i.proposal),
+      );
+      record(
+        "A's own copy of the invite, sent once unlocked, adds nothing at B: still one",
+        newInvites.length === 1,
+        short(newInvites.map((i) => i.proposal)),
+      );
+      const accepted = gotInvite.ok
+        ? await ag(b, { do: "team-accept", proposal: invite.data.proposal })
+        : { ok: false, why: "never arrived" };
+      record(
+        "B accepts: its signature is left for the team",
+        accepted.ok && (await invitesOn(b))?.answer_sent_to?.includes(A.did),
+        `${accepted.why} ${short(await invitesOn(b))}`,
+      );
+      const backA = await until(async () => {
+        const t = await teamOn(a);
+        return t?.number === 2 &&
+          t.members?.length === 2 &&
+          t.handed_to?.includes(B.did)
+          ? t
+          : null;
+      }, 300);
+      record(
+        "A's Vault takes the answer, places the join in the history and hands B the new home's key",
+        backA.ok &&
+          backA.got?.generation === 2 &&
+          backA.got?.changes?.length === 0,
+        `${backA.secs} s ${short(backA.got || (await teamOn(a)))}`,
+      );
+      const backB = await until(async () => {
+        const t = await teamOn(b);
+        return t?.generation === 2 && t.in_team && t.number === 2 ? t : null;
+      }, 600);
+      record(
+        "B takes the key from the home's maker, joins the new home and is in the team again",
+        backB.ok &&
+          backB.got?.members?.length === 2 &&
+          backB.got?.app_id === movedA.got?.app_id,
+        `${backB.secs} s ${short(backB.got || (await teamOn(b)))}`,
+      );
 
       // A change that takes everyone: ending the group. A proposes and
       // signs; B signs in its own Vault, which completes and places it.
       if (backA.ok && backB.ok) {
-        const ending = await ag(a, { do: 'team-change', team, change: { act: 'end_team' } });
-        record('A proposes to end the group: it waits for B', ending.ok && ending.data?.placed === false, `${ending.why} ${short(ending.data)}`);
-        const seenB = await until(async () => { const t = await teamOn(b); return t?.changes?.find((c) => c.proposal === ending.data?.proposal) || null; }, 600);
-        record('B\'s Vault shows the change waiting, 1 of 2 signed, B still to sign', seenB.ok && seenB.got?.act === 'end_team' && seenB.got?.have === 1 && seenB.got?.needed === 2 && seenB.got?.could_sign?.includes(B.did), `${seenB.secs} s ${short(seenB.got)}`);
-        const signedB = seenB.ok ? await ag(b, { do: 'team-sign', team, proposal: ending.data.proposal }) : { ok: false, why: 'never arrived' };
-        record('B signs it, which completes it, and B\'s Vault places it in the history', signedB.ok && signedB.data?.placed === true, `${signedB.why} ${short(signedB.data)}`);
-        const endedA = await until(async () => { const t = await teamOn(a); return t?.ended && t.number === 3 ? t : null; }, 600);
-        record('both Vaults read that the group has ended', endedA.ok && (await teamOn(b))?.ended === true, `${endedA.secs} s ${short(endedA.got || await teamOn(a))}`);
+        const ending = await ag(a, {
+          do: "team-change",
+          team,
+          change: { act: "end_team" },
+        });
+        record(
+          "A proposes to end the group: it waits for B",
+          ending.ok && ending.data?.placed === false,
+          `${ending.why} ${short(ending.data)}`,
+        );
+        const seenB = await until(async () => {
+          const t = await teamOn(b);
+          return (
+            t?.changes?.find((c) => c.proposal === ending.data?.proposal) ||
+            null
+          );
+        }, 600);
+        record(
+          "B's Vault shows the change waiting, 1 of 2 signed, B still to sign",
+          seenB.ok &&
+            seenB.got?.act === "end_team" &&
+            seenB.got?.have === 1 &&
+            seenB.got?.needed === 2 &&
+            seenB.got?.could_sign?.includes(B.did),
+          `${seenB.secs} s ${short(seenB.got)}`,
+        );
+        const signedB = seenB.ok
+          ? await ag(b, {
+              do: "team-sign",
+              team,
+              proposal: ending.data.proposal,
+            })
+          : { ok: false, why: "never arrived" };
+        record(
+          "B signs it, which completes it, and B's Vault places it in the history",
+          signedB.ok && signedB.data?.placed === true,
+          `${signedB.why} ${short(signedB.data)}`,
+        );
+        const endedA = await until(async () => {
+          const t = await teamOn(a);
+          return t?.ended && t.number === 3 ? t : null;
+        }, 600);
+        record(
+          "both Vaults read that the group has ended",
+          endedA.ok && (await teamOn(b))?.ended === true,
+          `${endedA.secs} s ${short(endedA.got || (await teamOn(a)))}`,
+        );
       }
     }
   }
 
   // Back on the free plan, A has used its two as well.
-  const freeA = await setPlan(A, 'free');
+  const freeA = await setPlan(A, "free");
   await setUsed(A, limit);
   const qa2 = await quota(a);
-  record('A is back on the free plan', freeA.status === 200 && qa2?.tier === 'free' && qa2?.limit === limit, `${freeA.status} ${short(qa2)}`);
-  const noSign = await send(a, B, 'One nobody can sign');
-  record('A, out of signatures, is told so when it tries to sign and send', qa2?.used === limit && !noSign.key && /used this month's signatures/i.test(short(noSign.problems)), `${short(qa2)} ${short(noSign.problems)}`);
-  const noCover = await send(a, B, 'One with no cover', false);
+  record(
+    "A is back on the free plan",
+    freeA.status === 200 && qa2?.tier === "free" && qa2?.limit === limit,
+    `${freeA.status} ${short(qa2)}`,
+  );
+  const noSign = await send(a, B, "One nobody can sign");
+  record(
+    "A, out of signatures, is told so when it tries to sign and send",
+    qa2?.used === limit &&
+      !noSign.key &&
+      /used this month's signatures/i.test(short(noSign.problems)),
+    `${short(qa2)} ${short(noSign.problems)}`,
+  );
+  const noCover = await send(a, B, "One with no cover", false);
   const none = (await open(a, noCover.key))?.kept?.cover;
-  record('A can still send it without signing, and it carries no cover', !!noCover.key && none == null, `${short(noCover)} ${short(none)}`);
+  record(
+    "A can still send it without signing, and it carries no cover",
+    !!noCover.key && none == null,
+    `${short(noCover)} ${short(none)}`,
+  );
   const gotNoCover = await until(async () => rowOf(b, noCover.key));
-  const refused = gotNoCover.ok ? await ag(b, { do: 'act', key: noCover.key, act: 'sign' }) : { ok: false, why: 'never arrived' };
-  record('B, out of signatures with no cover, cannot sign and is told why', !refused.ok && /used this month's signatures/i.test(refused.why), refused.why);
+  const refused = gotNoCover.ok
+    ? await ag(b, { do: "act", key: noCover.key, act: "sign" })
+    : { ok: false, why: "never arrived" };
+  record(
+    "B, out of signatures with no cover, cannot sign and is told why",
+    !refused.ok && /used this month's signatures/i.test(refused.why),
+    refused.why,
+  );
   const end = [await quota(a), await quota(b)];
-  record('a refused signature counts nothing', end[0]?.used === limit && end[1]?.used === limit, short(end));
+  record(
+    "a refused signature counts nothing",
+    end[0]?.used === limit && end[1]?.used === limit,
+    short(end),
+  );
 }
 
 // ── Signing v1.7 with two devices (--phase=v17-devices) ──────────────────
@@ -3371,104 +8497,340 @@ async function runAgreementLeg() {
 // whichever of the two networks it was written on and whichever each
 // device writes on at that moment.
 async function signingMoveDevicesLeg() {
-  console.log('\n── Signing v1.7: two devices of one identity, moving at different times');
+  console.log(
+    "\n── Signing v1.7: two devices of one identity, moving at different times",
+  );
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) throw new Error('--phase=v17-devices needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances started with VAULT_TEST_HOLD_V17=1)');
-  let testKey = process.env.VAULT_MATRIX_TEST_KEY || '';
-  if (!testKey) { try { testKey = (await import('node:fs')).readFileSync(`${process.env.HOME}/.config/flowsta/staging-test-key`, 'utf8').trim(); } catch { /* none */ } }
-  if (!testKey) { record('the staging test key is on this machine', false); return; }
-  const op = async (port, body) => (await vaultFetch(port, '/dev/devices', { method: 'POST', body })).data || {};
+  if (!a || !b)
+    throw new Error(
+      "--phase=v17-devices needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances started with VAULT_TEST_HOLD_V17=1)",
+    );
+  let testKey = process.env.VAULT_MATRIX_TEST_KEY || "";
+  if (!testKey) {
+    try {
+      testKey = (await import("node:fs"))
+        .readFileSync(
+          `${process.env.HOME}/.config/flowsta/staging-test-key`,
+          "utf8",
+        )
+        .trim();
+    } catch {
+      /* none */
+    }
+  }
+  if (!testKey) {
+    record("the staging test key is on this machine", false);
+    return;
+  }
+  const op = async (port, body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const until = async (fn, secs, every = 5000) => { const end = Date.now() + secs * 1000; while (Date.now() < end) { try { if (await fn()) return true; } catch { /* not yet */ } await sleep(every); } return false; };
+  const until = async (fn, secs, every = 5000) => {
+    const end = Date.now() + secs * 1000;
+    while (Date.now() < end) {
+      try {
+        if (await fn()) return true;
+      } catch {
+        /* not yet */
+      }
+      await sleep(every);
+    }
+    return false;
+  };
   const signOn = async (port, fileHash) => {
-    const sub = await vaultFetch(port, '/sign-document', { method: 'POST', body: { ...signBody(fileHash), job: true } });
-    if (sub.status !== 200 || !sub.data?.job_id) return { stage: 'failed', error: `${sub.status} ${JSON.stringify(sub.data)}` };
+    const sub = await vaultFetch(port, "/sign-document", {
+      method: "POST",
+      body: { ...signBody(fileHash), job: true },
+    });
+    if (sub.status !== 200 || !sub.data?.job_id)
+      return {
+        stage: "failed",
+        error: `${sub.status} ${JSON.stringify(sub.data)}`,
+      };
     let last = {};
-    await until(async () => { last = (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {}; return last.stage === 'done' || last.stage === 'failed'; }, 360, 2000);
+    await until(
+      async () => {
+        last =
+          (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {};
+        return last.stage === "done" || last.stage === "failed";
+      },
+      360,
+      2000,
+    );
     return last;
   };
-  const sigsOn = async (port) => ((await vaultFetch(port, '/signatures')).data?.signatures) || [];
-  const lines = async (port) => op(port, { op: 'signing-lines' });
+  const sigsOn = async (port) =>
+    (await vaultFetch(port, "/signatures")).data?.signatures || [];
+  const lines = async (port) => op(port, { op: "signing-lines" });
   // How many rows each device lists for each file: 1 everywhere is the rule.
-  const counts = async (port, hashes) => { const list = await sigsOn(port); return hashes.map((h) => list.filter((x) => x.file_hash === h).length); };
-  const once = async (port, hashes) => (await counts(port, hashes)).every((n) => n === 1);
-  const both = async (hashes) => `A ${JSON.stringify(await counts(a, hashes))} B ${JSON.stringify(await counts(b, hashes))}`;
+  const counts = async (port, hashes) => {
+    const list = await sigsOn(port);
+    return hashes.map((h) => list.filter((x) => x.file_hash === h).length);
+  };
+  const once = async (port, hashes) =>
+    (await counts(port, hashes)).every((n) => n === 1);
+  const both = async (hashes) =>
+    `A ${JSON.stringify(await counts(a, hashes))} B ${JSON.stringify(await counts(b, hashes))}`;
   // Stays true for a while: a copy arriving late must not add a row.
   const steady = async (hashes, secs) => {
     const end = Date.now() + secs * 1000;
     while (Date.now() < end) {
-      for (const [name, port] of [['A', a], ['B', b]]) { const c = await counts(port, hashes); if (!c.every((n) => n === 1)) return { ok: false, detail: `${name} ${JSON.stringify(c)} after ${Math.round(secs - (end - Date.now()) / 1000)} s` }; }
+      for (const [name, port] of [
+        ["A", a],
+        ["B", b],
+      ]) {
+        const c = await counts(port, hashes);
+        if (!c.every((n) => n === 1))
+          return {
+            ok: false,
+            detail: `${name} ${JSON.stringify(c)} after ${Math.round(secs - (end - Date.now()) / 1000)} s`,
+          };
+      }
       await sleep(20_000);
     }
     return { ok: true, detail: `${secs} s` };
   };
 
   for (const port of [a, b]) {
-    const st = await vaultFetch(port, '/status');
-    if (st.data?.initialized !== false) { record(`v1.7 devices leg skipped - the instance on ${port} already holds an identity`, false); return; }
+    const st = await vaultFetch(port, "/status");
+    if (st.data?.initialized !== false) {
+      record(
+        `v1.7 devices leg skipped - the instance on ${port} already holds an identity`,
+        false,
+      );
+      return;
+    }
   }
-  const [pwA, pwB] = [`Matrix-v17-a-${randomHash().slice(0, 10)}!`, `Matrix-v17-b-${randomHash().slice(0, 10)}!`];
-  const [h1, h2, h3, h4, h5] = [randomHash(), randomHash(), randomHash(), randomHash(), randomHash()];
+  const [pwA, pwB] = [
+    `Matrix-v17-a-${randomHash().slice(0, 10)}!`,
+    `Matrix-v17-b-${randomHash().slice(0, 10)}!`,
+  ];
+  const [h1, h2, h3, h4, h5] = [
+    randomHash(),
+    randomHash(),
+    randomHash(),
+    randomHash(),
+    randomHash(),
+  ];
 
   // 1. One identity on two devices, both writing on v1.6.
-  const created = await vaultFetch(a, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwA, email: `matrix-v17-${Date.now()}@example.com`, display_name: 'Matrix v17' } });
-  record('A: identity created', created.status === 200 && !!created.data?.phrase, `${created.status} ${created.data?.description || ''}`);
+  const created = await vaultFetch(a, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: pwA,
+      email: `matrix-v17-${Date.now()}@example.com`,
+      display_name: "Matrix v17",
+    },
+  });
+  record(
+    "A: identity created",
+    created.status === 200 && !!created.data?.phrase,
+    `${created.status} ${created.data?.description || ""}`,
+  );
   if (created.status !== 200) return;
-  record('A: conductor and cells ready', (await waitConductorReady(a, 240)) && (await waitCellsReady(a, 300)) >= 0);
-  const stA = await op(a, { op: 'status' });
-  const code = (await op(b, { op: 'pair-begin', password: pwB })).code;
-  const claim = await op(a, { op: 'pair-claim', code: code || '' });
-  record('B: asks to join with a code and A names it', !!claim.intro?.install_id, JSON.stringify(claim).slice(0, 200));
-  record('A: approves', (await op(a, { op: 'pair-approve' })).approved === true);
-  record('B: holds the identity, its conductor ready', (await until(async () => (await op(b, { op: 'status' })).unlocked === true, 90)) && (await until(async () => (await op(b, { op: 'status' })).conductor?.status === 'ready', 240)));
-  const stB = await op(b, { op: 'status' });
-  record('B: the same identity, a conductor key of its own', stB.agent_pub_key === stA.agent_pub_key && stB.own_conductor_key === true, JSON.stringify({ a: stA.agent_pub_key, b: stB.agent_pub_key, own: stB.own_conductor_key }));
+  record(
+    "A: conductor and cells ready",
+    (await waitConductorReady(a, 240)) && (await waitCellsReady(a, 300)) >= 0,
+  );
+  const stA = await op(a, { op: "status" });
+  const code = (await op(b, { op: "pair-begin", password: pwB })).code;
+  const claim = await op(a, { op: "pair-claim", code: code || "" });
+  record(
+    "B: asks to join with a code and A names it",
+    !!claim.intro?.install_id,
+    JSON.stringify(claim).slice(0, 200),
+  );
+  record(
+    "A: approves",
+    (await op(a, { op: "pair-approve" })).approved === true,
+  );
+  record(
+    "B: holds the identity, its conductor ready",
+    (await until(
+      async () => (await op(b, { op: "status" })).unlocked === true,
+      90,
+    )) &&
+      (await until(
+        async () =>
+          (await op(b, { op: "status" })).conductor?.status === "ready",
+        240,
+      )),
+  );
+  const stB = await op(b, { op: "status" });
+  record(
+    "B: the same identity, a conductor key of its own",
+    stB.agent_pub_key === stA.agent_pub_key && stB.own_conductor_key === true,
+    JSON.stringify({
+      a: stA.agent_pub_key,
+      b: stB.agent_pub_key,
+      own: stB.own_conductor_key,
+    }),
+  );
   // A current build goes straight to v1.7 from whichever DNA it writes on;
   // the pass to v1.6 runs only when a test asks. Asked here, so the leg
   // covers the move from v1.6, the DNA every Vault 1.8 writes on.
-  const onV16 = await until(async () => (await op(a, { op: 'v16-release' })).switched === true && (await op(b, { op: 'v16-release' })).switched === true, 900, 10_000);
+  const onV16 = await until(
+    async () =>
+      (await op(a, { op: "v16-release" })).switched === true &&
+      (await op(b, { op: "v16-release" })).switched === true,
+    900,
+    10_000,
+  );
   const [la, lb] = [await lines(a), await lines(b)];
-  record('both write on signing v1.6, and the move to v1.7 is held', onV16 && la.writes_on === '1.6' && lb.writes_on === '1.6', JSON.stringify({ a: la, b: lb }));
-  if (la.v17 || lb.v17) { record('the instances were started with VAULT_TEST_HOLD_V17=1', false, 'a device already writes on v1.7'); return; }
+  record(
+    "both write on signing v1.6, and the move to v1.7 is held",
+    onV16 && la.writes_on === "1.6" && lb.writes_on === "1.6",
+    JSON.stringify({ a: la, b: lb }),
+  );
+  if (la.v17 || lb.v17) {
+    record(
+      "the instances were started with VAULT_TEST_HOLD_V17=1",
+      false,
+      "a device already writes on v1.7",
+    );
+    return;
+  }
 
   // 2. Each signs on v1.6; each lists both.
   const s1 = await signOn(a, h1);
   const s2 = await signOn(b, h2);
-  record('A and B each sign a file on v1.6', s1.stage === 'done' && s2.stage === 'done', `${JSON.stringify(s1).slice(0, 160)} ${JSON.stringify(s2).slice(0, 160)}`);
-  record('each lists both signatures once', await until(async () => (await once(a, [h1, h2])) && (await once(b, [h1, h2])), 600), await both([h1, h2]));
+  record(
+    "A and B each sign a file on v1.6",
+    s1.stage === "done" && s2.stage === "done",
+    `${JSON.stringify(s1).slice(0, 160)} ${JSON.stringify(s2).slice(0, 160)}`,
+  );
+  record(
+    "each lists both signatures once",
+    await until(
+      async () => (await once(a, [h1, h2])) && (await once(b, [h1, h2])),
+      600,
+    ),
+    await both([h1, h2]),
+  );
 
   // 3. A moves. B has not.
   const t3 = Date.now();
-  record('A: let go, it carries what it wrote and its writes go to v1.7', await until(async () => (await op(a, { op: 'v17-release' })).switched === true, 900, 10_000), `${Math.round((Date.now() - t3) / 1000)} s ${JSON.stringify(await lines(a))}`);
-  record('B: still writes on v1.6', (await lines(b)).writes_on === '1.6', JSON.stringify(await lines(b)));
-  record('one moved, one not: each still lists both signatures once', await until(async () => (await once(a, [h1, h2])) && (await once(b, [h1, h2])), 600), await both([h1, h2]));
+  record(
+    "A: let go, it carries what it wrote and its writes go to v1.7",
+    await until(
+      async () => (await op(a, { op: "v17-release" })).switched === true,
+      900,
+      10_000,
+    ),
+    `${Math.round((Date.now() - t3) / 1000)} s ${JSON.stringify(await lines(a))}`,
+  );
+  record(
+    "B: still writes on v1.6",
+    (await lines(b)).writes_on === "1.6",
+    JSON.stringify(await lines(b)),
+  );
+  record(
+    "one moved, one not: each still lists both signatures once",
+    await until(
+      async () => (await once(a, [h1, h2])) && (await once(b, [h1, h2])),
+      600,
+    ),
+    await both([h1, h2]),
+  );
   const held3 = await steady([h1, h2], 180);
-  record('and it stays so while the copies spread (3 min)', held3.ok, held3.detail);
+  record(
+    "and it stays so while the copies spread (3 min)",
+    held3.ok,
+    held3.detail,
+  );
 
   // 4. New signatures on each side of the move. A paid plan for the month,
   // through the staging test door: the free plan's two are used.
-  const plan = await fetch(`${API}/api/v1/test/plan`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-flowsta-test-key': testKey }, body: JSON.stringify({ agent_pub_key: created.data?.agent_pub_key || stA.agent_pub_key, tier: 'premium' }) });
-  record('the test door puts the identity on a paid plan for the rest of the run', plan.status === 200, `${plan.status} ${JSON.stringify(await plan.json().catch(() => null))}`);
-  for (const port of [a, b]) await vaultFetch(port, '/dev/agreement', { method: 'POST', body: { do: 'quota' } });
+  const plan = await fetch(`${API}/api/v1/test/plan`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-flowsta-test-key": testKey,
+    },
+    body: JSON.stringify({
+      agent_pub_key: created.data?.agent_pub_key || stA.agent_pub_key,
+      tier: "premium",
+    }),
+  });
+  record(
+    "the test door puts the identity on a paid plan for the rest of the run",
+    plan.status === 200,
+    `${plan.status} ${JSON.stringify(await plan.json().catch(() => null))}`,
+  );
+  for (const port of [a, b])
+    await vaultFetch(port, "/dev/agreement", {
+      method: "POST",
+      body: { do: "quota" },
+    });
   const s3 = await signOn(a, h3);
-  record('A: signs a file on v1.7', s3.stage === 'done', JSON.stringify(s3).slice(0, 200));
+  record(
+    "A: signs a file on v1.7",
+    s3.stage === "done",
+    JSON.stringify(s3).slice(0, 200),
+  );
   const onA3 = (await sigsOn(a)).find((x) => x.file_hash === h3);
-  record('A: lists it as written on v1.7', /^flowsta_signing_v1_7/.test(String(onA3?.signing_app_id ?? '')), String(onA3?.signing_app_id));
-  record('B, still on v1.6, lists what A signed on v1.7, once', await until(async () => once(b, [h1, h2, h3]), 900), await both([h1, h2, h3]));
+  record(
+    "A: lists it as written on v1.7",
+    /^flowsta_signing_v1_7/.test(String(onA3?.signing_app_id ?? "")),
+    String(onA3?.signing_app_id),
+  );
+  record(
+    "B, still on v1.6, lists what A signed on v1.7, once",
+    await until(async () => once(b, [h1, h2, h3]), 900),
+    await both([h1, h2, h3]),
+  );
   const s4 = await signOn(b, h4);
-  record('B: signs a file on v1.6 after A moved', s4.stage === 'done', JSON.stringify(s4).slice(0, 200));
-  record('A, on v1.7, lists what B signed on v1.6, once', await until(async () => once(a, [h1, h2, h3, h4]), 900), await both([h1, h2, h3, h4]));
+  record(
+    "B: signs a file on v1.6 after A moved",
+    s4.stage === "done",
+    JSON.stringify(s4).slice(0, 200),
+  );
+  record(
+    "A, on v1.7, lists what B signed on v1.6, once",
+    await until(async () => once(a, [h1, h2, h3, h4]), 900),
+    await both([h1, h2, h3, h4]),
+  );
 
   // 5. B moves too.
   const t5 = Date.now();
-  record('B: let go, it carries what it wrote and its writes go to v1.7', await until(async () => (await op(b, { op: 'v17-release' })).switched === true, 900, 10_000), `${Math.round((Date.now() - t5) / 1000)} s ${JSON.stringify(await lines(b))}`);
-  record('both moved: each lists all four signatures once', await until(async () => (await once(a, [h1, h2, h3, h4])) && (await once(b, [h1, h2, h3, h4])), 900), await both([h1, h2, h3, h4]));
+  record(
+    "B: let go, it carries what it wrote and its writes go to v1.7",
+    await until(
+      async () => (await op(b, { op: "v17-release" })).switched === true,
+      900,
+      10_000,
+    ),
+    `${Math.round((Date.now() - t5) / 1000)} s ${JSON.stringify(await lines(b))}`,
+  );
+  record(
+    "both moved: each lists all four signatures once",
+    await until(
+      async () =>
+        (await once(a, [h1, h2, h3, h4])) && (await once(b, [h1, h2, h3, h4])),
+      900,
+    ),
+    await both([h1, h2, h3, h4]),
+  );
   const s5 = await signOn(b, h5);
-  record('B: signs a file on v1.7', s5.stage === 'done', JSON.stringify(s5).slice(0, 200));
-  record('A lists it once', await until(async () => once(a, [h1, h2, h3, h4, h5]), 900), await both([h1, h2, h3, h4, h5]));
+  record(
+    "B: signs a file on v1.7",
+    s5.stage === "done",
+    JSON.stringify(s5).slice(0, 200),
+  );
+  record(
+    "A lists it once",
+    await until(async () => once(a, [h1, h2, h3, h4, h5]), 900),
+    await both([h1, h2, h3, h4, h5]),
+  );
   const held5 = await steady([h1, h2, h3, h4, h5], 180);
-  record('and every signature stays listed once on both (3 min)', held5.ok, held5.detail);
+  record(
+    "and every signature stays listed once on both (3 min)",
+    held5.ok,
+    held5.detail,
+  );
 }
 
 // ── Restart leg (--phase=restart) ────────────────────────────────────────
@@ -3478,67 +8840,176 @@ async function signingMoveDevicesLeg() {
 // conductor start has a new network address, and the old one stays in the
 // other device's list for a while. VAULT_MATRIX_RESTART_ROUNDS (5).
 async function restartLeg() {
-  console.log('\n── Restart leg (a synced device restarts, then a record crosses, timed)');
+  console.log(
+    "\n── Restart leg (a synced device restarts, then a record crosses, timed)",
+  );
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) { record('restart leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT to two FRESH test instances', true); return; }
+  if (!a || !b) {
+    record(
+      "restart leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT to two FRESH test instances",
+      true,
+    );
+    return;
+  }
   const ROUNDS = Number(process.env.VAULT_MATRIX_RESTART_ROUNDS || 5);
   const LIMIT = Number(process.env.VAULT_MATRIX_RESTART_LIMIT || 600);
-  const op = async (port, body) => (await vaultFetch(port, '/dev/devices', { method: 'POST', body })).data || {};
+  const op = async (port, body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const timeTo = async (fn, secs, since) => {
     const deadline = since + secs * 1000;
-    while (Date.now() < deadline) { if (await fn().catch(() => false)) return Math.round((Date.now() - since) / 100) / 10; await sleep(1000); }
+    while (Date.now() < deadline) {
+      if (await fn().catch(() => false))
+        return Math.round((Date.now() - since) / 100) / 10;
+      await sleep(1000);
+    }
     return null;
   };
-  const until = async (fn, secs) => (await timeTo(fn, secs, Date.now())) !== null;
-  const has = async (port, text) => ((await op(port, { op: 'notes' })).notes || []).some((n) => n.text === text);
-  const setupOf = async (port) => (await vaultFetch(port, '/dev/status')).data?.setup || {};
+  const until = async (fn, secs) =>
+    (await timeTo(fn, secs, Date.now())) !== null;
+  const has = async (port, text) =>
+    ((await op(port, { op: "notes" })).notes || []).some(
+      (n) => n.text === text,
+    );
+  const setupOf = async (port) =>
+    (await vaultFetch(port, "/dev/status")).data?.setup || {};
   const password = `Matrix-restart-${randomHash().slice(0, 10)}!`;
 
-  const created = await vaultFetch(a, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, email: `matrix-restart-${Date.now()}@example.com`, display_name: 'Matrix Restart' } });
-  record('A: identity created', created.status === 200 && !!created.data?.phrase, `${created.status} ${created.data?.description || ''}`);
+  const created = await vaultFetch(a, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password,
+      email: `matrix-restart-${Date.now()}@example.com`,
+      display_name: "Matrix Restart",
+    },
+  });
+  record(
+    "A: identity created",
+    created.status === 200 && !!created.data?.phrase,
+    `${created.status} ${created.data?.description || ""}`,
+  );
   if (created.status !== 200) return;
-  record('A: its records answer', await until(async () => Array.isArray((await op(a, { op: 'list' })).devices), 240));
-  await op(a, { op: 'write', text: 'restart: before B' });
-  await op(a, { op: 'round' });
-  const restored = await vaultFetch(b, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, phrase: created.data.phrase, restore: true } });
-  record('B: restores the identity from the phrase', restored.status === 200 && restored.data?.restored === true, `${restored.status} ${restored.data?.description || ''}`);
-  record("B: A's record arrives and its setup closes", await until(async () => (await has(b, 'restart: before B')) && (await setupOf(b)).pending === false, 600));
+  record(
+    "A: its records answer",
+    await until(
+      async () => Array.isArray((await op(a, { op: "list" })).devices),
+      240,
+    ),
+  );
+  await op(a, { op: "write", text: "restart: before B" });
+  await op(a, { op: "round" });
+  const restored = await vaultFetch(b, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password,
+      phrase: created.data.phrase,
+      restore: true,
+    },
+  });
+  record(
+    "B: restores the identity from the phrase",
+    restored.status === 200 && restored.data?.restored === true,
+    `${restored.status} ${restored.data?.description || ""}`,
+  );
+  record(
+    "B: A's record arrives and its setup closes",
+    await until(
+      async () =>
+        (await has(b, "restart: before B")) &&
+        (await setupOf(b)).pending === false,
+      600,
+    ),
+  );
   // Both directions work before any restart: the base to compare with.
   const base = Date.now();
-  await op(a, { op: 'write', text: 'restart: base A to B' });
-  const baseAB = await timeTo(() => has(b, 'restart: base A to B'), LIMIT, base);
+  await op(a, { op: "write", text: "restart: base A to B" });
+  const baseAB = await timeTo(
+    () => has(b, "restart: base A to B"),
+    LIMIT,
+    base,
+  );
   const base2 = Date.now();
-  await op(b, { op: 'write', text: 'restart: base B to A' });
-  const baseBA = await timeTo(() => has(a, 'restart: base B to A'), LIMIT, base2);
-  console.log(`   no restart: A to B ${baseAB ?? 'never'} s, B to A ${baseBA ?? 'never'} s`);
-  record('before any restart a record crosses each way', baseAB !== null && baseBA !== null, `A to B ${baseAB} s, B to A ${baseBA} s`);
+  await op(b, { op: "write", text: "restart: base B to A" });
+  const baseBA = await timeTo(
+    () => has(a, "restart: base B to A"),
+    LIMIT,
+    base2,
+  );
+  console.log(
+    `   no restart: A to B ${baseAB ?? "never"} s, B to A ${baseBA ?? "never"} s`,
+  );
+  record(
+    "before any restart a record crosses each way",
+    baseAB !== null && baseBA !== null,
+    `A to B ${baseAB} s, B to A ${baseBA} s`,
+  );
 
   const times = [];
   for (let round = 1; round <= ROUNDS; round++) {
     // B stops everything and starts again, as a restart for an update does.
-    const locked = await vaultFetch(b, '/dev/lock', { method: 'POST', body: {} });
+    const locked = await vaultFetch(b, "/dev/lock", {
+      method: "POST",
+      body: {},
+    });
     await sleep(3000);
     const t0 = Date.now();
-    const unlocked = await vaultFetch(b, '/dev/unlock', { method: 'POST', body: {} });
-    if (locked.status !== 200 || unlocked.status !== 200) { record(`round ${round}: B restarts`, false, `${locked.status} ${unlocked.status}`); break; }
-    const ready = await timeTo(async () => (await op(b, { op: 'status' })).conductor?.status === 'ready', 300, t0);
+    const unlocked = await vaultFetch(b, "/dev/unlock", {
+      method: "POST",
+      body: {},
+    });
+    if (locked.status !== 200 || unlocked.status !== 200) {
+      record(
+        `round ${round}: B restarts`,
+        false,
+        `${locked.status} ${unlocked.status}`,
+      );
+      break;
+    }
+    const ready = await timeTo(
+      async () => (await op(b, { op: "status" })).conductor?.status === "ready",
+      300,
+      t0,
+    );
     // A record written on A the moment B's conductor is ready again.
     const tA = Date.now();
-    await op(a, { op: 'write', text: `restart ${round}: A to B` });
-    const toB = await timeTo(() => has(b, `restart ${round}: A to B`), LIMIT, tA);
+    await op(a, { op: "write", text: `restart ${round}: A to B` });
+    const toB = await timeTo(
+      () => has(b, `restart ${round}: A to B`),
+      LIMIT,
+      tA,
+    );
     // And one written on B.
     const tB = Date.now();
-    await op(b, { op: 'write', text: `restart ${round}: B to A` });
-    const toA = await timeTo(() => has(a, `restart ${round}: B to A`), LIMIT, tB);
+    await op(b, { op: "write", text: `restart ${round}: B to A` });
+    const toA = await timeTo(
+      () => has(a, `restart ${round}: B to A`),
+      LIMIT,
+      tB,
+    );
     times.push({ round, ready, toB, toA });
-    console.log(`   round ${round}: conductor ready ${ready ?? 'never'} s after the restart; then A to B ${toB ?? 'never'} s, B to A ${toA ?? 'never'} s`);
-    record(`round ${round}: after the restart a record crosses each way within ${LIMIT} s`, toB !== null && toA !== null, `ready ${ready} s, A to B ${toB} s, B to A ${toA} s`);
+    console.log(
+      `   round ${round}: conductor ready ${ready ?? "never"} s after the restart; then A to B ${toB ?? "never"} s, B to A ${toA ?? "never"} s`,
+    );
+    record(
+      `round ${round}: after the restart a record crosses each way within ${LIMIT} s`,
+      toB !== null && toA !== null,
+      `ready ${ready} s, A to B ${toB} s, B to A ${toA} s`,
+    );
   }
-  const sorted = (k) => times.map((t) => t[k]).filter((v) => v !== null).sort((x, y) => x - y);
-  const [ab, ba] = [sorted('toB'), sorted('toA')];
-  if (ab.length) console.log(`   A to B after a restart: fastest ${ab[0]} s, median ${ab[Math.floor(ab.length / 2)]} s, slowest ${ab[ab.length - 1]} s; B to A: fastest ${ba[0] ?? '-'} s, median ${ba[Math.floor(ba.length / 2)] ?? '-'} s, slowest ${ba[ba.length - 1] ?? '-'} s`);
+  const sorted = (k) =>
+    times
+      .map((t) => t[k])
+      .filter((v) => v !== null)
+      .sort((x, y) => x - y);
+  const [ab, ba] = [sorted("toB"), sorted("toA")];
+  if (ab.length)
+    console.log(
+      `   A to B after a restart: fastest ${ab[0]} s, median ${ab[Math.floor(ab.length / 2)]} s, slowest ${ab[ab.length - 1]} s; B to A: fastest ${ba[0] ?? "-"} s, median ${ba[Math.floor(ba.length / 2)] ?? "-"} s, slowest ${ba[ba.length - 1] ?? "-"} s`,
+    );
   console.log(`   TIMES ${JSON.stringify({ baseAB, baseBA, times })}`);
 }
 
@@ -3553,70 +9024,175 @@ async function restartLeg() {
 // VAULT_MATRIX_READD_STRICT=1 makes a round over the mark a failure.
 // VAULT_MATRIX_READD_ROUNDS (10).
 async function readdLeg() {
-  console.log('\n── Re-add leg (a device removed and added back by the phrase, timed)');
+  console.log(
+    "\n── Re-add leg (a device removed and added back by the phrase, timed)",
+  );
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  if (!a || !b) { record('re-add leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT to two FRESH test instances', true); return; }
+  if (!a || !b) {
+    record(
+      "re-add leg skipped - set VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT to two FRESH test instances",
+      true,
+    );
+    return;
+  }
   const ROUNDS = Number(process.env.VAULT_MATRIX_READD_ROUNDS || 10);
   const MARK = Number(process.env.VAULT_MATRIX_READD_MARK || 120);
   const LIMIT = Number(process.env.VAULT_MATRIX_READD_LIMIT || 600);
-  const STRICT = process.env.VAULT_MATRIX_READD_STRICT === '1';
+  const STRICT = process.env.VAULT_MATRIX_READD_STRICT === "1";
   const NOTES = 12;
-  const op = async (port, body) => (await vaultFetch(port, '/dev/devices', { method: 'POST', body })).data || {};
+  const op = async (port, body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // Seconds until `fn` is true, or null when `secs` ran out.
   const timeTo = async (fn, secs, since) => {
     const deadline = since + secs * 1000;
-    while (Date.now() < deadline) { if (await fn().catch(() => false)) return Math.round((Date.now() - since) / 100) / 10; await sleep(1000); }
+    while (Date.now() < deadline) {
+      if (await fn().catch(() => false))
+        return Math.round((Date.now() - since) / 100) / 10;
+      await sleep(1000);
+    }
     return null;
   };
-  const until = async (fn, secs) => (await timeTo(fn, secs, Date.now())) !== null;
-  const setupOf = async (port) => (await vaultFetch(port, '/dev/status')).data?.setup || {};
-  const notesOn = async (port) => ((await op(port, { op: 'notes' })).notes || []).filter((n) => /^readd note /.test(n.text || '')).length;
+  const until = async (fn, secs) =>
+    (await timeTo(fn, secs, Date.now())) !== null;
+  const setupOf = async (port) =>
+    (await vaultFetch(port, "/dev/status")).data?.setup || {};
+  const notesOn = async (port) =>
+    ((await op(port, { op: "notes" })).notes || []).filter((n) =>
+      /^readd note /.test(n.text || ""),
+    ).length;
   const pwA = `Matrix-readd-a-${randomHash().slice(0, 10)}!`;
   const pwB = `Matrix-readd-b-${randomHash().slice(0, 10)}!`;
 
-  const created = await vaultFetch(a, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: pwA, email: `matrix-readd-${Date.now()}@example.com`, display_name: 'Matrix Readd' } });
-  record('A: identity created', created.status === 200 && !!created.data?.phrase, `${created.status} ${created.data?.description || ''}`);
+  const created = await vaultFetch(a, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: pwA,
+      email: `matrix-readd-${Date.now()}@example.com`,
+      display_name: "Matrix Readd",
+    },
+  });
+  record(
+    "A: identity created",
+    created.status === 200 && !!created.data?.phrase,
+    `${created.status} ${created.data?.description || ""}`,
+  );
   if (created.status !== 200) return;
   const phrase = created.data.phrase;
-  record('A: its records answer', await until(async () => Array.isArray((await op(a, { op: 'list' })).devices), 240));
-  for (let i = 0; i < NOTES; i++) await op(a, { op: 'write', text: `readd note ${i}` });
-  record(`A: holds its ${NOTES} records`, (await notesOn(a)) === NOTES, `${await notesOn(a)}`);
-  await op(a, { op: 'round' });
+  record(
+    "A: its records answer",
+    await until(
+      async () => Array.isArray((await op(a, { op: "list" })).devices),
+      240,
+    ),
+  );
+  for (let i = 0; i < NOTES; i++)
+    await op(a, { op: "write", text: `readd note ${i}` });
+  record(
+    `A: holds its ${NOTES} records`,
+    (await notesOn(a)) === NOTES,
+    `${await notesOn(a)}`,
+  );
+  await op(a, { op: "round" });
 
   const times = [];
   for (let round = 1; round <= ROUNDS; round++) {
     if (round > 1) {
       // Remove B on A, then clear B's copy (it need not hear of the removal first).
-      const installB = (await op(b, { op: 'status' })).install_id;
-      const removed = await op(a, { op: 'remove', install_id: installB });
-      if (removed.removed !== true) { record(`round ${round}: A removes B`, false, JSON.stringify(removed)); break; }
-      await op(a, { op: 'round' });
+      const installB = (await op(b, { op: "status" })).install_id;
+      const removed = await op(a, { op: "remove", install_id: installB });
+      if (removed.removed !== true) {
+        record(`round ${round}: A removes B`, false, JSON.stringify(removed));
+        break;
+      }
+      await op(a, { op: "round" });
     }
-    if (round > 1 || (await vaultFetch(b, '/status')).data?.initialized !== false) {
-      const reset = await vaultFetch(b, '/dev/reset', { method: 'POST' });
-      if (reset.status !== 200) { record(`round ${round}: B's copy is removed`, false, `${reset.status}`); break; }
+    if (
+      round > 1 ||
+      (await vaultFetch(b, "/status")).data?.initialized !== false
+    ) {
+      const reset = await vaultFetch(b, "/dev/reset", { method: "POST" });
+      if (reset.status !== 200) {
+        record(`round ${round}: B's copy is removed`, false, `${reset.status}`);
+        break;
+      }
     }
     const t0 = Date.now();
-    const door = await vaultFetch(b, '/dev/devices', { method: 'POST', body: { op: 'phrase-door', phrase, password: pwB } });
-    if (door.status !== 200) { record(`round ${round}: the phrase adds B`, false, `${door.status} ${JSON.stringify(door.data).slice(0, 160)}`); break; }
+    const door = await vaultFetch(b, "/dev/devices", {
+      method: "POST",
+      body: { op: "phrase-door", phrase, password: pwB },
+    });
+    if (door.status !== 200) {
+      record(
+        `round ${round}: the phrase adds B`,
+        false,
+        `${door.status} ${JSON.stringify(door.data).slice(0, 160)}`,
+      );
+      break;
+    }
     const first = await timeTo(async () => (await notesOn(b)) > 0, 900, t0);
-    const all = first === null ? null : await timeTo(async () => (await notesOn(b)) === NOTES, 900, t0);
-    const closed = all === null ? null : await timeTo(async () => (await setupOf(b)).pending === false, 900, t0);
+    const all =
+      first === null
+        ? null
+        : await timeTo(async () => (await notesOn(b)) === NOTES, 900, t0);
+    const closed =
+      all === null
+        ? null
+        : await timeTo(
+            async () => (await setupOf(b)).pending === false,
+            900,
+            t0,
+          );
     times.push({ round, first, all, closed });
-    console.log(`   round ${round}: first record ${first ?? 'never'} s, every record ${all ?? 'never'} s, setup closed ${closed ?? 'never'} s`);
+    console.log(
+      `   round ${round}: first record ${first ?? "never"} s, every record ${all ?? "never"} s, setup closed ${closed ?? "never"} s`,
+    );
     const within = STRICT ? MARK : LIMIT;
-    record(`round ${round}: every record is back and setup closed within ${within} s of the phrase`, all !== null && closed !== null && all <= within && (STRICT || closed <= LIMIT), `first ${first} s, all ${all} s, setup closed ${closed} s`);
+    record(
+      `round ${round}: every record is back and setup closed within ${within} s of the phrase`,
+      all !== null &&
+        closed !== null &&
+        all <= within &&
+        (STRICT || closed <= LIMIT),
+      `first ${first} s, all ${all} s, setup closed ${closed} s`,
+    );
     // A sees B back before the next removal.
-    await until(async () => { await op(a, { op: 'round' }); const id = (await op(b, { op: 'status' })).install_id; return ((await op(a, { op: 'list' })).devices || []).some((d) => d.install_id === id && d.state !== 'removed'); }, 180);
+    await until(async () => {
+      await op(a, { op: "round" });
+      const id = (await op(b, { op: "status" })).install_id;
+      return ((await op(a, { op: "list" })).devices || []).some(
+        (d) => d.install_id === id && d.state !== "removed",
+      );
+    }, 180);
   }
-  const done = times.filter((t) => t.all !== null).map((t) => t.all).sort((x, y) => x - y);
-  const closes = times.filter((t) => t.closed !== null).map((t) => t.closed).sort((x, y) => x - y);
-  record(`all ${ROUNDS} rounds ran`, times.length === ROUNDS, `${times.length}`);
-  record('in every round the setup closed by itself', closes.length === times.length && times.length > 0, `${closes.length} of ${times.length}`);
-  console.log(`   inside the ${MARK} s mark: ${done.filter((t) => t <= MARK).length} of ${ROUNDS} rounds`);
-  if (done.length) console.log(`   every record: fastest ${done[0]} s, median ${done[Math.floor(done.length / 2)]} s, slowest ${done[done.length - 1]} s; setup closed: fastest ${closes[0] ?? '-'} s, slowest ${closes[closes.length - 1] ?? '-'} s`);
+  const done = times
+    .filter((t) => t.all !== null)
+    .map((t) => t.all)
+    .sort((x, y) => x - y);
+  const closes = times
+    .filter((t) => t.closed !== null)
+    .map((t) => t.closed)
+    .sort((x, y) => x - y);
+  record(
+    `all ${ROUNDS} rounds ran`,
+    times.length === ROUNDS,
+    `${times.length}`,
+  );
+  record(
+    "in every round the setup closed by itself",
+    closes.length === times.length && times.length > 0,
+    `${closes.length} of ${times.length}`,
+  );
+  console.log(
+    `   inside the ${MARK} s mark: ${done.filter((t) => t <= MARK).length} of ${ROUNDS} rounds`,
+  );
+  if (done.length)
+    console.log(
+      `   every record: fastest ${done[0]} s, median ${done[Math.floor(done.length / 2)]} s, slowest ${done[done.length - 1]} s; setup closed: fastest ${closes[0] ?? "-"} s, slowest ${closes[closes.length - 1] ?? "-"} s`,
+    );
   console.log(`   TIMES ${JSON.stringify(times)}`);
 }
 
@@ -3632,72 +9208,240 @@ async function readdLeg() {
 //   closes, B hears it as set up, and no round of C's runs long.
 async function makerOffLeg(phase) {
   console.log(`\n── Maker-off leg (${phase})`);
-  const fs = await import('node:fs');
+  const fs = await import("node:fs");
   const stateFile = process.env.VAULT_MATRIX_STATE;
-  if (!stateFile) { record('maker-off leg skipped - run it through scripts/matrix-maker-off.sh', true); return; }
-  const op = async (port, body) => (await vaultFetch(port, '/dev/devices', { method: 'POST', body })).data || {};
+  if (!stateFile) {
+    record(
+      "maker-off leg skipped - run it through scripts/matrix-maker-off.sh",
+      true,
+    );
+    return;
+  }
+  const op = async (port, body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (fn, secs) => {
     const deadline = Date.now() + secs * 1000;
-    while (Date.now() < deadline) { if (await fn().catch(() => false)) return true; await sleep(3000); }
+    while (Date.now() < deadline) {
+      if (await fn().catch(() => false)) return true;
+      await sleep(3000);
+    }
     return false;
   };
-  const setupOf = async (port) => (await vaultFetch(port, '/dev/status')).data?.setup || {};
-  const LABELS = ['one', 'two', 'three', 'four', 'five', 'six'];
-  const copiesFrom = async (port, install) => ((await op(port, { op: 'backups', client_id: 'matrix_app' })).held || []).filter((h) => h.from === install && LABELS.includes(h.label) && h.opens_as === `A backup ${h.label}`).length;
+  const setupOf = async (port) =>
+    (await vaultFetch(port, "/dev/status")).data?.setup || {};
+  const LABELS = ["one", "two", "three", "four", "five", "six"];
+  const copiesFrom = async (port, install) =>
+    (
+      (await op(port, { op: "backups", client_id: "matrix_app" })).held || []
+    ).filter(
+      (h) =>
+        h.from === install &&
+        LABELS.includes(h.label) &&
+        h.opens_as === `A backup ${h.label}`,
+    ).length;
 
-  if (phase === 'maker-off-before') {
+  if (phase === "maker-off-before") {
     const a = Number(process.env.VAULT_MATRIX_PORT || 0);
     const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
     const password = `Matrix-off-${randomHash().slice(0, 10)}!`;
-    const created = await vaultFetch(a, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, email: `matrix-maker-off-${Date.now()}@example.com`, display_name: 'Matrix Maker Off' } });
-    record('A: identity created', created.status === 200 && !!created.data?.phrase, `${created.status} ${created.data?.description || ''}`);
+    const created = await vaultFetch(a, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password,
+        email: `matrix-maker-off-${Date.now()}@example.com`,
+        display_name: "Matrix Maker Off",
+      },
+    });
+    record(
+      "A: identity created",
+      created.status === 200 && !!created.data?.phrase,
+      `${created.status} ${created.data?.description || ""}`,
+    );
     if (created.status !== 200) return;
-    record('A: its records answer', await until(async () => Array.isArray((await op(a, { op: 'list' })).devices), 240));
-    await op(a, { op: 'write', text: 'from A, the maker' });
-    await op(a, { op: 'connect', client_id: 'matrix_app', app_name: 'Matrix App' });
-    for (const label of LABELS) await op(a, { op: 'backup', client_id: 'matrix_app', label, text: `A backup ${label}` });
-    record('A: a round says what it holds', (await op(a, { op: 'round' })).round === 'done');
-    const installA = (await op(a, { op: 'status' })).install_id;
-    const restored = await vaultFetch(b, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, phrase: created.data.phrase, restore: true } });
-    record('B: restores the identity from the phrase', restored.status === 200 && restored.data?.restored === true, `${restored.status} ${restored.data?.description || ''}`);
-    record("B: A's record arrives", await until(async () => ((await op(b, { op: 'notes' })).notes || []).some((n) => n.text === 'from A, the maker'), 600));
-    record(`B: holds and opens a copy of each of A's ${LABELS.length} backups`, await until(async () => (await copiesFrom(b, installA)) === LABELS.length, 600), `${await copiesFrom(b, installA)} of ${LABELS.length}`);
-    record("B: its setup closes beside A", await until(async () => (await setupOf(b)).pending === false, 600), JSON.stringify(await setupOf(b)));
-    const installB = (await op(b, { op: 'status' })).install_id;
-    fs.writeFileSync(stateFile, JSON.stringify({ phrase: created.data.phrase, password, installA, installB }), { mode: 0o600 });
+    record(
+      "A: its records answer",
+      await until(
+        async () => Array.isArray((await op(a, { op: "list" })).devices),
+        240,
+      ),
+    );
+    await op(a, { op: "write", text: "from A, the maker" });
+    await op(a, {
+      op: "connect",
+      client_id: "matrix_app",
+      app_name: "Matrix App",
+    });
+    for (const label of LABELS)
+      await op(a, {
+        op: "backup",
+        client_id: "matrix_app",
+        label,
+        text: `A backup ${label}`,
+      });
+    record(
+      "A: a round says what it holds",
+      (await op(a, { op: "round" })).round === "done",
+    );
+    const installA = (await op(a, { op: "status" })).install_id;
+    const restored = await vaultFetch(b, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password,
+        phrase: created.data.phrase,
+        restore: true,
+      },
+    });
+    record(
+      "B: restores the identity from the phrase",
+      restored.status === 200 && restored.data?.restored === true,
+      `${restored.status} ${restored.data?.description || ""}`,
+    );
+    record(
+      "B: A's record arrives",
+      await until(
+        async () =>
+          ((await op(b, { op: "notes" })).notes || []).some(
+            (n) => n.text === "from A, the maker",
+          ),
+        600,
+      ),
+    );
+    record(
+      `B: holds and opens a copy of each of A's ${LABELS.length} backups`,
+      await until(
+        async () => (await copiesFrom(b, installA)) === LABELS.length,
+        600,
+      ),
+      `${await copiesFrom(b, installA)} of ${LABELS.length}`,
+    );
+    record(
+      "B: its setup closes beside A",
+      await until(async () => (await setupOf(b)).pending === false, 600),
+      JSON.stringify(await setupOf(b)),
+    );
+    const installB = (await op(b, { op: "status" })).install_id;
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify({
+        phrase: created.data.phrase,
+        password,
+        installA,
+        installB,
+      }),
+      { mode: 0o600 },
+    );
     return;
   }
 
   // after: A is stopped. B is on; C is fresh.
   const b = Number(process.env.VAULT_MATRIX_PORT || 0);
   const c = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
-  const { phrase, password, installA } = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const { phrase, password, installA } = JSON.parse(
+    fs.readFileSync(stateFile, "utf8"),
+  );
   fs.rmSync(stateFile, { force: true });
   const t0 = Date.now();
   const took = () => `${Math.round((Date.now() - t0) / 1000)} s`;
-  const restored = await vaultFetch(c, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password, phrase, restore: true } });
-  record('C: restores the identity from the phrase, the maker of the backups off', restored.status === 200 && restored.data?.restored === true, `${restored.status} ${restored.data?.description || ''}`);
+  const restored = await vaultFetch(c, "/dev/setup-identity", {
+    method: "POST",
+    body: { api_url: API, password, phrase, restore: true },
+  });
+  record(
+    "C: restores the identity from the phrase, the maker of the backups off",
+    restored.status === 200 && restored.data?.restored === true,
+    `${restored.status} ${restored.data?.description || ""}`,
+  );
   if (restored.status !== 200) return;
-  record('C: being set up from the moment it joins', (await setupOf(c)).pending === true, JSON.stringify(await setupOf(c)));
-  record("C: the records arrive from B", await until(async () => ((await op(c, { op: 'notes' })).notes || []).some((n) => n.text === 'from A, the maker'), 600), took());
-  const installC = (await op(c, { op: 'status' })).install_id;
+  record(
+    "C: being set up from the moment it joins",
+    (await setupOf(c)).pending === true,
+    JSON.stringify(await setupOf(c)),
+  );
+  record(
+    "C: the records arrive from B",
+    await until(
+      async () =>
+        ((await op(c, { op: "notes" })).notes || []).some(
+          (n) => n.text === "from A, the maker",
+        ),
+      600,
+    ),
+    took(),
+  );
+  const installC = (await op(c, { op: "status" })).install_id;
   // The three things that did not happen on 11-19.
-  record('C: its setup closes with the maker off (it kept the notice up for good)', await until(async () => (await setupOf(c)).pending === false, 720), `${took()} ${JSON.stringify(await setupOf(c))}`);
-  const seenByB = async () => ((await op(b, { op: 'list' })).devices || []).find((d) => d.install_id === installC);
-  record('B: hears C and shows it as set up (it showed "Heard 20 min ago, Receiving")', await until(async () => { const d = await seenByB(); return !!d && d.state !== 'setting_up' && typeof d.heard_at === 'number' && Date.now() - d.heard_at < 5 * 60_000; }, 420), `${took()} ${JSON.stringify(await seenByB()).slice(0, 220)}`);
-  record(`C: gets each of A's ${LABELS.length} backups from B, which holds copies (it never got them)`, await until(async () => (await copiesFrom(c, installA)) === LABELS.length, 720), `${took()} ${await copiesFrom(c, installA)} of ${LABELS.length}`);
+  record(
+    "C: its setup closes with the maker off (it kept the notice up for good)",
+    await until(async () => (await setupOf(c)).pending === false, 720),
+    `${took()} ${JSON.stringify(await setupOf(c))}`,
+  );
+  const seenByB = async () =>
+    ((await op(b, { op: "list" })).devices || []).find(
+      (d) => d.install_id === installC,
+    );
+  record(
+    'B: hears C and shows it as set up (it showed "Heard 20 min ago, Receiving")',
+    await until(async () => {
+      const d = await seenByB();
+      return (
+        !!d &&
+        d.state !== "setting_up" &&
+        typeof d.heard_at === "number" &&
+        Date.now() - d.heard_at < 5 * 60_000
+      );
+    }, 420),
+    `${took()} ${JSON.stringify(await seenByB()).slice(0, 220)}`,
+  );
+  record(
+    `C: gets each of A's ${LABELS.length} backups from B, which holds copies (it never got them)`,
+    await until(
+      async () => (await copiesFrom(c, installA)) === LABELS.length,
+      720,
+    ),
+    `${took()} ${await copiesFrom(c, installA)} of ${LABELS.length}`,
+  );
   // No round of C's ran long behind a device that was off (the log names
   // every round over 30 s and what it spent the time on).
-  const logDir = process.env.VAULT_MATRIX_C_DIR || '';
-  const logs = ['xdg/com.flowsta.vault.staging/logs/Flowsta Vault (Staging).log', 'xdg/com.flowsta.vault/logs/Flowsta Vault.log'].map((f) => `${logDir}/${f}`).filter((f) => fs.existsSync(f));
-  const lines = logs.length ? fs.readFileSync(logs[0], 'utf8').split('\n') : [];
-  const slow = lines.filter((l) => /a slow (full|light) round \((\d+)s\)/.test(l)).map((l) => ({ secs: Number(/round \((\d+)s\)/.exec(l)[1]), line: l.slice(l.indexOf('[devices]')) }));
+  const logDir = process.env.VAULT_MATRIX_C_DIR || "";
+  const logs = [
+    "xdg/com.flowsta.vault.staging/logs/Flowsta Vault (Staging).log",
+    "xdg/com.flowsta.vault/logs/Flowsta Vault.log",
+  ]
+    .map((f) => `${logDir}/${f}`)
+    .filter((f) => fs.existsSync(f));
+  const lines = logs.length ? fs.readFileSync(logs[0], "utf8").split("\n") : [];
+  const slow = lines
+    .filter((l) => /a slow (full|light) round \((\d+)s\)/.test(l))
+    .map((l) => ({
+      secs: Number(/round \((\d+)s\)/.exec(l)[1]),
+      line: l.slice(l.indexOf("[devices]")),
+    }));
   const longest = slow.reduce((m, x) => Math.max(m, x.secs), 0);
-  record("C: its log is there to read", lines.length > 0, logs[0] || `none under ${logDir}`);
-  record('C: no round ran over two minutes (one ran for half an hour)', lines.length > 0 && longest <= 120, slow.length ? slow.map((x) => x.line).join(' | ').slice(0, 300) : 'no round over 30 s');
-  const asked = lines.filter((l) => /not fetched this time: the other device has not been heard/.test(l)).length;
-  console.log(`   C asked the device that was off ${asked} time(s) in ${took()}; its longest round ${longest || 'under 30'} s`);
+  record(
+    "C: its log is there to read",
+    lines.length > 0,
+    logs[0] || `none under ${logDir}`,
+  );
+  record(
+    "C: no round ran over two minutes (one ran for half an hour)",
+    lines.length > 0 && longest <= 120,
+    slow.length
+      ? slow
+          .map((x) => x.line)
+          .join(" | ")
+          .slice(0, 300)
+      : "no round over 30 s",
+  );
+  const asked = lines.filter((l) =>
+    /not fetched this time: the other device has not been heard/.test(l),
+  ).length;
+  console.log(
+    `   C asked the device that was off ${asked} time(s) in ${took()}; its longest round ${longest || "under 30"} s`,
+  );
 }
 
 // ── Hardening leg (--phase=hardening) ──────────────────────────────────
@@ -3709,403 +9453,1043 @@ async function makerOffLeg(phase) {
 // an app unlinking only its own link. Links are made with the harness
 // (`/dev/devices` connect), so no dialog is needed.
 async function hardeningLeg() {
-  const http = await import('node:http');
+  const http = await import("node:http");
   const port = Number(process.env.VAULT_MATRIX_PORT || 0);
-  if (!port) throw new Error('--phase=hardening needs VAULT_MATRIX_PORT');
+  if (!port) throw new Error("--phase=hardening needs VAULT_MATRIX_PORT");
   // A request with exactly the headers written here (fetch will not set Host).
-  const raw = (path, { method = 'GET', headers = {}, body } = {}) => new Promise((done, fail) => {
-    const payload = body === undefined ? undefined : JSON.stringify(body);
-    const req = http.request({ host: '127.0.0.1', port, path, method, headers: { ...(payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}), ...headers } }, (res) => {
-      let text = '';
-      res.on('data', (c) => (text += c));
-      res.on('end', () => { let data = null; try { data = JSON.parse(text); } catch {} done({ status: res.statusCode, data, headers: res.headers }); });
+  const raw = (path, { method = "GET", headers = {}, body } = {}) =>
+    new Promise((done, fail) => {
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          path,
+          method,
+          headers: {
+            ...(payload
+              ? {
+                  "content-type": "application/json",
+                  "content-length": Buffer.byteLength(payload),
+                }
+              : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          let text = "";
+          res.on("data", (c) => (text += c));
+          res.on("end", () => {
+            let data = null;
+            try {
+              data = JSON.parse(text);
+            } catch {}
+            done({ status: res.statusCode, data, headers: res.headers });
+          });
+        },
+      );
+      req.on("error", fail);
+      if (payload) req.write(payload);
+      req.end();
     });
-    req.on('error', fail);
-    if (payload) req.write(payload);
-    req.end();
-  });
   const here = { Host: `127.0.0.1:${port}` };
-  const from = (origin, extra = {}) => ({ ...here, ...(origin ? { Origin: origin } : {}), ...extra });
-  const op = async (body) => (await vaultFetch(port, '/dev/devices', { method: 'POST', body })).data || {};
+  const from = (origin, extra = {}) => ({
+    ...here,
+    ...(origin ? { Origin: origin } : {}),
+    ...extra,
+  });
+  const op = async (body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
   const until = async (fn, secs) => {
     const deadline = Date.now() + secs * 1000;
-    while (Date.now() < deadline) { if (await fn().catch(() => false)) return true; await sleep(2000); }
+    while (Date.now() < deadline) {
+      if (await fn().catch(() => false)) return true;
+      await sleep(2000);
+    }
     return false;
   };
 
-  const local = await raw('/status', { headers: here });
+  const local = await raw("/status", { headers: here });
   const me = local.data?.agent_pub_key;
-  record('hardening: the test Vault is unlocked with an identity', local.status === 200 && !!me, JSON.stringify(local.data).slice(0, 160));
+  record(
+    "hardening: the test Vault is unlocked with an identity",
+    local.status === 200 && !!me,
+    JSON.stringify(local.data).slice(0, 160),
+  );
   if (!me) return;
   const other = fakeAgentKey();
-  const STRANGER = 'https://stranger.example';
+  const STRANGER = "https://stranger.example";
 
   // 1. Where the request is addressed.
-  for (const host of [`example.org:${port}`, `127.0.0.1.example.org:${port}`, `192.168.1.20:${port}`]) {
-    const r = await raw('/status', { headers: { Host: host } });
-    record(`a request addressed to ${host} is refused`, r.status === 403 && r.data?.error === 'not_addressed_here', `${r.status} ${JSON.stringify(r.data)}`);
+  for (const host of [
+    `example.org:${port}`,
+    `127.0.0.1.example.org:${port}`,
+    `192.168.1.20:${port}`,
+  ]) {
+    const r = await raw("/status", { headers: { Host: host } });
+    record(
+      `a request addressed to ${host} is refused`,
+      r.status === 403 && r.data?.error === "not_addressed_here",
+      `${r.status} ${JSON.stringify(r.data)}`,
+    );
   }
-  record('localhost is this computer too', (await raw('/status', { headers: { Host: `localhost:${port}` } })).status === 200);
+  record(
+    "localhost is this computer too",
+    (await raw("/status", { headers: { Host: `localhost:${port}` } }))
+      .status === 200,
+  );
 
   // 2. A browser request with no Origin is a page, not a local program.
-  const page = await raw('/status', { headers: { ...here, 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'no-cors' } });
-  record('a page with no Origin is not shown the identity', page.status === 200 && !page.data?.agent_pub_key && !page.data?.active_identity && !page.headers['x-flowsta-vault-identity'], JSON.stringify(page.data).slice(0, 160));
-  const pagePost = await raw('/show', { method: 'POST', headers: { ...here, 'Sec-Fetch-Site': 'cross-site' }, body: {} });
-  record('a page with no Origin cannot post', pagePost.status === 403 && pagePost.data?.error === 'origin_required', `${pagePost.status} ${JSON.stringify(pagePost.data)}`);
+  const page = await raw("/status", {
+    headers: {
+      ...here,
+      "Sec-Fetch-Site": "cross-site",
+      "Sec-Fetch-Mode": "no-cors",
+    },
+  });
+  record(
+    "a page with no Origin is not shown the identity",
+    page.status === 200 &&
+      !page.data?.agent_pub_key &&
+      !page.data?.active_identity &&
+      !page.headers["x-flowsta-vault-identity"],
+    JSON.stringify(page.data).slice(0, 160),
+  );
+  const pagePost = await raw("/show", {
+    method: "POST",
+    headers: { ...here, "Sec-Fetch-Site": "cross-site" },
+    body: {},
+  });
+  record(
+    "a page with no Origin cannot post",
+    pagePost.status === 403 && pagePost.data?.error === "origin_required",
+    `${pagePost.status} ${JSON.stringify(pagePost.data)}`,
+  );
 
   // A link is found again by its origin: one asked for with none is refused before any dialog.
-  const noOriginLink = await raw('/link-identity', { method: 'POST', headers: here, body: { app_name: 'No origin', client_id: process.env.VAULT_MATRIX_APP_CLIENT_ID || 'flowsta_app_test', app_agent_pub_key: fakeAgentKey() } });
-  record('a link request with no origin is refused', noOriginLink.status === 403 && noOriginLink.data?.error === 'origin_required' && /Origin header/.test(noOriginLink.data?.description || ''), `${noOriginLink.status} ${JSON.stringify(noOriginLink.data)}`);
+  const noOriginLink = await raw("/link-identity", {
+    method: "POST",
+    headers: here,
+    body: {
+      app_name: "No origin",
+      client_id: process.env.VAULT_MATRIX_APP_CLIENT_ID || "flowsta_app_test",
+      app_agent_pub_key: fakeAgentKey(),
+    },
+  });
+  record(
+    "a link request with no origin is refused",
+    noOriginLink.status === 403 &&
+      noOriginLink.data?.error === "origin_required" &&
+      /Origin header/.test(noOriginLink.data?.description || ""),
+    `${noOriginLink.status} ${JSON.stringify(noOriginLink.data)}`,
+  );
 
   // 3. The identity, its header and the instance id, per caller.
-  record('a local program sees the identity and its header', local.headers['x-flowsta-vault-identity'] === me);
-  const stranger = await raw('/status', { headers: from(STRANGER) });
-  record('a site the person never approved sees neither', stranger.status === 200 && !stranger.data?.agent_pub_key && !stranger.headers['x-flowsta-vault-identity']);
+  record(
+    "a local program sees the identity and its header",
+    local.headers["x-flowsta-vault-identity"] === me,
+  );
+  const stranger = await raw("/status", { headers: from(STRANGER) });
+  record(
+    "a site the person never approved sees neither",
+    stranger.status === 200 &&
+      !stranger.data?.agent_pub_key &&
+      !stranger.headers["x-flowsta-vault-identity"],
+  );
   const idA = stranger.data?.instance_id;
-  const idA2 = (await raw('/status', { headers: from(STRANGER) })).data?.instance_id;
-  const idB = (await raw('/status', { headers: from('https://another.example') })).data?.instance_id;
-  record('each origin gets its own instance id, steady for that origin', !!idA && idA === idA2 && idA !== idB && idA !== local.data?.instance_id && idB !== local.data?.instance_id, `${idA} ${idB} ${local.data?.instance_id}`);
-  const portFile = (await vaultFetch(port, '/dev/status').catch(() => null))?.data || {};
-  record('a local program gets the id the second launch looks for', /^[0-9a-f]{16}$/.test(local.data?.instance_id || ''), JSON.stringify(portFile.instance_id ?? local.data?.instance_id));
-  await vaultFetch(port, '/dev/claim', { method: 'POST', body: { url: `flowsta://claim/v1?nonce=${'ab'.repeat(16)}` } });
-  const claimsStranger = (await raw('/status', { headers: from(STRANGER) })).data?.claims;
-  const claimsFlowsta = (await raw('/status', { headers: from(ORIGIN) })).data?.claims;
-  record('the sign-in nonces go to Flowsta sites and local programs only', Array.isArray(claimsStranger) && claimsStranger.length === 0 && (claimsFlowsta || []).includes('ab'.repeat(16)), `${JSON.stringify(claimsStranger)} ${JSON.stringify(claimsFlowsta)}`);
+  const idA2 = (await raw("/status", { headers: from(STRANGER) })).data
+    ?.instance_id;
+  const idB = (
+    await raw("/status", { headers: from("https://another.example") })
+  ).data?.instance_id;
+  record(
+    "each origin gets its own instance id, steady for that origin",
+    !!idA &&
+      idA === idA2 &&
+      idA !== idB &&
+      idA !== local.data?.instance_id &&
+      idB !== local.data?.instance_id,
+    `${idA} ${idB} ${local.data?.instance_id}`,
+  );
+  const portFile =
+    (await vaultFetch(port, "/dev/status").catch(() => null))?.data || {};
+  record(
+    "a local program gets the id the second launch looks for",
+    /^[0-9a-f]{16}$/.test(local.data?.instance_id || ""),
+    JSON.stringify(portFile.instance_id ?? local.data?.instance_id),
+  );
+  await vaultFetch(port, "/dev/claim", {
+    method: "POST",
+    body: { url: `flowsta://claim/v1?nonce=${"ab".repeat(16)}` },
+  });
+  const claimsStranger = (await raw("/status", { headers: from(STRANGER) }))
+    .data?.claims;
+  const claimsFlowsta = (await raw("/status", { headers: from(ORIGIN) })).data
+    ?.claims;
+  record(
+    "the sign-in nonces go to Flowsta sites and local programs only",
+    Array.isArray(claimsStranger) &&
+      claimsStranger.length === 0 &&
+      (claimsFlowsta || []).includes("ab".repeat(16)),
+    `${JSON.stringify(claimsStranger)} ${JSON.stringify(claimsFlowsta)}`,
+  );
 
   // 4. The identity check answers at once only for an entitled caller.
   const q = (key) => `/status?expected_identity=${encodeURIComponent(key)}`;
   const right = await raw(q(me), { headers: from(STRANGER) });
   const wrong = await raw(q(other), { headers: from(STRANGER) });
   const strip = (d) => JSON.stringify({ ...d, instance_id: undefined });
-  record('a site with no history cannot tell a right guess from a wrong one', right.status === 200 && wrong.status === 200 && strip(right.data) === strip(wrong.data), `${right.status} ${wrong.status}`);
-  const pageGuess = await raw(q(other), { headers: { ...here, 'Sec-Fetch-Site': 'cross-site' } });
-  record('nor can a page with no Origin', pageGuess.status === 200, `${pageGuess.status}`);
-  record('a Flowsta site is told at once', (await raw(q(other), { headers: from(ORIGIN) })).status === 409 && (await raw(q(me), { headers: from(ORIGIN) })).status === 200);
-  record('a local program is told at once', (await raw(q(other), { headers: here })).status === 409);
+  record(
+    "a site with no history cannot tell a right guess from a wrong one",
+    right.status === 200 &&
+      wrong.status === 200 &&
+      strip(right.data) === strip(wrong.data),
+    `${right.status} ${wrong.status}`,
+  );
+  const pageGuess = await raw(q(other), {
+    headers: { ...here, "Sec-Fetch-Site": "cross-site" },
+  });
+  record(
+    "nor can a page with no Origin",
+    pageGuess.status === 200,
+    `${pageGuess.status}`,
+  );
+  record(
+    "a Flowsta site is told at once",
+    (await raw(q(other), { headers: from(ORIGIN) })).status === 409 &&
+      (await raw(q(me), { headers: from(ORIGIN) })).status === 200,
+  );
+  record(
+    "a local program is told at once",
+    (await raw(q(other), { headers: here })).status === 409,
+  );
   // Node's built-in fetch marks every request `sec-fetch-mode: cors` and
   // sends no Origin: a local program all the same, on a GET and on a POST.
   const nodeGuess = await fetch(`http://127.0.0.1:${port}${q(other)}`);
-  const nodeStatus = await (await fetch(`http://127.0.0.1:${port}/status`)).json().catch(() => ({}));
-  const nodePost = await fetch(`http://127.0.0.1:${port}/backup/retrieve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_id: 'flowsta_app_' + '0'.repeat(64) }) });
+  const nodeStatus = await (await fetch(`http://127.0.0.1:${port}/status`))
+    .json()
+    .catch(() => ({}));
+  const nodePost = await fetch(`http://127.0.0.1:${port}/backup/retrieve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_id: "flowsta_app_" + "0".repeat(64) }),
+  });
   const nodePostBody = await nodePost.json().catch(() => ({}));
-  record("a Node program's fetch is a local program's", nodeGuess.status === 409 && !!nodeStatus.active_identity && nodePostBody.error !== 'origin_required', `${nodeGuess.status} ${JSON.stringify(nodeStatus).slice(0, 80)} ${nodePost.status} ${nodePostBody.error}`);
-  const LINKED = 'https://linked-matrix.example';
-  await op({ op: 'connect', client_id: 'matrix_linked', app_name: 'Matrix Linked', origin: LINKED, app_agent_pub_key: 'matrix-linked-key' });
+  record(
+    "a Node program's fetch is a local program's",
+    nodeGuess.status === 409 &&
+      !!nodeStatus.active_identity &&
+      nodePostBody.error !== "origin_required",
+    `${nodeGuess.status} ${JSON.stringify(nodeStatus).slice(0, 80)} ${nodePost.status} ${nodePostBody.error}`,
+  );
+  const LINKED = "https://linked-matrix.example";
+  await op({
+    op: "connect",
+    client_id: "matrix_linked",
+    app_name: "Matrix Linked",
+    origin: LINKED,
+    app_agent_pub_key: "matrix-linked-key",
+  });
   const linkedWrong = await raw(q(other), { headers: from(LINKED) });
-  record('an app linked under this identity is told at once', linkedWrong.status === 409 && linkedWrong.data?.error === 'identity_mismatch' && (await raw(q(me), { headers: from(LINKED) })).status === 200, `${linkedWrong.status}`);
-  const auth = (origin, key) => raw('/authenticate', { method: 'POST', headers: from(origin), body: { app_name: 'Matrix', reason: 'hardening', challenge: Buffer.from(`matrix-hardening:${crypto.randomBytes(8).toString('hex')}`, 'utf8').toString('base64'), expected_identity: key } });
+  record(
+    "an app linked under this identity is told at once",
+    linkedWrong.status === 409 &&
+      linkedWrong.data?.error === "identity_mismatch" &&
+      (await raw(q(me), { headers: from(LINKED) })).status === 200,
+    `${linkedWrong.status}`,
+  );
+  const auth = (origin, key) =>
+    raw("/authenticate", {
+      method: "POST",
+      headers: from(origin),
+      body: {
+        app_name: "Matrix",
+        reason: "hardening",
+        challenge: Buffer.from(
+          `matrix-hardening:${crypto.randomBytes(8).toString("hex")}`,
+          "utf8",
+        ).toString("base64"),
+        expected_identity: key,
+      },
+    });
   const deferred = await auth(STRANGER, other);
-  record('for a site with no history the check runs after consent, and still refuses', deferred.status === 409 && deferred.data?.error === 'identity_mismatch', `${deferred.status} ${JSON.stringify(deferred.data).slice(0, 120)}`);
+  record(
+    "for a site with no history the check runs after consent, and still refuses",
+    deferred.status === 409 && deferred.data?.error === "identity_mismatch",
+    `${deferred.status} ${JSON.stringify(deferred.data).slice(0, 120)}`,
+  );
   const deferredOk = await auth(STRANGER, me);
-  record('and passes for the right identity', deferredOk.status === 200 && !!deferredOk.data?.signature, `${deferredOk.status} ${JSON.stringify(deferredOk.data).slice(0, 120)}`);
+  record(
+    "and passes for the right identity",
+    deferredOk.status === 200 && !!deferredOk.data?.signature,
+    `${deferredOk.status} ${JSON.stringify(deferredOk.data).slice(0, 120)}`,
+  );
 
   // 5. /link-status answers for the caller's own link.
-  const ls = (origin, key) => raw(`/link-status?app_agent_pub_key=${encodeURIComponent(key)}`, { headers: from(origin) });
-  record('an app is told its own link', (await ls(LINKED, 'matrix-linked-key')).data?.linked === true);
-  record('another site asking about that key is told it is not linked', (await ls(STRANGER, 'matrix-linked-key')).data?.linked === false);
-  record('a local program may ask about any link', (await ls(null, 'matrix-linked-key')).data?.linked === true);
+  const ls = (origin, key) =>
+    raw(`/link-status?app_agent_pub_key=${encodeURIComponent(key)}`, {
+      headers: from(origin),
+    });
+  record(
+    "an app is told its own link",
+    (await ls(LINKED, "matrix-linked-key")).data?.linked === true,
+  );
+  record(
+    "another site asking about that key is told it is not linked",
+    (await ls(STRANGER, "matrix-linked-key")).data?.linked === false,
+  );
+  record(
+    "a local program may ask about any link",
+    (await ls(null, "matrix-linked-key")).data?.linked === true,
+  );
 
   // 6. Two apps on one origin: never "the first".
-  const SHELL = 'matrix-shell://localhost';
-  await op({ op: 'connect', client_id: 'matrix_first', app_name: 'Matrix First', origin: SHELL, app_agent_pub_key: 'matrix-first-key' });
-  const alone = await raw('/app-secret', { method: 'POST', headers: from(SHELL), body: { label: 'network' } });
-  record('one app on an origin is that app, as before', alone.status === 200 && /^[0-9a-f]{64}$/.test(alone.data?.secret_hex || ''), `${alone.status}`);
-  await op({ op: 'connect', client_id: 'matrix_second', app_name: 'Matrix Second', origin: SHELL, app_agent_pub_key: 'matrix-second-key' });
-  const secret = (body) => raw('/app-secret', { method: 'POST', headers: from(SHELL), body: { label: 'network', ...body } });
+  const SHELL = "matrix-shell://localhost";
+  await op({
+    op: "connect",
+    client_id: "matrix_first",
+    app_name: "Matrix First",
+    origin: SHELL,
+    app_agent_pub_key: "matrix-first-key",
+  });
+  const alone = await raw("/app-secret", {
+    method: "POST",
+    headers: from(SHELL),
+    body: { label: "network" },
+  });
+  record(
+    "one app on an origin is that app, as before",
+    alone.status === 200 && /^[0-9a-f]{64}$/.test(alone.data?.secret_hex || ""),
+    `${alone.status}`,
+  );
+  await op({
+    op: "connect",
+    client_id: "matrix_second",
+    app_name: "Matrix Second",
+    origin: SHELL,
+    app_agent_pub_key: "matrix-second-key",
+  });
+  const secret = (body) =>
+    raw("/app-secret", {
+      method: "POST",
+      headers: from(SHELL),
+      body: { label: "network", ...body },
+    });
   const unnamed = await secret({});
-  record('two apps on one origin: a request that does not say which gets no app\'s secret', unnamed.status === 403 && unnamed.data?.error === 'app_ambiguous', `${unnamed.status} ${JSON.stringify(unnamed.data)}`);
-  const s1 = await secret({ client_id: 'matrix_first' });
-  const s2 = await secret({ client_id: 'matrix_second' });
-  record('each gets its own when it says which it is', s1.status === 200 && s2.status === 200 && s1.data?.secret_hex === alone.data?.secret_hex && s2.data?.secret_hex !== s1.data?.secret_hex, `${s1.status} ${s2.status}`);
-  const list = await raw('/backup/list?client_id=matrix_second', { headers: from(SHELL) });
-  const listUnnamed = await raw('/backup/list', { headers: from(SHELL) });
-  record('the same on a GET', list.status === 200 && listUnnamed.status === 403 && listUnnamed.data?.error === 'app_ambiguous', `${list.status} ${listUnnamed.status}`);
-  const seesIdentity = await raw('/status', { headers: from(SHELL) });
-  record('both still see the identity they are linked under', seesIdentity.data?.agent_pub_key === me);
-  const wrote = await raw('/backup', { method: 'POST', headers: from(SHELL), body: { client_id: 'matrix_second', app_name: 'Matrix Second', label: 'hardening', data: { n: 2 } } });
-  const readBack = await raw('/backup/retrieve', { method: 'POST', headers: from(SHELL), body: { client_id: 'matrix_second', label: 'hardening' } });
-  const firstReads = await raw('/backup/retrieve', { method: 'POST', headers: from(SHELL), body: { client_id: 'matrix_first', label: 'hardening' } });
-  record('the second app writes and reads its own backup (it could not before), and it is not the first app\'s', wrote.status === 200 && readBack.status === 200 && firstReads.status === 404, `${wrote.status} ${readBack.status} ${firstReads.status}`);
+  record(
+    "two apps on one origin: a request that does not say which gets no app's secret",
+    unnamed.status === 403 && unnamed.data?.error === "app_ambiguous",
+    `${unnamed.status} ${JSON.stringify(unnamed.data)}`,
+  );
+  const s1 = await secret({ client_id: "matrix_first" });
+  const s2 = await secret({ client_id: "matrix_second" });
+  record(
+    "each gets its own when it says which it is",
+    s1.status === 200 &&
+      s2.status === 200 &&
+      s1.data?.secret_hex === alone.data?.secret_hex &&
+      s2.data?.secret_hex !== s1.data?.secret_hex,
+    `${s1.status} ${s2.status}`,
+  );
+  const list = await raw("/backup/list?client_id=matrix_second", {
+    headers: from(SHELL),
+  });
+  const listUnnamed = await raw("/backup/list", { headers: from(SHELL) });
+  record(
+    "the same on a GET",
+    list.status === 200 &&
+      listUnnamed.status === 403 &&
+      listUnnamed.data?.error === "app_ambiguous",
+    `${list.status} ${listUnnamed.status}`,
+  );
+  const seesIdentity = await raw("/status", { headers: from(SHELL) });
+  record(
+    "both still see the identity they are linked under",
+    seesIdentity.data?.agent_pub_key === me,
+  );
+  const wrote = await raw("/backup", {
+    method: "POST",
+    headers: from(SHELL),
+    body: {
+      client_id: "matrix_second",
+      app_name: "Matrix Second",
+      label: "hardening",
+      data: { n: 2 },
+    },
+  });
+  const readBack = await raw("/backup/retrieve", {
+    method: "POST",
+    headers: from(SHELL),
+    body: { client_id: "matrix_second", label: "hardening" },
+  });
+  const firstReads = await raw("/backup/retrieve", {
+    method: "POST",
+    headers: from(SHELL),
+    body: { client_id: "matrix_first", label: "hardening" },
+  });
+  record(
+    "the second app writes and reads its own backup (it could not before), and it is not the first app's",
+    wrote.status === 200 &&
+      readBack.status === 200 &&
+      firstReads.status === 404,
+    `${wrote.status} ${readBack.status} ${firstReads.status}`,
+  );
 
   // 7. The link token.
-  const TOKEN_ORIGIN = 'matrix-token://app';
-  await op({ op: 'connect', client_id: 'matrix_token', app_name: 'Matrix Token', origin: TOKEN_ORIGIN, app_agent_pub_key: 'matrix-token-key', give_link_token: 'matrix-token-value', require_its_token: true, give_email_grant: true });
-  const tok = (body) => raw('/app-secret', { method: 'POST', headers: from(TOKEN_ORIGIN), body: { label: 'network', ...body } });
+  const TOKEN_ORIGIN = "matrix-token://app";
+  await op({
+    op: "connect",
+    client_id: "matrix_token",
+    app_name: "Matrix Token",
+    origin: TOKEN_ORIGIN,
+    app_agent_pub_key: "matrix-token-key",
+    give_link_token: "matrix-token-value",
+    require_its_token: true,
+    give_email_grant: true,
+  });
+  const tok = (body) =>
+    raw("/app-secret", {
+      method: "POST",
+      headers: from(TOKEN_ORIGIN),
+      body: { label: "network", ...body },
+    });
   const none = await tok({});
-  record('a link that needs its token is not reachable without it', none.status === 403 && none.data?.error === 'link_token_required', `${none.status} ${JSON.stringify(none.data)}`);
-  const good = await tok({ link_token: 'matrix-token-value' });
-  record('with its token it is', good.status === 200 && !!good.data?.secret_hex, `${good.status}`);
-  const bad = await tok({ link_token: 'not-the-token' });
-  record('a token no link holds is refused', bad.status === 403 && bad.data?.error === 'invalid_link_token', `${bad.status} ${JSON.stringify(bad.data)}`);
-  const elsewhere = await raw('/app-secret', { method: 'POST', headers: from(SHELL), body: { label: 'network', link_token: 'matrix-token-value' } });
-  record('a token is good only from the origin its link was made from', elsewhere.status === 403 && elsewhere.data?.error === 'invalid_link_token', `${elsewhere.status}`);
-  const getTok = await raw('/backup/list?link_token=matrix-token-value', { headers: from(TOKEN_ORIGIN) });
-  record('a GET carries the token in the query', getTok.status === 200, `${getTok.status}`);
+  record(
+    "a link that needs its token is not reachable without it",
+    none.status === 403 && none.data?.error === "link_token_required",
+    `${none.status} ${JSON.stringify(none.data)}`,
+  );
+  const good = await tok({ link_token: "matrix-token-value" });
+  record(
+    "with its token it is",
+    good.status === 200 && !!good.data?.secret_hex,
+    `${good.status}`,
+  );
+  const bad = await tok({ link_token: "not-the-token" });
+  record(
+    "a token no link holds is refused",
+    bad.status === 403 && bad.data?.error === "invalid_link_token",
+    `${bad.status} ${JSON.stringify(bad.data)}`,
+  );
+  const elsewhere = await raw("/app-secret", {
+    method: "POST",
+    headers: from(SHELL),
+    body: { label: "network", link_token: "matrix-token-value" },
+  });
+  record(
+    "a token is good only from the origin its link was made from",
+    elsewhere.status === 403 && elsewhere.data?.error === "invalid_link_token",
+    `${elsewhere.status}`,
+  );
+  const getTok = await raw("/backup/list?link_token=matrix-token-value", {
+    headers: from(TOKEN_ORIGIN),
+  });
+  record(
+    "a GET carries the token in the query",
+    getTok.status === 200,
+    `${getTok.status}`,
+  );
 
   // 8. An app unlinks only its own link.
-  const revoke = (origin, body) => raw('/revoke-identity', { method: 'POST', headers: from(origin), body: { app_name: 'x', ...body } });
-  const connections = async () => (await op({ op: 'connections' })).connections || (await op({ op: 'connections' }));
+  const revoke = (origin, body) =>
+    raw("/revoke-identity", {
+      method: "POST",
+      headers: from(origin),
+      body: { app_name: "x", ...body },
+    });
+  const connections = async () =>
+    (await op({ op: "connections" })).connections ||
+    (await op({ op: "connections" }));
   const linkedNow = async (key) => (await ls(null, key)).data?.linked === true;
-  const lastLine = async () => { const d = (await vaultFetch(port, '/dev/status')).data || {}; return { kind: (d.activity || [])[0] || null, text: JSON.stringify(d.activity_last || null) }; };
+  const lastLine = async () => {
+    const d = (await vaultFetch(port, "/dev/status")).data || {};
+    return {
+      kind: (d.activity || [])[0] || null,
+      text: JSON.stringify(d.activity_last || null),
+    };
+  };
   const lineBefore = await lastLine();
-  const byStranger = await revoke(STRANGER, { app_agent_pub_key: 'matrix-first-key' });
-  record('another site cannot unlink an app', byStranger.data?.removed === false && (await linkedNow('matrix-first-key')), `${byStranger.status} ${JSON.stringify(byStranger.data)}`);
-  const byFlowsta = await revoke(ORIGIN, { app_agent_pub_key: 'matrix-first-key' });
-  record('nor can a Flowsta site', byFlowsta.data?.removed === false && (await linkedNow('matrix-first-key')), `${byFlowsta.status} ${JSON.stringify(byFlowsta.data)}`);
-  const noToken = await revoke(TOKEN_ORIGIN, { app_agent_pub_key: 'matrix-token-key' });
-  record('a link that needs its token is not dropped on its key alone', noToken.data?.removed === false && (await linkedNow('matrix-token-key')), JSON.stringify(noToken.data));
-  const sharedBefore = await op({ op: 'connections' });
-  record('an unlink that was refused leaves the email shared with the app', (sharedBefore.email_grants || []).includes('matrix_token') && 'matrix_token' in (sharedBefore.scopes || {}), JSON.stringify(sharedBefore.email_grants));
+  const byStranger = await revoke(STRANGER, {
+    app_agent_pub_key: "matrix-first-key",
+  });
+  record(
+    "another site cannot unlink an app",
+    byStranger.data?.removed === false && (await linkedNow("matrix-first-key")),
+    `${byStranger.status} ${JSON.stringify(byStranger.data)}`,
+  );
+  const byFlowsta = await revoke(ORIGIN, {
+    app_agent_pub_key: "matrix-first-key",
+  });
+  record(
+    "nor can a Flowsta site",
+    byFlowsta.data?.removed === false && (await linkedNow("matrix-first-key")),
+    `${byFlowsta.status} ${JSON.stringify(byFlowsta.data)}`,
+  );
+  const noToken = await revoke(TOKEN_ORIGIN, {
+    app_agent_pub_key: "matrix-token-key",
+  });
+  record(
+    "a link that needs its token is not dropped on its key alone",
+    noToken.data?.removed === false && (await linkedNow("matrix-token-key")),
+    JSON.stringify(noToken.data),
+  );
+  const sharedBefore = await op({ op: "connections" });
+  record(
+    "an unlink that was refused leaves the email shared with the app",
+    (sharedBefore.email_grants || []).includes("matrix_token") &&
+      "matrix_token" in (sharedBefore.scopes || {}),
+    JSON.stringify(sharedBefore.email_grants),
+  );
   const lineAfterRefusals = await lastLine();
-  record('an unlink that removed nothing writes no activity line', lineAfterRefusals.text === lineBefore.text, `${lineBefore.text.slice(0, 120)} | ${lineAfterRefusals.text.slice(0, 120)}`);
-  const withToken = await revoke(TOKEN_ORIGIN, { app_agent_pub_key: 'matrix-token-key', link_token: 'matrix-token-value' });
-  record('the app drops its own link with its token, and is told so', withToken.status === 200 && withToken.data?.removed === true && !(await linkedNow('matrix-token-key')), JSON.stringify(withToken.data));
+  record(
+    "an unlink that removed nothing writes no activity line",
+    lineAfterRefusals.text === lineBefore.text,
+    `${lineBefore.text.slice(0, 120)} | ${lineAfterRefusals.text.slice(0, 120)}`,
+  );
+  const withToken = await revoke(TOKEN_ORIGIN, {
+    app_agent_pub_key: "matrix-token-key",
+    link_token: "matrix-token-value",
+  });
+  record(
+    "the app drops its own link with its token, and is told so",
+    withToken.status === 200 &&
+      withToken.data?.removed === true &&
+      !(await linkedNow("matrix-token-key")),
+    JSON.stringify(withToken.data),
+  );
   // The person had shared their email with that app: the unlink ends it,
   // with the app's permissions, and a refused unlink ended neither.
-  const sharedAfter = await op({ op: 'connections' });
-  record('the email shared with an app stops with its own unlink, and its permissions go', Array.isArray(sharedAfter.email_grants) && !sharedAfter.email_grants.includes('matrix_token') && !('matrix_token' in (sharedAfter.scopes || {})), JSON.stringify({ grants: sharedAfter.email_grants, scopes: Object.keys(sharedAfter.scopes || {}) }));
+  const sharedAfter = await op({ op: "connections" });
+  record(
+    "the email shared with an app stops with its own unlink, and its permissions go",
+    Array.isArray(sharedAfter.email_grants) &&
+      !sharedAfter.email_grants.includes("matrix_token") &&
+      !("matrix_token" in (sharedAfter.scopes || {})),
+    JSON.stringify({
+      grants: sharedAfter.email_grants,
+      scopes: Object.keys(sharedAfter.scopes || {}),
+    }),
+  );
   const lineAfterUnlink = await lastLine();
-  record('the app\'s own unlink is the newest activity line, by the app\'s name', lineAfterUnlink.kind === 'app_unlinked' && /Matrix Token disconnected itself/.test(lineAfterUnlink.text), `${lineAfterUnlink.kind} ${lineAfterUnlink.text.slice(0, 160)}`);
-  const gone = await tok({ link_token: 'matrix-token-value' });
-  record('after that its token opens nothing', gone.status === 403, `${gone.status} ${JSON.stringify(gone.data)}`);
-  const ownOld = await revoke(SHELL, { app_agent_pub_key: 'matrix-second-key' });
-  record('an app on an older SDK drops its own link by its origin and key', ownOld.data?.removed === true && !(await linkedNow('matrix-second-key')) && (await linkedNow('matrix-first-key')), JSON.stringify(ownOld.data));
+  record(
+    "the app's own unlink is the newest activity line, by the app's name",
+    lineAfterUnlink.kind === "app_unlinked" &&
+      /Matrix Token disconnected itself/.test(lineAfterUnlink.text),
+    `${lineAfterUnlink.kind} ${lineAfterUnlink.text.slice(0, 160)}`,
+  );
+  const gone = await tok({ link_token: "matrix-token-value" });
+  record(
+    "after that its token opens nothing",
+    gone.status === 403,
+    `${gone.status} ${JSON.stringify(gone.data)}`,
+  );
+  const ownOld = await revoke(SHELL, {
+    app_agent_pub_key: "matrix-second-key",
+  });
+  record(
+    "an app on an older SDK drops its own link by its origin and key",
+    ownOld.data?.removed === true &&
+      !(await linkedNow("matrix-second-key")) &&
+      (await linkedNow("matrix-first-key")),
+    JSON.stringify(ownOld.data),
+  );
   const again = await secret({});
-  record('and the origin has one app again', again.status === 200 && again.data?.secret_hex === alone.data?.secret_hex, `${again.status}`);
+  record(
+    "and the origin has one app again",
+    again.status === 200 && again.data?.secret_hex === alone.data?.secret_hex,
+    `${again.status}`,
+  );
   void connections;
 
   // 9. A real link (auto-approved) hands out a token.
   const APP_CLIENT_ID = process.env.VAULT_MATRIX_APP_CLIENT_ID;
   if (APP_CLIENT_ID) {
-    const REAL = 'https://hardening-matrix.example';
+    const REAL = "https://hardening-matrix.example";
     const key = fakeAgentKey();
-    const link = await raw('/link-identity', { method: 'POST', headers: from(REAL), body: { app_name: 'A name the caller made up', client_id: APP_CLIENT_ID, app_agent_pub_key: key, require_link_token: true } });
+    const link = await raw("/link-identity", {
+      method: "POST",
+      headers: from(REAL),
+      body: {
+        app_name: "A name the caller made up",
+        client_id: APP_CLIENT_ID,
+        app_agent_pub_key: key,
+        require_link_token: true,
+      },
+    });
     const token = link.data?.link_token;
-    record('linking hands the app a link token', link.status === 200 && typeof token === 'string' && token.length === 43, `${link.status} ${JSON.stringify(link.data).slice(0, 160)}`);
+    record(
+      "linking hands the app a link token",
+      link.status === 200 && typeof token === "string" && token.length === 43,
+      `${link.status} ${JSON.stringify(link.data).slice(0, 160)}`,
+    );
     const stored = (await ls(null, key)).data?.app_name;
-    record('the Vault keeps the name the API verified, not the caller\'s', !!stored && stored !== 'A name the caller made up', `${stored}`);
-    const withIt = await raw(`/backup/list?link_token=${encodeURIComponent(token || '')}`, { headers: from(REAL) });
-    const without = await raw('/backup/list', { headers: from(REAL) });
-    record('the new link answers to its token and not without it', withIt.status === 200 && without.status === 403 && without.data?.error === 'link_token_required', `${withIt.status} ${without.status} ${JSON.stringify(without.data)}`);
-    const relink = await raw('/link-identity', { method: 'POST', headers: from(REAL), body: { app_name: 'x', client_id: APP_CLIENT_ID, app_agent_pub_key: key, require_link_token: true } });
-    const oldToken = await raw(`/backup/list?link_token=${encodeURIComponent(token || '')}`, { headers: from(REAL) });
-    record('linking again ends the old token', relink.status === 200 && relink.data?.link_token !== token && oldToken.status === 403, `${relink.status} ${oldToken.status}`);
-    const drop = await revoke(REAL, { app_agent_pub_key: key, link_token: relink.data?.link_token });
-    record('and the app can drop that link', drop.data?.removed === true, JSON.stringify(drop.data));
+    record(
+      "the Vault keeps the name the API verified, not the caller's",
+      !!stored && stored !== "A name the caller made up",
+      `${stored}`,
+    );
+    const withIt = await raw(
+      `/backup/list?link_token=${encodeURIComponent(token || "")}`,
+      { headers: from(REAL) },
+    );
+    const without = await raw("/backup/list", { headers: from(REAL) });
+    record(
+      "the new link answers to its token and not without it",
+      withIt.status === 200 &&
+        without.status === 403 &&
+        without.data?.error === "link_token_required",
+      `${withIt.status} ${without.status} ${JSON.stringify(without.data)}`,
+    );
+    const relink = await raw("/link-identity", {
+      method: "POST",
+      headers: from(REAL),
+      body: {
+        app_name: "x",
+        client_id: APP_CLIENT_ID,
+        app_agent_pub_key: key,
+        require_link_token: true,
+      },
+    });
+    const oldToken = await raw(
+      `/backup/list?link_token=${encodeURIComponent(token || "")}`,
+      { headers: from(REAL) },
+    );
+    record(
+      "linking again ends the old token",
+      relink.status === 200 &&
+        relink.data?.link_token !== token &&
+        oldToken.status === 403,
+      `${relink.status} ${oldToken.status}`,
+    );
+    const drop = await revoke(REAL, {
+      app_agent_pub_key: key,
+      link_token: relink.data?.link_token,
+    });
+    record(
+      "and the app can drop that link",
+      drop.data?.removed === true,
+      JSON.stringify(drop.data),
+    );
   } else {
-    record('real link skipped - set VAULT_MATRIX_APP_CLIENT_ID', true);
+    record("real link skipped - set VAULT_MATRIX_APP_CLIENT_ID", true);
   }
 
   // 9b. Locked and still syncing, two apps on one origin: their backups
   // stay apart, as they do unlocked. A second app joins the first on the
   // shared origin before the lock.
-  await op({ op: 'connect', client_id: 'matrix_third', app_name: 'Matrix Third', origin: SHELL, app_agent_pub_key: 'matrix-third-key' });
-  const keptSyncing = await op({ op: 'lock' });
-  const lockedNow = (await raw('/status', { headers: here })).data || {};
+  await op({
+    op: "connect",
+    client_id: "matrix_third",
+    app_name: "Matrix Third",
+    origin: SHELL,
+    app_agent_pub_key: "matrix-third-key",
+  });
+  const keptSyncing = await op({ op: "lock" });
+  const lockedNow = (await raw("/status", { headers: here })).data || {};
   if (keptSyncing.locked === true && lockedNow.syncing_while_locked === true) {
-    const bk = (path, body) => raw(path, { method: 'POST', headers: from(SHELL), body });
-    const storedLocked = await bk('/backup', { client_id: 'matrix_third', app_name: 'Matrix Third', label: 'locked-two-apps', data: { n: 3 } });
-    const ownLocked = await bk('/backup/retrieve', { client_id: 'matrix_third', label: 'locked-two-apps' });
-    const otherLocked = await bk('/backup/retrieve', { client_id: 'matrix_first', label: 'locked-two-apps' });
-    const unnamedLocked = await bk('/backup/retrieve', { label: 'locked-two-apps' });
-    const listLocked = await raw('/backup/list?client_id=matrix_third', { headers: from(SHELL) });
-    const listOtherLocked = await raw('/backup/list?client_id=matrix_first', { headers: from(SHELL) });
-    const listUnnamedLocked = await raw('/backup/list', { headers: from(SHELL) });
-    const labels = (r) => (r.data?.apps || []).flatMap((x) => (x.backups || x.labels || []).map((y) => y.label || y));
-    const stillLocked = (await raw('/status', { headers: here })).data || {};
-    record('locked and syncing, two apps on one origin: an app stores and reads back its own backup', storedLocked.status === 200 && ownLocked.status === 200, `${storedLocked.status} ${JSON.stringify(storedLocked.data).slice(0, 120)} ${ownLocked.status}`);
-    record('locked and syncing, two apps on one origin: the other app does not read it', otherLocked.status === 404 && otherLocked.data?.error === 'backup_not_found', `${otherLocked.status} ${JSON.stringify(otherLocked.data).slice(0, 120)}`);
-    record('locked and syncing, two apps on one origin: a request that does not say which app is refused', unnamedLocked.status === 403 && unnamedLocked.data?.error === 'app_ambiguous' && listUnnamedLocked.status === 403 && listUnnamedLocked.data?.error === 'app_ambiguous', `${unnamedLocked.status} ${unnamedLocked.data?.error} ${listUnnamedLocked.status} ${listUnnamedLocked.data?.error}`);
-    record('locked and syncing, two apps on one origin: each app lists its own backups only', listLocked.status === 200 && labels(listLocked).includes('locked-two-apps') && listOtherLocked.status === 200 && !labels(listOtherLocked).includes('locked-two-apps'), `${listLocked.status} ${JSON.stringify(listLocked.data).slice(0, 200)} | ${listOtherLocked.status} ${JSON.stringify(labels(listOtherLocked))}`);
-    record('and the Vault stayed locked through all of it', stillLocked.unlocked === false && stillLocked.syncing_while_locked === true, JSON.stringify({ unlocked: stillLocked.unlocked, syncing: stillLocked.syncing_while_locked }));
-    const reopened = await vaultFetch(port, '/dev/unlock', { method: 'POST', body: {} });
-    record('unlocked again after the locked backups', reopened.status === 200 && await until(async () => (await raw('/status', { headers: here })).data?.agent_pub_key === me, 180), `${reopened.status}`);
+    const bk = (path, body) =>
+      raw(path, { method: "POST", headers: from(SHELL), body });
+    const storedLocked = await bk("/backup", {
+      client_id: "matrix_third",
+      app_name: "Matrix Third",
+      label: "locked-two-apps",
+      data: { n: 3 },
+    });
+    const ownLocked = await bk("/backup/retrieve", {
+      client_id: "matrix_third",
+      label: "locked-two-apps",
+    });
+    const otherLocked = await bk("/backup/retrieve", {
+      client_id: "matrix_first",
+      label: "locked-two-apps",
+    });
+    const unnamedLocked = await bk("/backup/retrieve", {
+      label: "locked-two-apps",
+    });
+    const listLocked = await raw("/backup/list?client_id=matrix_third", {
+      headers: from(SHELL),
+    });
+    const listOtherLocked = await raw("/backup/list?client_id=matrix_first", {
+      headers: from(SHELL),
+    });
+    const listUnnamedLocked = await raw("/backup/list", {
+      headers: from(SHELL),
+    });
+    const labels = (r) =>
+      (r.data?.apps || []).flatMap((x) =>
+        (x.backups || x.labels || []).map((y) => y.label || y),
+      );
+    const stillLocked = (await raw("/status", { headers: here })).data || {};
+    record(
+      "locked and syncing, two apps on one origin: an app stores and reads back its own backup",
+      storedLocked.status === 200 && ownLocked.status === 200,
+      `${storedLocked.status} ${JSON.stringify(storedLocked.data).slice(0, 120)} ${ownLocked.status}`,
+    );
+    record(
+      "locked and syncing, two apps on one origin: the other app does not read it",
+      otherLocked.status === 404 &&
+        otherLocked.data?.error === "backup_not_found",
+      `${otherLocked.status} ${JSON.stringify(otherLocked.data).slice(0, 120)}`,
+    );
+    record(
+      "locked and syncing, two apps on one origin: a request that does not say which app is refused",
+      unnamedLocked.status === 403 &&
+        unnamedLocked.data?.error === "app_ambiguous" &&
+        listUnnamedLocked.status === 403 &&
+        listUnnamedLocked.data?.error === "app_ambiguous",
+      `${unnamedLocked.status} ${unnamedLocked.data?.error} ${listUnnamedLocked.status} ${listUnnamedLocked.data?.error}`,
+    );
+    record(
+      "locked and syncing, two apps on one origin: each app lists its own backups only",
+      listLocked.status === 200 &&
+        labels(listLocked).includes("locked-two-apps") &&
+        listOtherLocked.status === 200 &&
+        !labels(listOtherLocked).includes("locked-two-apps"),
+      `${listLocked.status} ${JSON.stringify(listLocked.data).slice(0, 200)} | ${listOtherLocked.status} ${JSON.stringify(labels(listOtherLocked))}`,
+    );
+    record(
+      "and the Vault stayed locked through all of it",
+      stillLocked.unlocked === false &&
+        stillLocked.syncing_while_locked === true,
+      JSON.stringify({
+        unlocked: stillLocked.unlocked,
+        syncing: stillLocked.syncing_while_locked,
+      }),
+    );
+    const reopened = await vaultFetch(port, "/dev/unlock", {
+      method: "POST",
+      body: {},
+    });
+    record(
+      "unlocked again after the locked backups",
+      reopened.status === 200 &&
+        (await until(
+          async () =>
+            (await raw("/status", { headers: here })).data?.agent_pub_key ===
+            me,
+          180,
+        )),
+      `${reopened.status}`,
+    );
   } else {
-    record('locked-and-syncing backup checks skipped - this Vault does not keep syncing when locked', true, JSON.stringify({ keptSyncing, syncing: lockedNow.syncing_while_locked }));
-    if (keptSyncing.locked === true) await vaultFetch(port, '/dev/unlock', { method: 'POST', body: {} });
+    record(
+      "locked-and-syncing backup checks skipped - this Vault does not keep syncing when locked",
+      true,
+      JSON.stringify({ keptSyncing, syncing: lockedNow.syncing_while_locked }),
+    );
+    if (keptSyncing.locked === true)
+      await vaultFetch(port, "/dev/unlock", { method: "POST", body: {} });
   }
 
   // 10. Locked: a caller with no history learns no more than unlocked.
-  const locked = await vaultFetch(port, '/dev/lock', { method: 'POST', body: {} });
+  const locked = await vaultFetch(port, "/dev/lock", {
+    method: "POST",
+    body: {},
+  });
   if (locked.status === 200) {
-    const sl = await raw('/status', { headers: from(STRANGER) });
-    record('locked: a site the person never approved is shown no identity', sl.status === 200 && sl.data?.unlocked === false && !sl.data?.agent_pub_key && !sl.data?.did && !sl.data?.active_identity && !sl.headers['x-flowsta-vault-identity'], JSON.stringify(sl.data).slice(0, 200));
-    const pl = await raw('/status', { headers: { ...here, 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'no-cors' } });
-    record('locked: nor is a page with no Origin', pl.status === 200 && !pl.data?.agent_pub_key && !pl.data?.active_identity && !pl.headers['x-flowsta-vault-identity'], JSON.stringify(pl.data).slice(0, 200));
+    const sl = await raw("/status", { headers: from(STRANGER) });
+    record(
+      "locked: a site the person never approved is shown no identity",
+      sl.status === 200 &&
+        sl.data?.unlocked === false &&
+        !sl.data?.agent_pub_key &&
+        !sl.data?.did &&
+        !sl.data?.active_identity &&
+        !sl.headers["x-flowsta-vault-identity"],
+      JSON.stringify(sl.data).slice(0, 200),
+    );
+    const pl = await raw("/status", {
+      headers: {
+        ...here,
+        "Sec-Fetch-Site": "cross-site",
+        "Sec-Fetch-Mode": "no-cors",
+      },
+    });
+    record(
+      "locked: nor is a page with no Origin",
+      pl.status === 200 &&
+        !pl.data?.agent_pub_key &&
+        !pl.data?.active_identity &&
+        !pl.headers["x-flowsta-vault-identity"],
+      JSON.stringify(pl.data).slice(0, 200),
+    );
     const rl = await raw(q(me), { headers: from(STRANGER) });
     const wl = await raw(q(other), { headers: from(STRANGER) });
-    record('locked: a site with no history cannot tell a right guess from a wrong one', rl.status === wl.status && strip(rl.data) === strip(wl.data), `${rl.status} ${wl.status}`);
-    const hl = await raw('/status', { headers: { Host: `example.org:${port}` } });
-    record('locked: a request addressed elsewhere is refused', hl.status === 403 && hl.data?.error === 'not_addressed_here', `${hl.status}`);
-    const unlocked = await vaultFetch(port, '/dev/unlock', { method: 'POST', body: {} });
-    const back = await until(async () => (await raw('/status', { headers: here })).data?.agent_pub_key === me, 180);
-    record('unlocked again as the same identity', unlocked.status === 200 && back, `${unlocked.status}`);
+    record(
+      "locked: a site with no history cannot tell a right guess from a wrong one",
+      rl.status === wl.status && strip(rl.data) === strip(wl.data),
+      `${rl.status} ${wl.status}`,
+    );
+    const hl = await raw("/status", {
+      headers: { Host: `example.org:${port}` },
+    });
+    record(
+      "locked: a request addressed elsewhere is refused",
+      hl.status === 403 && hl.data?.error === "not_addressed_here",
+      `${hl.status}`,
+    );
+    const unlocked = await vaultFetch(port, "/dev/unlock", {
+      method: "POST",
+      body: {},
+    });
+    const back = await until(
+      async () =>
+        (await raw("/status", { headers: here })).data?.agent_pub_key === me,
+      180,
+    );
+    record(
+      "unlocked again as the same identity",
+      unlocked.status === 200 && back,
+      `${unlocked.status}`,
+    );
   } else {
-    record('locked checks skipped - this instance has no /dev/lock', true);
+    record("locked checks skipped - this instance has no /dev/lock", true);
   }
 
   // Leave the instance as it was found.
-  await raw('/backup/delete', { method: 'POST', headers: from(SHELL), body: { client_id: 'matrix_third', label: 'locked-two-apps' } });
-  await op({ op: 'disconnect', client_id: 'matrix_third' });
-  await revoke(LINKED, { app_agent_pub_key: 'matrix-linked-key' });
-  await revoke(SHELL, { app_agent_pub_key: 'matrix-first-key' });
+  await raw("/backup/delete", {
+    method: "POST",
+    headers: from(SHELL),
+    body: { client_id: "matrix_third", label: "locked-two-apps" },
+  });
+  await op({ op: "disconnect", client_id: "matrix_third" });
+  await revoke(LINKED, { app_agent_pub_key: "matrix-linked-key" });
+  await revoke(SHELL, { app_agent_pub_key: "matrix-first-key" });
 }
 
 (async () => {
   console.log(`Bridge matrix — phase: ${PHASE}, origin: ${ORIGIN}`);
   await askForRateLimitExemption();
-  if (PHASE === 'hardening') {
+  if (PHASE === "hardening") {
     await hardeningLeg();
     const passedH = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedH}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedH}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'switcher') {
+  if (PHASE === "switcher") {
     await switcherLeg();
     const passedS = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedS}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedS}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE.startsWith('bulk-move-')) {
+  if (PHASE.startsWith("bulk-move-")) {
     await bulkMoveLeg(PHASE);
     const passedM = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedM}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedM}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'v17-devices') {
+  if (PHASE === "v17-devices") {
     await askForRateLimitExemption();
     await signingMoveDevicesLeg();
     const passedV = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedV}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedV}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'agreement') {
+  if (PHASE === "agreement") {
     await askForRateLimitExemption();
     await runAgreementLeg();
     const passedN = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'time') {
+  if (PHASE === "time") {
     await askForRateLimitExemption();
     await runTimeLeg();
     const passedN = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'stage') {
+  if (PHASE === "pause") {
+    await askForRateLimitExemption();
+    await runPauseLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "stage") {
     await askForRateLimitExemption();
     await runStageLeg();
     const passedN = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'username') {
+  if (PHASE === "username") {
     await askForRateLimitExemption();
     await runUsernameLeg();
     const passedN = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'bulk') {
+  if (PHASE === "bulk") {
     await bulkLeg();
     const passedB = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedB}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedB}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'restart') {
+  if (PHASE === "restart") {
     await restartLeg();
     const passedS = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedS}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedS}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'readd') {
+  if (PHASE === "readd") {
     await readdLeg();
     const passedR = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedR}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedR}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE.startsWith('maker-off-')) {
+  if (PHASE.startsWith("maker-off-")) {
     await makerOffLeg(PHASE);
     const passedM = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedM}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedM}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'devices') {
+  if (PHASE === "devices") {
     await devicesLeg();
     const passedD = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedD}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedD}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE.startsWith('v16-')) {
+  if (PHASE.startsWith("v16-")) {
     await signingV16Leg(PHASE);
     const passedV = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedV}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedV}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'same-key') {
+  if (PHASE === "same-key") {
     await sameKeyLeg();
     const passedK = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedK}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedK}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'webera' || PHASE.startsWith('move-')) {
-    if (PHASE === 'webera') await webEraLeg(); else await moveLeg(PHASE);
+  if (PHASE === "webera" || PHASE.startsWith("move-")) {
+    if (PHASE === "webera") await webEraLeg();
+    else await moveLeg(PHASE);
     const passedW = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedW}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
-    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log(
+      `\nRESULT: ${passedW}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === 'create') {
+  if (PHASE === "create") {
     // A fresh instance has nothing for preflight to check yet.
     await createLeg();
     const passedC = results.filter((r) => r.ok).length;
-    console.log(`\nRESULT: ${passedC}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
+    console.log(
+      `\nRESULT: ${passedC}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
     process.exit(failures ? 1 : 0);
   }
   const { status, baseline } = await preflight();
   const agentKey = status.agent_pub_key;
-  const profileName = process.env.VAULT_MATRIX_NAME || status.display_name || 'Vlah test';
+  const profileName =
+    process.env.VAULT_MATRIX_NAME || status.display_name || "Vlah test";
 
   await guardLegs();
 
-  if (PHASE === 'refusal' || PHASE === 'all') {
+  if (PHASE === "refusal" || PHASE === "all") {
     await quotaRefusalLeg(agentKey);
   }
 
-  if (PHASE === 'backup' || PHASE === 'all') {
+  if (PHASE === "backup" || PHASE === "all") {
     await backupLegs();
   }
 
-  if (PHASE === 'password' || PHASE === 'all') {
+  if (PHASE === "password" || PHASE === "all") {
     await passwordLeg();
   }
 
-  if (PHASE === 'grants' || PHASE === 'all') {
+  if (PHASE === "grants" || PHASE === "all") {
     await grantsLeg();
   }
 
-  if (PHASE === 'full' || PHASE === 'all') {
+  if (PHASE === "full" || PHASE === "all") {
     await rememberedSiteLeg();
   }
 
-  if (PHASE === 'full' || PHASE === 'all') {
-    const identBefore = await api('/dev/identity');
+  if (PHASE === "full" || PHASE === "all") {
+    const identBefore = await api("/dev/identity");
     const quotaBefore = await serverQuota(agentKey);
     const ctx = await happyRow(profileName);
     await deniedRow(ctx, profileName);
@@ -4120,16 +10504,22 @@ async function hardeningLeg() {
     if (quotaBefore) {
       await new Promise((r) => setTimeout(r, 10000));
       const quotaAfter = await serverQuota(agentKey);
-      record('server quota ticked for every publish', quotaAfter && quotaAfter.used === quotaBefore.used + 5,
-        `before ${quotaBefore.used}, after ${quotaAfter?.used} (expected +5)`);
+      record(
+        "server quota ticked for every publish",
+        quotaAfter && quotaAfter.used === quotaBefore.used + 5,
+        `before ${quotaBefore.used}, after ${quotaAfter?.used} (expected +5)`,
+      );
     }
   }
 
   const passed = results.filter((r) => r.ok).length;
-  console.log(`\nRESULT: ${passed}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
+  console.log(
+    `\nRESULT: ${passed}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+  );
   if (failures) {
-    console.log('\nFailed checks:');
-    for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    console.log("\nFailed checks:");
+    for (const r of results.filter((x) => !x.ok))
+      console.log(`  ✗ ${r.name} ${r.detail}`);
   }
   process.exit(failures ? 1 : 0);
 })().catch((e) => {
