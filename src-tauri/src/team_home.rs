@@ -687,8 +687,11 @@ impl Pieces {
     /// The changes proposed and not yet in the history, each with the
     /// signatures gathered for it so far.
     pub(crate) fn waiting(&self, record: &teams::Record) -> Vec<(teams::Proposal, Vec<teams::Signature>)> {
-        let placed: Vec<String> = self.entries.iter().map(|entry| entry.proposal.hash()).collect();
-        let _ = record;
+        // Not one that is in the history, nor one that held and lost its
+        // place to another change (that is the person's to make again, or
+        // [`timed_waiting`]'s). An entry that carries a proposal and does
+        // not hold takes nothing out of here: anyone could write one.
+        let placed: Vec<String> = record.applied.iter().map(|applied| applied.entry.proposal.hash()).chain(record.set_aside.iter().filter(|aside| aside.went_first.is_some()).map(|aside| aside.entry.proposal.hash())).collect();
         self.proposals
             .iter()
             .filter(|proposal| !placed.contains(&proposal.hash()))
@@ -1472,13 +1475,27 @@ fn due(state: &teams::State, known: &BTreeMap<String, u64>, act: &teams::Act, no
 /// `margin` is how far past its date or wait a change must be to count.
 pub(crate) fn timed_waiting(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, now: u64, margin: u64) -> Vec<(teams::Proposal, Vec<teams::Signature>)> {
     let state = &record.state;
-    let lost = record.set_aside.iter().filter(|aside| aside.went_first.is_some()).filter(|aside| !pieces.entries.iter().any(|entry| entry.proposal == aside.entry.proposal && (record.applied.iter().any(|applied| applied.hash == entry.hash()) || entry.previous == state.head))).map(|aside| (aside.entry.proposal.clone(), aside.entry.signatures.clone()));
+    let lost = record.set_aside.iter().filter(|aside| aside.went_first.is_some()).filter(|aside| !record.applied.iter().any(|applied| applied.entry.proposal == aside.entry.proposal)).map(|aside| (aside.entry.proposal.clone(), aside.entry.signatures.clone()));
     let mut waiting: Vec<(teams::Proposal, Vec<teams::Signature>)> = Vec::new();
     for (proposal, signatures) in pieces.waiting(record).into_iter().chain(lost) {
         if proposal.team != state.team || !needs_time(state, &proposal.act) || !due(state, known, &proposal.act, now.saturating_sub(margin)) || proposal.open_until.is_some_and(|until| now > until) || waiting.iter().any(|(have, _)| *have == proposal) {
             continue;
         }
-        let signatures = signatures_to_place(&state.team, &proposal.hash(), signatures, now);
+        // What the history asks of whoever proposes it, so one that could
+        // never stand is not waited for: a person in the team (for the end
+        // of a wait, whoever began it or another owner), who has not taken
+        // it back.
+        let (hash, by) = (proposal.hash(), proposal.by.as_str());
+        let may = match &proposal.act {
+            teams::Act::ReplaceFinish { start } => state.replacing.iter().any(|wait| wait.start == *start && (wait.by == by || (state.is_owner(by) && by != wait.owner))),
+            _ => state.person(by).is_some(),
+        };
+        let made = record.applied.iter().any(|applied| applied.entry.proposal.hash() == hash);
+        let taken_back = record.applied.iter().any(|applied| applied.entry.proposal.by == by && matches!(&applied.entry.proposal.act, teams::Act::TakeBack { proposal } if *proposal == hash));
+        if !may || made || taken_back {
+            continue;
+        }
+        let signatures = signatures_to_place(&state.team, &proposal, signatures, now);
         let agreed: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
         // Its proposer's own signature is among them: a proposal anyone
         // could have written in another's name is not on its way.
@@ -1510,7 +1527,7 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
         if needs_time(&at_state, &proposal.act) && time.is_none() {
             continue;
         }
-        let signatures = signatures_to_place(&at_state.team, &proposal.hash(), signatures, crate::agreements::now_ms());
+        let signatures = signatures_to_place(&at_state.team, &proposal, signatures, crate::agreements::now_ms());
         let agreed: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
         // Among the people in the team who signed (someone joining signs
         // too, and cannot reach the home): the last one places it. When
@@ -1619,13 +1636,22 @@ pub(crate) fn times_wanted(pieces: &Pieces, record: &teams::Record, known: &BTre
     }
     // A change that waits for its time, until it is in the history: its
     // proposer's Vault looks for it, anyone's after ten minutes.
+    // Not once the time it has is enough: it is then placed, or never is.
+    let mut first: Vec<String> = Vec::new();
     for (proposal, _) in timed_waiting(pieces, record, known, now, PLACE_TIMED_AFTER_MS) {
-        if proposal.by == me || proposal.at.saturating_add(PLACE_BY_ANYONE_AFTER_MS) < now || proposal.at > now.saturating_add(PLACE_BY_ANYONE_AFTER_MS) {
-            wanted.push(proposal_about(&proposal.hash()));
+        let about = proposal_about(&proposal.hash());
+        if known.get(&about).is_some_and(|time| due(state, known, &proposal.act, *time)) {
+            continue;
+        }
+        if proposal.by == me {
+            first.push(about);
+        } else if proposal.at.saturating_add(PLACE_BY_ANYONE_AFTER_MS) < now || proposal.at > now.saturating_add(PLACE_BY_ANYONE_AFTER_MS) {
+            wanted.push(about);
         }
     }
-    let people = state.members.iter().filter(|member| member.kind == teams::Kind::Person).count();
-    for wait in state.replacing.iter().filter(|wait| wait.by != me && (wait.owner != me || people - usize::from(state.person(&wait.by).is_some()) <= 1)) {
+    // The owner it is about too: where nobody else was in the team when
+    // it began, theirs is the note the wait counts from.
+    for wait in state.replacing.iter().filter(|wait| wait.by != me) {
         let Some(start) = pieces.entries.iter().find(|entry| entry.hash() == wait.entry) else { continue };
         let mine: Vec<&teams::Head> = pieces.heads.iter().filter(|head| head.signed.signer == me && head.team == state.team && pieces.follows(&chain, head, &wait.entry, start.number)).collect();
         if mine.iter().any(|head| times.contains_key(&head_about(head))) {
@@ -1635,10 +1661,13 @@ pub(crate) fn times_wanted(pieces: &Pieces, record: &teams::Record, known: &BTre
             wanted.push(head_about(first));
         }
     }
+    // This identity's own changes first: nothing others write crowds them out.
+    first.sort();
     wanted.sort();
-    wanted.dedup();
-    wanted.truncate(TIMES_A_ROUND);
-    wanted
+    first.extend(wanted);
+    first.dedup();
+    first.truncate(TIMES_A_ROUND);
+    first
 }
 
 /// Gets a time from the nodes for what this Vault should ([`times_wanted`]),
@@ -1911,12 +1940,17 @@ pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Optio
 /// The signatures on a waiting change that go into the history with it:
 /// each signer's first that holds and is not dated ahead of this device's
 /// clock. Anyone in the team can write a signature piece, so one that
-/// does not hold, or is dated ahead, must not keep the change from being
-/// placed by the others.
-pub(crate) fn signatures_to_place(team: &str, proposal: &str, signatures: Vec<teams::Signature>, now: u64) -> Vec<teams::Signature> {
+/// does not hold, or is dated so that the history would refuse the change,
+/// must not keep the change from being placed by the others.
+pub(crate) fn signatures_to_place(team: &str, proposal: &teams::Proposal, signatures: Vec<teams::Signature>, now: u64) -> Vec<teams::Signature> {
+    let hash = proposal.hash();
     let mut kept: Vec<teams::Signature> = Vec::new();
     for signature in signatures {
-        let holds = signature.at <= now.saturating_add(PLACE_BY_ANYONE_AFTER_MS) && signature.holds(&teams::sign_text(team, proposal, &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_ok();
+        // Each reason the history would refuse the whole change for one
+        // signature: made with an invite's key, dated before the proposal
+        // or after it stopped being open, or not holding.
+        let dated = signature.at <= now.saturating_add(PLACE_BY_ANYONE_AFTER_MS) && signature.at.saturating_add(flowsta_certificates::CLOCK_ALLOWANCE_MS) >= proposal.at && !proposal.open_until.is_some_and(|until| signature.at > until);
+        let holds = dated && signature.by_invite().is_none() && signature.holds(&teams::sign_text(team, &hash, &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_ok();
         if holds && !kept.iter().any(|have| have.signer == signature.signer) {
             kept.push(signature);
         }
@@ -2870,7 +2904,7 @@ pub(crate) async fn stage_happened(state: &Arc<AppState>, team: &str, event: &st
     // Said already by someone's Vault, placed and waiting for its time:
     // that change is the one, and a second would only wait behind it.
     if let Some(said) = said_and_waiting(&pieces, team, event, crate::agreements::now_ms()) {
-        return Ok((said, true));
+        return Ok((said, false));
     }
     propose(state, team, json!({ "act": "happened", "event": event, "agreement": record.state.rules.hash }), None).await
 }
@@ -3166,6 +3200,23 @@ mod tests {
         let mut scribbled = waiting.clone();
         scribbled.signatures.push((finish.proposal.hash(), sign(2, "something else", at)));
         assert_eq!(timed_waiting(&scribbled, &record, &known, at, 0).len(), 1);
+        // An entry that carries it and does not hold takes it out of nothing.
+        let mut junked = waiting.clone();
+        junked.entries.push(teams::Entry { signatures: Vec::new(), ..finish.clone() });
+        let (record_junked, known_junked) = junked.read_timed(&team, &none).unwrap();
+        assert_eq!(timed_waiting(&junked, &record_junked, &known_junked, at, 0).len(), 1);
+        // One by the owner in question, who may not end it, is not waited
+        // for, and crowds nothing out.
+        let theirs = teams::Proposal { by: did(3), ..finish.proposal.clone() };
+        let mut crowded = waiting.clone();
+        crowded.signatures.push((theirs.hash(), sign(3, &teams::sign_text(&team, &theirs.hash(), &did(3), theirs.at + 1), theirs.at + 1)));
+        crowded.proposals.push(theirs);
+        assert_eq!(timed_waiting(&crowded, &record, &known, at, 0).iter().map(|(proposal, _)| proposal.by.clone()).collect::<Vec<_>>(), vec![did(1)]);
+        // Once the time it has is enough, no more is looked for.
+        let mut timed = waiting.clone();
+        timed.timed.push(held_at(&fin, held0 + 40 * DAY as i64));
+        let (record_timed, known_timed) = timed.read_timed(&team, &none).unwrap();
+        assert!(times_wanted(&timed, &record_timed, &known_timed, &did(1), at).is_empty() && timed_waiting(&timed, &record_timed, &known_timed, at, 0).len() == 1);
         // An end written while the wait still runs is given no time.
         let mut running = waiting.clone();
         running.timed.retain(|timed| timed.about != head_about(&seen));
@@ -3392,7 +3443,8 @@ mod tests {
             wrong.at += 1;
             let ahead = sign(3, &teams::sign_text(&team, &hash, &did(3), at + 400 * DAY), at + 400 * DAY);
             let other = sign(3, &teams::sign_text(&team, &"ab".repeat(32), &did(3), at), at);
-            assert_eq!(signatures_to_place(&team, &hash, vec![wrong, ahead, other, good.clone(), good.clone()], at + 1000), vec![good]);
+            let before = sign(3, &teams::sign_text(&team, &hash, &did(3), 5), 5);
+            assert_eq!(signatures_to_place(&team, &start.proposal, vec![wrong, ahead, other, before, good.clone(), good.clone()], at + 1000), vec![good]);
         }
         // The owner cancels, and a change the other person placed beside
         // it and vouched for goes first: the owner's Vault cancels again.
