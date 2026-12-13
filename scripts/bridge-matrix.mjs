@@ -2665,6 +2665,96 @@ async function runUsernameLeg() {
  * confirm it; A does, and both Vaults then read the later rules in force
  * and what the history says brought them.
  */
+// A date and a wait rest on the network's nodes, not on a Vault's own
+// clock: two FRESH instances on staging, whose nodes hold what they are
+// asked every ten minutes, so this leg takes most of an hour.
+async function runTimeLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b) throw new Error('--phase=time needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)');
+  const stamp = Date.now();
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, '/dev/setup-identity', { method: 'POST', body: { api_url: API, password: `Matrix-time-${randomHash().slice(0, 12)}!`, email: `matrix-time-${tag}-${stamp}@example.com`, display_name: `Matrix Time ${tag.toUpperCase()}` } });
+    record(`${tag.toUpperCase()} created on staging`, made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ''} ${made.data?.description || ''}`);
+    if (made.status !== 200) return null;
+    record(`conductor ready after ${tag.toUpperCase()}`, await waitConductorReady(port, 180));
+    return made.data;
+  };
+  const A = await make(a, 'a');
+  const B = await make(b, 'b');
+  if (!A || !B) return;
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 300);
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, '/dev/agreement', { method: 'POST', body });
+    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || '' };
+  };
+  const rowOf = async (port, key) => ((await ag(port, { do: 'list' })).data || []).find((row) => row.key === key);
+  const until = async (test, secs = 90, every = 3000) => {
+    const t0 = Date.now();
+    for (;;) {
+      await ag(a, { do: 'round' });
+      await ag(b, { do: 'round' });
+      const got = await test();
+      if (got) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, every));
+    }
+  };
+  // The start of today, UTC: a date that has come by any honest clock.
+  const date = Math.floor(Date.now() / 86400000) * 86400000;
+  const started = await ag(a, { do: 'team-new', title: 'Dated Co', people: [B.did], setup: { kind: 'owner', is_a: 'a cooperative', remove: 'any_owner', added: 'team_keeps_and_copy', successor: null, after_days: 30, pause: 'every_person', later: { when: 'date', date, people: null, what: null } } });
+  record('A starts a team it owns, which everyone runs from a date', started.ok && /^[0-9a-f]{64}$/.test(started.data?.key || ''), `${started.why} ${short(started.data)}`);
+  const team = started.data?.key;
+  if (!team) return;
+  const arrived = await until(async () => rowOf(b, team));
+  const joined = arrived.ok ? await ag(b, { do: 'act', key: team, act: 'sign' }) : { ok: false, why: 'never arrived' };
+  record('B signs it: the team exists', joined.ok && joined.data?.state === 'in_force', `${joined.why} ${joined.data?.state}`);
+  const teamOn = async (port) => ((await ag(port, { do: 'teams' })).data || []).find((t) => t.team === team);
+  const homeA = await until(async () => { const t = await teamOn(a); return t?.home && t.founding_in_home && t.handed_to?.includes(B.did) ? t : null; }, 240);
+  const homeB = await until(async () => { const t = await teamOn(b); return t?.home && t.founding_in_home && t.in_team ? t : null; }, 600);
+  record('both Vaults are in the team\'s home', homeA.ok && homeB.ok, `${homeA.secs} s ${homeB.secs} s ${short(homeB.got || await teamOn(b))}`);
+  if (!homeA.ok || !homeB.ok) return;
+  const lb = homeB.got.later?.[0];
+  record('the stage is to come, on a date, and B is a member', lb?.state === 'to_come' && lb.when === 'date' && !homeB.got.i_may?.includes('change_agreement'), `${short(lb)} ${short(homeB.got.i_may)}`);
+
+  // B says the date has come. Its own clock decides nothing: the change is
+  // placed and waits for the nodes' time.
+  const said = await ag(b, { do: 'team-stage', team, event: lb?.id });
+  const waitingB = await teamOn(b);
+  record('B says the date has come: the change is placed and waits for its time', said.ok && waitingB?.timing?.length === 1 && waitingB.timing[0].act === 'happened' && waitingB.timing[0].by === B.did && waitingB.later?.[0]?.state === 'to_come' && waitingB.number === 0, `${said.why} ${short(said.data)} ${short(waitingB?.timing)}`);
+  const seenA = await until(async () => { const t = await teamOn(a); return t?.timing?.length === 1 ? t : null; }, 300);
+  record('A reads the same change waiting, and nothing is in force on A either', seenA.ok && seenA.got.later?.[0]?.state === 'to_come', `${seenA.secs} s ${short(seenA.got?.timing)}`);
+  const inForceB = await until(async () => { const t = await teamOn(b); return t?.later?.[0]?.state === 'in_force' ? t : null; }, 2400, 20000);
+  record('once both nodes have held it, B reads the stage in force', inForceB.ok && inForceB.got.timing?.length === 0 && inForceB.got.number === 1 && inForceB.got.i_may?.includes('change_agreement'), `${inForceB.secs} s ${short(inForceB.got?.later?.[0] || (await teamOn(b))?.timing)}`);
+  if (!inForceB.ok) return;
+  const inForceA = await until(async () => { const t = await teamOn(a); return t?.later?.[0]?.state === 'in_force' ? t : null; }, 600);
+  record('A reads it in force from the proof in the team\'s home', inForceA.ok && inForceA.got.number === 1 && inForceA.got.timing?.length === 0, `${inForceA.secs} s ${short(inForceA.got?.later?.[0])}`);
+
+  // Everyone runs the team now. B begins the wait to replace A.
+  const begun = await ag(b, { do: 'team-change', team, change: { act: 'replace_start', owner: A.did } });
+  const begunB = await teamOn(b);
+  record('B begins the wait to replace A: it has begun, and when is not known yet', begun.ok && begun.data?.placed === true && begunB?.replacing?.length === 1 && begunB.replacing[0].owner === A.did && begunB.replacing[0].began === null && begunB.replacing[0].days === 30, `${begun.why} ${short(begun.data)} ${short(begunB?.replacing)}`);
+  const start = begunB?.replacing?.[0]?.start;
+  if (!start) return;
+  // Before its time is known the wait cannot be ended.
+  const early = await ag(b, { do: 'team-change', team, change: { act: 'replace_finish', start } });
+  const afterEarly = await teamOn(b);
+  record('ending it now places nothing', early.data?.placed !== true && afterEarly?.number === 2 && afterEarly.timing?.length === 0 && afterEarly.members?.includes(A.did), `${early.why} ${short(early.data)} ${afterEarly?.number}`);
+  const timedB = await until(async () => { const t = await teamOn(b); return t?.replacing?.[0]?.began ? t : null; }, 2400, 20000);
+  const wait = timedB.got?.replacing?.[0];
+  record('once both nodes have held its start, B reads when the wait began and when it is over', timedB.ok && wait.over_at === wait.began + 30 * 86400000 && Math.abs(wait.began - Date.now()) < 3600000 && wait.i_may_finish === true && wait.i_may_cancel === false, `${timedB.secs} s ${short(wait)}`);
+  if (!timedB.ok) return;
+  const timedA = await until(async () => { const t = await teamOn(a); return t?.replacing?.[0]?.began ? t : null; }, 600);
+  record('A reads the very same moment, and may cancel by acting', timedA.ok && timedA.got.replacing[0].began === wait.began && timedA.got.replacing[0].i_may_cancel === true && timedA.got.replacing[0].i_may_finish === false, `${timedA.secs} s ${short(timedA.got?.replacing?.[0])} vs ${wait.began}`);
+  const stillEarly = await ag(b, { do: 'team-change', team, change: { act: 'replace_finish', start }, note: 'again' });
+  const afterStill = await teamOn(b);
+  record('with the wait running, ending it still places nothing', stillEarly.data?.placed !== true && afterStill?.timing?.length === 0 && afterStill.members?.includes(A.did), `${stillEarly.why} ${short(stillEarly.data)}`);
+  const cancelled = await ag(a, { do: 'team-change', team, change: { act: 'replace_cancel', start } });
+  record('A acts: the wait is cancelled', cancelled.ok && cancelled.data?.placed === true && (await teamOn(a))?.replacing?.length === 0, `${cancelled.why} ${short(cancelled.data)}`);
+  const goneB = await until(async () => { const t = await teamOn(b); return t?.replacing?.length === 0 ? t : null; }, 600);
+  record('B reads that no wait is running, and A is still in the team', goneB.ok && goneB.got.members?.includes(A.did), `${goneB.secs} s`);
+}
+
 async function runStageLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
@@ -3865,6 +3955,14 @@ async function hardeningLeg() {
   if (PHASE === 'agreement') {
     await askForRateLimitExemption();
     await runAgreementLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(`\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
+    if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === 'time') {
+    await askForRateLimitExemption();
+    await runTimeLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(`\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : ' — ALL GREEN'}`);
     if (failures) for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name} ${r.detail}`);

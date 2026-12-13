@@ -692,6 +692,20 @@ pub(crate) mod tests {
         assert_eq!(one_bad.words(&list), vec![(node(2), at as u64 + 400_000)]);
     }
 
+    /// A signed node manifest as the tool that publishes it wrote it, read
+    /// the way this Vault reads it: `NODE_MANIFEST_FILE=<path>` and
+    /// `NODE_MANIFEST_API=<the API it is for>`, run by hand before a
+    /// manifest that names nodes is published.
+    #[test]
+    #[ignore]
+    fn a_signed_manifest_from_the_publishing_tool_reads_here() {
+        let path = std::env::var("NODE_MANIFEST_FILE").expect("NODE_MANIFEST_FILE");
+        let (channel, trusted) = channel_for(&std::env::var("NODE_MANIFEST_API").expect("NODE_MANIFEST_API"));
+        let manifest: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let (sequence, holders) = holders_of(&manifest, channel, trusted).expect("the list reads");
+        println!("{channel} #{sequence}: {} of {} nodes", holders.need, holders.nodes.len());
+    }
+
     #[test]
     fn a_release_build_never_counts_the_staging_signer() {
         let (channel, signers) = channel_for("https://auth-api.flowsta.com");

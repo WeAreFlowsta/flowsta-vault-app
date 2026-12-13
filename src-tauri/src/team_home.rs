@@ -1626,6 +1626,75 @@ pub(crate) struct TeamOut {
     pub later: Vec<LaterOut>,
     /// The asks to pause something that wait for this identity.
     pub pause_asks: Vec<crate::pause_asks::PauseAskOut>,
+    /// The changes placed that wait for their time from the network's nodes.
+    pub timing: Vec<TimingOut>,
+    /// The waits to replace an owner who cannot act that have begun.
+    pub replacing: Vec<ReplacingOut>,
+}
+
+/// A change that is placed and does nothing yet: the network's nodes have
+/// not given it a time.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct TimingOut {
+    /// The change's name in the library: `replace_finish` or `happened`.
+    pub act: &'static str,
+    pub by: String,
+    pub placed_at: u64,
+    /// The stage a `happened` names.
+    pub event: Option<String>,
+}
+
+/// A wait to replace an owner who cannot act.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct ReplacingOut {
+    /// The change that began it, which the change that ends it names.
+    pub start: String,
+    pub owner: String,
+    pub takes: Option<String>,
+    pub by: String,
+    pub days: u32,
+    /// When the wait began, once that is known: the nodes held the start,
+    /// and someone other than the two concerned has seen it.
+    pub began: Option<u64>,
+    /// When it is over, counted from there.
+    pub over_at: Option<u64>,
+    /// This identity may end it once it is over, or, being the owner in
+    /// question, cancel it by acting.
+    pub i_may_finish: bool,
+    pub i_may_cancel: bool,
+}
+
+/// The placed changes that wait for their time, as a page shows them.
+pub(crate) fn timing_out(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, now: u64) -> Vec<TimingOut> {
+    let state = &record.state;
+    pieces
+        .entries
+        .iter()
+        .filter(|entry| entry.previous == state.head && entry.number == state.number + 1 && needs_time(state, &entry.proposal.act) && !known.contains_key(&entry.hash()) && entry.placed.at.saturating_add(TIME_SOUGHT_FOR_MS) > now)
+        .map(|entry| TimingOut { act: entry.proposal.act.name(), by: entry.proposal.by.clone(), placed_at: entry.placed.at, event: match &entry.proposal.act { teams::Act::Happened { event, .. } => Some(event.clone()), _ => None } })
+        .collect()
+}
+
+/// The waits that have begun, as a page shows them.
+pub(crate) fn replacing_out(state: &teams::State, known: &BTreeMap<String, u64>, me: &str) -> Vec<ReplacingOut> {
+    state
+        .replacing
+        .iter()
+        .map(|wait| {
+            let began = known.get(&wait.entry).copied();
+            ReplacingOut {
+                start: wait.start.clone(),
+                owner: wait.owner.clone(),
+                takes: wait.takes.clone(),
+                by: wait.by.clone(),
+                days: wait.days,
+                began,
+                over_at: began.map(|began| began.saturating_add(u64::from(wait.days) * DAY_MS)),
+                i_may_finish: wait.by == me || (state.is_owner(me) && wait.owner != me),
+                i_may_cancel: wait.owner == me,
+            }
+        })
+        .collect()
 }
 
 /// One later stage of a team's agreement: what it says, what brings it
@@ -2026,7 +2095,10 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
     for (held, _) in held_all(state).await? {
         let Some(current) = held.current() else { continue };
         let pieces = read(state, &held).await;
-        let record = pieces.as_ref().map_err(Clone::clone).and_then(|pieces| pieces.read(&held.team, &flowsta_certificates::NoRecords));
+        let (record, known) = match pieces.as_ref().map_err(Clone::clone).and_then(|pieces| pieces.read_timed(&held.team, &flowsta_certificates::NoRecords)) {
+            Ok((record, known)) => (Ok(record), known),
+            Err(why) => (Err(why), BTreeMap::new()),
+        };
         let (people, i_may, can_invite_as) = record.as_ref().map(|record| standing_in(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default();
         out.push(TeamOut {
             is_a: record.as_ref().ok().and_then(|record| record.state.rules.is_a.clone()),
@@ -2035,6 +2107,11 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             history: record.as_ref().map(history_out).unwrap_or_default(),
             later: record.as_ref().map(|record| later_out(&record.state, &me)).unwrap_or_default(),
             pause_asks: record.as_ref().map(|record| crate::pause_asks::asks_out(&asks, &record.state, &me, crate::agreements::now_ms())).unwrap_or_default(),
+            timing: match (&pieces, &record) {
+                (Ok(pieces), Ok(record)) => timing_out(pieces, record, &known, crate::agreements::now_ms()),
+                _ => Vec::new(),
+            },
+            replacing: record.as_ref().map(|record| replacing_out(&record.state, &known, &me)).unwrap_or_default(),
             keeping: record.as_ref().ok().map(|record| keeping(&record.state.rules)),
             people,
             i_may,
