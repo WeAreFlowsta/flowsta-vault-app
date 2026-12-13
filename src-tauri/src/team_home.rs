@@ -173,7 +173,8 @@ impl History {
             founding_signed: self.signed.clone(),
             entries: self.entries.iter().filter_map(|entry| teams::Entry::from_value(entry).ok()).collect(),
             heads: self.heads.iter().filter_map(head_of).collect(),
-            timed: self.timed.iter().take(TIMED_MAX).cloned().collect(),
+            // No cap: what is read of them is bounded where it is read.
+            timed: self.timed.clone(),
             holders: crate::node_time::in_use(),
             ..Default::default()
         }
@@ -444,9 +445,6 @@ pub(crate) struct Pieces {
     /// time is read, and a change that needs one waits.
     pub holders: Option<crate::node_time::Holders>,
 }
-
-/// The most proofs of a time read from one home.
-const TIMED_MAX: usize = 2048;
 
 impl Pieces {
     /// Gathers pieces in any order. The same piece held twice (two devices
@@ -1288,7 +1286,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     }
     // This owner said they can act and another change went first: said
     // again, while the wait still stands.
-    if let Some(start) = cancel_again(&record, me) {
+    if let Some(start) = cancel_again(&pieces, &record, me) {
         match propose(state, &held.team, json!({ "act": "replace_cancel", "start": start }), None).await {
             Ok(_) => {
                 pieces = read(state, held).await?;
@@ -1554,19 +1552,20 @@ pub(crate) fn date_to_say(pieces: &Pieces, record: &teams::Record, known: &BTree
     }
     let says_it = |act: &teams::Act| matches!(act, teams::Act::Happened { event, agreement } if *event == stage.id && *agreement == state.rules.hash);
     // Said already, and still on its way: a change that would stand now
-    // and that this Vault first saw under a day ago, or one waiting to be
-    // placed that a person in the team proposed and signed under a day
-    // ago. Anything else in the home that names the stage is not asked.
+    // and that this Vault first saw under a day ago. Or said by this
+    // identity itself under a day ago, placed or not, whatever became of
+    // it: so each Vault says a date once a day at most, and nothing
+    // another member writes makes it say it more often or never.
     let recent = |at: u64| at <= now.saturating_add(DAY_MS) && at.saturating_add(DAY_MS) > now;
     let placed = pieces.entries.iter().any(|entry| says_it(&entry.proposal.act) && would_stand_now(entry, state, known, now) && recent(seen(&entry.hash())));
-    let waiting = pieces.waiting(record).iter().any(|(proposal, signatures)| {
-        says_it(&proposal.act)
-            && proposal.team == state.team
-            && state.person(&proposal.by).is_some()
-            && recent(proposal.at)
-            && signatures.iter().any(|signature| signature.signer == proposal.by && signature.holds(&teams::sign_text(&state.team, &proposal.hash(), &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_ok())
-    });
-    if placed || waiting {
+    let signed_by_me = |proposal: &teams::Proposal| {
+        let hash = proposal.hash();
+        let loose = pieces.signatures.iter().filter(|(of, _)| *of == hash).map(|(_, signature)| signature);
+        let placed = pieces.entries.iter().filter(|entry| entry.proposal == *proposal).flat_map(|entry| entry.signatures.iter());
+        loose.chain(placed).any(|signature| signature.signer == me && signature.holds(&teams::sign_text(&state.team, &hash, me, signature.at), &flowsta_certificates::NoRecords).is_ok())
+    };
+    let mine = pieces.proposals.iter().chain(pieces.entries.iter().map(|entry| &entry.proposal)).any(|proposal| proposal.by == me && says_it(&proposal.act) && proposal.team == state.team && recent(proposal.at) && signed_by_me(proposal));
+    if placed || mine {
         return None;
     }
     Some(stage.id.clone())
@@ -1885,9 +1884,22 @@ pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Optio
 /// The wait `me`, the owner it is about, cancelled, when that cancel was
 /// set aside for another change and the wait still stands: the cancel is
 /// to be made again, without the person having to notice.
-pub(crate) fn cancel_again(record: &teams::Record, me: &str) -> Option<String> {
+///
+/// Only a cancel that held and lost its place counts (`went_first`): one
+/// set aside because it does not hold was checked by nobody, and anyone
+/// in the team could have written it in the owner's name. Not while a
+/// cancel of this owner's still waits to be placed.
+pub(crate) fn cancel_again(pieces: &Pieces, record: &teams::Record, me: &str) -> Option<String> {
+    let waiting = pieces.waiting(record);
     record.set_aside.iter().find_map(|aside| match &aside.entry.proposal.act {
-        teams::Act::ReplaceCancel { start } if aside.entry.proposal.by == me && record.state.replacing.iter().any(|wait| wait.start == *start && wait.owner == me) => Some(start.clone()),
+        teams::Act::ReplaceCancel { start }
+            if aside.went_first.is_some()
+                && aside.entry.proposal.by == me
+                && record.state.replacing.iter().any(|wait| wait.start == *start && wait.owner == me)
+                && !waiting.iter().any(|(proposal, _)| proposal.by == me && matches!(&proposal.act, teams::Act::ReplaceCancel { start: of } if of == start)) =>
+        {
+            Some(start.clone())
+        }
         _ => None,
     })
 }
@@ -3212,6 +3224,18 @@ mod tests {
             junk.proposals.push(teams::Proposal { at: said.proposal.at + 1, ..said.proposal.clone() });
             assert!(date_to_say(&junk, &fresh, &known, &me, due, &|_| due).is_some(), "an entry out of place, a stranger's proposal and one nobody signed");
             assert_eq!(date_to_say(&Pieces { holders: None, ..unsaid.clone() }, &fresh, &known, &me, due, &|_| due), None, "with no list of nodes no time can come");
+            // Said by this identity under a day ago, whatever became of it:
+            // not said again yet. Someone else's saying it stops nobody,
+            // and neither does a proposal in this identity's name that it
+            // did not sign.
+            let again = teams::Proposal { at: due - 1000, ..said.proposal.clone() };
+            let mut own = unsaid.clone();
+            own.proposals.push(again.clone());
+            assert!(date_to_say(&own, &fresh, &known, &dana, due, &|_| due).is_some(), "not signed by them");
+            own.signatures.push((again.hash(), sign(2, &teams::sign_text(&team, &again.hash(), &dana, due - 999), due - 999)));
+            assert_eq!(date_to_say(&own, &fresh, &known, &dana, due, &|_| due), None);
+            assert!(date_to_say(&own, &fresh, &known, &me, due, &|_| due).is_some());
+            assert!(date_to_say(&own, &fresh, &known, &dana, due + DAY_MS, &|_| due).is_some(), "a day on");
         }
         // Any number of proofs that say nothing shuts no real one out, and
         // what is passed on is one proof for each end of each node's words.
@@ -3261,7 +3285,13 @@ mod tests {
         // it and vouched for goes first: the owner's Vault cancels again.
         let mut began = group(&[1, 3]);
         change(&mut began, teams::Act::ReplaceStart { owner: did(3), takes: None }, 1, &[1], 1);
-        assert_eq!(cancel_again(&began.read(&team, &none).unwrap(), &did(3)), None);
+        assert_eq!(cancel_again(&began, &began.read(&team, &none).unwrap(), &did(3)), None);
+        // A cancel in the owner's name that nobody signed is not one of theirs.
+        let mut forged = began.clone();
+        change(&mut forged, teams::Act::ReplaceCancel { start: start.proposal.hash() }, 3, &[], 1);
+        let record = forged.read(&team, &none).unwrap();
+        assert_eq!((record.set_aside.len(), record.state.replacing.len()), (1, 1));
+        assert_eq!(cancel_again(&forged, &record, &did(3)), None);
         let (mut cancelled, mut beside) = (began.clone(), began.clone());
         change(&mut cancelled, teams::Act::ReplaceCancel { start: start.proposal.hash() }, 3, &[3], 3);
         change(&mut beside, teams::Act::TakeBack { proposal: "ab".repeat(32) }, 1, &[1], 1);
@@ -3270,12 +3300,15 @@ mod tests {
         beside.heads.push(note(&beside, 1, 2, &other.hash()));
         let record = beside.read(&team, &none).unwrap();
         assert_eq!((record.applied.len(), record.set_aside.len(), record.state.replacing.len()), (2, 1, 1));
-        assert_eq!(cancel_again(&record, &did(3)), Some(start.proposal.hash()));
-        assert_eq!(cancel_again(&record, &did(1)), None, "only the owner it is about");
+        assert_eq!(cancel_again(&beside, &record, &did(3)), Some(start.proposal.hash()));
+        assert_eq!(cancel_again(&beside, &record, &did(1)), None, "only the owner it is about");
+        let mut on_its_way = beside.clone();
+        on_its_way.proposals.push(teams::Proposal { at: 5, ..cancelled.entries[1].proposal.clone() });
+        assert_eq!(cancel_again(&on_its_way, &record, &did(3)), None, "not while one waits to be placed");
         // Made again at the new point, it stands, and is not made a third time.
         change(&mut beside, teams::Act::ReplaceCancel { start: start.proposal.hash() }, 3, &[3], 3);
         let record = beside.read(&team, &none).unwrap();
-        assert!(record.state.replacing.is_empty() && cancel_again(&record, &did(3)).is_none());
+        assert!(record.state.replacing.is_empty() && cancel_again(&beside, &record, &did(3)).is_none());
     }
 
     #[test]

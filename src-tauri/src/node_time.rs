@@ -380,7 +380,7 @@ pub(crate) async fn words(state: &Arc<AppState>, holders: &Holders, record: &Act
     for node in &holders.nodes {
         // A node that has a word filed is asked for a later one: the
         // latest word is what says a wait is over or a date has come.
-        let since = found.iter().filter(|(who, _, _)| who == node).map(|(_, at, _)| *at as i64 + 1).max().unwrap_or(since);
+        let since = found.iter().filter(|(who, _, _)| who == node).map(|(_, at, _)| (*at as i64).saturating_add(1)).max().unwrap_or(since);
         let input = HeldByInput { node: agent(node), record: record.clone(), since };
         let answer = match client.call(&role, "signing", "held_by", mp(&input)?).await {
             Ok(answer) => answer,
