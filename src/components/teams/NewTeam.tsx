@@ -11,6 +11,7 @@ import {
   SETUP_FILLED,
   setupSentences,
   type Setup,
+  type Share,
 } from "~/lib/teams";
 
 const PICK =
@@ -386,9 +387,16 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
                               when: "people",
                               people: Math.max(people.value.length + 2, 5),
                               what: null,
+                              decide: setup.value.later?.decide ?? "two_thirds",
                             }
                           : v === "confirmed"
-                            ? { when: "confirmed", people: null, what: "" }
+                            ? {
+                                when: "confirmed",
+                                people: null,
+                                what: "",
+                                decide:
+                                  setup.value.later?.decide ?? "two_thirds",
+                              }
                             : null,
                     })
                   }
@@ -406,6 +414,7 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
                             ? Number(v.trim())
                             : null,
                           what: null,
+                          decide: setup.value.later?.decide ?? "two_thirds",
                         },
                       })
                     }
@@ -423,10 +432,34 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
                           when: "confirmed",
                           people: null,
                           what: v.slice(0, MAX_WHAT),
+                          decide: setup.value.later?.decide ?? "two_thirds",
                         },
                       })
                     }
                     data-testid="team-new-later-what"
+                  />
+                )}
+                {setup.value.later && (
+                  <Pick
+                    label="From then on, changing the agreement takes"
+                    value={setup.value.later.decide}
+                    testid="team-new-later-decide"
+                    choices={[
+                      ["more_than_half", "More than half of the team"],
+                      ["two_thirds", "Two thirds of the team"],
+                      ["three_quarters", "Three quarters of the team"],
+                      ["all", "Everyone"],
+                    ]}
+                    onPick$={(v) =>
+                      set({
+                        later: setup.value.later
+                          ? {
+                              ...setup.value.later,
+                              decide: v as "all" | Share,
+                            }
+                          : null,
+                      })
+                    }
                   />
                 )}
               </>

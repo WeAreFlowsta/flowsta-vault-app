@@ -42,7 +42,7 @@ const DANA = "did:flowsta:uhCAkDANADANADANADANADANADANADANADANADANADANADANADA";
 const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
-const ask = { everyone: true, yes_from: ["owner"], needed: 2, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
+const ask = { everyone: true, yes_from: ["owner"], needed: 2, share: null, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
 const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], is_a: null, history: [], later: [], pause_asks: [], ...over });
 
@@ -244,7 +244,7 @@ test("several owners, the team's own names for its roles, and its own word for w
 });
 
 test("what changes later says where it stands, and who can confirm it", () => {
-  const later = (over: Partial<Later>): Later => ({ id: "everyone_runs_it", says: "Once every holder of the role owner confirms that the cooperative is registered, everyone in the team runs it together.", when: "confirmed", from: null, people: null, by: { every_person: false, roles: ["owner"], people: [] }, needed: null, state: "to_come", can_confirm: [ME, SAM], i_can_confirm: true, ...over });
+  const later = (over: Partial<Later>): Later => ({ id: "everyone_runs_it", says: "Once every holder of the role owner confirms that the cooperative is registered, everyone in the team runs it together.", when: "confirmed", from: null, people: null, by: { every_person: false, roles: ["owner"], people: [] }, needed: null, share: null, state: "to_come", can_confirm: [ME, SAM], i_can_confirm: true, ...over });
   // Someone who can confirm it has the button, and no line beside it.
   assert.equal(laterLine(later({}), ME, known), "");
   assert.equal(laterLine(later({ i_can_confirm: false, can_confirm: [SAM] }), ME, known), "@sam can confirm it.");
@@ -263,8 +263,8 @@ test("what changes later says where it stands, and who can confirm it", () => {
   // At setup: the sentence a person reads before they sign.
   const people = [{ did: SAM, name: "@sam" }];
   assert.ok(!setupSentences(SETUP_FILLED, people).some((sentence) => sentence.includes("runs it together")));
-  assert.ok(setupSentences({ ...SETUP_FILLED, later: { when: "people", people: 5, what: null } }, people).includes("Once the team has 5 people, everyone in the team runs it together. Nobody signs again for that."));
-  assert.ok(setupSentences({ ...SETUP_FILLED, later: { when: "confirmed", people: null, what: " the cooperative is registered. " } }, people).includes("Once every owner confirms that the cooperative is registered, everyone in the team runs it together. Nobody signs again for that."));
+  assert.ok(setupSentences({ ...SETUP_FILLED, later: { when: "people", people: 5, what: null, decide: "two_thirds" } }, people).includes("Once the team has 5 people, everyone in the team runs it together. Nobody signs again for that. From then on, changing the agreement or ending the team takes two thirds of the team."));
+  assert.ok(setupSentences({ ...SETUP_FILLED, later: { when: "confirmed", people: null, what: " the cooperative is registered. ", decide: "all" } }, people).includes("Once every owner confirms that the cooperative is registered, everyone in the team runs it together. Nobody signs again for that. From then on, changing the agreement or ending the team takes everyone."));
 });
 
 test("an ask to pause says who asks and what, and is offered only to someone who cannot pause it", () => {
@@ -275,4 +275,10 @@ test("an ask to pause says who asks and what, and is offered only to someone who
   assert.equal(canAskToPause({ ...thing, i_can_pause: true, can_pause: [ME, SAM] }, ME), false, "they pause it themselves");
   assert.equal(canAskToPause({ ...thing, paused_by: SAM }, ME), false, "it is paused already");
   assert.equal(canAskToPause({ ...thing, can_pause: [] }, ME), false, "there is nobody to ask");
+});
+
+test("a share is said in words wherever a count is", () => {
+  const shared = held({ how: "ask", ask: { ...ask, needed: null, share: "two_thirds" } });
+  assert.match(heldShort(shared), /two thirds of those who can must say yes$/);
+  assert.ok(heldSentences(shared).some((sentence) => sentence.startsWith("Two thirds of the people who are each an owner must say yes, counted as they are that day.")));
 });

@@ -15,12 +15,22 @@ export interface Ask {
   /** True when a person holding it asks too; false when only an AI asks. */
   everyone: boolean;
   yes_from: string[];
-  /** How many must say yes. null: every one of them. */
+  /** How many must say yes. null: every one of them, or the share below. */
   needed: number | null;
+  /** A share of those who can say yes, in place of a number. */
+  share: Share | null;
   those_who_answer: "may" | "at_most_one" | "may_not";
   waits_hours: number;
   standing_yes_hours: number | null;
   emergency: boolean;
+}
+
+/** A share of a group of people, as a team's agreement writes it. */
+export type Share = "more_than_half" | "two_thirds" | "three_quarters";
+
+/** A share in words, to stand before "of ...". */
+export function shareWords(share: Share): string {
+  return share === "more_than_half" ? "more than half" : share === "two_thirds" ? "two thirds" : "three quarters";
 }
 
 /** Anything JSON holds: an app's limits are its own, the page only shows them. */
@@ -99,8 +109,9 @@ export interface Later {
   from: number | null;
   people: number | null;
   by: Who | null;
-  /** How many confirm it; null: all of them. */
+  /** How many confirm it; null: all of them, or the share below. */
   needed: number | null;
+  share: Share | null;
   /** "came": it came, and a later one holds now. "passed_over": a later one came first, and it never does. */
   state: "to_come" | "in_force" | "came" | "passed_over";
   /** The people in the team who can confirm it now. */
@@ -249,7 +260,7 @@ const anyOf = (roles: string[]) =>
 /** How a role holds one part of a tool, in a few words for the row. */
 export function heldShort(held: Held): string {
   if (held.how === "do" || !held.ask) return "acts on their own";
-  const count = held.ask.needed === null ? "everyone who can" : `${held.ask.needed}`;
+  const count = held.ask.share ? `${shareWords(held.ask.share)} of those who can` : held.ask.needed === null ? "everyone who can" : `${held.ask.needed}`;
   return `${held.ask.everyone ? "asks each time" : "an AI asks each time"}: ${count} must say yes`;
 }
 
@@ -271,7 +282,9 @@ export function heldSentences(held: Held): string[] {
   );
   const fromWhom = anyOf(ask.yes_from);
   out.push(
-    ask.needed === null
+    ask.share
+      ? `${shareWords(ask.share).replace(/^./, (c) => c.toUpperCase())} of the people who are each ${fromWhom} must say yes, counted as they are that day. Whoever asks does not count.`
+      : ask.needed === null
       ? `Everyone who is ${fromWhom} must say yes. Whoever asks does not count.`
       : ask.needed === 1
         ? `One person who is ${fromWhom} must say yes. Whoever asks does not count.`
@@ -462,7 +475,7 @@ export interface Setup {
   after_days: 7 | 30 | 90;
   pause: "every_person" | "owners";
   /** What changes later: from then on everyone in the team runs it together. Null: nothing. */
-  later: { when: "people" | "confirmed"; people: number | null; what: string | null } | null;
+  later: { when: "people" | "confirmed"; people: number | null; what: string | null; decide: "all" | Share } | null;
 }
 
 /** The most characters of the thing owners confirm. */
@@ -530,7 +543,8 @@ export function setupSentences(setup: Setup, people: { did: string; name: string
       : [
           (setup.later.when === "people"
             ? `Once the team has ${setup.later.people ?? "…"} people`
-            : `Once every ${owner} confirms that ${(setup.later.what ?? "").trim().replace(/\.+$/, "") || "…"}`) + ", everyone in the team runs it together. Nobody signs again for that.",
+            : `Once every ${owner} confirms that ${(setup.later.what ?? "").trim().replace(/\.+$/, "") || "…"}`) +
+            `, everyone in the team runs it together. Nobody signs again for that. From then on, changing the agreement or ending the team takes ${setup.later.decide === "all" ? "everyone" : `${shareWords(setup.later.decide)} of the team`}.`,
         ]),
   ];
 }
