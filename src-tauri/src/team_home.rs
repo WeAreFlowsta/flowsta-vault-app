@@ -1494,6 +1494,7 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
         if held_up && !matches!(proposal.act, teams::Act::ReplaceCancel { .. }) {
             continue;
         }
+        let signatures = signatures_to_place(&at_state.team, &proposal.hash(), signatures, crate::agreements::now_ms());
         let agreed: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
         // Among the people in the team who signed (someone joining signs
         // too, and cannot reach the home): the last one places it. When
@@ -1879,6 +1880,22 @@ pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Optio
     };
     let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != me && state.is_owner(&member.did) && !state.replacing.iter().any(|wait| wait.owner == member.did)).map(|member| member.did.clone());
     (if may { owners.collect() } else { Vec::new() }, Some(days))
+}
+
+/// The signatures on a waiting change that go into the history with it:
+/// each signer's first that holds and is not dated ahead of this device's
+/// clock. Anyone in the team can write a signature piece, so one that
+/// does not hold, or is dated ahead, must not keep the change from being
+/// placed by the others.
+pub(crate) fn signatures_to_place(team: &str, proposal: &str, signatures: Vec<teams::Signature>, now: u64) -> Vec<teams::Signature> {
+    let mut kept: Vec<teams::Signature> = Vec::new();
+    for signature in signatures {
+        let holds = signature.at <= now.saturating_add(PLACE_BY_ANYONE_AFTER_MS) && signature.holds(&teams::sign_text(team, proposal, &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_ok();
+        if holds && !kept.iter().any(|have| have.signer == signature.signer) {
+            kept.push(signature);
+        }
+    }
+    kept
 }
 
 /// The wait `me`, the owner it is about, cancelled, when that cancel was
@@ -3281,6 +3298,18 @@ mod tests {
         let record = pieces.read(&team, &none).unwrap();
         assert_eq!(record.applied.len(), 2, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
 
+        // Of the signatures on a waiting change, only those that hold and
+        // are not dated ahead go into the history with it, one a signer.
+        {
+            let hash = start.proposal.hash();
+            let at = start.proposal.at + 1;
+            let good = sign(1, &teams::sign_text(&team, &hash, &did(1), at), at);
+            let mut wrong = good.clone();
+            wrong.at += 1;
+            let ahead = sign(3, &teams::sign_text(&team, &hash, &did(3), at + 400 * DAY), at + 400 * DAY);
+            let other = sign(3, &teams::sign_text(&team, &"ab".repeat(32), &did(3), at), at);
+            assert_eq!(signatures_to_place(&team, &hash, vec![wrong, ahead, other, good.clone(), good.clone()], at + 1000), vec![good]);
+        }
         // The owner cancels, and a change the other person placed beside
         // it and vouched for goes first: the owner's Vault cancels again.
         let mut began = group(&[1, 3]);
