@@ -494,6 +494,11 @@ export default component$(() => {
                           <ChangedLines
                             changed={change.changed}
                             tense="would"
+                            takesOver={
+                              change.changed.takes_over
+                                ? name(change.changed.takes_over)
+                                : null
+                            }
                           />
                         )}
                         <span class="text-[13px] text-fg-2">
@@ -501,16 +506,18 @@ export default component$(() => {
                           {change.needed} signed
                         </span>
                       </div>
-                      <Button
-                        kind="primary"
-                        disabled={busy.value !== null}
-                        data-testid="team-change-sign"
-                        onClick$={() => sign(teamId, proposal)}
-                      >
-                        {busy.value === `sign:${change.proposal}`
-                          ? "Signing…"
-                          : "Sign"}
-                      </Button>
+                      {!change.changed?.unreadable && (
+                        <Button
+                          kind="primary"
+                          disabled={busy.value !== null}
+                          data-testid="team-change-sign"
+                          onClick$={() => sign(teamId, proposal)}
+                        >
+                          {busy.value === `sign:${change.proposal}`
+                            ? "Signing…"
+                            : "Sign"}
+                        </Button>
+                      )}
                     </div>
                   </Inset>
                 );
@@ -1026,6 +1033,11 @@ export default component$(() => {
                               <ChangedLines
                                 changed={past.changed}
                                 tense="did"
+                                takesOver={
+                                  past.changed.takes_over
+                                    ? name(past.changed.takes_over)
+                                    : null
+                                }
                               />
                             </div>
                           </details>
@@ -1068,6 +1080,11 @@ export default component$(() => {
                           <ChangedLines
                             changed={change.changed}
                             tense="would"
+                            takesOver={
+                              change.changed.takes_over
+                                ? name(change.changed.takes_over)
+                                : null
+                            }
                           />
                         </div>
                       </details>

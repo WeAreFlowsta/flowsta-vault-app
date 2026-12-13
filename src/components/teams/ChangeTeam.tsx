@@ -207,7 +207,12 @@ export const ChangeTeam = component$<{
       )}
       <Steps
         steps={now.later}
-        everyone={now.kind === "everyone"}
+        everyone={
+          now.kind === "everyone" ||
+          answers.steps.some(
+            (step) => step.everyone && keep.value.includes(step.id),
+          )
+        }
         people={answers.people}
         room={MAX_STEPS - keep.value.length - now.later.length}
         testid="team-change-later"
@@ -221,7 +226,15 @@ export const ChangeTeam = component$<{
       )}
       {changed.value && (
         <Inset data-testid="team-change-preview">
-          <ChangedLines changed={changed.value} tense="would" />
+          <ChangedLines
+            changed={changed.value}
+            tense="would"
+            takesOver={
+              changed.value.takes_over
+                ? nameOf(changed.value.takes_over, me, known)
+                : null
+            }
+          />
         </Inset>
       )}
       <div class="flex flex-wrap justify-end gap-2.5">
@@ -254,8 +267,24 @@ export const ChangeTeam = component$<{
 export const ChangedLines = component$<{
   changed: Changed;
   tense: "would" | "did";
-}>(({ changed, tense }) => (
-  <div class="flex flex-col gap-2">
+  /** The name of whoever it names to take over, when that changes. */
+  takesOver: string | null;
+}>(({ changed, tense, takesOver }) => (
+  <div class="flex flex-col gap-2" data-testid="team-changed-lines">
+    {changed.unreadable && (
+      <span class="text-sm text-fg">
+        {tense === "would"
+          ? "This new version of the agreement was written another way, so Flowsta Vault cannot show what it changes and does not sign it."
+          : "This version of the agreement was written another way, so what it changed cannot be shown here."}
+      </span>
+    )}
+    {takesOver && (
+      <span class="text-sm text-fg">
+        {tense === "would"
+          ? `${takesOver} would take over if the owner cannot act.`
+          : `${takesOver} takes over if the owner cannot act.`}
+      </span>
+    )}
     {changed.now.length > 0 && (
       <div class="flex flex-col gap-1">
         <span class="text-[13px] font-bold text-fg-2">

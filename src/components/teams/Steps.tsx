@@ -125,7 +125,7 @@ export const Steps = component$<{
                   data-testid={`${testid}-what`}
                 />
               )}
-              {!before[index] && (
+              {(!before[index] || step.run === "owners") && (
                 <Pick
                   label="From then on, who runs the team"
                   value={step.run}

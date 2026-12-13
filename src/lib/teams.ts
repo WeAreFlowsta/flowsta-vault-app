@@ -106,6 +106,10 @@ export interface Change {
 export interface Changed {
   now: string[];
   before: string[];
+  /** Who the new version names to take over from a single owner, when that is someone else than now. */
+  takes_over: string | null;
+  /** What it changes cannot be shown: the Vault does not sign it. */
+  unreadable: boolean;
 }
 
 /** Something the team's agreement says changes later. */
@@ -605,7 +609,7 @@ export interface Setup {
 /** What the Change screen opens with: the answers as they hold now, and the steps still to come. */
 export interface ChangeAnswers {
   setup: Setup;
-  steps: { id: string; says: string }[];
+  steps: { id: string; says: string; everyone: boolean }[];
   /** Who could be named to take over from a single owner. */
   successors: string[];
   people: number;

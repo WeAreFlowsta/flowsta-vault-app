@@ -1827,6 +1827,10 @@ pub(crate) async fn sign_change(state: &Arc<AppState>, team: &str, proposal: &st
     if signatures.iter().any(|signature| signature.signer == me) {
         return Err("You signed this change already.".into());
     }
+    // A new version of the agreement is signed only when what it changes can be shown.
+    if matches!(&found.act, teams::Act::ChangeAgreement { document } if read_document(document).is_none()) {
+        return Err("This new version of the team's agreement was written another way, so Flowsta Vault cannot show what it changes and does not sign it.".into());
+    }
     let now = crate::agreements::now_ms().max(found.at);
     if found.open_until.is_some_and(|until| now > until) {
         return Err("This change is no longer open.".into());
@@ -2185,7 +2189,7 @@ pub(crate) fn history_out(record: &teams::Record, founding: Option<&Value>) -> V
             };
             let changed = match &proposal.act {
                 teams::Act::ChangeAgreement { document } => {
-                    let changed = stood.as_ref().map(|before| changed_sentences(before, document));
+                    let changed = stood.as_ref().map(|before| shown_change(before, None, document));
                     stood = Some(document.clone());
                     changed
                 }
@@ -2525,7 +2529,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                             teams::Act::Happened { event, .. } => record.state.rules.later.iter().find(|stage| stage.id == *event).map(|stage| stage.says.clone()),
                             _ => None,
                         }, changed: match &proposal.act {
-                            teams::Act::ChangeAgreement { document } => current_agreement(pieces, record).map(|current| changed_sentences(&current, document)),
+                            teams::Act::ChangeAgreement { document } => current_agreement(pieces, record).map(|current| shown_change(&current, Some(&record.state), document)),
                             _ => None,
                         } }
                     })
@@ -2729,38 +2733,72 @@ fn step_says(before: &Holds, then: &Holds, owner: &str) -> Result<String, String
     }
 }
 
-/// The steps the setup names, as the agreement lists them: each with its
-/// one sentence and the whole of what holds from then on. `people` is how
-/// many the team has when the agreement is written; `taken` are ids
-/// already in use.
-fn steps(shared: &Shared<'_>, start: &Holds, later: &[LaterSetup], people: usize, taken: &[String]) -> Result<Vec<Value>, String> {
-    let mut before = start.clone();
-    let mut out: Vec<Value> = Vec::new();
-    let mut ids: Vec<String> = taken.to_vec();
-    if taken.len() + later.len() > teams::MAX_LATER {
+/// A step as the agreement's writer takes it: what brings it, checked
+/// already, and what it changes. A step kept from the agreement as it
+/// stands carries its `id`; a new one is given one.
+#[derive(Clone, Debug, PartialEq)]
+struct StepIn {
+    when: Value,
+    /// How its sentence opens: "Once the team has 5 people".
+    opens: String,
+    id: Option<String>,
+    /// From then on everyone runs the team.
+    everyone: bool,
+    remove: Option<String>,
+    decide: Option<String>,
+    everyone_signs: Option<bool>,
+}
+
+/// A step of the setup's answers, checked. `people` is how many the team
+/// has now.
+fn step_in(owner: &str, step: &LaterSetup, people: usize) -> Result<StepIn, String> {
+    let (when, opens) = match step.when.as_str() {
+        "people" => {
+            let count = step.people.filter(|count| *count as usize > people && *count as usize <= teams::MAX_MEMBERS).ok_or(format!("Say how many people the team has when that changes: more than it has now, {} at most.", teams::MAX_MEMBERS))?;
+            (json!({ "people": count }), format!("Once the team has {count} people"))
+        }
+        "confirmed" => {
+            // One line with no sentence inside it: it is read as part of one sentence of the agreement.
+            let what = step
+                .what
+                .as_deref()
+                .map(|what| what.trim().trim_end_matches('.'))
+                .filter(|what| !what.is_empty() && what.chars().count() <= MAX_WHAT && !what.contains('\n') && ![". ", "! ", "? "].iter().any(|end| what.contains(end)))
+                .ok_or(format!("Say in a few words what happens, {MAX_WHAT} characters at most and not a sentence of its own: \"the cooperative is registered\"."))?;
+            (json!({ "confirmed_by": { "roles": [owner] }, "needed": "all" }), format!("Once every holder of the role {owner} confirms that {what}"))
+        }
+        "date" => {
+            let moment = step.date.filter(|moment| moment % DAY_MS == 0 && *moment > 0).ok_or("Pick the day the change comes.")?;
+            (json!({ "from": moment }), format!("From {} (the start of that day, UTC)", day_words(moment)))
+        }
+        _ => return Err("Say what brings the change: a date, the team reaching a size, or its owners confirming something.".into()),
+    };
+    let everyone = match step.run.as_deref().unwrap_or("everyone") {
+        "everyone" => true,
+        "owners" => false,
+        _ => return Err("Say who runs the team from then on: its owners, or everyone.".into()),
+    };
+    Ok(StepIn { when, opens, id: None, everyone, remove: step.remove.clone(), decide: step.decide.clone(), everyone_signs: step.everyone_signs })
+}
+
+/// The steps as the agreement lists them, in order: each with its one
+/// sentence and the whole of what holds from then on, written from what
+/// the step before it leaves. A kept step is written again the same way,
+/// so what it brings follows the answers the agreement has now.
+fn steps(shared: &Shared<'_>, start: &Holds, later: &[StepIn]) -> Result<Vec<Value>, String> {
+    if later.len() > teams::MAX_LATER {
         return Err(format!("A team's agreement lists {} steps at most.", teams::MAX_LATER));
     }
+    let mut before = start.clone();
+    let mut out: Vec<Value> = Vec::new();
+    let mut ids: Vec<String> = later.iter().filter_map(|step| step.id.clone()).collect();
     for step in later {
-        let (when, opens) = match step.when.as_str() {
-            "people" => {
-                let count = step.people.filter(|count| *count as usize > people && *count as usize <= teams::MAX_MEMBERS).ok_or(format!("Say how many people the team has when that changes: more than it starts with, {} at most.", teams::MAX_MEMBERS))?;
-                (json!({ "people": count }), format!("Once the team has {count} people"))
-            }
-            "confirmed" => {
-                let what = step.what.as_deref().map(|what| what.trim().trim_end_matches('.')).filter(|what| !what.is_empty() && what.chars().count() <= MAX_WHAT && !what.contains('\n')).ok_or(format!("Say in a few words what happens, {MAX_WHAT} characters at most: \"the cooperative is registered\"."))?;
-                (json!({ "confirmed_by": { "roles": [shared.owner] }, "needed": "all" }), format!("Once every holder of the role {} confirms that {what}", shared.owner))
-            }
-            "date" => {
-                let moment = step.date.filter(|moment| moment % DAY_MS == 0 && *moment > 0).ok_or("Pick the day the change comes.")?;
-                (json!({ "from": moment }), format!("From {} (the start of that day, UTC)", day_words(moment)))
-            }
-            _ => return Err("Say what brings the change: a date, the team reaching a size, or its owners confirming something.".into()),
-        };
-        let everyone = match step.run.as_deref().unwrap_or("everyone") {
-            "everyone" => true,
-            "owners" if !before.everyone => false,
-            "owners" => return Err("Once everyone runs the team, a later step cannot hand it back to its owners. A new agreement can.".into()),
-            _ => return Err("Say who runs the team from then on: its owners, or everyone.".into()),
+        let everyone = match (step.everyone, before.everyone, &step.id) {
+            (true, _, _) => true,
+            (false, false, _) => false,
+            // A kept step follows whoever runs the team by then.
+            (false, true, Some(_)) => true,
+            (false, true, None) => return Err("Once everyone runs the team, a later step cannot hand it back to its owners. A new agreement can.".into()),
         };
         let then = Holds {
             everyone,
@@ -2771,14 +2809,16 @@ fn steps(shared: &Shared<'_>, start: &Holds, later: &[LaterSetup], people: usize
         if everyone && flowsta_agreements::Share::parse(&then.decide).is_none() && then.decide != "all" {
             return Err("Say what changing the agreement takes from then on: everyone, or a share of the team.".into());
         }
-        let says = format!("{opens}, {}.", step_says(&before, &then, shared.owner)?);
-        let id = if then.everyone && !before.everyone && !ids.iter().any(|id| id == "everyone_runs_it") {
-            "everyone_runs_it".to_string()
-        } else {
-            (1..).map(|n| format!("step_{n}")).find(|id| !ids.contains(id)).unwrap_or_default()
+        let changes = step_says(&before, &then, shared.owner).map_err(|why| if step.id.is_some() { format!("With these answers a step still to come would change nothing. Take it out: \"{}\".", step.opens) } else { why })?;
+        let id = match &step.id {
+            Some(id) => id.clone(),
+            None => {
+                let id = if then.everyone && !before.everyone && !ids.iter().any(|id| id == "everyone_runs_it") { "everyone_runs_it".to_string() } else { (1..).map(|n| format!("step_{n}")).find(|id| !ids.contains(id)).unwrap_or_default() };
+                ids.push(id.clone());
+                id
+            }
         };
-        ids.push(id.clone());
-        out.push(json!({ "id": id, "when": when, "says": says, "blocks": rule_blocks(shared, &then, None, "")? }));
+        out.push(json!({ "id": id, "when": step.when, "says": format!("{}, {changes}.", step.opens), "blocks": rule_blocks(shared, &then, None, "")? }));
         before = then;
     }
     Ok(out)
@@ -2883,7 +2923,7 @@ fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> R
     if !members.is_empty() {
         parties[&member] = json!(members);
     }
-    let later = steps(&shared, &start, &setup.later, people.len() + 1, &[])?;
+    let later = steps(&shared, &start, &setup.later.iter().map(|step| step_in(&owner, step, people.len() + 1)).collect::<Result<Vec<_>, _>>()?)?;
     let says: Vec<String> = later.iter().filter_map(|stage| stage["says"].as_str().map(String::from)).collect();
     let mut blocks = rule_blocks(&shared, &start, setup.is_a.as_deref().map(str::trim).filter(|word| !word.is_empty()), &steps_tail(&says))?;
     if !later.is_empty() {
@@ -2934,12 +2974,14 @@ pub(crate) fn current_agreement(pieces: &Pieces, record: &teams::Record) -> Opti
         .or_else(|| pieces.founding.clone())
 }
 
-/// A step the agreement lists that has not come: kept as written, or
-/// taken out, when the agreement is changed.
+/// A step the agreement lists that has not come: kept, or taken out,
+/// when the agreement is changed.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct StepOut {
     pub id: String,
     pub says: String,
+    /// Everyone runs the team once it has come.
+    pub everyone: bool,
 }
 
 /// What the Change screen opens with: the team's answers as they hold
@@ -2977,92 +3019,22 @@ fn holds_of(blocks: &[Value], member: &str) -> Option<Holds> {
     Some(Holds { everyone: runs(&roles["custom"]["roles"][member]), remove: remove.into(), decide: decide.into(), everyone_signs: who_may["custom"]["a_new_agreement_needs"] == "every_person" })
 }
 
-/// The custom members of rule blocks, without the steps and the team's
-/// word for itself: what two sets of blocks are compared by.
-fn rules_stated(blocks: &[Value]) -> Vec<Value> {
-    ["roles", "who_may", "keeping"]
-        .iter()
-        .map(|name| {
-            let mut custom = block_of(blocks, name).map(|block| block["custom"].clone()).unwrap_or(Value::Null);
-            if let Some(map) = custom.as_object_mut() {
-                map.remove("later");
-                map.remove("is");
-            }
-            custom
-        })
-        .collect()
+/// A team's agreement read back into the answers and steps it was
+/// written from.
+struct Written {
+    owner: String,
+    member: String,
+    /// The answers the agreement opens with. `later` is empty.
+    setup: Setup,
+    stages: Vec<StepIn>,
+    /// What holds after each stage.
+    holds: Vec<Holds>,
+    /// Each stage's sentence.
+    says: Vec<String>,
 }
 
-/// Reads a team's answers back out of its agreement, as they hold now.
-/// `None` for an agreement that was not written by this setup (one role,
-/// a third role, tools, anything the screen has no answer for): such a
-/// team is not changed from the screen.
-pub(crate) fn read_setup(document: &Value, state: &teams::State) -> Option<Answers> {
-    let blocks = document.get("blocks")?.as_array()?;
-    let base_roles = block_of(blocks, "roles")?;
-    let roles = base_roles["custom"]["roles"].as_object()?;
-    if roles.len() != 2 {
-        return None;
-    }
-    let owner = roles.iter().find(|(_, powers)| runs(powers)).map(|(name, _)| name.clone())?;
-    let member = roles.keys().find(|name| **name != owner)?.clone();
-    let listed: Vec<Value> = block_of(blocks, "who_may")?["custom"]["later"].as_array().cloned().unwrap_or_default();
-    let in_force = state.rules.later.iter().rev().find(|stage| state.happened.iter().any(|(id, _)| *id == stage.id)).map(|stage| stage.id.clone());
-    let at = in_force.as_ref().and_then(|id| listed.iter().position(|stage| stage["id"] == **id));
-    let now: Vec<Value> = match at {
-        Some(index) => listed[index]["blocks"].as_array()?.clone(),
-        None => blocks.clone(),
-    };
-    let holds = holds_of(&now, &member)?;
-    let (who_may, keeping) = (block_of(&now, "who_may")?, block_of(&now, "keeping")?);
-    let cannot_act = &who_may["custom"]["if_an_owner_cannot_act"];
-    let (successor, after_days, several) = match (cannot_act["named"].as_str(), cannot_act["after_days"].as_u64(), cannot_act["others_after_days"].as_u64()) {
-        (Some(who), Some(days), None) => (Some(who.to_string()), days as u32, false),
-        (None, None, Some(days)) => (None, days as u32, true),
-        _ => return None,
-    };
-    let pause = match &who_may["custom"]["pause"] {
-        every if *every == json!({ "ais": "every_person" }) => "every_person",
-        owners if *owners == json!({ "ais": { "roles": [owner] } }) => "owners",
-        _ => return None,
-    };
-    let setup = Setup {
-        kind: if holds.everyone { "everyone" } else if several { "owners" } else { "owner" }.into(),
-        is_a: base_roles["custom"]["is"].as_str().map(String::from),
-        owners: Vec::new(),
-        owner_name: Some(owner.clone()),
-        member_name: Some(member.clone()),
-        remove: holds.remove.clone(),
-        added: keeping["custom"]["added"].as_str()?.to_string(),
-        successor,
-        after_days,
-        pause: pause.into(),
-        decide: Some(holds.decide.clone()),
-        everyone_signs: holds.everyone_signs,
-        later: Vec::new(),
-    };
-    let people: Vec<&teams::Member> = state.members.iter().filter(|person| person.kind == teams::Kind::Person).collect();
-    let successors: Vec<String> = people.iter().filter(|person| !person.roles.contains(&owner)).map(|person| person.did.clone()).collect();
-    // What the screen would write back from these answers is what the
-    // agreement states now: otherwise it holds something the screen
-    // would lose.
-    let written = changed_rules(&setup, &owner, &member, &successors, people.len(), &[], &[]).ok()?;
-    if rules_stated(&written) != rules_stated(&now) {
-        return None;
-    }
-    let steps = listed
-        .iter()
-        .skip(at.map(|index| index + 1).unwrap_or(0))
-        .filter(|stage| !state.happened.iter().any(|(id, _)| stage["id"] == **id))
-        .filter_map(|stage| Some(StepOut { id: stage["id"].as_str()?.to_string(), says: stage["says"].as_str()?.to_string() }))
-        .collect();
-    Some(Answers { setup, steps, successors, people: people.len() })
-}
-
-/// The three rule blocks of a new version, from the answers on the
-/// Change screen: `kept` are steps still to come that stay as written,
-/// and the answers' own steps follow them.
-fn changed_rules(setup: &Setup, owner: &str, member: &str, successors: &[String], people: usize, kept: &[Value], taken: &[String]) -> Result<Vec<Value>, String> {
+/// The rule blocks of an agreement, from answers and steps.
+fn write_rules(setup: &Setup, owner: &str, member: &str, successors: &[String], later: &[StepIn]) -> Result<Vec<Value>, String> {
     let everyone = match setup.kind.as_str() {
         "everyone" => true,
         "owner" | "owners" => false,
@@ -3074,10 +3046,7 @@ fn changed_rules(setup: &Setup, owner: &str, member: &str, successors: &[String]
     let (added, pause, cannot_act) = shared_answers(setup, owner, several, successors)?;
     let shared = Shared { owner, member, added: &setup.added, added_says: added, pause: &pause.0, pause_says: &pause.1, after_days: setup.after_days, cannot_act: &cannot_act };
     let start = Holds { everyone, remove: setup.remove.clone(), decide: setup.decide.clone().unwrap_or_else(|| "all".into()), everyone_signs: !everyone && setup.everyone_signs };
-    // The steps written now follow what the last kept step leaves.
-    let before = kept.last().and_then(|stage| stage["blocks"].as_array()).and_then(|blocks| holds_of(blocks, member)).unwrap_or_else(|| start.clone());
-    let mut later: Vec<Value> = kept.to_vec();
-    later.extend(steps(&shared, &before, &setup.later, people, taken)?);
+    let later = steps(&shared, &start, later)?;
     let says: Vec<String> = later.iter().filter_map(|stage| stage["says"].as_str().map(String::from)).collect();
     let mut blocks = rule_blocks(&shared, &start, setup.is_a.as_deref().map(str::trim).filter(|word| !word.is_empty()), &steps_tail(&says))?;
     if !later.is_empty() {
@@ -3086,12 +3055,140 @@ fn changed_rules(setup: &Setup, owner: &str, member: &str, successors: &[String]
     Ok(blocks)
 }
 
+/// Reads an agreement back into what it was written from. `None` unless
+/// writing those answers and steps again gives the same agreement, word
+/// for word and rule for rule: so every rule in it is one its sentences
+/// state, in its steps too, and it holds nothing this module would lose
+/// (other sections, a third role, tools).
+fn read_document(document: &Value) -> Option<Written> {
+    let blocks = document.get("blocks")?.as_array()?;
+    if blocks.iter().map(|block| block["block"].as_str().unwrap_or_default()).collect::<Vec<_>>() != ["parties", "roles", "who_may", "keeping"] {
+        return None;
+    }
+    let names: Vec<String> = blocks[1]["custom"]["roles"].as_object()?.keys().cloned().collect();
+    if names.len() != 2 {
+        return None;
+    }
+    // Which of the two roles is the first is told by which way round the agreement reads back.
+    [(0, 1), (1, 0)].into_iter().find_map(|(first, second)| read_as(blocks, &names[first], &names[second]))
+}
+
+fn read_as(blocks: &[Value], owner: &str, member: &str) -> Option<Written> {
+    let rules = &blocks[1..];
+    if !runs(&blocks[1]["custom"]["roles"][owner]) {
+        return None;
+    }
+    let holds = holds_of(rules, member)?;
+    let custom = &blocks[2]["custom"];
+    let cannot_act = &custom["if_an_owner_cannot_act"];
+    let (successor, after_days, several) = match (cannot_act["named"].as_str(), cannot_act["after_days"].as_u64(), cannot_act["others_after_days"].as_u64()) {
+        (Some(who), Some(days), None) => (Some(who.to_string()), days as u32, false),
+        (None, None, Some(days)) => (None, days as u32, true),
+        _ => return None,
+    };
+    let pause = match &custom["pause"] {
+        every if *every == json!({ "ais": "every_person" }) => "every_person",
+        owners if *owners == json!({ "ais": { "roles": [owner] } }) => "owners",
+        _ => return None,
+    };
+    let setup = Setup {
+        kind: if holds.everyone { "everyone" } else if several { "owners" } else { "owner" }.into(),
+        is_a: blocks[1]["custom"]["is"].as_str().map(String::from),
+        owners: Vec::new(),
+        owner_name: Some(owner.to_string()),
+        member_name: Some(member.to_string()),
+        remove: holds.remove.clone(),
+        added: blocks[3]["custom"]["added"].as_str()?.to_string(),
+        successor: successor.clone(),
+        after_days,
+        pause: pause.into(),
+        decide: Some(holds.decide.clone()),
+        everyone_signs: holds.everyone_signs,
+        later: Vec::new(),
+    };
+    // Each stage as the step it was written from: its sentence opens the
+    // way it was written and ends with what it changes.
+    let listed: Vec<Value> = custom["later"].as_array().cloned().unwrap_or_default();
+    let (mut stages, mut after, mut says) = (Vec::new(), Vec::new(), Vec::new());
+    let mut before = holds;
+    for stage in &listed {
+        let then = holds_of(stage["blocks"].as_array()?, member)?;
+        let said = stage["says"].as_str()?;
+        let opens = said.strip_suffix(&format!(", {}.", step_says(&before, &then, owner).ok()?))?;
+        stages.push(StepIn {
+            when: stage["when"].clone(),
+            opens: opens.to_string(),
+            id: Some(stage["id"].as_str()?.to_string()),
+            everyone: then.everyone,
+            remove: (then.remove != before.remove).then(|| then.remove.clone()),
+            decide: (then.decide != before.decide || (then.everyone && !before.everyone)).then(|| then.decide.clone()),
+            everyone_signs: (then.everyone_signs != before.everyone_signs).then_some(then.everyone_signs),
+        });
+        says.push(said.to_string());
+        after.push(then.clone());
+        before = then;
+    }
+    let again = write_rules(&setup, owner, member, &successor.into_iter().collect::<Vec<_>>(), &stages).ok()?;
+    (again.as_slice() == rules).then_some(Written { owner: owner.to_string(), member: member.to_string(), setup, stages, holds: after, says })
+}
+
+/// The stage in force, as its place among the agreement's stages.
+fn in_force(written: &Written, state: &teams::State) -> Option<usize> {
+    written.stages.iter().rposition(|stage| state.happened.iter().any(|(id, _)| Some(id) == stage.id.as_ref()))
+}
+
+/// The answers as they hold with a stage in force: what the agreement
+/// opens with, and what the stage brought.
+fn answers_at(written: &Written, at: Option<usize>) -> Setup {
+    let mut setup = written.setup.clone();
+    if let Some(holds) = at.and_then(|index| written.holds.get(index)) {
+        setup.remove = holds.remove.clone();
+        setup.decide = Some(holds.decide.clone());
+        setup.everyone_signs = holds.everyone_signs;
+        if holds.everyone {
+            setup.kind = "everyone".into();
+            setup.successor = None;
+        }
+    }
+    setup
+}
+
+/// Reads a team's answers back out of its agreement, as they hold now.
+/// `None` for an agreement that was not written by this setup (one role,
+/// a third role, tools, anything the screen has no answer for): such a
+/// team is not changed from the screen.
+pub(crate) fn read_setup(document: &Value, state: &teams::State) -> Option<Answers> {
+    let written = read_document(document)?;
+    let at = in_force(&written, state);
+    let mut setup = answers_at(&written, at);
+    let people: Vec<&teams::Member> = state.members.iter().filter(|person| person.kind == teams::Kind::Person).collect();
+    let successors: Vec<String> = people.iter().filter(|person| !person.roles.contains(&written.owner)).map(|person| person.did.clone()).collect();
+    // Whoever was named and has since left is nobody named: the owner picks again.
+    if setup.successor.as_ref().is_some_and(|who| !successors.contains(who)) {
+        setup.successor = None;
+    }
+    let steps = written
+        .stages
+        .iter()
+        .enumerate()
+        .skip(at.map(|index| index + 1).unwrap_or(0))
+        .filter(|(_, stage)| !state.happened.iter().any(|(id, _)| Some(id) == stage.id.as_ref()))
+        .filter_map(|(index, stage)| Some(StepOut { id: stage.id.clone()?, says: written.says.get(index)?.clone(), everyone: written.holds.get(index)?.everyone }))
+        .collect();
+    Some(Answers { setup, steps, successors, people: people.len() })
+}
+
 /// A new version of a team's agreement from the Change screen's answers.
-/// `keep` names the steps still to come that stay as they are written.
+/// `keep` names the steps still to come that stay. A kept step is written
+/// again from the new answers, so what it brings is what its sentence
+/// says under them.
 pub(crate) fn changed_agreement(current: &Value, state: &teams::State, me: &str, setup: &Setup, keep: &[String], now: u64) -> Result<Value, String> {
     const NOT_HERE: &str = "This team's agreement was not written on this screen, so it is not changed from here.";
-    let stands = read_setup(current, state).ok_or(NOT_HERE)?;
-    let (owner, member) = (stands.setup.owner_name.clone().ok_or(NOT_HERE)?, stands.setup.member_name.clone().ok_or(NOT_HERE)?);
+    if !state.is_owner(me) {
+        return Err("Only those who run the team change its agreement.".into());
+    }
+    let (written, stands) = (read_document(current).ok_or(NOT_HERE)?, read_setup(current, state).ok_or(NOT_HERE)?);
+    let (owner, member) = (written.owner.clone(), written.member.clone());
     let owners = state.members.iter().filter(|person| person.kind == teams::Kind::Person && person.roles.contains(&owner)).count();
     if setup.kind == "owner" && owners > 1 {
         return Err("The team has more than one owner now: the others replace one who cannot act.".into());
@@ -3099,15 +3196,17 @@ pub(crate) fn changed_agreement(current: &Value, state: &teams::State, me: &str,
     if setup.kind == "owners" && owners < 2 {
         return Err("The team has one owner now: say who takes over if they cannot act.".into());
     }
-    let listed: Vec<Value> = current["blocks"].as_array().and_then(|blocks| block_of(blocks, "who_may")).and_then(|block| block["custom"]["later"].as_array().cloned()).unwrap_or_default();
-    let kept: Vec<Value> = listed.iter().filter(|stage| stands.steps.iter().any(|step| stage["id"] == step.id) && keep.iter().any(|id| stage["id"] == **id)).cloned().collect();
-    if kept.len() != keep.len() {
+    let mut later: Vec<StepIn> = written.stages.iter().filter(|stage| stage.id.as_ref().is_some_and(|id| stands.steps.iter().any(|step| step.id == *id) && keep.contains(id))).cloned().collect();
+    if later.len() != keep.len() {
         return Err("One of the steps to keep is no longer to come. Open the screen again.".into());
     }
-    let taken: Vec<String> = kept.iter().filter_map(|stage| stage["id"].as_str().map(String::from)).collect();
-    let mut blocks = changed_rules(setup, &owner, &member, &stands.successors, stands.people, &kept, &taken)?;
-    let parties = current["blocks"].as_array().and_then(|blocks| block_of(blocks, "parties")).ok_or(NOT_HERE)?;
-    blocks.insert(0, parties);
+    for step in &setup.later {
+        later.push(step_in(&owner, step, stands.people)?);
+    }
+    // Nobody picked to take over: whoever is named now stays.
+    let answers = Setup { successor: setup.successor.clone().or_else(|| stands.setup.successor.clone()), ..setup.clone() };
+    let mut blocks = write_rules(&answers, &owner, &member, &stands.successors, &later)?;
+    blocks.insert(0, current["blocks"][0].clone());
     let mut document = current.clone();
     document["blocks"] = json!(blocks);
     document["replaces"] = json!(state.rules.hash);
@@ -3120,9 +3219,12 @@ pub(crate) fn changed_agreement(current: &Value, state: &teams::State, me: &str,
     if let Err(problems) = teams::rules(&document) {
         return Err(problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "));
     }
+    let shown = shown_change(current, Some(state), &document);
+    if shown.unreadable {
+        return Err(NOT_HERE.into());
+    }
     let word = |word: &Option<String>| word.as_deref().map(str::trim).filter(|word| !word.is_empty()).map(String::from);
-    let same = Setup { is_a: word(&setup.is_a), owners: Vec::new(), owner_name: Some(owner), member_name: Some(member), decide: Some(setup.decide.clone().unwrap_or_else(|| "all".into())), later: Vec::new(), successor: setup.successor.clone().or_else(|| stands.setup.successor.clone()).filter(|_| setup.kind == "owner"), ..setup.clone() };
-    if same == stands.setup && setup.later.is_empty() && kept.len() == stands.steps.len() {
+    if shown.now.is_empty() && shown.before.is_empty() && shown.takes_over.is_none() && word(&setup.is_a) == stands.setup.is_a {
         return Err("Nothing is changed yet.".into());
     }
     Ok(document)
@@ -3133,18 +3235,51 @@ fn sentences_of(blocks: &[Value]) -> Vec<String> {
     blocks.iter().filter_map(|block| block["text"].as_str()).flat_map(|text| text.split_inclusive(". ").map(|sentence| sentence.trim().to_string()).collect::<Vec<_>>()).filter(|sentence| !sentence.is_empty()).collect()
 }
 
-/// What a new version says that the one before it did not, and what the
-/// one before said that it no longer does: the agreement's own sentences.
+/// What a new version says that the agreement does not say now, and what
+/// the agreement says now that the new version does not: the agreement's
+/// own sentences.
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub(crate) struct ChangedOut {
     pub now: Vec<String>,
     pub before: Vec<String>,
+    /// Who the new version names to take over from a single owner, when
+    /// that is someone else than now: the sentence does not name them.
+    pub takes_over: Option<String>,
+    /// The new version is not one whose every rule is stated by its
+    /// sentences as this Vault writes them: what it changes cannot be
+    /// shown, and this Vault does not sign it.
+    pub unreadable: bool,
 }
 
-pub(crate) fn changed_sentences(before: &Value, after: &Value) -> ChangedOut {
-    let read = |document: &Value| sentences_of(document["blocks"].as_array().map(Vec::as_slice).unwrap_or_default());
-    let (old, new) = (read(before), read(after));
-    ChangedOut { now: new.iter().filter(|sentence| !old.contains(sentence)).cloned().collect(), before: old.iter().filter(|sentence| !new.contains(sentence)).cloned().collect() }
+/// What the agreement says now, and who it names to take over. With a
+/// stage in force (`state` says which) that is what the stage brought,
+/// not what the agreement opens with.
+fn stands_sentences(current: &Value, state: Option<&teams::State>) -> (Vec<String>, Option<String>) {
+    let plain = || sentences_of(current["blocks"].as_array().map(Vec::as_slice).unwrap_or_default());
+    let Some(written) = read_document(current) else { return (plain(), None) };
+    let at = state.and_then(|state| in_force(&written, state));
+    let setup = answers_at(&written, at);
+    let named = setup.successor.clone();
+    let Some(index) = at else { return (plain(), named) };
+    let to_come: Vec<StepIn> = written.stages.iter().skip(index + 1).cloned().collect();
+    match write_rules(&setup, &written.owner, &written.member, &named.clone().into_iter().collect::<Vec<_>>(), &to_come) {
+        Ok(blocks) => (sentences_of(&blocks), named),
+        Err(_) => (plain(), named),
+    }
+}
+
+/// What `proposed`, a new version of the agreement, changes: for whoever
+/// is about to sign it, and for the history.
+pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, proposed: &Value) -> ChangedOut {
+    let Some(next) = read_document(proposed) else { return ChangedOut { unreadable: true, ..Default::default() } };
+    let (old, named) = stands_sentences(current, state);
+    let new = sentences_of(proposed["blocks"].as_array().map(Vec::as_slice).unwrap_or_default());
+    ChangedOut {
+        now: new.iter().filter(|sentence| !old.contains(sentence)).cloned().collect(),
+        before: old.iter().filter(|sentence| !new.contains(sentence)).cloned().collect(),
+        takes_over: next.setup.successor.filter(|who| Some(who) != named.as_ref()),
+        unreadable: false,
+    }
 }
 
 /// The Change screen's opening state for a team. `None` when this
@@ -3164,7 +3299,7 @@ pub(crate) async fn change_preview(state: &Arc<AppState>, team: &str, setup: &Se
     let (me, _, _, pieces, record) = open_team(state, team).await?;
     let current = current_agreement(&pieces, &record).ok_or("The team's agreement is not here yet.")?;
     let next = changed_agreement(&current, &record.state, &me, setup, keep, crate::agreements::now_ms())?;
-    Ok(changed_sentences(&current, &next))
+    Ok(shown_change(&current, Some(&record.state), &next))
 }
 
 /// Proposes the new version and signs it. It holds once everyone the
@@ -4053,8 +4188,8 @@ mod tests {
 
         // What cannot be written is refused with what to say.
         let refused = |later: LaterSetup| new_team_draft("Acme", &me, &[dana.clone(), erin.clone()], &Setup { kind: "owner".into(), later: vec![later], ..Setup::equals() }).unwrap_err();
-        assert!(refused(LaterSetup { when: "people".into(), date: None, people: Some(3), what: None, decide: None, ..Default::default() }).contains("more than it starts with"));
-        assert!(refused(LaterSetup { when: "people".into(), date: None, people: None, what: None, decide: None, ..Default::default() }).contains("more than it starts with"));
+        assert!(refused(LaterSetup { when: "people".into(), date: None, people: Some(3), what: None, decide: None, ..Default::default() }).contains("more than it has now"));
+        assert!(refused(LaterSetup { when: "people".into(), date: None, people: None, what: None, decide: None, ..Default::default() }).contains("more than it has now"));
         assert!(refused(LaterSetup { when: "confirmed".into(), date: None, people: None, what: Some("  ".into()), decide: None, ..Default::default() }).contains("Say in a few words"));
         assert!(refused(LaterSetup { when: "confirmed".into(), date: None, people: None, what: Some("x".repeat(MAX_WHAT + 1)), decide: None, ..Default::default() }).contains("Say in a few words"));
         assert!(refused(LaterSetup { when: "tuesday".into(), date: None, people: None, what: None, decide: None, ..Default::default() }).contains("Say what brings the change"));
@@ -4230,7 +4365,7 @@ mod tests {
         assert_eq!(rules.later.iter().map(|stage| stage.id.as_str()).collect::<Vec<_>>(), vec!["everyone_runs_it", "step_1"]);
         assert_eq!(rules.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::Named { who: dana.clone(), days: 90 });
         assert_eq!(format!("{:?}", rules.later[1].then.needed(teams::May::ChangeAgreement)), "Some(Share(ThreeQuarters))");
-        let changed = changed_sentences(&document, &next);
+        let changed = shown_change(&document, Some(&state), &next);
         assert!(changed.now.iter().any(|sentence| sentence.contains("after 90 days")) && changed.before.iter().any(|sentence| sentence.contains("after 30 days")), "{changed:?}");
         assert!(changed.before.iter().any(|sentence| sentence.contains("the cooperative is registered")), "a step taken out is among what it no longer says: {changed:?}");
         assert!(!changed.now.iter().chain(&changed.before).any(|sentence| sentence.starts_with("Once the team has 5 people")), "a kept step is not a change: {changed:?}");
@@ -4253,6 +4388,44 @@ mod tests {
         // The Change screen then opens with the new answers.
         let after = read_setup(&next, &read.state).expect("still one the screen writes");
         assert_eq!((after.setup.after_days, after.steps.iter().map(|step| step.id.as_str()).collect::<Vec<_>>()), (90, vec!["everyone_runs_it", "step_1"]));
+
+        // Another person named to take over: no sentence names them, so it is said beside the sentences.
+        let named = changed_agreement(&document, &state, &me, &Setup { successor: Some(erin.clone()), ..stands.setup.clone() }, &all, T0 + 5000).expect("a new version");
+        assert_eq!(shown_change(&document, Some(&state), &named), ChangedOut { now: vec![], before: vec![], takes_over: Some(erin.clone()), unreadable: false });
+        // Nobody picked: whoever is named now stays, and that is no change.
+        assert_eq!(changed_agreement(&document, &state, &me, &Setup { successor: None, ..stands.setup.clone() }, &all, T0 + 5000).unwrap_err(), "Nothing is changed yet.");
+        // Only those who run the team change its agreement.
+        assert!(changed_agreement(&document, &state, &dana, &answers, &keep, T0 + 5000).unwrap_err().contains("Only those who run the team"));
+
+        // A kept step is written again from the new answers: what it brings follows them.
+        let wider = Setup { kind: "everyone".into(), pause: "owners".into(), decide: Some("two_thirds".into()), everyone_signs: false, ..stands.setup.clone() };
+        let kept = changed_agreement(&document, &state, &me, &wider, &["step_1".to_string()], T0 + 5000).expect("a new version");
+        let (rules, _) = teams::rules(&kept).expect("a team's agreement");
+        assert_eq!(rules.later.len(), 1);
+        assert!(rules.later[0].then.may("member").contains(&teams::May::ChangeAgreement), "the kept step does not hand the team back to its owners");
+        assert_eq!(format!("{:?}", (rules.later[0].then.needed(teams::May::RemoveMember), rules.later[0].then.needed(teams::May::ChangeAgreement))), "(Some(All), Some(Share(TwoThirds)))");
+        assert_eq!(rules.later[0].then.pause, rules.pause, "nor does it bring back who could pause an AI before");
+        assert_eq!(rules.later[0].says, "Once every holder of the role owner confirms that the cooperative is registered, removing a member takes all of those who run it.");
+        // A kept step that would change nothing under the new answers is to be taken out, and the person is told which.
+        let nothing = changed_agreement(&document, &state, &me, &Setup { remove: "every_owner".into(), ..stands.setup.clone() }, &all, T0 + 5000).unwrap_err();
+        assert!(nothing.contains("would change nothing") && nothing.contains("the cooperative is registered"), "{nothing}");
+
+        // A new version whose rules are not the ones its sentences state cannot be shown, and is not signed here.
+        let mut quiet = next.clone();
+        quiet["blocks"][2]["custom"]["needed"]["remove_member"] = json!(1);
+        quiet["blocks"][2]["custom"]["later"][0]["blocks"][1]["custom"]["needed"]["end_team"] = json!("more_than_half");
+        assert!(shown_change(&document, Some(&state), &quiet).unreadable);
+        let mut deep = next.clone();
+        deep["blocks"][2]["custom"]["later"][0]["blocks"][1]["custom"]["needed"]["end_team"] = json!("more_than_half");
+        assert!(shown_change(&document, Some(&state), &deep).unreadable, "a rule changed inside a step, with every sentence as it was");
+        assert!(!shown_change(&document, Some(&state), &next).unreadable);
+        // An agreement with a section the screen does not write is not changed from it: it would be lost.
+        let mut clause = document.clone();
+        clause["blocks"].as_array_mut().unwrap().push(json!({ "block": "clause", "heading": "Money", "text": "Each pays a share." }));
+        assert!(read_setup(&clause, &state).is_none());
+        // What owners confirm is part of one sentence, not a sentence of its own.
+        let split = Setup { later: vec![LaterSetup { what: Some("it is done. Everyone may leave".into()), ..step("confirmed") }], ..stands.setup.clone() };
+        assert!(changed_agreement(&document, &state, &me, &split, &all, T0 + 5000).unwrap_err().contains("not a sentence of its own"));
 
         // An agreement the screen did not write is not changed from it.
         let mut other = document.clone();
@@ -4277,6 +4450,8 @@ mod tests {
         assert_eq!(stands.steps.iter().map(|step| step.id.as_str()).collect::<Vec<_>>(), vec!["step_1"], "the step that came is no longer to come");
         assert_eq!(stands.successors, vec![did(3)], "whoever does not hold the first role could be named, should the team go back to one owner");
 
+        // What it says now is what the step brought: the same answers change nothing.
+        assert_eq!(changed_agreement(&document, &read.state, &did(3), &stands.setup, &["step_1".to_string()], T0 + 20_000).unwrap_err(), "Nothing is changed yet.");
         // A new version starts from what holds now, and the step that came is not listed again.
         let answers = Setup { pause: "owners".into(), ..stands.setup.clone() };
         let next = changed_agreement(&document, &read.state, &did(3), &answers, &["step_1".to_string()], T0 + 20_000).expect("a new version");
