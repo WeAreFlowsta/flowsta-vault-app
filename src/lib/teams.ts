@@ -120,14 +120,13 @@ export interface Later {
 }
 
 /** The line under a later part of the agreement: where it stands, or what brings it. */
-export function laterLine(later: Later, me: string, known: KnownPerson[]): string {
+export function laterLine(later: Later, me: string, known: KnownPerson[], timing: Timing[] = []): string {
   if (later.state === "in_force") return "In force now.";
   if (later.state === "came") return "Came into force earlier.";
   if (later.state === "passed_over") return "This no longer comes: a later part of the agreement came first.";
   if (later.when === "people") return "It happens by itself, with the change that brings the team to that size.";
-  if (later.when === "date") {
-    return `From ${new Date(later.from ?? 0).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}.`;
-  }
+  if (timing.some((change) => change.act === "happened" && change.event === later.id)) return TIME_WAIT;
+  if (later.when === "date") return `It happens by itself from ${dayWords(later.from ?? 0)}, when that day starts (UTC).`;
   if (later.i_can_confirm) return "";
   const others = later.can_confirm.map((did) => nameOf(did, me, known));
   return others.length === 0 ? "Nobody in the team can confirm this right now." : `${listed(others)} can confirm it.`;
@@ -162,6 +161,78 @@ export interface Team {
   later: Later[];
   /** The asks to pause something that wait for this person, newest first. */
   pause_asks: PauseAsk[];
+  /** The changes made that wait for the network to confirm their time. */
+  timing: Timing[];
+  /** The waits to replace an owner who cannot act that have begun. */
+  replacing: Replacing[];
+  /** The owners this person may begin to replace, should they be unable to act. */
+  can_replace: string[];
+  replace_after_days: number | null;
+  /** Who the agreement names to take over, where it names someone. */
+  replace_takes: string | null;
+}
+
+/** A change that is made and does nothing until the network has confirmed its time. */
+export interface Timing {
+  act: string;
+  by: string;
+  placed_at: number;
+  /** The later part of the agreement it is about, when it says a date has come. */
+  event: string | null;
+  /** The wait it ends, by the change that began it, when it ends one. */
+  start: string | null;
+}
+
+/** A wait to replace an owner who cannot act. */
+export interface Replacing {
+  start: string;
+  owner: string;
+  takes: string | null;
+  by: string;
+  days: number;
+  /** When the wait began, once that is known. */
+  began: number | null;
+  over_at: number | null;
+  i_may_finish: boolean;
+  i_may_cancel: boolean;
+}
+
+/** What a change says while the network has not confirmed its time. */
+export const TIME_WAIT = "Waiting for the network to confirm the time. This usually takes 10 to 20 minutes.";
+
+const dayText = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+
+/** A wait to replace an owner, in sentences: who began it, and what happens when. */
+export function replacingLines(wait: Replacing, me: string, known: KnownPerson[], now: number, ending: boolean): string[] {
+  const [by, owner] = [nameOf(wait.by, me, known), nameOf(wait.owner, me, known)];
+  const mine = wait.owner === me;
+  const first = `${by} began replacing ${mine ? "you" : owner}, in case ${mine ? "you" : "they"} cannot act.`;
+  if (ending) return [first, TIME_WAIT];
+  if (wait.began === null || wait.over_at === null) {
+    return [first, `The wait of ${wait.days} days starts once the network has confirmed when this began.`];
+  }
+  const leaves = mine ? "you leave the team" : `${owner} leaves the team`;
+  const takes = wait.takes === null ? null : wait.takes === me ? "you take" : `${nameOf(wait.takes, me, known)} takes`;
+  const what = takes ? `${takes} over ${mine ? "your" : "their"} roles and ${leaves}` : leaves;
+  const unless = mine ? "unless you cancel this" : `unless ${owner} cancels this`;
+  return now < wait.over_at
+    ? [first, `From ${dayText(wait.over_at)}, ${what}, ${unless} first.`]
+    : [first, `The wait of ${wait.days} days is over: ${what} when this is finished, ${unless} first.`];
+}
+
+/** A day typed as 2028-01-31: the start of that day, UTC, when it is a real day after `now`. */
+export function parseDay(text: string, now: number): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text.trim());
+  if (!m) return null;
+  const at = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const back = new Date(at);
+  if (back.getUTCMonth() !== Number(m[2]) - 1 || back.getUTCDate() !== Number(m[3])) return null;
+  return at > now ? at : null;
+}
+
+/** A day as an agreement writes it: 5 January 2028. */
+export function dayWords(at: number): string {
+  return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 }
 
 /** Someone who may not pause a tool or an AI asks this person, who may. */
@@ -475,7 +546,7 @@ export interface Setup {
   after_days: 7 | 30 | 90;
   pause: "every_person" | "owners";
   /** What changes later: from then on everyone in the team runs it together. Null: nothing. */
-  later: { when: "people" | "confirmed"; people: number | null; what: string | null; decide: "all" | Share } | null;
+  later: { when: "date" | "people" | "confirmed"; date?: number | null; people: number | null; what: string | null; decide: "all" | Share } | null;
 }
 
 /** The most characters of the thing owners confirm. */
@@ -541,9 +612,11 @@ export function setupSentences(setup: Setup, people: { did: string; name: string
     ...(setup.later === null
       ? []
       : [
-          (setup.later.when === "people"
-            ? `Once the team has ${setup.later.people ?? "…"} people`
-            : `Once every ${owner} confirms that ${(setup.later.what ?? "").trim().replace(/\.+$/, "") || "…"}`) +
+          (setup.later.when === "date"
+            ? `From ${setup.later.date ? dayWords(setup.later.date) : "…"} (the start of that day, UTC)`
+            : setup.later.when === "people"
+              ? `Once the team has ${setup.later.people ?? "…"} people`
+              : `Once every ${owner} confirms that ${(setup.later.what ?? "").trim().replace(/\.+$/, "") || "…"}`) +
             `, everyone in the team runs it together. Nobody signs again for that. From then on, changing the agreement or ending the team takes ${setup.later.decide === "all" ? "everyone" : `${shareWords(setup.later.decide)} of the team`}.`,
         ]),
   ];

@@ -1719,6 +1719,12 @@ pub(crate) struct TeamOut {
     pub timing: Vec<TimingOut>,
     /// The waits to replace an owner who cannot act that have begun.
     pub replacing: Vec<ReplacingOut>,
+    /// The owners this identity may begin to replace, should they be
+    /// unable to act, and after how many days someone takes over.
+    pub can_replace: Vec<String>,
+    pub replace_after_days: Option<u32>,
+    /// Who the agreement names to take over, where it names someone.
+    pub replace_takes: Option<String>,
 }
 
 /// A change that is placed and does nothing yet: the network's nodes have
@@ -1731,6 +1737,8 @@ pub(crate) struct TimingOut {
     pub placed_at: u64,
     /// The stage a `happened` names.
     pub event: Option<String>,
+    /// The wait a `replace_finish` ends, by the change that began it.
+    pub start: Option<String>,
 }
 
 /// A wait to replace an owner who cannot act.
@@ -1760,8 +1768,55 @@ pub(crate) fn timing_out(pieces: &Pieces, record: &teams::Record, known: &BTreeM
         .entries
         .iter()
         .filter(|entry| would_stand_now(entry, state, known, now))
-        .map(|entry| TimingOut { act: entry.proposal.act.name(), by: entry.proposal.by.clone(), placed_at: entry.placed.at, event: match &entry.proposal.act { teams::Act::Happened { event, .. } => Some(event.clone()), _ => None } })
+        .map(|entry| TimingOut {
+            act: entry.proposal.act.name(),
+            by: entry.proposal.by.clone(),
+            placed_at: entry.placed.at,
+            event: match &entry.proposal.act {
+                teams::Act::Happened { event, .. } => Some(event.clone()),
+                _ => None,
+            },
+            start: match &entry.proposal.act {
+                teams::Act::ReplaceFinish { start } => Some(start.clone()),
+                _ => None,
+            },
+        })
         .collect()
+}
+
+/// The owners `me` may begin the wait to replace, by the agreement: the
+/// other owners where the owners replace one another, every owner where
+/// the agreement names `me` to take over. None whose wait has begun.
+pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Option<u32>) {
+    if state.ended {
+        return (Vec::new(), None);
+    }
+    let (may, days) = match &state.rules.if_an_owner_cannot_act {
+        teams::IfAnOwnerCannotAct::OthersAfter { days } => (state.is_owner(me), *days),
+        teams::IfAnOwnerCannotAct::Named { who, days } => (who == me, *days),
+    };
+    let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != me && state.is_owner(&member.did) && !state.replacing.iter().any(|wait| wait.owner == member.did)).map(|member| member.did.clone());
+    (if may { owners.collect() } else { Vec::new() }, Some(days))
+}
+
+/// The change that begins, cancels or ends a wait to replace an owner.
+pub(crate) fn replace_change(what: &str, owner: Option<&str>, start: Option<&str>) -> Option<Value> {
+    match (what, owner, start) {
+        ("start", Some(owner), None) => Some(json!({ "act": "replace_start", "owner": owner })),
+        ("cancel", None, Some(start)) => Some(json!({ "act": "replace_cancel", "start": start })),
+        ("finish", None, Some(start)) => Some(json!({ "act": "replace_finish", "start": start })),
+        _ => None,
+    }
+}
+
+/// Begins the wait to replace an owner who cannot act, cancels one (the
+/// owner in question, by acting), or ends one that is over. True when the
+/// change went into the team's home; the end of a wait then stands once
+/// the network's nodes have given it its time.
+#[tauri::command]
+pub(crate) async fn team_replace(team: String, what: String, owner: Option<String>, start: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    let change = replace_change(&what, owner.as_deref(), start.as_deref()).ok_or("That is not something to do about an owner who cannot act.")?;
+    propose(state.inner(), &team, change, None).await.map(|(_, placed)| placed)
 }
 
 /// The waits that have begun, as a page shows them.
@@ -2201,6 +2256,12 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                 _ => Vec::new(),
             },
             replacing: record.as_ref().map(|record| replacing_out(&record.state, &known, &me)).unwrap_or_default(),
+            can_replace: record.as_ref().map(|record| can_replace(&record.state, &me).0).unwrap_or_default(),
+            replace_after_days: record.as_ref().ok().and_then(|record| can_replace(&record.state, &me).1),
+            replace_takes: record.as_ref().ok().and_then(|record| match &record.state.rules.if_an_owner_cannot_act {
+                teams::IfAnOwnerCannotAct::Named { who, .. } => Some(who.clone()),
+                teams::IfAnOwnerCannotAct::OthersAfter { .. } => None,
+            }),
             keeping: record.as_ref().ok().map(|record| keeping(&record.state.rules)),
             people,
             i_may,
@@ -2883,6 +2944,13 @@ mod tests {
         assert_eq!(record.state.replacing.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
         let now = start.placed.at + 1000;
         assert_eq!(times_wanted(&pieces, &record, &known, &did(1), now), vec![start.hash()], "whoever placed it gets its time");
+        // What the page is given: the wait, not yet timed; who may end or cancel it.
+        let shown = replacing_out(&record.state, &known, &did(2));
+        assert_eq!((shown.len(), shown[0].began, shown[0].over_at, shown[0].i_may_finish, shown[0].i_may_cancel), (1, None, None, true, false));
+        assert!(replacing_out(&record.state, &known, &did(3))[0].i_may_cancel && !replacing_out(&record.state, &known, &did(3))[0].i_may_finish);
+        assert_eq!(can_replace(&record.state, &did(2)), (vec![did(1)], Some(days as u32)), "not the owner whose wait has begun");
+        assert_eq!(replace_change("start", Some("x"), None).unwrap()["act"], "replace_start");
+        assert!(replace_change("finish", None, None).is_none() && replace_change("cancel", None, Some("h")).is_some());
         assert!(times_wanted(&pieces, &record, &known, &did(2), now).is_empty(), "nobody else does, at first");
         assert_eq!(times_wanted(&pieces, &record, &known, &did(2), now + PLACE_BY_ANYONE_AFTER_MS), vec![start.hash()], "ten minutes on, anyone does");
         change(&mut pieces, teams::Act::ReplaceFinish { start: start.proposal.hash() }, 1, &[1], 1);

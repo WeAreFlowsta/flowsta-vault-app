@@ -12,6 +12,7 @@ import {
   setupSentences,
   type Setup,
   type Share,
+  parseDay,
 } from "~/lib/teams";
 
 const PICK =
@@ -51,6 +52,7 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
   ({ onDone$ }) => {
     const title = useSignal("");
     const typed = useSignal("");
+    const day = useSignal("");
     const people = useSignal<{ did: string; name: string }[]>([]);
     const busy = useSignal(false);
     const failed = useSignal<string | null>(null);
@@ -96,6 +98,15 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
     });
 
     const start = $(async () => {
+      if (
+        setup.value.kind !== "equals" &&
+        setup.value.later?.when === "date" &&
+        !setup.value.later.date
+      ) {
+        failed.value =
+          "Type the day the change comes as year-month-day, like 2028-01-31. It has to be after today.";
+        return;
+      }
       if (busy.value) return;
       busy.value = true;
       // A name still in the field counts: nobody should have to press Add first.
@@ -373,6 +384,7 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
                   testid="team-new-later"
                   choices={[
                     ["nothing", "Nothing, unless the agreement is changed"],
+                    ["date", "From a date, everyone runs the team together"],
                     ["people", "At a size, everyone runs the team together"],
                     [
                       "confirmed",
@@ -382,25 +394,54 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
                   onPick$={(v) =>
                     set({
                       later:
-                        v === "people"
+                        v === "date"
                           ? {
-                              when: "people",
-                              people: Math.max(people.value.length + 2, 5),
+                              when: "date",
+                              date: parseDay(day.value, Date.now()),
+                              people: null,
                               what: null,
                               decide: setup.value.later?.decide ?? "two_thirds",
                             }
-                          : v === "confirmed"
+                          : v === "people"
                             ? {
-                                when: "confirmed",
-                                people: null,
-                                what: "",
+                                when: "people",
+                                people: Math.max(people.value.length + 2, 5),
+                                what: null,
                                 decide:
                                   setup.value.later?.decide ?? "two_thirds",
                               }
-                            : null,
+                            : v === "confirmed"
+                              ? {
+                                  when: "confirmed",
+                                  people: null,
+                                  what: "",
+                                  decide:
+                                    setup.value.later?.decide ?? "two_thirds",
+                                }
+                              : null,
                     })
                   }
                 />
+                {setup.value.later?.when === "date" && (
+                  <Field
+                    label="The day, as year-month-day. It starts at 00:00 UTC."
+                    value={day.value}
+                    placeholder="2028-01-31"
+                    onInput$={(v) => {
+                      day.value = v.slice(0, 10);
+                      set({
+                        later: {
+                          when: "date",
+                          date: parseDay(v, Date.now()),
+                          people: null,
+                          what: null,
+                          decide: setup.value.later?.decide ?? "two_thirds",
+                        },
+                      });
+                    }}
+                    data-testid="team-new-later-date"
+                  />
+                )}
                 {setup.value.later?.when === "people" && (
                   <Field
                     label="How many people the team has by then"

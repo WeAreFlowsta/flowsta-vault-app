@@ -24,6 +24,7 @@ import {
   canAskToPause,
   changeWord,
   laterLine,
+  replacingLines,
   pauseAskTitle,
   pastLine,
   pastWord,
@@ -197,6 +198,41 @@ export default component$(() => {
           };
     }),
   );
+  const replace = $(
+    (
+      team: string,
+      what: "start" | "cancel" | "finish",
+      owner: string | null,
+      start: string | null,
+      who: string,
+    ) =>
+      act(`replace:${what}:${owner ?? start ?? ""}`, async () => {
+        confirming.value = null;
+        const placed = await invoke<boolean>("team_replace", {
+          team,
+          what,
+          owner,
+          start,
+        });
+        void invoke("agreements_deliver_now").catch(() => {});
+        const waits = {
+          title: "Signed",
+          line: "It takes effect once the team's history has it.",
+        };
+        if (!placed) return waits;
+        return what === "start"
+          ? {
+              title: `The wait to replace ${who} has begun`,
+              line: "They are told, and can cancel it by acting.",
+            }
+          : what === "cancel"
+            ? { title: "Canceled: nothing changes", line: "" }
+            : {
+                title: "Finished",
+                line: "It takes effect once the network has confirmed the time.",
+              };
+      }),
+  );
   const sign = $((team: string, proposal: string) =>
     act(`sign:${proposal}`, async () => {
       const placed = await invoke<boolean>("team_change_sign", {
@@ -367,6 +403,62 @@ export default component$(() => {
           );
         })}
 
+        {team.replacing.map((wait) => {
+          const [start, owner] = [wait.start, name(wait.owner)];
+          const ending = team.timing.some(
+            (change) => change.start === wait.start,
+          );
+          const over = wait.over_at !== null && Date.now() >= wait.over_at;
+          return (
+            <Alert
+              key={wait.start}
+              tone={wait.i_may_cancel ? "warn" : "info"}
+              title={
+                wait.i_may_cancel
+                  ? "You are being replaced as an owner"
+                  : `${owner} is being replaced as an owner`
+              }
+              data-testid="team-replacing"
+            >
+              {replacingLines(wait, me, known.value, Date.now(), ending).join(
+                " ",
+              )}
+              {(wait.i_may_cancel ||
+                (wait.i_may_finish && over && !ending)) && (
+                <div class="mt-3 flex flex-wrap justify-end gap-2.5">
+                  {wait.i_may_cancel ? (
+                    <Button
+                      kind="primary"
+                      disabled={busy.value !== null}
+                      data-testid="team-replace-cancel"
+                      onClick$={() =>
+                        replace(teamId, "cancel", null, start, owner)
+                      }
+                    >
+                      {busy.value === `replace:cancel:${wait.start}`
+                        ? "One moment…"
+                        : "I can act: cancel this"}
+                    </Button>
+                  ) : (
+                    <Button
+                      kind="primary"
+                      disabled={busy.value !== null}
+                      data-testid="team-replace-finish"
+                      onClick$={() =>
+                        replace(teamId, "finish", null, start, owner)
+                      }
+                    >
+                      {busy.value === `replace:finish:${wait.start}`
+                        ? "One moment…"
+                        : "Finish"}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </Alert>
+          );
+        })}
+
         {mine.length > 0 && (
           <Card data-testid="team-changes-mine">
             <SectionLabel>Waiting for you</SectionLabel>
@@ -446,6 +538,8 @@ export default component$(() => {
                 const asking = confirming.value === `remove:${did}`;
                 const choices = roleChoices(team, did);
                 const choosing = confirming.value === `roles:${did}`;
+                const replacing = confirming.value === `replace:${did}`;
+                const takes = team.replace_takes;
                 return (
                   <Inset key={person.did} data-testid="team-member">
                     <div class="flex flex-col gap-3">
@@ -459,22 +553,26 @@ export default component$(() => {
                           </span>
                         </div>
                         <div class="flex flex-wrap items-center gap-2.5">
-                          {choices.length > 0 && !asking && !choosing && (
-                            <Button
-                              kind="quiet"
-                              disabled={busy.value !== null}
-                              data-testid="team-roles-open"
-                              onClick$={() =>
-                                (confirming.value = `roles:${did}`)
-                              }
-                            >
-                              Roles
-                            </Button>
-                          )}
+                          {choices.length > 0 &&
+                            !asking &&
+                            !choosing &&
+                            !replacing && (
+                              <Button
+                                kind="quiet"
+                                disabled={busy.value !== null}
+                                data-testid="team-roles-open"
+                                onClick$={() =>
+                                  (confirming.value = `roles:${did}`)
+                                }
+                              >
+                                Roles
+                              </Button>
+                            )}
                           {did !== me &&
                             team.i_may.includes("remove_member") &&
                             !asking &&
-                            !choosing && (
+                            !choosing &&
+                            !replacing && (
                               <Button
                                 kind="quiet"
                                 disabled={busy.value !== null}
@@ -486,8 +584,52 @@ export default component$(() => {
                                 Remove
                               </Button>
                             )}
+                          {team.can_replace.includes(did) &&
+                            !asking &&
+                            !choosing &&
+                            !replacing && (
+                              <Button
+                                kind="quiet"
+                                disabled={busy.value !== null}
+                                data-testid="team-replace-open"
+                                onClick$={() =>
+                                  (confirming.value = `replace:${did}`)
+                                }
+                              >
+                                Cannot act
+                              </Button>
+                            )}
                         </div>
                       </div>
+                      {replacing && (
+                        <div
+                          class="flex flex-col gap-2"
+                          data-testid="team-replace-confirm"
+                        >
+                          <span class="text-[13px] text-fg-2">
+                            {`If ${who} cannot act, this starts a wait of ${team.replace_after_days ?? 30} days. ${who} is told, and can cancel it at any time by acting. If the wait ends without that, ${takes ? `${takes === me ? "you take" : `${name(takes)} takes`} over their roles and ` : ""}they leave the team.`}
+                          </span>
+                          <div class="flex flex-wrap justify-end gap-2.5">
+                            <Button
+                              kind="secondary"
+                              disabled={busy.value !== null}
+                              onClick$={() => (confirming.value = null)}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              kind="primary"
+                              disabled={busy.value !== null}
+                              data-testid="team-replace-start"
+                              onClick$={() =>
+                                replace(teamId, "start", did, null, who)
+                              }
+                            >
+                              Start the wait
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                       {choosing && (
                         <div
                           class="flex flex-wrap justify-end gap-2.5"
@@ -664,7 +806,13 @@ export default component$(() => {
 
         {team.later.length > 0 && (
           <Card data-testid="team-later">
-            <details open={team.later.some((later) => later.i_can_confirm)}>
+            <details
+              open={team.later.some(
+                (later) =>
+                  later.i_can_confirm ||
+                  team.timing.some((change) => change.event === later.id),
+              )}
+            >
               <summary class="v-focus cursor-pointer list-none rounded-xl">
                 <SectionLabel>What changes later</SectionLabel>
               </summary>
@@ -672,7 +820,7 @@ export default component$(() => {
                 {team.later.map((later) => {
                   const [event, line] = [
                     later.id,
-                    laterLine(later, me, known.value),
+                    laterLine(later, me, known.value, team.timing),
                   ];
                   // One already on its way is signed where the changes wait.
                   const asked = team.changes.some(
@@ -688,18 +836,22 @@ export default component$(() => {
                             <span class="text-[13px] text-fg-2">{line}</span>
                           )}
                         </div>
-                        {later.i_can_confirm && !asked && (
-                          <Button
-                            kind="primary"
-                            disabled={busy.value !== null}
-                            data-testid="team-later-confirm"
-                            onClick$={() => confirm(teamId, event)}
-                          >
-                            {busy.value === `stage:${later.id}`
-                              ? "Confirming…"
-                              : "Confirm it has happened"}
-                          </Button>
-                        )}
+                        {later.i_can_confirm &&
+                          !asked &&
+                          !team.timing.some(
+                            (change) => change.event === later.id,
+                          ) && (
+                            <Button
+                              kind="primary"
+                              disabled={busy.value !== null}
+                              data-testid="team-later-confirm"
+                              onClick$={() => confirm(teamId, event)}
+                            >
+                              {busy.value === `stage:${later.id}`
+                                ? "Confirming…"
+                                : "Confirm it has happened"}
+                            </Button>
+                          )}
                       </div>
                     </Inset>
                   );

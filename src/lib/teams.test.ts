@@ -34,6 +34,10 @@ import {
   type Held,
   type Team,
   type Tool,
+  replacingLines,
+  parseDay,
+  dayWords,
+  TIME_WAIT,
 } from "./teams";
 
 const ME = "did:flowsta:uhCAkMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEME";
@@ -44,7 +48,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, share: null, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], is_a: null, history: [], later: [], pause_asks: [], ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], is_a: null, history: [], later: [], pause_asks: [], timing: [], replacing: [], can_replace: [], replace_after_days: 30, replace_takes: null, ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");
@@ -250,7 +254,7 @@ test("what changes later says where it stands, and who can confirm it", () => {
   assert.equal(laterLine(later({ i_can_confirm: false, can_confirm: [SAM] }), ME, known), "@sam can confirm it.");
   assert.equal(laterLine(later({ i_can_confirm: false, can_confirm: [] }), ME, known), "Nobody in the team can confirm this right now.");
   assert.equal(laterLine(later({ when: "people", people: 5, by: null }), ME, known), "It happens by itself, with the change that brings the team to that size.");
-  assert.match(laterLine(later({ when: "date", from: Date.UTC(2027, 2, 3, 12), by: null }), ME, known), /^From .*2027\.$/);
+  assert.equal(laterLine(later({ when: "date", from: Date.UTC(2027, 2, 3), by: null }), ME, known), "It happens by itself from 3 March 2027, when that day starts (UTC).");
   assert.equal(laterLine(later({ state: "in_force" }), ME, known), "In force now.");
   assert.equal(laterLine(later({ state: "came" }), ME, known), "Came into force earlier.");
   assert.match(laterLine(later({ state: "passed_over" }), ME, known), /no longer comes/);
@@ -281,4 +285,44 @@ test("a share is said in words wherever a count is", () => {
   const shared = held({ how: "ask", ask: { ...ask, needed: null, share: "two_thirds" } });
   assert.match(heldShort(shared), /two thirds of those who can must say yes$/);
   assert.ok(heldSentences(shared).some((sentence) => sentence.startsWith("Two thirds of the people who are each an owner must say yes, counted as they are that day.")));
+});
+
+test("a wait to replace an owner says who began it and what happens when", () => {
+  const wait = { start: "s", owner: SAM, takes: DANA, by: DANA, days: 30, began: null as number | null, over_at: null as number | null, i_may_finish: false, i_may_cancel: false };
+  const sam = nameOf(SAM, ME, []);
+  const dana = nameOf(DANA, ME, []);
+  assert.deepEqual(replacingLines(wait, ME, [], 0, false), [`${dana} began replacing ${sam}, in case they cannot act.`, "The wait of 30 days starts once the network has confirmed when this began."]);
+  const began = Date.UTC(2027, 0, 5);
+  const over = began + 30 * 86400000;
+  const timed = { ...wait, began, over_at: over };
+  const running = replacingLines(timed, ME, [], began + 1000, false)[1];
+  assert.ok(running.startsWith("From ") && running.endsWith(`2027, ${dana} takes over their roles and ${sam} leaves the team, unless ${sam} cancels this first.`), running);
+  assert.ok(replacingLines(timed, ME, [], over + 1, false)[1].startsWith("The wait of 30 days is over: "));
+  // The owner in question reads it as theirs to cancel; with nobody named, they only leave.
+  const mine = replacingLines({ ...timed, owner: ME, takes: null }, ME, [], began + 1000, false);
+  assert.ok(mine[0].endsWith("began replacing you, in case you cannot act."), mine[0]);
+  assert.ok(mine[1].endsWith("2027, you leave the team, unless you cancel this first."), mine[1]);
+  // Whoever takes over reads it as theirs.
+  assert.ok(replacingLines({ ...timed, takes: ME }, ME, [], began + 1000, false)[1].includes(", you take over their roles and "));
+  // Once its end is made, it waits for the network's time.
+  assert.equal(replacingLines(timed, ME, [], over + 1, true)[1], TIME_WAIT);
+});
+
+test("a day for a later change is a real day after today, read as the start of that day in UTC", () => {
+  const now = Date.UTC(2027, 0, 5, 12);
+  assert.equal(parseDay("2028-01-31", now), Date.UTC(2028, 0, 31));
+  assert.equal(parseDay(" 2027-01-06 ", now), Date.UTC(2027, 0, 6));
+  for (const bad of ["2027-01-05", "2026-12-31", "2027-02-30", "31/01/2028", "2028-1-31", ""]) assert.equal(parseDay(bad, now), null, bad);
+  assert.equal(dayWords(Date.UTC(2027, 11, 28)), "28 December 2027");
+  const later = { when: "date" as const, date: Date.UTC(2027, 11, 28), people: null, what: null, decide: "all" as const };
+  assert.ok(setupSentences({ ...SETUP_FILLED, later }, []).some((line) => line.startsWith("From 28 December 2027 (the start of that day, UTC), everyone in the team runs it together.")));
+});
+
+test("a later part whose change is made says it waits for the network's time", () => {
+  const later: Later = { id: "e1", says: "From 28 December 2027 (the start of that day, UTC), everyone runs it.", when: "date", from: Date.UTC(2027, 11, 28), people: null, by: null, needed: null, share: null, state: "to_come", can_confirm: [], i_can_confirm: false };
+  assert.equal(laterLine(later, ME, []), "It happens by itself from 28 December 2027, when that day starts (UTC).");
+  const made = { act: "happened", by: SAM, placed_at: 1, event: "e1", start: null };
+  assert.equal(laterLine(later, ME, [], [made]), TIME_WAIT);
+  assert.equal(laterLine(later, ME, [], [{ ...made, event: "e2" }]), "It happens by itself from 28 December 2027, when that day starts (UTC).");
+  assert.equal(laterLine({ ...later, state: "in_force" }, ME, [], [made]), "In force now.");
 });
