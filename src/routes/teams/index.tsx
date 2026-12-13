@@ -1096,7 +1096,16 @@ export default component$(() => {
                         ? ` (${listed(change.signed_by.map(name))})`
                         : ""}
                     </span>
-                    {change.must_sign.length > 0 && (
+                    {change.stale && (
+                      <span
+                        class="text-sm text-fg"
+                        data-testid="team-change-stale"
+                      >
+                        The team's agreement changed since you proposed this, so
+                        it can no longer be made. Propose it again.
+                      </span>
+                    )}
+                    {!change.stale && change.must_sign.length > 0 && (
                       <span
                         class="text-[13px] text-fg-2"
                         data-testid="team-change-waits"

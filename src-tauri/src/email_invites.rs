@@ -878,7 +878,9 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
     if let Some(team) = sent.team.clone() {
         // The change fixed when the invite was sent, so it is the one a
         // locked Vault may already have sent them.
-        let fixed = sent.prepared.as_ref().and_then(|prepared| team_change(prepared, &who));
+        // One fixed under an earlier version of the agreement is made again under this one.
+        let under = crate::team_home::agreement_of(state, &team).await.ok();
+        let fixed = sent.prepared.as_ref().and_then(|prepared| team_change(prepared, &who)).filter(|fixed| matches!(&fixed.act, teams::Act::Add { agreement, .. } if Some(agreement) == under.as_ref()));
         let proposed = match fixed {
             Some(fixed) => crate::team_home::propose_as_written(state, &team, &fixed.to_value()).await,
             None => crate::team_home::propose(state, &team, json!({ "act": "add", "member": who, "kind": "person", "roles": sent.roles }), None).await,

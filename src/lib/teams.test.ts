@@ -112,7 +112,7 @@ test("someone who cannot pause reads who can, by name", () => {
 });
 
 test("the list says what waits for the person first", () => {
-  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [], stage: null, changed: null };
+  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [], stage: null, changed: null, stale: false };
   assert.equal(teamLine(team({})), "3 members");
   assert.equal(teamLine(team({ members: [ME] })), "1 member");
   assert.equal(teamLine(team({ changes: [change] })), "1 change waits for you");

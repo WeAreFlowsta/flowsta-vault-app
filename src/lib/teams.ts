@@ -100,6 +100,8 @@ export interface Change {
   stage: string | null;
   /** For a new version of the agreement: what it would change. */
   changed: Changed | null;
+  /** Made under an earlier version of the agreement: it can no longer be made. */
+  stale: boolean;
 }
 
 /** What a new version of an agreement says that the one before did not, and what it no longer says. */
@@ -504,7 +506,7 @@ export function roleChoices(team: Team, member: string): { role: string; has: bo
 /** What waits for this person in a team: changes they could sign and have not. */
 export function waitingForMe(team: Team): Change[] {
   return team.changes.filter(
-    (change) => !change.signed_by.includes(team.me) && [...change.could_sign, ...change.must_sign].includes(team.me),
+    (change) => !change.stale && !change.signed_by.includes(team.me) && [...change.could_sign, ...change.must_sign].includes(team.me),
   );
 }
 

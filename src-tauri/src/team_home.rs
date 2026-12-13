@@ -1843,6 +1843,9 @@ pub(crate) async fn sign_change(state: &Arc<AppState>, team: &str, proposal: &st
     if signatures.iter().any(|signature| signature.signer == me) {
         return Err("You signed this change already.".into());
     }
+    if made_under_another(&found.act, &record.state) {
+        return Err("The team's agreement changed since this was proposed. It has to be proposed again.".into());
+    }
     // A new version of the agreement is signed only when what it changes can be shown.
     if matches!(&found.act, teams::Act::ChangeAgreement { document } if read_document(document).is_none()) {
         return Err("This new version of the team's agreement was written another way, so Flowsta Vault cannot show what it changes and does not sign it.".into());
@@ -2275,6 +2278,18 @@ pub(crate) struct ChangeOut {
     /// For a new version of the agreement: what it would say that the
     /// agreement does not say now, and what it would no longer say.
     pub changed: Option<ChangedOut>,
+    /// It was made under an earlier version of the agreement and can no
+    /// longer be made: it is made again, or left.
+    pub stale: bool,
+}
+
+/// True for a change that names another version of the agreement than
+/// the team is under.
+pub(crate) fn made_under_another(act: &teams::Act, state: &teams::State) -> bool {
+    match act {
+        teams::Act::Add { agreement, .. } | teams::Act::GiveRole { agreement, .. } | teams::Act::Happened { agreement, .. } => *agreement != state.rules.hash,
+        _ => false,
+    }
 }
 
 /// How a team works with tools and AIs, as its agreement states it and
@@ -2538,6 +2553,8 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                 (Ok(pieces), Ok(record)) => pieces
                     .waiting(record)
                     .into_iter()
+                    // One made under an earlier version of the agreement can no longer be made: whoever proposed it is told, nobody else is asked.
+                    .filter(|(proposal, _)| proposal.by == me || !made_under_another(&proposal.act, &record.state))
                     .map(|(proposal, signatures)| {
                         let signed_by: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
                         let progress = record.state.progress(&proposal.act, &signed_by);
@@ -2547,7 +2564,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                         }, changed: match &proposal.act {
                             teams::Act::ChangeAgreement { document } => current_agreement(pieces, record).map(|current| shown_change(&current, Some(&record.state), document)),
                             _ => None,
-                        } }
+                        }, stale: made_under_another(&proposal.act, &record.state) }
                     })
                     .collect(),
                 _ => Vec::new(),
