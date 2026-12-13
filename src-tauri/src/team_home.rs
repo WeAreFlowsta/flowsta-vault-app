@@ -1286,6 +1286,18 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             return Ok(changed);
         }
     }
+    // This owner said they can act and another change went first: said
+    // again, while the wait still stands.
+    if let Some(start) = cancel_again(&record, me) {
+        match propose(state, &held.team, json!({ "act": "replace_cancel", "start": start }), None).await {
+            Ok(_) => {
+                pieces = read(state, held).await?;
+                (record, known) = pieces.read_timed(&held.team, &records)?;
+                changed = true;
+            }
+            Err(why) => log::info!("[team home] a cancel that was set aside was not made again this round: {}", why),
+        }
+    }
     // A date the agreement sets, once this device's clock is past it.
     if let Some(event) = date_to_say(&pieces, &record, &known, me, crate::agreements::now_ms(), &first_seen) {
         match propose(state, &held.team, json!({ "act": "happened", "event": event, "agreement": record.state.rules.hash }), None).await {
@@ -1868,6 +1880,16 @@ pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Optio
     };
     let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != me && state.is_owner(&member.did) && !state.replacing.iter().any(|wait| wait.owner == member.did)).map(|member| member.did.clone());
     (if may { owners.collect() } else { Vec::new() }, Some(days))
+}
+
+/// The wait `me`, the owner it is about, cancelled, when that cancel was
+/// set aside for another change and the wait still stands: the cancel is
+/// to be made again, without the person having to notice.
+pub(crate) fn cancel_again(record: &teams::Record, me: &str) -> Option<String> {
+    record.set_aside.iter().find_map(|aside| match &aside.entry.proposal.act {
+        teams::Act::ReplaceCancel { start } if aside.entry.proposal.by == me && record.state.replacing.iter().any(|wait| wait.start == *start && wait.owner == me) => Some(start.clone()),
+        _ => None,
+    })
 }
 
 /// The change that begins, cancels or ends a wait to replace an owner.
@@ -3234,6 +3256,26 @@ mod tests {
         pieces.timed.push(held_at(&finish.hash(), HELD + 31 * DAY as i64));
         let record = pieces.read(&team, &none).unwrap();
         assert_eq!(record.applied.len(), 2, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+
+        // The owner cancels, and a change the other person placed beside
+        // it and vouched for goes first: the owner's Vault cancels again.
+        let mut began = group(&[1, 3]);
+        change(&mut began, teams::Act::ReplaceStart { owner: did(3), takes: None }, 1, &[1], 1);
+        assert_eq!(cancel_again(&began.read(&team, &none).unwrap(), &did(3)), None);
+        let (mut cancelled, mut beside) = (began.clone(), began.clone());
+        change(&mut cancelled, teams::Act::ReplaceCancel { start: start.proposal.hash() }, 3, &[3], 3);
+        change(&mut beside, teams::Act::TakeBack { proposal: "ab".repeat(32) }, 1, &[1], 1);
+        let other = beside.entries[1].clone();
+        beside.entries.push(cancelled.entries[1].clone());
+        beside.heads.push(note(&beside, 1, 2, &other.hash()));
+        let record = beside.read(&team, &none).unwrap();
+        assert_eq!((record.applied.len(), record.set_aside.len(), record.state.replacing.len()), (2, 1, 1));
+        assert_eq!(cancel_again(&record, &did(3)), Some(start.proposal.hash()));
+        assert_eq!(cancel_again(&record, &did(1)), None, "only the owner it is about");
+        // Made again at the new point, it stands, and is not made a third time.
+        change(&mut beside, teams::Act::ReplaceCancel { start: start.proposal.hash() }, 3, &[3], 3);
+        let record = beside.read(&team, &none).unwrap();
+        assert!(record.state.replacing.is_empty() && cancel_again(&record, &did(3)).is_none());
     }
 
     #[test]
