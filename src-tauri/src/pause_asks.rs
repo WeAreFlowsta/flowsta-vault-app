@@ -351,7 +351,7 @@ mod tests {
         let pause = teams::Act::PauseTool { tool: TOOL.into() };
         assert!(not_theirs_to_pause(&state, &pause, &did(2)), "a member's pause would wait for good");
         assert!(!not_theirs_to_pause(&state, &pause, &did(1)));
-        assert!(!not_theirs_to_pause(&state, &teams::Act::ResumeTool { tool: TOOL.into() }, &did(2)), "only a pause is looked at");
+        assert!(!not_theirs_to_pause(&state, &teams::Act::ResumeTool { tool: TOOL.into(), since: state.asks_from.clone() }, &did(2)), "only a pause is looked at");
         assert_eq!(can_pause(&state, "app:other"), None, "a tool the agreement gives nobody is nothing to pause");
         assert_eq!(can_pause(&state, &did(9)), None);
         // Only the id a page lists a tool under: not its app, not a prefix, not one part of it.

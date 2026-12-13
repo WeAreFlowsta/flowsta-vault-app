@@ -6788,6 +6788,21 @@ async function runPauseLeg() {
     !again.ok && /paused already/.test(again.why),
     `${again.why} ${short(again.data)}`,
   );
+  const resumed = await ag(a, {
+    do: "team-change",
+    team,
+    change: { act: "resume_tool", tool: what },
+  });
+  record(
+    "A resumes it",
+    resumed.ok && resumed.data?.placed === true,
+    `${resumed.why} ${short(resumed.data)}`,
+  );
+  const readAgain = await until(async () => {
+    const t = await teamOn(b);
+    return t?.works?.tools?.[0]?.paused_by === null ? t : null;
+  }, 600);
+  record("B's Vault reads it resumed", readAgain.ok, `${readAgain.secs} s`);
 }
 
 async function runAgreementLeg() {

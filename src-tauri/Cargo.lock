@@ -2056,7 +2056,7 @@ dependencies = [
 [[package]]
 name = "flowsta-agreements"
 version = "0.1.0"
-source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=832aee0a8ad306aece0eb43eaa063dc477ea6232#832aee0a8ad306aece0eb43eaa063dc477ea6232"
+source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=0fccb7211035871aed1fc036cdd02c55dfbae13e#0fccb7211035871aed1fc036cdd02c55dfbae13e"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -2069,7 +2069,7 @@ dependencies = [
 [[package]]
 name = "flowsta-certificates"
 version = "0.1.0"
-source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=832aee0a8ad306aece0eb43eaa063dc477ea6232#832aee0a8ad306aece0eb43eaa063dc477ea6232"
+source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=0fccb7211035871aed1fc036cdd02c55dfbae13e#0fccb7211035871aed1fc036cdd02c55dfbae13e"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -2130,7 +2130,7 @@ dependencies = [
 [[package]]
 name = "flowsta-names"
 version = "0.1.0"
-source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=832aee0a8ad306aece0eb43eaa063dc477ea6232#832aee0a8ad306aece0eb43eaa063dc477ea6232"
+source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=0fccb7211035871aed1fc036cdd02c55dfbae13e#0fccb7211035871aed1fc036cdd02c55dfbae13e"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -2141,7 +2141,7 @@ dependencies = [
 [[package]]
 name = "flowsta-teams"
 version = "0.1.0"
-source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=832aee0a8ad306aece0eb43eaa063dc477ea6232#832aee0a8ad306aece0eb43eaa063dc477ea6232"
+source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=0fccb7211035871aed1fc036cdd02c55dfbae13e#0fccb7211035871aed1fc036cdd02c55dfbae13e"
 dependencies = [
  "flowsta-agreements",
  "flowsta-certificates",

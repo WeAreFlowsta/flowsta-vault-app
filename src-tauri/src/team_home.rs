@@ -1789,15 +1789,33 @@ pub(crate) async fn open_team(state: &Arc<AppState>, team: &str) -> Result<(Stri
 pub(crate) async fn propose(state: &Arc<AppState>, team: &str, change: Value, note: Option<String>) -> Result<(String, bool), String> {
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let mut change = change;
-    // Someone added, or a role given, names the version of the agreement it is made under.
-    if matches!(change["act"].as_str(), Some("add" | "give_role")) && change.get("agreement").is_none() {
-        change["agreement"] = json!(agreement_of(state, team).await?);
+    // Someone added, a role given and an AI's renewal name the version of
+    // the agreement they are made under; a resume names where the team
+    // stood when it was written, so it lifts the pause its signer saw.
+    if let Some((field, _)) = names(&change) {
+        let (_, _, _, _, record) = open_team(state, team).await?;
+        change[field] = json!(if field == "since" { &record.state.asks_from } else { &record.state.rules.hash });
     }
     let mut value = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": change, "by": me, "at": crate::agreements::now_ms() });
     if let Some(note) = note.filter(|note| !note.trim().is_empty()) {
         value["note"] = json!(note);
     }
     propose_as_written(state, team, &value).await
+}
+
+/// The field a change still has to name before it is signed, and for
+/// what: `agreement`, the version it is made under, or `since`, where
+/// the team stood when a resume was written.
+fn names(change: &Value) -> Option<(&'static str, &'static str)> {
+    let (field, act) = match change["act"].as_str()? {
+        "add" => ("agreement", "add"),
+        "give_role" => ("agreement", "give_role"),
+        "renew_ai" => ("agreement", "renew_ai"),
+        "resume_ai" => ("since", "resume_ai"),
+        "resume_tool" => ("since", "resume_tool"),
+        _ => return None,
+    };
+    change.get(field).is_none().then_some((field, act))
 }
 
 /// The version of its agreement a team is under now, as its hash.
@@ -2231,8 +2249,8 @@ pub(crate) fn history_out(record: &teams::Record, founding: Option<&Value>) -> V
                 teams::Act::Add { member, roles, .. } => (Some(member.clone()), roles.clone(), None),
                 teams::Act::Remove { member } => (Some(member.clone()), Vec::new(), None),
                 teams::Act::GiveRole { member, role, .. } | teams::Act::TakeRole { member, role } => (Some(member.clone()), vec![role.clone()], None),
-                teams::Act::PauseAi { ai } | teams::Act::ResumeAi { ai } | teams::Act::RenewAi { ai, .. } => (Some(ai.clone()), Vec::new(), None),
-                teams::Act::PauseTool { tool } | teams::Act::ResumeTool { tool } => (None, Vec::new(), Some(tool.clone())),
+                teams::Act::PauseAi { ai } | teams::Act::ResumeAi { ai, .. } | teams::Act::RenewAi { ai, .. } => (Some(ai.clone()), Vec::new(), None),
+                teams::Act::PauseTool { tool } | teams::Act::ResumeTool { tool, .. } => (None, Vec::new(), Some(tool.clone())),
                 teams::Act::StandingYes { member, power, .. } | teams::Act::EndStandingYes { member, power } => (Some(member.clone()), Vec::new(), Some(power.clone())),
                 _ => (None, Vec::new(), None),
             };
@@ -2317,7 +2335,9 @@ pub(crate) struct ChangeOut {
 /// the team is under.
 pub(crate) fn made_under_another(act: &teams::Act, state: &teams::State) -> bool {
     match act {
-        teams::Act::Add { agreement, .. } | teams::Act::GiveRole { agreement, .. } | teams::Act::Happened { agreement, .. } => *agreement != state.rules.hash,
+        teams::Act::Add { agreement, .. } | teams::Act::GiveRole { agreement, .. } | teams::Act::Happened { agreement, .. } | teams::Act::RenewAi { agreement, .. } => *agreement != state.rules.hash,
+        // A resume written before something later in the team: it lifts nothing now.
+        teams::Act::ResumeAi { since, .. } | teams::Act::ResumeTool { since, .. } => *since != state.asks_from,
         _ => false,
     }
 }
@@ -4677,7 +4697,14 @@ mod tests {
     fn a_pause_from_the_page_is_the_librarys_own_change() {
         let team = "ab".repeat(32);
         let read = |what: &str, resume: bool| {
-            let value = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": pause_change(what, resume), "by": did(1), "at": T0 });
+            // A resume says where the team stood: the Vault puts that in when it is proposed.
+            let mut change = pause_change(what, resume);
+            assert_eq!(names(&change).map(|(field, _)| field), resume.then_some("since"));
+            if resume {
+                change["since"] = json!("cd".repeat(32));
+                assert_eq!(names(&change), None, "one that names it is left as written");
+            }
+            let value = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": change, "by": did(1), "at": T0 });
             teams::Proposal::from_value(&value).map(|proposal| proposal.act.name())
         };
         assert_eq!(read("app:your-own-ai:gcloud", false), Ok("pause_tool"));
