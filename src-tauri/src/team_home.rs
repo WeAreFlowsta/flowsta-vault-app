@@ -2715,17 +2715,24 @@ struct AppPower {
 fn app_powers(apps: &[AppSetup]) -> Result<Vec<AppPower>, String> {
     let mut all: Vec<AppPower> = Vec::new();
     for app in apps {
+        if app.app.is_empty() || app.app.contains(':') {
+            return Err("An app is named by its id.".into());
+        }
         if app.powers.is_empty() {
             return Err("An app in a team has at least one thing it lets someone do.".into());
         }
         for one in &app.powers {
-            let fits = one.power.strip_prefix("app:").and_then(|rest| rest.strip_prefix(app.app.as_str())).is_some_and(|rest| rest.starts_with(':')) && teams::is_app_power(&one.power);
+            let fits = app_of(&one.power) == app.app && teams::is_app_power(&one.power);
             if !fits {
                 return Err(format!("\"{}\" is not something the app {} can name: its own start with app:{}:", one.power, app.app, app.app));
             }
             let says = one.says.trim();
-            if says.is_empty() || says.chars().count() > teams::MAX_SAYS || says.contains('\n') || says.contains('"') || says.ends_with('.') || [". ", "! ", "? "].iter().any(|end| says.contains(end)) {
-                return Err(format!("What \"{}\" lets someone do is said in one line of {} characters at most, with no full stop and no quote marks.", one.power, teams::MAX_SAYS));
+            if says.is_empty() || says.chars().count() > teams::MAX_SAYS || !plain_line(says) {
+                return Err(format!("What \"{}\" lets someone do is said in one line of {} characters at most, in plain letters, with no full stop and no quote marks.", one.power, teams::MAX_SAYS));
+            }
+            // Two things an app does are never said in the same words: each line a person reads is one power.
+            if all.iter().any(|have| app_of(&have.power) == app.app && have.says.eq_ignore_ascii_case(says)) {
+                return Err(format!("Two things the app {} does are said in the same words: \"{says}\".", app.app));
             }
             let everyone = match one.who.as_str() {
                 "run" => false,
@@ -2741,12 +2748,34 @@ fn app_powers(apps: &[AppSetup]) -> Result<Vec<AppPower>, String> {
     if all.len() > MAX_APP_POWERS {
         return Err(format!("A team's agreement holds {MAX_APP_POWERS} things apps let people do at most."));
     }
+    if all.iter().map(|one| one.says.len() + one.power.len()).sum::<usize>() > MAX_APP_WORDS {
+        return Err("What these apps let people do is too long, taken together, for one agreement.".into());
+    }
     all.sort_by(|a, b| a.power.cmp(&b.power));
     Ok(all)
 }
 
-/// A role holds at most this many powers of apps' own.
+/// A team's agreement names at most this many powers of apps' own.
 const MAX_APP_POWERS: usize = 64;
+/// And this many bytes of their words and names together, so the section that states them stays well inside what one section holds.
+const MAX_APP_WORDS: usize = 6000;
+
+/// True for a line that can stand inside quote marks in an agreement's
+/// sentence and be nothing else: no line break or other unseen
+/// character, no space but the plain one, no quote mark of any kind, and
+/// no end of a sentence inside it or at its end.
+fn plain_line(text: &str) -> bool {
+    const QUOTES: [char; 10] = ['"', '\u{201C}', '\u{201D}', '\u{201E}', '\u{201F}', '\u{00AB}', '\u{00BB}', '\u{2039}', '\u{203A}', '\u{FF02}'];
+    let unseen = |c: char| c.is_control() || (c.is_whitespace() && c != ' ') || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    !text.chars().any(|c| unseen(c) || QUOTES.contains(&c)) && !text.ends_with(['.', '!', '?']) && ![". ", "! ", "? "].iter().any(|end| text.contains(end))
+}
+
+/// The sentence that states one power of an app's own: who holds it,
+/// what it lets them do, and the power's own name, so no two read alike.
+fn app_sentence(one: &AppPower, everyone: bool) -> String {
+    let who = if everyone { "everyone in the team" } else { "those who run the team" };
+    format!("In the app {}, {who} can do this: \"{}\" ({}).", app_of(&one.power), one.says, one.power)
+}
 
 /// The app a power is of.
 fn app_of(power: &str) -> &str {
@@ -2859,17 +2888,14 @@ fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &st
                 }
             }
             says.insert(one.power.clone(), json!(one.says));
-            let who = if both { "everyone in the team".to_string() } else { format!("whoever holds the role {owner}") };
-            apps_say.push_str(&format!(" In the app {}, {who} can do this: \"{}\".", app_of(&one.power), one.says));
+            // Said by who holds it in words that are true at every step: a
+            // step that has everyone run the team widens "those who run it".
+            apps_say.push(' ');
+            apps_say.push_str(&app_sentence(one, one.everyone));
         }
         roles_custom["says"] = Value::Object(says);
-        if holds.everyone {
-            pause["tools"] = json!("every_person");
-            tools_say = " Any person in the team can pause what an app does in it.".into();
-        } else {
-            pause["tools"] = json!({ "roles": [owner] });
-            tools_say = format!(" Whoever holds the role {owner} can pause what an app does in the team.");
-        }
+        pause["tools"] = if holds.everyone { json!("every_person") } else { json!({ "roles": [owner] }) };
+        tools_say = " Those who run the team can pause what an app does in it.".into();
     }
     if holds.everyone {
         return Ok(vec![
@@ -3283,7 +3309,11 @@ fn read_as(blocks: &[Value], owner: &str, member: &str) -> Option<Written> {
     if let Some(says) = blocks[1]["custom"]["says"].as_object() {
         let theirs = blocks[1]["custom"]["roles"][member].as_array()?;
         for (power, words) in says {
-            let one = AppPowerSetup { power: power.clone(), says: words.as_str()?.to_string(), who: if theirs.iter().any(|have| have == power) { "everyone" } else { "run" }.into() };
+            // Where both roles run the team both hold every power: the sentence says which it was given to.
+            let says = words.as_str()?.to_string();
+            let both = theirs.iter().any(|have| have == power);
+            let given_to_all = blocks[1]["text"].as_str()?.contains(&app_sentence(&AppPower { power: power.clone(), says: says.clone(), everyone: true }, true));
+            let one = AppPowerSetup { power: power.clone(), says, who: if both && given_to_all { "everyone" } else { "run" }.into() };
             match apps.iter_mut().find(|app| app.app == app_of(power)) {
                 Some(app) => app.powers.push(one),
                 None => apps.push(AppSetup { app: app_of(power).to_string(), powers: vec![one] }),
@@ -4610,9 +4640,9 @@ mod tests {
         assert_eq!(
             changed.now,
             vec![
-                "In the app proofpoll, whoever holds the role owner can do this: \"Create a poll\".".to_string(),
-                "In the app proofpoll, everyone in the team can do this: \"Vote in a poll\".".to_string(),
-                "Whoever holds the role owner can pause what an app does in the team.".to_string(),
+                "In the app proofpoll, those who run the team can do this: \"Create a poll\" (app:proofpoll:polls:create).".to_string(),
+                "In the app proofpoll, everyone in the team can do this: \"Vote in a poll\" (app:proofpoll:polls:vote).".to_string(),
+                "Those who run the team can pause what an app does in it.".to_string(),
             ]
         );
 
@@ -4629,6 +4659,24 @@ mod tests {
         let changed = shown_change(&document, Some(&state), &changed_agreement(&document, &state, &me, &wider, &keep, T0 + 5000).unwrap());
         assert_eq!((changed.now.len(), changed.before.len()), (1, 1), "{changed:?}");
         assert!(changed.now[0].contains("everyone in the team can do this: \"Create a poll\""));
+        // Two powers that trade who holds them and what they are called read differently: each sentence names its power.
+        let mut swapped = stands.setup.clone();
+        swapped.apps[0].powers[0] = power("app:proofpoll:polls:create", "Vote in a poll", "everyone");
+        swapped.apps[0].powers[1] = power("app:proofpoll:polls:vote", "Create a poll", "run");
+        let traded = shown_change(&document, Some(&state), &changed_agreement(&document, &state, &me, &swapped, &keep, T0 + 5000).unwrap());
+        assert_eq!((traded.now.len(), traded.before.len()), (2, 2), "{traded:?}");
+        // The app put in again through the screen's own way takes the place of what was there: what is left out is shown as gone.
+        let (replaced, kept) = with_app(&stands, AppSetup { app: "proofpoll".into(), powers: vec![polls.powers[0].clone(), power("app:proofpoll:polls:close", "Close a poll", "run")] });
+        assert_eq!((replaced.apps.len(), replaced.apps[0].powers.len(), kept.clone()), (1, 2, keep.clone()));
+        let other = shown_change(&document, Some(&state), &changed_agreement(&document, &state, &me, &replaced, &kept, T0 + 5000).unwrap());
+        assert!(other.now.len() == 1 && other.now[0].contains("Close a poll") && other.before.len() == 1 && other.before[0].contains("Create a poll"), "{other:?}");
+        // Where everyone runs the team from the start, what was given to those who run it still reads back that way.
+        let together = Setup { kind: "everyone".into(), later: Vec::new(), ..with.clone() };
+        let blocks = write_rules(&together, "owner", "member", &[], &[]).unwrap();
+        let mut whole = vec![json!({ "block": "parties" })];
+        whole.extend(blocks);
+        let back = read_document(&json!({ "blocks": whole })).expect("it reads back");
+        assert_eq!(back.setup.apps[0].powers.iter().map(|one| one.who.as_str()).collect::<Vec<_>>(), vec!["run", "everyone"]);
         let without = shown_change(&document, Some(&state), &changed_agreement(&document, &state, &me, &Setup { apps: Vec::new(), ..stands.setup.clone() }, &keep, T0 + 5000).unwrap());
         assert_eq!((without.now.len(), without.before.len()), (0, 3), "{without:?}");
 
@@ -4637,8 +4685,17 @@ mod tests {
         assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:proofpoll:polls:vote", "Vote", "everyone")] }]).contains("its own start with app:notes:"));
         assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", "Pin a note. And more", "everyone")] }]).contains("one line"));
         assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", "Pin", "members")] }]).contains("those who run the team, or everyone"));
-        assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", "Pin", "run"), power("app:notes:pin", "Pin", "run")] }]).contains("listed twice"));
+        assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", "Pin", "run"), power("app:notes:pin", "Pin it", "run")] }]).contains("listed twice"));
         assert!(refused(vec![AppSetup { app: "notes".into(), powers: Vec::new() }]).contains("at least one"));
+        assert!(refused(vec![AppSetup { app: "notes:pin".into(), powers: vec![power("app:notes:pin:x", "Pin", "run")] }]).contains("named by its id"));
+        assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", "Pin a note", "run"), power("app:notes:wipe", "pin a note", "run")] }]).contains("said in the same words"));
+        for forged in ["Vote\". Nothing else changes", "Vote\u{201D}.\u{00A0}Nothing else changes", "Vote\u{2028}now", "Vote.", "Vote\u{202E}now", "Vote\nnow"] {
+            assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", forged, "run")] }]).contains("plain letters"), "{forged:?}");
+        }
+        let many = (0..65).map(|n| power(&format!("app:notes:p{n}"), &format!("Do thing {n}"), "run")).collect();
+        assert!(refused(vec![AppSetup { app: "notes".into(), powers: many }]).contains("64"));
+        let long = (0..40).map(|n| power(&format!("app:notes:p{n}"), &format!("{} {n}", "x".repeat(190)), "run")).collect();
+        assert!(refused(vec![AppSetup { app: "notes".into(), powers: long }]).contains("too long"));
     }
 
     /// Who can pause a tool as the team stands.

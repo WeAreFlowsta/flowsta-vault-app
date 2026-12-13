@@ -6718,10 +6718,12 @@ async function runPauseLeg() {
     preview.ok &&
       preview.data?.before?.length === 0 &&
       preview.data?.now?.length === 2 &&
-      /In the app notes, everyone in the team can do this: "Pin a note"\./.test(
+      /In the app notes, everyone in the team can do this: "Pin a note" \(app:notes:pin\)\./.test(
         preview.data.now[0],
       ) &&
-      /can pause what an app does in the team/.test(preview.data.now[1]),
+      /Those who run the team can pause what an app does in it/.test(
+        preview.data.now[1],
+      ),
     `${preview.why} ${short(preview.data)}`,
   );
   const added = await ag(a, { do: "team-app-add", team, app: notes });
