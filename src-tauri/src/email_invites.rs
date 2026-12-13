@@ -355,7 +355,8 @@ pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &st
     // the invite's key certified for it: a locked Vault can then send the
     // invite the moment the link is opened.
     let now = crate::agreements::now_ms();
-    let prepared = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": { "act": "add", "member": "", "kind": "person", "roles": roles }, "by": me, "at": now, "open_until": now + OPEN_FOR_MS });
+    let agreement = crate::team_home::agreement_of(state, team).await?;
+    let prepared = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": { "act": "add", "member": "", "kind": "person", "roles": roles, "agreement": agreement }, "by": me, "at": now, "open_until": now + OPEN_FOR_MS });
     let grant = team_change(&prepared, &me).as_ref().and_then(teams::invite_scope).and_then(|scope| grant_for(state, &me, &k, &scope)).and_then(|certificate| serde_json::to_value(certificate).ok());
     let prepared = grant.is_some().then_some(prepared);
     let s = seed_of_text(&key).map(|seed| B64URL.encode(seed));
@@ -1242,7 +1243,7 @@ mod tests {
             })
             .collect();
         let history = crate::team_home::History { founding, signed, ..Default::default() };
-        let prepared = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": { "act": "add", "member": "", "kind": "person", "roles": ["member"] }, "by": me, "at": now, "open_until": now + OPEN_FOR_MS });
+        let prepared = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": { "act": "add", "member": "", "kind": "person", "roles": ["member"], "agreement": team }, "by": me, "at": now, "open_until": now + OPEN_FOR_MS });
 
         let (seed, k) = new_invite_key();
         let seed: [u8; 32] = B64.decode(seed).unwrap().try_into().unwrap();

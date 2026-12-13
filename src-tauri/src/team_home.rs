@@ -214,8 +214,13 @@ impl Invite {
         if proposal.team != state.team {
             return Err("The invite is for another team than the history it carries.".into());
         }
-        if !matches!(&proposal.act, teams::Act::Add { member, kind: teams::Kind::Person, .. } if member == me) {
+        let teams::Act::Add { member, kind: teams::Kind::Person, agreement, .. } = &proposal.act else { return Err("This is not an invite for this identity.".into()) };
+        if member != me {
             return Err("This is not an invite for this identity.".into());
+        }
+        // What is accepted is the agreement shown here: an invite made under another version is not answered.
+        if *agreement != state.rules.hash {
+            return Err("The team's agreement changed since this invite was made. Ask to be invited again.".into());
         }
         if state.ended {
             return Err("The team has ended.".into());
@@ -1779,11 +1784,22 @@ pub(crate) async fn open_team(state: &Arc<AppState>, team: &str) -> Result<(Stri
 /// proposal's hash and whether it is in the history.
 pub(crate) async fn propose(state: &Arc<AppState>, team: &str, change: Value, note: Option<String>) -> Result<(String, bool), String> {
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let mut change = change;
+    // Someone added, or a role given, names the version of the agreement it is made under.
+    if matches!(change["act"].as_str(), Some("add" | "give_role")) && change.get("agreement").is_none() {
+        change["agreement"] = json!(agreement_of(state, team).await?);
+    }
     let mut value = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": change, "by": me, "at": crate::agreements::now_ms() });
     if let Some(note) = note.filter(|note| !note.trim().is_empty()) {
         value["note"] = json!(note);
     }
     propose_as_written(state, team, &value).await
+}
+
+/// The version of its agreement a team is under now, as its hash.
+pub(crate) async fn agreement_of(state: &Arc<AppState>, team: &str) -> Result<String, String> {
+    let (_, _, _, _, record) = open_team(state, team).await?;
+    Ok(record.state.rules.hash.clone())
 }
 
 /// Proposes a change written earlier, word for word, so it has the hash
@@ -2181,7 +2197,7 @@ pub(crate) fn history_out(record: &teams::Record, founding: Option<&Value>) -> V
             let (about, roles, tool) = match &proposal.act {
                 teams::Act::Add { member, roles, .. } => (Some(member.clone()), roles.clone(), None),
                 teams::Act::Remove { member } => (Some(member.clone()), Vec::new(), None),
-                teams::Act::GiveRole { member, role } | teams::Act::TakeRole { member, role } => (Some(member.clone()), vec![role.clone()], None),
+                teams::Act::GiveRole { member, role, .. } | teams::Act::TakeRole { member, role } => (Some(member.clone()), vec![role.clone()], None),
                 teams::Act::PauseAi { ai } | teams::Act::ResumeAi { ai } | teams::Act::RenewAi { ai, .. } => (Some(ai.clone()), Vec::new(), None),
                 teams::Act::PauseTool { tool } | teams::Act::ResumeTool { tool } => (None, Vec::new(), Some(tool.clone())),
                 teams::Act::StandingYes { member, power, .. } | teams::Act::EndStandingYes { member, power } => (Some(member.clone()), Vec::new(), Some(power.clone())),
@@ -4600,7 +4616,13 @@ mod tests {
         assert_eq!(read(&did(5), true), Ok("resume_ai"));
         // Leaving, removing and roles, as the page asks for them.
         let asked = |what: &str, member: Option<&str>, role: Option<&str>| {
-            member_change(what, member, role).map(|change| teams::Proposal::from_value(&json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": change, "by": did(1), "at": T0 })).map(|proposal| proposal.act.name()))
+            member_change(what, member, role).map(|mut change| {
+                // The version of the agreement is put in when the change is proposed.
+                if what == "give_role" {
+                    change["agreement"] = json!(team);
+                }
+                teams::Proposal::from_value(&json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": change, "by": did(1), "at": T0 })).map(|proposal| proposal.act.name())
+            })
         };
         let dana = did(2);
         assert_eq!(asked("leave", None, None), Some(Ok("leave")));
@@ -4655,7 +4677,7 @@ mod tests {
         let mut pieces = group(&[1, 2]);
         let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
         let record = pieces.read(&team, &none).unwrap();
-        let add = |member: u8| teams::Act::Add { member: did(member), kind: teams::Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: None };
+        let add = |member: u8| teams::Act::Add { member: did(member), kind: teams::Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: None, agreement: record.state.rules.hash.clone() };
         let invite_by = |by: u8| {
             let proposal = teams::Proposal { team: team.clone(), act: add(3), by: did(by), at: T0 + 5000, open_until: None, note: None, using: None, rests_on: None };
             let signed = sign(by, &teams::sign_text(&team, &proposal.hash(), &did(by), T0 + 5001), T0 + 5001);
@@ -4669,6 +4691,13 @@ mod tests {
         let mut unsigned = invite.clone();
         unsigned.signatures.clear();
         assert!(unsigned.reads(&did(3), &none).unwrap_err().contains("has not signed"));
+        // An invite made under another version of the agreement than the one it shows is not answered.
+        let mut stale = invite.clone();
+        let mut other = teams::Proposal::from_value(&stale.proposal).unwrap();
+        other.act = teams::Act::Add { member: did(3), kind: teams::Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: None, agreement: "ab".repeat(32) };
+        stale.signatures = vec![sign(1, &teams::sign_text(&team, &other.hash(), &did(1), T0 + 5001), T0 + 5001).to_value()];
+        stale.proposal = other.to_value();
+        assert!(stale.reads(&did(3), &none).unwrap_err().contains("agreement changed since this invite was made"));
         // A signature lifted from another change does not stand in.
         let mut lifted = invite.clone();
         lifted.signatures = vec![sign(1, &teams::sign_text(&team, "another change", &did(1), T0 + 5001), T0 + 5001).to_value()];
