@@ -21,7 +21,7 @@ use tauri_plugin_updater::UpdaterExt;
 const APP_ID: &str = "com.flowsta.vault";
 /// The identities whose signature on a release manifest this build accepts:
 /// Team Flowsta, as for the node manifests.
-const SIGNERS: &[&str] = &["did:flowsta:uhCAkWuA-Ehm9EVzcsPE2Wo_vpc9ImljHN8NMMEXpbtG5BdooOV9a"];
+pub(crate) const SIGNERS: &[&str] = &["did:flowsta:uhCAkWuA-Ehm9EVzcsPE2Wo_vpc9ImljHN8NMMEXpbtG5BdooOV9a"];
 const RELEASES: &str = "https://github.com/WeAreFlowsta/flowsta-vault-app/releases";
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(90);
 const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);

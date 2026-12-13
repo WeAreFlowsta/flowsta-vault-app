@@ -1241,7 +1241,7 @@ mod tests {
                 record.to_value()
             })
             .collect();
-        let history = crate::team_home::History { founding, signed, entries: Vec::new() };
+        let history = crate::team_home::History { founding, signed, ..Default::default() };
         let prepared = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": { "act": "add", "member": "", "kind": "person", "roles": ["member"] }, "by": me, "at": now, "open_until": now + OPEN_FOR_MS });
 
         let (seed, k) = new_invite_key();

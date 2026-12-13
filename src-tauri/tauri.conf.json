@@ -53,6 +53,7 @@
       "resources/signing_coordinator_v1_4.wasm",
       "resources/identity_agent_linking_coordinator_v1_4.wasm",
       "resources/signing_coordinator_v1_5.wasm",
+      "resources/signing_coordinator_v1_7.wasm",
       "resources/private_v2_coordinator.wasm"
     ],
     "icon": [

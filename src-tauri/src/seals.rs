@@ -322,6 +322,24 @@ pub(crate) async fn seal_now(state: &Arc<AppState>, about: &str) -> Result<(), S
     round(state).await.map(|_| ())
 }
 
+/// Seals one thing in this round, with whatever else is waiting, and gives
+/// it back with its proof: for something whose time is wanted from the
+/// network's nodes, which hold the seal's record. `None` while this device
+/// cannot write a seal yet; asked again, it seals nothing twice.
+pub(crate) async fn seal_at_once(state: &Arc<AppState>, kind: &str, about: &str, sealed: &[u8; 32]) -> Result<Option<SealedThing>, String> {
+    let sealed = hex::encode(sealed);
+    let done = |things: Vec<(SealedThing, String)>| things.into_iter().map(|(thing, _)| thing).find(|thing| thing.sealed == sealed);
+    if let Some(thing) = done(records::<SealedThing>(state, SEAL_TYPE).await?) {
+        return Ok(Some(thing));
+    }
+    if !records::<Pending>(state, PENDING_TYPE).await?.iter().any(|(p, _)| p.sealed == sealed && p.at_once) {
+        let p = Pending { sealed: sealed.clone(), kind: kind.into(), about: about.into(), asked_at: agreements::now_ms(), at_once: true };
+        store(state, PENDING_TYPE, format!("seal-pending:{sealed}"), &p).await?;
+    }
+    round(state).await?;
+    Ok(done(records::<SealedThing>(state, SEAL_TYPE).await?))
+}
+
 /// One round: queue what has come into force, and write the day's seal when
 /// it is due. True when something changed.
 pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {

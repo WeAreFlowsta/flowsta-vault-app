@@ -26,6 +26,7 @@ use flowsta_teams as teams;
 use lair_keystore_api::dependencies::sodoken;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 /// The format of a piece in a home.
 pub(crate) const PIECE_FORMAT: &str = "flowsta.team-home.v1";
@@ -149,15 +150,31 @@ pub(crate) struct History {
     pub signed: Vec<Value>,
     #[serde(default)]
     pub entries: Vec<Value>,
+    /// The proofs of a time the history rests on, and the notes on where
+    /// the history stood that some of them are about.
+    #[serde(default)]
+    pub timed: Vec<crate::node_time::Timed>,
+    #[serde(default)]
+    pub heads: Vec<Value>,
 }
 
 impl History {
     pub(crate) fn of(pieces: &Pieces, record: &teams::Record) -> Option<History> {
-        Some(History { founding: pieces.founding.clone()?, signed: pieces.founding_signed.clone(), entries: record.applied.iter().map(|applied| applied.entry.to_value()).collect() })
+        let heads: Vec<&teams::Head> = pieces.heads.iter().filter(|head| pieces.timed.iter().any(|timed| timed.about == head_about(head))).collect();
+        let timed = pieces.timed.iter().filter(|timed| record.applied.iter().any(|applied| applied.hash == timed.about) || heads.iter().any(|head| timed.about == head_about(head))).cloned().collect();
+        Some(History { founding: pieces.founding.clone()?, signed: pieces.founding_signed.clone(), entries: record.applied.iter().map(|applied| applied.entry.to_value()).collect(), timed, heads: heads.into_iter().map(head_value).collect() })
     }
 
     pub(crate) fn pieces(&self) -> Pieces {
-        Pieces { founding: Some(self.founding.clone()), founding_signed: self.signed.clone(), entries: self.entries.iter().filter_map(|entry| teams::Entry::from_value(entry).ok()).collect(), ..Default::default() }
+        Pieces {
+            founding: Some(self.founding.clone()),
+            founding_signed: self.signed.clone(),
+            entries: self.entries.iter().filter_map(|entry| teams::Entry::from_value(entry).ok()).collect(),
+            heads: self.heads.iter().filter_map(head_of).collect(),
+            timed: self.timed.clone(),
+            holders: crate::node_time::in_use(),
+            ..Default::default()
+        }
     }
 }
 
@@ -303,6 +320,26 @@ pub(crate) enum Piece {
     /// Left in the old home when the team moves: the next generation's
     /// secrets. Sealed with the NEW key, so only who was given it reads it.
     Moved(Secrets),
+    /// The proof of when a placed change, or a member's note on where the
+    /// history stands, existed: a time from the network's nodes, which a
+    /// wait or a date is read from (`node_time`).
+    Timed(crate::node_time::Timed),
+}
+
+/// What a note on where the history stands is called when its time is
+/// asked for: every field its signer signed.
+pub(crate) fn head_about(head: &teams::Head) -> String {
+    format!("head:{}:{}:{}:{}:{}", head.team, head.number, head.head, head.signed.signer, head.signed.at)
+}
+
+/// True for a change that does nothing until the network's nodes give it
+/// a time: the end of a wait, or a stage whose date is said to have come.
+fn needs_time(state: &teams::State, act: &teams::Act) -> bool {
+    match act {
+        teams::Act::ReplaceFinish { .. } => true,
+        teams::Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, teams::When::From(_))),
+        _ => false,
+    }
 }
 
 fn head_value(head: &teams::Head) -> Value {
@@ -328,6 +365,7 @@ impl Piece {
             Piece::Entry(entry) => ("entry", entry.to_value()),
             Piece::Head(head) => ("head", head_value(head)),
             Piece::Moved(next) => ("moved", serde_json::to_value(next).unwrap_or(Value::Null)),
+            Piece::Timed(timed) => ("timed", serde_json::to_value(timed).unwrap_or(Value::Null)),
         };
         json!({ "home": PIECE_FORMAT, "generation": generation, "piece": kind, "body": body })
     }
@@ -350,6 +388,7 @@ impl Piece {
                 let next: Secrets = serde_json::from_value(body.clone()).ok()?;
                 next.holds().then_some(Piece::Moved(next))?
             }
+            "timed" => Piece::Timed(serde_json::from_value(body.clone()).ok()?),
             _ => return None,
         })
     }
@@ -391,7 +430,14 @@ pub(crate) struct Pieces {
     pub entries: Vec<teams::Entry>,
     pub heads: Vec<teams::Head>,
     pub moved: Option<Secrets>,
+    pub timed: Vec<crate::node_time::Timed>,
+    /// The nodes whose word on a time this Vault counts. Without it no
+    /// time is read, and a change that needs one waits.
+    pub holders: Option<crate::node_time::Holders>,
 }
+
+/// The most proofs of a time read from one home.
+const TIMED_MAX: usize = 2048;
 
 impl Pieces {
     /// Gathers pieces in any order. The same piece held twice (two devices
@@ -438,9 +484,65 @@ impl Pieces {
                         out.moved = Some(next);
                     }
                 }
+                Piece::Timed(timed) => {
+                    if out.timed.len() < TIMED_MAX && !out.timed.contains(&timed) {
+                        out.timed.push(timed);
+                    }
+                }
             }
         }
         out
+    }
+
+    /// The times the nodes give, by what each is about: every proof in the
+    /// home for the same thing counts together, each node once.
+    pub(crate) fn times(&self) -> BTreeMap<String, crate::node_time::Times> {
+        let Some(holders) = &self.holders else { return BTreeMap::new() };
+        let mut words: BTreeMap<&str, Vec<([u8; 32], u64)>> = BTreeMap::new();
+        for timed in &self.timed {
+            words.entry(timed.about.as_str()).or_default().extend(timed.words(holders));
+        }
+        words.into_iter().filter_map(|(about, words)| crate::node_time::agreed(&words, holders).map(|times| (about.to_string(), times))).collect()
+    }
+
+    /// True when a note on where the history stands names a point at or
+    /// after the change `hash` (placed as number `number`) in the same
+    /// history: whoever wrote it had seen that change.
+    fn follows(&self, head: &teams::Head, hash: &str, number: u64) -> bool {
+        let (mut at, mut n) = (head.head.clone(), head.number);
+        while n > number {
+            let Some(entry) = self.entries.iter().find(|entry| entry.number == n && entry.hash() == at) else { return false };
+            at = entry.previous.clone();
+            n -= 1;
+        }
+        n == number && at == hash
+    }
+
+    /// When the wait to replace an owner began, for the change that began
+    /// it, with the team as it stood then.
+    ///
+    /// Not before the nodes held that change, and not before another
+    /// person in the team had seen it: the later of the nodes' time on the
+    /// change and the nodes' time on the first note, by someone other than
+    /// the two people concerned, that follows it. So a wait cannot run out
+    /// before anyone else knew of it. In a team of only those two there is
+    /// nobody else, and the nodes' time on the change stands alone.
+    fn began(&self, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, crate::node_time::Times>, records: &impl flowsta_certificates::Records) -> Option<u64> {
+        let teams::Act::ReplaceStart { owner, .. } = &start.proposal.act else { return None };
+        let hash = start.hash();
+        let held = times.get(&hash)?.from;
+        let others: Vec<&str> = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != start.proposal.by && member.did != *owner).map(|member| member.did.as_str()).collect();
+        if others.is_empty() {
+            return Some(held);
+        }
+        let seen = self
+            .heads
+            .iter()
+            .filter(|head| head.team == state.team && others.contains(&head.signed.signer.as_str()) && self.follows(head, &hash, start.number))
+            .filter(|head| head.signed.holds(&teams::head_text(&head.team, head.number, &head.head, &head.signed.signer, head.signed.at), records).is_ok())
+            .filter_map(|head| times.get(&head_about(head)).map(|times| times.from))
+            .min()?;
+        Some(held.max(seen))
     }
 
     /// The team's history as the library reads it: who is in the team now,
@@ -448,12 +550,54 @@ impl Pieces {
     /// secrets are for; a home whose founding agreement is another one is
     /// refused.
     pub(crate) fn read(&self, team: &str, records: &impl flowsta_certificates::Records) -> Result<teams::Record, String> {
+        self.read_timed(team, records).map(|(record, _)| record)
+    }
+
+    /// The history, and the time each change that asks for one is given:
+    /// for the change that begins a wait, when the wait began
+    /// ([`Pieces::began`]); for any other, the time enough nodes held it
+    /// by. Every time comes from the proofs in the home, so two Vaults
+    /// holding the same home read the same history, online or not; a
+    /// change whose time is not known yet waits, and is read again when it
+    /// is.
+    pub(crate) fn read_timed(&self, team: &str, records: &impl flowsta_certificates::Records) -> Result<(teams::Record, BTreeMap<String, u64>), String> {
         let document = self.founding.as_ref().ok_or("This team's founding agreement has not arrived yet.")?;
-        let record = teams::read(document, &self.founding_signed, &self.entries, &self.heads, records, &|_| None)?;
+        let times = self.times();
+        let starts: Vec<String> = self.entries.iter().filter(|entry| matches!(entry.proposal.act, teams::Act::ReplaceStart { .. })).map(teams::Entry::hash).collect();
+        let mut began: BTreeMap<String, u64> = BTreeMap::new();
+        let mut passes = 0;
+        let record = loop {
+            let sealed = |hash: &str| if starts.iter().any(|start| start == hash) { began.get(hash).copied() } else { times.get(hash).map(|times| times.by) };
+            let record = teams::read(document, &self.founding_signed, &self.entries, &self.heads, records, &sealed)?;
+            if times.is_empty() || starts.is_empty() {
+                break record;
+            }
+            // When each wait in this history began is read with the team as
+            // it stood at that point, so who joins or leaves afterwards
+            // changes nothing about a wait that is over. A wait found now
+            // may let the change that ends it in: read again until nothing
+            // new is found.
+            let mut found: BTreeMap<String, u64> = BTreeMap::new();
+            let mut state = teams::found(document, &self.founding_signed, records)?;
+            for applied in &record.applied {
+                let Ok(next) = teams::apply(&state, &applied.entry, records, &sealed) else { break };
+                state = next;
+                if let Some(at) = self.began(&applied.entry, &state, &times, records) {
+                    found.insert(applied.hash.clone(), at);
+                }
+            }
+            passes += 1;
+            if found == began || passes == 32 {
+                break record;
+            }
+            began = found;
+        };
         if record.state.team != team {
             return Err("This home holds another team's founding agreement.".into());
         }
-        Ok(record)
+        let mut known = began;
+        known.extend(times.iter().filter(|(about, _)| !starts.contains(about)).map(|(about, times)| (about.clone(), times.by)));
+        Ok((record, known))
     }
 
     /// The changes proposed and not yet in the history, each with the
@@ -603,7 +747,9 @@ pub(crate) async fn read(state: &Arc<AppState>, held: &Held) -> Result<Pieces, S
     if !reached && !held.generations.is_empty() {
         return Err(last_error);
     }
-    Ok(Pieces::gather(found))
+    let mut pieces = Pieces::gather(found);
+    pieces.holders = crate::node_time::holders(&state.data_dir);
+    Ok(pieces)
 }
 
 /// Every team this identity holds secrets for, with its record's hash.
@@ -1056,20 +1202,36 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
     }
     // Until the history reads here there is nothing more to do.
-    let Ok(mut record) = pieces.read(&held.team, &records) else { return Ok(changed) };
+    let Ok((mut record, mut known)) = pieces.read_timed(&held.team, &records) else { return Ok(changed) };
     if record.state.person(me).is_none() {
         return Ok(changed);
     }
     note_stages(&record, me);
     // A change that has every signature it needs goes into the history.
-    if place_ready(state, me, &current, &pieces, &record).await? {
+    if place_ready(state, me, &current, &pieces, &record, &known).await? {
         pieces = read(state, held).await?;
-        record = pieces.read(&held.team, &records)?;
+        (record, known) = pieces.read_timed(&held.team, &records)?;
         changed = true;
         if record.state.person(me).is_none() {
             return Ok(changed);
         }
     }
+    // A change a wait or a date rests on gets its time from the nodes.
+    crate::node_time::refresh(&state.data_dir).await;
+    match time_round(state, me, &current, &pieces, &record).await {
+        Ok(true) => {
+            pieces = read(state, held).await?;
+            (record, known) = pieces.read_timed(&held.team, &records)?;
+            changed = true;
+            note_stages(&record, me);
+            if record.state.person(me).is_none() {
+                return Ok(changed);
+            }
+        }
+        Ok(false) => {}
+        Err(why) => log::info!("[team home] times were not looked for this round: {}", why),
+    }
+    let _ = &known;
     // Someone left or was removed: the home moves, made by one person.
     let makers = pieces.makers_and_causes(&record, &records);
     let want = makers.len() as u32;
@@ -1096,6 +1258,12 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
         missing.extend(pieces.founding_signed.iter().filter(|record| !here.founding_signed.contains(record)).cloned().map(Piece::FoundingSigned));
         missing.extend(record.applied.iter().filter(|applied| !here.entries.contains(&applied.entry)).map(|applied| Piece::Entry(applied.entry.clone())));
+        // With the times the history rests on, and the notes some of them
+        // are about.
+        if let Some(carried) = History::of(&pieces, &record) {
+            missing.extend(carried.heads.iter().filter_map(head_of).filter(|head| !here.heads.contains(head)).map(Piece::Head));
+            missing.extend(carried.timed.into_iter().filter(|timed| !here.timed.contains(timed)).map(Piece::Timed));
+        }
         for (proposal, signatures) in pieces.waiting(&record) {
             let hash = proposal.hash();
             if !here.proposals.contains(&proposal) {
@@ -1168,14 +1336,47 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     Ok(changed)
 }
 
+/// A change that needs a time is placed only once the wait or the date is
+/// over by this much on this device's own clock: the nodes' clocks decide,
+/// and a change placed a moment early would be set aside for good.
+const PLACE_TIMED_AFTER_MS: u64 = 15 * 60 * 1000;
+
+/// How long nothing is placed after a change that waits for its time.
+const TIMED_HOLDS_PLACE_MS: u64 = 2 * 60 * 60 * 1000;
+
+/// A placed change at the next point of the history that waits for its
+/// time from the nodes and would then stand: nothing is placed beside it
+/// meanwhile, or the two would compete once its time is found.
+fn waits_for_time<'a>(pieces: &'a Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, now: u64) -> Option<&'a teams::Entry> {
+    let records = flowsta_certificates::NoRecords;
+    let state = &record.state;
+    pieces.entries.iter().find(|entry| {
+        let hash = entry.hash();
+        entry.previous == state.head
+            && entry.number == state.number + 1
+            && needs_time(state, &entry.proposal.act)
+            && !known.contains_key(&hash)
+            && entry.placed.at.saturating_add(TIMED_HOLDS_PLACE_MS) > now
+            && teams::apply(state, entry, &records, &|about| if about == hash { Some(u64::MAX) } else { known.get(about).copied() }).is_ok()
+    })
+}
+
 /// Places in the history each waiting change that has every signature it
 /// needs, when this identity signed it last: one person places it, so two
 /// Vaults do not place the same change twice. A change that was placed and
 /// set aside is not placed again here; that is the person's to ask for.
-async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces: &Pieces, record: &teams::Record) -> Result<bool, String> {
+///
+/// A change that needs a time from the nodes (the end of a wait, a date
+/// that has come) is placed when it would stand by this device's clock,
+/// and is the last placed in its round: it stands for every reader once
+/// the nodes have held it ([`time_round`]).
+async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>) -> Result<bool, String> {
     let records = flowsta_certificates::NoRecords;
     let mut at_state = record.state.clone();
     let mut placed = false;
+    if waits_for_time(pieces, record, known, crate::agreements::now_ms()).is_some() {
+        return Ok(false);
+    }
     for (proposal, signatures) in pieces.waiting(record) {
         let agreed: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
         // Among the people in the team who signed (someone joining signs
@@ -1191,18 +1392,109 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
         }
         let (hash, number) = (proposal.hash(), at_state.number + 1);
         let signed = sign_as(state, me, &teams::place_text(&at_state.team, &hash, &at_state.head, number, me, now), now)?;
+        let timed = needs_time(&at_state, &proposal.act);
         let entry = teams::Entry { proposal, signatures, previous: at_state.head.clone(), number, placed: signed };
+        let placed_as = entry.hash();
         // Only what the team's own rules take goes in.
-        match teams::apply(&at_state, &entry, &records, &|_| None) {
+        match teams::apply(&at_state, &entry, &records, &|about| if about == placed_as { timed.then(|| now.saturating_sub(PLACE_TIMED_AFTER_MS)) } else { known.get(about).copied() }) {
             Ok(next) => {
                 write(state, current, &Piece::Entry(entry)).await?;
                 at_state = next;
                 placed = true;
+                if timed {
+                    break;
+                }
             }
             Err(why) => log::info!("[team home] a signed change does not apply yet: {}", why),
         }
     }
     Ok(placed)
+}
+
+/// A time not found after this long is no longer looked for.
+const TIME_SOUGHT_FOR_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// The nodes are asked, and their words looked for, this often for one thing.
+const TIME_SOUGHT_EVERY: std::time::Duration = std::time::Duration::from_secs(120);
+static TIME_SOUGHT: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// What this identity's Vault gets a time for in a team: the changes a
+/// wait or a date rests on (the start and the end of a wait, a date said
+/// to have come), by whoever placed them, or by anyone ten minutes on; and
+/// its own first note that follows the start of a wait it is no party to,
+/// which shows that someone else had seen the wait begin.
+pub(crate) fn times_wanted(pieces: &Pieces, record: &teams::Record, me: &str, now: u64) -> Vec<String> {
+    let times = pieces.times();
+    let state = &record.state;
+    let mut wanted: Vec<String> = Vec::new();
+    for entry in &pieces.entries {
+        if !(matches!(entry.proposal.act, teams::Act::ReplaceStart { .. }) || needs_time(state, &entry.proposal.act)) {
+            continue;
+        }
+        let hash = entry.hash();
+        let here = record.applied.iter().any(|applied| applied.hash == hash) || (entry.previous == state.head && entry.number == state.number + 1);
+        let mine = entry.placed.signer == me || entry.placed.at.saturating_add(PLACE_BY_ANYONE_AFTER_MS) < now;
+        if here && mine && entry.placed.at.saturating_add(TIME_SOUGHT_FOR_MS) > now && !times.contains_key(&hash) {
+            wanted.push(hash);
+        }
+    }
+    for wait in state.replacing.iter().filter(|wait| wait.by != me && wait.owner != me) {
+        let Some(start) = pieces.entries.iter().find(|entry| entry.hash() == wait.entry) else { continue };
+        let mine: Vec<&teams::Head> = pieces.heads.iter().filter(|head| head.signed.signer == me && head.team == state.team && pieces.follows(head, &wait.entry, start.number)).collect();
+        if mine.iter().any(|head| times.contains_key(&head_about(head))) {
+            continue;
+        }
+        if let Some(first) = mine.into_iter().min_by_key(|head| head.signed.at) {
+            wanted.push(head_about(first));
+        }
+    }
+    wanted.sort();
+    wanted.dedup();
+    wanted
+}
+
+/// Gets a time from the nodes for what this Vault should ([`times_wanted`]),
+/// and leaves each proof in the team's home. True when one was left.
+async fn time_round(state: &Arc<AppState>, me: &str, current: &Secrets, pieces: &Pieces, record: &teams::Record) -> Result<bool, String> {
+    let Some(holders) = pieces.holders.clone() else { return Ok(false) };
+    let mut left = false;
+    for about in times_wanted(pieces, record, me, crate::agreements::now_ms()) {
+        {
+            let mut sought = TIME_SOUGHT.lock().unwrap();
+            sought.retain(|(_, at)| at.elapsed() < TIME_SOUGHT_EVERY);
+            if sought.iter().any(|(have, _)| *have == about) {
+                continue;
+            }
+            sought.push((about.clone(), std::time::Instant::now()));
+        }
+        match time_one(state, current, &holders, &about).await {
+            Ok(found) => left |= found,
+            Err(why) => log::info!("[team home] a time was not found this round: {}", why),
+        }
+    }
+    Ok(left)
+}
+
+/// One thing's time: sealed at once, the nodes asked to hold the seal's
+/// record, and, once as many as must agree have, the whole proof left in
+/// the home.
+async fn time_one(state: &Arc<AppState>, current: &Secrets, holders: &crate::node_time::Holders, about: &str) -> Result<bool, String> {
+    use holochain_types_07::prelude::ActionHash;
+    let Some(thing) = crate::seals::seal_at_once(state, "team-time", about, &crate::node_time::sealed_for(about)).await? else { return Ok(false) };
+    let record = hex::decode(&thing.record).ok().filter(|bytes| bytes.len() == 39).map(ActionHash::from_raw_39).ok_or("a seal's record does not read")?;
+    let root: [u8; 32] = hex::decode(&thing.root).ok().and_then(|bytes| bytes.try_into().ok()).ok_or("a seal's root does not read")?;
+    let Some(seal) = crate::node_time::seal_view(state, &record, &root).await? else { return Ok(false) };
+    let written_at = crate::node_time::checked(&seal, crate::node_time::SEAL_ENTRY)?.written_at;
+    let words = crate::node_time::words(state, holders, &record, written_at).await?;
+    if words.len() < holders.need {
+        crate::node_time::ask(state, holders, &[record]).await?;
+        return Ok(false);
+    }
+    let timed = crate::node_time::Timed { about: about.to_string(), proof: thing.proof.clone(), seal: crate::node_time::Shown::of(&seal).ok_or("a seal came without its entry")?, held: words.iter().filter_map(crate::node_time::Shown::of).collect() };
+    if timed.words(holders).len() < holders.need {
+        return Err("the proof of a time does not read back".into());
+    }
+    write(state, current, &Piece::Timed(timed)).await?;
+    Ok(true)
 }
 
 /// This identity and a team's name, when it is in the team.
@@ -1277,8 +1569,8 @@ pub(crate) async fn sign_change(state: &Arc<AppState>, team: &str, proposal: &st
     let signature = sign_as(state, &me, &teams::sign_text(team, proposal, &me, now), now)?;
     write(state, &current, &Piece::Signature { proposal: proposal.to_string(), signature }).await?;
     let pieces = read(state, &held).await?;
-    let record = pieces.read(team, &flowsta_certificates::NoRecords)?;
-    place_ready(state, &me, &current, &pieces, &record).await
+    let (record, known) = pieces.read_timed(team, &flowsta_certificates::NoRecords)?;
+    place_ready(state, &me, &current, &pieces, &record, &known).await
 }
 
 /// One team as this Vault holds it, for a page or a test: read from the
@@ -1832,8 +2124,11 @@ pub(crate) struct Setup {
 #[derive(serde::Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct LaterSetup {
     /// "people": once the team has `people` people. "confirmed": once
-    /// every owner confirms that `what` has happened.
+    /// every owner confirms that `what` has happened. "date": from the
+    /// day `date` (the start of that day, UTC, Unix milliseconds).
     pub when: String,
+    #[serde(default)]
+    pub date: Option<u64>,
     #[serde(default)]
     pub people: Option<u32>,
     #[serde(default)]
@@ -1843,6 +2138,24 @@ pub(crate) struct LaterSetup {
     /// "three_quarters"). Absent: "all".
     #[serde(default)]
     pub decide: Option<String>,
+}
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// A day as an agreement writes it: "5 January 2028".
+pub(crate) fn day_words(moment: u64) -> String {
+    // Days since 1970 to a calendar date (the proleptic Gregorian calendar).
+    let z = (moment / DAY_MS) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    format!("{day} {} {year}", MONTHS[(month - 1) as usize])
 }
 
 /// The most characters of the thing owners confirm, so the sentence it
@@ -1941,7 +2254,11 @@ fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> R
                     let what = later.what.as_deref().map(|what| what.trim().trim_end_matches('.')).filter(|what| !what.is_empty() && what.chars().count() <= MAX_WHAT && !what.contains('\n')).ok_or(format!("Say in a few words what happens, {MAX_WHAT} characters at most: \"the cooperative is registered\"."))?;
                     (json!({ "confirmed_by": { "roles": [owner] }, "needed": "all" }), format!("Once every holder of the role {owner} confirms that {what}"))
                 }
-                _ => return Err("Say what brings the change: the team reaching a size, or its owners confirming something.".into()),
+                "date" => {
+                    let moment = later.date.filter(|moment| moment % DAY_MS == 0 && *moment > 0).ok_or("Pick the day the change comes.")?;
+                    (json!({ "from": moment }), format!("From {} (the start of that day, UTC)", day_words(moment)))
+                }
+                _ => return Err("Say what brings the change: a date, the team reaching a size, or its owners confirming something.".into()),
             };
             let (decide, takes) = match later.decide.as_deref().unwrap_or("all") {
                 "all" => ("all", "everyone".to_string()),
@@ -2360,6 +2677,193 @@ mod tests {
         pieces.entries.push(teams::Entry { proposal, signatures, previous: state.head.clone(), number: state.number + 1, placed });
     }
 
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    /// A time the nodes held something at, well after the test team's start.
+    const HELD: i64 = 1_800_000_000_000;
+
+    fn nodes(need: usize) -> crate::node_time::Holders {
+        use crate::node_time::tests::node;
+        crate::node_time::Holders { need, nodes: vec![node(1), node(2), node(3)] }
+    }
+
+    /// The proof that nodes 1 and 2 held `about` at this time.
+    fn held_at(about: &str, at: i64) -> crate::node_time::Timed {
+        crate::node_time::tests::timed(about, &[(1, at), (2, at)])
+    }
+
+    fn note(pieces: &Pieces, by: u8, number: u64, head: &str) -> teams::Head {
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let at = T0 + 50_000;
+        teams::Head { team: team.clone(), number, head: head.to_string(), signed: sign(by, &teams::head_text(&team, number, head, &did(by), at), at) }
+    }
+
+    #[test]
+    fn a_wait_to_replace_an_owner_runs_on_the_nodes_time_and_on_someone_else_having_seen_it() {
+        let none = flowsta_certificates::NoRecords;
+        let mut pieces = group(&[1, 2, 3]);
+        pieces.holders = Some(nodes(2));
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let days = match pieces.read(&team, &none).unwrap().state.rules.if_an_owner_cannot_act {
+            teams::IfAnOwnerCannotAct::OthersAfter { days } => days as i64,
+            other => panic!("the test team's rule: {other:?}"),
+        };
+        // 1 begins the wait to replace 3, and at once places its end too.
+        change(&mut pieces, teams::Act::ReplaceStart { owner: did(3), takes: None }, 1, &[1], 1);
+        let start = pieces.entries[0].clone();
+        let record = pieces.read(&team, &none).unwrap();
+        assert_eq!(record.state.replacing.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+        let now = start.placed.at + 1000;
+        assert_eq!(times_wanted(&pieces, &record, &did(1), now), vec![start.hash()], "whoever placed it gets its time");
+        assert!(times_wanted(&pieces, &record, &did(2), now).is_empty(), "nobody else does, at first");
+        assert_eq!(times_wanted(&pieces, &record, &did(2), now + PLACE_BY_ANYONE_AFTER_MS), vec![start.hash()], "ten minutes on, anyone does");
+        change(&mut pieces, teams::Act::ReplaceFinish { start: start.proposal.hash() }, 1, &[1], 1);
+        let finish = pieces.entries[1].clone();
+        let applied = |pieces: &Pieces| pieces.read(&team, &none).unwrap().applied.len();
+        assert_eq!(applied(&pieces), 1, "with no time, the end waits");
+
+        // The nodes held the start, and held the end long after: not enough
+        // while nobody but the two concerned is known to have seen the start.
+        pieces.timed.push(held_at(&start.hash(), HELD));
+        pieces.timed.push(held_at(&finish.hash(), HELD + (days + 3) * DAY as i64));
+        assert_eq!(applied(&pieces), 1);
+        // The owner's own note does not count, nor the note of whoever began it.
+        for by in [1, 3] {
+            let own = note(&pieces, by, 1, &start.hash());
+            pieces.timed.push(held_at(&head_about(&own), HELD + 1000));
+            pieces.heads.push(own);
+        }
+        assert_eq!(applied(&pieces), 1);
+        // 2's Vault saw the start: its note follows it. The note needs its own time.
+        let seen = note(&pieces, 2, 1, &start.hash());
+        pieces.heads.push(seen.clone());
+        let record = pieces.read(&team, &none).unwrap();
+        assert_eq!(times_wanted(&pieces, &record, &did(2), now), vec![head_about(&seen)], "2's Vault gets a time for its note");
+        assert!(!times_wanted(&pieces, &record, &did(3), now).contains(&head_about(&seen)));
+        assert_eq!(applied(&pieces), 1);
+
+        // Held four days after the start: the wait counts from there, and
+        // the end, three days past the wait counted from the start, is early.
+        let mut late = pieces.clone();
+        late.timed.push(held_at(&head_about(&seen), HELD + 4 * DAY as i64));
+        assert_eq!(applied(&late), 1, "the wait began when someone else had seen it");
+        // Held two days after the start: the wait is over by the end's time.
+        pieces.timed.push(held_at(&head_about(&seen), HELD + 2 * DAY as i64));
+        // While only the end's time is still looked for, the end holds its
+        // place: nothing is placed beside it. Not for ever.
+        let mut waiting = pieces.clone();
+        waiting.timed.retain(|timed| timed.about != finish.hash());
+        let (record, known) = waiting.read_timed(&team, &none).unwrap();
+        assert_eq!(record.applied.len(), 1);
+        assert_eq!(waits_for_time(&waiting, &record, &known, finish.placed.at + 1000).map(teams::Entry::hash), Some(finish.hash()));
+        assert!(waits_for_time(&waiting, &record, &known, finish.placed.at + TIMED_HOLDS_PLACE_MS).is_none());
+        assert_eq!(times_wanted(&waiting, &record, &did(1), now), vec![finish.hash()]);
+        let (record, known) = pieces.read_timed(&team, &none).unwrap();
+        assert_eq!(record.applied.len(), 2, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+        assert!(record.state.replacing.is_empty() && record.state.member(&did(3)).is_none());
+        assert_eq!(known.get(&start.hash()), Some(&(HELD as u64 + 2 * DAY)), "the wait began with the note");
+        assert!(times_wanted(&pieces, &record, &did(1), now).is_empty() && times_wanted(&pieces, &record, &did(2), now).is_empty());
+
+        // The proofs travel with the history: someone handed it reads the same team.
+        let carried = History::of(&pieces, &record).expect("a history");
+        assert_eq!((carried.timed.len(), carried.heads.len()), (pieces.timed.len(), 3));
+        let mut handed = Pieces { founding: Some(carried.founding.clone()), founding_signed: carried.signed.clone(), entries: carried.entries.iter().filter_map(|entry| teams::Entry::from_value(entry).ok()).collect(), heads: carried.heads.iter().filter_map(head_of).collect(), timed: carried.timed.clone(), ..Default::default() };
+        assert_eq!(applied(&handed), 1, "a Vault with no list of nodes reads no time");
+        handed.holders = Some(nodes(2));
+        assert_eq!(handed.read(&team, &none).unwrap().state, record.state);
+        // And each piece goes into a home and comes out as it was.
+        let piece = Piece::Timed(pieces.timed[0].clone());
+        let key = secrets(1);
+        let (cipher, nonce) = piece.seal(&key).unwrap();
+        assert_eq!(Piece::open(&cipher, &nonce, &key), Some(piece));
+
+        // One node alone cannot move a time: it says it held the start a
+        // year before, and the note too. Nothing changes for a reader who
+        // asks for two.
+        let mut one_lies = late.clone();
+        one_lies.timed.push(crate::node_time::tests::timed(&start.hash(), &[(3, HELD - 365 * DAY as i64)]));
+        one_lies.timed.push(crate::node_time::tests::timed(&head_about(&seen), &[(3, HELD - 365 * DAY as i64)]));
+        assert_eq!(applied(&one_lies), 1);
+        // Nor can it bring the end forward by naming a late time for it.
+        let mut early = Pieces { timed: Vec::new(), ..pieces.clone() };
+        early.timed.push(held_at(&start.hash(), HELD));
+        early.timed.push(held_at(&head_about(&seen), HELD + 2 * DAY as i64));
+        early.timed.push(held_at(&finish.hash(), HELD + 5 * DAY as i64));
+        early.timed.push(crate::node_time::tests::timed(&finish.hash(), &[(3, HELD + 400 * DAY as i64)]));
+        assert_eq!(applied(&early), 1, "two nodes held the end on day five");
+
+        // Who joins or leaves later changes nothing about a wait that is
+        // over: 2 leaves, and the history still reads as it did.
+        change(&mut pieces, teams::Act::Leave, 2, &[2], 2);
+        let after = pieces.read(&team, &none).unwrap();
+        assert_eq!(after.applied.len(), 3, "{:?}", after.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_date_has_come_when_enough_nodes_held_the_change_that_says_so_past_it() {
+        let (me, dana) = (did(1), did(2));
+        let date = 1_830_000_000_000 / DAY_MS * DAY_MS;
+        assert_eq!(day_words(date), "28 December 2027");
+        assert_eq!((day_words(0), day_words(951_782_400_000), day_words(1_709_164_800_000)), ("1 January 1970".into(), "29 February 2000".into(), "29 February 2024".into()));
+        let setup = Setup { kind: "owner".into(), later: Some(LaterSetup { when: "date".into(), date: Some(date), people: None, what: None, decide: None }), ..Setup::equals() };
+        let draft = new_team_draft("Acme", &me, std::slice::from_ref(&dana), &setup).unwrap();
+        assert!(draft.to_string().contains("From 28 December 2027 (the start of that day, UTC), everyone in the team runs it together."));
+        let refused = |date| new_team_draft("Acme", &me, std::slice::from_ref(&dana), &Setup { later: Some(LaterSetup { when: "date".into(), date, people: None, what: None, decide: None }), ..setup.clone() }).unwrap_err();
+        assert!(refused(None).contains("Pick the day") && refused(Some(date + 5)).contains("Pick the day"));
+        let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
+        let signed = [(1u8, flowsta_agreements::Act::Made), (1, flowsta_agreements::Act::Sign), (2, flowsta_agreements::Act::Sign)]
+            .into_iter()
+            .map(|(seed, act)| {
+                use ed25519_dalek::Signer;
+                let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+                record.signature = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+                record.to_value()
+            })
+            .collect();
+        let none = flowsta_certificates::NoRecords;
+        let mut pieces = Pieces { founding: Some(document), founding_signed: signed, holders: Some(nodes(2)), ..Default::default() };
+        let team = pieces.read(&agreement.hash, &none).unwrap().state.team.clone();
+        let state = pieces.read(&team, &none).unwrap().state;
+        assert!(!state.is_owner(&dana));
+        let stage = later_out(&state, &dana)[0].id.clone();
+        // Anyone in the team says the date has come.
+        change(&mut pieces, teams::Act::Happened { event: stage, agreement: state.rules.hash.clone() }, 2, &[2], 2);
+        let said = pieces.entries[0].clone();
+        let (record, known) = pieces.read_timed(&team, &none).unwrap();
+        assert!(record.applied.is_empty() && needs_time(&record.state, &said.proposal.act));
+        assert!(waits_for_time(&pieces, &record, &known, said.placed.at + 1000).is_some());
+        assert_eq!(times_wanted(&pieces, &record, &dana, said.placed.at + 1000), vec![said.hash()]);
+        let in_force = |pieces: &Pieces| pieces.read(&team, &none).unwrap().state.is_owner(&dana);
+        // Held by two nodes the day before: the date has not come.
+        let mut early = pieces.clone();
+        early.timed.push(held_at(&said.hash(), (date - DAY_MS) as i64));
+        assert!(!in_force(&early));
+        // One node naming a time past the date does not bring it.
+        early.timed.push(crate::node_time::tests::timed(&said.hash(), &[(3, (date + 400 * DAY_MS) as i64)]));
+        assert!(!in_force(&early));
+        // Two nodes past the date: it is in force.
+        pieces.timed.push(crate::node_time::tests::timed(&said.hash(), &[(1, date as i64 + 5), (2, (date + DAY_MS) as i64)]));
+        assert!(in_force(&pieces));
+    }
+
+    #[test]
+    fn in_a_team_of_only_the_two_concerned_the_wait_runs_on_the_nodes_time_alone() {
+        let none = flowsta_certificates::NoRecords;
+        let mut pieces = group(&[1, 3]);
+        pieces.holders = Some(nodes(2));
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        change(&mut pieces, teams::Act::ReplaceStart { owner: did(3), takes: None }, 1, &[1], 1);
+        let start = pieces.entries[0].clone();
+        change(&mut pieces, teams::Act::ReplaceFinish { start: start.proposal.hash() }, 1, &[1], 1);
+        let finish = pieces.entries[1].clone();
+        pieces.timed.push(held_at(&start.hash(), HELD));
+        let mut early = pieces.clone();
+        early.timed.push(held_at(&finish.hash(), HELD + 29 * DAY as i64));
+        assert_eq!(early.read(&team, &none).unwrap().applied.len(), 1, "the wait is not over");
+        pieces.timed.push(held_at(&finish.hash(), HELD + 31 * DAY as i64));
+        let record = pieces.read(&team, &none).unwrap();
+        assert_eq!(record.applied.len(), 2, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+    }
+
     #[test]
     fn how_a_team_works_lists_each_tool_its_parts_in_words_and_who_can_pause_it() {
         const STAGING: &str = "app:your-own-ai:gcloud:deploy_staging";
@@ -2432,7 +2936,7 @@ mod tests {
             (document, rules)
         };
         // Once the team has three people, everyone runs it.
-        let by_size = Setup { kind: "owner".into(), later: Some(LaterSetup { when: "people".into(), people: Some(3), what: None, decide: None }), ..Setup::equals() };
+        let by_size = Setup { kind: "owner".into(), later: Some(LaterSetup { when: "people".into(), date: None, people: Some(3), what: None, decide: None }), ..Setup::equals() };
         let (document, rules) = founded(&by_size);
         let written = later_written(&rules);
         assert_eq!(written.len(), 1);
@@ -2446,14 +2950,14 @@ mod tests {
         assert_eq!(super::written(&document).unwrap().later, written, "the reading page shows the same");
 
         // Once every owner confirms something, in the person's own words.
-        let confirmed = Setup { kind: "owners".into(), owners: vec![dana.clone()], later: Some(LaterSetup { when: "confirmed".into(), people: None, what: Some(" the cooperative is registered. ".into()), decide: None }), ..Setup::equals() };
+        let confirmed = Setup { kind: "owners".into(), owners: vec![dana.clone()], later: Some(LaterSetup { when: "confirmed".into(), date: None, people: None, what: Some(" the cooperative is registered. ".into()), decide: None }), ..Setup::equals() };
         let (_, rules) = founded(&confirmed);
         let written = later_written(&rules);
         assert_eq!((written[0].when, written[0].needed, written[0].says.as_str()), ("confirmed", None, "Once every holder of the role owner confirms that the cooperative is registered, everyone in the team runs it together."));
         assert_eq!(written[0].by, Some(WhoOut { every_person: false, roles: vec!["owner".into()], people: vec![] }));
 
         // From then on a share of the team can change the agreement, where the person chose one.
-        let shared = Setup { kind: "owner".into(), later: Some(LaterSetup { when: "people".into(), people: Some(3), what: None, decide: Some("two_thirds".into()) }), ..Setup::equals() };
+        let shared = Setup { kind: "owner".into(), later: Some(LaterSetup { when: "people".into(), date: None, people: Some(3), what: None, decide: Some("two_thirds".into()) }), ..Setup::equals() };
         let (document, rules) = founded(&shared);
         assert_eq!(format!("{:?}", (rules.needed(teams::May::ChangeAgreement), rules.later[0].then.needed(teams::May::ChangeAgreement), rules.later[0].then.needed(teams::May::EndTeam))), "(Some(All), Some(Share(TwoThirds)), Some(Share(TwoThirds)))");
         let text = document["blocks"][2]["custom"]["later"][0]["blocks"][1]["text"].as_str().unwrap();
@@ -2461,21 +2965,21 @@ mod tests {
 
         // What cannot be written is refused with what to say.
         let refused = |later: LaterSetup| new_team_draft("Acme", &me, &[dana.clone(), erin.clone()], &Setup { kind: "owner".into(), later: Some(later), ..Setup::equals() }).unwrap_err();
-        assert!(refused(LaterSetup { when: "people".into(), people: Some(3), what: None, decide: None }).contains("more than it starts with"));
-        assert!(refused(LaterSetup { when: "people".into(), people: None, what: None, decide: None }).contains("more than it starts with"));
-        assert!(refused(LaterSetup { when: "confirmed".into(), people: None, what: Some("  ".into()), decide: None }).contains("Say in a few words"));
-        assert!(refused(LaterSetup { when: "confirmed".into(), people: None, what: Some("x".repeat(MAX_WHAT + 1)), decide: None }).contains("Say in a few words"));
-        assert!(refused(LaterSetup { when: "tuesday".into(), people: None, what: None, decide: None }).contains("Say what brings the change"));
-        assert!(refused(LaterSetup { when: "people".into(), people: Some(4), what: None, decide: Some("most".into()) }).contains("everyone, or a share of the team"));
+        assert!(refused(LaterSetup { when: "people".into(), date: None, people: Some(3), what: None, decide: None }).contains("more than it starts with"));
+        assert!(refused(LaterSetup { when: "people".into(), date: None, people: None, what: None, decide: None }).contains("more than it starts with"));
+        assert!(refused(LaterSetup { when: "confirmed".into(), date: None, people: None, what: Some("  ".into()), decide: None }).contains("Say in a few words"));
+        assert!(refused(LaterSetup { when: "confirmed".into(), date: None, people: None, what: Some("x".repeat(MAX_WHAT + 1)), decide: None }).contains("Say in a few words"));
+        assert!(refused(LaterSetup { when: "tuesday".into(), date: None, people: None, what: None, decide: None }).contains("Say what brings the change"));
+        assert!(refused(LaterSetup { when: "people".into(), date: None, people: Some(4), what: None, decide: Some("most".into()) }).contains("everyone, or a share of the team"));
         // The longest thing confirmed, with the longest role name, still fits the agreement's line.
-        let long = Setup { kind: "owner".into(), owner_name: Some("o".repeat(32)), later: Some(LaterSetup { when: "confirmed".into(), people: None, what: Some("x".repeat(MAX_WHAT)), decide: None }), ..Setup::equals() };
+        let long = Setup { kind: "owner".into(), owner_name: Some("o".repeat(32)), later: Some(LaterSetup { when: "confirmed".into(), date: None, people: None, what: Some("x".repeat(MAX_WHAT)), decide: None }), ..Setup::equals() };
         founded(&long);
     }
 
     #[test]
     fn a_stage_reads_as_to_come_then_in_force_and_the_history_says_what_it_brought() {
         let (me, dana, erin) = (did(1), did(2), did(3));
-        let setup = Setup { kind: "owners".into(), owners: vec![dana.clone()], later: Some(LaterSetup { when: "confirmed".into(), people: None, what: Some("the cooperative is registered".into()), decide: None }), ..Setup::equals() };
+        let setup = Setup { kind: "owners".into(), owners: vec![dana.clone()], later: Some(LaterSetup { when: "confirmed".into(), date: None, people: None, what: Some("the cooperative is registered".into()), decide: None }), ..Setup::equals() };
         let draft = new_team_draft("Acme", &me, &[dana.clone(), erin.clone()], &setup).unwrap();
         let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
         let record = |seed: u8, act: flowsta_agreements::Act| {

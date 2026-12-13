@@ -1027,28 +1027,45 @@ pub async fn install_dnas_07(
     Ok(Apps07 { ids: installed, new })
 }
 
-/// Hot-swap the signing v1.5 cell's coordinator to the bundled revision on
-/// every 0.7 start (the twin of `ensure_signing_coordinators`: the canonical
-/// bundle carries rev 1 and is never rebuilt; the admin call is cheap and
-/// idempotent, so it is applied unconditionally and never gated by a marker).
+/// The signing v1.7 cell's coordinator revision (the 0.7 line). Rev 2: a
+/// node holds the records it is asked to (`hold_those_here`), and whoever
+/// asked finds the node's word (`held_by`).
+pub const SIGNING_COORDINATOR_REV_V17: u32 = 2;
+const SIGNING_COORDINATOR_WASM_V17: &str = "signing_coordinator_v1_7.wasm";
+
+/// Hot-swap the coordinators of the signing cells on the 0.7 line (v1.5 and
+/// v1.7) to the bundled revisions on every 0.7 start (the twin of
+/// `ensure_signing_coordinators`: a bundle carries the revision it was
+/// frozen with and is never rebuilt; the admin call is cheap and
+/// idempotent, so it is applied unconditionally and never gated by a
+/// marker). One cell failing does not keep the other from its revision.
 pub async fn ensure_signing_coordinators_07(admin_port: u16, resource_dir: &Path) -> Result<(), String> {
-    let wasm = std::fs::read(resource_dir.join(SIGNING_COORDINATOR_WASM_07))
-        .map_err(|e| format!("read {}: {}", SIGNING_COORDINATOR_WASM_07, e))?;
     let admin = AdminClient::connect(Line::V07, admin_port, &crate::conductor::node_origin())
         .await
         .map_err(|e| format!("Admin WS (0.7): {}", e))?;
     let apps = admin.list_apps().await.map_err(|e| format!("list_apps (0.7): {}", e))?;
-    let signing_app_id = make_app_id("signing", BUNDLED_SIGNING_VERSION_07);
-    let Some(app) = apps.iter().find(|a| a.app_id == signing_app_id) else {
-        return Ok(());
-    };
-    let cell = app.first_cell().ok_or("No provisioned signing cell (0.7)")?;
-    admin
-        .update_coordinators(cell, CoordinatorZome { name: "signing", wasm })
-        .await
-        .map_err(|e| format!("update_coordinators (0.7): {}", e))?;
-    log::info!("[0.7] signing coordinator ensured at rev {} on {}", SIGNING_COORDINATOR_REV_07, signing_app_id);
-    Ok(())
+    let mut failed = Vec::new();
+    for (version, file, rev) in [
+        (BUNDLED_SIGNING_VERSION_07, SIGNING_COORDINATOR_WASM_07, SIGNING_COORDINATOR_REV_07),
+        (BUNDLED_SIGNING_VERSION_V17, SIGNING_COORDINATOR_WASM_V17, SIGNING_COORDINATOR_REV_V17),
+    ] {
+        let signing_app_id = make_app_id("signing", version);
+        let Some(app) = apps.iter().find(|a| a.app_id == signing_app_id) else { continue };
+        let swapped = async {
+            let wasm = std::fs::read(resource_dir.join(file)).map_err(|e| format!("read {}: {}", file, e))?;
+            let cell = app.first_cell().ok_or("no provisioned signing cell (0.7)")?;
+            admin.update_coordinators(cell, CoordinatorZome { name: "signing", wasm }).await.map_err(|e| format!("update_coordinators (0.7): {}", e))
+        };
+        match swapped.await {
+            Ok(()) => log::info!("[0.7] signing coordinator ensured at rev {} on {}", rev, signing_app_id),
+            Err(e) => failed.push(format!("{}: {}", signing_app_id, e)),
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
 }
 
 /// Attach the 0.7 conductor's app interface (the twin of

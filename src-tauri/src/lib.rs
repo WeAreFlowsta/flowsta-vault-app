@@ -11,6 +11,7 @@ mod email_invites;
 mod pause_asks;
 mod team_home;
 mod seals;
+mod node_time;
 mod certificate;
 mod commands;
 mod conductor;
