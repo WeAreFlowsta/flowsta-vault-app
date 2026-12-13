@@ -937,6 +937,37 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
 /// does not ask the conductor for its list each time.
 static RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// How many later stages each team had in force when this process last
+/// read it, and whether a notice is owed for one that came since.
+static STAGES: std::sync::Mutex<(Vec<(String, usize)>, bool)> = std::sync::Mutex::new((Vec::new(), false));
+
+/// True when a later stage came into force since `before` stages were in
+/// force, through a change someone else proposed. A person is not told
+/// of what they brought about themselves, and nothing is owed for what
+/// was already so the first time a team is read (`before` is None).
+pub(crate) fn stage_came(record: &teams::Record, me: &str, before: Option<usize>) -> bool {
+    let Some(before) = before else { return false };
+    record.state.happened.iter().skip(before).any(|(_, with)| !record.applied.iter().any(|applied| applied.hash == *with && applied.entry.proposal.by == me))
+}
+
+/// Notes where a team's stages stand, and owes a notice when one came.
+fn note_stages(record: &teams::Record, me: &str) {
+    let mut held = STAGES.lock().unwrap();
+    let team = &record.state.team;
+    let before = held.0.iter().find(|(known, _)| known == team).map(|(_, count)| *count);
+    if stage_came(record, me, before) {
+        held.1 = true;
+    }
+    held.0.retain(|(known, _)| known != team);
+    held.0.push((team.clone(), record.state.happened.len()));
+}
+
+/// True once for each time a stage came into force in some team since
+/// the last ask: the mail's round shows the notice.
+pub(crate) fn take_stage_notice() -> bool {
+    std::mem::take(&mut STAGES.lock().unwrap().1)
+}
+
 /// One round for teams, run with the mail's round while unlocked. A team
 /// this identity's agreement founded gets its home (made by the
 /// agreement's maker). Then, for each team held: its home is installed and
@@ -1029,6 +1060,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     if record.state.person(me).is_none() {
         return Ok(changed);
     }
+    note_stages(&record, me);
     // A change that has every signature it needs goes into the history.
     if place_ready(state, me, &current, &pieces, &record).await? {
         pieces = read(state, held).await?;
@@ -2477,6 +2509,9 @@ mod tests {
         assert!(read.state.is_owner(&erin), "everyone runs it now");
         let history = history_out(&read);
         assert_eq!((history[0].act, history[0].brought.as_deref()), ("happened", Some("Once every holder of the role owner confirms that the cooperative is registered, everyone in the team runs it together.")));
+        // Someone else is told of it once; whoever brought it about is not, nor is a Vault reading the team for the first time.
+        assert!(stage_came(&read, &did(9), Some(0)) && !stage_came(&read, &did(9), Some(1)) && !stage_came(&read, &did(9), None));
+        assert!(!stage_came(&read, &read.applied[0].entry.proposal.by, Some(0)));
     }
 
     #[test]

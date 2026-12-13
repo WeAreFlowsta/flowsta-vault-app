@@ -431,6 +431,13 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
         Ok(moved) => changed |= moved,
         Err(why) => log::info!("[team home] not this round: {}", why),
     }
+    if crate::team_home::take_stage_notice() {
+        use tauri_plugin_notification::NotificationExt;
+        // No name and nothing of the team: a notification is read by whoever sees the screen.
+        if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Rules that one of your teams set to change later are now in force.").show() {
+            log::info!("[team home] a later stage came into force (notification not shown: {})", e);
+        }
+    }
     if changed {
         let _ = app.emit("agreements-changed", json!({}));
     }
