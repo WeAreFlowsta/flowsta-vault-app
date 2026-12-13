@@ -22,8 +22,11 @@
 //!   (the `need`-th latest time). A date, or the end of a wait, is read
 //!   from it: one node that names too late a time does not bring a date.
 //!
-//! More nodes answering later only moves `from` earlier and `by` later, so
-//! a wait that is over stays over and a date that has come stays come.
+//! A node that held the same thing twice counts with its earliest word
+//! for `from` and its latest for `by`. So whatever turns up later (another
+//! node's word, an older or a newer word of the same node) only moves
+//! `from` earlier and `by` later: a wait that is over stays over and a
+//! date that has come stays come.
 //!
 //! A node's word is a word on when, never on whether: a reader checks the
 //! record itself before asking its time. What a record view carries is
@@ -36,6 +39,7 @@ use crate::hc::{AppClient, Line, RecordView};
 use holochain_types_07::prelude::{ActionHash, AgentPubKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -125,16 +129,21 @@ pub(crate) struct Times {
     pub by: u64,
 }
 
-/// What the nodes' words come to: each node once (its earliest word), only
-/// nodes on the list, and nothing until as many as the list asks for have
-/// spoken.
+/// What the nodes' words come to: only nodes on the list, each once, and
+/// nothing until as many as the list asks for have spoken. A node may have
+/// held the same thing more than once: its earliest word counts for
+/// `from` and its latest for `by`, so a word that turns up later can only
+/// move `from` earlier and `by` later, never the other way.
 pub(crate) fn agreed(words: &[([u8; 32], u64)], holders: &Holders) -> Option<Times> {
-    let mut times: Vec<u64> = holders.nodes.iter().filter_map(|node| words.iter().filter(|(who, _)| who == node).map(|(_, at)| *at).min()).collect();
-    if holders.need == 0 || times.len() < holders.need {
+    let of = |node: &[u8; 32]| -> Vec<u64> { words.iter().filter(|(who, _)| who == node).map(|(_, at)| *at).collect() };
+    let mut earliest: Vec<u64> = holders.nodes.iter().filter_map(|node| of(node).into_iter().min()).collect();
+    let mut latest: Vec<u64> = holders.nodes.iter().filter_map(|node| of(node).into_iter().max()).collect();
+    if holders.need == 0 || earliest.len() < holders.need {
         return None;
     }
-    times.sort_unstable();
-    Some(Times { from: times[holders.need - 1], by: times[times.len() - holders.need] })
+    earliest.sort_unstable();
+    latest.sort_unstable();
+    Some(Times { from: earliest[holders.need - 1], by: latest[latest.len() - holders.need] })
 }
 
 fn blake2b_256(bytes: &[u8]) -> Vec<u8> {
@@ -148,6 +157,8 @@ pub(crate) struct Checked {
     pub entry: Vec<u8>,
     /// The record's own time, its writer's clock (unix ms).
     pub written_at: u64,
+    /// The record's hash, made from its action.
+    pub hash: ActionHash,
 }
 
 /// Checks a record as it came from the network, trusting nobody who
@@ -162,7 +173,10 @@ pub(crate) fn checked(view: &RecordView, entry_index: u8) -> Result<Checked, Str
     let sah: SignedActionHashed = rmp_serde::from_slice(&view.signed_action).map_err(|e| format!("the record's action does not decode: {e}"))?;
     let action: &Action = sah.action();
     let bytes = holochain_types_07::prelude::encode(action).map_err(|e| format!("the record's action does not encode: {e}"))?;
-    if view.action_hash.len() != 39 || blake2b_256(&bytes) != ActionHash::from_raw_39(view.action_hash.clone()).get_raw_32() {
+    // The hash is made here from the action, never parsed from what was
+    // handed over: bytes that are no hash at all are only a mismatch.
+    let hash = ActionHash::from_raw_32(blake2b_256(&bytes));
+    if hash.get_raw_39() != view.action_hash.as_slice() {
         return Err("the record's action does not hash to its hash".into());
     }
     let author: [u8; 32] = action.author().get_raw_32().try_into().map_err(|_| "an agent key is 32 bytes".to_string())?;
@@ -180,7 +194,7 @@ pub(crate) fn checked(view: &RecordView, entry_index: u8) -> Result<Checked, Str
         return Err("the record's entry is not the one its action names".into());
     }
     let written_at = u64::try_from(action.timestamp().as_micros() / 1000).map_err(|_| "the record's time does not read".to_string())?;
-    Ok(Checked { author, entry, written_at })
+    Ok(Checked { author, entry, written_at, hash })
 }
 
 /// A node's held record on the public signing network.
@@ -346,13 +360,21 @@ pub(crate) async fn words(state: &Arc<AppState>, holders: &Holders, record: &Act
         if !holders.nodes.contains(&node) {
             continue;
         }
-        // A node's earliest word is its word.
-        match found.iter_mut().find(|(who, _, _)| *who == node) {
-            Some(have) if have.1 <= at => {}
-            Some(have) => *have = (node, at, view),
-            None => found.push((node, at, view)),
+        found.push((node, at, view));
+    }
+    // Of each node, its earliest word and its latest.
+    let mut kept: Vec<([u8; 32], u64, RecordView)> = Vec::new();
+    for node in &holders.nodes {
+        let mut of: Vec<&([u8; 32], u64, RecordView)> = found.iter().filter(|(who, _, _)| who == node).collect();
+        of.sort_by_key(|(_, at, _)| *at);
+        if let (Some(first), Some(last)) = (of.first(), of.last()) {
+            kept.push((*first).clone());
+            if first.2.action_hash != last.2.action_hash {
+                kept.push((*last).clone());
+            }
         }
     }
+    let found = kept;
     let since = written_at.saturating_sub(SINCE_BEFORE_MS) as i64;
     for node in &holders.nodes {
         if found.iter().any(|(who, _, _)| who == node) {
@@ -452,12 +474,35 @@ impl Timed {
             let view = self.seal.view()?;
             let seal = checked(&view, SEAL_ENTRY).ok()?;
             let entry: SealRoot = rmp_serde::from_slice(&seal.entry).ok()?;
-            (entry.root == proof.root(&sealed_for(&self.about))).then(|| ActionHash::from_raw_39(view.action_hash))
+            (entry.root == proof.root(&sealed_for(&self.about))).then_some(seal.hash)
         };
-        let Some(seal_hash) = seal_hash() else { return Vec::new() };
-        self.held.iter().take(TIMED_HELD_MAX).filter_map(Shown::view).filter_map(|view| word_of(&view, &seal_hash).ok()).filter(|(node, _)| holders.nodes.contains(node)).collect()
+        let all = || -> Vec<([u8; 32], u64)> {
+            let Some(seal_hash) = seal_hash() else { return Vec::new() };
+            self.held.iter().take(TIMED_HELD_MAX).filter_map(Shown::view).filter_map(|view| word_of(&view, &seal_hash).ok()).collect()
+        };
+        // A proof is checked once: it is read at every reading of its team,
+        // and checking it is some dozens of signatures.
+        let key: [u8; 32] = {
+            use sha2::Digest;
+            sha2::Sha256::digest(serde_json::to_vec(self).unwrap_or_default()).into()
+        };
+        let cached = CHECKED.lock().unwrap().get(&key).cloned();
+        let words = cached.unwrap_or_else(|| {
+            let words = all();
+            let mut checked = CHECKED.lock().unwrap();
+            if checked.len() >= CHECKED_MAX {
+                checked.clear();
+            }
+            checked.insert(key, words.clone());
+            words
+        });
+        words.into_iter().filter(|(node, _)| holders.nodes.contains(node)).collect()
     }
 }
+
+/// The words each proof checked so far holds, by the proof's own hash.
+static CHECKED: Mutex<BTreeMap<[u8; 32], Vec<([u8; 32], u64)>>> = Mutex::new(BTreeMap::new());
+const CHECKED_MAX: usize = 8192;
 
 /// The list in use, read from disk once and after each new read.
 static IN_USE: Mutex<Option<Option<Holders>>> = Mutex::new(None);
@@ -532,6 +577,10 @@ pub(crate) mod tests {
         swapped.entry = held(1, at - 99_000, &[hash(7)], at).entry;
         assert!(word_of(&swapped, &hash(7)).unwrap_err().contains("not the one its action names"));
 
+        // Bytes that are no hash at all are refused, not read.
+        for junk in [vec![0u8; 39], vec![1, 2, 3], Vec::new()] {
+            assert!(word_of(&RecordView { action_hash: junk, ..good.clone() }, &hash(7)).unwrap_err().contains("does not hash"));
+        }
         // The record of key 2, said to be node 1's: the hash no longer fits.
         let other = held(2, at, &[hash(7)], at);
         let mut forged = other.clone();
@@ -565,6 +614,13 @@ pub(crate) mod tests {
         assert_eq!(agreed(&[], &two), None);
         assert_eq!(agreed(&[(node(1), 100)], &two), None, "one node alone is not believed");
         assert_eq!(agreed(&[(node(1), 100), (node(1), 90)], &two), None, "the same node twice is one node");
+        // A node that held it twice: its earliest word for `from`, its
+        // latest for `by`. An old word turning up cannot pull `by` back,
+        // nor a new one push `from` on.
+        let once = agreed(&[(node(1), 100), (node(2), 160)], &two).unwrap();
+        let twice = agreed(&[(node(1), 100), (node(2), 160), (node(1), 5), (node(2), 7), (node(1), 900), (node(2), 950)], &two).unwrap();
+        assert_eq!(twice, Times { from: 7, by: 900 });
+        assert!(twice.from <= once.from && twice.by >= once.by);
         assert_eq!(agreed(&[(node(1), 100), (node(9), 100)], &two), None, "a node off the list does not count");
         assert_eq!(agreed(&[(node(1), 100), (node(2), 160)], &two), Some(Times { from: 160, by: 100 }));
 
@@ -677,6 +733,10 @@ pub(crate) mod tests {
         assert_eq!(words, vec![(node(1), at as u64), (node(2), at as u64 + 400_000)], "the node off the list says nothing");
         assert_eq!(agreed(&words, &list), Some(Times { from: at as u64 + 400_000, by: at as u64 }));
 
+        // A seal whose hash is not a hash times nothing, and breaks nothing.
+        let mut junk = proof.clone();
+        junk.seal.hash = { use base64::Engine as _; B64.encode([7u8; 39]) };
+        assert!(junk.words(&list).is_empty());
         // The same proof said to be about something else times nothing.
         assert!(Timed { about: "change-b".into(), ..proof.clone() }.words(&list).is_empty());
         // Another seal's record under this proof: its root is not the one
