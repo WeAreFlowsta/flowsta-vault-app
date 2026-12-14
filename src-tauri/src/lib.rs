@@ -295,6 +295,10 @@ pub fn run() {
                     log::info!("flowsta:// invite link received via launch args");
                     continue;
                 }
+                if team_home::hold_link(u) {
+                    log::info!("flowsta:// teams link received via launch args");
+                    continue;
+                }
                 if let Some(nonce) = relay_login::parse_claim_nonce(u) {
                     log::info!("flowsta:// claim received via launch args");
                     relay_login::record_claim(&app_state, nonce);
@@ -616,6 +620,8 @@ pub fn run() {
             team_home::team_app_preview,
             team_home::team_app_add,
             team_home::team_apps_offered,
+            team_home::team_link_take,
+            team_home::team_link_waiting,
             team_home::team_pause,
             names::name_findable,
             names::name_set_findable,

@@ -377,6 +377,10 @@ pub fn handle_flowsta_url(app: &tauri::AppHandle, url_str: &str) {
         // Vault is unlocked. The page shows it then.
         log::info!("flowsta:// invite link received via deep link");
         let _ = app.emit("invite-link-received", ());
+    } else if crate::team_home::hold_link(url_str) {
+        // From an app: open Teams on New team, or on a team's "Add an app".
+        log::info!("flowsta:// teams link received via deep link");
+        let _ = app.emit("team-link-received", ());
     } else if let Some(nonce) = parse_claim_nonce(url_str) {
         log::info!("flowsta:// claim received via deep link");
         record_claim(&state, nonce);

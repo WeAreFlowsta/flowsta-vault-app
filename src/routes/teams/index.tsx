@@ -103,9 +103,33 @@ export default component$(() => {
     }
   });
 
+  // A link from an app: New team, or a team's "Add an app". A team this
+  // identity does not run, or does not have, opens as the list.
+  const followLink = $(async () => {
+    const link = await invoke<{ team: string | null } | null>(
+      "team_link_take",
+    ).catch(() => null);
+    if (!link) return;
+    said.value = null;
+    if (!link.team) {
+      [open.value, making.value] = [null, true];
+      return;
+    }
+    const team = teams.value.find((one) => one.team === link.team);
+    if (!team) return;
+    [making.value, open.value, changing.value] = [false, team.team, false];
+    adding.value =
+      team.in_team &&
+      !team.ended &&
+      team.i_may.includes("change_agreement") &&
+      !team.changes.some((change) => change.act === "change_agreement");
+  });
+
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async ({ cleanup }) => {
     await load();
+    await followLink();
+    cleanup(await listen("team-link-received", followLink));
     const unlisten = await listen("agreements-changed", load);
     cleanup(unlisten);
     const again = setInterval(() => {

@@ -3748,6 +3748,49 @@ pub(crate) async fn teams_for_app(state: &Arc<AppState>, app: &str) -> Result<Ve
     Ok(for_app(&teams_out(state).await?, app))
 }
 
+/// Where a link from an app opens the Vault: New team, or a team's "Add
+/// an app". The link only says where to open; it changes nothing.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct TeamLink {
+    /// The team to open on "Add an app". `None`: New team.
+    pub team: Option<String>,
+}
+
+/// The link as the operating system hands it to the Vault:
+/// `flowsta://teams/v1` or `flowsta://teams/v1?team=<the team's id>`.
+pub(crate) fn link_from_url(url: &str) -> Option<TeamLink> {
+    let rest = url.trim().strip_prefix("flowsta://teams/v1")?;
+    if rest.is_empty() || rest == "?" {
+        return Some(TeamLink { team: None });
+    }
+    let team = rest.strip_prefix("?team=")?.split('&').next()?;
+    let shaped = (1..=128).contains(&team.len()) && team.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    shaped.then(|| TeamLink { team: Some(team.to_string()) })
+}
+
+/// The last such link handed over and not yet shown: the Vault may be
+/// locked, starting, or on another page.
+static HELD_LINK: std::sync::Mutex<Option<TeamLink>> = std::sync::Mutex::new(None);
+
+/// Holds a link to Teams for the page. False when the URL is not one.
+pub(crate) fn hold_link(url: &str) -> bool {
+    let Some(link) = link_from_url(url) else { return false };
+    *HELD_LINK.lock().unwrap() = Some(link);
+    true
+}
+
+/// The link to Teams that is waiting, once: the page that takes it shows it.
+#[tauri::command]
+pub(crate) fn team_link_take() -> Option<TeamLink> {
+    HELD_LINK.lock().unwrap().take()
+}
+
+/// Whether a link to Teams is waiting, without taking it.
+#[tauri::command]
+pub(crate) fn team_link_waiting() -> bool {
+    HELD_LINK.lock().unwrap().is_some()
+}
+
 /// The Change screen's opening state for a team. `None` when this
 /// identity may not change its agreement, or the agreement is not one
 /// the screen writes.
@@ -4833,6 +4876,16 @@ mod tests {
         for line in refused {
             assert!(!plain_line(line), "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_link_from_an_app_opens_new_team_or_one_teams_add_an_app() {
+        assert_eq!(link_from_url("flowsta://teams/v1"), Some(TeamLink { team: None }));
+        assert_eq!(link_from_url(" flowsta://teams/v1?team=uhCkkTeam-1_2&x=1 "), Some(TeamLink { team: Some("uhCkkTeam-1_2".into()) }));
+        for not_one in ["flowsta://teams/v2", "flowsta://teams/v1/x", "flowsta://teams/v1?team=", "flowsta://teams/v1?team=a/b", "flowsta://teams/v1?team=a%20b", "flowsta://teams/v1?other=1", "flowsta://relay/v1?code=ABCD-EFGH", "https://flowsta.com/teams/v1"] {
+            assert_eq!(link_from_url(not_one), None, "{not_one}");
+        }
+        assert!(!hold_link("flowsta://invite/v1?l=x"));
     }
 
     #[test]

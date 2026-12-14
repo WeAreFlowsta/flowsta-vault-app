@@ -801,6 +801,23 @@ export default component$(() => {
     }
   });
 
+  // A link from an app to Teams (New team, or a team's "Add an app"):
+  // go there once the Vault is open. The Teams page takes the link.
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ track, cleanup }) => {
+    const s = track(() => screen.value);
+    const go = async () => {
+      if (screen.value !== "dashboard") return;
+      const waiting = await invoke<boolean>("team_link_waiting").catch(() => false);
+      if (waiting && loc.url.pathname !== "/teams/") await nav("/teams/");
+    };
+    if (s === "dashboard") void go();
+    const unlisten = listen("team-link-received", go);
+    cleanup(() => {
+      unlisten.then((stop) => stop());
+    });
+  });
+
   // Listen for link-identity-request events from the IPC server
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ track, cleanup }) => {
