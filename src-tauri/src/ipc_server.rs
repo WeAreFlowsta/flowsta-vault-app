@@ -183,6 +183,11 @@ fn test_dialog_requested(headers: &HeaderMap) -> bool {
             == Some("1")
 }
 
+/// A test run answers "don't ask for an hour" where a person would.
+fn test_stand_requested(headers: &HeaderMap) -> bool {
+    auto_approve_enabled() && headers.get("x-flowsta-test-stand").and_then(|v| v.to_str().ok()) == Some("1")
+}
+
 fn test_deny_requested(headers: &HeaderMap) -> bool {
     auto_approve_enabled()
         && headers
@@ -2622,6 +2627,8 @@ fn agreements_caller(state: &IpcState, headers: &HeaderMap, action: &str) -> Res
 fn a_minute_for(action: &str) -> Option<usize> {
     match action {
         "seal_check" => Some(120),
+        // A person approves a run, or a yes stands for it: neither needs more.
+        "team_secret_run" => Some(60),
         "teams" | "team_check" | "team_space" => Some(600),
         _ => None,
     }
@@ -2979,7 +2986,7 @@ async fn seal_check_handler(State(state): State<Arc<IpcState>>, headers: HeaderM
 /// to the caller, and not to the record. A web page cannot ask: 403
 /// `not_for_web`.
 async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<serde_json::Value>) -> axum::response::Response {
-    let (_, app_name) = match agreements_caller(&state, &headers, "team_secret_run") {
+    let (client_id, app_name) = match agreements_caller(&state, &headers, "team_secret_run") {
         Ok(caller) => caller,
         Err(answer) => return answer,
     };
@@ -3005,19 +3012,37 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
         Err(why) => return agreements_error(StatusCode::FORBIDDEN, "secret_not_usable", &why),
     };
     // What the agreement says first: someone who may not use it is not asked anything.
-    let title = match crate::team_home::secret_for_use(&state.app_state, &team, &secret).await {
-        Ok((title, _, _)) => title,
+    let (title, written) = match crate::team_home::secret_for_use(&state.app_state, &team, &secret).await {
+        Ok((title, secret, _)) => (title, secret.commit),
         Err(why) => return agreements_error(StatusCode::FORBIDDEN, "secret_not_usable", &why),
     };
+    // The mark of this exact ask, files and all: a yes that stands covers this and nothing else.
+    let me = crate::agreements::me(&state.app_state).unwrap_or_default();
+    let marked = |written: String| {
+        let (run, me, team, secret, client_id, origin) = (run.clone(), me.clone(), team.clone(), secret.clone(), client_id.clone(), origin.clone().unwrap_or_default());
+        async move { tokio::task::spawn_blocking(move || run.mark(&me, &team, &secret, &written, &client_id, &origin)).await.ok().flatten().map(hex::encode) }
+    };
+    let mark = marked(written).await;
+    let stands = !me.is_empty() && mark.as_deref().is_some_and(crate::team_secrets::standing_covers);
+    let mut wish = false;
     let headless = auto_approve_enabled() && !test_dialog_requested(&headers);
-    let approved = if headless {
+    let approved = if stands {
+        // No window, and still the identity the caller expects.
+        if let Err(refused) = recheck_expected_identity_after_consent(&state) {
+            return axum::response::IntoResponse::into_response(refused);
+        }
+        true
+    } else if headless {
+        wish = test_stand_requested(&headers);
         !test_deny_requested(&headers)
     } else {
         let prior = raise_window(&state.app_handle);
-        let payload = serde_json::json!({ "app_name": app_name, "origin": origin, "team": title, "secret": secret, "command": run.line(), "cwd": run.cwd.to_string_lossy(), "env_name": run.env_name, "minutes": run.secs.div_ceil(60) });
-        let rx = ask_person(&state, RequestKind::SecretUse, &app_name, &origin, payload, None).answer;
+        let payload = serde_json::json!({ "app_name": app_name, "origin": origin, "team": title, "secret": secret, "command": run.line(), "cwd": run.cwd.to_string_lossy(), "env_name": run.env_name, "minutes": run.secs.div_ceil(60), "can_stand": mark.is_some() });
+        let pushed = ask_person(&state, RequestKind::SecretUse, &app_name, &origin, payload, None);
+        let (asked, rx) = (pushed.id, pushed.answer);
         let answered = tokio::time::timeout(std::time::Duration::from_secs(120), rx).await;
         restore_window(&state.app_handle, prior);
+        wish = crate::team_secrets::standing_wished(&asked);
         match answered {
             Ok(Ok(true)) => match recheck_expected_identity_after_consent(&state) {
                 Ok(()) => true,
@@ -3042,6 +3067,21 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
     // On the record before the program starts: a use that cannot be written down does not happen.
     if let Err(why) = crate::team_home::secret_used(&state.app_state, &team, &secret_now, &run.line()).await {
         return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &why);
+    }
+    // The mark is made again now, the last thing before the program starts:
+    // the secret as it stands, the program and the files as they are. A yes
+    // that stood for something else by now runs nothing, and a yes given in
+    // the window to something that has changed since does not stand.
+    let mark_now = marked(secret_now.commit.clone()).await;
+    let same = mark.is_some() && mark == mark_now && crate::agreements::me(&state.app_state).as_deref() == Some(me.as_str());
+    if stands && !same {
+        return agreements_error(StatusCode::CONFLICT, "changed", "The command's files, or the secret, changed while this was being run. Nothing was run. Ask again.");
+    }
+    if approved && wish && same {
+        if let Some(id) = mark {
+            let now = crate::agreements::now_ms();
+            crate::team_secrets::standing_add(crate::team_secrets::Standing { id, identity: me, team: team.clone(), secret: secret.clone(), app_name: app_name.clone(), command: run.line(), cwd: run.cwd.to_string_lossy().to_string(), until: now + crate::team_secrets::STANDING_MS, given: std::time::Instant::now() });
+        }
     }
     match crate::team_secrets::run(&run, &opened.value).await {
         Ok(out) => axum::response::IntoResponse::into_response(Json(out)),
@@ -6152,6 +6192,11 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "team-secret-name" => out(crate::team_home::secret_name(&app, &text("team"), &text("name"), &text("who")).await.map(|placed| json!({ "placed": placed }))),
         "team-secret-set" => out(crate::team_home::secret_set(&app, &text("team"), &text("name"), body.get("value").and_then(serde_json::Value::as_str).map(str::as_bytes)).await.map(|_| json!({}))),
         "team-secrets" => out(crate::team_home::secrets_out(&app, &text("team")).await.map(|secrets| to(&secrets))),
+        "team-secret-standing" => out(Ok(json!(crate::team_secrets::standing_of(&crate::agreements::me(&app).unwrap_or_default(), &text("team"))))),
+        "team-secret-standing-stop" => {
+            crate::team_secrets::standing_stop(&text("id"));
+            out(Ok(json!({})))
+        }
         "team-secret-uses" => out(crate::team_home::secret_uses(&app, &text("team")).await.map(|uses| json!(uses))),
         "team-apps" => out(crate::team_home::apps_offered(&app, &text("team")).await.map(|offered| to(&offered))),
         "team-clear" => out(crate::team_home::clear_change(&app, &text("team"), &text("proposal")).await.map(|_| json!({}))),

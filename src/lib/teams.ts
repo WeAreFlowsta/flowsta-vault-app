@@ -914,3 +914,20 @@ export function secretNoLonger(secret: TeamSecret, me: string, known: KnownPerso
 export function secretUseLine(use: SecretUse, me: string, known: KnownPerson[]): string {
   return `${nameOf(use.by, me, known)} used ${use.name} on ${dayWords(use.at)}`;
 }
+
+/** A yes that stands: a command that runs with a secret without asking, until a time. */
+export interface SecretStanding {
+  id: string;
+  team: string;
+  secret: string;
+  app_name: string;
+  command: string;
+  cwd: string;
+  until: number;
+}
+
+/** Said above a command that runs without asking. */
+export function standingLine(standing: SecretStanding): string {
+  const until = new Date(standing.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return `${standing.app_name} runs this without asking until ${until}`;
+}

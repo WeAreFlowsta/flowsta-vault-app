@@ -7270,9 +7270,14 @@ async function runPauseLeg() {
     `${paced.status} ${short(paced.data)}`,
   );
   if (seal) {
-    // The public record is a network read: "not ready" means ask again shortly.
+    // The public record is a network read, and a conductor's first ones can
+    // take minutes: "not ready" means ask again shortly.
     let ownCheck = await sealOn(a, "seal-check", { seal });
-    for (let again = 0; again < 4 && ownCheck.status === 503; again++) {
+    for (
+      const stop = Date.now() + 300_000;
+      ownCheck.status === 503 && Date.now() < stop;
+
+    ) {
       await new Promise((r) => setTimeout(r, 5000));
       ownCheck = await sealOn(a, "seal-check", { seal });
     }
@@ -7618,6 +7623,107 @@ async function runPauseLeg() {
       /^\/\S+ -c /.test(usesOnA.got[0].command) &&
       !JSON.stringify(usesOnA.got).includes(secretValue),
     `${usesOnA.secs} s ${short(usesOnA.got)}`,
+  );
+  // A yes that stands: the same command runs without asking for an hour,
+  // and a changed file brings the question back.
+  const standFile = `/tmp/matrix-secret-${crypto.randomBytes(6).toString("hex")}.sh`;
+  fs.writeFileSync(standFile, 'echo "one ${#DEPLOY_KEY}"\n');
+  const standAsk = { ...runAsk, command: ["sh", standFile] };
+  const runWith = async (headers) => {
+    const r = await fetch(`http://127.0.0.1:${b}/team-secret/run`, {
+      method: "POST",
+      headers: {
+        origin: TOOL_ORIGIN,
+        "content-type": "application/json",
+        ...headers,
+      },
+      body: JSON.stringify(standAsk),
+    }).catch(() => null);
+    return {
+      status: r?.status ?? 0,
+      data: r ? await r.json().catch(() => null) : null,
+    };
+  };
+  const stood = await runWith({ "x-flowsta-test-stand": "1" });
+  const standingOnB = (await ag(b, { do: "team-secret-standing", team })).data;
+  record(
+    "B says 'don't ask for an hour': the command runs, and B's Vault lists it as running without asking",
+    stood.status === 200 &&
+      stood.data?.stdout === "one 31\n" &&
+      standingOnB?.length === 1 &&
+      standingOnB[0].secret === "deploy_key" &&
+      standingOnB[0].command.endsWith(` ${standFile}`),
+    `${stood.status} ${short(stood.data)} ${short(standingOnB)}`,
+  );
+  const unasked = await runWith({ "x-flowsta-test-deny": "1" });
+  record(
+    "the same command again is not asked about: it runs though B would say no",
+    unasked.status === 200 && unasked.data?.stdout === "one 31\n",
+    `${unasked.status} ${short(unasked.data)}`,
+  );
+  fs.writeFileSync(standFile, 'echo "two $DEPLOY_KEY"\n');
+  const changed = await runWith({ "x-flowsta-test-deny": "1" });
+  record(
+    "the script changed: B is asked again, says no, and nothing runs",
+    changed.status === 403 && changed.data?.error === "user_denied",
+    `${changed.status} ${changed.data?.error}`,
+  );
+  fs.writeFileSync(standFile, 'echo "one ${#DEPLOY_KEY}"\n');
+  const other = await runOn(
+    b,
+    { ...standAsk, command: ["sh", standFile, "--force"] },
+    { deny: true },
+  );
+  const back = await runWith({ "x-flowsta-test-deny": "1" });
+  record(
+    "another word on the command is another question; the script as it was runs unasked again",
+    other.status === 403 &&
+      other.data?.error === "user_denied" &&
+      back.status === 200,
+    `${other.status} ${other.data?.error}, ${back.status}`,
+  );
+  // Locked the way the lock button and the auto-lock do it (the network
+  // stays up), then unlocked: the yes did not outlive the lock.
+  const lockedB = await vaultFetch(b, "/dev/devices", {
+    method: "POST",
+    body: { op: "lock" },
+  });
+  const unlockedB = await vaultFetch(b, "/dev/unlock", {
+    method: "POST",
+    body: {},
+  });
+  const afterLock = await until(async () => {
+    const tried = await runWith({ "x-flowsta-test-deny": "1" });
+    return tried.status === 403 && tried.data?.error === "user_denied"
+      ? tried
+      : tried.status === 200
+        ? { ran: true }
+        : null;
+  }, 120);
+  record(
+    "B locks the Vault and unlocks it: the same command asks again",
+    lockedB.status === 200 &&
+      unlockedB.status === 200 &&
+      afterLock.ok &&
+      !afterLock.got.ran,
+    `${lockedB.status} ${unlockedB.status} ${afterLock.secs} s ${short(afterLock.got)}`,
+  );
+  const stoodAgain = await runWith({ "x-flowsta-test-stand": "1" });
+  const standingAgain = (await ag(b, { do: "team-secret-standing", team }))
+    .data;
+  await ag(b, {
+    do: "team-secret-standing-stop",
+    id: standingAgain?.[0]?.id,
+  });
+  const stopped = await runWith({ "x-flowsta-test-deny": "1" });
+  fs.rmSync(standFile, { force: true });
+  record(
+    "B stops it: the next run asks again",
+    stoodAgain.status === 200 &&
+      standingAgain?.length === 1 &&
+      stopped.status === 403 &&
+      stopped.data?.error === "user_denied",
+    `${stopped.status} ${stopped.data?.error}`,
   );
   const removedSecret = await ag(a, {
     do: "team-secret-set",

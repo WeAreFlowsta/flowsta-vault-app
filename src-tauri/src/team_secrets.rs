@@ -633,6 +633,182 @@ pub(crate) async fn run(run: &Run, value: &[u8]) -> Result<RunOut, String> {
     Ok(RunOut { exit_code, timed_out, stdout, stderr, cut_short: out_more || err_more || out_cut || err_cut })
 }
 
+/// How long a standing yes lasts.
+pub(crate) const STANDING_MS: u64 = 60 * 60 * 1000;
+/// How many standing yeses are held at once; the oldest goes first.
+const STANDING_MAX: usize = 50;
+/// The most that is read to mark a command's program and files. Past it
+/// there is no standing yes: the person is asked each time.
+const STANDING_FILES_MAX: u64 = 256 * 1024 * 1024;
+
+impl Run {
+    /// The mark of this exact ask: who, which team and secret, which tool,
+    /// every word of the command, the folder, the variables, and the
+    /// writing of the secret it is, and the
+    /// contents of the program and of every file a word names. Anything
+    /// different is another mark. `None` when a file cannot be read or
+    /// there is too much to read.
+    pub(crate) fn mark(&self, identity: &str, team: &str, secret: &str, value: &str, app: &str, origin: &str) -> Option<[u8; 32]> {
+        fn put(all: &mut Sha256, bytes: &[u8]) {
+            all.update((bytes.len() as u64).to_le_bytes());
+            all.update(bytes);
+        }
+        let mut all = Sha256::new();
+        put(&mut all, b"flowsta-secret-standing:v1");
+        // `value` is the commitment of the secret as it was set: set anew, it is another ask.
+        for text in [identity, team, secret, value, app, origin, &self.env_name, &self.cwd.to_string_lossy()] {
+            put(&mut all, text.as_bytes());
+        }
+        all.update(self.secs.to_le_bytes());
+        all.update((self.command.len() as u64).to_le_bytes());
+        for word in &self.command {
+            put(&mut all, word.as_bytes());
+        }
+        all.update((self.env.len() as u64).to_le_bytes());
+        for (name, value) in &self.env {
+            put(&mut all, name.as_bytes());
+            put(&mut all, value.as_bytes());
+        }
+        let mut left = STANDING_FILES_MAX;
+        for (at, word) in self.command.iter().enumerate() {
+            // A word, or what follows `=` in one (`--config=deploy.yml`), that names a file.
+            let mut named = vec![word.as_str()];
+            named.extend(word.split_once('=').map(|(_, after)| after));
+            for name in named {
+                if name.is_empty() || name.len() > 4096 || name.contains('\0') {
+                    continue;
+                }
+                let path = self.cwd.join(name);
+                let Ok(about) = std::fs::metadata(&path) else { continue };
+                if !about.is_file() {
+                    continue;
+                }
+                left = left.checked_sub(about.len())?;
+                let mut file = std::fs::File::open(&path).ok()?;
+                let mut one = Sha256::new();
+                let read = std::io::copy(&mut std::io::Read::take(&mut file, about.len() + 1), &mut one).ok()?;
+                if read != about.len() {
+                    return None;
+                }
+                all.update((at as u64).to_le_bytes());
+                put(&mut all, name.as_bytes());
+                put(&mut all, &one.finalize());
+            }
+        }
+        Some(all.finalize().into())
+    }
+}
+
+/// A yes that stands for an hour: the same ask runs without the window.
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct Standing {
+    /// The mark of the ask it covers, in hex.
+    pub id: String,
+    #[serde(skip)]
+    pub identity: String,
+    pub team: String,
+    pub secret: String,
+    pub app_name: String,
+    pub command: String,
+    pub cwd: String,
+    /// When it ends (unix ms).
+    pub until: u64,
+    /// When it was given, by a clock that cannot be set back.
+    #[serde(skip)]
+    pub given: std::time::Instant,
+}
+
+/// The standing yeses of this Vault: in memory only, so closing the Vault
+/// ends them all, and so does locking it.
+#[derive(Default)]
+pub(crate) struct Standings(Vec<Standing>);
+
+impl Standings {
+    /// Lets go of every one whose hour is over, by either clock: the wall
+    /// clock counts a sleeping computer's hours, the other cannot be set back.
+    fn live(&mut self, now: u64, at: std::time::Instant) {
+        self.0.retain(|one| now < one.until && at.saturating_duration_since(one.given).as_millis() < STANDING_MS as u128);
+    }
+
+    pub(crate) fn covers(&mut self, id: &str, now: u64, at: std::time::Instant) -> bool {
+        self.live(now, at);
+        self.0.iter().any(|one| one.id == id)
+    }
+
+    pub(crate) fn add(&mut self, standing: Standing, now: u64, at: std::time::Instant) {
+        self.live(now, at);
+        self.0.retain(|one| one.id != standing.id);
+        if self.0.len() >= STANDING_MAX {
+            self.0.remove(0);
+        }
+        self.0.push(standing);
+    }
+
+    pub(crate) fn of(&mut self, identity: &str, team: &str, now: u64, at: std::time::Instant) -> Vec<Standing> {
+        self.live(now, at);
+        self.0.iter().filter(|one| one.identity == identity && one.team == team).cloned().collect()
+    }
+
+    pub(crate) fn stop(&mut self, id: &str) {
+        self.0.retain(|one| one.id != id);
+    }
+}
+
+static STANDING: std::sync::Mutex<Standings> = std::sync::Mutex::new(Standings(Vec::new()));
+/// Requests the person answered with "don't ask for an hour", until the route reads them.
+static WISHES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn standing_covers(id: &str) -> bool {
+    STANDING.lock().unwrap().covers(id, crate::agreements::now_ms(), std::time::Instant::now())
+}
+
+pub(crate) fn standing_add(standing: Standing) {
+    STANDING.lock().unwrap().add(standing, crate::agreements::now_ms(), std::time::Instant::now());
+}
+
+pub(crate) fn standing_of(identity: &str, team: &str) -> Vec<Standing> {
+    STANDING.lock().unwrap().of(identity, team, crate::agreements::now_ms(), std::time::Instant::now())
+}
+
+pub(crate) fn standing_stop(id: &str) {
+    STANDING.lock().unwrap().stop(id);
+}
+
+/// Every standing yes ends: the Vault is locked.
+pub(crate) fn standing_clear() {
+    STANDING.lock().unwrap().0.clear();
+    WISHES.lock().unwrap().clear();
+}
+
+/// The person answered request `id` with "don't ask for an hour".
+pub(crate) fn standing_wish(id: &str) {
+    let mut wishes = WISHES.lock().unwrap();
+    if wishes.len() >= 20 {
+        wishes.remove(0);
+    }
+    wishes.push(id.to_string());
+}
+
+/// Whether request `id` was answered so; read once.
+pub(crate) fn standing_wished(id: &str) -> bool {
+    let mut wishes = WISHES.lock().unwrap();
+    let before = wishes.len();
+    wishes.retain(|one| one != id);
+    wishes.len() != before
+}
+
+/// What runs without asking in a team now, for its page.
+#[tauri::command]
+pub(crate) fn team_secret_standing(team: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Vec<Standing> {
+    crate::agreements::me(state.inner()).map(|me| standing_of(&me, &team)).unwrap_or_default()
+}
+
+/// Ends one standing yes: the next run asks again.
+#[tauri::command]
+pub(crate) fn team_secret_standing_stop(id: String) {
+    standing_stop(&id);
+}
+
 /// A team's secrets, for its page.
 #[tauri::command]
 pub(crate) async fn team_secrets_list(team: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<Vec<crate::team_home::SecretOut>, String> {
@@ -675,6 +851,13 @@ pub(crate) async fn team_secret_set(team: String, name: String, value: Option<St
 #[tauri::command]
 pub(crate) async fn team_secret_uses(team: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<Vec<Value>, String> {
     crate::team_home::secret_uses(state.inner(), &team).await
+}
+
+#[cfg(test)]
+impl Standings {
+    fn clone_for_test(&self) -> Standings {
+        Standings(self.0.clone())
+    }
 }
 
 #[cfg(test)]
@@ -723,6 +906,59 @@ mod tests {
         ] {
             assert!(Run::read("deploy_key", &body(bad.clone())).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_standing_yes_covers_one_exact_ask_for_an_hour_and_a_changed_file_is_another_ask() {
+        let folder = std::env::temp_dir().join(format!("flowsta-standing-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("deploy.sh"), "echo one").unwrap();
+        std::fs::write(folder.join("deploy.yml"), "to: site").unwrap();
+        let program = std::env::current_exe().unwrap().to_string_lossy().to_string();
+        let run = |words: &[&str]| Run { command: std::iter::once(program.as_str()).chain(words.iter().copied()).map(String::from).collect(), cwd: folder.clone(), env_name: "DEPLOY_KEY".into(), env: vec![("A".into(), "b".into())], secs: 600 };
+        let mark = |run: &Run| run.mark("me", "team", "deploy_key", "v1", "app", "tool://x").unwrap();
+        let first = mark(&run(&["deploy.sh", "--config=deploy.yml"]));
+        assert_eq!(first, mark(&run(&["deploy.sh", "--config=deploy.yml"])), "the same ask is the same mark");
+        // Another word, folder, variable, time, person, team, secret or tool is another ask.
+        assert_ne!(first, mark(&run(&["deploy.sh", "--config=deploy.yml", "--force"])));
+        assert_ne!(first, mark(&Run { env: vec![("A".into(), "c".into())], ..run(&["deploy.sh", "--config=deploy.yml"]) }));
+        assert_ne!(first, mark(&Run { secs: 601, ..run(&["deploy.sh", "--config=deploy.yml"]) }));
+        assert_ne!(first, mark(&Run { env_name: "TOKEN".into(), ..run(&["deploy.sh", "--config=deploy.yml"]) }));
+        let same = run(&["deploy.sh", "--config=deploy.yml"]);
+        for other in [same.mark("you", "team", "deploy_key", "v1", "app", "tool://x"), same.mark("me", "other", "deploy_key", "v1", "app", "tool://x"), same.mark("me", "team", "prod_key", "v1", "app", "tool://x"), same.mark("me", "team", "deploy_key", "v2", "app", "tool://x"), same.mark("me", "team", "deploy_key", "v1", "app2", "tool://x"), same.mark("me", "team", "deploy_key", "v1", "app", "tool://y")] {
+            assert_ne!(Some(first), other);
+        }
+        // A file a word names, changed: another ask. Changed back: the same one again.
+        std::fs::write(folder.join("deploy.sh"), "echo two").unwrap();
+        assert_ne!(first, mark(&same));
+        std::fs::write(folder.join("deploy.sh"), "echo one").unwrap();
+        std::fs::write(folder.join("deploy.yml"), "to: elsewhere").unwrap();
+        assert_ne!(first, mark(&same), "a file named after an = sign counts too");
+        std::fs::write(folder.join("deploy.yml"), "to: site").unwrap();
+        assert_eq!(first, mark(&same));
+        let _ = std::fs::remove_dir_all(&folder);
+
+        let start = std::time::Instant::now();
+        let after = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let standing = |id: &str, team: &str, given_ms: u64| Standing { id: id.into(), identity: "me".into(), team: team.into(), secret: "deploy_key".into(), app_name: "Tool".into(), command: "x".into(), cwd: "/".into(), until: 1_000_000 + given_ms + STANDING_MS, given: after(given_ms) };
+        let mut held = Standings::default();
+        held.add(standing("a", "team", 0), 1_000_000, after(0));
+        held.add(standing("b", "other", 0), 1_000_000, after(0));
+        assert!(held.covers("a", 1_000_000 + STANDING_MS - 1, after(STANDING_MS - 1)) && !held.covers("c", 1_000_000, after(0)));
+        assert_eq!(held.of("me", "team", 1_000_001, after(1)).iter().map(|one| one.id.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert!(held.of("you", "team", 1_000_001, after(1)).is_empty(), "another identity of this Vault sees none of it");
+        // Over by the wall clock (the computer slept), or by the clock that cannot be set back.
+        assert!(!held.clone_for_test().covers("a", 1_000_000 + STANDING_MS, after(5)));
+        assert!(!held.clone_for_test().covers("a", 1_000_000, after(STANDING_MS)), "setting the clock back does not keep it");
+        held.stop("a");
+        assert!(!held.covers("a", 1_000_001, after(1)) && held.covers("b", 1_000_001, after(1)));
+        // No more than fifty are held: the oldest goes.
+        for n in 0..STANDING_MAX {
+            held.add(standing(&format!("n{n}"), "team", 2), 1_000_002, after(2));
+        }
+        assert!(!held.covers("b", 1_000_003, after(3)) && held.covers("n0", 1_000_003, after(3)));
+        standing_wish("r1");
+        assert!(standing_wished("r1") && !standing_wished("r1"), "a wish is read once");
     }
 
     #[cfg(unix)]

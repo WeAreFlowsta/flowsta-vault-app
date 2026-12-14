@@ -17,6 +17,8 @@ import {
   secretName,
   secretNoLonger,
   secretUseLine,
+  standingLine,
+  type SecretStanding,
   type SecretUse,
   type TeamSecret,
 } from "~/lib/teams";
@@ -35,6 +37,7 @@ export const TeamSecrets = component$<{
   onChanged$: QRL<(title: string, line: string) => void>;
 }>(({ team, me, known, canName, onChanged$ }) => {
   const secrets = useSignal<TeamSecret[]>([]);
+  const standing = useSignal<SecretStanding[]>([]);
   const uses = useSignal<SecretUse[] | null>(null);
   const setting = useSignal<string | null>(null);
   const typed = useSignal("");
@@ -48,6 +51,13 @@ export const TeamSecrets = component$<{
     secrets.value = await invoke<TeamSecret[]>("team_secrets_list", {
       team,
     }).catch(() => []);
+    standing.value = await invoke<SecretStanding[]>("team_secret_standing", {
+      team,
+    }).catch(() => []);
+  });
+  const stop = $(async (id: string) => {
+    await invoke("team_secret_standing_stop", { id }).catch(() => {});
+    await load();
   });
 
   const act = $(async (what: () => Promise<void>) => {
@@ -170,6 +180,31 @@ export const TeamSecrets = component$<{
                         </Button>
                       )}
                     </div>
+                    {standing.value
+                      .filter((one) => one.secret === secret.name)
+                      .map((one) => (
+                        <div
+                          key={one.id}
+                          class="flex flex-wrap items-center justify-between gap-4"
+                          data-testid="team-secret-standing"
+                        >
+                          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <span class="text-[13px] text-fg-2">
+                              {standingLine(one)}
+                            </span>
+                            <span class="break-all font-mono text-[13px] text-fg-2">
+                              {one.command}
+                            </span>
+                          </div>
+                          <Button
+                            kind="quiet"
+                            data-testid="team-secret-standing-stop"
+                            onClick$={() => stop(one.id)}
+                          >
+                            Ask each time
+                          </Button>
+                        </div>
+                      ))}
                     {noLonger && (
                       <Alert
                         tone="warn"

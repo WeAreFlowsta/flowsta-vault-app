@@ -621,6 +621,8 @@ pub fn run() {
             team_secrets::team_secret_name,
             team_secrets::team_secret_set,
             team_secrets::team_secret_uses,
+            team_secrets::team_secret_standing,
+            team_secrets::team_secret_standing_stop,
             team_home::teams_starting,
             team_home::team_invites_list,
             team_home::team_invite_accept,

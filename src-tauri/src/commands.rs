@@ -1606,6 +1606,8 @@ pub(crate) fn lock_vault_inner(state: &Arc<AppState>) -> Result<(), String> {
 /// What every lock does: the decrypted vault leaves memory and whatever was
 /// waiting for an answer is refused.
 fn lock_secrets(state: &Arc<AppState>, conductor_stays: bool) {
+    // A yes that stands does not outlive the lock, whichever lock it is.
+    crate::team_secrets::standing_clear();
     // Decrypted records read a moment ago do not outlive the lock.
     crate::sealed::forget_recent_versions();
     crate::sealed::forget_network_device_versions();
@@ -3127,6 +3129,7 @@ pub async fn erase_device(state: State<'_, Arc<AppState>>) -> Result<(), String>
 /// (on Windows) the dir delete would fail on the still-open lair socket /
 /// conductor files.
 fn shutdown_for_erase(state: &Arc<AppState>) {
+    crate::team_secrets::standing_clear();
     // First, what a conductor start reads (its seed, the passphrase): the
     // lines take seconds to stop, and a call that found the conductor gone
     // in those seconds asked the watchdog for a new one. It started on the
@@ -5056,7 +5059,14 @@ pub fn get_pending_secret_use(state: State<'_, Arc<AppState>>) -> Option<serde_j
 
 /// Answers a request to run a program with one of a team's secrets.
 #[tauri::command]
-pub fn respond_secret_use_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+pub fn respond_secret_use_request(approved: bool, id: Option<String>, for_an_hour: Option<bool>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    // "Don't ask for an hour" is a yes, noted for the route that asked.
+    if approved && for_an_hour == Some(true) {
+        let shown = id.clone().or_else(|| state.requests.head_of(crate::requests::RequestKind::SecretUse, crate::devices::now_ms()).map(|v| v.id));
+        if let Some(shown) = shown {
+            crate::team_secrets::standing_wish(&shown);
+        }
+    }
     answer_shown(&app, &state, crate::requests::RequestKind::SecretUse, id, approved)
         .map(|_| ())
         .ok_or_else(|| "No pending request to use a secret".to_string())

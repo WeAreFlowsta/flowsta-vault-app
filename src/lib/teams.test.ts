@@ -7,6 +7,7 @@ import {
   secretName,
   secretNoLonger,
   secretUseLine,
+  standingLine,
   changeWord,
   heldSentences,
   heldShort,
@@ -420,4 +421,9 @@ test("a team's secret says who can use it, where it stands, and who no longer ma
   assert.equal(secretNoLonger({ ...set, i_can_set: false, no_longer: ["did:flowsta:sam"] }, "did:flowsta:me", known), null);
   assert.equal(secretName("  Deploy Key-2! "), "deploy_key_2");
   assert.equal(secretUseLine({ name: "deploy_key", by: "did:flowsta:me", at, command: "/usr/bin/sh" }, "did:flowsta:me", known), "You used deploy_key on 5 January 2028");
+});
+
+test("a command that runs without asking says who runs it and until when", () => {
+  const line = standingLine({ id: "a", team: "t", secret: "deploy_key", app_name: "flowsta", command: "/usr/bin/sh deploy.sh", cwd: "/srv", until: Date.UTC(2028, 0, 5, 15, 40) });
+  assert.match(line, /^flowsta runs this without asking until \d{1,2}[:.]\d{2}/);
 });
