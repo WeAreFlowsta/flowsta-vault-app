@@ -361,6 +361,19 @@ pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {
         pending.push((p, String::new()));
         changed = true;
     }
+    // What an app left waiting is not sealed once the app is gone from this
+    // Vault, or may no longer seal: it is let go.
+    let apps: Vec<String> = state.linked_third_party_apps.lock().unwrap().iter().filter(|app| app.seals_allowed).filter_map(|app| app.client_id.clone()).collect();
+    let mut kept = Vec::new();
+    for (p, action_hash) in pending {
+        if still_wanted(&p, &apps) {
+            kept.push((p, action_hash));
+        } else if !action_hash.is_empty() {
+            crate::sealed::sealed_delete_inner(state, &action_hash).await?;
+            changed = true;
+        }
+    }
+    let pending = kept;
     // Something sealed whose waiting record outlived a round cut short is not sealed again.
     let waiting: Vec<Pending> = pending.iter().map(|(p, _)| p.clone()).filter(|p| !done.iter().any(|(thing, _)| thing.sealed == p.sealed)).collect();
     if !batch_due(&waiting, now) {
@@ -421,6 +434,12 @@ fn app_about(client_id: &str, hash: &[u8; 32]) -> String {
 
 fn of_app(kind: &str, about: &str, client_id: &str) -> bool {
     kind == "app" && about.rsplit_once(':').is_some_and(|(app, _)| app == client_id)
+}
+
+/// Whether something waiting is still to be sealed: always, unless an app
+/// asked for it and that app is no longer one that may seal here.
+fn still_wanted(waiting: &Pending, apps: &[String]) -> bool {
+    waiting.kind != "app" || apps.iter().any(|app| of_app(&waiting.kind, &waiting.about, app))
 }
 
 /// What happens when an app asks for a seal.
@@ -586,6 +605,18 @@ mod tests {
 
     fn pending(n: u8, asked_at: u64) -> Pending {
         Pending { sealed: hex::encode([n; 32]), kind: "agreement".into(), about: format!("agreement-{n}"), asked_at, at_once: false }
+    }
+
+    #[test]
+    fn what_an_app_left_waiting_is_let_go_once_the_app_is_gone() {
+        let apps = ["flowsta_app_a".to_string()];
+        let of = |app: &str| Pending { kind: "app".into(), about: app_about(app, &[1; 32]), ..pending(1, 0) };
+        assert!(still_wanted(&pending(1, 0), &[]), "an agreement's seal is nobody's to take away");
+        assert!(still_wanted(&of("flowsta_app_a"), &apps));
+        assert!(!still_wanted(&of("flowsta_app_b"), &apps));
+        assert!(!still_wanted(&of("flowsta_app_a"), &[]));
+        // An id that only begins like a linked one is another app.
+        assert!(!still_wanted(&of("flowsta_app_a2"), &apps) && !still_wanted(&of("flowsta_app"), &apps));
     }
 
     #[test]
