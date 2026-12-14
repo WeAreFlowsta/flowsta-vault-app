@@ -3750,7 +3750,7 @@ pub(crate) async fn teams_for_app(state: &Arc<AppState>, app: &str) -> Result<Ve
 
 /// A team's space for one app: what the app needs to run a private
 /// network only the team's members can join, and to seal what it keeps
-/// there. Made from the team's key for one registered app alone, so it is
+/// there. Made from the home's seed and the team's key for one registered app alone, so it is
 /// the same in every member's Vault, different for every app, and says
 /// nothing of the team's own home or of another app's space.
 ///
@@ -3784,12 +3784,17 @@ impl std::fmt::Debug for Space {
     }
 }
 
-/// One 32-byte value made from the team's key for a purpose, a team, an
-/// app (its id in teams and its client id) and a generation. The parts
-/// are set apart by a byte none of them holds.
-fn space_part(key: &[u8], purpose: &str, secrets: &Secrets, app: &str, client_id: &str) -> [u8; 32] {
+/// One 32-byte value made from one of the home's two secrets (`root`) for
+/// a purpose, a team, an app (its id in teams and its client id) and a
+/// generation. The parts are set apart by a byte none of them holds.
+///
+/// The network seed is made from the home's seed and the key from the
+/// team's key. Whoever holds the home's seed alone (a computer that keeps
+/// copies for the team and holds no key) can work out which network an
+/// app's space runs on, and can read nothing in it.
+fn space_part(root: &[u8], purpose: &str, secrets: &Secrets, app: &str, client_id: &str) -> [u8; 32] {
     use hmac::{Hmac, Mac};
-    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(key).expect("a key of any length");
+    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(root).expect("a key of any length");
     for part in ["flowsta.team-space.v2", purpose, &secrets.team, app, client_id, &secrets.generation.to_string()] {
         mac.update(part.as_bytes());
         mac.update(&[0]);
@@ -3814,7 +3819,7 @@ fn space_of(secrets: &Secrets, app: &str, client_id: &str) -> Option<Space> {
         team: secrets.team.clone(),
         app: app.to_string(),
         generation: secrets.generation,
-        network_seed: hex::encode(space_part(&key, "seed", secrets, app, client_id)),
+        network_seed: hex::encode(space_part(secrets.seed.as_bytes(), "seed", secrets, app, client_id)),
         key: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, space_part(&key, "key", secrets, app, client_id)),
     })
 }
@@ -4989,6 +4994,13 @@ mod tests {
         // The seed is not the key, and neither is the home's own seed or key.
         assert_ne!(hex::decode(&polls.network_seed).unwrap(), b64(&polls.key));
         assert!(polls.network_seed != home.seed && polls.key != home.key);
+        // The home's seed alone gives the network and not the key: with another team key the network is the same, the key is not.
+        let other_key = Secrets { key: secrets(2).key, ..home.clone() };
+        assert_eq!(space(&other_key, "polls", "flowsta_app_1").network_seed, polls.network_seed);
+        assert_ne!(space(&other_key, "polls", "flowsta_app_1").key, polls.key);
+        let other_seed = Secrets { seed: secrets(2).seed, ..home.clone() };
+        assert_ne!(space(&other_seed, "polls", "flowsta_app_1").network_seed, polls.network_seed);
+        assert_eq!(space(&other_seed, "polls", "flowsta_app_1").key, polls.key);
         // Parts cannot be slid into each other.
         assert_ne!(space(&Secrets { generation: 11, ..home.clone() }, "a", "c").network_seed, space(&home, "a", "c1").network_seed);
         assert_ne!(space(&home, "ab", "c").network_seed, space(&home, "a", "bc").network_seed);
