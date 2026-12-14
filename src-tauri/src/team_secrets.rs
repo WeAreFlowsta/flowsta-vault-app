@@ -503,6 +503,47 @@ impl Drop for Group {
     }
 }
 
+/// On Windows a program and everything it starts are held in one job:
+/// when the job is let go, all of it is stopped.
+#[cfg(windows)]
+struct Job(isize);
+
+#[cfg(windows)]
+impl Job {
+    fn holding(process: std::os::windows::io::RawHandle) -> Option<Job> {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+        // SAFETY: a job made here, set with a zeroed structure of its own
+        // size, and given a process this run has just started and still holds.
+        unsafe {
+            let job: HANDLE = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let set = SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::addr_of!(limits).cast(), std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+            if set == 0 || AssignProcessToJobObject(job, process as HANDLE) == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            Some(Job(job as isize))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        // SAFETY: the job this run made, ended and let go once.
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0 as HANDLE, 1);
+            CloseHandle(self.0 as HANDLE);
+        }
+    }
+}
+
 /// What one stream printed so far, and whether more came than is kept.
 type Printed = std::sync::Arc<std::sync::Mutex<(Vec<u8>, bool)>>;
 
@@ -552,6 +593,15 @@ pub(crate) async fn run(run: &Run, value: &[u8]) -> Result<RunOut, String> {
     // However this ends (the caller hangs up, the time runs out, the
     // program exits and leaves something behind), its group is stopped.
     let _group = Group(child.id());
+    // Without the job a timeout would stop only the top program: do not run at all.
+    #[cfg(windows)]
+    let _job = match child.raw_handle().and_then(Job::holding) {
+        Some(job) => job,
+        None => {
+            let _ = child.start_kill();
+            return Err("The program could not be held so that it can be stopped. Nothing was run.".into());
+        }
+    };
     let (out, err) = (child.stdout.take().ok_or("no output")?, child.stderr.take().ok_or("no output")?);
     let (out_kept, err_kept): (Printed, Printed) = Default::default();
     let reading = tokio::spawn({
@@ -696,5 +746,19 @@ mod tests {
         // One that cannot start says so; a value that is not text is not handed over by name.
         assert!(super::run(&Run { command: vec!["/no/such/program".into()], ..run("", 5) }, value).await.is_err());
         assert!(super::run(&run("true", 5), &[0xff, 0xfe, 0x00]).await.is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn on_windows_a_program_gets_the_value_and_is_stopped_with_what_it_started() {
+        let cmd = program_path("cmd", &std::env::temp_dir()).unwrap().to_string_lossy().to_string();
+        let run = |line: &str, secs: u64| Run { command: vec![cmd.clone(), "/c".into(), line.into()], cwd: std::env::temp_dir(), env_name: "DEPLOY_KEY".into(), env: Vec::new(), secs };
+        let value = b"s3cret-value-0123456789";
+        let out = super::run(&run("echo key=%DEPLOY_KEY%", 30), value).await.unwrap();
+        assert_eq!((out.exit_code, out.timed_out, out.stdout.trim_end()), (Some(0), false, "key=[secret]"));
+        // The program cmd starts keeps the output open: the run still ends on time.
+        let began = std::time::Instant::now();
+        let slow = super::run(&run("ping -n 60 127.0.0.1", 2), value).await.unwrap();
+        assert!(slow.timed_out && began.elapsed() < std::time::Duration::from_secs(20), "{:?} {:?}", slow.timed_out, began.elapsed());
     }
 }
