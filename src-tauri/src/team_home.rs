@@ -136,7 +136,7 @@ pub(crate) const INVITE_ENTRY: &str = "team_invite";
 
 /// True for the kinds of mail this module takes.
 pub(crate) fn is_team_mail(kind: &str) -> bool {
-    [MAIL_KIND, INVITE_KIND, ACCEPT_KIND, crate::email_invites::ANSWER_KIND, crate::pause_asks::KIND].contains(&kind)
+    [MAIL_KIND, INVITE_KIND, ACCEPT_KIND, crate::email_invites::ANSWER_KIND, crate::pause_asks::KIND, crate::team_keeper::KIND].contains(&kind)
 }
 
 /// A team's history as mail carries it to someone who cannot read the
@@ -769,38 +769,65 @@ const HOME_TAG: &[u8] = b"th1";
 /// Where a home's pieces are linked from: an address every member works
 /// out from the seed, so each finds what the others wrote.
 fn base_of(secrets: &Secrets) -> holochain_types::prelude::AgentPubKey {
+    base_of_seed(&secrets.seed)
+}
+
+fn base_of_seed(seed: &str) -> holochain_types::prelude::AgentPubKey {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(b"flowsta-team-home-base:v1:");
-    hash.update(secrets.seed.as_bytes());
+    hash.update(seed.as_bytes());
     holochain_types::prelude::AgentPubKey::from_raw_32(hash.finalize().to_vec())
+}
+
+/// How many records this Vault holds of the current home of one of the
+/// person's teams.
+pub(crate) async fn home_count(state: &Arc<AppState>, team: &str) -> Result<usize, String> {
+    let held = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team).ok_or("You are in no such team.")?;
+    let current = held.current().ok_or("This team's home has not reached this device yet.")?;
+    count_at(state, &current.app_id(), &current.seed).await
+}
+
+/// How many records the app `app_id` holds of the home under `seed`.
+/// Counted, never opened: a computer that keeps copies holds no key.
+pub(crate) async fn count_at(state: &Arc<AppState>, app_id: &str, seed: &str) -> Result<usize, String> {
+    crate::sealed::list_in_app(state, app_id, base_of_seed(seed), HOME_TAG.to_vec()).await.map(|records| records.len())
 }
 
 /// Installs and joins this generation of a team's home on the 0.7
 /// conductor if it is not there. True when it was installed now. No
 /// restart: on our build a new home joins at once (measured 12-06).
 pub(crate) async fn ensure(state: &Arc<AppState>, resources: &std::path::Path, secrets: &Secrets) -> Result<bool, String> {
-    use flowsta_hc_lines::{AdminClient, InstallRequest};
     if !secrets.holds() {
         return Err("This team's seed and key do not read.".into());
     }
+    join(state, resources, &secrets.app_id(), &secrets.seed).await
+}
+
+/// Installs and joins a home's network as the app `app_id`, from its seed
+/// alone, if it is not there. True when it was installed now. A member's
+/// Vault joins this way and so does a computer that keeps copies; what
+/// tells them apart is the key, which only the member holds.
+pub(crate) async fn join(state: &Arc<AppState>, resources: &std::path::Path, app_id: &str, seed: &str) -> Result<bool, String> {
+    use flowsta_hc_lines::{AdminClient, InstallRequest};
     let (admin_port, _) = crate::hc::line_ports(state, crate::hc::Line::V07)?;
     let admin = AdminClient::connect(crate::hc::Line::V07, admin_port, &crate::conductor::node_origin()).await.map_err(|e| format!("The network process did not answer: {}", e))?;
     let apps = admin.list_apps().await.map_err(|e| format!("The network process did not list its apps: {}", e))?;
-    let app_id = secrets.app_id();
     if apps.iter().any(|app| app.app_id == app_id) {
-        admin.enable(&app_id).await.map_err(|e| format!("The team's home did not start: {}", e))?;
+        admin.enable(app_id).await.map_err(|e| format!("The team's home did not start: {}", e))?;
         return Ok(false);
     }
     // A home runs as the same conductor key as the person's own private data.
     let own = crate::dna::private_v2_app_id_07();
     let agent = apps.iter().find(|app| app.app_id == own).map(|app| app.agent_key.clone()).ok_or("This Vault's private data is not on the 0.7 line yet, so a team's home cannot start.")?;
-    let bundle = resources.join(crate::dna::BUNDLED_PRIVATE_V2_1_HAPP_FILE);
+    // A home's own version of the private data bundle: there a record's
+    // link is removed only by whoever made it.
+    let bundle = resources.join(crate::dna::BUNDLED_TEAM_HOME_HAPP_FILE);
     if !bundle.exists() {
-        return Err(format!("{} is not among the Vault's files.", crate::dna::BUNDLED_PRIVATE_V2_1_HAPP_FILE));
+        return Err(format!("{} is not among the Vault's files.", crate::dna::BUNDLED_TEAM_HOME_HAPP_FILE));
     }
-    admin.install(&InstallRequest { app_id: &app_id, bundle: &bundle, agent_key: &agent, network_seed: Some(&secrets.seed) }).await.map_err(|e| format!("The team's home was not installed: {}", e))?;
-    admin.enable(&app_id).await.map_err(|e| format!("The team's home did not start: {}", e))?;
+    admin.install(&InstallRequest { app_id, bundle: &bundle, agent_key: &agent, network_seed: Some(seed) }).await.map_err(|e| format!("The team's home was not installed: {}", e))?;
+    admin.enable(app_id).await.map_err(|e| format!("The team's home did not start: {}", e))?;
     log::info!("[team home] {} installed and joined", app_id);
     Ok(true)
 }
@@ -860,7 +887,7 @@ pub(crate) async fn held_all(state: &Arc<AppState>) -> Result<Vec<(Held, String)
 
 /// Writes what this identity holds of a team into its private data, where
 /// its other devices read it.
-async fn keep_held(state: &Arc<AppState>, held: &Held) -> Result<(), String> {
+pub(crate) async fn keep_held(state: &Arc<AppState>, held: &Held) -> Result<(), String> {
     let body = serde_json::to_value(held).map_err(|e| e.to_string())?;
     let now = crate::agreements::now_ms();
     match held_all(state).await?.into_iter().find(|(have, _)| have.team == held.team) {
@@ -911,6 +938,8 @@ pub(crate) enum Taken {
     Yes,
     /// Kept, and it asks this person for something: they are told.
     Asked,
+    /// Kept, and it asks whether this computer keeps copies for a team.
+    AskedToKeep,
     /// Not mail this Vault can stand behind yet (the founding agreement or
     /// the invite it belongs to has not arrived): left in the mailbox.
     NotYet,
@@ -929,6 +958,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         Some(ACCEPT_KIND) => return take_accept(state, me, mail).await,
         Some(crate::email_invites::ANSWER_KIND) => return crate::email_invites::take_answer(state, me, mail).await,
         Some(crate::pause_asks::KIND) => return crate::pause_asks::take(state, me, mail).await,
+        Some(crate::team_keeper::KIND) => return crate::team_keeper::take(state, me, mail).await,
         _ => {}
     }
     let Some((secrets, signed)) = read_key_mail(mail) else { return Ok(Taken::No) };
@@ -1489,6 +1519,11 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             keep_held(state, held).await?;
             changed = true;
         }
+    }
+    // A computer that keeps copies gets the home's seed, and nothing else, from whoever added it.
+    if crate::team_keeper::hand_over(state, me, held, &current, &record).await? {
+        keep_held(state, held).await?;
+        changed = true;
     }
     Ok(changed)
 }
@@ -2299,12 +2334,16 @@ pub(crate) fn keeping(rules: &teams::Rules) -> KeepingOut {
 pub(crate) struct MemberOut {
     pub did: String,
     pub ai: bool,
+    /// A computer that keeps copies for the team and reads none of it.
+    pub keeper: bool,
+    /// For such a computer: who added it, and so hands it each home.
+    pub added_by: Option<String>,
     pub roles: Vec<String>,
 }
 
 /// The members, what `me` may do, and the roles `me` may invite to.
 pub(crate) fn standing_in(state: &teams::State, me: &str, now: u64) -> (Vec<MemberOut>, Vec<&'static str>, Vec<String>) {
-    let people = state.members.iter().map(|member| MemberOut { did: member.did.clone(), ai: member.kind == teams::Kind::Ai, roles: member.roles.clone() }).collect();
+    let people = state.members.iter().map(|member| MemberOut { did: member.did.clone(), ai: member.kind == teams::Kind::Ai, keeper: member.kind == teams::Kind::Keeper, added_by: None, roles: member.roles.clone() }).collect();
     let Some(mine) = state.membership(me, now).filter(|_| state.person(me).is_some()) else { return (people, Vec::new(), Vec::new()) };
     let i_may: Vec<&'static str> = mine.may.iter().map(|may| may.as_str()).collect();
     let can_invite_as = if mine.may.contains(&teams::May::AddMember) { state.rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| state.rules.covered(&[role.as_str()], &mine.roles)).collect() } else { Vec::new() };
@@ -2562,7 +2601,12 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             Ok((record, known)) => (Ok(record), known),
             Err(why) => (Err(why), BTreeMap::new()),
         };
-        let (people, i_may, can_invite_as) = record.as_ref().map(|record| standing_in(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default();
+        let (mut people, i_may, can_invite_as) = record.as_ref().map(|record| standing_in(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default();
+        if let Ok(record) = record.as_ref() {
+            for keeper in people.iter_mut().filter(|member| member.keeper) {
+                keeper.added_by = crate::team_keeper::added_by(record, &keeper.did);
+            }
+        }
         out.push(TeamOut {
             is_a: record.as_ref().ok().and_then(|record| record.state.rules.is_a.clone()),
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
@@ -4743,7 +4787,7 @@ mod tests {
 
         // What the reader may do, and the roles they may invite to.
         let (people, i_may, can_invite_as) = standing_in(&state, &did(3), T0 + 5000);
-        assert_eq!(people, [1u8, 2, 3].map(|seed| MemberOut { did: did(seed), ai: false, roles: vec!["member".into()] }));
+        assert_eq!(people, [1u8, 2, 3].map(|seed| MemberOut { did: did(seed), ai: false, keeper: false, added_by: None, roles: vec!["member".into()] }));
         assert!(i_may.contains(&"add_member") && i_may.contains(&"remove_member"), "{i_may:?}");
         assert_eq!(can_invite_as, ["member"]);
         assert_eq!(keeping(&state.rules), KeepingOut { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: None });

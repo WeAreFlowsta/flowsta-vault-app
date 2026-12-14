@@ -210,7 +210,7 @@ pub(crate) fn identity_seed(state: &AppState) -> Option<[u8; 32]> {
     state.vault_config.lock().unwrap().as_ref().and_then(|c| c.device_seed.clone()).and_then(|seed| seed.try_into().ok())
 }
 
-async fn blocked(state: &Arc<AppState>) -> Result<Vec<(String, String)>, String> {
+pub(crate) async fn blocked(state: &Arc<AppState>) -> Result<Vec<(String, String)>, String> {
     Ok(crate::sealed::sealed_list_inner(state)
         .await?
         .into_iter()
@@ -291,6 +291,8 @@ struct Collected {
     changed: bool,
     /// How many asks from a team arrived (someone asks this person to pause something).
     asks: usize,
+    /// How many asks to keep copies for a team arrived.
+    keeps: usize,
 }
 
 /// Collects what waits for this identity.
@@ -342,6 +344,11 @@ async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected
                         collected.asks += 1;
                         done.push(id.to_string());
                     }
+                    Ok(crate::team_home::Taken::AskedToKeep) => {
+                        collected.changed = true;
+                        collected.keeps += 1;
+                        done.push(id.to_string());
+                    }
                     Ok(crate::team_home::Taken::No) => done.push(id.to_string()),
                     Ok(crate::team_home::Taken::NotYet) => {}
                     Err(why) => log::info!("[mail] a team's key could not be kept this round: {}", why),
@@ -387,6 +394,12 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
     match collect(state, &api, &me).await {
         Ok(collected) => {
             changed |= collected.changed;
+            if collected.keeps > 0 {
+                use tauri_plugin_notification::NotificationExt;
+                if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Someone asks this computer to keep copies for a team.").show() {
+                    log::info!("[mail] an ask to keep copies arrived (notification not shown: {})", e);
+                }
+            }
             if collected.asks > 0 {
                 use tauri_plugin_notification::NotificationExt;
                 // No name and nothing of the team: a notification is read by whoever sees the screen.
@@ -430,6 +443,11 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
     match crate::team_home::round(state, &crate::commands::resolve_resource_dir(app, &state.data_dir)).await {
         Ok(moved) => changed |= moved,
         Err(why) => log::info!("[team home] not this round: {}", why),
+    }
+    // The homes this computer keeps copies of for teams it is not in.
+    match crate::team_keeper::round(state, &crate::commands::resolve_resource_dir(app, &state.data_dir)).await {
+        Ok(joined) => changed |= joined,
+        Err(why) => log::info!("[team keeper] not this round: {}", why),
     }
     if crate::team_home::take_stage_notice() {
         use tauri_plugin_notification::NotificationExt;

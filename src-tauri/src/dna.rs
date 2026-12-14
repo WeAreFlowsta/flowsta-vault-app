@@ -63,6 +63,10 @@ const BUNDLED_SIGNING_V1_7_HAPP_FILE: &str = "flowsta_signing_v1_7_happ.happ";
 /// hash keeps the two networks apart.
 pub const BUNDLED_PRIVATE_V2_VERSION_07: &str = "2.1";
 pub(crate) const BUNDLED_PRIVATE_V2_1_HAPP_FILE: &str = "flowsta_private_v2_1_happ.happ";
+/// A team's home runs on its own version of the private data bundle
+/// (v2.2): there a record's link is removed only by whoever made it. A
+/// person's own private data stays on v2.1.
+pub(crate) const BUNDLED_TEAM_HOME_HAPP_FILE: &str = "flowsta_private_v2_2_happ.happ";
 /// Bundle revision of the v2.1 cell (see `BUNDLED_PRIVATE_V2_REVISION`).
 pub const BUNDLED_PRIVATE_V2_1_REVISION: u32 = 1;
 
@@ -100,6 +104,7 @@ pub const KIT_07: KitDescriptor = KitDescriptor {
         KitFile { name: BUNDLED_SIGNING_V1_6_HAPP_FILE, sha256: "f4f3686679968fb9180d140266199dba95f09e6515f61e6cd37fe19964ba7eb5" },
         KitFile { name: BUNDLED_SIGNING_V1_7_HAPP_FILE, sha256: "42aa86268ad33f2bde0fe55835e3fff06285954dee3bf167accec03517efdf74" },
         KitFile { name: BUNDLED_PRIVATE_V2_1_HAPP_FILE, sha256: "7bf21c2449a2bc6c3770975607d2bed3df889cc2755703f76ebb666063386df8" },
+        KitFile { name: BUNDLED_TEAM_HOME_HAPP_FILE, sha256: "5c065f0a8363eabb12f3a26f8b1ea083b034ca10a40aeded06ec417d830996ed" },
         KitFile { name: SIGNING_COORDINATOR_WASM_07, sha256: "56f4a143c3d869e4ecf58702a1ac43ef43aa3a6465e5b61df45f11496f4c2185" },
     ],
 };
@@ -337,7 +342,7 @@ mod kit_tests {
         use sha2::{Digest, Sha256};
         let resources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
         let loads_06 = [BUNDLED_PRIVATE_HAPP_FILE, BUNDLED_PRIVATE_V2_HAPP_FILE, BUNDLED_IDENTITY_HAPP_FILE, BUNDLED_SIGNING_HAPP_FILE, SIGNING_COORDINATOR_WASM, PRIVATE_V2_COORDINATOR_WASM, IDENTITY_LINKING_COORDINATOR_WASM];
-        let loads_07 = [BUNDLED_IDENTITY_V1_5_HAPP_FILE, BUNDLED_IDENTITY_V1_6_HAPP_FILE, BUNDLED_IDENTITY_V1_6_STAGING_HAPP_FILE, BUNDLED_SIGNING_V1_5_HAPP_FILE, BUNDLED_SIGNING_V1_6_HAPP_FILE, BUNDLED_SIGNING_V1_7_HAPP_FILE, BUNDLED_PRIVATE_V2_1_HAPP_FILE, SIGNING_COORDINATOR_WASM_07];
+        let loads_07 = [BUNDLED_IDENTITY_V1_5_HAPP_FILE, BUNDLED_IDENTITY_V1_6_HAPP_FILE, BUNDLED_IDENTITY_V1_6_STAGING_HAPP_FILE, BUNDLED_SIGNING_V1_5_HAPP_FILE, BUNDLED_SIGNING_V1_6_HAPP_FILE, BUNDLED_SIGNING_V1_7_HAPP_FILE, BUNDLED_PRIVATE_V2_1_HAPP_FILE, BUNDLED_TEAM_HOME_HAPP_FILE, SIGNING_COORDINATOR_WASM_07];
         for (kit, loads) in [(&KIT_06, &loads_06[..]), (&KIT_07, &loads_07[..])] {
             for name in loads {
                 assert!(kit.files.iter().any(|f| f.name == *name), "{} is loaded by the {} line but not in its kit", name, kit.line);

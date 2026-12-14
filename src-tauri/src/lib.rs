@@ -10,6 +10,7 @@ mod words;
 mod delivery;
 mod email_invites;
 mod pause_asks;
+mod team_keeper;
 mod team_home;
 mod seals;
 mod node_time;
@@ -611,6 +612,10 @@ pub fn run() {
             team_home::team_stage_happened,
             pause_asks::team_ask_pause,
             pause_asks::team_pause_ask_dismiss,
+            team_keeper::team_kept,
+            team_keeper::team_keep_answer,
+            team_keeper::team_add_keeper,
+            team_keeper::team_keeper_send_again,
             team_home::teams_starting,
             team_home::team_invites_list,
             team_home::team_invite_accept,
