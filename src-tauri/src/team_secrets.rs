@@ -207,6 +207,30 @@ impl Secret {
         })
     }
 
+    /// Whether this identity holds the value, for a list: a value seen to
+    /// open once is not opened again each time the list is read.
+    pub(crate) fn held(&self, me: &str, identity_seed: &[u8; 32]) -> bool {
+        static SEEN: std::sync::Mutex<Vec<[u8; 32]>> = std::sync::Mutex::new(Vec::new());
+        let mut mark = sha2::Sha256::new();
+        for part in [self.team.as_str(), self.name.as_str(), &self.version.to_string(), self.commit.as_str(), me] {
+            mark.update((part.len() as u64).to_le_bytes());
+            mark.update(part.as_bytes());
+        }
+        let mark: [u8; 32] = mark.finalize().into();
+        if SEEN.lock().unwrap().contains(&mark) {
+            return true;
+        }
+        let opens = self.open(me, identity_seed).is_some();
+        if opens {
+            let mut seen = SEEN.lock().unwrap();
+            if seen.len() >= 4096 {
+                seen.clear();
+            }
+            seen.push(mark);
+        }
+        opens
+    }
+
     /// Who the value is sealed to, each once.
     pub(crate) fn sealed_to(&self) -> Vec<String> {
         let mut out: Vec<String> = self.boxes.iter().map(|(to, _)| to.clone()).collect();

@@ -3740,7 +3740,7 @@ fn secrets_of(me: &str, state: &teams::State, pieces: &Pieces, seed: Option<&[u8
                 set_at: secret.map(|secret| secret.version),
                 i_can_use: crate::team_secrets::may(state, me, &crate::team_secrets::use_power(&name), now),
                 i_can_set: crate::team_secrets::may(state, me, &crate::team_secrets::set_power(&name), now),
-                here: secret.zip(seed).is_some_and(|(secret, seed)| secret.open(me, seed).is_some()),
+                here: secret.zip(seed).is_some_and(|(secret, seed)| secret.held(me, seed)),
                 waiting,
                 no_longer,
                 paused: paused.iter().any(|have| **have == tool),
@@ -5302,6 +5302,9 @@ mod tests {
         assert_eq!((read.len(), read[0].name.as_str(), read[0].set_by.clone(), read[0].version), (1, "deploy_key", did(1), now));
         assert_eq!(read[0].open(&did(2), &[2; 32]).map(|opened| opened.value.clone()), Some(value.to_vec()));
         assert!(read[0].open(&did(3), &[3; 32]).is_none() && read[0].open(&did(2), &[3; 32]).is_none());
+        // For a list: held or not, the same answer asked twice (the second time without opening it).
+        assert!(read[0].held(&did(2), &[2; 32]) && read[0].held(&did(2), &[2; 32]));
+        assert!(!read[0].held(&did(3), &[3; 32]) && !read[0].held(&did(3), &[3; 32]));
         assert_eq!(ts::standing(&state, &read[0], now), (vec![did(3)], Vec::new()));
         let shown = secrets_of(&did(3), &state, &Pieces { secrets: vec![piece.clone()], ..pieces.clone() }, Some(&[3; 32]), now);
         assert_eq!((shown.len(), shown[0].set, shown[0].here, shown[0].i_can_use, shown[0].waiting.clone(), shown[0].who.as_str()), (1, true, false, true, vec![did(3)], "run"), "in a group everyone runs the team");
