@@ -3966,6 +3966,10 @@ pub(crate) struct AppTeam {
     pub can: Vec<AppCan>,
     /// The app's tools that are paused in the team now: nothing of theirs is done while they are.
     pub paused: Vec<String>,
+    /// The agreement lets this identity read what the team keeps.
+    pub read: bool,
+    /// The agreement lets this identity add to what the team keeps.
+    pub contribute: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -4006,7 +4010,7 @@ fn for_app(teams: &[TeamOut], app: &str) -> Vec<AppTeam> {
         .filter(|team| team.in_team)
         .filter_map(|team| {
             let (roles, can, paused) = app_team(&team.me, &team.people, team.works.as_ref()?, app)?;
-            Some(AppTeam { team: team.team.clone(), title: team.title.clone(), ended: team.ended, roles, can, paused })
+            Some(AppTeam { team: team.team.clone(), title: team.title.clone(), ended: team.ended, roles, can, paused, read: team.i_may.contains(&"read"), contribute: team.i_may.contains(&"contribute") })
         })
         .collect()
 }

@@ -7148,7 +7148,9 @@ async function runPauseLeg() {
         JSON.stringify([{ power, says: "Pin a note", how: "do" }]) &&
       its?.paused?.length === 0 &&
       JSON.stringify(Object.keys(its).sort()) ===
-        '["can","ended","paused","roles","team","title"]',
+        '["can","contribute","ended","paused","read","roles","team","title"]' &&
+      its.read === true &&
+      its.contribute === true,
     `${told.status} ${short(told.data)}`,
   );
   const fromBs = await appAsks(b, false);
@@ -7349,6 +7351,8 @@ async function runPauseLeg() {
         "through the SDK: A's teams with this app, A's role and what A may do",
         !!mine &&
           mine.roles?.includes("owner") &&
+          mine.read === true &&
+          mine.contribute === true &&
           mine.can?.some((can) => can.power === power),
         short(sdkTeams.value ?? sdkTeams.error),
       );
