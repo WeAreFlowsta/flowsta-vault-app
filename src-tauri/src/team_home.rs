@@ -3664,20 +3664,11 @@ pub(crate) async fn apps_offered(state: &Arc<AppState>, team: &str) -> Result<Ap
     let mut ids: Vec<String> = state.linked_third_party_apps.lock().unwrap().iter().filter_map(|app| app.client_id.clone()).collect();
     ids.sort();
     ids.dedup();
-    let fresh = futures::future::join_all(ids.iter().map(|id| crate::ipc_server::fetch_verified_app(id))).await;
-    let mut connected = Vec::new();
-    {
-        let mut kept = state.verified_apps.lock().unwrap();
-        for (id, now) in ids.iter().zip(fresh) {
-            if let Some(now) = now {
-                kept.insert(id.clone(), now);
-            }
-            if let Some(info) = kept.get(id) {
-                connected.push(info.clone());
-            }
-        }
-    }
-    state.save_verified_apps();
+    futures::future::join_all(ids.iter().map(|id| crate::ipc_server::refresh_team_powers(state, id))).await;
+    let connected: Vec<_> = {
+        let kept = state.verified_apps.lock().unwrap();
+        ids.iter().filter_map(|id| kept.get(id).cloned()).collect()
+    };
     Ok(AppsOffered { apps: offers(&connected, &answers.setup.apps), everyone_runs: answers.setup.kind == "everyone" })
 }
 
@@ -3685,6 +3676,76 @@ pub(crate) async fn apps_offered(state: &Arc<AppState>, team: &str) -> Result<Ap
 #[tauri::command]
 pub(crate) async fn team_apps_offered(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<AppsOffered, String> {
     apps_offered(state.inner(), &team).await
+}
+
+/// A team as a connected app is told of it: the team, the person's part
+/// in it, and what they may do in that app. Never who else is in it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AppTeam {
+    pub team: String,
+    pub title: String,
+    pub ended: bool,
+    /// The roles this identity holds in the team.
+    pub roles: Vec<String>,
+    /// Each thing the agreement lets this identity do in the app.
+    pub can: Vec<AppCan>,
+    /// The app's tools that are paused in the team now: nothing of theirs is done while they are.
+    pub paused: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AppCan {
+    pub power: String,
+    pub says: String,
+    /// "do": they act. "ask": it takes a yes from others in the team each time, asked in the Vault.
+    pub how: &'static str,
+}
+
+/// What the app is told of one team: `None` when the team's agreement
+/// names nothing of the app.
+fn app_team(me: &str, people: &[MemberOut], works: &WorksOut, app: &str) -> Option<(Vec<String>, Vec<AppCan>, Vec<String>)> {
+    let tools: Vec<&ToolOut> = works.tools.iter().filter(|tool| tool.app == app).collect();
+    if tools.is_empty() {
+        return None;
+    }
+    let can = tools
+        .iter()
+        .flat_map(|tool| tool.parts.iter())
+        .filter_map(|part| {
+            let mine: Vec<&HeldOut> = part.held.iter().filter(|held| held.holders.iter().any(|holder| holder == me)).collect();
+            // Held through two roles: the freer way is theirs.
+            let how = if mine.iter().any(|held| held.how == "do") { "do" } else { "ask" };
+            (!mine.is_empty()).then(|| AppCan { power: part.power.clone(), says: part.says.clone(), how })
+        })
+        .collect();
+    let roles = people.iter().find(|one| one.did == me).map(|one| one.roles.clone()).unwrap_or_default();
+    let paused = tools.iter().filter(|tool| tool.paused_by.is_some()).map(|tool| tool.tool.clone()).collect();
+    Some((roles, can, paused))
+}
+
+/// Of the teams read on this device, those this identity is in whose
+/// agreement names the app, as the app is told of them.
+fn for_app(teams: &[TeamOut], app: &str) -> Vec<AppTeam> {
+    teams
+        .iter()
+        .filter(|team| team.in_team)
+        .filter_map(|team| {
+            let (roles, can, paused) = app_team(&team.me, &team.people, team.works.as_ref()?, app)?;
+            Some(AppTeam { team: team.team.clone(), title: team.title.clone(), ended: team.ended, roles, can, paused })
+        })
+        .collect()
+}
+
+/// The app's id in teams, for a connected app: from what its registration
+/// declares, as kept when it was last read. `None` when it declares nothing.
+pub(crate) fn team_app_id(state: &Arc<AppState>, client_id: &str) -> Option<String> {
+    let kept = state.verified_apps.lock().unwrap();
+    kept.get(client_id).and_then(|info| info.team_powers.as_ref()).and_then(declared).map(|app| app.app)
+}
+
+/// The person's teams that use the app, as a connected app is told of them.
+pub(crate) async fn teams_for_app(state: &Arc<AppState>, app: &str) -> Result<Vec<AppTeam>, String> {
+    Ok(for_app(&teams_out(state).await?, app))
 }
 
 /// The Change screen's opening state for a team. `None` when this
@@ -4531,6 +4592,14 @@ mod tests {
         assert_eq!((prod.power.as_str(), prod.says.as_str(), prod.held[0].how), (PROD, "Deploy to production", "ask"));
         assert_eq!(prod.held[0].ask, Some(AskOut { everyone: true, yes_from: vec!["member".into()], needed: Some(2), share: None, those_who_answer: "may_not", waits_hours: 24, standing_yes_hours: Some(8), emergency: false }));
         assert_eq!((staging.says.as_str(), staging.held[0].how, staging.held[0].limits.clone()), ("Deploy to staging", "do", Some(json!({ "projects": ["acme-staging"] }))));
+        // What a connected app is told of the team: its own tools only, the person's roles, what they may do and how. Nobody else.
+        let people = standing_in(&state, &did(3), 0).0;
+        let (roles, can, paused) = app_team(&did(3), &people, &seen, "your-own-ai").expect("the team uses the app");
+        assert_eq!((roles, paused), (vec!["member".to_string()], Vec::<String>::new()));
+        assert_eq!(can.iter().map(|one| (one.power.as_str(), one.says.as_str(), one.how)).collect::<Vec<_>>(), [(PROD, "Deploy to production", "ask"), (STAGING, "Deploy to staging", "do")]);
+        assert_eq!(app_team(&did(3), &people, &seen, "notes").map(|(_, can, _)| can.len()), Some(1));
+        assert_eq!(app_team(&did(3), &people, &seen, "polls"), None, "an app the agreement does not name is told of no team");
+        assert_eq!(app_team(&did(9), &people, &seen, "notes").map(|(roles, can, _)| (roles.len(), can.len())), Some((0, 0)));
         // Who may pause it is the tool's own answer; whoever can say yes to an ask on it can pause it too.
         assert_eq!(gcloud.pause, Some(WhoOut { every_person: false, roles: Vec::new(), people: vec![did(2)] }));
         assert!(gcloud.can_pause.contains(&did(2)) && gcloud.i_can_pause, "{:?}", gcloud.can_pause);

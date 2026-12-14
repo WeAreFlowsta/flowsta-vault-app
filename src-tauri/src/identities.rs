@@ -257,6 +257,7 @@ mod tests {
                 companion_client_id: None,
                 link_token_hash: None,
                 token_required: false,
+                teams_allowed_as: None,
             }];
             std::fs::write(crate::paths::store_path(root, crate::paths::LINKED_APPS), serde_json::to_vec(&apps).unwrap()).unwrap();
         };

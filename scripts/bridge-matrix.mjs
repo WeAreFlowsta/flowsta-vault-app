@@ -6837,8 +6837,49 @@ async function runPauseLeg() {
       after.data.apps[0].setup.powers[0].who === "everyone",
     `${after.why} ${short(after.data)}`,
   );
-  // The registration is this run's own: taken away again.
-  await dev(`/developer/apps/${made.data?.id}`, "DELETE", token);
+  // The app asks A's Vault which of A's teams use it: a no first, then a yes.
+  const appAsks = async (port, deny) => {
+    const r = await fetch(`http://127.0.0.1:${port}/teams`, {
+      headers: {
+        origin: APP_ORIGIN,
+        ...(deny ? { "x-flowsta-test-deny": "1" } : {}),
+      },
+    }).catch(() => null);
+    return {
+      status: r?.status ?? 0,
+      data: r ? await r.json().catch(() => null) : null,
+    };
+  };
+  const refusedIt = await appAsks(a, true);
+  record(
+    "the app asks for A's teams and A says no: it is told nothing",
+    refusedIt.status === 403 && refusedIt.data?.error === "user_denied",
+    `${refusedIt.status} ${short(refusedIt.data)}`,
+  );
+  const told = await appAsks(a, false);
+  const its = told.data?.teams?.[0];
+  record(
+    "A says yes: the app is told of the team, A's role and what A may do in it, and of nobody else",
+    told.status === 200 &&
+      told.data?.app === appId &&
+      told.data?.teams?.length === 1 &&
+      its?.team === team &&
+      its?.title === "Tool Co" &&
+      its?.ended === false &&
+      JSON.stringify(its?.roles) === '["owner"]' &&
+      JSON.stringify(its?.can) ===
+        JSON.stringify([{ power, says: "Pin a note", how: "do" }]) &&
+      its?.paused?.length === 0 &&
+      JSON.stringify(Object.keys(its).sort()) ===
+        '["can","ended","paused","roles","team","title"]',
+    `${told.status} ${short(told.data)}`,
+  );
+  const fromBs = await appAsks(b, false);
+  record(
+    "B's Vault, which the app is not connected to, tells it nothing",
+    fromBs.status === 403 && fromBs.data?.error === "not_linked",
+    `${fromBs.status} ${short(fromBs.data)}`,
+  );
   const withA = await until(async () => {
     const t = await teamOn(a);
     return t?.works?.tools?.length ? t : null;
@@ -6923,6 +6964,24 @@ async function runPauseLeg() {
     "A pauses it",
     paused.ok && paused.data?.placed === true,
     `${paused.why} ${short(paused.data)}`,
+  );
+  const toldPaused = await appAsks(a, false);
+  record(
+    "the app, asking again, is told its tool is paused in the team",
+    toldPaused.status === 200 &&
+      JSON.stringify(toldPaused.data?.teams?.[0]?.paused) ===
+        JSON.stringify([what]),
+    `${toldPaused.status} ${short(toldPaused.data)}`,
+  );
+  // The registration is this run's own: taken away again. From then the
+  // Vault tells the app nothing, though the person's yes was given.
+  await dev(`/developer/apps/${made.data?.id}`, "DELETE", token);
+  const unregistered = await appAsks(a, false);
+  record(
+    "once the app is no longer registered, the Vault tells it of no team",
+    unregistered.status === 400 &&
+      unregistered.data?.error === "no_team_powers",
+    `${unregistered.status} ${short(unregistered.data)}`,
   );
   const gone = await teamOn(a);
   record(

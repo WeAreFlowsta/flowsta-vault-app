@@ -680,6 +680,8 @@ pub fn run() {
             commands::revoke_approved_app,
             commands::get_pending_link_identity,
             commands::respond_link_identity_request,
+            commands::get_pending_team_access,
+            commands::respond_team_access_request,
             commands::respond_document_sign_request,
             commands::respond_raw_sign_request,
             commands::respond_manifest_sign_request,

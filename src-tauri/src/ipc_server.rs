@@ -1004,35 +1004,89 @@ struct AuthenticateResponse {
     device_signature: Option<String>,
 }
 
-/// What the API says of a registered app now. `None` when the API cannot
-/// be reached or does not know the app.
-pub(crate) async fn fetch_verified_app(client_id: &str) -> Option<crate::commands::VerifiedAppInfo> {
+/// What the API says of a registered app now.
+pub(crate) enum Registered {
+    Is(Box<crate::commands::VerifiedAppInfo>),
+    /// The API answered, and knows no such app in use.
+    Not,
+    /// The API could not be asked.
+    Unreachable,
+}
+
+/// A client id as the API issues them. Anything else is not sent anywhere.
+fn client_id_shaped(client_id: &str) -> bool {
+    !client_id.is_empty() && client_id.len() <= 128 && client_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub(crate) async fn registered_app(client_id: &str) -> Registered {
+    if !client_id_shaped(client_id) {
+        return Registered::Not;
+    }
     let api_url = option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com");
     let url = format!("{}/api/v1/apps/verify?client_id={}", api_url.trim_end_matches('/'), client_id);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .ok()?;
-    let body: serde_json::Value = client.get(&url).send().await.ok()?.json().await.ok()?;
-    if !body.get("valid").and_then(|v| v.as_bool()).unwrap_or(false) {
-        return None;
+    let Ok(client) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build() else { return Registered::Unreachable };
+    let Ok(answer) = client.get(&url).send().await else { return Registered::Unreachable };
+    // A server in trouble says nothing of the app either way.
+    if answer.status().is_server_error() || answer.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Registered::Unreachable;
     }
-    let app = body.get("app")?;
-    Some(crate::commands::VerifiedAppInfo {
+    let Ok(body) = answer.json::<serde_json::Value>().await else { return Registered::Unreachable };
+    let Some(valid) = body.get("valid").and_then(|v| v.as_bool()) else { return Registered::Unreachable };
+    let Some(app) = body.get("app").filter(|_| valid) else { return Registered::Not };
+    Registered::Is(Box::new(crate::commands::VerifiedAppInfo {
         name: app.get("name").and_then(|v| v.as_str()).unwrap_or(client_id).to_string(),
         description: app.get("description").and_then(|v| v.as_str()).map(String::from),
         app_type: app.get("app_type").and_then(|v| v.as_str()).unwrap_or("oauth").to_string(),
         logo_url: app.get("logo_url").and_then(|v| v.as_str()).map(String::from),
-        scopes: app
-            .get("scopes")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-            .unwrap_or_default(),
+        scopes: app.get("scopes").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
         organization_name: app.get("organization_name").and_then(|v| v.as_str()).map(String::from),
         companion_client_id: app.get("companion_client_id").and_then(|v| v.as_str()).filter(|c| !c.is_empty()).map(String::from),
         team_powers: app.get("team_powers").filter(|v| v.is_object()).cloned(),
         allowed_origins: app.get("allowed_origins").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
-    })
+    }))
+}
+
+/// What the API says of a registered app now. `None` when the API cannot
+/// be reached or does not know the app.
+pub(crate) async fn fetch_verified_app(client_id: &str) -> Option<crate::commands::VerifiedAppInfo> {
+    match registered_app(client_id).await {
+        Registered::Is(info) => Some(*info),
+        _ => None,
+    }
+}
+
+/// Reads a connected app's registration again and keeps what it says of
+/// teams: the new declaration, or none once the API says the app is no
+/// longer registered. What is kept stands when the API cannot be asked.
+pub(crate) async fn refresh_team_powers(state: &AppState, client_id: &str) {
+    match registered_app(client_id).await {
+        Registered::Is(info) => {
+            state.verified_apps.lock().unwrap().insert(client_id.to_string(), *info);
+        }
+        Registered::Not => {
+            if let Some(kept) = state.verified_apps.lock().unwrap().get_mut(client_id) {
+                kept.team_powers = None;
+            }
+        }
+        Registered::Unreachable => return,
+    }
+    state.save_verified_apps();
+}
+
+/// When each connected app's registration was last read for `/teams`, and
+/// when the person last said no to it: a read is good for five minutes,
+/// and a no is not asked about again for five.
+static TEAMS_READ: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = std::sync::Mutex::new(None);
+static TEAMS_DENIED: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = std::sync::Mutex::new(None);
+const TEAMS_QUIET: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// True when `key` was marked in `marks` within the quiet time.
+fn marked_lately(marks: &std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>>, key: &str) -> bool {
+    marks.lock().unwrap().as_ref().and_then(|all| all.get(key)).is_some_and(|at| at.elapsed() < TEAMS_QUIET)
+}
+
+fn mark_now(marks: &std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>>, key: &str) {
+    marks.lock().unwrap().get_or_insert_with(Default::default).insert(key.to_string(), std::time::Instant::now());
 }
 
 /// Resolve what an /authenticate caller may ask for: the registered app's
@@ -1924,6 +1978,11 @@ async fn link_identity_handler(
     // Track this linked app in state for the Vault UI and persist to disk
     {
         let mut linked = state.app_state.linked_third_party_apps.lock().unwrap();
+        // The person's yes to seeing their teams is to the registered app
+        // at the address it was given from: another install of it there
+        // has it too; another app, or the same client id from another
+        // address, never.
+        let teams_allowed_as = linked.iter().find(|a| a.client_id.as_deref() == Some(req.client_id.as_str()) && a.origin == origin && a.teams_allowed_as.is_some()).and_then(|a| a.teams_allowed_as.clone());
         if let Some(existing) = linked.iter_mut().find(|a| a.app_agent_pub_key == req.app_agent_pub_key) {
             // Update existing link (client_id, app name, or origin may have changed).
             // The name kept is the one the API verified and the dialog
@@ -1936,6 +1995,7 @@ async fn link_identity_handler(
             existing.companion_client_id = app_info.companion_client_id.clone();
             existing.link_token_hash = Some(link_token_hash(&link_token));
             existing.token_required = req.require_link_token;
+            existing.teams_allowed_as = teams_allowed_as.clone();
         } else {
             linked.push(crate::commands::LinkedThirdPartyApp {
                 app_name: app_info.name.clone(),
@@ -1946,6 +2006,7 @@ async fn link_identity_handler(
                 companion_client_id: app_info.companion_client_id.clone(),
                 link_token_hash: Some(link_token_hash(&link_token)),
                 token_required: req.require_link_token,
+                teams_allowed_as,
             });
         }
     }
@@ -2587,6 +2648,77 @@ async fn agreement_propose_handler(State(state): State<Arc<IpcState>>, headers: 
         "title": status["title"],
         "before_sending": status["before_sending"],
     })))
+}
+
+/// GET /teams - a connected app reads which of the person's teams use it:
+/// each team's id and name, the roles the person holds there, what the
+/// team's agreement lets them do in this app, and which of the app's
+/// tools are paused. Only teams whose agreement names this app, and never
+/// who else is in a team. The first time, the Vault asks the person; their
+/// yes is kept with the connection and ends with it. Answers
+/// `{ app, teams }`; 400 `no_team_powers` for an app whose registration
+/// declares nothing for teams; 403 `user_denied`.
+async fn teams_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap) -> axum::response::Response {
+    let (client_id, app_name) = match agreements_caller(&state, &headers, "teams") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let origin = extract_origin(&headers);
+    // The person said no a moment ago: not asked again yet, and nothing is fetched.
+    let asker = format!("{client_id} {}", origin.as_deref().unwrap_or_default());
+    let headless = auto_approve_enabled() && !test_dialog_requested(&headers);
+    if !headless && marked_lately(&TEAMS_DENIED, &asker) {
+        return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not let this app see their teams.");
+    }
+    // What the app declares now, read again when the last read is old or
+    // a test asks; the kept copy stands when Flowsta cannot be reached.
+    if headless || !marked_lately(&TEAMS_READ, &client_id) {
+        refresh_team_powers(&state.app_state, &client_id).await;
+        mark_now(&TEAMS_READ, &client_id);
+    }
+    let Some(app) = crate::team_home::team_app_id(&state.app_state, &client_id) else {
+        return agreements_error(StatusCode::BAD_REQUEST, "no_team_powers", "This app's registration says nothing of what it lets people do in a team.");
+    };
+    // The yes is to this registered app, from this address, under this id in teams.
+    let this_link = |a: &crate::commands::LinkedThirdPartyApp| a.client_id.as_deref() == Some(client_id.as_str()) && a.origin == origin;
+    let allowed = state.app_state.linked_third_party_apps.lock().unwrap().iter().any(|a| this_link(a) && a.teams_allowed_as.as_deref() == Some(app.as_str()));
+    if !allowed {
+        let approved = if headless {
+            !test_deny_requested(&headers)
+        } else {
+            let prior = raise_window(&state.app_handle);
+            let rx = ask_person(&state, RequestKind::TeamAccess, &app_name, &origin, serde_json::json!({ "app_name": app_name, "origin": origin }), Some(format!("teams:{asker}"))).answer;
+            let answered = tokio::time::timeout(std::time::Duration::from_secs(60), rx).await;
+            restore_window(&state.app_handle, prior);
+            match answered {
+                Ok(Ok(true)) => match recheck_expected_identity_after_consent(&state) {
+                    Ok(()) => true,
+                    Err(refused) => return axum::response::IntoResponse::into_response(refused),
+                },
+                Ok(Ok(false)) => {
+                    mark_now(&TEAMS_DENIED, &asker);
+                    false
+                }
+                Ok(Err(_)) => return agreements_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Approval channel closed unexpectedly."),
+                Err(_) => {
+                    show_next(&state, RequestKind::TeamAccess);
+                    mark_now(&TEAMS_DENIED, &asker);
+                    return agreements_error(StatusCode::REQUEST_TIMEOUT, "timeout", "User did not respond within 60 seconds.");
+                }
+            }
+        };
+        if !approved {
+            return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not let this app see their teams.");
+        }
+        for link in state.app_state.linked_third_party_apps.lock().unwrap().iter_mut().filter(|a| this_link(a)) {
+            link.teams_allowed_as = Some(app.clone());
+        }
+        state.app_state.save_linked_apps();
+    }
+    match crate::team_home::teams_for_app(&state.app_state, &app).await {
+        Ok(teams) => axum::response::IntoResponse::into_response(Json(serde_json::json!({ "app": app, "teams": teams }))),
+        Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
 }
 
 /// The agreement behind `?proposal=<id>`, for the app that proposed it.
@@ -5104,6 +5236,7 @@ async fn dev_devices_handler(
                 // drive the token rules without a dialog.
                 link_token_hash: body.get("give_link_token").and_then(|v| v.as_str()).filter(|t| !t.is_empty()).map(link_token_hash),
                 token_required: body.get("require_its_token").and_then(|v| v.as_bool()).unwrap_or(false),
+                teams_allowed_as: None,
             });
             app.save_linked_apps();
             app.linked_app_scopes.lock().unwrap().insert(client_id.clone(), vec!["profile".into()]);
@@ -6874,7 +7007,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -7179,6 +7312,7 @@ mod linked_app_tests {
             companion_client_id: None,
             link_token_hash: token.map(link_token_hash),
             token_required: required,
+            teams_allowed_as: None,
         }
     }
     fn app(c: &str) -> AppResolution {
@@ -7502,6 +7636,7 @@ pub async fn start_ipc_server(
         .route("/backup/limits", get(backup_limits_handler))
         .route("/backup/list", get(backup_list_handler))
         .route("/devices", get(devices_handler))
+        .route("/teams", get(teams_handler))
         .route("/agreements/propose", post(agreement_propose_handler))
         .route("/agreements/status", get(agreement_status_handler))
         .route("/agreements/export", get(agreement_export_handler))
@@ -7586,6 +7721,16 @@ pub async fn start_ipc_server(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_client_id_shaped_like_one_is_asked_about() {
+        for id in ["flowsta_app_6a1d", "flowsta", "a.b-c_d"] {
+            assert!(super::client_id_shaped(id), "{id}");
+        }
+        for id in ["", "flowsta_app_6a1d&x=1", "a b", "a/b", "a?b", "a#b", "a%20b", &"x".repeat(129)] {
+            assert!(!super::client_id_shaped(id), "{id}");
+        }
+    }
+
     use super::{expected_identity_matches, is_flowsta_origin, OpJobs};
 
     #[test]

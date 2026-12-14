@@ -151,6 +151,12 @@ pub struct LinkedThirdPartyApp {
     /// The app asked that this link be reachable only with its token.
     #[serde(default)]
     pub token_required: bool,
+    /// The person said this app may see their teams that use it (each
+    /// such team's name, their role there and what they may do in the
+    /// app): the app's id in teams the yes was given for. A registration
+    /// that later goes by another id is asked about again.
+    #[serde(default)]
+    pub teams_allowed_as: Option<String>,
 }
 
 /// Application state shared across commands.
@@ -5008,6 +5014,20 @@ pub fn get_activity(limit: Option<usize>, state: State<'_, Arc<AppState>>) -> Ve
 #[tauri::command]
 pub fn get_pending_link_identity(state: State<'_, Arc<AppState>>) -> Option<serde_json::Value> {
     request_waiting(&state, crate::requests::RequestKind::Link)
+}
+
+/// The waiting request of a connected app to see the person's teams that use it, if any.
+#[tauri::command]
+pub fn get_pending_team_access(state: State<'_, Arc<AppState>>) -> Option<serde_json::Value> {
+    request_waiting(&state, crate::requests::RequestKind::TeamAccess)
+}
+
+/// Answers a connected app's request to see the person's teams that use it.
+#[tauri::command]
+pub fn respond_team_access_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    answer_shown(&app, &state, crate::requests::RequestKind::TeamAccess, id, approved)
+        .map(|_| ())
+        .ok_or_else(|| "No pending request to see teams".to_string())
 }
 
 /// Respond to a pending link-identity request (approve or deny).

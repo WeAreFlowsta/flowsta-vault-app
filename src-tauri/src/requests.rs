@@ -45,6 +45,8 @@ pub enum RequestKind {
     RawSign,
     /// A node manifest or a release manifest: the summary says which.
     Manifest,
+    /// A connected app asks which of the person's teams use it.
+    TeamAccess,
 }
 
 impl RequestKind {
@@ -58,6 +60,7 @@ impl RequestKind {
             RequestKind::CellOp => "cell-op-request",
             RequestKind::RawSign => "raw-sign-request",
             RequestKind::Manifest => "manifest-sign-request",
+            RequestKind::TeamAccess => "team-access-request",
         }
     }
 }
