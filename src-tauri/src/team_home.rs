@@ -3748,6 +3748,94 @@ pub(crate) async fn teams_for_app(state: &Arc<AppState>, app: &str) -> Result<Ve
     Ok(for_app(&teams_out(state).await?, app))
 }
 
+/// A team's space for one app: what the app needs to run a private
+/// network only the team's members can join, and to seal what it keeps
+/// there. Made from the team's key for one registered app alone, so it is
+/// the same in every member's Vault, different for every app, and says
+/// nothing of the team's own home or of another app's space.
+///
+/// It is made for the registered app that asks (its client id), not only
+/// for the id the app goes by in teams: another app that declared the
+/// same id would be handed another space, whatever Flowsta's registry
+/// says of who holds the id.
+///
+/// The space follows the team's home. When someone is removed the team
+/// moves to a new home, and from then each member's Vault gives the new
+/// space as soon as it holds the new home: until every member's Vault
+/// has it, members can be on different spaces, and the removed person
+/// still knows the old one. An app moves its data when `generation`
+/// goes up. A space of an earlier generation is not given again.
+#[derive(Serialize, Clone, PartialEq)]
+pub(crate) struct Space {
+    pub team: String,
+    pub app: String,
+    /// Which of the team's homes it comes from.
+    pub generation: u32,
+    /// The network seed, 64 hex characters.
+    pub network_seed: String,
+    /// The space's key, 32 bytes in base64.
+    pub key: String,
+}
+
+// Never printed.
+impl std::fmt::Debug for Space {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Space {{ team: {}, app: {}, generation: {} }}", self.team, self.app, self.generation)
+    }
+}
+
+/// One 32-byte value made from the team's key for a purpose, a team, an
+/// app (its id in teams and its client id) and a generation. The parts
+/// are set apart by a byte none of them holds.
+fn space_part(key: &[u8], purpose: &str, secrets: &Secrets, app: &str, client_id: &str) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(key).expect("a key of any length");
+    for part in ["flowsta.team-space.v2", purpose, &secrets.team, app, client_id, &secrets.generation.to_string()] {
+        mac.update(part.as_bytes());
+        mac.update(&[0]);
+    }
+    mac.finalize().into_bytes().into()
+}
+
+/// True for an id made of letters, digits, '.', '_' and '-' only.
+fn plain_id(id: &str, most: usize) -> bool {
+    !id.is_empty() && id.len() <= most && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The space of the registered app `client_id`, known in teams as `app`,
+/// in the home these secrets open. `None` when the secrets do not hold
+/// or either id is not a plain one.
+fn space_of(secrets: &Secrets, app: &str, client_id: &str) -> Option<Space> {
+    let key = secrets.key_bytes().filter(|_| secrets.holds())?;
+    if !plain_id(app, 64) || !plain_id(client_id, 128) || secrets.team.contains('\0') {
+        return None;
+    }
+    Some(Space {
+        team: secrets.team.clone(),
+        app: app.to_string(),
+        generation: secrets.generation,
+        network_seed: hex::encode(space_part(&key, "seed", secrets, app, client_id)),
+        key: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, space_part(&key, "key", secrets, app, client_id)),
+    })
+}
+
+/// The space of a registered app in one of the person's teams: only for a
+/// team they are in, that goes on, and whose agreement names the app.
+/// Anything else is one answer, `None`, so an app learns nothing of a
+/// team that has not added it. An error when the team is theirs and its
+/// home has not reached this device yet.
+pub(crate) async fn space_for_app(state: &Arc<AppState>, team: &str, app: &str, client_id: &str) -> Result<Option<Space>, String> {
+    if !teams_for_app(state, app).await?.iter().any(|one| one.team == team && !one.ended) {
+        return Ok(None);
+    }
+    let held = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team);
+    // In the team, and its home has not reached this device: not "no such team".
+    let Some(secrets) = held.as_ref().and_then(Held::current) else {
+        return Err("This team's home has not reached this device yet.".into());
+    };
+    Ok(space_of(secrets, app, client_id))
+}
+
 /// Where a link from an app opens the Vault: New team, or a team's "Add
 /// an app". The link only says where to open; it changes nothing.
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -4875,6 +4963,40 @@ mod tests {
         ];
         for line in refused {
             assert!(!plain_line(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_teams_space_for_an_app_is_the_same_for_every_member_and_no_other_apps() {
+        let b64 = |text: &str| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, text).unwrap();
+        let home = secrets(1);
+        let space = |home: &Secrets, app: &str, client: &str| space_of(home, app, client).unwrap();
+        let polls = space(&home, "polls", "flowsta_app_1");
+        // The same secrets give the same space: every member's Vault makes it by itself.
+        assert_eq!(polls, space(&home, "polls", "flowsta_app_1"));
+        assert_eq!((polls.network_seed.len(), b64(&polls.key).len()), (64, 32));
+        // Another app, another registered app that goes by the same id, another home of the same team, another team: another space, seed and key both.
+        let others = [
+            space(&home, "notes", "flowsta_app_1"),
+            space(&home, "polls", "flowsta_app_2"),
+            space(&secrets(2), "polls", "flowsta_app_1"),
+            space(&Secrets { team: "another".into(), ..home.clone() }, "polls", "flowsta_app_1"),
+        ];
+        for different in &others {
+            assert_ne!(different.network_seed, polls.network_seed);
+            assert_ne!(different.key, polls.key);
+        }
+        // The seed is not the key, and neither is the home's own seed or key.
+        assert_ne!(hex::decode(&polls.network_seed).unwrap(), b64(&polls.key));
+        assert!(polls.network_seed != home.seed && polls.key != home.key);
+        // Parts cannot be slid into each other.
+        assert_ne!(space(&Secrets { generation: 11, ..home.clone() }, "a", "c").network_seed, space(&home, "a", "c1").network_seed);
+        assert_ne!(space(&home, "ab", "c").network_seed, space(&home, "a", "bc").network_seed);
+        // Never printed, and nothing for secrets that do not hold or an id that is not plain.
+        assert!(!format!("{polls:?}").contains(&polls.network_seed) && !format!("{polls:?}").contains(&polls.key));
+        assert_eq!(space_of(&Secrets { key: "short".into(), ..home.clone() }, "polls", "flowsta_app_1"), None);
+        for (app, client) in [("polls:x", "c"), ("", "c"), ("polls", ""), ("polls", "c&x=1"), ("polls", "c d")] {
+            assert_eq!(space_of(&home, app, client), None, "{app} {client}");
         }
     }
 

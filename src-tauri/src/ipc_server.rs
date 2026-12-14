@@ -2721,6 +2721,49 @@ async fn teams_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap) -
     }
 }
 
+#[derive(Deserialize)]
+struct TeamSpaceRequest {
+    /// The team's id, as `/teams` gave it.
+    team: String,
+}
+
+/// POST /team-space `{ team }` - a connected app gets its space in one of
+/// the person's teams: a network seed and a key made from the team's key
+/// for this app alone, the same in every member's Vault. Only after the
+/// person's yes to `/teams`, and only for a team they are in, that goes
+/// on, and whose agreement names the app; any other team is 404
+/// `no_such_team`. The space is this registered app's own: another app
+/// that goes by the same id in teams is given another. Answers `{ team, app, generation, network_seed, key }`.
+/// Nothing is asked of the person here and nothing is written.
+async fn team_space_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamSpaceRequest>) -> axum::response::Response {
+    let (client_id, _) = match agreements_caller(&state, &headers, "team_space") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let origin = extract_origin(&headers);
+    // The registration is read again as for `/teams`: an app Flowsta no
+    // longer knows, or that now goes by another id, gets no space.
+    if (auto_approve_enabled() && !test_dialog_requested(&headers)) || !marked_lately(&TEAMS_READ, &client_id) {
+        refresh_team_powers(&state.app_state, &client_id).await;
+        mark_now(&TEAMS_READ, &client_id);
+    }
+    let Some(app) = crate::team_home::team_app_id(&state.app_state, &client_id) else {
+        return agreements_error(StatusCode::BAD_REQUEST, "no_team_powers", "This app's registration says nothing of what it lets people do in a team.");
+    };
+    let allowed = state.app_state.linked_third_party_apps.lock().unwrap().iter().any(|a| a.client_id.as_deref() == Some(client_id.as_str()) && a.origin == origin && a.teams_allowed_as.as_deref() == Some(app.as_str()));
+    if !allowed {
+        return agreements_error(StatusCode::FORBIDDEN, "teams_not_allowed", "Ask for the person's teams first: they have not let this app see them.");
+    }
+    if req.team.is_empty() || req.team.len() > 200 {
+        return agreements_error(StatusCode::NOT_FOUND, "no_such_team", "The person is in no such team that uses this app.");
+    }
+    match crate::team_home::space_for_app(&state.app_state, &req.team, &app, &client_id).await {
+        Ok(Some(space)) => axum::response::IntoResponse::into_response(Json(space)),
+        Ok(None) => agreements_error(StatusCode::NOT_FOUND, "no_such_team", "The person is in no such team that uses this app."),
+        Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+}
+
 /// The agreement behind `?proposal=<id>`, for the app that proposed it.
 async fn agreement_of_proposal(state: &IpcState, headers: &HeaderMap, query: &std::collections::HashMap<String, String>, action: &str) -> Result<crate::agreements::Kept, axum::response::Response> {
     let (client_id, _) = agreements_caller(state, headers, action)?;
@@ -7007,7 +7050,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest", "/teams",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -7637,6 +7680,7 @@ pub async fn start_ipc_server(
         .route("/backup/list", get(backup_list_handler))
         .route("/devices", get(devices_handler))
         .route("/teams", get(teams_handler))
+        .route("/team-space", post(team_space_handler))
         .route("/agreements/propose", post(agreement_propose_handler))
         .route("/agreements/status", get(agreement_status_handler))
         .route("/agreements/export", get(agreement_export_handler))

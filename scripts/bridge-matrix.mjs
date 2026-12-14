@@ -6856,6 +6856,23 @@ async function runPauseLeg() {
     refusedIt.status === 403 && refusedIt.data?.error === "user_denied",
     `${refusedIt.status} ${short(refusedIt.data)}`,
   );
+  const spaceOn = async (port, which) => {
+    const r = await fetch(`http://127.0.0.1:${port}/team-space`, {
+      method: "POST",
+      headers: { origin: APP_ORIGIN, "content-type": "application/json" },
+      body: JSON.stringify({ team: which }),
+    }).catch(() => null);
+    return {
+      status: r?.status ?? 0,
+      data: r ? await r.json().catch(() => null) : null,
+    };
+  };
+  const tooSoon = await spaceOn(a, team);
+  record(
+    "before A's yes the app gets no space in the team",
+    tooSoon.status === 403 && tooSoon.data?.error === "teams_not_allowed",
+    `${tooSoon.status} ${tooSoon.data?.error}`,
+  );
   const told = await appAsks(a, false);
   const its = told.data?.teams?.[0];
   record(
@@ -6879,6 +6896,50 @@ async function runPauseLeg() {
     "B's Vault, which the app is not connected to, tells it nothing",
     fromBs.status === 403 && fromBs.data?.error === "not_linked",
     `${fromBs.status} ${short(fromBs.data)}`,
+  );
+  // B connects the app too: each Vault makes the team's space for the
+  // app by itself, and they are the same space.
+  const linkKeyB = crypto.randomBytes(39);
+  [linkKeyB[0], linkKeyB[1], linkKeyB[2]] = [0x84, 0x20, 0x24];
+  const linkB = await vaultFetch(b, "/link-identity", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: {
+      app_name: "Matrix Notes",
+      client_id: clientId,
+      app_agent_pub_key: `u${linkKeyB.toString("base64url")}`,
+    },
+  });
+  const toldB = await until(async () => {
+    const r = await appAsks(b, false);
+    return r.data?.teams?.length === 1 ? r : null;
+  }, 300);
+  record(
+    "B connects the app and it is told of the team with B's role and what B may do",
+    linkB.status === 200 &&
+      toldB.ok &&
+      JSON.stringify(toldB.got.data.teams[0].roles) === '["member"]' &&
+      toldB.got.data.teams[0].can?.[0]?.power === power,
+    `${linkB.status} ${toldB.secs} s ${short(toldB.got?.data)}`,
+  );
+  const [spaceA, spaceB] = [await spaceOn(a, team), await spaceOn(b, team)];
+  record(
+    "the team's space for the app is the same from both Vaults: a seed and a key",
+    spaceA.status === 200 &&
+      spaceB.status === 200 &&
+      /^[0-9a-f]{64}$/.test(spaceA.data?.network_seed || "") &&
+      Buffer.from(spaceA.data?.key || "", "base64").length === 32 &&
+      spaceA.data.network_seed === spaceB.data?.network_seed &&
+      spaceA.data.key === spaceB.data?.key &&
+      spaceA.data.app === appId &&
+      spaceA.data.generation === 1,
+    `${spaceA.status} ${spaceB.status} gen ${spaceA.data?.generation} same seed ${spaceA.data?.network_seed === spaceB.data?.network_seed}`,
+  );
+  const elsewhere = await spaceOn(a, "uhCkkNoSuchTeam");
+  record(
+    "a team the app was not added to has no space for it",
+    elsewhere.status === 404 && elsewhere.data?.error === "no_such_team",
+    `${elsewhere.status} ${elsewhere.data?.error}`,
   );
   const withA = await until(async () => {
     const t = await teamOn(a);

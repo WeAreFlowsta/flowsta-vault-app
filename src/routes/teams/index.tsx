@@ -109,7 +109,16 @@ export default component$(() => {
     const link = await invoke<{ team: string | null } | null>(
       "team_link_take",
     ).catch(() => null);
-    if (!link) return;
+    // Something half written stays: a link never clears a screen in use.
+    if (
+      !link ||
+      making.value ||
+      changing.value ||
+      adding.value ||
+      inviting.value ||
+      confirming.value
+    )
+      return;
     said.value = null;
     if (!link.team) {
       [open.value, making.value] = [null, true];
