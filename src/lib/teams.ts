@@ -932,6 +932,38 @@ export function standingLine(standing: SecretStanding): string {
   return `${standing.app_name} runs this without asking until ${until}`;
 }
 
+/** A program on this computer asks the person to supply one of a team's secrets. */
+export interface SecretSetRequestInfo {
+  id: string;
+  app_name: string;
+  origin: string | null;
+  team: string;
+  secret: string;
+  /** The program's own line about where the value is found, if it gave one. */
+  from?: string;
+  /** A value is set already: this one takes its place. */
+  is_set?: boolean;
+}
+
+/** The title, the line under it and the word on the yes button. */
+export function secretSetWords(request: SecretSetRequestInfo): {
+  title: string;
+  from: string;
+  /** The Vault's own words, whatever the program says. */
+  warning: string;
+  yes: string;
+} {
+  const name = secretName(request.secret);
+  return {
+    title: request.is_set
+      ? `Change ${request.team}'s secret ${name}?`
+      : `Supply ${request.team}'s secret ${name}?`,
+    from: `${request.app_name} asks. What you type here goes into the team's home, sealed to those who can use it. ${request.app_name} is told that it was set and never sees it.${request.is_set ? " It takes the place of the value set now." : ""}`,
+    warning: `People in ${request.team} who can use this secret will be able to read what you type. Never type your Vault password or your recovery phrase here. For a value of several lines, pick it as a file on the team's page.`,
+    yes: request.is_set ? "Change it" : "Set it",
+  };
+}
+
 /** What the Vault asks a person about their teams for an app or a program. */
 export interface TeamAccessRequestInfo {
   id: string;

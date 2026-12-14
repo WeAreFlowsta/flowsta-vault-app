@@ -7892,6 +7892,54 @@ async function runPauseLeg() {
       data: r ? await r.json().catch(() => null) : null,
     };
   };
+  // A program asks its person to supply a secret: the Vault's own field
+  // takes the value (the harness stands in for it), and the program is
+  // told only that it was set.
+  const supplied = `supplied-${crypto.randomBytes(12).toString("hex")}`;
+  const supplyAsk = { team, secret: "deploy-key", from: "the hosting page" };
+  const supplyByB = await toolAsk(b, "/team-secret/set", {
+    ...supplyAsk,
+    test_value: "not-b-s-to-set",
+  });
+  const supplyFromWeb = await toolAsk(a, "/team-secret/set", supplyAsk, {
+    origin: APP_ORIGIN,
+  });
+  const supplyNo = await toolAsk(a, "/team-secret/set", supplyAsk, {
+    deny: true,
+  });
+  const stillGone = (await secretsOn(a)).find((s) => s.name === "deploy_key");
+  record(
+    "supplying a secret: someone who may not set it is asked nothing, a web page is refused, and a no sets nothing",
+    supplyByB.status === 403 &&
+      supplyByB.data?.error === "secret_not_settable" &&
+      supplyFromWeb.status === 403 &&
+      ["not_for_web", "not_linked"].includes(supplyFromWeb.data?.error) &&
+      supplyNo.status === 403 &&
+      supplyNo.data?.error === "user_denied" &&
+      stillGone?.set === false,
+    `${supplyByB.status} ${supplyByB.data?.error} ${supplyFromWeb.status} ${supplyFromWeb.data?.error} ${supplyNo.status} ${supplyNo.data?.error} ${short(stillGone)}`,
+  );
+  const supplyYes = await toolAsk(a, "/team-secret/set", {
+    ...supplyAsk,
+    test_value: supplied,
+  });
+  const suppliedOnB = await until(async () => {
+    const one = (await secretsOn(b)).find((s) => s.name === "deploy_key");
+    return one?.set && one.here ? one : null;
+  }, 600);
+  const ranSupplied = suppliedOnB.ok ? await runOn(b, runAsk) : { status: 0 };
+  record(
+    "A supplies it for a program: the program learns only that it was set, and B's Vault runs with the new value",
+    supplyYes.status === 200 &&
+      supplyYes.data?.set === true &&
+      !JSON.stringify(supplyYes.data).includes(supplied) &&
+      suppliedOnB.ok &&
+      ranSupplied.status === 200 &&
+      ranSupplied.data?.stdout === `${supplied.length} key=[secret]\n` &&
+      !JSON.stringify(ranSupplied.data).includes(supplied),
+    `${supplyYes.status} ${short(supplyYes.data)} ${suppliedOnB.secs} s ${ranSupplied.status} ${short(ranSupplied.data)}`,
+  );
+
   const webList = await toolAsk(b, "/team-list", null, { origin: APP_ORIGIN });
   const noList = await toolAsk(b, "/team-list", null, { deny: true });
   record(

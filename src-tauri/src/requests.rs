@@ -51,6 +51,8 @@ pub enum RequestKind {
     SealAccess,
     /// A program on this computer asks to be run with one of a team's secrets.
     SecretUse,
+    /// A program on this computer asks the person to supply one of a team's secrets.
+    SecretSet,
 }
 
 impl RequestKind {
@@ -67,6 +69,7 @@ impl RequestKind {
             RequestKind::TeamAccess => "team-access-request",
             RequestKind::SealAccess => "seal-access-request",
             RequestKind::SecretUse => "secret-use-request",
+            RequestKind::SecretSet => "secret-set-request",
         }
     }
 }

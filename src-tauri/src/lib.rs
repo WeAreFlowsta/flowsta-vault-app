@@ -704,6 +704,8 @@ pub fn run() {
             commands::respond_seal_access_request,
             commands::get_pending_secret_use,
             commands::respond_secret_use_request,
+            commands::get_pending_secret_set,
+            commands::respond_secret_set_request,
             commands::respond_document_sign_request,
             commands::respond_raw_sign_request,
             commands::respond_manifest_sign_request,

@@ -3795,6 +3795,18 @@ pub(crate) async fn secret_set(state: &Arc<AppState>, team: &str, name: &str, va
     write(state, &current, &Piece::Secret(piece)).await
 }
 
+/// Whether this identity may set the secret `name` in a team: the team's
+/// title, and whether a value is set already.
+pub(crate) async fn secret_for_set(state: &Arc<AppState>, team: &str, name: &str) -> Result<(String, bool), String> {
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
+    if !crate::team_secrets::holds(&record.state, &me, &crate::team_secrets::set_power(name)) {
+        return Err("The team's agreement does not let you set this secret.".into());
+    }
+    let now = crate::agreements::now_ms();
+    let is_set = crate::team_secrets::read(&record.state, &pieces.secrets, &pieces.secrets_shared, now, &flowsta_certificates::NoRecords).iter().any(|secret| secret.name == name);
+    Ok((record.state.rules.title.clone(), is_set))
+}
+
 /// The team a caller names: by its id, or by its title when exactly one of
 /// this identity's teams has it.
 pub(crate) async fn team_named(state: &Arc<AppState>, word: &str) -> Result<String, String> {

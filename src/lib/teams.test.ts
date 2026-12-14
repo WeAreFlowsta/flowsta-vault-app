@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   teamAccessWords,
+  secretSetWords,
   keeperLine,
   keptLine,
   secretLine,
@@ -441,4 +442,19 @@ test("the teams question says who asks, for what, and what they will not see", (
   assert.equal(change.title, "Invite @kim to “Acme” as member.");
   assert.ok(change.from.includes("flowsta asks you to make this change to Acme."));
   assert.equal(change.yes, "Do it");
+});
+
+test("a program asks for a secret to be supplied: the words say who never sees it, and when a value is replaced", () => {
+  const base = { id: "r1", app_name: "flowsta", origin: null, team: "Tool Co", secret: "deploy_key" };
+  const fresh = secretSetWords(base);
+  assert.equal(fresh.title, `Supply Tool Co's secret ${secretName("deploy_key")}?`);
+  assert.ok(fresh.from.includes("flowsta is told that it was set and never sees it."));
+  assert.ok(!fresh.from.includes("takes the place"));
+  assert.equal(fresh.yes, "Set it");
+  assert.ok(fresh.warning.startsWith("People in Tool Co who can use this secret will be able to read what you type."));
+  assert.ok(fresh.warning.includes("Never type your Vault password or your recovery phrase here."));
+  const again = secretSetWords({ ...base, is_set: true });
+  assert.equal(again.title, `Change Tool Co's secret ${secretName("deploy_key")}?`);
+  assert.ok(again.from.endsWith("It takes the place of the value set now."));
+  assert.equal(again.yes, "Change it");
 });

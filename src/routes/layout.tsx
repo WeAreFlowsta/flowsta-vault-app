@@ -19,6 +19,8 @@ import { RawSignRequest } from "~/components/requests/RawSignRequest";
 import { TeamAccessRequest, type TeamAccessRequestInfo } from "~/components/requests/TeamAccessRequest";
 import { SealAccessRequest, type SealAccessRequestInfo } from "~/components/requests/SealAccessRequest";
 import { SecretUseRequest, type SecretUseRequestInfo } from "~/components/requests/SecretUseRequest";
+import { SecretSetRequest } from "~/components/requests/SecretSetRequest";
+import type { SecretSetRequestInfo } from "~/lib/teams";
 import { ReleaseManifestRequest, type ReleaseManifestSign } from "~/components/requests/ReleaseManifestRequest";
 import { MessageStack } from "~/components/shell/MessageStack";
 import type { ConnectionStatus } from "~/components/vault/StatusIndicator";
@@ -408,6 +410,7 @@ export default component$(() => {
   const pendingTeamAccess = useSignal<TeamAccessRequestInfo | null>(null);
   const pendingSealAccess = useSignal<SealAccessRequestInfo | null>(null);
   const pendingSecretUse = useSignal<SecretUseRequestInfo | null>(null);
+  const pendingSecretSet = useSignal<SecretSetRequestInfo | null>(null);
   const pendingProfileUpdate = useSignal<{
     id: string;
     origin: string | null;
@@ -504,6 +507,7 @@ export default component$(() => {
       ["team-access", track(() => pendingTeamAccess.value)],
       ["seal-access", track(() => pendingSealAccess.value)],
       ["secret-use", track(() => pendingSecretUse.value)],
+      ["secret-set", track(() => pendingSecretSet.value)],
       ["document-sign", track(() => pendingDocumentSign.value)],
     ];
     const current = activeRequest.value;
@@ -833,6 +837,11 @@ export default component$(() => {
         .then((p) => { if (p && !pendingTeamAccess.value) pendingTeamAccess.value = p; })
         .catch(() => {});
     }
+    if (s === "dashboard" && !pendingSecretSet.value) {
+      invoke<SecretSetRequestInfo | null>("get_pending_secret_set")
+        .then((p) => { if (p && !pendingSecretSet.value) pendingSecretSet.value = p; })
+        .catch(() => {});
+    }
     if (s === "dashboard" && !pendingSecretUse.value) {
       invoke<SecretUseRequestInfo | null>("get_pending_secret_use")
         .then((p) => { if (p && !pendingSecretUse.value) pendingSecretUse.value = p; })
@@ -917,6 +926,17 @@ export default component$(() => {
     });
     const unlistenSecretUse = listen<SecretUseRequestInfo>("secret-use-request", (event) => {
       pendingSecretUse.value = event.payload;
+    });
+    const unlistenSecretSet = listen<SecretSetRequestInfo>("secret-set-request", (event) => {
+      pendingSecretSet.value = event.payload;
+    });
+    // A request that ran out of time or was withdrawn takes its field down
+    // with it: what waits now is read again whenever the list changes.
+    const unlistenSecretSetGone = listen("requests-changed", () => {
+      if (!pendingSecretSet.value) return;
+      invoke<SecretSetRequestInfo | null>("get_pending_secret_set")
+        .then((p) => { if (pendingSecretSet.value && pendingSecretSet.value.id !== p?.id) pendingSecretSet.value = p ?? null; })
+        .catch(() => {});
     });
     const unlistenSealAccess = listen<SealAccessRequestInfo>("seal-access-request", (event) => {
       pendingSealAccess.value = event.payload;
@@ -1062,6 +1082,8 @@ export default component$(() => {
       unlistenTeamAccess.then((unlisten) => unlisten());
       unlistenSealAccess.then((unlisten) => unlisten());
       unlistenSecretUse.then((unlisten) => unlisten());
+      unlistenSecretSet.then((unlisten) => unlisten());
+      unlistenSecretSetGone.then((unlisten) => unlisten());
       unlistenPublished.then((unlisten) => unlisten());
       unlistenDevicesChanged.then((unlisten) => unlisten());
       unlistenActivitySynced.then((unlisten) => unlisten());
@@ -1452,6 +1474,19 @@ export default component$(() => {
     } finally {
       if (pendingSecretUse.value?.id === id) pendingSecretUse.value = null;
     }
+  });
+
+  // The value goes to the Vault with the request's id and nothing else;
+  // a value that could not be kept leaves the question up, with why.
+  const handleSecretSetResponse = $(async (id: string, value: string | null): Promise<string | null> => {
+    try {
+      await invoke("respond_secret_set_request", { value, id });
+    } catch (e) {
+      if (value !== null) return typeof e === "string" ? e : "That could not be kept. Try again.";
+      console.error("Failed to respond to secret-set request:", e);
+    }
+    if (pendingSecretSet.value?.id === id) pendingSecretSet.value = null;
+    return null;
   });
 
   const handleSealAccessResponse = $(async (approved: boolean) => {
@@ -1913,6 +1948,10 @@ export default component$(() => {
 
       {pendingSecretUse.value && activeRequest.value === "secret-use" && (
         <SecretUseRequest request={pendingSecretUse.value} onAnswer$={handleSecretUseResponse} />
+      )}
+
+      {pendingSecretSet.value && activeRequest.value === "secret-set" && (
+        <SecretSetRequest key={pendingSecretSet.value.id} request={pendingSecretSet.value} onAnswer$={handleSecretSetResponse} />
       )}
 
       {pendingSealAccess.value && activeRequest.value === "seal-access" && (

@@ -797,6 +797,15 @@ pub(crate) fn standing_wished(id: &str) -> bool {
     wishes.len() != before
 }
 
+/// What a program says about where a value comes from, as the person
+/// reads it: one line, no control characters, 200 characters at most.
+pub(crate) fn hint_line(said: &str) -> String {
+    // Control characters, and the marks that reorder or hide text on a line.
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}');
+    let line: String = said.chars().map(|c| if hidden(c) { ' ' } else { c }).collect();
+    line.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()
+}
+
 /// What runs without asking in a team now, for its page.
 #[tauri::command]
 pub(crate) fn team_secret_standing(team: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Vec<Standing> {
@@ -862,6 +871,14 @@ impl Standings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_a_program_says_about_a_secret_is_one_plain_line() {
+        assert_eq!(hint_line("  the hosting page,\n under  API keys\u{7}\t"), "the hosting page, under API keys");
+        assert_eq!(hint_line(&"x".repeat(500)).chars().count(), 200);
+        assert_eq!(hint_line("\u{1b}[31m"), "[31m");
+        assert_eq!(hint_line("your \u{202E}drowssap\u{202C} here\u{200B}"), "your drowssap here");
+    }
+
     use super::*;
 
     #[test]

@@ -4973,6 +4973,10 @@ pub fn answer_request(id: String, approved: bool, app: tauri::AppHandle, state: 
         .status(&id, crate::devices::now_ms())
         .map(|v| v.kind)
         .ok_or_else(|| "This request is no longer waiting".to_string())?;
+    // A yes to this kind is a value typed in its own dialog, nothing less.
+    if approved && kind == crate::requests::RequestKind::SecretSet {
+        return Err("Supply the value in the request's own window.".to_string());
+    }
     answer_shown(&app, &state, kind, Some(id), approved)
         .map(|_| ())
         .ok_or_else(|| "This request is no longer waiting".to_string())
@@ -5074,6 +5078,56 @@ pub fn respond_secret_use_request(approved: bool, id: Option<String>, for_an_hou
     answer_shown(&app, &state, crate::requests::RequestKind::SecretUse, id, approved)
         .map(|_| ())
         .ok_or_else(|| "No pending request to use a secret".to_string())
+}
+
+/// The waiting request to supply one of a team's secrets, if any.
+#[tauri::command]
+pub fn get_pending_secret_set(state: State<'_, Arc<AppState>>) -> Option<serde_json::Value> {
+    request_waiting(&state, crate::requests::RequestKind::SecretSet)
+}
+
+/// Answers a request to supply one of a team's secrets: with the value
+/// the person typed, kept before the program is told; or with none, a no.
+/// Which team and which secret come from the request, never from the page.
+#[tauri::command]
+pub async fn respond_secret_set_request(value: Option<String>, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let kind = crate::requests::RequestKind::SecretSet;
+    let gone = || "That request is no longer waiting.".to_string();
+    let shown = id.or_else(|| state.requests.head_of(kind, crate::devices::now_ms()).map(|v| v.id)).ok_or_else(gone)?;
+    let Some(value) = value else {
+        return answer_shown(&app, &state, kind, Some(shown), false).map(|_| ()).ok_or_else(gone);
+    };
+    let mut bytes = value.into_bytes();
+    let kept = async {
+        if bytes.is_empty() {
+            return Err("There is nothing in that to keep.".to_string());
+        }
+        if bytes.len() > crate::team_secrets::VALUE_MAX {
+            return Err("That is too large to be a secret here.".to_string());
+        }
+        // Which identity was asked, and for which team and secret: as the
+        // route wrote them on the request, never as a page says.
+        let view = state.requests.status(&shown, crate::devices::now_ms()).filter(|v| v.kind == kind && v.state == crate::requests::RequestState::Waiting).ok_or_else(gone)?;
+        let asked = |key: &str| view.summary.get(key).and_then(serde_json::Value::as_str).filter(|said| !said.is_empty()).map(str::to_string);
+        let (identity, team, secret) = (asked("identity").ok_or_else(gone)?, asked("team_id").ok_or_else(gone)?, asked("secret").ok_or_else(gone)?);
+        if crate::agreements::me(state.inner()).as_deref() != Some(identity.as_str()) {
+            return Err("This was asked of another identity. Switch to it, or say not now.".to_string());
+        }
+        crate::team_home::secret_set(state.inner(), &team, &secret, Some(&bytes)).await
+    }
+    .await;
+    bytes.iter_mut().for_each(|byte| *byte = 0);
+    kept?;
+    // Kept: the person is told so whatever became of the program that
+    // asked (it may have stopped waiting while the value was written).
+    {
+        use tauri::Emitter;
+        let _ = app.emit("agreements-changed", serde_json::json!({}));
+    }
+    if answer_shown(&app, &state, kind, Some(shown), true).is_none() {
+        log::info!("[team secrets] a secret was supplied after the program that asked stopped waiting");
+    }
+    Ok(())
 }
 
 /// Respond to a pending link-identity request (approve or deny).

@@ -2632,6 +2632,8 @@ fn a_minute_for(action: &str) -> Option<usize> {
         "seal_check" => Some(120),
         // A person approves a run, or a yes stands for it: neither needs more.
         "team_secret_run" => Some(60),
+        // A question to the person each time.
+        "team_secret_set" => Some(6),
         "teams" | "team_check" | "team_space" | "team_list" => Some(600),
         // Each one is a question to the person.
         "team_change" => Some(30),
@@ -3163,6 +3165,89 @@ async fn seal_check_handler(State(state): State<Arc<IpcState>>, headers: HeaderM
         Ok(Ok(checked)) => axum::response::IntoResponse::into_response(Json(checked)),
         Ok(Err(why)) => agreements_error(StatusCode::BAD_REQUEST, "invalid_seal", &why),
         Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+}
+
+/// POST /team-secret/set `{ team, secret, from? }`: a program on this
+/// computer (an AI working for the person, a setup script) asks the person
+/// to supply the value of one of a team's secrets. The Vault opens its own
+/// field; the value goes from that field into the team's home and nowhere
+/// else. The program learns that it was set: `{ set: true, team, secret }`.
+/// `from` is the program's one line about where the value is found, shown
+/// as the program's words. Someone the agreement does not let set the
+/// secret is asked nothing.
+async fn team_secret_set_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<serde_json::Value>) -> axum::response::Response {
+    let (client_id, app_name) = match agreements_caller(&state, &headers, "team_secret_set") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let origin = extract_origin(&headers);
+    if from_a_page(origin.as_deref()) {
+        return agreements_error(StatusCode::FORBIDDEN, "not_for_web", "Only a program on this computer can ask for a team's secret to be supplied.");
+    }
+    let text = |key: &str| req.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+    let (team, secret) = (text("team"), text("secret").replace('-', "_"));
+    if team.is_empty() || team.len() > 200 || !crate::team_secrets::name_ok(&secret) {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Name the team and the secret.");
+    }
+    let hint = crate::team_secrets::hint_line(&text("from"));
+    let team = match crate::team_home::team_named(&state.app_state, &team).await {
+        Ok(team) => team,
+        Err(why) => return agreements_error(StatusCode::FORBIDDEN, "secret_not_settable", &why),
+    };
+    // What the agreement says first: someone who may not set it is not asked anything.
+    let (title, is_set) = match crate::team_home::secret_for_set(&state.app_state, &team, &secret).await {
+        Ok(found) => found,
+        Err(why) => return agreements_error(StatusCode::FORBIDDEN, "secret_not_settable", &why),
+    };
+    let me = crate::agreements::me(&state.app_state).unwrap_or_default();
+    if me.is_empty() {
+        return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", "Unlock your Vault first.");
+    }
+    // The window names the team by its title: where two of this person's
+    // teams carry it, nothing typed there could be known to go to the right one.
+    let same_title = crate::team_home::teams_out(&state.app_state).await.map(|teams| teams.iter().filter(|one| one.in_team && !one.ended && one.title.trim().to_lowercase() == title.trim().to_lowercase()).count()).unwrap_or(2);
+    if same_title != 1 {
+        return agreements_error(StatusCode::CONFLICT, "team_title_shared", "More than one of this person's teams has that name. They set this secret on the team's own page.");
+    }
+    let answer = || axum::response::IntoResponse::into_response(Json(serde_json::json!({ "set": true, "team": title, "secret": secret })));
+    if auto_approve_enabled() && !test_dialog_requested(&headers) {
+        // The test harness (debug builds only) supplies the value itself.
+        if test_deny_requested(&headers) {
+            return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not supply the secret.");
+        }
+        let value = text("test_value");
+        if value.is_empty() {
+            return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "No value to keep.");
+        }
+        return match crate::team_home::secret_set(&state.app_state, &team, &secret, Some(value.as_bytes())).await {
+            Ok(()) => {
+                let _ = state.app_handle.emit("agreements-changed", serde_json::json!({}));
+                answer()
+            }
+            Err(why) => agreements_error(StatusCode::FORBIDDEN, "secret_not_settable", &why),
+        };
+    }
+    let prior = raise_window(&state.app_handle);
+    // The request itself says who was asked and for what: the dialog's
+    // command reads it from there. One question per program, team and
+    // secret waits at a time; asking again joins it.
+    let payload = serde_json::json!({ "app_name": app_name, "origin": origin, "team": title, "secret": secret, "from": hint, "is_set": is_set, "identity": me, "team_id": team });
+    let pushed = ask_person(&state, RequestKind::SecretSet, &app_name, &origin, payload, Some(format!("secret-set {client_id} {team} {secret}")));
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(300), pushed.answer).await;
+    restore_window(&state.app_handle, prior);
+    match answered {
+        // The value was kept before the yes: the dialog's own command did it.
+        Ok(Ok(true)) => {
+            let _ = state.app_handle.emit("agreements-changed", serde_json::json!({}));
+            answer()
+        }
+        Ok(Ok(false)) => agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not supply the secret."),
+        Ok(Err(_)) => agreements_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Approval channel closed unexpectedly."),
+        Err(_) => {
+            show_next(&state, RequestKind::SecretSet);
+            agreements_error(StatusCode::REQUEST_TIMEOUT, "timeout", "User did not respond within five minutes.")
+        }
     }
 }
 
@@ -7588,7 +7673,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/seal", "/seal-check", "/team-secret/run", "/team-list", "/team-change",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/seal", "/seal-check", "/team-secret/run", "/team-secret/set", "/team-list", "/team-change",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -8239,6 +8324,7 @@ pub async fn start_ipc_server(
         .route("/seal", post(seal_handler))
         .route("/seal-check", post(seal_check_handler))
         .route("/team-secret/run", post(team_secret_run_handler))
+        .route("/team-secret/set", post(team_secret_set_handler))
         .route("/agreements/propose", post(agreement_propose_handler))
         .route("/agreements/status", get(agreement_status_handler))
         .route("/agreements/export", get(agreement_export_handler))
