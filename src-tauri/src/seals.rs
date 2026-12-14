@@ -343,6 +343,9 @@ pub(crate) async fn seal_at_once(state: &Arc<AppState>, kind: &str, about: &str,
 /// One round: queue what has come into force, and write the day's seal when
 /// it is due. True when something changed.
 pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {
+    // One round at a time: two at once would each write a public record.
+    static ROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ROUND.lock().await;
     let Some(me) = agreements::me(state) else { return Ok(false) };
     let now = agreements::now_ms();
     let mut pending = records::<Pending>(state, PENDING_TYPE).await?;
@@ -358,7 +361,8 @@ pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {
         pending.push((p, String::new()));
         changed = true;
     }
-    let waiting: Vec<Pending> = pending.iter().map(|(p, _)| p.clone()).collect();
+    // Something sealed whose waiting record outlived a round cut short is not sealed again.
+    let waiting: Vec<Pending> = pending.iter().map(|(p, _)| p.clone()).filter(|p| !done.iter().any(|(thing, _)| thing.sealed == p.sealed)).collect();
     if !batch_due(&waiting, now) {
         return Ok(changed);
     }
@@ -380,12 +384,201 @@ pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {
     // The waiting records go last: a round cut short leaves both, and the
     // next one finds the thing already sealed.
     for (p, action_hash) in records::<Pending>(state, PENDING_TYPE).await? {
-        if waiting.iter().any(|w| w.sealed == p.sealed) {
+        if waiting.iter().any(|w| w.sealed == p.sealed) || done.iter().any(|(thing, _)| thing.sealed == p.sealed) {
             crate::sealed::sealed_delete_inner(state, &action_hash).await?;
         }
     }
     Ok(true)
 }
+
+// ── Seals a connected app asks for ──────────────────────────────────────
+
+/// An app has this many things sealed or waiting in any one day at most.
+pub(crate) const APP_A_DAY_MAX: usize = 200;
+/// An app's "now" writes a public record this often at most; asked again
+/// sooner, the thing waits for the next record.
+const APP_AT_ONCE_EVERY_MS: u64 = 10 * 60 * 1000;
+/// And this many times in any one day at most: each public record shows
+/// when the person's Vault was open.
+const APP_AT_ONCE_A_DAY: usize = 4;
+
+/// What is sealed when a connected app asks: the app's own 32 bytes bound
+/// to the app that asked, so no app has the person seal something that
+/// reads as another app's, or as an agreement's signature.
+pub(crate) fn sealed_for_app(client_id: &str, hash: &[u8; 32]) -> [u8; 32] {
+    use sha2::Digest;
+    let mut h = Sha256::new();
+    h.update(b"flowsta-app-seal:v1:");
+    h.update(client_id.as_bytes());
+    h.update([0u8]);
+    h.update(hash);
+    h.finalize().into()
+}
+
+fn app_about(client_id: &str, hash: &[u8; 32]) -> String {
+    format!("{client_id}:{}", hex::encode(hash))
+}
+
+fn of_app(kind: &str, about: &str, client_id: &str) -> bool {
+    kind == "app" && about.rsplit_once(':').is_some_and(|(app, _)| app == client_id)
+}
+
+/// What happens when an app asks for a seal.
+#[derive(Debug, PartialEq)]
+pub(crate) enum AppStep {
+    /// Sealed already: here it is.
+    Sealed(SealedThing),
+    /// Waiting already, as it stands.
+    Waiting(Pending),
+    /// To be written down as waiting (new, or now wanted at once).
+    Queue(Pending),
+    /// The app has had too many things sealed today.
+    Full,
+}
+
+/// Decides one ask from what this identity holds. Asking again for the
+/// same thing changes nothing; "now" is honored when the app's last
+/// record is old enough.
+pub(crate) fn app_step(pending: &[Pending], done: &[SealedThing], client_id: &str, hash: &[u8; 32], now: u64, at_once: bool) -> AppStep {
+    let sealed = hex::encode(sealed_for_app(client_id, hash));
+    if let Some(thing) = done.iter().find(|thing| thing.sealed == sealed) {
+        return AppStep::Sealed(thing.clone());
+    }
+    let mine_since = |ms: u64| done.iter().filter(move |thing| of_app(&thing.kind, &thing.about, client_id) && now.saturating_sub(thing.sealed_at) < ms);
+    let lately = mine_since(APP_AT_ONCE_EVERY_MS).next().is_some();
+    let mut records_today: Vec<&str> = mine_since(BATCH_AFTER_MS).map(|thing| thing.record.as_str()).collect();
+    records_today.sort_unstable();
+    records_today.dedup();
+    let at_once = at_once && !lately && records_today.len() < APP_AT_ONCE_A_DAY;
+    if let Some(waiting) = pending.iter().find(|p| p.sealed == sealed) {
+        if at_once && !waiting.at_once {
+            return AppStep::Queue(Pending { at_once: true, ..waiting.clone() });
+        }
+        return AppStep::Waiting(waiting.clone());
+    }
+    if pending.iter().filter(|p| of_app(&p.kind, &p.about, client_id)).count() + mine_since(BATCH_AFTER_MS).count() >= APP_A_DAY_MAX {
+        return AppStep::Full;
+    }
+    AppStep::Queue(Pending { sealed, kind: "app".into(), about: app_about(client_id, hash), asked_at: now, at_once })
+}
+
+/// Where an app's seal stands, as the app is told.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct AppSeal {
+    /// "waiting" (for the next public record) or "sealed".
+    pub state: &'static str,
+    /// The 32 bytes the app asked about, in hex.
+    pub hash: String,
+    /// When it was asked for, or the time the public record states (unix ms).
+    pub at: u64,
+    /// Once sealed: everything another person's Vault needs to check it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seal: Option<Value>,
+}
+
+/// The seal as it is handed around: any Vault checks it with `check_app_seal`.
+pub(crate) fn app_seal_file(client_id: &str, hash: &[u8; 32], signer: &str, thing: &SealedThing) -> Value {
+    serde_json::json!({ "v": 1, "app": client_id, "hash": hex::encode(hash), "signer": signer, "root": thing.root, "sealed_at": thing.sealed_at, "record": thing.record, "proof": thing.proof })
+}
+
+/// A connected app asks that 32 bytes be sealed. `None` when the app has
+/// too many things waiting.
+pub(crate) async fn ask_for_app(state: &Arc<AppState>, client_id: &str, hash: &[u8; 32], at_once: bool) -> Result<Option<AppSeal>, String> {
+    // One ask at a time: what is decided here is written before the next reads.
+    static ASK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ASK.lock().await;
+    let me = agreements::me(state).ok_or("locked")?;
+    let now = agreements::now_ms();
+    let things = |rows: Vec<(SealedThing, String)>| rows.into_iter().map(|(thing, _)| thing).collect::<Vec<_>>();
+    let pending: Vec<Pending> = records::<Pending>(state, PENDING_TYPE).await?.into_iter().map(|(p, _)| p).collect();
+    let done = things(records::<SealedThing>(state, SEAL_TYPE).await?);
+    let sealed_out = |thing: &SealedThing| AppSeal { state: "sealed", hash: hex::encode(hash), at: thing.sealed_at, seal: Some(app_seal_file(client_id, hash, &me, thing)) };
+    let waiting_out = |p: &Pending| AppSeal { state: "waiting", hash: hex::encode(hash), at: p.asked_at, seal: None };
+    match app_step(&pending, &done, client_id, hash, now, at_once) {
+        AppStep::Full => Ok(None),
+        AppStep::Sealed(thing) => Ok(Some(sealed_out(&thing))),
+        AppStep::Waiting(p) => Ok(Some(waiting_out(&p))),
+        AppStep::Queue(p) => {
+            store(state, PENDING_TYPE, format!("seal-pending:{}", p.sealed), &p).await?;
+            if p.at_once {
+                // A record that cannot be written now leaves the thing waiting.
+                if let Err(why) = round(state).await {
+                    log::info!("[seals] an app's seal waits: {}", why);
+                }
+                if let Some(thing) = things(records::<SealedThing>(state, SEAL_TYPE).await?).into_iter().find(|thing| thing.sealed == p.sealed) {
+                    return Ok(Some(sealed_out(&thing)));
+                }
+            }
+            Ok(Some(waiting_out(&p)))
+        }
+    }
+}
+
+/// What a seal an app was handed claims: the app, its 32 bytes, and the
+/// root its proof leads to. Refused when the proof does not lead to the
+/// root the seal names.
+pub(crate) fn app_seal_claim(seal: &Value) -> Result<(String, [u8; 32], [u8; 32], String), String> {
+    let text = |key: &str| seal.get(key).and_then(Value::as_str).filter(|v| v.len() <= 256).ok_or(format!("the seal has no {key}"));
+    let bytes = |key: &str| -> Result<[u8; 32], String> { hex::decode(text(key)?).ok().and_then(|b| <[u8; 32]>::try_from(b).ok()).ok_or(format!("the seal's {key} is not 32 bytes")) };
+    if seal.get("v").and_then(Value::as_u64) != Some(1) {
+        return Err("not a seal this Vault reads".into());
+    }
+    let (app, hash, root) = (text("app")?.to_string(), bytes("hash")?, bytes("root")?);
+    let proof = format::SealProof::from_value(seal.get("proof").ok_or("the seal has no proof")?)?;
+    if proof.root(&sealed_for_app(&app, &hash)) != root {
+        return Err("the proof does not lead to the seal's record".into());
+    }
+    Ok((app, hash, root, text("signer")?.to_string()))
+}
+
+/// One identity that sealed the thing, and when its public record says.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SealedBy {
+    pub did: String,
+    pub sealed_at: u64,
+}
+
+/// A checked seal: what it is of, and who the public record says sealed it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct AppSealChecked {
+    pub app: String,
+    pub hash: String,
+    /// The identity the seal names, when a public record of theirs bears
+    /// it out: empty otherwise. The time is the one the record states,
+    /// set by the sealer's own device.
+    pub sealed_by: Vec<SealedBy>,
+}
+
+/// What a set of public records says of the identity a seal names: each
+/// record checked (its signature, and its device's certificate), the
+/// earliest that holds. A root is public, so anyone can write a record of
+/// it: only the named identity, who made the proof, is answered about.
+pub(crate) fn sealers(root: &[u8; 32], signer: &str, on_record: &[format::PublicSeal]) -> Vec<SealedBy> {
+    let mut out: Vec<SealedBy> = Vec::new();
+    for seal in on_record.iter().filter(|seal| seal.root == *root && format::check_seal(seal, &flowsta_certificates::NoRecords).is_ok()) {
+        let did = crate::names::did_of(&seal.identity);
+        if agreements::written_one_way(&did) != agreements::written_one_way(signer) {
+            continue;
+        }
+        match out.iter_mut().find(|by| by.did == did) {
+            Some(by) => by.sealed_at = by.sealed_at.min(seal.sealed_at),
+            None => out.push(SealedBy { did, sealed_at: seal.sealed_at }),
+        }
+    }
+    out.sort_by(|a, b| a.sealed_at.cmp(&b.sealed_at).then(a.did.cmp(&b.did)));
+    out
+}
+
+/// Checks a seal an app was handed against the public record. A network read.
+pub(crate) async fn check_app_seal(state: &Arc<AppState>, seal: &Value) -> Result<Result<AppSealChecked, String>, String> {
+    let (app, hash, root, signer) = match app_seal_claim(seal) {
+        Ok(claim) => claim,
+        Err(why) => return Ok(Err(why)),
+    };
+    let found = tokio::time::timeout(std::time::Duration::from_secs(20), on_record(state, &root)).await.map_err(|_| "The public record could not be read in time.".to_string())??;
+    Ok(Ok(AppSealChecked { app, hash: hex::encode(hash), sealed_by: sealers(&root, &signer, &found) }))
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -457,5 +650,101 @@ mod tests {
         assert_eq!(one[0].1.root(&[5; 32]), alone);
         assert!(build_batch(&[], &key).is_none());
         assert!(build_batch(&[Pending { sealed: "not hex".into(), ..pending(1, 1) }], &key).is_none());
+    }
+
+    fn thing(client: &str, hash: [u8; 32], sealed_at: u64) -> SealedThing {
+        SealedThing { sealed: hex::encode(sealed_for_app(client, &hash)), kind: "app".into(), about: app_about(client, &hash), root: hex::encode([1; 32]), sealed_at, proof: Value::Null, record: "r".into() }
+    }
+
+    #[test]
+    fn an_app_seals_its_own_things_and_nothing_that_reads_as_anothers() {
+        assert_ne!(sealed_for_app("flowsta_app_a", &[5; 32]), sealed_for_app("flowsta_app_b", &[5; 32]));
+        assert_ne!(sealed_for_app("flowsta_app_a", &[5; 32]), [5; 32], "never the app's bytes as they came");
+        // Pinned: a change here would orphan every seal an app was given.
+        assert_eq!(sealed_for_app("flowsta_app_a", &[5; 32]), {
+            use sha2::Digest;
+            let mut h = Sha256::new();
+            h.update(b"flowsta-app-seal:v1:flowsta_app_a\0");
+            h.update([5u8; 32]);
+            <[u8; 32]>::from(h.finalize())
+        });
+        assert!(of_app("app", "flowsta_app_a:00", "flowsta_app_a"));
+        assert!(!of_app("app", "flowsta_app_ab:00", "flowsta_app_a"), "a longer id is another app");
+        assert!(!of_app("app", "flowsta_app_a:b:00", "flowsta_app_a"), "so is one that goes on after a colon");
+        assert!(!of_app("agreement", "flowsta_app_a:00", "flowsta_app_a"));
+    }
+
+    #[test]
+    fn an_app_asking_for_a_seal_queues_it_once_and_now_is_held_to_a_pace() {
+        let (app, now) = ("flowsta_app_a", 1_000_000_000);
+        // New: queued, for the day's record or at once as asked.
+        let AppStep::Queue(first) = app_step(&[], &[], app, &[5; 32], now, false) else { panic!("queued") };
+        assert_eq!((first.kind.as_str(), first.at_once, first.asked_at), ("app", false, now));
+        assert_eq!(first.about, format!("{app}:{}", hex::encode([5; 32])));
+        // Asked again: nothing changes; asked again with "now": it is raised.
+        assert_eq!(app_step(&[first.clone()], &[], app, &[5; 32], now + 5, false), AppStep::Waiting(first.clone()));
+        let AppStep::Queue(raised) = app_step(&[first.clone()], &[], app, &[5; 32], now + 5, true) else { panic!("raised") };
+        assert!(raised.at_once && raised.asked_at == now);
+        assert_eq!(app_step(&[raised.clone()], &[], app, &[5; 32], now + 6, true), AppStep::Waiting(raised));
+        // Sealed: handed back, whatever else is asked.
+        let sealed = thing(app, [5; 32], now + 10);
+        assert_eq!(app_step(&[], &[sealed.clone()], app, &[5; 32], now + 20, true), AppStep::Sealed(sealed.clone()));
+        // "Now" straight after the app's last record waits; later it does not; another app's pace is its own.
+        let AppStep::Queue(soon) = app_step(&[], &[sealed.clone()], app, &[6; 32], now + 20, true) else { panic!("queued") };
+        assert!(!soon.at_once);
+        let AppStep::Queue(later) = app_step(&[], &[sealed.clone()], app, &[6; 32], now + 10 + APP_AT_ONCE_EVERY_MS, true) else { panic!("queued") };
+        assert!(later.at_once);
+        let AppStep::Queue(other) = app_step(&[], &[sealed], "flowsta_app_b", &[6; 32], now + 20, true) else { panic!("queued") };
+        assert!(other.at_once);
+        // "Now" a few times a day at most: after that the day's record carries it.
+        let day: Vec<SealedThing> = (0..APP_AT_ONCE_A_DAY as u64).map(|n| SealedThing { record: format!("r{n}"), ..thing(app, [20 + n as u8; 32], now - 3_600_000 * (n + 1)) }).collect();
+        let AppStep::Queue(capped) = app_step(&[], &day, app, &[6; 32], now, true) else { panic!("queued") };
+        assert!(!capped.at_once);
+        let AppStep::Queue(next_day) = app_step(&[], &day, app, &[6; 32], now + BATCH_AFTER_MS, true) else { panic!("queued") };
+        assert!(next_day.at_once);
+        // An app with too much sealed or waiting in a day is told so; others are not held up by it.
+        let half: Vec<SealedThing> = (0..APP_A_DAY_MAX as u64 / 2).map(|n| SealedThing { sealed: format!("s{n}"), ..thing(app, [9; 32], now - 1000) }).collect();
+        let rest: Vec<Pending> = (0..APP_A_DAY_MAX / 2).map(|n| Pending { sealed: format!("{n:064x}"), kind: "app".into(), about: format!("{app}:{n:064x}"), asked_at: now, at_once: false }).collect();
+        assert_eq!(app_step(&rest, &half, app, &[5; 32], now, false), AppStep::Full);
+        assert!(matches!(app_step(&rest, &half, app, &[5; 32], now + BATCH_AFTER_MS, false), AppStep::Queue(_)), "yesterday's do not count");
+        let many: Vec<Pending> = (0..APP_A_DAY_MAX).map(|n| Pending { sealed: format!("{n:064x}"), kind: "app".into(), about: format!("{app}:{n:064x}"), asked_at: now, at_once: false }).collect();
+        assert_eq!(app_step(&many, &[], app, &[5; 32], now, false), AppStep::Full);
+        assert!(matches!(app_step(&many, &[], "flowsta_app_b", &[5; 32], now, false), AppStep::Queue(_)));
+    }
+
+    #[test]
+    fn a_seal_an_app_hands_over_is_checked_against_the_public_record() {
+        let (app, hash, key) = ("flowsta_app_a", [5u8; 32], seal_key(&[7; 32]));
+        let AppStep::Queue(mine) = app_step(&[], &[], app, &hash, 1000, true) else { panic!("queued") };
+        let (root, proofs) = build_batch(&[pending(1, 10), mine.clone(), pending(2, 30)], &key).unwrap();
+        let proof = proofs.iter().find(|(p, _)| p.sealed == mine.sealed).unwrap().1.clone();
+        let kept = SealedThing { sealed: mine.sealed.clone(), kind: mine.kind.clone(), about: mine.about.clone(), root: hex::encode(root), sealed_at: 2000, proof: proof.to_value(), record: "aa".into() };
+        let file = app_seal_file(app, &hash, "did:flowsta:me", &kept);
+        assert_eq!(app_seal_claim(&file).unwrap(), (app.to_string(), hash, root, "did:flowsta:me".to_string()));
+        // Through JSON, as an app carries it.
+        let carried: Value = serde_json::from_str(&file.to_string()).unwrap();
+        assert_eq!(app_seal_claim(&carried).unwrap().2, root);
+        // Said to be another app's, or of other bytes, or on another record: refused.
+        for (key, value) in [("app", serde_json::json!("flowsta_app_b")), ("hash", serde_json::json!(hex::encode([6u8; 32]))), ("root", serde_json::json!(hex::encode([9u8; 32]))), ("v", serde_json::json!(2))] {
+            let mut forged = file.clone();
+            forged[key] = value;
+            assert!(app_seal_claim(&forged).is_err(), "{key}");
+        }
+        assert!(app_seal_claim(&serde_json::json!({})).is_err());
+
+        // The public record: signed by the identity itself, it counts; a
+        // record another key signed in its name does not; another root is not this.
+        let identity_key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let identity = identity_key.verifying_key().to_bytes();
+        let signed = |root: [u8; 32], at: u64, by: &ed25519_dalek::SigningKey| format::PublicSeal { root, identity, sealed_at: at, writer: identity, signature: ed25519_dalek::Signer::sign(by, format::seal_statement(&root, &identity, at).as_bytes()).to_bytes().to_vec(), certificate: None };
+        let forger = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        let me = crate::names::did_of(&identity);
+        // Someone else's true record of the same root (a root is public) says nothing of who made the proof.
+        let other = forger.verifying_key().to_bytes();
+        let copied = format::PublicSeal { root, identity: other, sealed_at: 10, writer: other, signature: ed25519_dalek::Signer::sign(&forger, format::seal_statement(&root, &other, 10).as_bytes()).to_bytes().to_vec(), certificate: None };
+        let found = sealers(&root, &me, &[signed(root, 3000, &identity_key), signed(root, 2500, &identity_key), signed(root, 100, &forger), signed([4; 32], 50, &identity_key), copied.clone()]);
+        assert_eq!(found, vec![SealedBy { did: me.clone(), sealed_at: 2500 }]);
+        assert!(sealers(&root, &me, &[copied]).is_empty());
+        assert!(sealers(&root, &me, &[]).is_empty());
     }
 }

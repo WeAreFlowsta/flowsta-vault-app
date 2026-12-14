@@ -17,6 +17,7 @@ import { NodeManifestRequest } from "~/components/requests/NodeManifestRequest";
 import { ProfileUpdateRequest } from "~/components/requests/ProfileUpdateRequest";
 import { RawSignRequest } from "~/components/requests/RawSignRequest";
 import { TeamAccessRequest, type TeamAccessRequestInfo } from "~/components/requests/TeamAccessRequest";
+import { SealAccessRequest, type SealAccessRequestInfo } from "~/components/requests/SealAccessRequest";
 import { ReleaseManifestRequest, type ReleaseManifestSign } from "~/components/requests/ReleaseManifestRequest";
 import { MessageStack } from "~/components/shell/MessageStack";
 import type { ConnectionStatus } from "~/components/vault/StatusIndicator";
@@ -404,6 +405,7 @@ export default component$(() => {
 
   // Profile-update approval (dashboard delegating a profile write here)
   const pendingTeamAccess = useSignal<TeamAccessRequestInfo | null>(null);
+  const pendingSealAccess = useSignal<SealAccessRequestInfo | null>(null);
   const pendingProfileUpdate = useSignal<{
     id: string;
     origin: string | null;
@@ -498,6 +500,7 @@ export default component$(() => {
       ["cell-op", track(() => pendingCellOp.value)],
       ["profile", track(() => pendingProfileUpdate.value)],
       ["team-access", track(() => pendingTeamAccess.value)],
+      ["seal-access", track(() => pendingSealAccess.value)],
       ["document-sign", track(() => pendingDocumentSign.value)],
     ];
     const current = activeRequest.value;
@@ -827,6 +830,11 @@ export default component$(() => {
         .then((p) => { if (p && !pendingTeamAccess.value) pendingTeamAccess.value = p; })
         .catch(() => {});
     }
+    if (s === "dashboard" && !pendingSealAccess.value) {
+      invoke<SealAccessRequestInfo | null>("get_pending_seal_access")
+        .then((p) => { if (p && !pendingSealAccess.value) pendingSealAccess.value = p; })
+        .catch(() => {});
+    }
     if (s === "dashboard" && !pendingLinkIdentity.value) {
       invoke<Record<string, unknown> | null>("get_pending_link_identity")
         .then((p) => { if (p && !pendingLinkIdentity.value) pendingLinkIdentity.value = p as unknown as NonNullable<typeof pendingLinkIdentity.value>; })
@@ -898,6 +906,9 @@ export default component$(() => {
     });
     const unlistenTeamAccess = listen<TeamAccessRequestInfo>("team-access-request", (event) => {
       pendingTeamAccess.value = event.payload;
+    });
+    const unlistenSealAccess = listen<SealAccessRequestInfo>("seal-access-request", (event) => {
+      pendingSealAccess.value = event.payload;
     });
     // A signature published through the localhost bridge (web-delegated
     // signing) - refresh the signatures view so it appears immediately.
@@ -1038,6 +1049,7 @@ export default component$(() => {
       unlistenPromise.then((unlisten) => unlisten());
       unlistenProfile.then((unlisten) => unlisten());
       unlistenTeamAccess.then((unlisten) => unlisten());
+      unlistenSealAccess.then((unlisten) => unlisten());
       unlistenPublished.then((unlisten) => unlisten());
       unlistenDevicesChanged.then((unlisten) => unlisten());
       unlistenActivitySynced.then((unlisten) => unlisten());
@@ -1416,6 +1428,17 @@ export default component$(() => {
       console.error("Failed to respond to team-access request:", e);
     } finally {
       if (pendingTeamAccess.value?.id === id) pendingTeamAccess.value = null;
+    }
+  });
+
+  const handleSealAccessResponse = $(async (approved: boolean) => {
+    const id = pendingSealAccess.value?.id;
+    try {
+      await invoke("respond_seal_access_request", { approved, id });
+    } catch (e) {
+      console.error("Failed to respond to seal-access request:", e);
+    } finally {
+      if (pendingSealAccess.value?.id === id) pendingSealAccess.value = null;
     }
   });
 
@@ -1863,6 +1886,10 @@ export default component$(() => {
 
       {pendingTeamAccess.value && activeRequest.value === "team-access" && (
         <TeamAccessRequest request={pendingTeamAccess.value} onAnswer$={handleTeamAccessResponse} />
+      )}
+
+      {pendingSealAccess.value && activeRequest.value === "seal-access" && (
+        <SealAccessRequest request={pendingSealAccess.value} onAnswer$={handleSealAccessResponse} />
       )}
 
       {pendingProfileUpdate.value && activeRequest.value === "profile" && (

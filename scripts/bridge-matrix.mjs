@@ -7201,6 +7201,110 @@ async function runPauseLeg() {
     elsewhere.status === 404 && elsewhere.data?.error === "no_such_team",
     `${elsewhere.status} ${elsewhere.data?.error}`,
   );
+  // The app asks A's Vault for a public date on 32 bytes of its own; B's
+  // Vault, which was handed the seal, checks it against the public record.
+  const sealOn = async (port, route, body, deny) => {
+    const r = await fetch(`http://127.0.0.1:${port}/${route}`, {
+      method: "POST",
+      headers: {
+        origin: APP_ORIGIN,
+        "content-type": "application/json",
+        ...(deny ? { "x-flowsta-test-deny": "1" } : {}),
+      },
+      body: JSON.stringify(body),
+    }).catch(() => null);
+    return {
+      status: r?.status ?? 0,
+      data: r ? await r.json().catch(() => null) : null,
+    };
+  };
+  const dated = crypto.randomBytes(32).toString("hex");
+  const sealNo = await sealOn(a, "seal", { hash: dated, now: true }, true);
+  record(
+    "the app asks A's Vault to seal something and A says no: nothing is sealed",
+    sealNo.status === 403 && sealNo.data?.error === "user_denied",
+    `${sealNo.status} ${short(sealNo.data)}`,
+  );
+  const notBytes = await sealOn(a, "seal", { hash: "abc" });
+  record(
+    "anything but 32 bytes is refused",
+    notBytes.status === 400 && notBytes.data?.error === "invalid_request",
+    `${notBytes.status} ${notBytes.data?.error}`,
+  );
+  const sealT0 = Date.now();
+  let sealed = await sealOn(a, "seal", { hash: dated, now: true });
+  const firstState = `${sealed.status} ${sealed.data?.state}`;
+  while (
+    sealed.status === 200 &&
+    sealed.data?.state !== "sealed" &&
+    Date.now() - sealT0 < 180000
+  ) {
+    await new Promise((r) => setTimeout(r, 5000));
+    await ag(a, { do: "round" });
+    sealed = await sealOn(a, "seal", { hash: dated });
+  }
+  const seal = sealed.data?.seal;
+  record(
+    "A says yes: the app's bytes are sealed on A's public record, and the app is handed the seal",
+    sealed.status === 200 &&
+      sealed.data?.state === "sealed" &&
+      seal?.app === clientId &&
+      seal?.hash === dated &&
+      seal?.signer === A.did &&
+      /^[0-9a-f]{64}$/.test(seal?.root || ""),
+    `first ${firstState}, ${Math.round((Date.now() - sealT0) / 1000)} s, ${short(sealed.data)}`,
+  );
+  const sealAgain = await sealOn(a, "seal", { hash: dated, now: true });
+  record(
+    "asked again, the same seal comes back: nothing is sealed twice",
+    sealAgain.status === 200 &&
+      sealAgain.data?.seal?.root === seal?.root &&
+      sealAgain.data?.seal?.sealed_at === seal?.sealed_at,
+    `${sealAgain.status} ${sealAgain.data?.state}`,
+  );
+  const second = crypto.randomBytes(32).toString("hex");
+  const paced = await sealOn(a, "seal", { hash: second, now: true });
+  record(
+    "a second 'now' straight after waits for the next record",
+    paced.status === 200 && paced.data?.state === "waiting",
+    `${paced.status} ${short(paced.data)}`,
+  );
+  if (seal) {
+    const ownCheck = await sealOn(a, "seal-check", { seal });
+    record(
+      "A's Vault checks the seal: A sealed these bytes, at the time the record states",
+      ownCheck.status === 200 &&
+        ownCheck.data?.app === clientId &&
+        ownCheck.data?.hash === dated &&
+        ownCheck.data?.sealed_by?.length === 1 &&
+        ownCheck.data.sealed_by[0].did === A.did &&
+        ownCheck.data.sealed_by[0].sealed_at === seal.sealed_at,
+      `${ownCheck.status} ${short(ownCheck.data)}`,
+    );
+    const byB = await until(async () => {
+      const r = await sealOn(b, "seal-check", { seal });
+      return r.data?.sealed_by?.length ? r : null;
+    }, 600);
+    record(
+      "B's Vault, handed the seal, reads the same from the public record",
+      byB.ok &&
+        byB.got.data.sealed_by[0].did === A.did &&
+        byB.got.data.sealed_by[0].sealed_at === seal.sealed_at,
+      `${byB.secs} s ${short(byB.got?.data)}`,
+    );
+    for (const [what, forged] of [
+      ["other bytes", { ...seal, hash: second }],
+      ["another app", { ...seal, app: `${clientId}x` }],
+      ["another record", { ...seal, root: "11".repeat(32) }],
+    ]) {
+      const r = await sealOn(b, "seal-check", { seal: forged });
+      record(
+        `the seal said to be of ${what} is refused`,
+        r.status === 400 && r.data?.error === "invalid_seal",
+        `${r.status} ${short(r.data)}`,
+      );
+    }
+  }
   const withA = await until(async () => {
     const t = await teamOn(a);
     return t?.works?.tools?.length ? t : null;

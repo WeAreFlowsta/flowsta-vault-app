@@ -1077,6 +1077,7 @@ pub(crate) async fn refresh_team_powers(state: &AppState, client_id: &str) {
 /// when the person last said no to it: a read is good for five minutes,
 /// and a no is not asked about again for five.
 static TEAMS_READ: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = std::sync::Mutex::new(None);
+static SEALS_DENIED: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = std::sync::Mutex::new(None);
 static TEAMS_DENIED: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = std::sync::Mutex::new(None);
 const TEAMS_QUIET: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -1982,6 +1983,7 @@ async fn link_identity_handler(
         // at the address it was given from: another install of it there
         // has it too; another app, or the same client id from another
         // address, never.
+        let seals_allowed = linked.iter().any(|a| a.client_id.as_deref() == Some(req.client_id.as_str()) && a.origin == origin && a.seals_allowed);
         let teams_allowed_as = linked.iter().find(|a| a.client_id.as_deref() == Some(req.client_id.as_str()) && a.origin == origin && a.teams_allowed_as.is_some()).and_then(|a| a.teams_allowed_as.clone());
         if let Some(existing) = linked.iter_mut().find(|a| a.app_agent_pub_key == req.app_agent_pub_key) {
             // Update existing link (client_id, app name, or origin may have changed).
@@ -1996,6 +1998,7 @@ async fn link_identity_handler(
             existing.link_token_hash = Some(link_token_hash(&link_token));
             existing.token_required = req.require_link_token;
             existing.teams_allowed_as = teams_allowed_as.clone();
+            existing.seals_allowed = seals_allowed;
         } else {
             linked.push(crate::commands::LinkedThirdPartyApp {
                 app_name: app_info.name.clone(),
@@ -2007,6 +2010,7 @@ async fn link_identity_handler(
                 link_token_hash: Some(link_token_hash(&link_token)),
                 token_required: req.require_link_token,
                 teams_allowed_as,
+                seals_allowed,
             });
         }
     }
@@ -2808,6 +2812,111 @@ async fn team_check_handler(State(state): State<Arc<IpcState>>, headers: HeaderM
     match crate::team_home::check_for_app(&state.app_state, &req.team, &app, &req.who).await {
         Ok(Some(members)) => axum::response::IntoResponse::into_response(Json(members)),
         Ok(None) => agreements_error(StatusCode::NOT_FOUND, "no_such_team", "The person is in no such team that uses this app."),
+        Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SealRequest {
+    /// The 32 bytes to seal, in hex: the app's own hash of what it holds.
+    hash: String,
+    /// Write the public record now, where it would wait for the day's.
+    #[serde(default)]
+    now: bool,
+}
+
+/// POST /seal `{ hash, now? }` - a connected app asks that 32 bytes of its
+/// own be sealed under the person's identity: the identity's next public
+/// record (one a day, or at once with `now`, a few times a day per app at
+/// most) then shows the person's Vault held those bytes at the time the
+/// record states, which the sealing device sets and the network holds to
+/// within minutes of its own. The public record says nothing of what was
+/// sealed, how much, or for which app.
+/// The person is asked once per app. Asking again for the same bytes
+/// answers where the seal stands: `{ state: "waiting" | "sealed", hash,
+/// at, seal? }`, and `seal` is what any Vault's `/seal-check` reads.
+async fn seal_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<SealRequest>) -> axum::response::Response {
+    let (client_id, app_name) = match agreements_caller(&state, &headers, "seal") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let Some(hash) = (req.hash.len() == 64).then(|| hex::decode(&req.hash).ok()).flatten().and_then(|b| <[u8; 32]>::try_from(b).ok()) else {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Give the 32 bytes to seal as 64 hex characters.");
+    };
+    let origin = extract_origin(&headers);
+    let asker = format!("{client_id} {}", origin.as_deref().unwrap_or_default());
+    let headless = auto_approve_enabled() && !test_dialog_requested(&headers);
+    if !headless && marked_lately(&SEALS_DENIED, &asker) {
+        return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not let this app seal things for them.");
+    }
+    let this_link = |a: &crate::commands::LinkedThirdPartyApp| a.client_id.as_deref() == Some(client_id.as_str()) && a.origin == origin;
+    let allowed = state.app_state.linked_third_party_apps.lock().unwrap().iter().any(|a| this_link(a) && a.seals_allowed);
+    if !allowed {
+        let approved = if headless {
+            !test_deny_requested(&headers)
+        } else {
+            let prior = raise_window(&state.app_handle);
+            let rx = ask_person(&state, RequestKind::SealAccess, &app_name, &origin, serde_json::json!({ "app_name": app_name, "origin": origin }), Some(format!("seals:{asker}"))).answer;
+            let answered = tokio::time::timeout(std::time::Duration::from_secs(60), rx).await;
+            restore_window(&state.app_handle, prior);
+            match answered {
+                Ok(Ok(true)) => match recheck_expected_identity_after_consent(&state) {
+                    Ok(()) => true,
+                    Err(refused) => return axum::response::IntoResponse::into_response(refused),
+                },
+                Ok(Ok(false)) => {
+                    mark_now(&SEALS_DENIED, &asker);
+                    false
+                }
+                Ok(Err(_)) => return agreements_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Approval channel closed unexpectedly."),
+                Err(_) => {
+                    show_next(&state, RequestKind::SealAccess);
+                    mark_now(&SEALS_DENIED, &asker);
+                    return agreements_error(StatusCode::REQUEST_TIMEOUT, "timeout", "User did not respond within 60 seconds.");
+                }
+            }
+        };
+        if !approved {
+            return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not let this app seal things for them.");
+        }
+        for link in state.app_state.linked_third_party_apps.lock().unwrap().iter_mut().filter(|a| this_link(a)) {
+            link.seals_allowed = true;
+        }
+        state.app_state.save_linked_apps();
+    }
+    match crate::seals::ask_for_app(&state.app_state, &client_id, &hash, req.now).await {
+        Ok(Some(seal)) => axum::response::IntoResponse::into_response(Json(seal)),
+        Ok(None) => agreements_error(StatusCode::TOO_MANY_REQUESTS, "too_many_waiting", "This app has had too many things sealed today."),
+        Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SealCheckRequest {
+    /// A seal, as some Vault's `/seal` gave it.
+    seal: serde_json::Value,
+}
+
+/// POST /seal-check `{ seal }` - a connected app checks a seal it was
+/// handed, its own or another person's: the proof must lead to the record
+/// the seal names, and the public signing network must hold that record,
+/// signed for the identity the seal names (anyone can write a record of
+/// a root they saw, so no one else is answered about). Answers `{ app,
+/// hash, sealed_by: [{ did, sealed_at }] }`; `sealed_by` is empty when
+/// the public record does not bear the seal out (or has not reached this
+/// device yet). Whether the sealing device was later removed is not read. A seal that
+/// does not hold together is 400 `invalid_seal`. Reads the public record
+/// only: nothing of the person's is given, and nothing is asked of them.
+async fn seal_check_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<SealCheckRequest>) -> axum::response::Response {
+    if let Err(answer) = agreements_caller(&state, &headers, "seal_check") {
+        return answer;
+    }
+    if req.seal.to_string().len() > 16 * 1024 {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_seal", "This is not a seal.");
+    }
+    match crate::seals::check_app_seal(&state.app_state, &req.seal).await {
+        Ok(Ok(checked)) => axum::response::IntoResponse::into_response(Json(checked)),
+        Ok(Err(why)) => agreements_error(StatusCode::BAD_REQUEST, "invalid_seal", &why),
         Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
     }
 }
@@ -5328,6 +5437,7 @@ async fn dev_devices_handler(
                 link_token_hash: body.get("give_link_token").and_then(|v| v.as_str()).filter(|t| !t.is_empty()).map(link_token_hash),
                 token_required: body.get("require_its_token").and_then(|v| v.as_bool()).unwrap_or(false),
                 teams_allowed_as: None,
+                seals_allowed: false,
             });
             app.save_linked_apps();
             app.linked_app_scopes.lock().unwrap().insert(client_id.clone(), vec!["profile".into()]);
@@ -7103,7 +7213,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/seal", "/seal-check",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -7409,6 +7519,7 @@ mod linked_app_tests {
             link_token_hash: token.map(link_token_hash),
             token_required: required,
             teams_allowed_as: None,
+            seals_allowed: false,
         }
     }
     fn app(c: &str) -> AppResolution {
@@ -7735,6 +7846,8 @@ pub async fn start_ipc_server(
         .route("/teams", get(teams_handler))
         .route("/team-space", post(team_space_handler))
         .route("/team-check", post(team_check_handler))
+        .route("/seal", post(seal_handler))
+        .route("/seal-check", post(seal_check_handler))
         .route("/agreements/propose", post(agreement_propose_handler))
         .route("/agreements/status", get(agreement_status_handler))
         .route("/agreements/export", get(agreement_export_handler))

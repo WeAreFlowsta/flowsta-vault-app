@@ -157,6 +157,10 @@ pub struct LinkedThirdPartyApp {
     /// that later goes by another id is asked about again.
     #[serde(default)]
     pub teams_allowed_as: Option<String>,
+    /// The person said this app may seal things under their identity:
+    /// the day's public record then also covers what the app asked for.
+    #[serde(default)]
+    pub seals_allowed: bool,
 }
 
 /// Application state shared across commands.
@@ -5028,6 +5032,20 @@ pub fn respond_team_access_request(approved: bool, id: Option<String>, app: taur
     answer_shown(&app, &state, crate::requests::RequestKind::TeamAccess, id, approved)
         .map(|_| ())
         .ok_or_else(|| "No pending request to see teams".to_string())
+}
+
+/// The waiting request of a connected app to seal things for the person, if any.
+#[tauri::command]
+pub fn get_pending_seal_access(state: State<'_, Arc<AppState>>) -> Option<serde_json::Value> {
+    request_waiting(&state, crate::requests::RequestKind::SealAccess)
+}
+
+/// Answers a connected app's request to seal things for the person.
+#[tauri::command]
+pub fn respond_seal_access_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    answer_shown(&app, &state, crate::requests::RequestKind::SealAccess, id, approved)
+        .map(|_| ())
+        .ok_or_else(|| "No pending request to seal".to_string())
 }
 
 /// Respond to a pending link-identity request (approve or deny).
