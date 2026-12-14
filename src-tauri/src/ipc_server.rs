@@ -2597,6 +2597,14 @@ fn agreements_caller(state: &IpcState, headers: &HeaderMap, action: &str) -> Res
     if state.app_state.vault_config.lock().unwrap().is_none() {
         return Err(locked_answer(crate::commands::apps_sync_while_locked(&state.app_state)));
     }
+    // A route that reads the team's history or the public record answers one
+    // app only so often: a loop in an app is not a loop in the Vault.
+    if let Some(a_minute) = a_minute_for(action) {
+        static PACE: std::sync::Mutex<Option<Pace>> = std::sync::Mutex::new(None);
+        if !PACE.lock().unwrap().get_or_insert_with(Pace::default).takes(&format!("{action} {client_id}"), a_minute, std::time::Instant::now()) {
+            return Err(agreements_error(StatusCode::TOO_MANY_REQUESTS, "too_many_requests", "This app is asking too often. Ask again in a minute."));
+        }
+    }
     let app_name = state
         .app_state
         .linked_third_party_apps
@@ -2607,6 +2615,40 @@ fn agreements_caller(state: &IpcState, headers: &HeaderMap, action: &str) -> Res
         .map(|a| a.app_name.clone())
         .unwrap_or_else(|| "An app".to_string());
     Ok((client_id, app_name))
+}
+
+/// How many times a minute one app is answered on a route, where a route
+/// has a limit: far above what an app needs, far below a tight loop.
+fn a_minute_for(action: &str) -> Option<usize> {
+    match action {
+        "seal_check" => Some(120),
+        "teams" | "team_check" | "team_space" => Some(600),
+        _ => None,
+    }
+}
+
+/// Counts what each asker was answered in the last minute.
+#[derive(Default)]
+struct Pace(std::collections::HashMap<String, std::collections::VecDeque<std::time::Instant>>);
+
+impl Pace {
+    /// True, and counted, when `asker` has had fewer than `a_minute` answers in the last minute.
+    fn takes(&mut self, asker: &str, a_minute: usize, now: std::time::Instant) -> bool {
+        let minute = std::time::Duration::from_secs(60);
+        // Askers who have gone quiet are forgotten, so the list stays small.
+        if self.0.len() > 256 {
+            self.0.retain(|_, times| times.back().is_some_and(|last| now.duration_since(*last) < minute));
+        }
+        let times = self.0.entry(asker.to_string()).or_default();
+        while times.front().is_some_and(|first| now.duration_since(*first) >= minute) {
+            times.pop_front();
+        }
+        if times.len() >= a_minute {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
 }
 
 fn agreements_error(status: StatusCode, error: &str, description: &str) -> axum::response::Response {
@@ -7763,6 +7805,18 @@ mod caller_tests {
             h.insert(axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(), axum::http::HeaderValue::from_str(v).unwrap());
         }
         h
+    }
+
+    #[test]
+    fn an_app_in_a_loop_is_answered_only_so_often_and_again_a_minute_later() {
+        let mut pace = Pace::default();
+        let start = std::time::Instant::now();
+        let at = |secs: u64| start + std::time::Duration::from_secs(secs);
+        assert!((0..3).all(|_| pace.takes("seal_check a", 3, at(0))));
+        assert!(!pace.takes("seal_check a", 3, at(30)), "the fourth in a minute is refused");
+        assert!(pace.takes("seal_check b", 3, at(30)) && pace.takes("teams a", 3, at(30)), "another app, and another route, are counted apart");
+        assert!(pace.takes("seal_check a", 3, at(61)), "a minute on it is answered again");
+        assert_eq!((a_minute_for("seal_check"), a_minute_for("team_check"), a_minute_for("sign")), (Some(120), Some(600), None));
     }
 
     #[test]

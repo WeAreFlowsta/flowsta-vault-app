@@ -4055,7 +4055,7 @@ async function bulkMoveLeg(stage) {
     const deadline = Date.now() + secs * 1000;
     while (Date.now() < deadline) {
       if (await fn().catch(() => false)) return true;
-      await sleep(5000);
+      await new Promise((r) => setTimeout(r, 5000));
     }
     return false;
   };
@@ -4255,7 +4255,7 @@ async function bulkMoveLeg(stage) {
         body: { op: "write", text },
       });
       if (last.data?.action_hash) return last.data.action_hash;
-      await sleep(5000);
+      await new Promise((r) => setTimeout(r, 5000));
     }
     return `refused: ${last.status} ${JSON.stringify(last.data).slice(0, 160)}`;
   };
@@ -5364,7 +5364,7 @@ async function moveLeg(stage) {
     while (Date.now() < deadline) {
       dev = await devOf(port);
       if (dev.move?.moved === true) break;
-      await sleep(5000);
+      await new Promise((r) => setTimeout(r, 5000));
     }
     record(
       "move-after: the identity MOVED to the 0.7 line",
@@ -7270,7 +7270,12 @@ async function runPauseLeg() {
     `${paced.status} ${short(paced.data)}`,
   );
   if (seal) {
-    const ownCheck = await sealOn(a, "seal-check", { seal });
+    // The public record is a network read: "not ready" means ask again shortly.
+    let ownCheck = await sealOn(a, "seal-check", { seal });
+    for (let again = 0; again < 4 && ownCheck.status === 503; again++) {
+      await new Promise((r) => setTimeout(r, 5000));
+      ownCheck = await sealOn(a, "seal-check", { seal });
+    }
     record(
       "A's Vault checks the seal: A sealed these bytes, at the time the record states",
       ownCheck.status === 200 &&
