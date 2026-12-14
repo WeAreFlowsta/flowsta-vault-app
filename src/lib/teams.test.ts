@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  keeperLine,
+  keptLine,
   changeWord,
   heldSentences,
   heldShort,
@@ -382,4 +384,21 @@ test("adding an app: one power changes hands, and the line says whose words they
     appBy({ ...offer, by: null, added: true }),
     "Notes. This team has it already. These are the app's own words for what it lets people do now.",
   );
+});
+
+test("a computer that keeps copies says what it does and who added it", () => {
+  assert.equal(keeperLine(null, ME, known), "Keeps copies and reads none of it.");
+  assert.equal(keeperLine(ME, ME, known), "Keeps copies and reads none of it. Added by you.");
+  assert.equal(keeperLine(SAM, ME, known), "Keeps copies and reads none of it. Added by @sam.");
+});
+
+test("the computer asked to keep copies reads who asks, then what it keeps", () => {
+  const ask = { team: "t", by: SAM, asked_at: 1, agreed: false, homes: 1, records: 0 };
+  assert.match(keptLine(ask, ME, known), /^@sam asks this computer to keep copies for a team\./);
+  assert.match(keptLine(ask, ME, known), /never given the team's key/);
+  assert.equal(
+    keptLine({ ...ask, agreed: true, records: 1 }, ME, known),
+    "Keeping copies for a team, asked by @sam: 1 record. None of it can be read here.",
+  );
+  assert.match(keptLine({ ...ask, agreed: true, records: 12 }, ME, known), /: 12 records\./);
 });

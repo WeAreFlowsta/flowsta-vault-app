@@ -16,6 +16,7 @@ import { NewTeam } from "~/components/teams/NewTeam";
 import { AddApp } from "~/components/teams/AddApp";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
+import { KeptHere, TeamKeepers } from "~/components/teams/Keepers";
 import { AskPause, PauseButton, ToolRow } from "~/components/teams/ToolRow";
 import {
   failureToShow,
@@ -602,7 +603,7 @@ export default component$(() => {
           )}
           <div class="flex flex-col gap-2.5">
             {team.people
-              .filter((person) => !person.ai)
+              .filter((person) => !person.ai && !person.keeper)
               .map((person) => {
                 const [did, who] = [person.did, name(person.did)];
                 const asking = confirming.value === `remove:${did}`;
@@ -840,6 +841,24 @@ export default component$(() => {
               );
             })}
           </div>
+          <TeamKeepers
+            team={teamId}
+            me={me}
+            known={known.value}
+            keepers={team.people
+              .filter((person) => person.keeper)
+              .map((person) => ({
+                did: person.did,
+                added_by: person.added_by ?? null,
+              }))}
+            canAdd={team.i_may.includes("add_member")}
+            canRemove={team.i_may.includes("remove_member")}
+            onChanged$={async (title, line) => {
+              said.value = { tone: "ok", title, line };
+              await load();
+            }}
+            onRemove$={(did, who) => change(teamId, "remove", did, who)}
+          />
         </Card>
 
         {((team.works && team.works.tools.length > 0) || mayChange) && (
@@ -1227,6 +1246,8 @@ export default component$(() => {
           </Button>
         )}
       </div>
+
+      <KeptHere me={me.value} known={known.value} />
 
       {making.value && (
         <NewTeam

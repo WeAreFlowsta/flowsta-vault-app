@@ -165,7 +165,15 @@ export interface Team {
   number: number;
   changes: Change[];
   works: Works | null;
-  people: { did: string; ai: boolean; roles: string[] }[];
+  people: {
+    did: string;
+    ai: boolean;
+    /** A computer that keeps copies for the team and reads none of it. */
+    keeper: boolean;
+    /** For such a computer: who added it. */
+    added_by: string | null;
+    roles: string[];
+  }[];
   /** What this person may do in the team, as the library names it. */
   i_may: string[];
   /** The roles this person may invite someone to. */
@@ -331,6 +339,32 @@ export function nameOf(did: string, me: string, known: KnownPerson[]): string {
   if (did === me) return "You";
   const username = known.find((person) => person.did === did)?.username;
   return username ? `@${username}` : shortDid(did);
+}
+
+/** What this computer keeps for a team its person is not in, at one person's asking. */
+export interface Kept {
+  team: string;
+  by: string;
+  asked_at: number;
+  agreed: boolean;
+  homes: number;
+  records: number;
+}
+
+/** The line under a computer that keeps copies, on the team's page. */
+export function keeperLine(addedBy: string | null, me: string, known: KnownPerson[]): string {
+  const by = addedBy ? ` Added by ${addedBy === me ? "you" : nameOf(addedBy, me, known)}.` : "";
+  return `Keeps copies and reads none of it.${by}`;
+}
+
+/** What the person at a computer that keeps copies reads: the ask, or what is kept. */
+export function keptLine(kept: Kept, me: string, known: KnownPerson[]): string {
+  const who = nameOf(kept.by, me, known);
+  if (!kept.agreed) {
+    return `${who} asks this computer to keep copies for a team. It would store that team's work and pass it on to the team's members. It is never given the team's key, so nothing of it can be read here.`;
+  }
+  const records = kept.records === 1 ? "1 record" : `${kept.records} records`;
+  return `Keeping copies for a team, asked by ${who}: ${records}. None of it can be read here.`;
 }
 
 /** A list in words: "a", "a and b", "a, b and c". */
