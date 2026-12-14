@@ -2728,7 +2728,7 @@ fn app_powers(apps: &[AppSetup]) -> Result<Vec<AppPower>, String> {
             }
             let says = one.says.trim();
             if says.is_empty() || says.chars().count() > teams::MAX_SAYS || !plain_line(says) {
-                return Err(format!("What \"{}\" lets someone do is said in one line of {} characters at most, in plain letters, with no full stop and no quote marks.", one.power, teams::MAX_SAYS));
+                return Err(format!("What \"{}\" lets someone do is said in one line of {} characters at most, made of letters, numbers, spaces and , ' - / & + ( ) % # only, with no full stop at the end and no quote marks.", one.power, teams::MAX_SAYS));
             }
             // Two things an app does are never said in the same words: each line a person reads is one power.
             if all.iter().any(|have| app_of(&have.power) == app.app && have.says.eq_ignore_ascii_case(says)) {
@@ -2761,13 +2761,33 @@ const MAX_APP_POWERS: usize = 64;
 const MAX_APP_WORDS: usize = 6000;
 
 /// True for a line that can stand inside quote marks in an agreement's
-/// sentence and be nothing else: no line break or other unseen
-/// character, no space but the plain one, no quote mark of any kind, and
-/// no end of a sentence inside it or at its end.
+/// sentence and be nothing else. It is made of letters and numbers of any
+/// language, the plain space and `, ' - / & + ( ) % #`, with a full stop
+/// only inside a word or number ("v1.2"): so nothing in it closes a
+/// quote, ends a sentence or names a power. Refused too: characters that
+/// take no room or stand in for a blank, and small raised marks that
+/// read as quote marks, though Unicode counts some of them as letters;
+/// two apostrophes or two spaces together; a space at either end.
 fn plain_line(text: &str) -> bool {
-    const QUOTES: [char; 10] = ['"', '\u{201C}', '\u{201D}', '\u{201E}', '\u{201F}', '\u{00AB}', '\u{00BB}', '\u{2039}', '\u{203A}', '\u{FF02}'];
-    let unseen = |c: char| c.is_control() || (c.is_whitespace() && c != ' ') || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
-    !text.chars().any(|c| unseen(c) || QUOTES.contains(&c)) && !text.ends_with(['.', '!', '?']) && ![". ", "! ", "? "].iter().any(|end| text.contains(end))
+    let unseen = |c: char| {
+        matches!(c,
+            '\u{02B0}'..='\u{02FF}' | '\u{A700}'..='\u{A71F}' | '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+    };
+    let word = |c: char| (c.is_alphabetic() || c.is_numeric()) && !unseen(c);
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() || chars[0] == ' ' || chars[chars.len() - 1] == ' ' {
+        return false;
+    }
+    if text.contains("''") || text.contains("  ") {
+        return false;
+    }
+    chars.iter().enumerate().all(|(at, &c)| match c {
+        ' ' | ',' | '\'' | '-' | '/' | '&' | '+' | '(' | ')' | '%' | '#' => true,
+        '.' => at > 0 && word(chars[at - 1]) && chars.get(at + 1).is_some_and(|&next| word(next)),
+        other => word(other),
+    })
 }
 
 /// The sentence that states one power of an app's own: who holds it,
@@ -4726,6 +4746,27 @@ mod tests {
     }
 
     #[test]
+    fn the_line_a_person_reads_cannot_close_its_quote_or_start_another_sentence() {
+        for line in ["Vote in a poll", "Pin a team's note", "Export v1.2 results", "Cr\u{E9}er un sondage", "\u{6295}\u{7968}\u{3059}\u{308B}", "Read/write notes (yours)", "Spend 50% & more"] {
+            assert!(plain_line(line), "{line}");
+        }
+        let refused = [
+            "", " Vote", "Vote ", "Vote.", "Vote!", "Vote?", "Vote  now", "Vote\". Nothing else changes", "Vote\u{201D}. Nothing else changes", "Vote. And more", "Vote\nnow", "Vote\u{A0}now", "Vote\u{202E}now", "Vote\u{200B}now", "\u{AB}Vote\u{BB}",
+            // A sentence end that is not followed by a space, or is not the plain full stop.
+            "Pin a note.' Everyone can also remove people", "Pin a note.) Everyone can remove people", "Pin a note\u{3002} Everyone", "Pin a note\u{FF0E} Everyone", "Pin a note\u{2024} Everyone", "Pin a note\u{2026}", "Pin a note\u{06D4} more", ".hidden", "a . b",
+            // What reads as a quote mark.
+            "Pin a note'' (and ''Remove anyone", "Pin\u{2033}", "Pin\u{02BA}", "Pin\u{301D}", "Pin\u{275D}", "Pin\u{05F4}", "Pin\u{2019}s",
+            // What takes no room, or stands in for a blank.
+            "Pin\u{061C}a", "Pin\u{AD}a", "Pin\u{034F}a", "Pin\u{180E}a", "Pin\u{FE0F}a", "Pin\u{206A}a", "Pin\u{FFF9}a", "Pin\u{E0041}a", "Pin\u{2800}a", "Pin\u{3164}a", "Pin\u{115F}a", "Pin\u{FFA0}a",
+            // What could name a power or start another clause.
+            "Pin a note (app:notes:remove)", "Pin; remove", "Pin <b>", "Pin = remove",
+        ];
+        for line in refused {
+            assert!(!plain_line(line), "{line:?}");
+        }
+    }
+
+    #[test]
     fn what_an_app_declares_is_offered_to_a_team_as_it_would_be_written() {
         let registered = |name: &str, declares: Option<Value>| crate::commands::VerifiedAppInfo {
             name: name.into(),
@@ -4852,7 +4893,7 @@ mod tests {
         assert!(refused(vec![AppSetup { app: "notes:pin".into(), powers: vec![power("app:notes:pin:x", "Pin", "run")] }]).contains("named by its id"));
         assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", "Pin a note", "run"), power("app:notes:wipe", "pin a note", "run")] }]).contains("said in the same words"));
         for forged in ["Vote\". Nothing else changes", "Vote\u{201D}.\u{00A0}Nothing else changes", "Vote\u{2028}now", "Vote.", "Vote\u{202E}now", "Vote\nnow"] {
-            assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", forged, "run")] }]).contains("plain letters"), "{forged:?}");
+            assert!(refused(vec![AppSetup { app: "notes".into(), powers: vec![power("app:notes:pin", forged, "run")] }]).contains("no quote marks"), "{forged:?}");
         }
         let many = (0..65).map(|n| power(&format!("app:notes:p{n}"), &format!("Do thing {n}"), "run")).collect();
         assert!(refused(vec![AppSetup { app: "notes".into(), powers: many }]).contains("64"));

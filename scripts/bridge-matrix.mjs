@@ -6653,7 +6653,9 @@ async function runPauseLeg() {
       await new Promise((r) => setTimeout(r, 3000));
     }
   };
-  const power = "app:notes:pin";
+  // The app's id in teams: its own for this run, since an id belongs to one registered app.
+  const appId = `mx${randomHash().slice(0, 12)}`;
+  const power = `app:${appId}:pin`;
   const started = await ag(a, {
     do: "team-new",
     title: "Tool Co",
@@ -6703,7 +6705,7 @@ async function runPauseLeg() {
   if (!homeA.ok || !homeB.ok) return;
   // The owner adds an app: a new version of the agreement, in its own sentences.
   const notes = {
-    app: "notes",
+    app: appId,
     powers: [{ power, says: "Pin a note", who: "everyone" }],
   };
   const fromB = await ag(b, { do: "team-app-add", team, app: notes });
@@ -6712,15 +6714,110 @@ async function runPauseLeg() {
     !fromB.ok && /Only those who run the team/.test(fromB.why),
     `${fromB.why} ${short(fromB.data)}`,
   );
+  // A registers an app with Flowsta, says what it lets people do in a
+  // team, and connects it to their Vault: the Vault then offers it.
+  const none = await ag(a, { do: "team-apps", team });
+  record(
+    "with no app connected, A is offered none to add",
+    none.ok && none.data?.apps?.length === 0,
+    `${none.why} ${short(none.data)}`,
+  );
+  const dev = async (path, method, token, body) => {
+    const r = await fetch(`${API}${path}`, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    }).catch(() => null);
+    return {
+      status: r?.status ?? 0,
+      data: r ? await r.json().catch(() => ({})) : {},
+    };
+  };
+  const ch = await dev("/auth/vault/challenge", "POST", null, {
+    client_id: "flowsta",
+  });
+  const signed = await vaultFetch(a, "/authenticate", {
+    method: "POST",
+    body: {
+      app_name: "Flowsta",
+      challenge: Buffer.from(ch.data?.challenge || "").toString("base64"),
+      reason: "Sign in to Matrix",
+    },
+  });
+  const tok = await dev("/auth/vault/token", "POST", null, {
+    challenge: ch.data?.challenge,
+    agent_pub_key: A.agent_pub_key,
+    signature: signed.data?.signature,
+  });
+  const token = tok.data?.token;
+  const made = await dev("/developer/apps", "POST", token, {
+    name: "Matrix Notes",
+    app_type: "holochain",
+  });
+  const declares = {
+    format: "flowsta.app-team-powers.v1",
+    app: appId,
+    powers: [{ power, says: "Pin a note", suggest: "run" }],
+  };
+  const put = await dev(`/developer/apps/${made.data?.id}`, "PUT", token, {
+    teamPowers: declares,
+  });
+  record(
+    "A registers an app on staging and it says what it lets people do in a team",
+    made.status === 201 && put.status === 200,
+    `challenge ${ch.status}, token ${tok.status}, app ${made.status} ${short(made.data)}, declared ${put.status} ${short(put.data)}`,
+  );
+  const clientId = made.data?.client_id;
+  const linkKeyRaw = crypto.randomBytes(39);
+  [linkKeyRaw[0], linkKeyRaw[1], linkKeyRaw[2]] = [0x84, 0x20, 0x24];
+  const link = await vaultFetch(a, "/link-identity", {
+    method: "POST",
+    origin: APP_ORIGIN,
+    body: {
+      app_name: "Matrix Notes",
+      client_id: clientId,
+      app_agent_pub_key: `u${linkKeyRaw.toString("base64url")}`,
+    },
+  });
+  record(
+    "the app connects to A's Vault",
+    link.status === 200 && link.data?.success === true,
+    `${link.status} ${short(link.data)}`,
+  );
+  const offered = await ag(a, { do: "team-apps", team });
+  const offer = offered.data?.apps?.[0];
+  record(
+    "A's Vault offers the app for the team, each line held as the app suggests",
+    offered.ok &&
+      offered.data?.apps?.length === 1 &&
+      offered.data?.everyone_runs === false &&
+      offer?.name === "Matrix Notes" &&
+      offer?.added === false &&
+      offer?.setup?.app === appId &&
+      offer?.setup?.powers?.length === 1 &&
+      offer.setup.powers[0].power === power &&
+      offer.setup.powers[0].says === "Pin a note" &&
+      offer.setup.powers[0].who === "run",
+    `${offered.why} ${short(offered.data)}`,
+  );
+  const toB = await ag(b, { do: "team-apps", team });
+  record(
+    "B, a member, is offered no app to add",
+    toB.ok && toB.data?.apps?.length === 0,
+    `${toB.why} ${short(toB.data)}`,
+  );
+  // A changes who holds it on the screen: everyone, not only those who run the team.
   const preview = await ag(a, { do: "team-app-preview", team, app: notes });
   record(
     "A reads what adding the app would change: who can do what in it, and who can pause it",
     preview.ok &&
       preview.data?.before?.length === 0 &&
       preview.data?.now?.length === 2 &&
-      /In the app notes, everyone in the team can do this: "Pin a note" \(app:notes:pin\)\./.test(
-        preview.data.now[0],
-      ) &&
+      preview.data.now[0] ===
+        `In the app ${appId}, everyone in the team can do this: "Pin a note" (${power}).` &&
       /Those who run the team can pause what an app does in it/.test(
         preview.data.now[1],
       ),
@@ -6732,6 +6829,16 @@ async function runPauseLeg() {
     added.ok && added.data?.placed === true,
     `${added.why} ${short(added.data)}`,
   );
+  const after = await ag(a, { do: "team-apps", team });
+  record(
+    "the app then shows as in the team, held as the agreement says",
+    after.ok &&
+      after.data?.apps?.[0]?.added === true &&
+      after.data.apps[0].setup.powers[0].who === "everyone",
+    `${after.why} ${short(after.data)}`,
+  );
+  // The registration is this run's own: taken away again.
+  await dev(`/developer/apps/${made.data?.id}`, "DELETE", token);
   const withA = await until(async () => {
     const t = await teamOn(a);
     return t?.works?.tools?.length ? t : null;
