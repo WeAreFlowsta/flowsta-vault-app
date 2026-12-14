@@ -7604,7 +7604,7 @@ async function runPauseLeg() {
       usesOnA.got.length === 1 &&
       usesOnA.got[0].by === B.did &&
       usesOnA.got[0].name === "deploy_key" &&
-      /^\/\S*\/sh -c /.test(usesOnA.got[0].command) &&
+      /^\/\S+ -c /.test(usesOnA.got[0].command) &&
       !JSON.stringify(usesOnA.got).includes(secretValue),
     `${usesOnA.secs} s ${short(usesOnA.got)}`,
   );

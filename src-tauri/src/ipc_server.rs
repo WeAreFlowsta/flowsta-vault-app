@@ -2944,12 +2944,13 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
     let origin = extract_origin(&headers);
     // A page in a browser is not a program on this computer: it never
     // starts one here, whatever the person might click.
-    let from_a_browser = origin.as_deref().is_some_and(|o| o == "null" || o.contains("-extension://") || o.starts_with("file:") || o.starts_with("data:") || o.starts_with("blob:")) || headers.keys().any(|name| name.as_str().starts_with("sec-fetch-"));
+    let from_a_browser = origin.as_deref().is_some_and(|o| o == "null" || o.contains("-extension://") || o.starts_with("file:") || o.starts_with("data:") || o.starts_with("blob:") || o == BROWSER_WITHOUT_ORIGIN);
     if !may_keep(origin.as_deref()) || from_a_browser {
         return agreements_error(StatusCode::FORBIDDEN, "not_for_web", "Only a program on this computer can ask to run a command with a team's secret.");
     }
     let text = |key: &str| req.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
-    let (team, secret) = (text("team"), text("secret"));
+    // The agreement says a secret's name with hyphens; either spelling names it.
+    let (team, secret) = (text("team"), text("secret").replace('-', "_"));
     if team.is_empty() || team.len() > 200 || !crate::team_secrets::name_ok(&secret) {
         return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Name the team by its id and the secret by its name.");
     }

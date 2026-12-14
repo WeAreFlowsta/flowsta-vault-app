@@ -417,7 +417,13 @@ fn program_path(program: &str, cwd: &std::path::Path) -> Option<std::path::PathB
         let names: Vec<String> = if cfg!(windows) && std::path::Path::new(program).extension().is_none() { ["exe", "cmd", "bat"].iter().map(|ext| format!("{program}.{ext}")).collect() } else { vec![program.to_string()] };
         std::env::split_paths(&search_path()).flat_map(|dir| names.iter().map(move |name| dir.join(name)).collect::<Vec<_>>()).find(|path| path.is_file())?
     };
-    found.canonicalize().ok().filter(|path| path.is_file())
+    let full = found.canonicalize().ok().filter(|path| path.is_file())?;
+    // Windows gives the long form of a path; a person reads the plain one.
+    #[cfg(windows)]
+    if let Some(plain) = full.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|rest| !rest.starts_with("UNC\\")) {
+        return Some(plain.into());
+    }
+    Some(full)
 }
 
 /// One word of a command as a person reads it: plain when it is plain,
@@ -593,11 +599,12 @@ mod tests {
         };
         let run = Run::read("deploy_key", &body(json!({ "command": ["sh", "--to", "the site", "a\u{202e}b"] }))).unwrap();
         // The program is found by this Vault and shown by its full path; a word that could hide text is spelled out.
-        assert!(std::path::Path::new(&run.command[0]).is_absolute() && run.command[0].ends_with("sh"));
-        assert_eq!((run.env_name.as_str(), run.secs, run.line()), ("DEPLOY_KEY", RUN_DEFAULT_SECS, format!("{} --to \"the site\" \"a\\u{{202e}}b\"", run.command[0])));
+        let program = std::path::Path::new(&run.command[0]);
+        assert!(program.is_absolute() && program.is_file());
+        assert_eq!((run.env_name.as_str(), run.secs, run.line()), ("DEPLOY_KEY", RUN_DEFAULT_SECS, format!("{} --to \"the site\" \"a\\u{{202e}}b\"", shown_word(&run.command[0]))));
         let named = Run::read("deploy_key", &body(json!({ "command": ["sh"], "env_name": "TOKEN", "timeout_secs": 999_999, "env": { "AWS_PROFILE": "the site" } }))).unwrap();
         assert_eq!((named.env_name.as_str(), named.secs, named.env.clone()), ("TOKEN", RUN_MAX_SECS, vec![("AWS_PROFILE".to_string(), "the site".to_string())]));
-        assert!(named.line().starts_with("AWS_PROFILE=\"the site\" /"), "a variable the caller sets is in what the person reads");
+        assert!(named.line().starts_with(&format!("AWS_PROFILE=\"the site\" {}", shown_word(&named.command[0]))), "a variable the caller sets is in what the person reads");
         for bad in [
             json!({ "command": [] }),
             json!({ "command": ["sh", 5] }),

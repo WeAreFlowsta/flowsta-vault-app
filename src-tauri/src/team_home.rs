@@ -3748,8 +3748,10 @@ pub(crate) async fn secrets_out(state: &Arc<AppState>, team: &str) -> Result<Vec
 fn with_secret(answers: &Answers, name: &str, who: &str) -> (Setup, Vec<String>) {
     let app = crate::team_secrets::APP;
     let mut powers: Vec<AppPowerSetup> = answers.setup.apps.iter().filter(|have| have.app == app).flat_map(|have| have.powers.clone()).filter(|power| !power.power.starts_with(&format!("app:{app}:{name}:"))).collect();
-    powers.push(AppPowerSetup { power: crate::team_secrets::use_power(name), says: format!("Use the secret {name} in a program"), who: who.to_string() });
-    powers.push(AppPowerSetup { power: crate::team_secrets::set_power(name), says: format!("Set the secret {name}"), who: "run".to_string() });
+    // An agreement's sentences take no underscore: the name is said with hyphens.
+    let said = name.replace('_', "-");
+    powers.push(AppPowerSetup { power: crate::team_secrets::use_power(name), says: format!("Use the secret {said} in a program"), who: who.to_string() });
+    powers.push(AppPowerSetup { power: crate::team_secrets::set_power(name), says: format!("Set the secret {said}"), who: "run".to_string() });
     with_app(answers, AppSetup { app: app.to_string(), powers })
 }
 
