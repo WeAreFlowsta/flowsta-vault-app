@@ -299,13 +299,50 @@ pub(crate) async fn publish(state: &Arc<AppState>, root: &[u8; 32], sealed_at: u
     Ok((hex::encode(hash.get_raw_39()), sealed_at))
 }
 
-/// The seals the public signing network holds for a root, as the shared
-/// checker reads them (`flowsta_agreements::check_proof` takes these). A
-/// network read.
-pub(crate) async fn on_record(state: &Arc<AppState>, root: &[u8; 32]) -> Result<Vec<format::PublicSeal>, String> {
+/// The seals on record for a root, as the shared checker reads them
+/// (`flowsta_agreements::check_proof` takes these): what the public signing
+/// network answers, together with any this device wrote itself, which it
+/// reads from its own record without the network. A device's own fresh
+/// seal can take minutes to read back from the network; it is answered for
+/// meanwhile, and whoever reads it still checks its signature. The second
+/// value says whether the network answered: without it the list is this
+/// device's own seals alone, and says nothing of anyone else's. With
+/// nothing of its own to give, a network that does not answer is an error.
+/// Both reads are bounded, inside the twenty seconds callers allow.
+pub(crate) async fn on_record(state: &Arc<AppState>, root: &[u8; 32]) -> Result<(Vec<format::PublicSeal>, bool), String> {
+    let within = |seconds| std::time::Duration::from_secs(seconds);
+    let (own, read) = tokio::join!(tokio::time::timeout(within(5), own_for_root(state, root)), tokio::time::timeout(within(15), from_network(state, root)));
+    let own = own.ok().and_then(Result::ok).unwrap_or_default();
+    match read.unwrap_or_else(|_| Err("The public record could not be read in time.".to_string())) {
+        Ok(found) => Ok((together(found, own), true)),
+        Err(_) if !own.is_empty() => Ok((own, false)),
+        Err(e) => Err(e),
+    }
+}
+
+/// What the public signing network holds for a root. A network read.
+pub(crate) async fn from_network(state: &Arc<AppState>, root: &[u8; 32]) -> Result<Vec<format::PublicSeal>, String> {
     let (client, role) = crate::signing_v17::client(state).await?;
     let out = client.call(&role, "signing", "get_seals_for_root", rmp_serde::to_vec_named(&root.to_vec()).map_err(|e| e.to_string())?).await?;
     Ok(crate::hc::records(crate::hc::Line::V07, &out)?.iter().filter_map(public_seal).collect())
+}
+
+/// The seals this device itself wrote for a root, from its own record.
+async fn own_for_root(state: &Arc<AppState>, root: &[u8; 32]) -> Result<Vec<format::PublicSeal>, String> {
+    let (client, role) = crate::signing_v17::client(state).await?;
+    let mine = client.call(&role, "signing", "get_my_seals", rmp_serde::to_vec_named(&()).map_err(|e| e.to_string())?).await?;
+    Ok(crate::hc::records(crate::hc::Line::V07, &mine)?.iter().filter_map(public_seal).filter(|seal| seal.root == *root).collect())
+}
+
+/// The network's seals, and after them this device's own that the network
+/// did not give.
+fn together(mut found: Vec<format::PublicSeal>, own: Vec<format::PublicSeal>) -> Vec<format::PublicSeal> {
+    for seal in own {
+        if !found.iter().any(|there| there.writer == seal.writer && there.signature == seal.signature) {
+            found.push(seal);
+        }
+    }
+    found
 }
 
 /// "Seal now": the agreement's seal goes on the public record in this
@@ -594,7 +631,7 @@ pub(crate) async fn check_app_seal(state: &Arc<AppState>, seal: &Value) -> Resul
         Ok(claim) => claim,
         Err(why) => return Ok(Err(why)),
     };
-    let found = tokio::time::timeout(std::time::Duration::from_secs(20), on_record(state, &root)).await.map_err(|_| "The public record could not be read in time.".to_string())??;
+    let found = tokio::time::timeout(std::time::Duration::from_secs(20), on_record(state, &root)).await.map_err(|_| "The public record could not be read in time.".to_string())??.0;
     Ok(Ok(AppSealChecked { app, hash: hex::encode(hash), sealed_by: sealers(&root, &signer, &found) }))
 }
 
@@ -605,6 +642,17 @@ mod tests {
 
     fn pending(n: u8, asked_at: u64) -> Pending {
         Pending { sealed: hex::encode([n; 32]), kind: "agreement".into(), about: format!("agreement-{n}"), asked_at, at_once: false }
+    }
+
+    #[test]
+    fn a_device_s_own_seal_is_given_once_beside_what_the_network_holds() {
+        let seal = |writer: u8, signature: u8| format::PublicSeal { root: [1; 32], identity: [2; 32], sealed_at: 5, writer: [writer; 32], signature: vec![signature; 64], certificate: None };
+        let (theirs, mine) = (seal(3, 3), seal(4, 4));
+        // The network has not given this device's seal yet: it is added after the others.
+        assert_eq!(together(vec![theirs.clone()], vec![mine.clone()]), vec![theirs.clone(), mine.clone()]);
+        // The network gives it too: once, not twice.
+        assert_eq!(together(vec![mine.clone(), theirs.clone()], vec![mine.clone()]), vec![mine.clone(), theirs]);
+        assert_eq!(together(Vec::new(), vec![mine.clone()]), vec![mine]);
     }
 
     #[test]

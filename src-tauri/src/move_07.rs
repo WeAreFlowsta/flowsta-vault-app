@@ -1824,7 +1824,7 @@ mod tests {
         let read = |root: [u8; 32]| async move {
             let started = std::time::Instant::now();
             loop {
-                match seals::on_record(state, &root).await {
+                match seals::from_network(state, &root).await {
                     Ok(found) if !found.is_empty() => return found,
                     Ok(_) => println!("  the seal is not read back yet"),
                     Err(e) => println!("  the seal is not read back yet: {}", e),

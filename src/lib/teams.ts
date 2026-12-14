@@ -666,6 +666,24 @@ export interface AppOffer {
   by: string | null;
   /** The team's agreement names this app already. */
   added: boolean;
+  /** Where the team has it: the app's words for what it has come to offer since. */
+  gained: string[];
+}
+
+/** An app a team has that has come to offer more since. */
+export interface AppNews {
+  name: string;
+  gained: string[];
+}
+
+/** One line for the team's page: what an app the team has offers now that nobody holds yet. */
+export function appNewsLine(news: AppNews): string {
+  const said = news.gained.map((one) => `"${one}"`);
+  const list =
+    said.length > 1
+      ? `${said.slice(0, -1).join(", ")} and ${said[said.length - 1]}`
+      : said[0];
+  return `${news.name} now also offers ${list}. Nobody in this team has ${said.length > 1 ? "these" : "it"} until the agreement says who.`;
 }
 
 /** What the "Add an app" screen opens with. */
@@ -691,7 +709,9 @@ export function withWho(app: AppSetup, power: string, who: string): AppSetup {
 export function appBy(offer: AppOffer): string {
   const from = offer.by ? `${offer.name}, from ${offer.by}` : offer.name;
   return offer.added
-    ? `${from}. This team has it already. These are the app's own words for what it lets people do now.`
+    ? offer.gained.length > 0
+      ? `${from}. This team has it already, and the app has come to offer more since: ${offer.gained.map((one) => `"${one}"`).join(", ")}. These are the app's own words for what it lets people do now.`
+      : `${from}. This team has it already. These are the app's own words for what it lets people do now.`
     : `${from}. These are the app's own words for what it lets people do.`;
 }
 
@@ -958,8 +978,8 @@ export function secretSetWords(request: SecretSetRequestInfo): {
     title: request.is_set
       ? `Change ${request.team}'s secret ${name}?`
       : `Supply ${request.team}'s secret ${name}?`,
-    from: `${request.app_name} asks. What you type here goes into the team's home, sealed to those who can use it. ${request.app_name} is told that it was set and never sees it.${request.is_set ? " It takes the place of the value set now." : ""}`,
-    warning: `People in ${request.team} who can use this secret will be able to read what you type. Never type your Vault password or your recovery phrase here. For a value of several lines, pick it as a file on the team's page.`,
+    from: `${request.app_name} asks. What you give here goes into the team's home, sealed to those who can use it. ${request.app_name} is told that it was set and never sees it.${request.is_set ? " It takes the place of the value set now." : ""}`,
+    warning: `People in ${request.team} who can use this secret will be able to read what you give here. Never give your Vault password or your recovery phrase. For a value of several lines, pick the file that holds it.`,
     yes: request.is_set ? "Change it" : "Set it",
   };
 }

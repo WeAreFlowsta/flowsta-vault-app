@@ -830,25 +830,85 @@ pub(crate) async fn team_secret_name(team: String, name: String, who: String, st
     crate::team_home::secret_name(state.inner(), &team, &name, &who).await
 }
 
+/// A file picked to be a secret's value, opened to be read: a file itself
+/// (not a link to one, a folder, a pipe or a device) of a size a secret can
+/// be. Its size is read from the opened file, never from the name again.
+fn picked_file(path: &str) -> Result<std::fs::File, String> {
+    let unreadable = |_| "That file cannot be read.".to_string();
+    // Looked at before it is opened: opening a pipe would wait for its other end.
+    let named = std::fs::symlink_metadata(path).map_err(unreadable)?.file_type();
+    if named.is_symlink() {
+        return Err("That is a link to another file. Pick the file itself.".into());
+    }
+    if !named.is_file() {
+        return Err("That is not a file that can be read as a value.".into());
+    }
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let about = file.metadata().map_err(unreadable)?;
+    if !about.is_file() {
+        return Err("That is not a file that can be read as a value.".into());
+    }
+    if about.len() > VALUE_MAX as u64 {
+        return Err("That file is too large to be a secret here.".into());
+    }
+    if about.len() == 0 {
+        return Err("There is nothing in that to keep.".into());
+    }
+    Ok(file)
+}
+
+/// A picked file as the Vault's window names it, once it is seen to be one
+/// a value can be read from: its path on one line, with nothing in it that
+/// hides or reorders text.
+#[tauri::command]
+pub(crate) fn team_secret_file(path: String) -> Result<String, String> {
+    picked_file(&path)?;
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}');
+    Ok(path.chars().map(|c| if hidden(c) { '\u{FFFD}' } else { c }).collect())
+}
+
+/// The value a person gives for a secret: typed, or the contents of a file
+/// they picked. Neither means "take it away" to the caller that allows that.
+/// What is refused is blanked before it is let go.
+pub(crate) fn value_given(value: Option<String>, file: Option<String>) -> Result<Option<Vec<u8>>, String> {
+    let mut bytes = match (value, file) {
+        (Some(typed), Some(_)) => {
+            typed.into_bytes().iter_mut().for_each(|byte| *byte = 0);
+            return Err("Type the value or pick a file, not both.".into());
+        }
+        (Some(typed), None) => typed.into_bytes(),
+        (None, Some(path)) => {
+            use std::io::Read;
+            // No more than a value may be, however the file grows meanwhile.
+            let mut bytes = Vec::new();
+            let read = picked_file(&path)?.take(VALUE_MAX as u64 + 1).read_to_end(&mut bytes);
+            if read.is_err() {
+                bytes.iter_mut().for_each(|byte| *byte = 0);
+                return Err("That file cannot be read.".into());
+            }
+            bytes
+        }
+        (None, None) => return Ok(None),
+    };
+    let refused = if bytes.is_empty() {
+        Some("There is nothing in that to keep.")
+    } else if bytes.len() > VALUE_MAX {
+        Some("That is too large to be a secret here.")
+    } else {
+        None
+    };
+    if let Some(why) = refused {
+        bytes.iter_mut().for_each(|byte| *byte = 0);
+        return Err(why.into());
+    }
+    Ok(Some(bytes))
+}
+
 /// Sets a secret's value from what was typed or from a file, read as it
 /// is; with neither, takes the value away.
 #[tauri::command]
 pub(crate) async fn team_secret_set(team: String, name: String, value: Option<String>, file: Option<String>, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<(), String> {
-    let mut bytes = match (value, file) {
-        (Some(_), Some(_)) => return Err("Type the value or pick a file, not both.".into()),
-        (Some(typed), None) => Some(typed.into_bytes()),
-        (None, Some(path)) => {
-            let size = std::fs::metadata(&path).map_err(|_| "That file cannot be read.".to_string())?.len();
-            if size as usize > VALUE_MAX {
-                return Err("That file is too large to be a secret here.".into());
-            }
-            Some(std::fs::read(&path).map_err(|_| "That file cannot be read.".to_string())?)
-        }
-        (None, None) => None,
-    };
-    if bytes.as_ref().is_some_and(|bytes| bytes.is_empty()) {
-        return Err("There is nothing in that to keep.".into());
-    }
+    let mut bytes = value_given(value, file)?;
     let done = crate::team_home::secret_set(state.inner(), &team, &name, bytes.as_deref()).await;
     if let Some(bytes) = bytes.as_mut() {
         bytes.iter_mut().for_each(|byte| *byte = 0);
@@ -871,6 +931,37 @@ impl Standings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_value_is_what_was_typed_or_what_a_picked_file_holds() {
+        use super::{value_given, VALUE_MAX};
+        assert_eq!(value_given(None, None), Ok(None), "neither is no value");
+        assert_eq!(value_given(Some("abc".into()), None), Ok(Some(b"abc".to_vec())));
+        assert!(value_given(Some(String::new()), None).is_err(), "nothing typed is not a value");
+        assert!(value_given(Some("x".repeat(VALUE_MAX + 1)), None).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().to_string();
+        std::fs::write(path("key"), b"line one\nline two\n").unwrap();
+        assert_eq!(value_given(None, Some(path("key"))), Ok(Some(b"line one\nline two\n".to_vec())), "a file is kept as it is, line breaks and all");
+        assert!(value_given(Some("abc".into()), Some(path("key"))).is_err(), "typed and picked at once is refused");
+        std::fs::write(path("empty"), b"").unwrap();
+        assert!(value_given(None, Some(path("empty"))).is_err());
+        std::fs::write(path("big"), vec![1u8; VALUE_MAX + 1]).unwrap();
+        assert!(value_given(None, Some(path("big"))).is_err());
+        assert!(value_given(None, Some(path("missing"))).is_err());
+        // Only a file itself: not a link to one, a folder, or a device that never ends.
+        assert!(value_given(None, Some(dir.path().to_string_lossy().to_string())).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(path("key"), path("link")).unwrap();
+            assert_eq!(value_given(None, Some(path("link"))), Err("That is a link to another file. Pick the file itself.".to_string()));
+            assert!(value_given(None, Some("/dev/zero".into())).is_err());
+        }
+        // As the window names it: nothing that hides or reorders text.
+        std::fs::write(path("a\u{202E}b"), b"x").unwrap();
+        assert!(!super::team_secret_file(path("a\u{202E}b")).unwrap().contains('\u{202E}'));
+        assert!(super::team_secret_file(path("missing")).is_err());
+    }
+
     #[test]
     fn what_a_program_says_about_a_secret_is_one_plain_line() {
         assert_eq!(hint_line("  the hosting page,\n under  API keys\u{7}\t"), "the hosting page, under API keys");

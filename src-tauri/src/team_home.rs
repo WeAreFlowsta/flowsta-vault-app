@@ -3921,6 +3921,9 @@ pub(crate) struct AppOffer {
     pub by: Option<String>,
     /// The team's agreement names this app already.
     pub added: bool,
+    /// Where the team has the app: the app's words for each thing it has
+    /// come to offer since, which nobody in the team holds yet.
+    pub gained: Vec<String>,
 }
 
 /// The apps to offer a team, of the registered apps connected to this
@@ -3934,14 +3937,16 @@ fn offers(connected: &[crate::commands::VerifiedAppInfo], stands: &[AppSetup]) -
             continue;
         }
         let has = stands.iter().find(|have| have.app == setup.app);
+        let mut gained = Vec::new();
         if let Some(has) = has {
             for one in &mut setup.powers {
-                if let Some(now) = has.powers.iter().find(|now| now.power == one.power) {
-                    one.who = now.who.clone();
+                match has.powers.iter().find(|now| now.power == one.power) {
+                    Some(now) => one.who = now.who.clone(),
+                    None => gained.push(one.says.clone()),
                 }
             }
         }
-        out.push(AppOffer { setup, name: info.name.clone(), by: info.organization_name.clone(), added: has.is_some() });
+        out.push(AppOffer { setup, name: info.name.clone(), by: info.organization_name.clone(), added: has.is_some(), gained });
     }
     out.sort_by(|a, b| (a.name.to_lowercase(), &a.setup.app).cmp(&(b.name.to_lowercase(), &b.setup.app)));
     out
@@ -3970,6 +3975,41 @@ pub(crate) async fn apps_offered(state: &Arc<AppState>, team: &str) -> Result<Ap
         ids.iter().filter_map(|id| kept.get(id).cloned()).collect()
     };
     Ok(AppsOffered { apps: offers(&connected, &answers.setup.apps), everyone_runs: answers.setup.kind == "everyone" })
+}
+
+/// An app a team has that has come to offer more since.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AppNews {
+    pub name: String,
+    /// The app's words for each thing nobody in the team holds yet.
+    pub gained: Vec<String>,
+}
+
+/// Of the apps a team has, those that offer something the agreement does
+/// not give anyone yet, for someone who may change the agreement; nothing
+/// for anyone else. Read from what this Vault kept of each connected app's
+/// registration (kept fresh whenever the app asks about teams): Flowsta is
+/// not asked.
+pub(crate) async fn apps_news(state: &Arc<AppState>, team: &str) -> Result<Vec<AppNews>, String> {
+    let Some(answers) = change_open(state, team).await? else { return Ok(Vec::new()) };
+    let mut ids: Vec<String> = state.linked_third_party_apps.lock().unwrap().iter().filter_map(|app| app.client_id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    let connected: Vec<_> = {
+        let kept = state.verified_apps.lock().unwrap();
+        ids.iter().filter_map(|id| kept.get(id).cloned()).collect()
+    };
+    Ok(news(offers(&connected, &answers.setup.apps)))
+}
+
+fn news(offers: Vec<AppOffer>) -> Vec<AppNews> {
+    offers.into_iter().filter(|offer| offer.added && !offer.gained.is_empty()).map(|offer| AppNews { name: offer.name, gained: offer.gained }).collect()
+}
+
+/// What the apps a team has have come to offer since they were added.
+#[tauri::command]
+pub(crate) async fn team_apps_news(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<AppNews>, String> {
+    apps_news(state.inner(), &team).await
 }
 
 /// The apps this identity could add to a team.
@@ -5704,11 +5744,17 @@ mod tests {
         let fresh = offers(&connected, &[]);
         assert_eq!(fresh.len(), 1, "one entry for the app id, whoever claims it second");
         assert_eq!((fresh[0].name.as_str(), fresh[0].added, fresh[0].by.as_deref()), ("Zed", false, Some("Notes Ltd")));
+        assert!(fresh[0].gained.is_empty() && news(fresh.clone()).is_empty(), "an app the team does not have has gained nothing");
 
         // Where the team has the app, each power opens with who holds it now; a power the app added since opens as the app suggests.
         let stands = [AppSetup { app: "notes".into(), powers: vec![AppPowerSetup { power: "app:notes:pin".into(), says: "Pin a note".into(), who: "run".into() }] }];
         let again = offers(&[registered("Notes", Some(notes.clone()))], &stands);
         assert!(again[0].added);
+        // What it has come to offer since is named in the app's words, until someone is given it.
+        assert_eq!(again[0].gained, vec![read.powers[0].says.clone()]);
+        assert_eq!(news(again.clone()), vec![AppNews { name: "Notes".into(), gained: again[0].gained.clone() }]);
+        let whole = [AppSetup { app: "notes".into(), powers: read.powers.clone() }];
+        assert!(news(offers(&[registered("Notes", Some(notes.clone()))], &whole)).is_empty(), "nothing once the agreement gives out all of it");
         assert_eq!(again[0].setup.powers.iter().map(|one| (one.power.as_str(), one.who.as_str())).collect::<Vec<_>>(), vec![("app:notes:board:clear", "run"), ("app:notes:pin", "run")]);
     }
 

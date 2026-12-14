@@ -40,6 +40,7 @@ import {
   inviteLater,
   withWho,
   appBy,
+  appNewsLine,
   laterLine,
   pauseAskTitle,
   canAskToPause,
@@ -385,11 +386,24 @@ test("adding an app: one power changes hands, and the line says whose words they
     withWho(app, "app:notes:clear", "anything else").powers.map((one) => one.who),
     ["everyone", "run"],
   );
-  const offer = { setup: app, name: "Notes", by: "Notes Ltd", added: false };
+  const offer = { setup: app, name: "Notes", by: "Notes Ltd", added: false, gained: [] as string[] };
   assert.equal(appBy(offer), "Notes, from Notes Ltd. These are the app's own words for what it lets people do.");
   assert.equal(
     appBy({ ...offer, by: null, added: true }),
     "Notes. This team has it already. These are the app's own words for what it lets people do now.",
+  );
+  // An app the team has that offers more since: named where it is added to, and in one line on the team's page.
+  assert.equal(
+    appBy({ ...offer, by: null, added: true, gained: ["Clear the board"] }),
+    "Notes. This team has it already, and the app has come to offer more since: \"Clear the board\". These are the app's own words for what it lets people do now.",
+  );
+  assert.equal(
+    appNewsLine({ name: "Notes", gained: ["Clear the board"] }),
+    'Notes now also offers "Clear the board". Nobody in this team has it until the agreement says who.',
+  );
+  assert.equal(
+    appNewsLine({ name: "Notes", gained: ["Clear the board", "Pin a note", "Archive"] }),
+    'Notes now also offers "Clear the board", "Pin a note" and "Archive". Nobody in this team has these until the agreement says who.',
   );
 });
 
@@ -451,8 +465,8 @@ test("a program asks for a secret to be supplied: the words say who never sees i
   assert.ok(fresh.from.includes("flowsta is told that it was set and never sees it."));
   assert.ok(!fresh.from.includes("takes the place"));
   assert.equal(fresh.yes, "Set it");
-  assert.ok(fresh.warning.startsWith("People in Tool Co who can use this secret will be able to read what you type."));
-  assert.ok(fresh.warning.includes("Never type your Vault password or your recovery phrase here."));
+  assert.ok(fresh.warning.startsWith("People in Tool Co who can use this secret will be able to read what you give here."));
+  assert.ok(fresh.warning.includes("Never give your Vault password or your recovery phrase."));
   const again = secretSetWords({ ...base, is_set: true });
   assert.equal(again.title, `Change Tool Co's secret ${secretName("deploy_key")}?`);
   assert.ok(again.from.endsWith("It takes the place of the value set now."));

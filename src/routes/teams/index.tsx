@@ -2,6 +2,7 @@ import {
   $,
   component$,
   useSignal,
+  useTask$,
   useVisibleTask$,
   type QRL,
 } from "@builder.io/qwik";
@@ -48,7 +49,9 @@ import {
   untilText,
   leavingSentences,
   endingSentences,
+  appNewsLine,
   type Ai,
+  type AppNews,
   type Starting,
   type Team,
   type TeamInvite,
@@ -78,6 +81,8 @@ export default component$(() => {
   const busy = useSignal<string | null>(null);
   const changing = useSignal(false);
   const adding = useSignal(false);
+  // What the open team's apps have come to offer since they were added.
+  const appNews = useSignal<AppNews[]>([]);
   const said = useSignal<{
     tone: "ok" | "warn";
     title: string;
@@ -103,6 +108,18 @@ export default component$(() => {
       failed.value = failureToShow(failures.value, String(e));
       if (failed.value) loading.value = false;
     }
+  });
+
+  // Read again whenever the open team or what is known of the teams changes.
+  useTask$(async ({ track }) => {
+    const team = track(() => open.value);
+    track(() => teams.value);
+    appNews.value = [];
+    if (!team) return;
+    const news = await invoke<AppNews[]>("team_apps_news", { team }).catch(
+      () => [],
+    );
+    if (open.value === team) appNews.value = news;
   });
 
   // A link from an app: New team, or a team's "Add an app". A team this
@@ -959,6 +976,16 @@ export default component$(() => {
                     )}
                   </>
                 )}
+                {mayChange &&
+                  appNews.value.map((news) => (
+                    <span
+                      key={news.name}
+                      class="text-[13px] text-fg-2"
+                      data-testid="team-app-news"
+                    >
+                      {appNewsLine(news)}
+                    </span>
+                  ))}
                 {mayChange && (
                   <div class="flex flex-wrap justify-end gap-2.5">
                     <Button

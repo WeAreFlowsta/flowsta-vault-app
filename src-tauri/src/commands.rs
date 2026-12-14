@@ -5090,21 +5090,15 @@ pub fn get_pending_secret_set(state: State<'_, Arc<AppState>>) -> Option<serde_j
 /// the person typed, kept before the program is told; or with none, a no.
 /// Which team and which secret come from the request, never from the page.
 #[tauri::command]
-pub async fn respond_secret_set_request(value: Option<String>, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+pub async fn respond_secret_set_request(value: Option<String>, file: Option<String>, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let kind = crate::requests::RequestKind::SecretSet;
     let gone = || "That request is no longer waiting.".to_string();
     let shown = id.or_else(|| state.requests.head_of(kind, crate::devices::now_ms()).map(|v| v.id)).ok_or_else(gone)?;
-    let Some(value) = value else {
+    // Neither typed nor picked is "not now".
+    if value.is_none() && file.is_none() {
         return answer_shown(&app, &state, kind, Some(shown), false).map(|_| ()).ok_or_else(gone);
-    };
-    let mut bytes = value.into_bytes();
+    }
     let kept = async {
-        if bytes.is_empty() {
-            return Err("There is nothing in that to keep.".to_string());
-        }
-        if bytes.len() > crate::team_secrets::VALUE_MAX {
-            return Err("That is too large to be a secret here.".to_string());
-        }
         // Which identity was asked, and for which team and secret: as the
         // route wrote them on the request, never as a page says.
         let view = state.requests.status(&shown, crate::devices::now_ms()).filter(|v| v.kind == kind && v.state == crate::requests::RequestState::Waiting).ok_or_else(gone)?;
@@ -5113,10 +5107,13 @@ pub async fn respond_secret_set_request(value: Option<String>, id: Option<String
         if crate::agreements::me(state.inner()).as_deref() != Some(identity.as_str()) {
             return Err("This was asked of another identity. Switch to it, or say not now.".to_string());
         }
-        crate::team_home::secret_set(state.inner(), &team, &secret, Some(&bytes)).await
+        // Only now is anything read: typed, or what the picked file holds.
+        let mut bytes = crate::team_secrets::value_given(value, file)?.ok_or_else(gone)?;
+        let kept = crate::team_home::secret_set(state.inner(), &team, &secret, Some(&bytes)).await;
+        bytes.iter_mut().for_each(|byte| *byte = 0);
+        kept
     }
     .await;
-    bytes.iter_mut().for_each(|byte| *byte = 0);
     kept?;
     // Kept: the person is told so whatever became of the program that
     // asked (it may have stopped waiting while the value was written).

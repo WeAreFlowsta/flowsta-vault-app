@@ -1304,7 +1304,9 @@ async fn check_proof_file(state: &Arc<AppState>, file: &format::ProofFile) -> Pr
     let mut found = Vec::new();
     for root in &roots {
         match tokio::time::timeout(std::time::Duration::from_secs(20), crate::seals::on_record(state, root)).await {
-            Ok(Ok(list)) => found.push((*root, list)),
+            Ok(Ok((list, true))) => found.push((*root, list)),
+            // This device's own seals alone say nothing of the other signers'.
+            Ok(Ok((_, false))) => return proof_out(file, None, now),
             Ok(Err(e)) => {
                 log::info!("[proof] the public record was not read: {}", e);
                 return proof_out(file, None, now);

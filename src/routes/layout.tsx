@@ -1,4 +1,12 @@
-import { component$, useSignal, useStore, useVisibleTask$, useContextProvider, $, Slot } from "@builder.io/qwik";
+import {
+  component$,
+  useSignal,
+  useStore,
+  useVisibleTask$,
+  useContextProvider,
+  $,
+  Slot,
+} from "@builder.io/qwik";
 import { useLocation, useNavigate } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -16,16 +24,39 @@ import { LinkRequest } from "~/components/requests/LinkRequest";
 import { NodeManifestRequest } from "~/components/requests/NodeManifestRequest";
 import { ProfileUpdateRequest } from "~/components/requests/ProfileUpdateRequest";
 import { RawSignRequest } from "~/components/requests/RawSignRequest";
-import { TeamAccessRequest, type TeamAccessRequestInfo } from "~/components/requests/TeamAccessRequest";
-import { SealAccessRequest, type SealAccessRequestInfo } from "~/components/requests/SealAccessRequest";
-import { SecretUseRequest, type SecretUseRequestInfo } from "~/components/requests/SecretUseRequest";
+import {
+  TeamAccessRequest,
+  type TeamAccessRequestInfo,
+} from "~/components/requests/TeamAccessRequest";
+import {
+  SealAccessRequest,
+  type SealAccessRequestInfo,
+} from "~/components/requests/SealAccessRequest";
+import {
+  SecretUseRequest,
+  type SecretUseRequestInfo,
+} from "~/components/requests/SecretUseRequest";
 import { SecretSetRequest } from "~/components/requests/SecretSetRequest";
 import type { SecretSetRequestInfo } from "~/lib/teams";
-import { ReleaseManifestRequest, type ReleaseManifestSign } from "~/components/requests/ReleaseManifestRequest";
+import {
+  ReleaseManifestRequest,
+  type ReleaseManifestSign,
+} from "~/components/requests/ReleaseManifestRequest";
 import { MessageStack } from "~/components/shell/MessageStack";
 import type { ConnectionStatus } from "~/components/vault/StatusIndicator";
-import { connectionStatusContext, autoLockContext, signaturesContext, pendingSignPathsContext } from "~/lib/context";
-import { dropCarriedOriginals, hydrateSignaturesCache, oneCopyPerOriginal, persistSignaturesCache, setActiveSignatureAgent } from "~/lib/signatures-cache";
+import {
+  connectionStatusContext,
+  autoLockContext,
+  signaturesContext,
+  pendingSignPathsContext,
+} from "~/lib/context";
+import {
+  dropCarriedOriginals,
+  hydrateSignaturesCache,
+  oneCopyPerOriginal,
+  persistSignaturesCache,
+  setActiveSignatureAgent,
+} from "~/lib/signatures-cache";
 import { Caution, Row } from "~/components/requests/Row";
 import { Dialog } from "~/components/ui/Dialog";
 import { Button } from "~/components/ui/Button";
@@ -41,7 +72,9 @@ function giveTheDriverInvoke() {
   try {
     const w = window as unknown as Record<string, unknown>;
     if (!w.__wdio_original_core__) w.__wdio_original_core__ = { invoke };
-  } catch { /* not in a webview */ }
+  } catch {
+    /* not in a webview */
+  }
 }
 
 type AppScreen = "loading" | "setup" | "unlock" | "dashboard";
@@ -55,7 +88,9 @@ export default component$(() => {
   const screen = useSignal<AppScreen | "add-identity">("loading");
   const connectionStatus = useSignal<ConnectionStatus>("offline");
   useContextProvider(connectionStatusContext, connectionStatus);
-  const conductorStatus = useSignal<"stopped" | "starting" | "ready" | "error">("stopped");
+  const conductorStatus = useSignal<"stopped" | "starting" | "ready" | "error">(
+    "stopped",
+  );
   // The conductor is "ready" minutes before its cells answer (the DHT
   // model is rebuilt per cell at every start). Until then the row pulses
   // blue and says so; nothing read in that window is final.
@@ -81,7 +116,9 @@ export default component$(() => {
         sessionStorage.removeItem(SWITCH_NOTICE_KEY);
         switchNotice.value = carried;
       }
-    } catch { /* storage unavailable */ }
+    } catch {
+      /* storage unavailable */
+    }
   });
   const conductorMessage = useSignal("");
 
@@ -149,21 +186,27 @@ export default component$(() => {
       // `confident = false` means at least one attempt threw (DHT timeout
       // or unreachable), so the empty result could be a cold-DHT false
       // negative - keep retrying via the background interval.
-      const fetchLinked = async (): Promise<{ sigs: any[]; confident: boolean }> => {
+      const fetchLinked = async (): Promise<{
+        sigs: any[];
+        confident: boolean;
+      }> => {
         if (linkedConfirmedNone.value) return { sigs: [], confident: true };
-        let lastRes: { signatures: any[]; has_linked_agents: boolean } | null = null;
+        let lastRes: { signatures: any[]; has_linked_agents: boolean } | null =
+          null;
         let allAttemptsOk = true;
         for (let i = 0; i < 3; i++) {
           try {
-            const r = await invoke<{ signatures: any[]; has_linked_agents: boolean }>(
-              "get_my_linked_signatures",
-            );
+            const r = await invoke<{
+              signatures: any[];
+              has_linked_agents: boolean;
+            }>("get_my_linked_signatures");
             lastRes = r;
             if (!r.has_linked_agents) {
               linkedConfirmedNone.value = true;
               return { sigs: [], confident: true };
             }
-            if (r.signatures.length > 0) return { sigs: r.signatures, confident: true };
+            if (r.signatures.length > 0)
+              return { sigs: r.signatures, confident: true };
           } catch {
             allAttemptsOk = false;
           }
@@ -204,7 +247,8 @@ export default component$(() => {
             thumbnail: newSig.thumbnail ?? old.thumbnail,
             revoked: old.revoked || newSig.revoked,
             revoked_at: newSig.revoked_at ?? old.revoked_at,
-            revocation_reason: newSig.revocation_reason ?? old.revocation_reason,
+            revocation_reason:
+              newSig.revocation_reason ?? old.revocation_reason,
           };
         });
         const newHashes = new Set(
@@ -215,12 +259,14 @@ export default component$(() => {
         // count.
         // And one row per original across the own and the linked lists:
         // every device carried the same records.
-        const merged = oneCopyPerOriginal(dropCarriedOriginals([
-          ...enriched,
-          ...signaturesSig.value.filter(
-            (s: any) => s.action_hash && !newHashes.has(s.action_hash),
-          ),
-        ]));
+        const merged = oneCopyPerOriginal(
+          dropCarriedOriginals([
+            ...enriched,
+            ...signaturesSig.value.filter(
+              (s: any) => s.action_hash && !newHashes.has(s.action_hash),
+            ),
+          ]),
+        );
         signaturesSig.value = merged;
         persistSignaturesCache(merged);
       };
@@ -228,9 +274,13 @@ export default component$(() => {
       // The same rule on every refresh: a row signed by a key that is not
       // this identity's leaves the list and the cache.
       const dropForeign = async () => {
-        const mine = await invoke<string[]>("my_signing_keys").then((k) => new Set(k)).catch(() => null);
+        const mine = await invoke<string[]>("my_signing_keys")
+          .then((k) => new Set(k))
+          .catch(() => null);
         if (!mine || mine.size === 0) return;
-        const kept = signaturesSig.value.filter((s: any) => !s.agent_pub_key || mine.has(s.agent_pub_key));
+        const kept = signaturesSig.value.filter(
+          (s: any) => !s.agent_pub_key || mine.has(s.agent_pub_key),
+        );
         if (kept.length !== signaturesSig.value.length) {
           signaturesSig.value = kept;
           persistSignaturesCache(kept);
@@ -319,9 +369,15 @@ export default component$(() => {
     try {
       const list = await invoke<unknown[]>("list_identities");
       identityCount.value = Array.isArray(list) ? list.length : 1;
-    } catch { /* keep the last count */ }
+    } catch {
+      /* keep the last count */
+    }
   });
-  const planInfo = useSignal<{ tier: string; used: number; limit: number } | null>(null);
+  const planInfo = useSignal<{
+    tier: string;
+    used: number;
+    limit: number;
+  } | null>(null);
   const refreshPlan = $(async () => {
     try {
       const key = userProfile.agentKey;
@@ -337,9 +393,15 @@ export default component$(() => {
       clearTimeout(timer);
       if (resp.ok) {
         const q = await resp.json();
-        planInfo.value = { tier: q.tier || "free", used: q.used ?? 0, limit: q.limit ?? 0 };
+        planInfo.value = {
+          tier: q.tier || "free",
+          used: q.used ?? 0,
+          limit: q.limit ?? 0,
+        };
       }
-    } catch { /* offline - plan hidden */ }
+    } catch {
+      /* offline - plan hidden */
+    }
   });
 
   // Auth approval dialog state
@@ -436,9 +498,20 @@ export default component$(() => {
       channel: string;
       sequence: number;
       issued_at: string;
-      generations: { id: string; state: string; holochain: string; image_digest: string; dnas: string[] }[];
+      generations: {
+        id: string;
+        state: string;
+        holochain: string;
+        image_digest: string;
+        dnas: string[];
+      }[];
       agent_digest: string;
-      advisories: { id: string; severity: string; action: string; text: string }[];
+      advisories: {
+        id: string;
+        severity: string;
+        action: string;
+        text: string;
+      }[];
       statement: string;
     };
   } | null>(null);
@@ -454,7 +527,8 @@ export default component$(() => {
     // A list short enough to show whole needs no scrolling.
     const t = setTimeout(() => {
       const el = document.querySelector('[data-testid="release-sign-details"]');
-      if (el && el.scrollHeight <= el.clientHeight + 8) releaseRead.value = true;
+      if (el && el.scrollHeight <= el.clientHeight + 8)
+        releaseRead.value = true;
     }, 100);
     cleanup(() => clearTimeout(t));
   });
@@ -462,11 +536,22 @@ export default component$(() => {
   const autoApprovedNotice = useSignal<string | null>(null);
   // The Vault's own update: downloaded and checked, waiting for a restart;
   // and, once after an update, what this copy was updated from.
-  const updateReady = useSignal<{ version: string; notes_url: string; changes_line: boolean; asks_password: boolean } | null>(null);
-  const updatedFrom = useSignal<{ version: string; to: string; notes_url: string } | null>(null);
+  const updateReady = useSignal<{
+    version: string;
+    notes_url: string;
+    changes_line: boolean;
+    asks_password: boolean;
+  } | null>(null);
+  const updatedFrom = useSignal<{
+    version: string;
+    to: string;
+    notes_url: string;
+  } | null>(null);
   // "Restart to update" under way: the step it is at (set on the click,
   // then from `update-stage`), or "failed" when the install did not happen.
-  const updateStage = useSignal<"password" | "installing" | "restarting" | "failed" | null>(null);
+  const updateStage = useSignal<
+    "password" | "installing" | "restarting" | "failed" | null
+  >(null);
 
   // Relay login - approve a sign-in happening on another device.
   // The approval screen is ALWAYS shown (no remember option): cross-device
@@ -483,7 +568,12 @@ export default component$(() => {
   } | null>(null);
   // Set while a Flowsta page's request (sign / profile) is waiting behind
   // the lock screen - its approval dialog appears the moment we unlock.
-  const unlockAttention = useSignal<{ reason: string; origin: string | null; label?: string | null; app_name?: string | null } | null>(null);
+  const unlockAttention = useSignal<{
+    reason: string;
+    origin: string | null;
+    label?: string | null;
+    app_name?: string | null;
+  } | null>(null);
   const relayCodeModal = useSignal(false);
   // The relay request came from a browser on this computer (a flowsta://
   // link), not a code typed in from another device.
@@ -579,10 +669,16 @@ export default component$(() => {
         hosting_model: string | null;
       }>("get_identity");
 
-      if (sessionAgentKey.value && sessionAgentKey.value !== identity.agent_pub_key) {
+      if (
+        sessionAgentKey.value &&
+        sessionAgentKey.value !== identity.agent_pub_key
+      ) {
         try {
-          if (switchNotice.value) sessionStorage.setItem(SWITCH_NOTICE_KEY, switchNotice.value);
-        } catch { /* storage unavailable */ }
+          if (switchNotice.value)
+            sessionStorage.setItem(SWITCH_NOTICE_KEY, switchNotice.value);
+        } catch {
+          /* storage unavailable */
+        }
         window.location.reload();
         return;
       }
@@ -610,10 +706,16 @@ export default component$(() => {
       setActiveSignatureAgent(identity.agent_pub_key);
       // Only what one of this identity's own keys signed is ever shown,
       // whatever an earlier session left in the cache.
-      const mine = await invoke<string[]>("my_signing_keys").then((k) => new Set(k)).catch(() => null);
-      const cached = oneCopyPerOriginal(dropCarriedOriginals(
-        hydrateSignaturesCache<any>().filter((s: any) => !mine || !s.agent_pub_key || mine.has(s.agent_pub_key)),
-      ));
+      const mine = await invoke<string[]>("my_signing_keys")
+        .then((k) => new Set(k))
+        .catch(() => null);
+      const cached = oneCopyPerOriginal(
+        dropCarriedOriginals(
+          hydrateSignaturesCache<any>().filter(
+            (s: any) => !mine || !s.agent_pub_key || mine.has(s.agent_pub_key),
+          ),
+        ),
+      );
       if (cached.length > 0 && signaturesSig.value.length === 0) {
         signaturesSig.value = cached;
         signaturesLoaded.value = true;
@@ -637,7 +739,9 @@ export default component$(() => {
         ? "dht-only"
         : "offline";
     if (online && prev !== "online") {
-      invoke("attempt_account_reconcile", { apiUrl: __API_URL__ }).catch(() => {});
+      invoke("attempt_account_reconcile", { apiUrl: __API_URL__ }).catch(
+        () => {},
+      );
     }
   });
 
@@ -653,20 +757,28 @@ export default component$(() => {
   });
 
   const handleUnlockPassword = $(async (password: string) => {
-    const unlocked = await invoke<{ switched_from?: string | null }>("unlock_vault", { password });
+    const unlocked = await invoke<{ switched_from?: string | null }>(
+      "unlock_vault",
+      { password },
+    );
     // A different identity than last time: say so while its Vault comes up.
     switchNotice.value = unlocked?.switched_from || null;
     // Refresh profile data (username, display name, picture) from the API so that
     // changes made on the website are reflected without requiring a vault reset.
     // Awaited so the overview page sees the updated data on first load.
-    await invoke("refresh_cached_profile", { apiUrl: __API_URL__, password }).catch(() => {});
+    await invoke("refresh_cached_profile", {
+      apiUrl: __API_URL__,
+      password,
+    }).catch(() => {});
     await fetchProfile();
     screen.value = "dashboard";
     // An email change confirmed while the Vault was closed (or made from
     // the web) lands here. Device-hosted only; the command refuses the
     // rest before any network call. Not awaited - the dashboard is up.
     invoke<{ status: string }>("check_email_change", { apiUrl: __API_URL__ })
-      .then((r) => { if (r.status === "applied") fetchProfile(); })
+      .then((r) => {
+        if (r.status === "applied") fetchProfile();
+      })
       .catch(() => {});
     checkConnectivity();
     // Process a relay sign-in code that arrived while locked.
@@ -677,7 +789,9 @@ export default component$(() => {
     }
     try {
       autoLockMinutes.value = await invoke<number>("get_auto_lock_minutes");
-    } catch { /* use default */ }
+    } catch {
+      /* use default */
+    }
   });
 
   // Poll connectivity every 30s while on dashboard
@@ -721,7 +835,13 @@ export default component$(() => {
       }, minutes * 60_000);
     };
 
-    const events = ["mousemove", "mousedown", "keydown", "touchstart", "scroll"];
+    const events = [
+      "mousemove",
+      "mousedown",
+      "keydown",
+      "touchstart",
+      "scroll",
+    ];
     events.forEach((e) => document.addEventListener(e, resetTimer));
     resetTimer();
 
@@ -746,10 +866,14 @@ export default component$(() => {
           cellsReady.value = ready;
           if (!ready) setTimeout(poll, 5_000);
         })
-        .catch(() => { if (!stopped) setTimeout(poll, 5_000); });
+        .catch(() => {
+          if (!stopped) setTimeout(poll, 5_000);
+        });
     };
     poll();
-    cleanup(() => { stopped = true; });
+    cleanup(() => {
+      stopped = true;
+    });
   });
 
   // Listen for auth-request events from the IPC server
@@ -761,8 +885,22 @@ export default component$(() => {
     // dashboard, and a request that arrived before the dashboard mounted is
     // picked up from the backend here (VAULT_CONNECTION_UX.md fix 6).
     if (s === "dashboard" && !pendingAuth.value) {
-      invoke<{ id: string; app_name: string; origin: string | null; reason: string | null; client_id?: string | null; scopes?: string[]; share_email?: string | null; email_unverified?: boolean } | null>("get_pending_auth")
-        .then((p) => { if (p && !pendingAuth.value) { pendingAuth.value = p; rememberApp.value = false; } })
+      invoke<{
+        id: string;
+        app_name: string;
+        origin: string | null;
+        reason: string | null;
+        client_id?: string | null;
+        scopes?: string[];
+        share_email?: string | null;
+        email_unverified?: boolean;
+      } | null>("get_pending_auth")
+        .then((p) => {
+          if (p && !pendingAuth.value) {
+            pendingAuth.value = p;
+            rememberApp.value = false;
+          }
+        })
         .catch(() => {});
     }
 
@@ -783,7 +921,9 @@ export default component$(() => {
       const clientId = event.payload.client_id;
       if (clientId) {
         invoke<unknown>("connection_known_elsewhere", { clientId })
-          .then((known) => { usedElsewhere.value = !!known; })
+          .then((known) => {
+            usedElsewhere.value = !!known;
+          })
           .catch(() => {});
       }
     });
@@ -818,7 +958,9 @@ export default component$(() => {
     const s = track(() => screen.value);
     const go = async () => {
       if (screen.value !== "dashboard") return;
-      const waiting = await invoke<boolean>("team_link_waiting").catch(() => false);
+      const waiting = await invoke<boolean>("team_link_waiting").catch(
+        () => false,
+      );
       if (waiting && loc.url.pathname !== "/teams/") await nav("/teams/");
     };
     if (s === "dashboard") void go();
@@ -834,27 +976,40 @@ export default component$(() => {
     const s = track(() => screen.value);
     if (s === "dashboard" && !pendingTeamAccess.value) {
       invoke<TeamAccessRequestInfo | null>("get_pending_team_access")
-        .then((p) => { if (p && !pendingTeamAccess.value) pendingTeamAccess.value = p; })
+        .then((p) => {
+          if (p && !pendingTeamAccess.value) pendingTeamAccess.value = p;
+        })
         .catch(() => {});
     }
     if (s === "dashboard" && !pendingSecretSet.value) {
       invoke<SecretSetRequestInfo | null>("get_pending_secret_set")
-        .then((p) => { if (p && !pendingSecretSet.value) pendingSecretSet.value = p; })
+        .then((p) => {
+          if (p && !pendingSecretSet.value) pendingSecretSet.value = p;
+        })
         .catch(() => {});
     }
     if (s === "dashboard" && !pendingSecretUse.value) {
       invoke<SecretUseRequestInfo | null>("get_pending_secret_use")
-        .then((p) => { if (p && !pendingSecretUse.value) pendingSecretUse.value = p; })
+        .then((p) => {
+          if (p && !pendingSecretUse.value) pendingSecretUse.value = p;
+        })
         .catch(() => {});
     }
     if (s === "dashboard" && !pendingSealAccess.value) {
       invoke<SealAccessRequestInfo | null>("get_pending_seal_access")
-        .then((p) => { if (p && !pendingSealAccess.value) pendingSealAccess.value = p; })
+        .then((p) => {
+          if (p && !pendingSealAccess.value) pendingSealAccess.value = p;
+        })
         .catch(() => {});
     }
     if (s === "dashboard" && !pendingLinkIdentity.value) {
       invoke<Record<string, unknown> | null>("get_pending_link_identity")
-        .then((p) => { if (p && !pendingLinkIdentity.value) pendingLinkIdentity.value = p as unknown as NonNullable<typeof pendingLinkIdentity.value>; })
+        .then((p) => {
+          if (p && !pendingLinkIdentity.value)
+            pendingLinkIdentity.value = p as unknown as NonNullable<
+              typeof pendingLinkIdentity.value
+            >;
+        })
         .catch(() => {});
     }
 
@@ -876,7 +1031,9 @@ export default component$(() => {
       const clientId = event.payload.client_id;
       if (clientId) {
         invoke<unknown>("connection_known_elsewhere", { clientId })
-          .then((known) => { linkUsedElsewhere.value = !!known; })
+          .then((known) => {
+            linkUsedElsewhere.value = !!known;
+          })
           .catch(() => {});
       }
     });
@@ -894,7 +1051,12 @@ export default component$(() => {
     const s = track(() => screen.value);
     if (s === "dashboard" && !pendingDocumentSign.value) {
       invoke<Record<string, unknown> | null>("get_pending_document_sign")
-        .then((p) => { if (p && !pendingDocumentSign.value) pendingDocumentSign.value = p as unknown as NonNullable<typeof pendingDocumentSign.value>; })
+        .then((p) => {
+          if (p && !pendingDocumentSign.value)
+            pendingDocumentSign.value = p as unknown as NonNullable<
+              typeof pendingDocumentSign.value
+            >;
+        })
         .catch(() => {});
     }
 
@@ -921,26 +1083,41 @@ export default component$(() => {
     }>("profile-update-request", (event) => {
       pendingProfileUpdate.value = event.payload;
     });
-    const unlistenTeamAccess = listen<TeamAccessRequestInfo>("team-access-request", (event) => {
-      pendingTeamAccess.value = event.payload;
-    });
-    const unlistenSecretUse = listen<SecretUseRequestInfo>("secret-use-request", (event) => {
-      pendingSecretUse.value = event.payload;
-    });
-    const unlistenSecretSet = listen<SecretSetRequestInfo>("secret-set-request", (event) => {
-      pendingSecretSet.value = event.payload;
-    });
+    const unlistenTeamAccess = listen<TeamAccessRequestInfo>(
+      "team-access-request",
+      (event) => {
+        pendingTeamAccess.value = event.payload;
+      },
+    );
+    const unlistenSecretUse = listen<SecretUseRequestInfo>(
+      "secret-use-request",
+      (event) => {
+        pendingSecretUse.value = event.payload;
+      },
+    );
+    const unlistenSecretSet = listen<SecretSetRequestInfo>(
+      "secret-set-request",
+      (event) => {
+        pendingSecretSet.value = event.payload;
+      },
+    );
     // A request that ran out of time or was withdrawn takes its field down
     // with it: what waits now is read again whenever the list changes.
     const unlistenSecretSetGone = listen("requests-changed", () => {
       if (!pendingSecretSet.value) return;
       invoke<SecretSetRequestInfo | null>("get_pending_secret_set")
-        .then((p) => { if (pendingSecretSet.value && pendingSecretSet.value.id !== p?.id) pendingSecretSet.value = p ?? null; })
+        .then((p) => {
+          if (pendingSecretSet.value && pendingSecretSet.value.id !== p?.id)
+            pendingSecretSet.value = p ?? null;
+        })
         .catch(() => {});
     });
-    const unlistenSealAccess = listen<SealAccessRequestInfo>("seal-access-request", (event) => {
-      pendingSealAccess.value = event.payload;
-    });
+    const unlistenSealAccess = listen<SealAccessRequestInfo>(
+      "seal-access-request",
+      (event) => {
+        pendingSealAccess.value = event.payload;
+      },
+    );
     // A signature published through the localhost bridge (web-delegated
     // signing) - refresh the signatures view so it appears immediately.
     const unlistenPublished = listen("signature-published", () => {
@@ -953,17 +1130,22 @@ export default component$(() => {
       linkedConfirmedNone.value = false;
       refreshSignatures();
     });
-    const unlistenActivitySynced = listen<{ kind?: string }>("activity-recorded", (event) => {
-      if (event.payload?.kind !== "synced") return;
-      linkedConfirmedNone.value = false;
-      refreshSignatures();
-    });
-    const unlistenAttention = listen<{ reason: string; origin: string | null; label?: string | null; app_name?: string | null }>(
-      "unlock-attention",
+    const unlistenActivitySynced = listen<{ kind?: string }>(
+      "activity-recorded",
       (event) => {
-        unlockAttention.value = event.payload;
+        if (event.payload?.kind !== "synced") return;
+        linkedConfirmedNone.value = false;
+        refreshSignatures();
       },
     );
+    const unlistenAttention = listen<{
+      reason: string;
+      origin: string | null;
+      label?: string | null;
+      app_name?: string | null;
+    }>("unlock-attention", (event) => {
+      unlockAttention.value = event.payload;
+    });
     const unlistenAttentionClear = listen("unlock-attention-clear", () => {
       unlockAttention.value = null;
     });
@@ -1027,10 +1209,18 @@ export default component$(() => {
     // Pre-dialog refusals (validation, wrong origin) never showed the user
     // anything - log them to the list but don't pop a card out of nowhere.
     const QUIET_ERRORS = [
-      "tier_forbidden", "invalid_file_hash", "invalid_supersedes",
-      "invalid_thumbnail", "invalid_comment", "invalid_action_hash",
-      "invalid_reason", "reserved_prefix", "nothing_to_update",
-      "vault_locked", "invalid_display_name", "invalid_profile_picture",
+      "tier_forbidden",
+      "invalid_file_hash",
+      "invalid_supersedes",
+      "invalid_thumbnail",
+      "invalid_comment",
+      "invalid_action_hash",
+      "invalid_reason",
+      "reserved_prefix",
+      "nothing_to_update",
+      "vault_locked",
+      "invalid_display_name",
+      "invalid_profile_picture",
     ];
     const unlistenOpProgress = listen<any>("op-progress", (event) => {
       const p = event.payload;
@@ -1039,14 +1229,20 @@ export default component$(() => {
           ? "Signing & publishing…"
           : OP_DOING[p.op] || "Working…";
       opActivity.value = {
-        op: p.op, publish: p.publish, origin: p.origin, label: p.label,
-        stage: "working", title, at: Date.now(),
+        op: p.op,
+        publish: p.publish,
+        origin: p.origin,
+        label: p.label,
+        stage: "working",
+        title,
+        at: Date.now(),
       };
     });
     const unlistenOpOutcome = listen<any>("op-outcome", (event) => {
       const p = event.payload;
       const denied = p.error === "user_denied";
-      const wasPublish = opActivity.value?.op === p.op ? opActivity.value?.publish : undefined;
+      const wasPublish =
+        opActivity.value?.op === p.op ? opActivity.value?.publish : undefined;
       const title = p.ok
         ? p.op === "sign" && wasPublish
           ? "Signed & published"
@@ -1057,9 +1253,13 @@ export default component$(() => {
           ? "You declined - nothing was changed"
           : "Nothing was changed";
       const entry = {
-        op: p.op, origin: p.origin, label: p.label,
+        op: p.op,
+        origin: p.origin,
+        label: p.label,
         stage: p.ok ? "ok" : denied ? "denied" : "failed",
-        title, description: p.ok ? null : p.description, at: Date.now(),
+        title,
+        description: p.ok ? null : p.description,
+        at: Date.now(),
       };
       opRecent.value = [entry, ...opRecent.value].slice(0, 6);
       const quiet = !p.ok && !denied && QUIET_ERRORS.includes(p.error);
@@ -1111,33 +1311,50 @@ export default component$(() => {
     }>("raw-sign-request", (event) => {
       pendingRawSign.value = event.payload;
     });
-    invoke<{ ready: { version: string; notes_url: string; changes_line: boolean; asks_password: boolean } | null; updated: { version: string; to: string; notes_url: string } | null }>("update_status")
+    invoke<{
+      ready: {
+        version: string;
+        notes_url: string;
+        changes_line: boolean;
+        asks_password: boolean;
+      } | null;
+      updated: { version: string; to: string; notes_url: string } | null;
+    }>("update_status")
       .then((st) => {
         updateReady.value = st.ready;
         updatedFrom.value = st.updated;
       })
       .catch(() => {});
-    const unlistenUpdate = listen<{ version: string; notes_url: string; changes_line: boolean; asks_password: boolean }>("update-ready", (event) => {
+    const unlistenUpdate = listen<{
+      version: string;
+      notes_url: string;
+      changes_line: boolean;
+      asks_password: boolean;
+    }>("update-ready", (event) => {
       updateReady.value = event.payload;
     });
-    const unlistenUpdateStage = listen<"password" | "installing" | "restarting">("update-stage", (event) => {
+    const unlistenUpdateStage = listen<
+      "password" | "installing" | "restarting"
+    >("update-stage", (event) => {
       updateStage.value = event.payload;
     });
-    const unlistenManifest = listen<NonNullable<typeof pendingManifestSign.value> | ReleaseManifestSign>(
-      "manifest-sign-request",
-      (event) => {
-        const p = event.payload;
-        if ("kind" in p.summary && p.summary.kind === "release") {
-          pendingReleaseSign.value = p as ReleaseManifestSign;
-        } else {
-          pendingManifestSign.value = p as NonNullable<typeof pendingManifestSign.value>;
-        }
-      },
-    );
+    const unlistenManifest = listen<
+      NonNullable<typeof pendingManifestSign.value> | ReleaseManifestSign
+    >("manifest-sign-request", (event) => {
+      const p = event.payload;
+      if ("kind" in p.summary && p.summary.kind === "release") {
+        pendingReleaseSign.value = p as ReleaseManifestSign;
+      } else {
+        pendingManifestSign.value = p as NonNullable<
+          typeof pendingManifestSign.value
+        >;
+      }
+    });
     const unlistenAuto = listen<{ app_name: string; origin: string | null }>(
       "auth-auto-approved",
       (event) => {
-        autoApprovedNotice.value = event.payload.app_name || event.payload.origin || "A linked app";
+        autoApprovedNotice.value =
+          event.payload.app_name || event.payload.origin || "A linked app";
         setTimeout(() => (autoApprovedNotice.value = null), 6000);
       },
     );
@@ -1186,14 +1403,19 @@ export default component$(() => {
   // Listen for vault-lock-requested from system tray
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ cleanup }) => {
-    const unlistenPromise = listen<{ stopSyncing?: boolean } | null>("vault-lock-requested", async (event) => {
-      try {
-        await invoke("lock_vault", { stopSyncing: !!event.payload?.stopSyncing });
-        screen.value = "unlock";
-      } catch {
-        // ignore - vault may already be locked
-      }
-    });
+    const unlistenPromise = listen<{ stopSyncing?: boolean } | null>(
+      "vault-lock-requested",
+      async (event) => {
+        try {
+          await invoke("lock_vault", {
+            stopSyncing: !!event.payload?.stopSyncing,
+          });
+          screen.value = "unlock";
+        } catch {
+          // ignore - vault may already be locked
+        }
+      },
+    );
 
     cleanup(() => {
       unlistenPromise.then((unlisten) => unlisten());
@@ -1213,7 +1435,11 @@ export default component$(() => {
         .then((result) => {
           conductorStatus.value = result.status as typeof conductorStatus.value;
           if (result.message) conductorMessage.value = result.message;
-          if (result.status !== "ready" && result.status !== "error" && result.status !== "stopped") {
+          if (
+            result.status !== "ready" &&
+            result.status !== "error" &&
+            result.status !== "stopped"
+          ) {
             setTimeout(pollStatus, 2000);
           }
         })
@@ -1225,7 +1451,8 @@ export default component$(() => {
     const unlistenPromise = listen<{ status: string; message?: string }>(
       "conductor-status",
       (event) => {
-        conductorStatus.value = event.payload.status as typeof conductorStatus.value;
+        conductorStatus.value = event.payload
+          .status as typeof conductorStatus.value;
         conductorMessage.value = event.payload.message ?? "";
       },
     );
@@ -1282,7 +1509,8 @@ export default component$(() => {
     const s = track(() => screen.value);
     if (s !== "dashboard") return;
     const id = setInterval(() => {
-      if (signaturesLoaded.value && !linkedConfirmedNone.value) refreshSignatures();
+      if (signaturesLoaded.value && !linkedConfirmedNone.value)
+        refreshSignatures();
     }, 120_000);
     cleanup(() => clearInterval(id));
   });
@@ -1299,9 +1527,11 @@ export default component$(() => {
     const scr = track(() => screen.value);
     if (scr !== "dashboard") return;
 
-    const unlistenPromise = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (focused) refreshSignatures();
-    });
+    const unlistenPromise = getCurrentWindow().onFocusChanged(
+      ({ payload: focused }) => {
+        if (focused) refreshSignatures();
+      },
+    );
     cleanup(() => {
       unlistenPromise.then((unlisten) => unlisten());
     });
@@ -1319,14 +1549,14 @@ export default component$(() => {
     const s = track(() => screen.value);
     if (s !== "dashboard") return;
 
-    const unlistenPromise = listen<{ status: string; min_vault_version?: string }>(
-      "dna-update-status",
-      (event) => {
-        if (event.payload.status === "app_update_required") {
-          appUpdateRequired.value = event.payload.min_vault_version ?? "";
-        }
-      },
-    );
+    const unlistenPromise = listen<{
+      status: string;
+      min_vault_version?: string;
+    }>("dna-update-status", (event) => {
+      if (event.payload.status === "app_update_required") {
+        appUpdateRequired.value = event.payload.min_vault_version ?? "";
+      }
+    });
 
     cleanup(() => {
       unlistenPromise.then((unlisten) => unlisten());
@@ -1377,8 +1607,12 @@ export default component$(() => {
     // as CLI args at first launch, before vault unlock).
     drain();
 
-    const unlistenPromise = listen("sign-files-requested", () => { drain(); });
-    cleanup(() => { unlistenPromise.then((u) => u()); });
+    const unlistenPromise = listen("sign-files-requested", () => {
+      drain();
+    });
+    cleanup(() => {
+      unlistenPromise.then((u) => u());
+    });
   });
 
   // An agreement file opened from outside (a double click in the file
@@ -1437,7 +1671,8 @@ export default component$(() => {
     } catch (e) {
       console.error("Failed to respond to link-identity request:", e);
     } finally {
-      if (pendingLinkIdentity.value?.id === id) pendingLinkIdentity.value = null;
+      if (pendingLinkIdentity.value?.id === id)
+        pendingLinkIdentity.value = null;
     }
   });
 
@@ -1450,7 +1685,8 @@ export default component$(() => {
     } catch (e) {
       console.error("Failed to respond to document-sign request:", e);
     } finally {
-      if (pendingDocumentSign.value?.id === id) pendingDocumentSign.value = null;
+      if (pendingDocumentSign.value?.id === id)
+        pendingDocumentSign.value = null;
     }
   });
 
@@ -1465,29 +1701,48 @@ export default component$(() => {
     }
   });
 
-  const handleSecretUseResponse = $(async (approved: boolean, forAnHour?: boolean) => {
-    const id = pendingSecretUse.value?.id;
-    try {
-      await invoke("respond_secret_use_request", { approved, id, forAnHour: forAnHour === true });
-    } catch (e) {
-      console.error("Failed to respond to secret-use request:", e);
-    } finally {
-      if (pendingSecretUse.value?.id === id) pendingSecretUse.value = null;
-    }
-  });
+  const handleSecretUseResponse = $(
+    async (approved: boolean, forAnHour?: boolean) => {
+      const id = pendingSecretUse.value?.id;
+      try {
+        await invoke("respond_secret_use_request", {
+          approved,
+          id,
+          forAnHour: forAnHour === true,
+        });
+      } catch (e) {
+        console.error("Failed to respond to secret-use request:", e);
+      } finally {
+        if (pendingSecretUse.value?.id === id) pendingSecretUse.value = null;
+      }
+    },
+  );
 
   // The value goes to the Vault with the request's id and nothing else;
   // a value that could not be kept leaves the question up, with why.
-  const handleSecretSetResponse = $(async (id: string, value: string | null): Promise<string | null> => {
-    try {
-      await invoke("respond_secret_set_request", { value, id });
-    } catch (e) {
-      if (value !== null) return typeof e === "string" ? e : "That could not be kept. Try again.";
-      console.error("Failed to respond to secret-set request:", e);
-    }
-    if (pendingSecretSet.value?.id === id) pendingSecretSet.value = null;
-    return null;
-  });
+  const handleSecretSetResponse = $(
+    async (
+      id: string,
+      value: string | null,
+      file?: string,
+    ): Promise<string | null> => {
+      try {
+        await invoke("respond_secret_set_request", {
+          value,
+          file: file ?? null,
+          id,
+        });
+      } catch (e) {
+        if (value !== null || file)
+          return typeof e === "string"
+            ? e
+            : "That could not be kept. Try again.";
+        console.error("Failed to respond to secret-set request:", e);
+      }
+      if (pendingSecretSet.value?.id === id) pendingSecretSet.value = null;
+      return null;
+    },
+  );
 
   const handleSealAccessResponse = $(async (approved: boolean) => {
     const id = pendingSealAccess.value?.id;
@@ -1509,7 +1764,8 @@ export default component$(() => {
     } catch (e) {
       console.error("Failed to respond to profile-update request:", e);
     } finally {
-      if (pendingProfileUpdate.value?.id === id) pendingProfileUpdate.value = null;
+      if (pendingProfileUpdate.value?.id === id)
+        pendingProfileUpdate.value = null;
     }
   });
 
@@ -1547,7 +1803,8 @@ export default component$(() => {
     } catch (e) {
       console.error("Failed to respond to manifest signing request:", e);
     } finally {
-      if (pendingManifestSign.value?.id === id) pendingManifestSign.value = null;
+      if (pendingManifestSign.value?.id === id)
+        pendingManifestSign.value = null;
       if (pendingReleaseSign.value?.id === id) pendingReleaseSign.value = null;
     }
   });
@@ -1558,7 +1815,12 @@ export default component$(() => {
     const wasApproving = approved;
     pendingRelayClaim.value = null;
     // Back to the browser that asked (when a flowsta:// link raised the Vault).
-    setTimeout(() => { invoke("relay_step_back").catch(() => {}); }, approved ? 900 : 200);
+    setTimeout(
+      () => {
+        invoke("relay_step_back").catch(() => {});
+      },
+      approved ? 900 : 200,
+    );
     try {
       if (approved) {
         await invoke("relay_approve", { apiUrl: __API_URL__ });
@@ -1598,12 +1860,18 @@ export default component$(() => {
         checkConnectivity();
         // Already unlocked at mount (a frontend reload): same catch-up as
         // the unlock path, so a confirmed email change is not missed.
-        invoke<{ status: string }>("check_email_change", { apiUrl: __API_URL__ })
-          .then((r) => { if (r.status === "applied") fetchProfile(); })
+        invoke<{ status: string }>("check_email_change", {
+          apiUrl: __API_URL__,
+        })
+          .then((r) => {
+            if (r.status === "applied") fetchProfile();
+          })
           .catch(() => {});
         try {
           autoLockMinutes.value = await invoke<number>("get_auto_lock_minutes");
-        } catch { /* use default */ }
+        } catch {
+          /* use default */
+        }
       }
     } catch {
       screen.value = "setup";
@@ -1661,8 +1929,12 @@ export default component$(() => {
           // vault-grant; without this it would report "not verified" to
           // apps until the first relock (device-hosted only; the command
           // refuses the rest before any network call).
-          invoke<{ status: string }>("check_email_change", { apiUrl: __API_URL__ })
-            .then((r) => { if (r.status === "applied") fetchProfile(); })
+          invoke<{ status: string }>("check_email_change", {
+            apiUrl: __API_URL__,
+          })
+            .then((r) => {
+              if (r.status === "applied") fetchProfile();
+            })
             .catch(() => {});
         }}
       />
@@ -1683,11 +1955,14 @@ export default component$(() => {
                         ? "A sign-in is waiting"
                         : "A file is waiting to be signed",
                   body:
-                    unlockAttention.value.reason === "sign-in" && unlockAttention.value.label && unlockAttention.value.app_name
+                    unlockAttention.value.reason === "sign-in" &&
+                    unlockAttention.value.label &&
+                    unlockAttention.value.app_name
                       ? `${unlockAttention.value.app_name} asked to ${unlockAttention.value.label.charAt(0).toLowerCase()}${unlockAttention.value.label.slice(1)}. Unlock your Vault to continue.`
-                      : unlockAttention.value.reason === "sign-in" && unlockAttention.value.label
-                      ? `${unlockAttention.value.label}, from ${unlockAttention.value.origin || "a Flowsta page"}. Unlock your Vault to carry on.`
-                      : `${unlockAttention.value.origin || "A Flowsta page"} is waiting - unlock your Vault to ${unlockAttention.value.reason === "sign-in" ? "carry on" : "review and approve it"}.`,
+                      : unlockAttention.value.reason === "sign-in" &&
+                          unlockAttention.value.label
+                        ? `${unlockAttention.value.label}, from ${unlockAttention.value.origin || "a Flowsta page"}. Unlock your Vault to carry on.`
+                        : `${unlockAttention.value.origin || "A Flowsta page"} is waiting - unlock your Vault to ${unlockAttention.value.reason === "sign-in" ? "carry on" : "review and approve it"}.`,
                 }
               : queuedRelayCode.value
                 ? {
@@ -1778,8 +2053,8 @@ export default component$(() => {
                 actionLabel="Get the update"
                 onAction$={() => open(`${__WEB_URL__}/vault/`)}
               >
-                Until you update you won't sync with the network. Your local data
-                stays safe and accessible.
+                Until you update you won't sync with the network. Your local
+                data stays safe and accessible.
               </Callout>
             </div>
           )}
@@ -1792,25 +2067,35 @@ export default component$(() => {
 
       {/* Generic /sign approval dialog */}
       {pendingRawSign.value && activeRequest.value === "raw-sign" && (
-        <RawSignRequest request={pendingRawSign.value} onAnswer$={handleRawSignResponse} />
+        <RawSignRequest
+          request={pendingRawSign.value}
+          onAnswer$={handleRawSignResponse}
+        />
       )}
 
       {/* Node manifest signing: every item the manifest carries, then sign */}
       {pendingManifestSign.value && (
-        <NodeManifestRequest request={pendingManifestSign.value} onAnswer$={handleManifestSignResponse} />
+        <NodeManifestRequest
+          request={pendingManifestSign.value}
+          onAnswer$={handleManifestSignResponse}
+        />
       )}
 
       {/* Release manifest signing: the version and every file, then sign */}
       {pendingReleaseSign.value && (
-        <ReleaseManifestRequest request={pendingReleaseSign.value} read={releaseRead} onAnswer$={handleManifestSignResponse} />
+        <ReleaseManifestRequest
+          request={pendingReleaseSign.value}
+          read={releaseRead}
+          onAnswer$={handleManifestSignResponse}
+        />
       )}
 
       {/* Relay login: enter-code modal */}
       {relayCodeModal.value && !pendingRelayClaim.value && (
         <Dialog data-testid="relay-code-modal" title="Approve a sign-in">
           <p class="text-sm leading-relaxed text-fg-2">
-            Signing in on a phone or another browser? Enter the code it
-            shows you.
+            Signing in on a phone or another browser? Enter the code it shows
+            you.
           </p>
           <input
             type="text"
@@ -1826,7 +2111,11 @@ export default component$(() => {
               relayCodeInput.value = el.value;
             }}
             onKeyDown$={(e) => {
-              if (e.key === "Enter" && relayCodeInput.value.trim() && !relayBusy.value) {
+              if (
+                e.key === "Enter" &&
+                relayCodeInput.value.trim() &&
+                !relayBusy.value
+              ) {
                 startRelayClaim(relayCodeInput.value);
               }
             }}
@@ -1859,11 +2148,28 @@ export default component$(() => {
       {pendingRelayClaim.value && activeRequest.value === "relay-claim" && (
         <Dialog
           data-testid="relay-dialog"
-          title={relayFromLink.value ? "Approve this sign-in?" : "Sign in on another device?"}
-          from={relayFromLink.value ? "A browser on this computer is waiting" : "A sign-in is waiting for your approval"}
+          title={
+            relayFromLink.value
+              ? "Approve this sign-in?"
+              : "Sign in on another device?"
+          }
+          from={
+            relayFromLink.value
+              ? "A browser on this computer is waiting"
+              : "A sign-in is waiting for your approval"
+          }
         >
-          <div q:slot="mark" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-selected text-accent">
-            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
+          <div
+            q:slot="mark"
+            class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-selected text-accent"
+          >
+            <svg
+              class="h-5 w-5"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              stroke-width={2}
+            >
               <path
                 stroke-linecap="round"
                 stroke-linejoin="round"
@@ -1872,16 +2178,26 @@ export default component$(() => {
             </svg>
           </div>
           <div class="flex flex-col gap-3 rounded-[18px] border border-inset-line bg-inset px-4 py-3.5">
-            <Row label="Signs you in to" value={pendingRelayClaim.value.app_name} strong />
+            <Row
+              label="Signs you in to"
+              value={pendingRelayClaim.value.app_name}
+              strong
+            />
             <Row
               label="Where"
               value={`${pendingRelayClaim.value.ua_family || "A browser"}${
-                pendingRelayClaim.value.ip_prefix ? ` near ${pendingRelayClaim.value.ip_prefix}.x.x` : ""
+                pendingRelayClaim.value.ip_prefix
+                  ? ` near ${pendingRelayClaim.value.ip_prefix}.x.x`
+                  : ""
               }`}
             />
             {pendingRelayClaim.value.share_email && (
               <div class="flex flex-col gap-0.5">
-                <Row label="Email shared" value={pendingRelayClaim.value.share_email} strong />
+                <Row
+                  label="Email shared"
+                  value={pendingRelayClaim.value.share_email}
+                  strong
+                />
                 <p class="text-[13px] text-fg-2">
                   {pendingRelayClaim.value.app_name} receives it as text it can
                   keep and use to contact you.
@@ -1897,10 +2213,17 @@ export default component$(() => {
           </Caution>
 
           <div q:slot="actions" class="contents">
-            <Button data-testid="relay-deny" onClick$={() => handleRelayResponse(false)}>
+            <Button
+              data-testid="relay-deny"
+              onClick$={() => handleRelayResponse(false)}
+            >
               Deny
             </Button>
-            <Button data-testid="relay-allow" kind="primary" onClick$={() => handleRelayResponse(true)}>
+            <Button
+              data-testid="relay-allow"
+              kind="primary"
+              onClick$={() => handleRelayResponse(true)}
+            >
               Approve
             </Button>
           </div>
@@ -1939,33 +2262,54 @@ export default component$(() => {
       )}
 
       {pendingCellOp.value && activeRequest.value === "cell-op" && (
-        <CellOpRequest request={pendingCellOp.value} onAnswer$={handleCellOpResponse} />
+        <CellOpRequest
+          request={pendingCellOp.value}
+          onAnswer$={handleCellOpResponse}
+        />
       )}
 
       {pendingTeamAccess.value && activeRequest.value === "team-access" && (
-        <TeamAccessRequest request={pendingTeamAccess.value} onAnswer$={handleTeamAccessResponse} />
+        <TeamAccessRequest
+          request={pendingTeamAccess.value}
+          onAnswer$={handleTeamAccessResponse}
+        />
       )}
 
       {pendingSecretUse.value && activeRequest.value === "secret-use" && (
-        <SecretUseRequest request={pendingSecretUse.value} onAnswer$={handleSecretUseResponse} />
+        <SecretUseRequest
+          request={pendingSecretUse.value}
+          onAnswer$={handleSecretUseResponse}
+        />
       )}
 
       {pendingSecretSet.value && activeRequest.value === "secret-set" && (
-        <SecretSetRequest key={pendingSecretSet.value.id} request={pendingSecretSet.value} onAnswer$={handleSecretSetResponse} />
+        <SecretSetRequest
+          key={pendingSecretSet.value.id}
+          request={pendingSecretSet.value}
+          onAnswer$={handleSecretSetResponse}
+        />
       )}
 
       {pendingSealAccess.value && activeRequest.value === "seal-access" && (
-        <SealAccessRequest request={pendingSealAccess.value} onAnswer$={handleSealAccessResponse} />
+        <SealAccessRequest
+          request={pendingSealAccess.value}
+          onAnswer$={handleSealAccessResponse}
+        />
       )}
 
       {pendingProfileUpdate.value && activeRequest.value === "profile" && (
-        <ProfileUpdateRequest request={pendingProfileUpdate.value} onAnswer$={handleProfileUpdateResponse} />
+        <ProfileUpdateRequest
+          request={pendingProfileUpdate.value}
+          onAnswer$={handleProfileUpdateResponse}
+        />
       )}
 
       {pendingDocumentSign.value && activeRequest.value === "document-sign" && (
-        <DocumentSignRequest request={pendingDocumentSign.value} onAnswer$={handleDocumentSignResponse} />
+        <DocumentSignRequest
+          request={pendingDocumentSign.value}
+          onAnswer$={handleDocumentSignResponse}
+        />
       )}
     </div>
   );
 });
-
