@@ -7437,6 +7437,59 @@ async function runPauseLeg() {
           `${short(sdkAsked.value ?? sdkAsked.error)} ${short(sdkCheck.value ?? sdkCheck.error)} ${forgedSdk.error}`,
         );
       }
+      // The app connects again the way the SDK connects it: from then on
+      // A's Vault answers this app only with the token it issued, which
+      // the SDK keeps and sends by itself (in the address of a GET, in
+      // the body of a POST).
+      if (sdk.linkFlowstaIdentity && sdk.clearVaultLinkToken) {
+        const appKey = `u${linkKeyRaw.toString("base64url")}`;
+        const mine = { ...on(a), localAgentPubKey: appKey };
+        const again = await tried(() =>
+          sdk.linkFlowstaIdentity({ ...mine, appName: "Matrix Notes" }),
+        );
+        const bare = await vaultFetch(a, `/teams?client_id=${clientId}`, {
+          origin: APP_ORIGIN,
+        });
+        const [tokTeams, tokSpace] = [
+          await tried(() => sdk.getFlowstaTeams(mine)),
+          await tried(() => sdk.getFlowstaTeamSpace({ ...mine, team })),
+        ];
+        record(
+          "through the SDK with its token: the link asks for the token, a call without it is refused, and the SDK's own calls are answered as before",
+          typeof again.value?.linkToken === "string" &&
+            again.value.linkToken.length > 20 &&
+            bare.status === 403 &&
+            bare.data?.error === "link_token_required" &&
+            tokTeams.value?.teams?.some((t) => t.team === team) &&
+            tokSpace.value?.networkSeed === sdkSpaceA.value?.networkSeed,
+          `${again.error || "linked"}, bare ${bare.status} ${bare.data?.error}, teams ${tokTeams.error || "ok"}, space ${tokSpace.error || "ok"}`,
+        );
+        sdk.clearVaultLinkToken(clientId, appKey);
+        const forgot = await tried(() => sdk.getFlowstaTeams(mine));
+        record(
+          "through the SDK: once the app has lost its token it is refused, by name",
+          /link_token_required/.test(forgot.error || ""),
+          short(forgot.value ?? forgot.error),
+        );
+        // As it was for the rest of this leg: the routes are called bare.
+        const back = await vaultFetch(a, "/link-identity", {
+          method: "POST",
+          origin: APP_ORIGIN,
+          body: {
+            app_name: "Matrix Notes",
+            client_id: clientId,
+            app_agent_pub_key: appKey,
+          },
+        });
+        const bareAgain = await vaultFetch(a, `/teams?client_id=${clientId}`, {
+          origin: APP_ORIGIN,
+        });
+        record(
+          "connected again without asking for the token, the app is answered bare as before",
+          back.status === 200 && bareAgain.status === 200,
+          `${back.status} ${bareAgain.status} ${bareAgain.data?.error || ""}`,
+        );
+      }
       sdk.setVaultOrigin(null);
     }
   }
