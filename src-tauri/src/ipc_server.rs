@@ -2952,11 +2952,15 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
     // The agreement says a secret's name with hyphens; either spelling names it.
     let (team, secret) = (text("team"), text("secret").replace('-', "_"));
     if team.is_empty() || team.len() > 200 || !crate::team_secrets::name_ok(&secret) {
-        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Name the team by its id and the secret by its name.");
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Name the team and the secret.");
     }
     let run = match crate::team_secrets::Run::read(&secret, &req) {
         Ok(run) => run,
         Err(why) => return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", &why),
+    };
+    let team = match crate::team_home::team_named(&state.app_state, &team).await {
+        Ok(team) => team,
+        Err(why) => return agreements_error(StatusCode::FORBIDDEN, "secret_not_usable", &why),
     };
     // What the agreement says first: someone who may not use it is not asked anything.
     let title = match crate::team_home::secret_for_use(&state.app_state, &team, &secret).await {

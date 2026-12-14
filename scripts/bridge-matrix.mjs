@@ -7572,11 +7572,17 @@ async function runPauseLeg() {
     fromWeb.status === 403 && fromWeb.data?.error === "not_for_web",
     `${fromWeb.status} ${fromWeb.data?.error}`,
   );
-  const saidNo = await runOn(b, runAsk, { deny: true });
+  const saidNo = await runOn(b, { ...runAsk, team: "tool co" }, { deny: true });
   record(
-    "B says no to the command: nothing runs",
+    "the team named by its title: B says no to the command, nothing runs",
     saidNo.status === 403 && saidNo.data?.error === "user_denied",
     `${saidNo.status} ${saidNo.data?.error}`,
+  );
+  const noTeam = await runOn(b, { ...runAsk, team: "no such team" });
+  record(
+    "a team B is not in by any name: B is not asked",
+    noTeam.status === 403 && noTeam.data?.error === "secret_not_usable",
+    `${noTeam.status} ${short(noTeam.data)}`,
   );
   const notBs = await runOn(b, { ...runAsk, secret: "prod_key" });
   record(

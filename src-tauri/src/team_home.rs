@@ -3782,6 +3782,22 @@ pub(crate) async fn secret_set(state: &Arc<AppState>, team: &str, name: &str, va
     write(state, &current, &Piece::Secret(piece)).await
 }
 
+/// The team a caller names: by its id, or by its title when exactly one of
+/// this identity's teams has it.
+pub(crate) async fn team_named(state: &Arc<AppState>, word: &str) -> Result<String, String> {
+    let teams = teams_out(state).await?;
+    if teams.iter().any(|team| team.team == word) {
+        return Ok(word.to_string());
+    }
+    let said = word.trim().to_lowercase();
+    let mut named = teams.iter().filter(|team| team.in_team && !team.ended && team.title.trim().to_lowercase() == said);
+    match (named.next(), named.next()) {
+        (Some(one), None) => Ok(one.team.clone()),
+        (Some(_), Some(_)) => Err("More than one of your teams has that name. Name it by its id.".into()),
+        _ => Err("You are in no team by that name.".into()),
+    }
+}
+
 /// A secret opened for one use by this identity: the secret as it stands
 /// and its value. Refused unless the agreement lets them use it now.
 pub(crate) async fn secret_for_use(state: &Arc<AppState>, team: &str, name: &str) -> Result<(String, crate::team_secrets::Secret, crate::team_secrets::Opened), String> {
