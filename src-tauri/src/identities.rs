@@ -258,6 +258,7 @@ mod tests {
                 link_token_hash: None,
                 token_required: false,
                 teams_allowed_as: None,
+                teams_listed: false,
                 seals_allowed: false,
             }];
             std::fs::write(crate::paths::store_path(root, crate::paths::LINKED_APPS), serde_json::to_vec(&apps).unwrap()).unwrap();

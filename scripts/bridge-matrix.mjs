@@ -7855,6 +7855,162 @@ async function runPauseLeg() {
       afterGone.data?.error === "secret_not_usable",
     `${removedSecret.why} ${goneForB.secs} s ${afterGone.status} ${short(afterGone.data)}`,
   );
+
+  // What the flowsta tool's team commands ask of a Vault: a program on
+  // this computer reads its person's teams, and asks for an invite or a
+  // role change the person says yes to in one sentence.
+  const toolAsk = async (
+    port,
+    path,
+    body,
+    { deny, origin = TOOL_ORIGIN } = {},
+  ) => {
+    const r = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: body ? "POST" : "GET",
+      headers: {
+        origin,
+        ...(body ? { "content-type": "application/json" } : {}),
+        ...(deny ? { "x-flowsta-test-deny": "1" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    }).catch(() => null);
+    return {
+      status: r?.status ?? 0,
+      data: r ? await r.json().catch(() => null) : null,
+    };
+  };
+  const webList = await toolAsk(b, "/team-list", null, { origin: APP_ORIGIN });
+  const noList = await toolAsk(b, "/team-list", null, { deny: true });
+  record(
+    "a web page cannot ask for every team, and B's no to the program gives it nothing",
+    webList.status === 403 &&
+      webList.data?.error === "not_for_web" &&
+      noList.status === 403 &&
+      noList.data?.error === "user_denied",
+    `${webList.status} ${webList.data?.error} ${noList.status} ${noList.data?.error}`,
+  );
+  const toolList = await toolAsk(b, "/team-list");
+  const mineB = toolList.data?.teams?.find?.((t) => t.team === team);
+  record(
+    "B says yes: the program reads B's teams and roles, and nobody else in them",
+    toolList.status === 200 &&
+      mineB?.title === "Tool Co" &&
+      Array.isArray(mineB.roles) &&
+      mineB.roles.length > 0 &&
+      !JSON.stringify(toolList.data).includes(A.did),
+    `${toolList.status} ${short(toolList.data)}`,
+  );
+  const seenByA = await teamOn(a);
+  const rolesOfB = seenByA?.people?.find?.((p) => p.did === B.did)?.roles || [];
+  const toolChange = (what, who, role) => ({
+    team: "tool co",
+    what,
+    who,
+    role,
+  });
+  const unlisted = await toolAsk(
+    a,
+    "/team-change",
+    toolChange("give_role", B.did, "no_such_role"),
+  );
+  const listedForA = await toolAsk(a, "/team-list");
+  record(
+    "a program A has not let see its teams is told nothing of them; then A lets it",
+    unlisted.status === 403 &&
+      unlisted.data?.error === "teams_not_listed" &&
+      listedForA.status === 200,
+    `${unlisted.status} ${short(unlisted.data)} ${listedForA.status}`,
+  );
+  const alreadyIn = await toolAsk(
+    a,
+    "/team-change",
+    toolChange("invite", B.did, rolesOfB[0] || "member"),
+  );
+  const noRole = await toolAsk(
+    a,
+    "/team-change",
+    toolChange("give_role", B.did, "no_such_role"),
+  );
+  const holds = await toolAsk(
+    a,
+    "/team-change",
+    toolChange("give_role", B.did, rolesOfB[0] || "member"),
+  );
+  const fromPage = await toolAsk(
+    a,
+    "/team-change",
+    toolChange("give_role", B.did, rolesOfB[0] || "member"),
+    { origin: APP_ORIGIN },
+  );
+  record(
+    "a change that cannot be made is refused before A is asked, with one answer whoever it is about; and never for a web page",
+    [alreadyIn, noRole, holds].every(
+      (r) => r.status === 403 && r.data?.error === "not_allowed",
+    ) &&
+      alreadyIn.data?.description === holds.data?.description &&
+      fromPage.status === 403 &&
+      fromPage.data?.error === "not_for_web",
+    `${short(alreadyIn.data)} ${short(noRole.data)} ${short(holds.data)} ${fromPage.status} ${fromPage.data?.error}`,
+  );
+  const toGive = (seenByA?.can_give || []).find((r) => !rolesOfB.includes(r));
+  if (!toGive) {
+    record(
+      "A has a role to give B through the program",
+      false,
+      short(seenByA?.can_give),
+    );
+    return;
+  }
+  const refusedGive = await toolAsk(
+    a,
+    "/team-change",
+    toolChange("give_role", B.did, toGive),
+    { deny: true },
+  );
+  const stillWithout = (await teamOn(a))?.people?.find?.(
+    (p) => p.did === B.did,
+  )?.roles;
+  record(
+    "A says no in the Vault: nothing changes",
+    refusedGive.status === 403 &&
+      refusedGive.data?.error === "user_denied" &&
+      !stillWithout?.includes(toGive),
+    `${refusedGive.status} ${refusedGive.data?.error} ${short(stillWithout)}`,
+  );
+  const roleGiven = await toolAsk(
+    a,
+    "/team-change",
+    toolChange("give_role", B.did, toGive),
+  );
+  const readByB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.people?.find?.((p) => p.did === B.did)?.roles?.includes(toGive)
+      ? t
+      : null;
+  }, 600);
+  record(
+    "A says yes to one sentence: B holds the role, and B's own Vault reads it",
+    roleGiven.status === 200 &&
+      roleGiven.data?.done === true &&
+      /^Give .+ the role /.test(roleGiven.data?.sentence || "") &&
+      roleGiven.data.sentence.endsWith(" in \u201cTool Co\u201d.") &&
+      readByB.ok,
+    `${roleGiven.status} ${short(roleGiven.data)} ${readByB.secs} s`,
+  );
+  const byName = await toolAsk(
+    a,
+    "/team-change",
+    toolChange(
+      "invite",
+      `nobody-${randomHash().slice(0, 16)}`,
+      rolesOfB[0] || "member",
+    ),
+  );
+  record(
+    "a username nobody holds: A is not asked",
+    byName.status === 404 && byName.data?.error === "no_such_person",
+    `${byName.status} ${short(byName.data)}`,
+  );
 }
 
 async function runAgreementLeg() {

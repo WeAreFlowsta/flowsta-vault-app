@@ -931,3 +931,44 @@ export function standingLine(standing: SecretStanding): string {
   const until = new Date(standing.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   return `${standing.app_name} runs this without asking until ${until}`;
 }
+
+/** What the Vault asks a person about their teams for an app or a program. */
+export interface TeamAccessRequestInfo {
+  id: string;
+  app_name: string;
+  origin: string | null;
+  /** A program on this computer asks for every team, not only those that use it. */
+  all?: boolean;
+  /** A program on this computer asks for this change to `team`: one sentence. */
+  change?: string;
+  team?: string;
+}
+
+/** The title, the line under it and the word on the yes button. */
+export function teamAccessWords(request: TeamAccessRequestInfo): {
+  title: string;
+  from: string;
+  yes: string;
+} {
+  const app = request.app_name;
+  if (request.change) {
+    return {
+      title: request.change,
+      from: `${app} asks you to make this change${request.team ? ` to ${request.team}` : ""}. You make it as yourself; the team's agreement says whether anyone else has to agree.`,
+      yes: "Do it",
+    };
+  }
+  if (request.all) {
+    return {
+      title: `Let ${app} see your teams?`,
+      from: `${app} will see the name of each team you are in, your roles there and the roles you can give. It can then ask you to invite someone or change a role, one question each time. It will not see who else is in a team.`,
+      yes: "Allow",
+    };
+  }
+  return {
+    title: `Let ${app} see your teams that use it?`,
+    from: `${app} will see the name of each team that added it, your role there and what you can do in ${app}. It will not see your other teams, or who else is in a team.`,
+    yes: "Allow",
+  };
+}
+

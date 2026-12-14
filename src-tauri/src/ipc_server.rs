@@ -1989,6 +1989,7 @@ async fn link_identity_handler(
         // has it too; another app, or the same client id from another
         // address, never.
         let seals_allowed = linked.iter().any(|a| a.client_id.as_deref() == Some(req.client_id.as_str()) && a.origin == origin && a.seals_allowed);
+        let teams_listed = linked.iter().any(|a| a.client_id.as_deref() == Some(req.client_id.as_str()) && a.origin == origin && a.teams_listed);
         let teams_allowed_as = linked.iter().find(|a| a.client_id.as_deref() == Some(req.client_id.as_str()) && a.origin == origin && a.teams_allowed_as.is_some()).and_then(|a| a.teams_allowed_as.clone());
         if let Some(existing) = linked.iter_mut().find(|a| a.app_agent_pub_key == req.app_agent_pub_key) {
             // Update existing link (client_id, app name, or origin may have changed).
@@ -2003,6 +2004,7 @@ async fn link_identity_handler(
             existing.link_token_hash = Some(link_token_hash(&link_token));
             existing.token_required = req.require_link_token;
             existing.teams_allowed_as = teams_allowed_as.clone();
+            existing.teams_listed = teams_listed;
             existing.seals_allowed = seals_allowed;
         } else {
             linked.push(crate::commands::LinkedThirdPartyApp {
@@ -2015,6 +2017,7 @@ async fn link_identity_handler(
                 link_token_hash: Some(link_token_hash(&link_token)),
                 token_required: req.require_link_token,
                 teams_allowed_as,
+                teams_listed,
                 seals_allowed,
             });
         }
@@ -2629,7 +2632,9 @@ fn a_minute_for(action: &str) -> Option<usize> {
         "seal_check" => Some(120),
         // A person approves a run, or a yes stands for it: neither needs more.
         "team_secret_run" => Some(60),
-        "teams" | "team_check" | "team_space" => Some(600),
+        "teams" | "team_check" | "team_space" | "team_list" => Some(600),
+        // Each one is a question to the person.
+        "team_change" => Some(30),
         _ => None,
     }
 }
@@ -2771,6 +2776,197 @@ async fn teams_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap) -
     match crate::team_home::teams_for_app(&state.app_state, &app).await {
         Ok(teams) => axum::response::IntoResponse::into_response(Json(serde_json::json!({ "app": app, "teams": teams }))),
         Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+}
+
+/// Whether a request is from a page in a browser, which is not a program
+/// on this computer.
+fn from_a_page(origin: Option<&str>) -> bool {
+    !may_keep(origin) || origin.is_some_and(|o| o == "null" || o.contains("-extension://") || o.starts_with("file:") || o.starts_with("data:") || o.starts_with("blob:") || o == BROWSER_WITHOUT_ORIGIN)
+}
+
+/// Asks the person something about their teams for a program, in the
+/// Vault's own window, and waits a minute for the answer.
+async fn ask_about_teams(state: &Arc<IpcState>, headers: &HeaderMap, app_name: &str, origin: &Option<String>, payload: serde_json::Value, group: Option<String>) -> Result<bool, axum::response::Response> {
+    if auto_approve_enabled() && !test_dialog_requested(headers) {
+        return Ok(!test_deny_requested(headers));
+    }
+    let prior = raise_window(&state.app_handle);
+    let rx = ask_person(state, RequestKind::TeamAccess, app_name, origin, payload, group).answer;
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(60), rx).await;
+    restore_window(&state.app_handle, prior);
+    match answered {
+        Ok(Ok(true)) => recheck_expected_identity_after_consent(state).map(|()| true).map_err(axum::response::IntoResponse::into_response),
+        Ok(Ok(false)) => Ok(false),
+        Ok(Err(_)) => Err(agreements_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Approval channel closed unexpectedly.")),
+        Err(_) => {
+            show_next(state, RequestKind::TeamAccess);
+            Err(agreements_error(StatusCode::REQUEST_TIMEOUT, "timeout", "User did not respond within 60 seconds."))
+        }
+    }
+}
+
+/// GET /team-list - a program on this computer (the `flowsta` tool) reads
+/// the teams its person is in: each team's id and name, the roles the
+/// person holds, and the roles they may invite to or give. Never who else
+/// is in a team. The first time, the Vault asks the person; their yes is
+/// kept with the connection and ends with it. A web page cannot ask: 403
+/// `not_for_web`. Answers `{ teams }`.
+async fn team_list_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap) -> axum::response::Response {
+    let (client_id, app_name) = match agreements_caller(&state, &headers, "team_list") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let origin = extract_origin(&headers);
+    if from_a_page(origin.as_deref()) {
+        return agreements_error(StatusCode::FORBIDDEN, "not_for_web", "Only a program on this computer can ask for every team its person is in.");
+    }
+    let asker = format!("all {client_id} {}", origin.as_deref().unwrap_or_default());
+    let this_link = |a: &crate::commands::LinkedThirdPartyApp| a.client_id.as_deref() == Some(client_id.as_str()) && a.origin == origin;
+    let allowed = state.app_state.linked_third_party_apps.lock().unwrap().iter().any(|a| this_link(a) && a.teams_listed);
+    if !allowed {
+        let headless = auto_approve_enabled() && !test_dialog_requested(&headers);
+        if !headless && marked_lately(&TEAMS_DENIED, &asker) {
+            return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not let this program see their teams.");
+        }
+        match ask_about_teams(&state, &headers, &app_name, &origin, serde_json::json!({ "app_name": app_name, "origin": origin, "all": true }), Some(format!("teams-{asker}"))).await {
+            Ok(true) => {}
+            Ok(false) => {
+                mark_now(&TEAMS_DENIED, &asker);
+                return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not let this program see their teams.");
+            }
+            Err(answer) => {
+                // Not answered: not asked again for a while either.
+                mark_now(&TEAMS_DENIED, &asker);
+                return answer;
+            }
+        }
+        for link in state.app_state.linked_third_party_apps.lock().unwrap().iter_mut().filter(|a| this_link(a)) {
+            link.teams_listed = true;
+        }
+        state.app_state.save_linked_apps();
+    }
+    match crate::team_home::teams_out(&state.app_state).await {
+        Ok(teams) => axum::response::IntoResponse::into_response(Json(serde_json::json!({ "teams": crate::team_home::mine(&teams) }))),
+        Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+}
+
+/// POST /team-change `{ team, what, who, role }` - a program on this
+/// computer asks its person to invite someone to a team (`what`:
+/// `invite`; `who`: a username, an identity or an email address) or to
+/// give or take away a role (`give_role`, `take_role`; `who`: a username
+/// or an identity). `team` is its id or its name. The person must be
+/// allowed to make the change by the team's agreement (403
+/// `not_allowed` says why, and nothing is asked), and says yes in the
+/// Vault's own window to one sentence that says it. Only for a program
+/// the person has let see their teams (`/team-list`; 403
+/// `teams_not_listed` otherwise, before anything else is said). The Vault then makes
+/// the change as the team's page would: this identity proposes and signs
+/// it. Answers `{ sentence, done }`: `done` is false for an invite (the
+/// person invited answers in their own Vault) and for a change the
+/// agreement asks more signatures for. A web page cannot ask.
+async fn team_change_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<serde_json::Value>) -> axum::response::Response {
+    let (client_id, app_name) = match agreements_caller(&state, &headers, "team_change") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let origin = extract_origin(&headers);
+    if from_a_page(origin.as_deref()) {
+        return agreements_error(StatusCode::FORBIDDEN, "not_for_web", "Only a program on this computer can ask for a change to a team.");
+    }
+    // Nothing about a team is said to a program its person has not let see their teams.
+    let listed = state.app_state.linked_third_party_apps.lock().unwrap().iter().any(|a| a.client_id.as_deref() == Some(client_id.as_str()) && a.origin == origin && a.teams_listed);
+    if !listed {
+        return agreements_error(StatusCode::FORBIDDEN, "teams_not_listed", "This program has not been let see this person's teams. It asks for the list first.");
+    }
+    // After a no, or a question left unanswered: quiet for a while.
+    let asker = format!("change {client_id} {}", origin.as_deref().unwrap_or_default());
+    let headless = auto_approve_enabled() && !test_dialog_requested(&headers);
+    if !headless && marked_lately(&TEAMS_DENIED, &asker) {
+        return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person said no a moment ago. Ask again in a few minutes.");
+    }
+    let text = |key: &str| req.get(key).and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
+    let (team, what, who, role) = (text("team"), text("what"), text("who"), text("role"));
+    if [&team, &what, &who, &role].iter().any(|word| word.is_empty() || word.chars().count() > 320) {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Name the team, the change, the person and the role.");
+    }
+    let team = match crate::team_home::team_named(&state.app_state, &team).await {
+        Ok(team) => team,
+        Err(why) => return agreements_error(StatusCode::NOT_FOUND, "no_such_team", &why),
+    };
+    let read = |teams: Vec<crate::team_home::TeamOut>| teams.into_iter().find(|t| t.team == team);
+    // What the person may do there comes first: nobody is looked up for a change they could not make.
+    match crate::team_home::teams_out(&state.app_state).await.map(read) {
+        Ok(Some(found)) => {
+            if let Err(why) = crate::team_home::may_ask(&found, &what, &role) {
+                return agreements_error(StatusCode::FORBIDDEN, "not_allowed", &why);
+            }
+        }
+        Ok(None) => return agreements_error(StatusCode::NOT_FOUND, "no_such_team", "You are in no team by that name."),
+        Err(e) => return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+    // Who is meant: an identity as written, an email address for an
+    // invite, else a username looked up as the team's page looks one up.
+    let name = who.strip_prefix('@').unwrap_or(&who);
+    let (who, shown) = if who.starts_with("did:") {
+        if flowsta_agreements::did_key(&who).is_none() {
+            return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "That is not a Flowsta identity.");
+        }
+        (who.clone(), who.clone())
+    } else if name.contains('@') {
+        // Shown exactly as it will be used: plain visible characters only.
+        let plain = name.len() <= 254 && name.matches('@').count() == 1 && !name.starts_with('@') && !name.ends_with('@') && name.chars().all(|c| c.is_ascii_graphic());
+        if what != "invite" || !plain {
+            return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", if plain { "Name them by username or identity." } else { "That does not read as an email address." });
+        }
+        (name.to_string(), name.to_string())
+    } else {
+        match crate::delivery::find_person_inner(name.to_string(), &state.app_state).await {
+            Ok(Some(person)) => (person.did, format!("@{}", person.username.unwrap_or_else(|| name.to_string()))),
+            Ok(None) => return agreements_error(StatusCode::NOT_FOUND, "no_such_person", "Nobody was found by that username."),
+            Err(e) => return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+        }
+    };
+    // The change, the sentence and who makes it, read the same way before the question and after the yes.
+    let asked = |found: Option<crate::team_home::TeamOut>| match found {
+        Some(found) => crate::team_home::asked_change(&found, &what, &who, &shown, &role).map(|(asked, sentence)| (asked, sentence, found.title, found.me)),
+        None => Err("You are in no team by that name.".to_string()),
+    };
+    let before = match crate::team_home::teams_out(&state.app_state).await.map(read) {
+        Ok(found) => match asked(found) {
+            Ok(asked) => asked,
+            Err(why) => return agreements_error(StatusCode::FORBIDDEN, "not_allowed", &why),
+        },
+        Err(e) => return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    };
+    let (change, sentence, title) = (before.0.clone(), before.1.clone(), before.2.clone());
+    match ask_about_teams(&state, &headers, &app_name, &origin, serde_json::json!({ "app_name": app_name, "origin": origin, "team": title, "change": sentence }), None).await {
+        Ok(true) => {}
+        Ok(false) => {
+            mark_now(&TEAMS_DENIED, &asker);
+            return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not make this change.");
+        }
+        Err(answer) => {
+            mark_now(&TEAMS_DENIED, &asker);
+            return answer;
+        }
+    }
+    // Read again after the yes: the team may have changed while the question stood, and what is made is what was read out, by who was asked.
+    match crate::team_home::teams_out(&state.app_state).await.map(read) {
+        Ok(found) => match asked(found) {
+            Ok(now) if now == before => {}
+            Ok(_) => return agreements_error(StatusCode::CONFLICT, "changed", "The team changed while the question stood. Ask again."),
+            Err(why) => return agreements_error(StatusCode::FORBIDDEN, "not_allowed", &why),
+        },
+        Err(e) => return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+    match crate::team_home::make_asked(&state.app_state, &team, &change).await {
+        Ok(done) => {
+            let _ = state.app_handle.emit("agreements-changed", serde_json::json!({}));
+            axum::response::IntoResponse::into_response(Json(serde_json::json!({ "team": team, "sentence": sentence, "done": done })))
+        }
+        Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_made", &e),
     }
 }
 
@@ -5605,6 +5801,7 @@ async fn dev_devices_handler(
                 link_token_hash: body.get("give_link_token").and_then(|v| v.as_str()).filter(|t| !t.is_empty()).map(link_token_hash),
                 token_required: body.get("require_its_token").and_then(|v| v.as_bool()).unwrap_or(false),
                 teams_allowed_as: None,
+                teams_listed: false,
                 seals_allowed: false,
             });
             app.save_linked_apps();
@@ -7390,7 +7587,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/seal", "/seal-check", "/team-secret/run",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/seal", "/seal-check", "/team-secret/run", "/team-list", "/team-change",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -7696,6 +7893,7 @@ mod linked_app_tests {
             link_token_hash: token.map(link_token_hash),
             token_required: required,
             teams_allowed_as: None,
+            teams_listed: false,
             seals_allowed: false,
         }
     }
@@ -8034,6 +8232,8 @@ pub async fn start_ipc_server(
         .route("/devices", get(devices_handler))
         .route("/teams", get(teams_handler))
         .route("/team-space", post(team_space_handler))
+        .route("/team-list", get(team_list_handler))
+        .route("/team-change", post(team_change_handler))
         .route("/team-check", post(team_check_handler))
         .route("/seal", post(seal_handler))
         .route("/seal-check", post(seal_check_handler))

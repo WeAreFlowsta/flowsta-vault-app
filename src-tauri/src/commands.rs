@@ -157,6 +157,10 @@ pub struct LinkedThirdPartyApp {
     /// that later goes by another id is asked about again.
     #[serde(default)]
     pub teams_allowed_as: Option<String>,
+    /// The person said this program may see every team they are in (a
+    /// program on this computer, such as the `flowsta` tool).
+    #[serde(default)]
+    pub teams_listed: bool,
     /// The person said this app may seal things under their identity:
     /// the day's public record then also covers what the app asked for.
     #[serde(default)]

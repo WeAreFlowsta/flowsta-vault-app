@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  teamAccessWords,
   keeperLine,
   keptLine,
   secretLine,
@@ -426,4 +427,18 @@ test("a team's secret says who can use it, where it stands, and who no longer ma
 test("a command that runs without asking says who runs it and until when", () => {
   const line = standingLine({ id: "a", team: "t", secret: "deploy_key", app_name: "flowsta", command: "/usr/bin/sh deploy.sh", cwd: "/srv", until: Date.UTC(2028, 0, 5, 15, 40) });
   assert.match(line, /^flowsta runs this without asking until \d{1,2}[:.]\d{2}/);
+});
+
+test("the teams question says who asks, for what, and what they will not see", () => {
+  const base = { id: "1", app_name: "flowsta", origin: null };
+  const app = teamAccessWords({ ...base, app_name: "ProofPoll" });
+  assert.equal(app.title, "Let ProofPoll see your teams that use it?");
+  assert.equal(app.yes, "Allow");
+  const all = teamAccessWords({ ...base, all: true });
+  assert.equal(all.title, "Let flowsta see your teams?");
+  assert.ok(all.from.includes("It will not see who else is in a team."));
+  const change = teamAccessWords({ ...base, team: "Acme", change: "Invite @kim to “Acme” as member." });
+  assert.equal(change.title, "Invite @kim to “Acme” as member.");
+  assert.ok(change.from.includes("flowsta asks you to make this change to Acme."));
+  assert.equal(change.yes, "Do it");
 });

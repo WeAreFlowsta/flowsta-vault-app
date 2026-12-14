@@ -4027,6 +4027,137 @@ pub(crate) async fn teams_for_app(state: &Arc<AppState>, app: &str) -> Result<Ve
     Ok(for_app(&teams_out(state).await?, app))
 }
 
+/// What a program on this computer is told of a team its person is in:
+/// nothing of who else is in it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct MineOut {
+    pub team: String,
+    pub title: String,
+    /// The roles this identity holds there.
+    pub roles: Vec<String>,
+    /// The roles it may invite someone to.
+    pub can_invite_as: Vec<String>,
+    /// The roles it may give or take away.
+    pub can_give: Vec<String>,
+}
+
+/// Of the teams read on this device, those this identity is in that go on.
+pub(crate) fn mine(teams: &[TeamOut]) -> Vec<MineOut> {
+    teams
+        .iter()
+        .filter(|team| team.in_team && !team.ended)
+        .map(|team| MineOut {
+            team: team.team.clone(),
+            title: team.title.clone(),
+            roles: team.people.iter().find(|p| p.did == team.me).map(|p| p.roles.clone()).unwrap_or_default(),
+            can_invite_as: team.can_invite_as.clone(),
+            can_give: team.can_give.clone(),
+        })
+        .collect()
+}
+
+/// A change a program on this computer asks its person to make to a team.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Asked {
+    /// Invite an identity, or an email address, to a role.
+    Invite { who: String, email: bool, role: String },
+    /// Give (`take` false) or take away a role.
+    Role { who: String, role: String, take: bool },
+}
+
+/// The change `what` names in `team` and the sentence its person reads
+/// before saying yes, or why it cannot be asked: someone who may not make
+/// a change is not asked about it. `who` is an identity (or, for an
+/// invite, an email address) and `shown` is how the person reads them.
+pub(crate) fn asked_change(team: &TeamOut, what: &str, who: &str, shown: &str, role: &str) -> Result<(Asked, String), String> {
+    if !team.in_team || team.ended {
+        return Err("You are not in a team by that name.".into());
+    }
+    asked_in(&Standing { me: &team.me, title: &team.title, roles: &team.roles, can_invite_as: &team.can_invite_as, can_give: &team.can_give, people: &team.people }, what, who, shown, role)
+}
+
+/// What [`asked_change`] reads of a team.
+pub(crate) struct Standing<'a> {
+    pub me: &'a str,
+    pub title: &'a str,
+    pub roles: &'a [String],
+    pub can_invite_as: &'a [String],
+    pub can_give: &'a [String],
+    pub people: &'a [MemberOut],
+}
+
+/// Whether the person may ask for this kind of change with this role at
+/// all, whoever it is about: said before anyone is looked up.
+fn may_ask_in(team: &Standing, what: &str, role: &str) -> Result<(), String> {
+    if !team.roles.iter().any(|r| r == role) {
+        return Err(format!("This team has no role by that name. Its roles: {}.", team.roles.join(", ")));
+    }
+    match what {
+        "invite" if team.can_invite_as.iter().any(|r| r == role) => Ok(()),
+        "invite" => Err("You cannot invite someone to that role in this team.".into()),
+        "give_role" | "take_role" if team.can_give.iter().any(|r| r == role) => Ok(()),
+        "give_role" | "take_role" => Err("You cannot give or take away that role in this team.".into()),
+        _ => Err("That is not something a program can ask for in a team.".into()),
+    }
+}
+
+/// [`may_ask_in`] for a team as read here.
+pub(crate) fn may_ask(team: &TeamOut, what: &str, role: &str) -> Result<(), String> {
+    if !team.in_team || team.ended {
+        return Err("You are not in a team by that name.".into());
+    }
+    may_ask_in(&Standing { me: &team.me, title: &team.title, roles: &team.roles, can_invite_as: &team.can_invite_as, can_give: &team.can_give, people: &team.people }, what, role)
+}
+
+/// Said for every change that does not fit the person it is about (in the
+/// team already, not in it, holding the role or not): a program is not
+/// told who is in a team.
+const NOT_TO_THEM: &str = "That change cannot be made to them in this team.";
+
+fn asked_in(team: &Standing, what: &str, who: &str, shown: &str, role: &str) -> Result<(Asked, String), String> {
+    may_ask_in(team, what, role)?;
+    if who == team.me {
+        return Err("That is you. Change your own roles on the team's page in your Vault.".into());
+    }
+    let member = team.people.iter().find(|p| p.did == who);
+    // The title is the team's own words: set apart from the sentence.
+    let title = format!("\u{201c}{}\u{201d}", team.title);
+    match what {
+        "invite" => {
+            if member.is_some() {
+                return Err(NOT_TO_THEM.into());
+            }
+            let email = !who.starts_with("did:");
+            let then = if email { " An email is sent to them." } else { "" };
+            Ok((Asked::Invite { who: who.into(), email, role: role.into() }, format!("Invite {shown} to {title} as {role}.{then}")))
+        }
+        _ => {
+            let take = what == "take_role";
+            let Some(member) = member.filter(|m| !m.keeper) else { return Err(NOT_TO_THEM.into()) };
+            if member.roles.iter().any(|r| r == role) != take {
+                return Err(NOT_TO_THEM.into());
+            }
+            let sentence = if take { format!("Take the role {role} from {shown} in {title}.") } else { format!("Give {shown} the role {role} in {title}.") };
+            Ok((Asked::Role { who: who.into(), role: role.into(), take }, sentence))
+        }
+    }
+}
+
+/// Makes a change its person said yes to, as the team's page would: this
+/// identity proposes and signs it. True when it is in the history now (an
+/// invite waits for the person invited; other changes wait where the
+/// agreement asks for more signatures).
+pub(crate) async fn make_asked(state: &Arc<AppState>, team: &str, asked: &Asked) -> Result<bool, String> {
+    match asked {
+        Asked::Invite { who, email: true, role } => crate::email_invites::invite_to_team(state, team, who, vec![role.clone()], None, false).await.map(|_| false),
+        Asked::Invite { who, email: false, role } => propose(state, team, json!({ "act": "add", "member": who, "kind": "person", "roles": [role] }), None).await.map(|_| false),
+        Asked::Role { who, role, take } => {
+            let change = member_change(if *take { "take_role" } else { "give_role" }, Some(who), Some(role)).ok_or("That is not something that can be done to a team.")?;
+            propose(state, team, change, None).await.map(|(_, placed)| placed)
+        }
+    }
+}
+
 /// What a connected app is told of one identity it asked about in a team.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct AppMember {
@@ -4526,6 +4657,36 @@ pub(crate) async fn team_pause(team: String, what: String, resume: bool, state: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_program_asks_only_for_what_its_person_may_do_and_the_sentence_says_it() {
+        let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let person = |did: &str, roles: &[&str], keeper: bool| MemberOut { did: did.into(), ai: false, keeper, added_by: None, roles: words(roles) };
+        let (roles, invite_as, give) = (words(&["owner", "editor", "member"]), words(&["editor", "member"]), words(&["editor"]));
+        let people = vec![person("did:key:zMe", &["owner"], false), person("did:key:zSam", &["member"], false), person("did:key:zBox", &[], true)];
+        let team = Standing { me: "did:key:zMe", title: "Acme", roles: &roles, can_invite_as: &invite_as, can_give: &give, people: &people };
+        let ask = |what: &str, who: &str, shown: &str, role: &str| asked_in(&team, what, who, shown, role);
+        let not_to_them = Err(NOT_TO_THEM.to_string());
+
+        assert_eq!(ask("invite", "did:key:zKim", "@kim", "member"), Ok((Asked::Invite { who: "did:key:zKim".into(), email: false, role: "member".into() }, "Invite @kim to \u{201c}Acme\u{201d} as member.".into())));
+        assert_eq!(ask("invite", "kim@example.com", "kim@example.com", "editor"), Ok((Asked::Invite { who: "kim@example.com".into(), email: true, role: "editor".into() }, "Invite kim@example.com to \u{201c}Acme\u{201d} as editor. An email is sent to them.".into())));
+        assert_eq!(ask("invite", "did:key:zKim", "@kim", "owner"), Err("You cannot invite someone to that role in this team.".into()));
+        assert!(ask("invite", "did:key:zKim", "@kim", "boss").unwrap_err().starts_with("This team has no role by that name."));
+        // What the person may do is said before anyone is looked up.
+        assert_eq!(may_ask_in(&team, "invite", "owner"), Err("You cannot invite someone to that role in this team.".into()));
+        assert_eq!(may_ask_in(&team, "give_role", "member"), Err("You cannot give or take away that role in this team.".into()));
+        assert_eq!(may_ask_in(&team, "take_role", "editor"), Ok(()));
+
+        assert_eq!(ask("give_role", "did:key:zSam", "@sam", "editor"), Ok((Asked::Role { who: "did:key:zSam".into(), role: "editor".into(), take: false }, "Give @sam the role editor in \u{201c}Acme\u{201d}.".into())));
+        assert_eq!(ask("give_role", "did:key:zSam", "@sam", "member"), Err("You cannot give or take away that role in this team.".into()));
+        // Who is in the team, and what they hold, is not told: one answer for all of it.
+        assert_eq!(ask("invite", "did:key:zSam", "@sam", "member"), not_to_them);
+        assert_eq!(ask("take_role", "did:key:zSam", "@sam", "editor"), not_to_them);
+        assert_eq!(ask("give_role", "did:key:zKim", "@kim", "editor"), not_to_them);
+        assert_eq!(ask("give_role", "did:key:zBox", "a computer", "editor"), not_to_them);
+        assert!(ask("give_role", "did:key:zMe", "@me", "editor").unwrap_err().starts_with("That is you."));
+        assert!(ask("remove", "did:key:zSam", "@sam", "member").is_err());
+    }
+
     use super::*;
 
     fn secrets(generation: u32) -> Secrets {
