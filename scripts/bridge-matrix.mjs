@@ -7315,6 +7315,114 @@ async function runPauseLeg() {
       );
     }
   }
+  // The same calls as an app makes them: through the JavaScript SDK as it
+  // is built in the checkout beside this one, from Node, under the app's
+  // origin. SDK_DIST names another build; SDK_LEG=0 leaves this out.
+  const sdkFile =
+    process.env.SDK_DIST ||
+    new URL(
+      "../../sdk-monorepo/packages/holochain/dist/index.mjs",
+      import.meta.url,
+    ).pathname;
+  if (process.env.SDK_LEG !== "0") {
+    const sdk = fs.existsSync(sdkFile)
+      ? await import(sdkFile).catch(() => null)
+      : null;
+    record(
+      "the JavaScript SDK is there to be used",
+      !!sdk?.getFlowstaTeams && !!sdk?.sealWithFlowsta,
+      sdkFile,
+    );
+    if (sdk?.getFlowstaTeams && sdk?.sealWithFlowsta) {
+      const tried = async (fn) => {
+        try {
+          return { value: await fn() };
+        } catch (error) {
+          return { error: `${error?.code || error?.name}: ${error?.message}` };
+        }
+      };
+      sdk.setVaultOrigin(APP_ORIGIN);
+      const on = (port) => ({ clientId, ipcUrl: `http://127.0.0.1:${port}` });
+      const sdkTeams = await tried(() => sdk.getFlowstaTeams(on(a)));
+      const mine = sdkTeams.value?.teams?.find((t) => t.team === team);
+      record(
+        "through the SDK: A's teams with this app, A's role and what A may do",
+        !!mine &&
+          mine.roles?.includes("owner") &&
+          mine.can?.some((can) => can.power === power),
+        short(sdkTeams.value ?? sdkTeams.error),
+      );
+      const [sdkSpaceA, sdkSpaceB] = [
+        await tried(() => sdk.getFlowstaTeamSpace({ ...on(a), team })),
+        await tried(() => sdk.getFlowstaTeamSpace({ ...on(b), team })),
+      ];
+      record(
+        "through the SDK: both members are given the same space, the one the route gives",
+        /^[0-9a-f]{64}$/.test(sdkSpaceA.value?.networkSeed || "") &&
+          sdkSpaceA.value.networkSeed === sdkSpaceB.value?.networkSeed &&
+          sdkSpaceA.value.networkSeed === spaceA.data?.network_seed &&
+          sdkSpaceA.value.key?.length === 32 &&
+          Buffer.from(sdkSpaceA.value.key).equals(
+            Buffer.from(sdkSpaceB.value?.key || []),
+          ),
+        `${sdkSpaceA.error || "A ok"}, ${sdkSpaceB.error || "B ok"}`,
+      );
+      const sdkChecked = await tried(() =>
+        sdk.checkFlowstaTeam({
+          ...on(b),
+          team,
+          who: [A.did, B.did, `did:flowsta:uhCAk${"x".repeat(48)}`],
+        }),
+      );
+      record(
+        "through the SDK: B's Vault says who is in the team and who may use the app's power",
+        !!sdkChecked.value &&
+          sdk.memberCanInTeam(sdkChecked.value, A.did, power) &&
+          sdk.memberCanInTeam(sdkChecked.value, B.did, power) &&
+          !sdk.memberCanInTeam(
+            sdkChecked.value,
+            `did:flowsta:uhCAk${"x".repeat(48)}`,
+            power,
+          ),
+        short(sdkChecked.value ?? sdkChecked.error),
+      );
+      if (seal) {
+        const sdkAsked = await tried(() =>
+          sdk.sealWithFlowsta({ ...on(a), hash: Buffer.from(dated, "hex") }),
+        );
+        const sdkSeal = sdkAsked.value?.seal;
+        let sdkCheck = await tried(() =>
+          sdk.checkFlowstaSeal({ ...on(a), seal: sdkSeal }),
+        );
+        for (
+          const stop = Date.now() + 300_000;
+          /not_ready/.test(sdkCheck.error || "") && Date.now() < stop;
+
+        ) {
+          await new Promise((r) => setTimeout(r, 5000));
+          sdkCheck = await tried(() =>
+            sdk.checkFlowstaSeal({ ...on(a), seal: sdkSeal }),
+          );
+        }
+        const forgedSdk = await tried(() =>
+          sdk.checkFlowstaSeal({
+            ...on(a),
+            seal: { ...sdkSeal, hash: second },
+          }),
+        );
+        record(
+          "through the SDK: the bytes sealed before come back sealed, the seal checks out, a forged one is refused",
+          sdkAsked.value?.sealed === true &&
+            sdkSeal?.root === seal.root &&
+            sdkCheck.value?.hash === dated &&
+            sdkCheck.value?.sealedBy?.[0]?.did === A.did &&
+            /invalid_seal/.test(forgedSdk.error || ""),
+          `${short(sdkAsked.value ?? sdkAsked.error)} ${short(sdkCheck.value ?? sdkCheck.error)} ${forgedSdk.error}`,
+        );
+      }
+      sdk.setVaultOrigin(null);
+    }
+  }
   const withA = await until(async () => {
     const t = await teamOn(a);
     return t?.works?.tools?.length ? t : null;
