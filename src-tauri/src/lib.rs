@@ -12,6 +12,7 @@ mod email_invites;
 mod pause_asks;
 mod team_keeper;
 mod team_home;
+mod team_secrets;
 mod seals;
 mod node_time;
 mod certificate;
@@ -695,6 +696,8 @@ pub fn run() {
             commands::respond_team_access_request,
             commands::get_pending_seal_access,
             commands::respond_seal_access_request,
+            commands::get_pending_secret_use,
+            commands::respond_secret_use_request,
             commands::respond_document_sign_request,
             commands::respond_raw_sign_request,
             commands::respond_manifest_sign_request,

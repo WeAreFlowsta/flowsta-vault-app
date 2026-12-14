@@ -18,6 +18,7 @@ import { ProfileUpdateRequest } from "~/components/requests/ProfileUpdateRequest
 import { RawSignRequest } from "~/components/requests/RawSignRequest";
 import { TeamAccessRequest, type TeamAccessRequestInfo } from "~/components/requests/TeamAccessRequest";
 import { SealAccessRequest, type SealAccessRequestInfo } from "~/components/requests/SealAccessRequest";
+import { SecretUseRequest, type SecretUseRequestInfo } from "~/components/requests/SecretUseRequest";
 import { ReleaseManifestRequest, type ReleaseManifestSign } from "~/components/requests/ReleaseManifestRequest";
 import { MessageStack } from "~/components/shell/MessageStack";
 import type { ConnectionStatus } from "~/components/vault/StatusIndicator";
@@ -406,6 +407,7 @@ export default component$(() => {
   // Profile-update approval (dashboard delegating a profile write here)
   const pendingTeamAccess = useSignal<TeamAccessRequestInfo | null>(null);
   const pendingSealAccess = useSignal<SealAccessRequestInfo | null>(null);
+  const pendingSecretUse = useSignal<SecretUseRequestInfo | null>(null);
   const pendingProfileUpdate = useSignal<{
     id: string;
     origin: string | null;
@@ -501,6 +503,7 @@ export default component$(() => {
       ["profile", track(() => pendingProfileUpdate.value)],
       ["team-access", track(() => pendingTeamAccess.value)],
       ["seal-access", track(() => pendingSealAccess.value)],
+      ["secret-use", track(() => pendingSecretUse.value)],
       ["document-sign", track(() => pendingDocumentSign.value)],
     ];
     const current = activeRequest.value;
@@ -830,6 +833,11 @@ export default component$(() => {
         .then((p) => { if (p && !pendingTeamAccess.value) pendingTeamAccess.value = p; })
         .catch(() => {});
     }
+    if (s === "dashboard" && !pendingSecretUse.value) {
+      invoke<SecretUseRequestInfo | null>("get_pending_secret_use")
+        .then((p) => { if (p && !pendingSecretUse.value) pendingSecretUse.value = p; })
+        .catch(() => {});
+    }
     if (s === "dashboard" && !pendingSealAccess.value) {
       invoke<SealAccessRequestInfo | null>("get_pending_seal_access")
         .then((p) => { if (p && !pendingSealAccess.value) pendingSealAccess.value = p; })
@@ -906,6 +914,9 @@ export default component$(() => {
     });
     const unlistenTeamAccess = listen<TeamAccessRequestInfo>("team-access-request", (event) => {
       pendingTeamAccess.value = event.payload;
+    });
+    const unlistenSecretUse = listen<SecretUseRequestInfo>("secret-use-request", (event) => {
+      pendingSecretUse.value = event.payload;
     });
     const unlistenSealAccess = listen<SealAccessRequestInfo>("seal-access-request", (event) => {
       pendingSealAccess.value = event.payload;
@@ -1050,6 +1061,7 @@ export default component$(() => {
       unlistenProfile.then((unlisten) => unlisten());
       unlistenTeamAccess.then((unlisten) => unlisten());
       unlistenSealAccess.then((unlisten) => unlisten());
+      unlistenSecretUse.then((unlisten) => unlisten());
       unlistenPublished.then((unlisten) => unlisten());
       unlistenDevicesChanged.then((unlisten) => unlisten());
       unlistenActivitySynced.then((unlisten) => unlisten());
@@ -1428,6 +1440,17 @@ export default component$(() => {
       console.error("Failed to respond to team-access request:", e);
     } finally {
       if (pendingTeamAccess.value?.id === id) pendingTeamAccess.value = null;
+    }
+  });
+
+  const handleSecretUseResponse = $(async (approved: boolean) => {
+    const id = pendingSecretUse.value?.id;
+    try {
+      await invoke("respond_secret_use_request", { approved, id });
+    } catch (e) {
+      console.error("Failed to respond to secret-use request:", e);
+    } finally {
+      if (pendingSecretUse.value?.id === id) pendingSecretUse.value = null;
     }
   });
 
@@ -1886,6 +1909,10 @@ export default component$(() => {
 
       {pendingTeamAccess.value && activeRequest.value === "team-access" && (
         <TeamAccessRequest request={pendingTeamAccess.value} onAnswer$={handleTeamAccessResponse} />
+      )}
+
+      {pendingSecretUse.value && activeRequest.value === "secret-use" && (
+        <SecretUseRequest request={pendingSecretUse.value} onAnswer$={handleSecretUseResponse} />
       )}
 
       {pendingSealAccess.value && activeRequest.value === "seal-access" && (

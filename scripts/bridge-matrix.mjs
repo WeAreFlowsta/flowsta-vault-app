@@ -7445,6 +7445,187 @@ async function runPauseLeg() {
     return t?.works?.tools?.[0]?.paused_by === null ? t : null;
   }, 600);
   record("B's Vault reads it resumed", readAgain.ok, `${readAgain.secs} s`);
+
+  // A team's secret: named in the agreement, set by A who runs the team,
+  // used by B in a program B's own Vault starts. The value is seen by
+  // neither the program that asked nor the record.
+  const TOOL_ORIGIN = "matrix-tool://app";
+  for (const port of [a, b])
+    await vaultFetch(port, "/dev/devices", {
+      method: "POST",
+      body: {
+        op: "connect",
+        client_id: `flowsta_app_${"7".repeat(64)}`,
+        app_name: "Matrix Tool",
+        origin: TOOL_ORIGIN,
+      },
+    });
+  const secretValue = `matrix-${crypto.randomBytes(12).toString("hex")}`;
+  const named = await ag(a, {
+    do: "team-secret-name",
+    team,
+    name: "deploy_key",
+    who: "everyone",
+  });
+  const namedRun = await ag(a, {
+    do: "team-secret-name",
+    team,
+    name: "prod_key",
+    who: "run",
+  });
+  record(
+    "A names two secrets in the team's agreement: one everyone may use, one for those who run the team",
+    named.ok &&
+      named.data?.placed === true &&
+      namedRun.ok &&
+      namedRun.data?.placed === true,
+    `${named.why} ${short(named.data)} ${namedRun.why}`,
+  );
+  const secretsOn = async (port) =>
+    (await ag(port, { do: "team-secrets", team })).data || [];
+  const seenByB = await until(async () => {
+    const list = await secretsOn(b);
+    return list.length === 2 ? list : null;
+  }, 600);
+  record(
+    "B's Vault reads both names, neither set yet",
+    seenByB.ok && seenByB.got.every((one) => one.set === false),
+    `${seenByB.secs} s ${short(seenByB.got)}`,
+  );
+  const setByB = await ag(b, {
+    do: "team-secret-set",
+    team,
+    name: "deploy_key",
+    value: "planted",
+  });
+  record(
+    "B, a member, cannot set a secret",
+    !setByB.ok && /does not let you set/.test(setByB.why),
+    `${setByB.why}`,
+  );
+  const setA = await ag(a, {
+    do: "team-secret-set",
+    team,
+    name: "deploy_key",
+    value: secretValue,
+  });
+  const setProd = await ag(a, {
+    do: "team-secret-set",
+    team,
+    name: "prod_key",
+    value: `prod-${secretValue}`,
+  });
+  record(
+    "A sets both values",
+    setA.ok && setProd.ok,
+    `${setA.why} ${setProd.why}`,
+  );
+  const heldByB = await until(async () => {
+    const list = await secretsOn(b);
+    const one = list.find((s) => s.name === "deploy_key");
+    return one?.here ? list : null;
+  }, 600);
+  const prodOnB = heldByB.got?.find?.((s) => s.name === "prod_key");
+  record(
+    "B's Vault holds the value of the one B may use, and not the other's",
+    heldByB.ok &&
+      prodOnB?.i_can_use === false &&
+      prodOnB?.here === false &&
+      !JSON.stringify(heldByB.got).includes(secretValue),
+    `${heldByB.secs} s ${short(heldByB.got)}`,
+  );
+  const runOn = async (port, body, { deny, origin = TOOL_ORIGIN } = {}) => {
+    const r = await fetch(`http://127.0.0.1:${port}/team-secret/run`, {
+      method: "POST",
+      headers: {
+        origin,
+        "content-type": "application/json",
+        ...(deny ? { "x-flowsta-test-deny": "1" } : {}),
+      },
+      body: JSON.stringify(body),
+    }).catch(() => null);
+    return {
+      status: r?.status ?? 0,
+      data: r ? await r.json().catch(() => null) : null,
+    };
+  };
+  const script =
+    'printf "%s " "${#DEPLOY_KEY}"; echo "key=$DEPLOY_KEY"; echo "to stderr $DEPLOY_KEY" >&2; exit 4';
+  const runAsk = {
+    team,
+    secret: "deploy_key",
+    command: ["sh", "-c", script],
+    cwd: "/tmp",
+  };
+  const swapped = await runOn(b, {
+    ...runAsk,
+    env: { PATH: "/tmp/not-the-real-one" },
+  });
+  record(
+    "a caller cannot set where programs are looked for: refused before B is asked",
+    swapped.status === 400 && swapped.data?.error === "invalid_request",
+    `${swapped.status} ${short(swapped.data)}`,
+  );
+  const fromWeb = await runOn(b, runAsk, { origin: APP_ORIGIN });
+  record(
+    "a web page cannot ask for a command to be run",
+    fromWeb.status === 403 && fromWeb.data?.error === "not_for_web",
+    `${fromWeb.status} ${fromWeb.data?.error}`,
+  );
+  const saidNo = await runOn(b, runAsk, { deny: true });
+  record(
+    "B says no to the command: nothing runs",
+    saidNo.status === 403 && saidNo.data?.error === "user_denied",
+    `${saidNo.status} ${saidNo.data?.error}`,
+  );
+  const notBs = await runOn(b, { ...runAsk, secret: "prod_key" });
+  record(
+    "the secret for those who run the team is not B's to use: B is not even asked",
+    notBs.status === 403 && notBs.data?.error === "secret_not_usable",
+    `${notBs.status} ${short(notBs.data)}`,
+  );
+  const ran = await runOn(b, runAsk);
+  record(
+    "B says yes: B's Vault runs the command with the value, and hands back what it printed with the value blanked",
+    ran.status === 200 &&
+      ran.data?.exit_code === 4 &&
+      ran.data?.stdout === `${secretValue.length} key=[secret]\n` &&
+      ran.data?.stderr === "to stderr [secret]\n" &&
+      !JSON.stringify(ran.data).includes(secretValue),
+    `${ran.status} ${short(ran.data)}`,
+  );
+  const usesOnA = await until(async () => {
+    const uses = (await ag(a, { do: "team-secret-uses", team })).data || [];
+    return uses.length ? uses : null;
+  }, 600);
+  record(
+    "A's Vault reads the use in the team's record: B, the secret's name and the command, never the value",
+    usesOnA.ok &&
+      usesOnA.got.length === 1 &&
+      usesOnA.got[0].by === B.did &&
+      usesOnA.got[0].name === "deploy_key" &&
+      /^\/\S*\/sh -c /.test(usesOnA.got[0].command) &&
+      !JSON.stringify(usesOnA.got).includes(secretValue),
+    `${usesOnA.secs} s ${short(usesOnA.got)}`,
+  );
+  const removedSecret = await ag(a, {
+    do: "team-secret-set",
+    team,
+    name: "deploy_key",
+  });
+  const goneForB = await until(async () => {
+    const one = (await secretsOn(b)).find((s) => s.name === "deploy_key");
+    return one && one.set === false ? one : null;
+  }, 600);
+  const afterGone = await runOn(b, runAsk);
+  record(
+    "A takes the value away: B's Vault no longer runs anything with it",
+    removedSecret.ok &&
+      goneForB.ok &&
+      afterGone.status === 403 &&
+      afterGone.data?.error === "secret_not_usable",
+    `${removedSecret.why} ${goneForB.secs} s ${afterGone.status} ${short(afterGone.data)}`,
+  );
 }
 
 async function runAgreementLeg() {

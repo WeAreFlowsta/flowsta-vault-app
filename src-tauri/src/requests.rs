@@ -49,6 +49,8 @@ pub enum RequestKind {
     TeamAccess,
     /// A connected app asks to seal things under the person's identity.
     SealAccess,
+    /// A program on this computer asks to be run with one of a team's secrets.
+    SecretUse,
 }
 
 impl RequestKind {
@@ -64,6 +66,7 @@ impl RequestKind {
             RequestKind::Manifest => "manifest-sign-request",
             RequestKind::TeamAccess => "team-access-request",
             RequestKind::SealAccess => "seal-access-request",
+            RequestKind::SecretUse => "secret-use-request",
         }
     }
 }

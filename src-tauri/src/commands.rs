@@ -5048,6 +5048,20 @@ pub fn respond_seal_access_request(approved: bool, id: Option<String>, app: taur
         .ok_or_else(|| "No pending request to seal".to_string())
 }
 
+/// The waiting request to run a program with one of a team's secrets, if any.
+#[tauri::command]
+pub fn get_pending_secret_use(state: State<'_, Arc<AppState>>) -> Option<serde_json::Value> {
+    request_waiting(&state, crate::requests::RequestKind::SecretUse)
+}
+
+/// Answers a request to run a program with one of a team's secrets.
+#[tauri::command]
+pub fn respond_secret_use_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    answer_shown(&app, &state, crate::requests::RequestKind::SecretUse, id, approved)
+        .map(|_| ())
+        .ok_or_else(|| "No pending request to use a secret".to_string())
+}
+
 /// Respond to a pending link-identity request (approve or deny).
 #[tauri::command]
 pub fn respond_link_identity_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {

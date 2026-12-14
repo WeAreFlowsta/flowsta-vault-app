@@ -2921,6 +2921,87 @@ async fn seal_check_handler(State(state): State<Arc<IpcState>>, headers: HeaderM
     }
 }
 
+/// POST /team-secret/run `{ team, secret, command: [program, args...],
+/// cwd, env_name?, env?, timeout_secs? }` - a program on this computer
+/// asks that a command be run with one of a team's secrets. The person
+/// must hold the secret's `use` power in the team's agreement, and says
+/// yes in the Vault's own window to this command, in this folder, each
+/// time. The Vault itself then finds the program (by its own search
+/// path, never the caller's), and starts it in a plain environment of
+/// its own with `env` (20 variables at most, none that changes what a
+/// program loads, each shown to the person) and the value under
+/// `env_name` (the secret's name in capitals when not given), and writes the use in the team's home: who,
+/// when, which secret, the command. The answer is `{ exit_code,
+/// timed_out, stdout, stderr, cut_short }` with the value blanked out of
+/// what was printed. The value is given to nothing but the command: not
+/// to the caller, and not to the record. A web page cannot ask: 403
+/// `not_for_web`.
+async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<serde_json::Value>) -> axum::response::Response {
+    let (_, app_name) = match agreements_caller(&state, &headers, "team_secret_run") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let origin = extract_origin(&headers);
+    // A page in a browser is not a program on this computer: it never
+    // starts one here, whatever the person might click.
+    let from_a_browser = origin.as_deref().is_some_and(|o| o == "null" || o.contains("-extension://") || o.starts_with("file:") || o.starts_with("data:") || o.starts_with("blob:")) || headers.keys().any(|name| name.as_str().starts_with("sec-fetch-"));
+    if !may_keep(origin.as_deref()) || from_a_browser {
+        return agreements_error(StatusCode::FORBIDDEN, "not_for_web", "Only a program on this computer can ask to run a command with a team's secret.");
+    }
+    let text = |key: &str| req.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+    let (team, secret) = (text("team"), text("secret"));
+    if team.is_empty() || team.len() > 200 || !crate::team_secrets::name_ok(&secret) {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Name the team by its id and the secret by its name.");
+    }
+    let run = match crate::team_secrets::Run::read(&secret, &req) {
+        Ok(run) => run,
+        Err(why) => return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", &why),
+    };
+    // What the agreement says first: someone who may not use it is not asked anything.
+    let title = match crate::team_home::secret_for_use(&state.app_state, &team, &secret).await {
+        Ok((title, _, _)) => title,
+        Err(why) => return agreements_error(StatusCode::FORBIDDEN, "secret_not_usable", &why),
+    };
+    let headless = auto_approve_enabled() && !test_dialog_requested(&headers);
+    let approved = if headless {
+        !test_deny_requested(&headers)
+    } else {
+        let prior = raise_window(&state.app_handle);
+        let payload = serde_json::json!({ "app_name": app_name, "origin": origin, "team": title, "secret": secret, "command": run.line(), "cwd": run.cwd.to_string_lossy(), "env_name": run.env_name, "minutes": run.secs.div_ceil(60) });
+        let rx = ask_person(&state, RequestKind::SecretUse, &app_name, &origin, payload, None).answer;
+        let answered = tokio::time::timeout(std::time::Duration::from_secs(120), rx).await;
+        restore_window(&state.app_handle, prior);
+        match answered {
+            Ok(Ok(true)) => match recheck_expected_identity_after_consent(&state) {
+                Ok(()) => true,
+                Err(refused) => return axum::response::IntoResponse::into_response(refused),
+            },
+            Ok(Ok(false)) => false,
+            Ok(Err(_)) => return agreements_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Approval channel closed unexpectedly."),
+            Err(_) => {
+                show_next(&state, RequestKind::SecretUse);
+                return agreements_error(StatusCode::REQUEST_TIMEOUT, "timeout", "User did not respond within two minutes.");
+            }
+        }
+    };
+    if !approved {
+        return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not let this command run with the secret.");
+    }
+    // Read again after the yes: the agreement may have changed while the question stood.
+    let (secret_now, opened) = match crate::team_home::secret_for_use(&state.app_state, &team, &secret).await {
+        Ok((_, secret_now, opened)) => (secret_now, opened),
+        Err(why) => return agreements_error(StatusCode::FORBIDDEN, "secret_not_usable", &why),
+    };
+    // On the record before the program starts: a use that cannot be written down does not happen.
+    if let Err(why) = crate::team_home::secret_used(&state.app_state, &team, &secret_now, &run.line()).await {
+        return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &why);
+    }
+    match crate::team_secrets::run(&run, &opened.value).await {
+        Ok(out) => axum::response::IntoResponse::into_response(Json(out)),
+        Err(why) => agreements_error(StatusCode::BAD_REQUEST, "not_started", &why),
+    }
+}
+
 /// The agreement behind `?proposal=<id>`, for the app that proposed it.
 async fn agreement_of_proposal(state: &IpcState, headers: &HeaderMap, query: &std::collections::HashMap<String, String>, action: &str) -> Result<crate::agreements::Kept, axum::response::Response> {
     let (client_id, _) = agreements_caller(state, headers, action)?;
@@ -6021,6 +6102,10 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "team-keeper-again" => out(crate::team_keeper::send_again(&app, &text("team"), &text("who")).await.map(|_| json!({}))),
         "team-kept" => out(crate::team_keeper::kept_out(&app).await.map(|kept| to(&kept))),
         "team-keep-answer" => out(crate::team_keeper::answer(&app, &text("team"), &text("by"), body.get("yes").and_then(serde_json::Value::as_bool).unwrap_or(false)).await.map(|_| json!({}))),
+        "team-secret-name" => out(crate::team_home::secret_name(&app, &text("team"), &text("name"), &text("who")).await.map(|placed| json!({ "placed": placed }))),
+        "team-secret-set" => out(crate::team_home::secret_set(&app, &text("team"), &text("name"), body.get("value").and_then(serde_json::Value::as_str).map(str::as_bytes)).await.map(|_| json!({}))),
+        "team-secrets" => out(crate::team_home::secrets_out(&app, &text("team")).await.map(|secrets| to(&secrets))),
+        "team-secret-uses" => out(crate::team_home::secret_uses(&app, &text("team")).await.map(|uses| json!(uses))),
         "team-apps" => out(crate::team_home::apps_offered(&app, &text("team")).await.map(|offered| to(&offered))),
         "team-clear" => out(crate::team_home::clear_change(&app, &text("team"), &text("proposal")).await.map(|_| json!({}))),
         "team-sign" => out(crate::team_home::sign_change(&app, &text("team"), &text("proposal")).await.map(|placed| json!({ "placed": placed }))),
@@ -7213,7 +7298,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/seal", "/seal-check",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/seal", "/seal-check", "/team-secret/run",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -7848,6 +7933,7 @@ pub async fn start_ipc_server(
         .route("/team-check", post(team_check_handler))
         .route("/seal", post(seal_handler))
         .route("/seal-check", post(seal_check_handler))
+        .route("/team-secret/run", post(team_secret_run_handler))
         .route("/agreements/propose", post(agreement_propose_handler))
         .route("/agreements/status", get(agreement_status_handler))
         .route("/agreements/export", get(agreement_export_handler))
