@@ -6125,26 +6125,37 @@ async function runTimeLeg() {
   // signed and waits for the nodes' time, and is placed once that is in
   // the home. The date is past, so either Vault may have said it by itself
   // first; saying it by hand then gives that change, not a second one.
+  // Each Vault says it once at most: when A's own reaches B only after B
+  // has said it, two wait, one from each, and the first placed is the one.
   const said = await ag(b, { do: "team-stage", team, event: lb?.id });
   const waitingB = await teamOn(b);
-  const saidBy = waitingB?.timing?.[0]?.by;
+  const onePerPerson = (timing) =>
+    timing?.length >= 1 &&
+    timing.length <= 2 &&
+    timing.every(
+      (t) =>
+        t.act === "happened" &&
+        t.event === lb?.id &&
+        [A.did, B.did].includes(t.by),
+    ) &&
+    new Set(timing.map((t) => t.by)).size === timing.length;
   record(
-    "the date is said to have come, by B or by a Vault itself: one change is signed and waits for its time",
+    "the date is said to have come, by B or by a Vault itself: one change from each at most is signed and waits for its time",
     said.ok &&
-      waitingB?.timing?.length === 1 &&
-      waitingB.timing[0].act === "happened" &&
-      [A.did, B.did].includes(saidBy) &&
+      onePerPerson(waitingB?.timing) &&
       waitingB.later?.[0]?.state === "to_come" &&
       waitingB.number === 0,
     `${said.why} ${short(said.data)} ${short(waitingB?.timing)}`,
   );
   const seenA = await until(async () => {
     const t = await teamOn(a);
-    return t?.timing?.length === 1 ? t : null;
+    return t?.timing?.length === waitingB?.timing?.length ? t : null;
   }, 300);
   record(
-    "A reads the same change waiting, and nothing is in force on A either",
-    seenA.ok && seenA.got.later?.[0]?.state === "to_come",
+    "A reads the same waiting, and nothing is in force on A either",
+    seenA.ok &&
+      onePerPerson(seenA.got.timing) &&
+      seenA.got.later?.[0]?.state === "to_come",
     `${seenA.secs} s ${short(seenA.got?.timing)}`,
   );
   const inForceB = await until(
