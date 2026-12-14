@@ -5447,7 +5447,7 @@ async function moveLeg(stage) {
     sigs.every(
       (x) =>
         (saved.carried || []).includes(x.action_hash) ||
-        /v1_6/.test(x.signing_app_id || ""),
+        /v1_[67]/.test(x.signing_app_id || ""),
     );
   if (stage === "move-retired") {
     const lines = await linesOf(port);
@@ -5474,7 +5474,7 @@ async function moveLeg(stage) {
     }
     const counts = foldCounts(sigs);
     record(
-      "move-retired: the same two carried records (or their v1.6 copies), 1 signature + 1 amendment, from the 0.7 read alone",
+      "move-retired: the same two carried records (or their copies on a later signing DNA), 1 signature + 1 amendment, from the 0.7 read alone",
       sameTwo(sigs) && counts.current === 1 && counts.amendments === 1,
       JSON.stringify({
         ...counts,
@@ -5538,7 +5538,7 @@ async function moveLeg(stage) {
     }
     const counts = foldCounts(sigs);
     record(
-      "move-update: the same two carried records (or their v1.6 copies), 1 signature + 1 amendment, on 0.7 alone",
+      "move-update: the same two carried records (or their copies on a later signing DNA), 1 signature + 1 amendment, on 0.7 alone",
       sameTwo(sigs) && counts.current === 1 && counts.amendments === 1,
       JSON.stringify({
         ...counts,
@@ -5588,7 +5588,9 @@ async function signingV16Leg(stage) {
     return last;
   };
   const isV15 = (x) => /signing_v1_5/.test(x.signing_app_id || "");
-  const isV16 = (x) => /signing_v1_6/.test(x.signing_app_id || "");
+  // A device carries what it wrote on v1.5 straight to the newest signing
+  // DNA, with no stop at v1.6.
+  const isNewest = (x) => /signing_v1_7/.test(x.signing_app_id || "");
   if (stage === "v16-before") {
     const fresh = await vaultFetch(port, "/status");
     if (fresh.data?.initialized !== false) {
@@ -5714,18 +5716,18 @@ async function signingV16Leg(stage) {
   const deadline = Date.now() + 600_000;
   while (Date.now() < deadline) {
     dev = await devOf(port);
-    if (dev.signing_v16 === true) break;
+    if (dev.signing_v17 === true) break;
     await sleep(5000);
   }
   record(
-    "v1.6: the pass carried everything and switched the writes",
-    dev.signing_v16 === true,
+    "v1.6: the pass carried everything and switched the writes (straight to v1.7, with no stop at v1.6)",
+    dev.signing_v17 === true,
     `${Math.round((Date.now() - t0) / 1000)} s`,
   );
   let sigs = [];
   for (let i = 0; i < 40; i++) {
     sigs = await sigsOn();
-    if (sigs.length === 2 && sigs.every(isV16)) break;
+    if (sigs.length === 2 && sigs.every(isNewest)) break;
     await sleep(3000);
   }
   const show = JSON.stringify(
@@ -5738,8 +5740,8 @@ async function signingV16Leg(stage) {
     })),
   );
   record(
-    "v1.6: still two rows, both the v1.6 copies",
-    sigs.length === 2 && sigs.every(isV16),
+    "v1.6: still two rows, both the carried copies",
+    sigs.length === 2 && sigs.every(isNewest),
     show,
   );
   record(
@@ -5754,7 +5756,7 @@ async function signingV16Leg(stage) {
       sigs.find((x) => x.file_hash === saved.hashB)?.thumbnail === TINY_PNG_2,
     show,
   );
-  // Writes now go to v1.6 (a fresh identity has used its two free
+  // Writes now go to the newest signing DNA (a fresh identity has used its two free
   // signatures, so a revocation and a thumbnail, which use none).
   const bRow = sigs.find((x) => x.file_hash === saved.hashB);
   const aRow = sigs.find((x) => x.file_hash === saved.hashA);
@@ -5763,7 +5765,7 @@ async function signingV16Leg(stage) {
     reason: "matrix: revoked on v1.6",
   });
   record(
-    "v1.6: B revoked on its v1.6 copy",
+    "v1.6: B revoked on its carried copy",
     revB.stage === "done",
     JSON.stringify(revB).slice(0, 160),
   );
@@ -5772,7 +5774,7 @@ async function signingV16Leg(stage) {
     thumbnail: TINY_PNG_2,
   });
   record(
-    "v1.6: A given a thumbnail on its v1.6 copy",
+    "v1.6: A given a thumbnail on its carried copy",
     thA.stage === "done",
     JSON.stringify(thA).slice(0, 160),
   );
@@ -5787,9 +5789,9 @@ async function signingV16Leg(stage) {
     await sleep(3000);
   }
   record(
-    "v1.6: the list reads both writes, still two rows on v1.6",
+    "v1.6: the list reads both writes, still two rows on the DNA written on now",
     after.length === 2 &&
-      after.every(isV16) &&
+      after.every(isNewest) &&
       after.find((x) => x.file_hash === saved.hashB)?.revoked === true &&
       after.find((x) => x.file_hash === saved.hashA)?.thumbnail === TINY_PNG_2,
     JSON.stringify(
@@ -9796,8 +9798,17 @@ async function signingMoveDevicesLeg() {
     );
     return last;
   };
-  const sigsOn = async (port) =>
-    (await vaultFetch(port, "/signatures")).data?.signatures || [];
+  // An answer that says the other devices were not read this time (the
+  // network read ran out of time) is this device's own list: asked again.
+  const sigsOn = async (port) => {
+    let data = {};
+    for (let i = 0; i < 6; i++) {
+      data = (await vaultFetch(port, "/signatures")).data || {};
+      if (data.other_devices_read !== false) break;
+      await sleep(10_000);
+    }
+    return data.signatures || [];
+  };
   const lines = async (port) => op(port, { op: "signing-lines" });
   // How many rows each device lists for each file: 1 everywhere is the rule.
   const counts = async (port, hashes) => {

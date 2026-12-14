@@ -5494,10 +5494,11 @@ async fn signatures_handler(
             )
         })?;
     // Linked history is best-effort: DHT-bound, additive only.
-    let linked = crate::commands::get_my_linked_signatures_inner(&state.app_state)
-        .await
-        .map(|r| r.signatures)
-        .unwrap_or_default();
+    // An answer without them says so (`other_devices_read`): the list is
+    // then this device's own, and a reader that had more keeps what it had.
+    let linked = crate::commands::get_my_linked_signatures_inner(&state.app_state).await.map(|r| r.signatures);
+    let other_devices_read = linked.is_ok();
+    let linked = linked.unwrap_or_default();
 
     let own_hashes: std::collections::HashSet<String> = own
         .iter()
@@ -5516,7 +5517,7 @@ async fn signatures_handler(
     crate::commands::apply_superseded_by(&mut signatures);
 
     Ok(axum::response::IntoResponse::into_response(Json(
-        serde_json::json!({ "source": "vault", "signatures": signatures }),
+        serde_json::json!({ "source": "vault", "signatures": signatures, "other_devices_read": other_devices_read }),
     )))
 }
 

@@ -2639,10 +2639,23 @@ pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
 pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, String> {
     let mut out = Vec::new();
     let me = crate::agreements::me(state).unwrap_or_default();
+    // A read a page waits on: one that took long says which step did.
+    let slow = |step: &str, since: std::time::Instant| {
+        if since.elapsed() > std::time::Duration::from_secs(10) {
+            log::warn!("[team home] the list of teams waited {} s at \"{}\"", since.elapsed().as_secs(), step);
+        }
+    };
+    let began = std::time::Instant::now();
     let asks = crate::pause_asks::asks_all(state).await.unwrap_or_default();
-    for (held, _) in held_all(state).await? {
+    slow("the asks kept", began);
+    let began = std::time::Instant::now();
+    let all = held_all(state).await?;
+    slow("the teams held", began);
+    for (held, _) in all {
         let Some(current) = held.current() else { continue };
+        let began = std::time::Instant::now();
         let pieces = read(state, &held).await;
+        slow("the team's home", began);
         let (record, known) = match pieces.as_ref().map_err(Clone::clone).and_then(|pieces| pieces.read_timed(&held.team, &flowsta_certificates::NoRecords)) {
             Ok((record, known)) => (Ok(record), known),
             Err(why) => (Err(why), BTreeMap::new()),
