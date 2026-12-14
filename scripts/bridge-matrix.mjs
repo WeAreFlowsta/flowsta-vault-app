@@ -6770,7 +6770,7 @@ async function runPauseLeg() {
     made.status === 201 && put.status === 200,
     `challenge ${ch.status}, token ${tok.status}, app ${made.status} ${short(made.data)}, declared ${put.status} ${short(put.data)}`,
   );
-  const clientId = made.data?.client_id;
+  const clientId = made.data?.clientId;
   const linkKeyRaw = crypto.randomBytes(39);
   [linkKeyRaw[0], linkKeyRaw[1], linkKeyRaw[2]] = [0x84, 0x20, 0x24];
   const link = await vaultFetch(a, "/link-identity", {
