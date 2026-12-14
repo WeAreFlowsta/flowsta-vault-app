@@ -914,7 +914,9 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("deploy.sh"), "echo one").unwrap();
         std::fs::write(folder.join("deploy.yml"), "to: site").unwrap();
-        let program = std::env::current_exe().unwrap().to_string_lossy().to_string();
+        // A small stand-in for the program: a test binary can be larger than what is read.
+        std::fs::write(folder.join("tool"), "#!/bin/sh").unwrap();
+        let program = folder.join("tool").to_string_lossy().to_string();
         let run = |words: &[&str]| Run { command: std::iter::once(program.as_str()).chain(words.iter().copied()).map(String::from).collect(), cwd: folder.clone(), env_name: "DEPLOY_KEY".into(), env: vec![("A".into(), "b".into())], secs: 600 };
         let mark = |run: &Run| run.mark("me", "team", "deploy_key", "v1", "app", "tool://x").unwrap();
         let first = mark(&run(&["deploy.sh", "--config=deploy.yml"]));
