@@ -583,6 +583,50 @@ pub(crate) async fn run(run: &Run, value: &[u8]) -> Result<RunOut, String> {
     Ok(RunOut { exit_code, timed_out, stdout, stderr, cut_short: out_more || err_more || out_cut || err_cut })
 }
 
+/// A team's secrets, for its page.
+#[tauri::command]
+pub(crate) async fn team_secrets_list(team: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<Vec<crate::team_home::SecretOut>, String> {
+    crate::team_home::secrets_out(state.inner(), &team).await
+}
+
+/// Names a secret in the team's agreement. True when it holds at once.
+#[tauri::command]
+pub(crate) async fn team_secret_name(team: String, name: String, who: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<bool, String> {
+    crate::team_home::secret_name(state.inner(), &team, &name, &who).await
+}
+
+/// Sets a secret's value from what was typed or from a file, read as it
+/// is; with neither, takes the value away.
+#[tauri::command]
+pub(crate) async fn team_secret_set(team: String, name: String, value: Option<String>, file: Option<String>, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<(), String> {
+    let mut bytes = match (value, file) {
+        (Some(_), Some(_)) => return Err("Type the value or pick a file, not both.".into()),
+        (Some(typed), None) => Some(typed.into_bytes()),
+        (None, Some(path)) => {
+            let size = std::fs::metadata(&path).map_err(|_| "That file cannot be read.".to_string())?.len();
+            if size as usize > VALUE_MAX {
+                return Err("That file is too large to be a secret here.".into());
+            }
+            Some(std::fs::read(&path).map_err(|_| "That file cannot be read.".to_string())?)
+        }
+        (None, None) => None,
+    };
+    if bytes.as_ref().is_some_and(|bytes| bytes.is_empty()) {
+        return Err("There is nothing in that to keep.".into());
+    }
+    let done = crate::team_home::secret_set(state.inner(), &team, &name, bytes.as_deref()).await;
+    if let Some(bytes) = bytes.as_mut() {
+        bytes.iter_mut().for_each(|byte| *byte = 0);
+    }
+    done
+}
+
+/// The uses of a team's secrets on record, latest first.
+#[tauri::command]
+pub(crate) async fn team_secret_uses(team: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<Vec<Value>, String> {
+    crate::team_home::secret_uses(state.inner(), &team).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

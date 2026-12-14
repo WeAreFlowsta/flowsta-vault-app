@@ -17,6 +17,7 @@ import { AddApp } from "~/components/teams/AddApp";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
 import { KeptHere, TeamKeepers } from "~/components/teams/Keepers";
+import { TeamSecrets } from "~/components/teams/Secrets";
 import { AskPause, PauseButton, ToolRow } from "~/components/teams/ToolRow";
 import {
   failureToShow,
@@ -860,6 +861,19 @@ export default component$(() => {
             onRemove$={(did, who) => change(teamId, "remove", did, who)}
           />
         </Card>
+
+        {team.in_team && !team.ended && (
+          <TeamSecrets
+            team={teamId}
+            me={me}
+            known={known.value}
+            canName={mayChange}
+            onChanged$={async (title, line) => {
+              said.value = { tone: "ok", title, line };
+              await load();
+            }}
+          />
+        )}
 
         {((team.works && team.works.tools.length > 0) || mayChange) && (
           <Card data-testid="team-works">

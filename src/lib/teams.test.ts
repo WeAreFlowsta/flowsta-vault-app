@@ -3,6 +3,10 @@ import { test } from "node:test";
 import {
   keeperLine,
   keptLine,
+  secretLine,
+  secretName,
+  secretNoLonger,
+  secretUseLine,
   changeWord,
   heldSentences,
   heldShort,
@@ -401,4 +405,19 @@ test("the computer asked to keep copies reads who asks, then what it keeps", () 
     "Keeping copies for a team, asked by @sam: 1 record. None of it can be read here.",
   );
   assert.match(keptLine({ ...ask, agreed: true, records: 12 }, ME, known), /: 12 records\./);
+});
+
+test("a team's secret says who can use it, where it stands, and who no longer may", () => {
+  const known = [{ did: "did:flowsta:sam", username: "sam" }] as never;
+  const secret = { name: "deploy_key", who: "everyone" as const, set: false, set_by: null, set_at: null, i_can_use: true, i_can_set: true, here: false, waiting: [], no_longer: [], paused: false };
+  assert.equal(secretLine(secret, "did:flowsta:me", known), "Everyone in the team can use it. No value yet.");
+  const at = Date.UTC(2028, 0, 5);
+  const set = { ...secret, who: "run" as const, set: true, set_by: "did:flowsta:sam", set_at: at, here: true };
+  assert.equal(secretLine(set, "did:flowsta:me", known), "Those who run the team can use it. @sam set it on 5 January 2028.");
+  assert.match(secretLine({ ...set, here: false }, "did:flowsta:me", known), /reaches this Vault once/);
+  assert.equal(secretNoLonger(set, "did:flowsta:me", known), null);
+  assert.match(secretNoLonger({ ...set, no_longer: ["did:flowsta:sam"] }, "did:flowsta:me", known) ?? "", /^@sam had this value and can no longer use it here\./);
+  assert.equal(secretNoLonger({ ...set, i_can_set: false, no_longer: ["did:flowsta:sam"] }, "did:flowsta:me", known), null);
+  assert.equal(secretName("  Deploy Key-2! "), "deploy_key_2");
+  assert.equal(secretUseLine({ name: "deploy_key", by: "did:flowsta:me", at, command: "/usr/bin/sh" }, "did:flowsta:me", known), "You used deploy_key on 5 January 2028");
 });

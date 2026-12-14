@@ -859,3 +859,58 @@ export function endingSentences(keeping: Keeping): string[] {
       : `The team keeps its material for ${keeping.keep_days === 1 ? "1 day" : `${keeping.keep_days} days`}.`,
   ];
 }
+
+/** One of a team's secrets, as its page shows it: never the value. */
+export interface TeamSecret {
+  name: string;
+  who: "run" | "everyone";
+  set: boolean;
+  set_by: string | null;
+  set_at: number | null;
+  i_can_use: boolean;
+  i_can_set: boolean;
+  here: boolean;
+  waiting: string[];
+  no_longer: string[];
+  paused: boolean;
+}
+
+/** One use of a secret on the team's record. */
+export interface SecretUse {
+  name: string;
+  by: string;
+  at: number;
+  command: string;
+}
+
+/** A name as typed, made into one a secret can have: small letters, digits and underscores. */
+export function secretName(typed: string): string {
+  return typed
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_")
+    .replace(/[^a-z0-9_]/g, "")
+    .slice(0, 40);
+}
+
+/** Where a secret stands, in a line under its name. */
+export function secretLine(secret: TeamSecret, me: string, known: KnownPerson[]): string {
+  const who = secret.who === "everyone" ? "Everyone in the team can use it." : "Those who run the team can use it.";
+  if (!secret.set) return `${who} No value yet.`;
+  const by = secret.set_by ? nameOf(secret.set_by, me, known) : "Someone";
+  const set = secret.set_at ? `${by} set it on ${dayWords(secret.set_at)}.` : `${by} set it.`;
+  if (secret.i_can_use && !secret.here) return `${who} ${set} It reaches this Vault once the Vault of someone who holds it has been open.`;
+  return `${who} ${set}`;
+}
+
+/** Said to whoever sets a secret when people who held it may no longer use it. */
+export function secretNoLonger(secret: TeamSecret, me: string, known: KnownPerson[]): string | null {
+  if (!secret.i_can_set || secret.no_longer.length === 0) return null;
+  const names = listed(secret.no_longer.map((did) => nameOf(did, me, known)));
+  return `${names} had this value and can no longer use it here. A value someone has had stays known to them: change it where it comes from, then set the new one.`;
+}
+
+/** One use on the record, as a line. */
+export function secretUseLine(use: SecretUse, me: string, known: KnownPerson[]): string {
+  return `${nameOf(use.by, me, known)} used ${use.name} on ${dayWords(use.at)}`;
+}
