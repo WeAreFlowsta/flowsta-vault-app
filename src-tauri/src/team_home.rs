@@ -3792,6 +3792,80 @@ pub(crate) async fn teams_for_app(state: &Arc<AppState>, app: &str) -> Result<Ve
     Ok(for_app(&teams_out(state).await?, app))
 }
 
+/// What a connected app is told of one identity it asked about in a team.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AppMember {
+    pub did: String,
+    /// "person" or "ai" for someone in the team. `None` for anyone else,
+    /// a computer that keeps copies for the team included.
+    pub kind: Option<&'static str>,
+    /// The powers the agreement lets them act on in the app now. A power
+    /// held only by asking each time is not one of them, nor is one whose
+    /// tool is paused.
+    pub can: Vec<String>,
+}
+
+/// The answer to an app that asks about identities it met in a team's
+/// space: nothing of anyone it did not name.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AppMembers {
+    pub team: String,
+    /// Which of the team's homes this was read from.
+    pub generation: u32,
+    /// Always false: a team that has ended is answered as no such team.
+    pub ended: bool,
+    /// The app's tools that are paused in the team now.
+    pub paused: Vec<String>,
+    /// One for each identity asked about, in the order asked.
+    pub members: Vec<AppMember>,
+}
+
+/// What the app is told of `who` in a team as its history reads at
+/// `now`. `None` when the reader is not a person in the team, the team
+/// has ended, or its agreement names nothing of the app.
+///
+/// Each answer is the library's own reading of that member's standing
+/// ([`teams::State::membership`]): an AI that is paused, past its end
+/// date or answered for by nobody may do nothing, an AI never does more
+/// than who answers for it, and a power whose tool is paused is held by
+/// nobody.
+fn members_in(state: &teams::State, me: &str, app: &str, who: &[String], now: u64) -> Option<(Vec<String>, Vec<AppMember>)> {
+    if state.ended || state.person(me).is_none() {
+        return None;
+    }
+    let seen = works(state, me);
+    let tools: Vec<&ToolOut> = seen.tools.iter().filter(|tool| tool.app == app).collect();
+    if tools.is_empty() {
+        return None;
+    }
+    let paused = tools.iter().filter(|tool| tool.paused_by.is_some()).map(|tool| tool.tool.clone()).collect();
+    let own = format!("app:{app}:");
+    let members = who
+        .iter()
+        .map(|did| {
+            let standing = state.membership(did, now).filter(|one| one.kind != teams::Kind::Keeper);
+            let kind = standing.as_ref().map(|one| if one.kind == teams::Kind::Ai { "ai" } else { "person" });
+            let can = standing.map(|one| one.app_may.into_iter().filter(|power| power.starts_with(&own)).collect()).unwrap_or_default();
+            AppMember { did: did.clone(), kind, can }
+        })
+        .collect();
+    Some((paused, members))
+}
+
+/// What a connected app is told of the identities it names, in one of the
+/// person's teams that uses it: whether each is in the team, as a person
+/// or an AI, and what the agreement lets them do in the app. An app's own
+/// network cannot read the team's history, so each member's copy of the
+/// app asks its own Vault before it counts what someone else wrote. Only
+/// the named team's history is read.
+pub(crate) async fn check_for_app(state: &Arc<AppState>, team: &str, app: &str, who: &[String]) -> Result<Option<AppMembers>, String> {
+    let me = crate::agreements::me(state).unwrap_or_default();
+    let Some(held) = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(None) };
+    let Some(generation) = held.current().map(|current| current.generation) else { return Ok(None) };
+    let Ok(record) = read(state, &held).await.and_then(|pieces| pieces.read(&held.team, &flowsta_certificates::NoRecords)) else { return Ok(None) };
+    Ok(members_in(&record.state, &me, app, who, crate::agreements::now_ms()).map(|(paused, members)| AppMembers { team: team.to_string(), generation, ended: false, paused, members }))
+}
+
 /// A team's space for one app: what the app needs to run a private
 /// network only the team's members can join, and to seal what it keeps
 /// there. Made from the home's seed and the team's key for one registered app alone, so it is
@@ -4780,6 +4854,13 @@ mod tests {
         assert_eq!(app_team(&did(3), &people, &seen, "notes").map(|(_, can, _)| can.len()), Some(1));
         assert_eq!(app_team(&did(3), &people, &seen, "polls"), None, "an app the agreement does not name is told of no team");
         assert_eq!(app_team(&did(9), &people, &seen, "notes").map(|(roles, can, _)| (roles.len(), can.len())), Some((0, 0)));
+        // What the app is told of others it met in the team's space: only those it names, a power held by asking left out, and nothing for a stranger or a computer that keeps copies.
+        let (paused, asked) = members_in(&state, &did(3), "your-own-ai", &[did(2), did(9)], 0).expect("the team uses the app");
+        assert!(paused.is_empty());
+        assert_eq!(asked, [AppMember { did: did(2), kind: Some("person"), can: vec![STAGING.to_string()] }, AppMember { did: did(9), kind: None, can: Vec::new() }]);
+        assert_eq!(members_in(&state, &did(3), "notes", &[did(1)], 0).map(|(_, asked)| asked[0].can.clone()), Some(vec![PIN.to_string()]), "another app's powers are never among them");
+        assert_eq!(members_in(&state, &did(3), "polls", &[did(2)], 0), None, "an app the agreement does not name is told of nobody");
+        assert_eq!(members_in(&state, &did(9), "your-own-ai", &[did(2)], 0), None, "someone not in the team is told of nobody");
         // Who may pause it is the tool's own answer; whoever can say yes to an ask on it can pause it too.
         assert_eq!(gcloud.pause, Some(WhoOut { every_person: false, roles: Vec::new(), people: vec![did(2)] }));
         assert!(gcloud.can_pause.contains(&did(2)) && gcloud.i_can_pause, "{:?}", gcloud.can_pause);

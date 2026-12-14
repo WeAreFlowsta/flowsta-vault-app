@@ -2764,6 +2764,54 @@ async fn team_space_handler(State(state): State<Arc<IpcState>>, headers: HeaderM
     }
 }
 
+#[derive(Deserialize)]
+struct TeamCheckRequest {
+    /// The team's id, as `/teams` gave it.
+    team: String,
+    /// The identities to ask about, as `did:flowsta:` ids: 200 at most.
+    who: Vec<String>,
+}
+
+/// POST /team-check `{ team, who }` - a connected app asks about people it
+/// met in a team's space: for each identity named, whether they are in the
+/// team as a person or an AI, and what the team's agreement lets them do in
+/// this app. Read from the team's history as this device holds it, so each
+/// member's copy of an app checks what others wrote against the member's
+/// own Vault. Only after the person's yes to `/teams`, only for a team
+/// they are in whose agreement names this app, and only of the identities
+/// asked about: the team's list of members is given to no app. Answers
+/// `{ team, generation, ended, paused, members: [{ did, kind, can }] }`.
+/// Nothing is asked of the person here and nothing is written.
+async fn team_check_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamCheckRequest>) -> axum::response::Response {
+    let (client_id, _) = match agreements_caller(&state, &headers, "team_check") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let origin = extract_origin(&headers);
+    if (auto_approve_enabled() && !test_dialog_requested(&headers)) || !marked_lately(&TEAMS_READ, &client_id) {
+        refresh_team_powers(&state.app_state, &client_id).await;
+        mark_now(&TEAMS_READ, &client_id);
+    }
+    let Some(app) = crate::team_home::team_app_id(&state.app_state, &client_id) else {
+        return agreements_error(StatusCode::BAD_REQUEST, "no_team_powers", "This app's registration says nothing of what it lets people do in a team.");
+    };
+    let allowed = state.app_state.linked_third_party_apps.lock().unwrap().iter().any(|a| a.client_id.as_deref() == Some(client_id.as_str()) && a.origin == origin && a.teams_allowed_as.as_deref() == Some(app.as_str()));
+    if !allowed {
+        return agreements_error(StatusCode::FORBIDDEN, "teams_not_allowed", "Ask for the person's teams first: they have not let this app see them.");
+    }
+    if req.who.len() > 200 || req.who.iter().any(|did| did.is_empty() || did.len() > 200) {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Name 200 identities at most, each as its did:flowsta: id.");
+    }
+    if req.team.is_empty() || req.team.len() > 200 {
+        return agreements_error(StatusCode::NOT_FOUND, "no_such_team", "The person is in no such team that uses this app.");
+    }
+    match crate::team_home::check_for_app(&state.app_state, &req.team, &app, &req.who).await {
+        Ok(Some(members)) => axum::response::IntoResponse::into_response(Json(members)),
+        Ok(None) => agreements_error(StatusCode::NOT_FOUND, "no_such_team", "The person is in no such team that uses this app."),
+        Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+}
+
 /// The agreement behind `?proposal=<id>`, for the app that proposed it.
 async fn agreement_of_proposal(state: &IpcState, headers: &HeaderMap, query: &std::collections::HashMap<String, String>, action: &str) -> Result<crate::agreements::Kept, axum::response::Response> {
     let (client_id, _) = agreements_caller(state, headers, action)?;
@@ -7055,7 +7103,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -7686,6 +7734,7 @@ pub async fn start_ipc_server(
         .route("/devices", get(devices_handler))
         .route("/teams", get(teams_handler))
         .route("/team-space", post(team_space_handler))
+        .route("/team-check", post(team_check_handler))
         .route("/agreements/propose", post(agreement_propose_handler))
         .route("/agreements/status", get(agreement_status_handler))
         .route("/agreements/export", get(agreement_export_handler))
