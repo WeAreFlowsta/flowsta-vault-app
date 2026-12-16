@@ -56,16 +56,15 @@ export const NewAgreement = component$<{
     busy.value = false;
   });
 
-  const blank = templates.value.find((t) => t.id === "blank");
   return (
     <div class="flex flex-col gap-5" data-testid="agreement-new">
       <div class="flex flex-col gap-1.5">
         <h1 class="text-[32px] font-extrabold leading-tight text-fg">
-          What is this agreement for?
+          Start from a template
         </h1>
         <p class="text-[15px] text-fg-2">
-          Pick the closest. You set who is in it and what is agreed on the next
-          screen, and nothing is sent until you send it.
+          Pick the closest, or bring in a document written elsewhere. You can
+          change everything in it afterwards.
         </p>
       </div>
       {failed.value && (
@@ -89,18 +88,6 @@ export const NewAgreement = component$<{
               <span class="text-[13px] text-fg-2">{t.about}</span>
             </button>
           ))}
-        {blank && (
-          <button
-            type="button"
-            class={CHOICE}
-            disabled={busy.value}
-            onClick$={() => start("blank")}
-            data-testid="agreement-template-blank"
-          >
-            <span class="text-base font-bold text-fg">Something else</span>
-            <span class="text-[13px] text-fg-2">{blank.about}</span>
-          </button>
-        )}
         <button
           type="button"
           class={CHOICE}

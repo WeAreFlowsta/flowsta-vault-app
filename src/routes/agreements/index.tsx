@@ -52,6 +52,9 @@ export default component$(() => {
   const reading = useSignal<Detail | null>(null);
   const making = useSignal(false);
   const editing = useSignal(false);
+  // A draft "New agreement" just made, until it is first saved: leaving it
+  // before then leaves nothing behind.
+  const fresh = useSignal<string | null>(null);
 
   // How many reads in a row have failed. While it is not zero the list is
   // read again every few seconds: the Vault restarts its own Holochain
@@ -122,6 +125,12 @@ export default component$(() => {
     cleanup(unlisten);
     // The menu's Agreements, pressed while in here: back to the list.
     const home = () => {
+      if (fresh.value) {
+        void invoke("agreement_delete_draft", { key: fresh.value })
+          .catch(() => {})
+          .then(() => load());
+        fresh.value = null;
+      }
       making.value = false;
       editing.value = false;
       reading.value = null;
@@ -143,6 +152,13 @@ export default component$(() => {
     failed.value = null;
     // Picked from "New agreement": that screen has done its part.
     making.value = false;
+    // The blank draft it was opened over is not wanted any more.
+    if (fresh.value) {
+      await invoke("agreement_delete_draft", { key: fresh.value }).catch(
+        () => {},
+      );
+      fresh.value = null;
+    }
     try {
       if (isAgreementFile(file.name)) {
         const text = await file.text();
@@ -253,13 +269,46 @@ export default component$(() => {
     await load();
   });
 
+  // "New agreement": a blank one, open at its first step. A template or a
+  // document is one press away from there.
+  const startNew = $(async () => {
+    failed.value = null;
+    try {
+      const key = await invoke<string>("agreement_new", {
+        template: "blank",
+        title: "",
+        other: "",
+        text: "",
+      });
+      await open(key);
+      fresh.value = key;
+      editing.value = reading.value?.row.state === "draft";
+    } catch (e) {
+      failed.value = String(e);
+    }
+  });
+  // Leaving the draft being made, without saving: back to the list.
+  const leave = $(async () => {
+    const unsaved = fresh.value;
+    fresh.value = null;
+    if (unsaved)
+      await invoke("agreement_delete_draft", { key: unsaved }).catch(() => {});
+    await open(null);
+  });
+
   if (making.value)
     return (
       <NewAgreement
         onCancel$={() => (making.value = false)}
         onMade$={async (key) => {
-          // A new draft opens as the agreement itself, to be filled in.
+          // The template's draft takes the place of the blank one.
+          const blank = fresh.value;
+          if (blank && blank !== key)
+            await invoke("agreement_delete_draft", { key: blank }).catch(
+              () => {},
+            );
           await open(key);
+          fresh.value = key;
           editing.value = reading.value?.row.state === "draft";
         }}
         onFile$={openFile}
@@ -270,8 +319,12 @@ export default component$(() => {
       <Builder
         key={reading.value.row.key + reading.value.row.updated_at}
         detail={reading.value}
-        onCancel$={() => (editing.value = false)}
-        onSaved$={open}
+        onCancel$={leave}
+        onTemplates$={() => (making.value = true)}
+        onSaved$={async (key) => {
+          fresh.value = null;
+          await open(key);
+        }}
       />
     );
   if (reading.value)
@@ -314,7 +367,7 @@ export default component$(() => {
           <Button
             kind="primary"
             data-testid="agreement-new-open"
-            onClick$={() => (making.value = true)}
+            onClick$={startNew}
           >
             New agreement
           </Button>

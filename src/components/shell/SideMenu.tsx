@@ -128,6 +128,7 @@ export const SideMenu = component$<SideMenuProps>(
               item.href === "/"
                 ? loc.url.pathname === "/"
                 : loc.url.pathname.startsWith(item.href);
+            const href = item.href;
             return (
               <Link
                 key={item.href}
@@ -138,7 +139,7 @@ export const SideMenu = component$<SideMenuProps>(
                 onClick$={() => {
                   if (isActive)
                     window.dispatchEvent(
-                      new CustomEvent("vault-menu-home", { detail: item.href }),
+                      new CustomEvent("vault-menu-home", { detail: href }),
                     );
                 }}
                 class={[
