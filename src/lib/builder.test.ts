@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fromDocument, moved, momentOf, needsWins, newSection, roleName, rolesOf, toDocument } from "./builder";
+import { BLOCKS, dayText, fromDocument, moved, momentOf, needsWins, newSection, placed, roleName, rolesOf, sentenceOf, toDocument } from "./builder";
 
 const ME = "did:flowsta:uhCAkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const DANA = "did:flowsta:uhCAkBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -148,4 +148,48 @@ test("a changing rule a program wrote keeps what the builder does not show", () 
   const block = { block: "changing", who: ["lender", "borrower"], needed: "all", to_tighten: { who: ["lender"], needed: 1 } };
   const doc = { format: "flowsta.agreement.v1", title: "A loan", blocks: [{ block: "parties", roles: { lender: [ME], borrower: [DANA] } }, block] };
   assert.deepEqual(toDocument(fromDocument(doc), doc), doc);
+});
+
+test("each block reads as one sentence while the agreement is made", () => {
+  const name = (who: string) => (who === DANA ? "Dana" : who);
+  const none = { date: "", moment: null };
+  assert.equal(dayText("2027-03-01"), "1 March 2027");
+  assert.equal(dayText("soon"), "");
+  assert.equal(sentenceOf({ kind: "words", heading: "", text: "" }, name), "Nothing written here yet.");
+  assert.equal(sentenceOf({ kind: "words", heading: "Scope", text: " A logo. " }, name), "Scope: A logo.");
+  assert.equal(sentenceOf({ kind: "dates", from: none, until: none }, name), "No dates are chosen yet.");
+  assert.equal(
+    sentenceOf({ kind: "dates", from: { date: "2027-01-10", moment: null }, until: { date: "2027-03-01", moment: null } }, name),
+    "It starts on 10 January 2027 and ends on 1 March 2027.",
+  );
+  assert.equal(sentenceOf({ kind: "dates", from: none, until: { date: "2027-03-01", moment: null } }, name), "It ends on 1 March 2027.");
+  assert.equal(sentenceOf({ kind: "review", everyDays: "365" }, name), "Everyone looks at it again every year.");
+  assert.equal(sentenceOf({ kind: "review", everyDays: "90" }, name), "Everyone looks at it again every 90 days.");
+  assert.equal(sentenceOf({ kind: "review", everyDays: "" }, name), "How often it is looked at again is not set yet.");
+  assert.equal(
+    sentenceOf({ kind: "ending", who: ["client", "the_contractor"], noticeDays: "14", needed: undefined }, name),
+    "The client or the contractor can end it, with 14 days' notice.",
+  );
+  assert.equal(sentenceOf({ kind: "ending", who: ["client"], noticeDays: "0", needed: undefined }, name), "The client can end it, at any time.");
+  assert.equal(sentenceOf({ kind: "ending", who: [], noticeDays: "0", needed: undefined }, name), "Nobody who can end it is named yet.");
+  assert.equal(
+    sentenceOf({ kind: "changing", who: ["client", "contractor"], needed: undefined, toTighten: undefined }, name),
+    "A change needs the client and the contractor to sign.",
+  );
+  assert.equal(
+    sentenceOf({ kind: "changing", who: ["owner"], needed: 2, toTighten: undefined }, name),
+    "A change needs 2 of the owner to sign.",
+  );
+  assert.equal(sentenceOf({ kind: "witnesses", who: [""] }, name), "No witness is named yet.");
+  assert.equal(sentenceOf({ kind: "witnesses", who: [DANA] }, name), "Dana is told of every change and does not sign.");
+  assert.equal(sentenceOf({ kind: "other", block: { block: "keeping_and_deleting" } }, name), "keeping and deleting, kept as written.");
+});
+
+test("the stack of blocks: every kind the builder edits, and a block put in where it was dropped", () => {
+  assert.deepEqual(BLOCKS.map((block) => block.kind).sort(), ["ais", "changing", "dates", "ending", "review", "witnesses", "words"]);
+  assert.ok(BLOCKS.every((block) => block.once === (block.kind !== "words")));
+  assert.deepEqual(placed(["a", "b"], "x", 0), ["x", "a", "b"]);
+  assert.deepEqual(placed(["a", "b"], "x", 1), ["a", "x", "b"]);
+  assert.deepEqual(placed(["a", "b"], "x", null), ["a", "b", "x"]);
+  assert.deepEqual(placed(["a", "b"], "x", 9), ["a", "b", "x"]);
 });

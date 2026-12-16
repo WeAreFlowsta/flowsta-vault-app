@@ -260,7 +260,6 @@ export interface Template {
   name: string;
   about: string;
   roles: [string, string];
-  starts_with: string;
   notice_days: number | null;
 }
 

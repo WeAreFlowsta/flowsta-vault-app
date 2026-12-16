@@ -31,15 +31,18 @@ import {
   type Person,
 } from "~/lib/agreements";
 import {
+  BLOCKS,
   fromDocument,
   moved,
   needsWins,
   neededPick,
   newAi,
   newSection,
+  placed,
   rolesOf,
   roleName,
   SECTION_NAMES,
+  sentenceOf,
   toDocument,
   type Draft,
   type Section,
@@ -190,22 +193,59 @@ export const Builder = component$<{
     draft.people.splice(i, 1);
     typed.list.splice(i, 1);
   });
-  const add = $((kind: Exclude<Section["kind"], "other">) => {
-    draft.sections.push(newSection(kind, draft));
+  // The block whose fields are open; the rest read as their sentence.
+  const openAt = useSignal<number | null>(null);
+  // A block put in at a place (before the one there now) or at the end,
+  // and opened to be filled in.
+  const add = $(
+    (kind: Exclude<Section["kind"], "other">, at: number | null = null) => {
+      const index =
+        at === null || at > draft.sections.length ? draft.sections.length : at;
+      draft.sections = placed(draft.sections, newSection(kind, draft), index);
+      openAt.value = index;
+    },
+  );
+  // A block being dragged from the stack: which, where the pointer is, and
+  // the place it would land.
+  const dragging = useSignal<{
+    kind: Exclude<Section["kind"], "other">;
+    x: number;
+    y: number;
+    over: number | null;
+    moved: boolean;
+  } | null>(null);
+  const placeUnder = $((x: number, y: number): number | null | undefined => {
+    for (const el of document.elementsFromPoint(x, y)) {
+      const row = (el as HTMLElement).closest?.(
+        "[data-drop-at]",
+      ) as HTMLElement | null;
+      if (row) return Number(row.dataset.dropAt);
+      if ((el as HTMLElement).closest?.("[data-drop-end]")) return null;
+    }
+    // Not over the agreement: let go there and nothing is added.
+    return undefined;
   });
 
   const summary = checked.value.summary;
   const roles = rolesOf(draft);
+  const nameOf = (who: string) =>
+    names[who] || (who.startsWith("did:flowsta:") ? shortDid(who) : who);
+  const drag = dragging.value;
 
   return (
     <div class="flex flex-col gap-5" data-testid="agreement-builder">
       <div class="flex flex-col gap-1.5">
-        <h1 class="text-[32px] font-extrabold leading-tight text-fg">
-          Edit the draft
-        </h1>
-        <p class="text-[15px] text-fg-2">
-          Nothing is sent until you send it. The right side is how it will be
-          read.
+        <input
+          value={draft.title}
+          placeholder="Give it a title"
+          aria-label="Title"
+          onInput$={(_, el) => (draft.title = el.value)}
+          class="v-focus w-full rounded-[18px] border border-transparent bg-transparent px-1 text-[32px] font-extrabold leading-tight text-fg placeholder:text-fg-2 hover:border-control-line focus:border-control-line"
+          data-testid="builder-title"
+        />
+        <p class="px-1 text-[15px] text-fg-2">
+          This is the agreement as it will be read. Press any part to change it.
+          Nothing is sent until you send it.
         </p>
       </div>
       {broughtLine(detail.brought_from) && (
@@ -228,58 +268,6 @@ export const Builder = component$<{
       )}
       <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div class="flex flex-col gap-5">
-          <Card>
-            <Field
-              label="Title"
-              value={draft.title}
-              onInput$={(v) => (draft.title = v)}
-              data-testid="builder-title"
-            />
-            <label class="flex flex-col gap-1.5">
-              <span class="text-[13px] font-bold text-fg-2">How public</span>
-              <select
-                class={PICK}
-                value={draft.public}
-                onChange$={(_, el) =>
-                  (draft.public = el.value as Draft["public"])
-                }
-                data-testid="builder-public"
-              >
-                <option value="sealed" selected={draft.public === "sealed"}>
-                  Private, with a public seal that proves the date
-                </option>
-                <option value="none" selected={draft.public === "none"}>
-                  Private, with no public record
-                </option>
-                <option value="open" selected={draft.public === "open"}>
-                  Open: the parties and signatures are public
-                </option>
-              </select>
-            </label>
-            {canCover.value && (
-              <label class="flex flex-col gap-1.5">
-                <span class="text-[13px] font-bold text-fg-2">
-                  Who pays for the signatures
-                </span>
-                <select
-                  class={PICK}
-                  value={draft.coverEveryone ? "me" : "each"}
-                  onChange$={(_, el) =>
-                    (draft.coverEveryone = el.value === "me")
-                  }
-                  data-testid="builder-cover"
-                >
-                  <option value="each" selected={!draft.coverEveryone}>
-                    Each person their own; yours covers anyone who has run out
-                  </option>
-                  <option value="me" selected={draft.coverEveryone}>
-                    I cover everyone's signatures on this agreement
-                  </option>
-                </select>
-              </label>
-            )}
-          </Card>
-
           <Card data-testid="builder-people">
             <SectionLabel>Who is agreeing</SectionLabel>
             {draft.people.map((row, i) => (
@@ -334,103 +322,108 @@ export const Builder = component$<{
           </Card>
 
           <Card data-testid="builder-sections">
-            <SectionLabel>What it says</SectionLabel>
-            {draft.sections.map((section, i) => (
-              <Inset key={i}>
-                <div class="flex flex-col gap-2.5">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="text-[13px] font-bold text-fg-2">
-                      {section.kind === "other"
-                        ? `${SECTION_NAMES.other}: ${String(section.block.block).replace(/_/g, " ")} (kept as written)`
-                        : SECTION_NAMES[section.kind]}
-                    </span>
-                    <div class="flex gap-1.5">
-                      <Button
-                        kind="quiet"
-                        disabled={i === 0}
-                        onClick$={() =>
-                          (draft.sections = moved(draft.sections, i, -1))
-                        }
-                        data-testid="builder-section-up"
+            <SectionLabel>What is agreed</SectionLabel>
+            <div class="flex flex-col gap-2.5" data-drop-end>
+              {draft.sections.length === 0 && (
+                <span class="text-[15px] text-fg-2" data-testid="builder-empty">
+                  Nothing yet. Press a block, or drag one in here.
+                </span>
+              )}
+              {draft.sections.map((section, i) => (
+                <div key={i} data-drop-at={i} class="flex flex-col gap-1.5">
+                  {drag?.moved && drag.over === i && (
+                    <div class="h-1 rounded-full bg-selected-line" />
+                  )}
+                  <Inset selected={openAt.value === i}>
+                    {openAt.value === i ? (
+                      <div class="flex flex-col gap-2.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <span class="text-[13px] font-bold text-fg-2">
+                            {section.kind === "other"
+                              ? `${SECTION_NAMES.other}: ${String(section.block.block).replace(/_/g, " ")} (kept as written)`
+                              : SECTION_NAMES[section.kind]}
+                          </span>
+                          <div class="flex gap-1.5">
+                            <Button
+                              kind="quiet"
+                              disabled={i === 0}
+                              onClick$={() => {
+                                draft.sections = moved(draft.sections, i, -1);
+                                openAt.value = i - 1;
+                              }}
+                              data-testid="builder-section-up"
+                            >
+                              Up
+                            </Button>
+                            <Button
+                              kind="quiet"
+                              disabled={i === draft.sections.length - 1}
+                              onClick$={() => {
+                                draft.sections = moved(draft.sections, i, 1);
+                                openAt.value = i + 1;
+                              }}
+                              data-testid="builder-section-down"
+                            >
+                              Down
+                            </Button>
+                            <Button
+                              kind="quiet"
+                              onClick$={() => {
+                                draft.sections.splice(i, 1);
+                                openAt.value = null;
+                              }}
+                              data-testid="builder-section-remove"
+                            >
+                              Remove
+                            </Button>
+                            <Button
+                              kind="quiet"
+                              onClick$={() => (openAt.value = null)}
+                              data-testid="builder-section-done"
+                            >
+                              Done
+                            </Button>
+                          </div>
+                        </div>
+                        <SectionFields
+                          section={section}
+                          roles={roles}
+                          people={draft.people.flatMap((p) =>
+                            p.kind === "person" &&
+                            p.who.startsWith("did:flowsta:")
+                              ? [
+                                  {
+                                    did: p.who,
+                                    label: `${names[p.who] || shortDid(p.who)} (${p.role.replace(/_/g, " ")})`,
+                                  },
+                                ]
+                              : [],
+                          )}
+                        />
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        class="v-focus flex w-full flex-col gap-1 rounded-xl text-left"
+                        onClick$={() => (openAt.value = i)}
+                        data-testid="builder-section-open"
                       >
-                        Up
-                      </Button>
-                      <Button
-                        kind="quiet"
-                        disabled={i === draft.sections.length - 1}
-                        onClick$={() =>
-                          (draft.sections = moved(draft.sections, i, 1))
-                        }
-                        data-testid="builder-section-down"
-                      >
-                        Down
-                      </Button>
-                      <Button
-                        kind="quiet"
-                        onClick$={() => draft.sections.splice(i, 1)}
-                        data-testid="builder-section-remove"
-                      >
-                        Remove
-                      </Button>
-                    </div>
-                  </div>
-                  <SectionFields
-                    section={section}
-                    roles={roles}
-                    people={draft.people.flatMap((p) =>
-                      p.kind === "person" && p.who.startsWith("did:flowsta:")
-                        ? [
-                            {
-                              did: p.who,
-                              label: `${names[p.who] || shortDid(p.who)} (${p.role.replace(/_/g, " ")})`,
-                            },
-                          ]
-                        : [],
+                        <span class="text-xs font-bold uppercase tracking-[0.12em] text-label">
+                          {section.kind === "other"
+                            ? SECTION_NAMES.other
+                            : SECTION_NAMES[section.kind]}
+                        </span>
+                        <span class="whitespace-pre-wrap break-words text-[15px] text-fg">
+                          {sentenceOf(section, nameOf)}
+                        </span>
+                      </button>
                     )}
-                  />
+                  </Inset>
                 </div>
-              </Inset>
-            ))}
-            <div class="flex flex-wrap justify-end gap-2.5">
-              <Button
-                onClick$={() => add("words")}
-                data-testid="builder-add-words"
-              >
-                Add words
-              </Button>
-              <Button
-                onClick$={() => add("dates")}
-                data-testid="builder-add-dates"
-              >
-                Add dates
-              </Button>
-              <Button
-                onClick$={() => add("review")}
-                data-testid="builder-add-review"
-              >
-                Add a review
-              </Button>
-              <Button
-                onClick$={() => add("ending")}
-                data-testid="builder-add-ending"
-              >
-                Add how it ends
-              </Button>
-              <Button
-                onClick$={() => add("changing")}
-                data-testid="builder-add-changing"
-              >
-                Add how it changes
-              </Button>
-              <Button
-                onClick$={() => add("witnesses")}
-                data-testid="builder-add-witnesses"
-              >
-                Add witnesses
-              </Button>
-              <Button onClick$={() => add("ais")} data-testid="builder-add-ais">
-                Name an AI
-              </Button>
+              ))}
+              {drag?.moved && drag.over === null && (
+                <div class="h-1 rounded-full bg-selected-line" />
+              )}
             </div>
             {needsWins(draft) && (
               <label class="flex flex-col gap-1.5">
@@ -456,6 +449,57 @@ export const Builder = component$<{
             )}
           </Card>
 
+          <details class="group" data-testid="builder-more">
+            <summary class="v-focus w-fit cursor-pointer rounded-full px-1 text-[15px] font-medium text-fg-2">
+              How public it is, and who pays for signatures
+            </summary>
+            <Card class="mt-3">
+              <label class="flex flex-col gap-1.5">
+                <span class="text-[13px] font-bold text-fg-2">How public</span>
+                <select
+                  class={PICK}
+                  value={draft.public}
+                  onChange$={(_, el) =>
+                    (draft.public = el.value as Draft["public"])
+                  }
+                  data-testid="builder-public"
+                >
+                  <option value="sealed" selected={draft.public === "sealed"}>
+                    Private, with a public seal that proves the date
+                  </option>
+                  <option value="none" selected={draft.public === "none"}>
+                    Private, with no public record
+                  </option>
+                  <option value="open" selected={draft.public === "open"}>
+                    Open: the parties and signatures are public
+                  </option>
+                </select>
+              </label>
+              {canCover.value && (
+                <label class="flex flex-col gap-1.5">
+                  <span class="text-[13px] font-bold text-fg-2">
+                    Who pays for the signatures
+                  </span>
+                  <select
+                    class={PICK}
+                    value={draft.coverEveryone ? "me" : "each"}
+                    onChange$={(_, el) =>
+                      (draft.coverEveryone = el.value === "me")
+                    }
+                    data-testid="builder-cover"
+                  >
+                    <option value="each" selected={!draft.coverEveryone}>
+                      Each person their own; yours covers anyone who has run out
+                    </option>
+                    <option value="me" selected={draft.coverEveryone}>
+                      I cover everyone's signatures on this agreement
+                    </option>
+                  </select>
+                </label>
+              )}
+            </Card>
+          </details>
+
           <div class="flex flex-wrap justify-end gap-2.5">
             <Button
               disabled={busy.value}
@@ -476,6 +520,83 @@ export const Builder = component$<{
         </div>
 
         <div class="flex flex-col gap-5" data-testid="builder-reading">
+          <Card data-testid="builder-blocks">
+            <SectionLabel>Blocks</SectionLabel>
+            <span class="text-[13px] text-fg-2">
+              Press one to add it, or drag it to where it goes.
+            </span>
+            <div class="flex flex-col gap-2">
+              {BLOCKS.map((block) => {
+                const there =
+                  block.once &&
+                  draft.sections.some((section) => section.kind === block.kind);
+                return (
+                  <button
+                    key={block.kind}
+                    type="button"
+                    disabled={there}
+                    data-testid={`builder-add-${block.kind}`}
+                    class="v-focus flex w-full touch-none select-none flex-col gap-0.5 rounded-[18px] border border-inset-line bg-inset px-4 py-2.5 text-left transition-colors hover:border-selected-line disabled:pointer-events-none disabled:opacity-50"
+                    onKeyDown$={(event) => {
+                      if (event.key === "Enter" || event.key === " ")
+                        void add(block.kind);
+                    }}
+                    onPointerDown$={(event, el) => {
+                      el.setPointerCapture(event.pointerId);
+                      dragging.value = {
+                        kind: block.kind,
+                        x: event.clientX,
+                        y: event.clientY,
+                        over: null,
+                        moved: false,
+                      };
+                    }}
+                    onPointerMove$={async (event) => {
+                      const now = dragging.value;
+                      if (!now) return;
+                      const far =
+                        now.moved ||
+                        Math.abs(event.clientX - now.x) +
+                          Math.abs(event.clientY - now.y) >
+                          8;
+                      if (!far) return;
+                      const over = await placeUnder(
+                        event.clientX,
+                        event.clientY,
+                      );
+                      dragging.value = {
+                        kind: now.kind,
+                        x: event.clientX,
+                        y: event.clientY,
+                        over: over === undefined ? -1 : over,
+                        moved: true,
+                      };
+                    }}
+                    onPointerUp$={async (event) => {
+                      const now = dragging.value;
+                      dragging.value = null;
+                      if (!now) return;
+                      // Pressed without moving: it goes at the end.
+                      if (!now.moved) return add(now.kind);
+                      const over = await placeUnder(
+                        event.clientX,
+                        event.clientY,
+                      );
+                      if (over !== undefined) await add(now.kind, over);
+                    }}
+                    onPointerCancel$={() => (dragging.value = null)}
+                  >
+                    <span class="text-[15px] font-bold text-fg">
+                      {block.name}
+                    </span>
+                    <span class="text-[13px] text-fg-2">
+                      {there ? "In the agreement already" : block.about}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
           {!checked.value.ok && (
             <Alert
               tone="warn"
@@ -511,13 +632,12 @@ export const Builder = component$<{
           )}
           {summary && (
             <Card>
-              <SectionLabel>As it will be read</SectionLabel>
+              <SectionLabel>What the Vault enforces</SectionLabel>
               {summary.which_wins.length > 0 && (
                 <p class="text-[15px] font-bold text-fg">
                   {summary.which_wins.join(" ")}
                 </p>
               )}
-              <SectionLabel>What the Vault enforces</SectionLabel>
               <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
                 {summary.enforced.map((line) => (
                   <li key={line}>{line}</li>
@@ -525,27 +645,18 @@ export const Builder = component$<{
               </ul>
               <SectionLabel>How public it is</SectionLabel>
               <p class="text-[15px] text-fg">{summary.public}</p>
-              {summary.written.length > 0 && (
-                <>
-                  <SectionLabel>What you wrote</SectionLabel>
-                  {summary.written.map((w, i) => (
-                    <div key={i} class="flex flex-col gap-1">
-                      {w.heading && (
-                        <span class="text-[15px] font-bold text-fg">
-                          {w.heading}
-                        </span>
-                      )}
-                      <p class="whitespace-pre-wrap break-words text-[15px] text-fg">
-                        {w.text}
-                      </p>
-                    </div>
-                  ))}
-                </>
-              )}
             </Card>
           )}
         </div>
       </div>
+      {drag?.moved && (
+        <div
+          class="pointer-events-none fixed z-50 rounded-full border border-selected-line bg-selected px-4 py-2 text-sm font-bold text-fg"
+          style={{ left: `${drag.x + 12}px`, top: `${drag.y + 12}px` }}
+        >
+          {SECTION_NAMES[drag.kind]}
+        </div>
+      )}
     </div>
   );
 });

@@ -405,3 +405,103 @@ export function newSection(kind: Exclude<Section["kind"], "other">, draft: Draft
       return { kind, named: [newAi()] };
   }
 }
+
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+/** A picked day as it is read: "1 March 2027". Empty when none is picked. */
+export function dayText(date: string): string {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!parts) return "";
+  const month = MONTHS[Number(parts[2]) - 1];
+  return month ? `${Number(parts[3])} ${month} ${parts[1]}` : "";
+}
+
+const inWords = (items: string[], last: "and" | "or"): string =>
+  items.length > 1
+    ? `${items.slice(0, -1).join(", ")} ${last} ${items[items.length - 1]}`
+    : (items[0] ?? "");
+
+const roleWords = (roles: string[]): string[] =>
+  roles.map((role) => `the ${role.replace(/_/g, " ").replace(/^the /, "")}`);
+
+/**
+ * One block as a person reads it while making the agreement: a sentence in
+ * place of its fields. `name` gives a person's name for an identity. The
+ * Vault's own summary, beside it, is what is read before signing.
+ */
+export function sentenceOf(section: Section, name: (who: string) => string): string {
+  switch (section.kind) {
+    case "words": {
+      const text = section.text.trim();
+      if (!text) return "Nothing written here yet.";
+      const heading = section.heading.trim();
+      return heading ? `${heading}: ${text}` : text;
+    }
+    case "dates": {
+      const [from, until] = [dayText(section.from.date), dayText(section.until.date)];
+      if (from && until) return `It starts on ${from} and ends on ${until}.`;
+      if (from) return `It starts on ${from}.`;
+      if (until) return `It ends on ${until}.`;
+      return "No dates are chosen yet.";
+    }
+    case "review": {
+      const days = Number.parseInt(section.everyDays, 10);
+      if (!(days > 0)) return "How often it is looked at again is not set yet.";
+      return `Everyone looks at it again every ${days === 365 ? "year" : days === 1 ? "day" : `${days} days`}.`;
+    }
+    case "ending": {
+      if (section.who.length === 0) return "Nobody who can end it is named yet.";
+      const who = inWords(roleWords(section.who), "or");
+      const days = Number.parseInt(section.noticeDays, 10);
+      const notice = days > 0 ? `with ${days === 1 ? "1 day's" : `${days} days'`} notice` : "at any time";
+      const needed = typeof section.needed === "number" && section.needed > 1 ? ` ${section.needed} of them must agree.` : "";
+      return `${who.charAt(0).toUpperCase()}${who.slice(1)} can end it, ${notice}.${needed}`;
+    }
+    case "changing": {
+      if (section.who.length === 0) return "Nobody who signs a change is named yet.";
+      const who = inWords(roleWords(section.who), "and");
+      return typeof section.needed === "number"
+        ? `A change needs ${section.needed} of ${who} to sign.`
+        : `A change needs ${who} to sign.`;
+    }
+    case "witnesses": {
+      const named = section.who.map((who) => who.trim()).filter(Boolean).map(name);
+      if (named.length === 0) return "No witness is named yet.";
+      return `${inWords(named, "and")} ${named.length > 1 ? "are" : "is"} told of every change and ${named.length > 1 ? "do" : "does"} not sign.`;
+    }
+    case "ais":
+      return section.named.length === 1 ? "One AI is named in it." : `${section.named.length} AIs are named in it.`;
+    case "other":
+      return `${String(section.block.block ?? "A section").replace(/_/g, " ")}, kept as written.`;
+  }
+}
+
+/** The blocks an agreement can be built from, in the order the stack shows them. */
+export const BLOCKS: { kind: Exclude<Section["kind"], "other">; name: string; about: string; once: boolean }[] = [
+  { kind: "dates", name: "Dates", about: "When it starts and when it ends", once: true },
+  { kind: "ending", name: "Ending it", about: "Who can end it, and with how much notice", once: true },
+  { kind: "changing", name: "Changing it", about: "Who must sign a change", once: true },
+  { kind: "witnesses", name: "Witnesses", about: "People told of every change, who do not sign", once: true },
+  { kind: "review", name: "A review", about: "A reminder to look at it again", once: true },
+  { kind: "ais", name: "An AI", about: "An AI that may act under it, and who answers for it", once: true },
+  { kind: "words", name: "Words", about: "Anything in your own words", once: false },
+];
+
+/** A section put in at a place: before the section there now, or at the end. */
+export function placed<T>(list: T[], item: T, at: number | null): T[] {
+  const index = at === null || at < 0 || at > list.length ? list.length : at;
+  return [...list.slice(0, index), item, ...list.slice(index)];
+}

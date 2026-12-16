@@ -141,6 +141,8 @@ export default component$(() => {
     input.value = "";
     if (!file) return;
     failed.value = null;
+    // Picked from "New agreement": that screen has done its part.
+    making.value = false;
     try {
       if (isAgreementFile(file.name)) {
         const text = await file.text();
@@ -253,7 +255,15 @@ export default component$(() => {
 
   if (making.value)
     return (
-      <NewAgreement onCancel$={() => (making.value = false)} onMade$={open} />
+      <NewAgreement
+        onCancel$={() => (making.value = false)}
+        onMade$={async (key) => {
+          // A new draft opens as the agreement itself, to be filled in.
+          await open(key);
+          editing.value = reading.value?.row.state === "draft";
+        }}
+        onFile$={openFile}
+      />
     );
   if (reading.value && editing.value && reading.value.row.state === "draft")
     return (
@@ -301,21 +311,6 @@ export default component$(() => {
           </p>
         </div>
         <div class="shrink-0">
-          <input
-            id="agreement-file"
-            type="file"
-            accept=".flowsta-agreement,.json,application/json,.docx,.md,.markdown,.txt,.pdf"
-            class="sr-only"
-            data-testid="agreement-file"
-            onChange$={openFile}
-          />
-          <Button
-            kind="secondary"
-            data-testid="agreement-open-file"
-            onClick$={() => document.getElementById("agreement-file")?.click()}
-          >
-            Open a file
-          </Button>
           <Button
             kind="primary"
             data-testid="agreement-new-open"

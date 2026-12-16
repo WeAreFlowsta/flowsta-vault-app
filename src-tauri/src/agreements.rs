@@ -637,20 +637,17 @@ pub struct Template {
     pub about: &'static str,
     /// The role of whoever starts it, then the other party's.
     pub roles: [&'static str; 2],
-    /// A first written clause to start from.
-    pub starts_with: &'static str,
     /// Days of notice to end it; `None` for no ending block.
     pub notice_days: Option<u32>,
 }
 
 pub(crate) const TEMPLATES: [Template; 5] = [
-    Template { id: "blank", name: "Blank", about: "Two parties and whatever you write.", roles: ["first_party", "second_party"], starts_with: "", notice_days: None },
+    Template { id: "blank", name: "Blank", about: "Two people to begin with, and whatever you add.", roles: ["first_party", "second_party"], notice_days: None },
     Template {
         id: "loan",
         name: "A loan between friends",
         about: "Who lends, who borrows, and how it is repaid. The Vault records the promise; it does not move or enforce money.",
         roles: ["lender", "borrower"],
-        starts_with: "The lender lends the borrower [amount]. The borrower repays it by [date], in [how many] parts.",
         notice_days: None,
     },
     Template {
@@ -658,7 +655,6 @@ pub(crate) const TEMPLATES: [Template; 5] = [
         name: "Work for a client",
         about: "What is delivered, by when, and how either side can end it.",
         roles: ["client", "contractor"],
-        starts_with: "The contractor delivers [what] by [date]. The client pays [amount] on delivery.",
         notice_days: Some(14),
     },
     Template {
@@ -666,7 +662,6 @@ pub(crate) const TEMPLATES: [Template; 5] = [
         name: "Keeping something confidential",
         about: "One side shares something; the other agrees to keep it to themselves.",
         roles: ["discloser", "recipient"],
-        starts_with: "The recipient keeps what the discloser shares about [subject] to themselves, and uses it only for [purpose].",
         notice_days: None,
     },
     Template {
@@ -674,7 +669,6 @@ pub(crate) const TEMPLATES: [Template; 5] = [
         name: "Consent",
         about: "One side agrees to something the other asks, and can take it back.",
         roles: ["asking", "consenting"],
-        starts_with: "The consenting party agrees that the asking party may [what], until they say otherwise.",
         notice_days: Some(0),
     },
 ];
@@ -686,7 +680,7 @@ pub fn agreement_templates() -> Vec<Template> {
 
 /// A draft from a template: this identity in the first role, the other
 /// party in the second (a place held open when their identity is not known
-/// yet), and the clause as typed.
+/// yet), and a written clause only if one was typed.
 pub(crate) fn draft_from_template(template: &Template, me: &str, title: &str, other: &str, text: &str) -> Value {
     let other = other.trim();
     let other_party = if other.is_empty() { json!({ "open": "The other party" }) } else { json!(other) };
@@ -698,11 +692,16 @@ pub(crate) fn draft_from_template(template: &Template, me: &str, title: &str, ot
     if let Some(notice_days) = template.notice_days {
         blocks.push(json!({ "block": "ending", "who": [mine, theirs], "notice_days": notice_days }));
     }
-    let text = if text.trim().is_empty() { template.starts_with } else { text.trim() };
+    let text = text.trim();
     if !text.is_empty() {
         blocks.push(json!({ "block": "clause", "text": text }));
     }
-    let title = if title.trim().is_empty() { template.name } else { title.trim() };
+    // A draft needs a title to be kept: the kind of agreement stands in until its maker names it.
+    let title = match title.trim() {
+        "" if template.id == "blank" => "An agreement",
+        "" => template.name,
+        typed => typed,
+    };
     let mut document = json!({ "format": format::FORMAT, "title": title, "blocks": blocks });
     if template.notice_days.is_some() && !text.is_empty() {
         document["if_words_and_rules_disagree"] = json!("words");
@@ -1823,7 +1822,11 @@ mod tests {
             let draft = draft_from_template(template, &me, "", &did(&DANA), if template.id == "blank" { "We agree to meet on Fridays." } else { "" });
             let (_, agreement) = final_document(&draft, &me, NOW).unwrap_or_else(|p| panic!("{}: {:?}", template.id, p));
             assert!(agreement.before_signing().is_empty(), "{}", template.id);
-            assert_eq!(agreement.title, template.name);
+            assert_eq!(agreement.title, if template.id == "blank" { "An agreement" } else { template.name });
+            // No template writes words for its maker: what is agreed is theirs to add.
+            if template.id != "blank" {
+                assert!(!draft["blocks"].as_array().unwrap().iter().any(|block| block["block"] == "clause"), "{}", template.id);
+            }
             // With nobody named yet: a draft with a place held open.
             let open = draft_from_template(template, &me, "Mine", "  ", "");
             let agreement = format::check(&open).unwrap_or_else(|p| panic!("{}: {:?}", template.id, p));
