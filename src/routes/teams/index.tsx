@@ -158,6 +158,13 @@ export default component$(() => {
     await load();
     await followLink();
     cleanup(await listen("team-link-received", followLink));
+    // The menu's Teams, pressed while in here: back to the list.
+    const home = () => {
+      [making.value, changing.value, adding.value] = [false, false, false];
+      [inviting.value, confirming.value, open.value] = [false, null, null];
+    };
+    window.addEventListener("vault-menu-home", home);
+    cleanup(() => window.removeEventListener("vault-menu-home", home));
     const unlisten = await listen("agreements-changed", load);
     cleanup(unlisten);
     const again = setInterval(() => {

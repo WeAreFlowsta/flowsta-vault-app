@@ -120,6 +120,15 @@ export default component$(() => {
       }
     });
     cleanup(unlisten);
+    // The menu's Agreements, pressed while in here: back to the list.
+    const home = () => {
+      making.value = false;
+      editing.value = false;
+      reading.value = null;
+      brought.value = null;
+    };
+    window.addEventListener("vault-menu-home", home);
+    cleanup(() => window.removeEventListener("vault-menu-home", home));
     const again = setInterval(() => {
       if (failures.value > 0) void load();
     }, READ_AGAIN_MS);

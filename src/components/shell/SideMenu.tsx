@@ -133,6 +133,14 @@ export const SideMenu = component$<SideMenuProps>(
                 key={item.href}
                 href={item.href}
                 aria-current={isActive ? "page" : undefined}
+                // Pressed while on that page: the page goes back to its
+                // own first screen, out of whatever was open inside it.
+                onClick$={() => {
+                  if (isActive)
+                    window.dispatchEvent(
+                      new CustomEvent("vault-menu-home", { detail: item.href }),
+                    );
+                }}
                 class={[
                   "v-focus flex min-h-[46px] items-center gap-3 rounded-full px-3 text-[15px] transition-colors",
                   isActive
