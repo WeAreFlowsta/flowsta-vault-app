@@ -422,6 +422,34 @@ export function moved<T>(list: T[], index: number, by: -1 | 1): T[] {
   return next;
 }
 
+/**
+ * The list with the item at `from` moved to the place `to` names: the index
+ * it is put before, or the length for the end.
+ */
+export function movedTo<T>(list: T[], from: number, to: number): T[] {
+  if (from < 0 || from >= list.length) return list;
+  const at = Math.max(0, Math.min(to, list.length));
+  if (at === from || at === from + 1) return list;
+  const next = [...list];
+  const [item] = next.splice(from, 1);
+  next.splice(at > from ? at - 1 : at, 0, item);
+  return next;
+}
+
+const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+
+/** A name for one more person's part, none of the ones taken: "third_party". */
+export function nextRole(taken: string[]): string {
+  for (let n = taken.length; n < ORDINALS.length; n++) {
+    const role = `${ORDINALS[n]}_party`;
+    if (!taken.includes(role)) return role;
+  }
+  for (let n = taken.length + 1; ; n++) {
+    const role = `party_${n}`;
+    if (!taken.includes(role)) return role;
+  }
+}
+
 export const SECTION_NAMES: Record<Section["kind"], string> = {
   words: "Words",
   dates: "Dates",

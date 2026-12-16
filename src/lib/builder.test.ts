@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BLOCKS, promiseId, dayText, fromDocument, moved, momentOf, needsWins, newSection, placed, roleName, rolesOf, sentenceOf, toDocument } from "./builder";
+import { movedTo, nextRole, BLOCKS, promiseId, dayText, fromDocument, moved, momentOf, needsWins, newSection, placed, roleName, rolesOf, sentenceOf, toDocument } from "./builder";
 
 const ME = "did:flowsta:uhCAkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const DANA = "did:flowsta:uhCAkBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -218,4 +218,23 @@ test("a promise: its sentence, its name in the document, and there and back", ()
   const back = fromDocument(written).sections.filter((section) => section.kind === "promise");
   assert.equal(back.length, 2);
   assert.deepEqual(back[0].kind === "promise" && [back[0].id, back[0].who, back[0].to, back[0].what], ["deliver_the_logo_as_a_vector_file", "contractor", "client", "Deliver the logo as a vector file."]);
+});
+
+test("a block dragged to a place lands before what was there", () => {
+  assert.deepEqual(movedTo(["a", "b", "c", "d"], 0, 2), ["b", "a", "c", "d"]);
+  assert.deepEqual(movedTo(["a", "b", "c", "d"], 3, 0), ["d", "a", "b", "c"]);
+  assert.deepEqual(movedTo(["a", "b", "c", "d"], 1, 4), ["a", "c", "d", "b"]);
+  // Dropped on itself, or just after itself, it stays where it is.
+  const list = ["a", "b", "c"];
+  assert.equal(movedTo(list, 1, 1), list);
+  assert.equal(movedTo(list, 1, 2), list);
+  assert.equal(movedTo(list, 9, 0), list);
+});
+
+test("one more person gets a part with a name of its own", () => {
+  assert.equal(nextRole(["first_party", "second_party"]), "third_party");
+  assert.equal(nextRole(["client", "contractor"]), "third_party");
+  assert.equal(nextRole(["client", "contractor", "third_party"]), "fourth_party");
+  assert.equal(nextRole(["a", "third_party"]), "fourth_party");
+  assert.equal(nextRole(Array.from({ length: 10 }, (_, i) => `r${i}`)), "party_11");
 });

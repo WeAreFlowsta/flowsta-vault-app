@@ -35,6 +35,8 @@ import {
   BLOCKS,
   fromDocument,
   moved,
+  movedTo,
+  nextRole,
   needsWins,
   neededPick,
   newAi,
@@ -53,6 +55,61 @@ const AREA =
   "v-focus w-full rounded-[18px] border border-control-line bg-field px-[18px] py-3 text-base text-fg placeholder:text-fg-2";
 const PICK =
   "v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg";
+
+/** The place under the pointer a block would land: before a block, at the end (null), or nowhere. */
+function dropPlace(x: number, y: number): number | null | undefined {
+  for (const under of document.elementsFromPoint(x, y)) {
+    const row = (under as HTMLElement).closest?.(
+      "[data-drop-at]",
+    ) as HTMLElement | null;
+    if (row) return Number(row.dataset.dropAt);
+    if ((under as HTMLElement).closest?.("[data-drop-end]")) return null;
+  }
+  return undefined;
+}
+
+/**
+ * Follows the pointer from a press until it is let go, on the window: the
+ * thing pressed never holds the pointer. `onMove` once it has moved away,
+ * `onEnd` with where it was let go (and whether it ever moved), or with
+ * nothing when the press was called off.
+ */
+function followPointer(
+  start: PointerEvent,
+  onMove: (x: number, y: number, over: number | null | undefined) => void,
+  onEnd: (
+    let_go: { moved: boolean; over: number | null | undefined } | null,
+  ) => void,
+) {
+  const from = { x: start.clientX, y: start.clientY };
+  let far = false;
+  const move = (e: PointerEvent) => {
+    far =
+      far || Math.abs(e.clientX - from.x) + Math.abs(e.clientY - from.y) > 8;
+    if (far) onMove(e.clientX, e.clientY, dropPlace(e.clientX, e.clientY));
+  };
+  const stop = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", cancel);
+    window.removeEventListener("blur", cancel);
+  };
+  const cancel = () => {
+    stop();
+    onEnd(null);
+  };
+  const up = (e: PointerEvent) => {
+    stop();
+    onEnd({
+      moved: far,
+      over: far ? dropPlace(e.clientX, e.clientY) : undefined,
+    });
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", cancel);
+  window.addEventListener("blur", cancel);
+}
 
 /** What is on the builder's steps, kept while "Check and send" is open. */
 export interface BuilderHeld {
@@ -233,7 +290,12 @@ export const Builder = component$<{
   });
 
   const addPerson = $(() => {
-    draft.people.push({ role: "", kind: "open", who: "" });
+    // A part of its own from the start, so the blocks can name them.
+    draft.people.push({
+      role: nextRole(draft.people.map((p) => p.role)),
+      kind: "open",
+      who: "",
+    });
     typed.list.push("");
   });
   const removePerson = $((i: number) => {
@@ -260,22 +322,95 @@ export const Builder = component$<{
     y: number;
     over: number | null;
     moved: boolean;
+    /** A block already placed, being moved: where it was. */
+    from?: number;
   } | null>(null);
-  const placeUnder = $((x: number, y: number): number | null | undefined => {
-    for (const el of document.elementsFromPoint(x, y)) {
-      const row = (el as HTMLElement).closest?.(
-        "[data-drop-at]",
-      ) as HTMLElement | null;
-      if (row) return Number(row.dataset.dropAt);
-      if ((el as HTMLElement).closest?.("[data-drop-end]")) return null;
-    }
-    // Not over the agreement: let go there and nothing is added.
-    return undefined;
-  });
 
   const roles = rolesOf(draft);
   const nameOf = (who: string) =>
     names[who] || (who.startsWith("did:flowsta:") ? shortDid(who) : who);
+  // A press on a block, to add it or to move it, is heard by one listener
+  // that is there from the moment the page is: a press never has to wait
+  // for its handler to load, which could miss the letting go.
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(
+    ({ cleanup }) => {
+      const down = (event: PointerEvent) => {
+        if (event.button !== 0) return;
+        const pressed = event.target as HTMLElement | null;
+        const adds = pressed?.closest?.(
+          "[data-add-block]",
+        ) as HTMLElement | null;
+        const moves = pressed?.closest?.(
+          "[data-move-block]",
+        ) as HTMLElement | null;
+        if (adds) {
+          if (adds.getAttribute("aria-disabled") === "true") return;
+          const kind = adds.dataset.addBlock as Exclude<
+            Section["kind"],
+            "other"
+          >;
+          dragging.value = {
+            kind,
+            x: event.clientX,
+            y: event.clientY,
+            over: null,
+            moved: false,
+          };
+          followPointer(
+            event,
+            (x, y, over) => {
+              dragging.value = {
+                kind,
+                x,
+                y,
+                over: over === undefined ? -1 : over,
+                moved: true,
+              };
+            },
+            (end) => {
+              dragging.value = null;
+              if (!end) return;
+              // Pressed without moving: it goes at the end.
+              if (!end.moved) void add(kind);
+              else if (end.over !== undefined) void add(kind, end.over);
+            },
+          );
+        } else if (moves) {
+          const from = Number(moves.dataset.moveBlock);
+          const section = draft.sections[from];
+          if (!section) return;
+          const kind = section.kind === "other" ? "words" : section.kind;
+          followPointer(
+            event,
+            (x, y, over) => {
+              dragging.value = {
+                kind,
+                from,
+                x,
+                y,
+                over: over === undefined ? -1 : over,
+                moved: true,
+              };
+            },
+            (end) => {
+              dragging.value = null;
+              if (!end?.moved || end.over === undefined) return;
+              draft.sections = movedTo(
+                draft.sections,
+                from,
+                end.over === null ? draft.sections.length : end.over,
+              );
+            },
+          );
+        }
+      };
+      document.addEventListener("pointerdown", down);
+      cleanup(() => document.removeEventListener("pointerdown", down));
+    },
+    { strategy: "document-ready" },
+  );
+
   const drag = dragging.value;
 
   return (
@@ -402,82 +537,7 @@ export const Builder = component$<{
                           if (event.key === "Enter" || event.key === " ")
                             void add(block.kind);
                         }}
-                        onPointerDown$={(event) => {
-                          if (there || event.button !== 0) return;
-                          // The pointer is followed on the window until it
-                          // is let go. The button never holds it.
-                          const kind = block.kind;
-                          const from = { x: event.clientX, y: event.clientY };
-                          dragging.value = {
-                            kind,
-                            ...from,
-                            over: null,
-                            moved: false,
-                          };
-                          const at = (
-                            x: number,
-                            y: number,
-                          ): number | null | undefined => {
-                            for (const under of document.elementsFromPoint(
-                              x,
-                              y,
-                            )) {
-                              const row = (under as HTMLElement).closest?.(
-                                "[data-drop-at]",
-                              ) as HTMLElement | null;
-                              if (row) return Number(row.dataset.dropAt);
-                              if (
-                                (under as HTMLElement).closest?.(
-                                  "[data-drop-end]",
-                                )
-                              )
-                                return null;
-                            }
-                            return undefined;
-                          };
-                          const move = (e: PointerEvent) => {
-                            const now = dragging.value;
-                            if (!now) return;
-                            const far =
-                              now.moved ||
-                              Math.abs(e.clientX - from.x) +
-                                Math.abs(e.clientY - from.y) >
-                                8;
-                            if (!far) return;
-                            const over = at(e.clientX, e.clientY);
-                            dragging.value = {
-                              kind,
-                              x: e.clientX,
-                              y: e.clientY,
-                              over: over === undefined ? -1 : over,
-                              moved: true,
-                            };
-                          };
-                          const stop = () => {
-                            window.removeEventListener("pointermove", move);
-                            window.removeEventListener("pointerup", up);
-                            window.removeEventListener("pointercancel", cancel);
-                            window.removeEventListener("blur", cancel);
-                          };
-                          const cancel = () => {
-                            stop();
-                            dragging.value = null;
-                          };
-                          const up = (e: PointerEvent) => {
-                            stop();
-                            const now = dragging.value;
-                            dragging.value = null;
-                            if (!now) return;
-                            // Pressed without moving: it goes at the end.
-                            if (!now.moved) return void add(kind);
-                            const over = at(e.clientX, e.clientY);
-                            if (over !== undefined) void add(kind, over);
-                          };
-                          window.addEventListener("pointermove", move);
-                          window.addEventListener("pointerup", up);
-                          window.addEventListener("pointercancel", cancel);
-                          window.addEventListener("blur", cancel);
-                        }}
+                        data-add-block={block.kind}
                       >
                         <span class="text-[15px] font-bold text-fg">
                           {block.name}
@@ -494,7 +554,14 @@ export const Builder = component$<{
                 <SectionLabel>Your agreement</SectionLabel>
                 <div class="flex flex-col gap-2.5" data-drop-end>
                   {draft.sections.map((section, i) => (
-                    <div key={i} data-drop-at={i} class="flex flex-col gap-1.5">
+                    <div
+                      key={i}
+                      data-drop-at={i}
+                      class={[
+                        "flex flex-col gap-1.5",
+                        drag?.moved && drag.from === i && "opacity-50",
+                      ]}
+                    >
                       {drag?.moved && drag.over === i && (
                         <div class="h-1 rounded-full bg-selected-line" />
                       )}
@@ -504,7 +571,27 @@ export const Builder = component$<{
                           data-testid="builder-section"
                         >
                           <div class="flex flex-wrap items-center justify-between gap-2">
-                            <span class="text-xs font-bold uppercase tracking-[0.12em] text-label">
+                            <span
+                              class="flex min-h-11 flex-1 cursor-grab touch-none select-none items-center gap-2 text-xs font-bold uppercase tracking-[0.12em] text-label"
+                              title="Drag to move it"
+                              data-testid="builder-section-handle"
+                              data-move-block={i}
+                            >
+                              <svg
+                                aria-hidden="true"
+                                width="12"
+                                height="16"
+                                viewBox="0 0 12 16"
+                                fill="currentColor"
+                                class="shrink-0 text-fg-2"
+                              >
+                                <circle cx="3" cy="3" r="1.5" />
+                                <circle cx="9" cy="3" r="1.5" />
+                                <circle cx="3" cy="8" r="1.5" />
+                                <circle cx="9" cy="8" r="1.5" />
+                                <circle cx="3" cy="13" r="1.5" />
+                                <circle cx="9" cy="13" r="1.5" />
+                              </svg>
                               {section.kind === "other"
                                 ? `${SECTION_NAMES.other}: ${String(section.block.block).replace(/_/g, " ")} (kept as written)`
                                 : SECTION_NAMES[section.kind]}
