@@ -153,6 +153,13 @@ pub(crate) async fn seal_of(state: &Arc<AppState>, about: &str) -> Option<SealRo
     Some(SealRow { state: "waiting", at: pending.asked_at })
 }
 
+/// When this identity's seal of one thing was written, found by what was
+/// sealed and its kind, never by a name alone.
+pub(crate) async fn sealed_at(state: &Arc<AppState>, kind: &str, sealed: &[u8; 32]) -> Option<u64> {
+    let sealed = hex::encode(sealed);
+    records::<SealedThing>(state, SEAL_TYPE).await.ok()?.into_iter().find(|(thing, _)| thing.kind == kind && thing.sealed == sealed).map(|(thing, _)| thing.sealed_at)
+}
+
 pub(crate) async fn store<T: Serialize>(state: &Arc<AppState>, entry_type: &str, id: String, body: &T) -> Result<(), String> {
     let now = agreements::now_ms();
     let body = serde_json::to_value(body).map_err(|e| e.to_string())?;

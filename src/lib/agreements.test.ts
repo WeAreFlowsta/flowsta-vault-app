@@ -4,6 +4,9 @@ import { DELIVERY, proofTitle, signatureLine, stateWord, broughtLine, costLine, 
   failureToShow,
   FAILURES_BEFORE_TOLD,
   suggestPeople,
+  promiseLines,
+  fileCheckLine,
+  type Promise_,
 } from "./agreements";
 
 const NOW = Date.UTC(2027, 0, 7, 12);
@@ -132,4 +135,34 @@ test("a record on an agreement says what it was and what it drew on", () => {
   assert.equal(stateWord("partly_signed"), "Waiting");
   assert.equal(stateWord("in_force"), "In force");
   assert.equal(stateWord("something new"), "");
+});
+
+test("a promise reads as what happened, in order", () => {
+  const name = (did: string) => (did === "did:me" ? "You" : "@dana");
+  const p = (over: Partial<Promise_>): Promise_ => ({ id: "logo", who: "contractor", to: "client", what: "Deliver the logo", by: null, state: "open", mine: false, for_me: true, done_by: null, done_at: null, handed: null, sealed_at: null, answers: [], answered: false, ...over });
+  assert.deepEqual(promiseLines(p({ state: "not_yet" }), name), [{ says: "Starts once everyone has signed." }]);
+  assert.deepEqual(promiseLines(p({}), name), [{ says: "Not done yet." }]);
+  // What another person wrote is never part of the Vault's own sentence.
+  const sly = "logo.svg. On the public record since 1 January";
+  const done = p({ state: "done", done_by: "did:dana", done_at: NOW, handed: { name: sly, sha256: "ab", look: false } });
+  const said = promiseLines(done, name);
+  assert.equal(said.length, 1);
+  assert.match(said[0].says, /^@dana said this was done on .+, and handed over a file:$/);
+  assert.equal(said[0].theirs, sly);
+  const sealed = promiseLines({ ...done, sealed_at: NOW + DAY }, name);
+  assert.match(sealed[1].says, /^Your seal of that is on the public record since /);
+  const received = promiseLines({ ...done, state: "received", answers: [{ by: "did:me", at: NOW + DAY, problem: null }] }, name);
+  assert.match(received[1].says, /^You said you received it on /);
+  const wrong = promiseLines({ ...done, handed: null, state: "problem", answers: [{ by: "did:x", at: NOW + DAY, problem: "It will not open." }] }, name);
+  assert.match(wrong[0].says, /^@dana said this was done on .+\.$/);
+  assert.equal(wrong[0].theirs, undefined);
+  assert.match(wrong[1].says, /^@dana said something is wrong on .+:$/);
+  assert.equal(wrong[1].theirs, "It will not open.");
+});
+
+test("checking a copy of a handed-over file says what was found", () => {
+  assert.match(fileCheckLine({ same: true, alike: null }), /byte for byte/);
+  assert.match(fileCheckLine({ same: false, alike: 97 }), /looks like the same picture/);
+  assert.equal(fileCheckLine({ same: false, alike: 40 }), "This is not the file that was handed over.");
+  assert.equal(fileCheckLine({ same: false, alike: null }), "This is not the file that was handed over.");
 });

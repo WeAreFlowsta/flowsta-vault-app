@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BLOCKS, dayText, fromDocument, moved, momentOf, needsWins, newSection, placed, roleName, rolesOf, sentenceOf, toDocument } from "./builder";
+import { BLOCKS, promiseId, dayText, fromDocument, moved, momentOf, needsWins, newSection, placed, roleName, rolesOf, sentenceOf, toDocument } from "./builder";
 
 const ME = "did:flowsta:uhCAkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const DANA = "did:flowsta:uhCAkBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -186,10 +186,36 @@ test("each block reads as one sentence while the agreement is made", () => {
 });
 
 test("the stack of blocks: every kind the builder edits, and a block put in where it was dropped", () => {
-  assert.deepEqual(BLOCKS.map((block) => block.kind).sort(), ["ais", "changing", "dates", "ending", "review", "witnesses", "words"]);
-  assert.ok(BLOCKS.every((block) => block.once === (block.kind !== "words")));
+  assert.deepEqual(BLOCKS.map((block) => block.kind).sort(), ["ais", "changing", "dates", "ending", "promise", "review", "witnesses", "words"]);
+  assert.ok(BLOCKS.every((block) => block.once === (block.kind !== "words" && block.kind !== "promise")));
   assert.deepEqual(placed(["a", "b"], "x", 0), ["x", "a", "b"]);
   assert.deepEqual(placed(["a", "b"], "x", 1), ["a", "x", "b"]);
   assert.deepEqual(placed(["a", "b"], "x", null), ["a", "b", "x"]);
   assert.deepEqual(placed(["a", "b"], "x", 9), ["a", "b", "x"]);
+});
+
+test("a promise: its sentence, its name in the document, and there and back", () => {
+  const name = (who: string) => who;
+  const none = { date: "", moment: null };
+  const logo = { kind: "promise" as const, id: "", who: "contractor", to: "client", what: "Deliver the logo as a vector file.", by: { date: "2027-02-01", moment: null } };
+  assert.equal(sentenceOf(logo, name), "The contractor is to: Deliver the logo as a vector file, for the client, by 1 February 2027.");
+  assert.equal(sentenceOf({ ...logo, to: "", by: none }, name), "The contractor is to: Deliver the logo as a vector file.");
+  assert.equal(sentenceOf({ ...logo, what: " " }, name), "What is promised is not said yet.");
+  assert.equal(promiseId("Deliver the logo!", []), "deliver_the_logo");
+  assert.equal(promiseId("Deliver the logo!", ["deliver_the_logo"]), "deliver_the_logo_2");
+  assert.equal(promiseId("???", []), "promise");
+  assert.ok(/^[a-z0-9_]{1,40}$/.test(promiseId("x".repeat(90), ["x".repeat(36)])));
+
+  const draft = fromDocument(document());
+  // A new promise opens with the second role doing it for the first.
+  const fresh = newSection("promise", draft);
+  assert.deepEqual(fresh.kind === "promise" && [fresh.who, fresh.to], ["contractor", "client"]);
+  draft.sections.push(logo, { ...logo, by: none }, { ...logo, what: "" });
+  const written = toDocument(draft, document());
+  const promises = (written.blocks as { block: string; id?: string; by?: string; to?: string }[]).filter((b) => b.block === "promise");
+  assert.deepEqual(promises.map((p) => p.id), ["deliver_the_logo_as_a_vector_file", "deliver_the_logo_as_a_vector_file_2"], "one with nothing written is left out, and each has its own name");
+  assert.ok(promises[0].by?.startsWith("2027-02-01T23:59:59") && promises[1].by === undefined);
+  const back = fromDocument(written).sections.filter((section) => section.kind === "promise");
+  assert.equal(back.length, 2);
+  assert.deepEqual(back[0].kind === "promise" && [back[0].id, back[0].who, back[0].to, back[0].what], ["deliver_the_logo_as_a_vector_file", "contractor", "client", "Deliver the logo as a vector file."]);
 });

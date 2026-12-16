@@ -24,6 +24,17 @@ export type Section =
       toTighten: Json | undefined;
     }
   | { kind: "witnesses"; who: string[] }
+  /** One thing a role is to do for another, and by when. */
+  | {
+      kind: "promise";
+      /** Its name in the document; made from what it says when there is none. */
+      id: string;
+      who: string;
+      /** The role it is for; empty for every other party. */
+      to: string;
+      what: string;
+      by: DateField;
+    }
   | { kind: "ais"; named: AiRow[] }
   /** A section the builder does not edit yet: kept as written. */
   | { kind: "other"; block: { [member: string]: Json } };
@@ -178,6 +189,16 @@ export function fromDocument(document: unknown): Draft {
             : [],
         });
         break;
+      case "promise":
+        sections.push({
+          kind: "promise",
+          id: text(block.id),
+          who: text(block.who),
+          to: text(block.to),
+          what: text(block.what),
+          by: dateOf(block.by),
+        });
+        break;
       case "ais":
         sections.push({
           kind: "ais",
@@ -287,6 +308,26 @@ function sectionBlocks(draft: Draft, roles: string[]): { [member: string]: Json 
         if (named.length > 0) blocks.push({ block: "ais", named });
         break;
       }
+      case "promise": {
+        // A promise nothing was written for writes nothing.
+        if (!s.what.trim()) break;
+        const taken = blocks.flatMap((b) =>
+          isObject(b) && b.block === "promise" && typeof b.id === "string"
+            ? [b.id]
+            : [],
+        );
+        const promise: { [member: string]: Json } = {
+          block: "promise",
+          id: promiseId(s.id || s.what, taken),
+          who: s.who,
+        };
+        if (s.to) promise.to = s.to;
+        promise.what = s.what.trim();
+        const by = momentOf(s.by, true);
+        if (by) promise.by = by;
+        blocks.push(promise);
+        break;
+      }
       case "other":
         blocks.push(s.block);
     }
@@ -344,6 +385,23 @@ export function toDocument(draft: Draft, base: unknown): Doc {
   return kept;
 }
 
+/**
+ * A promise's name in the document: from what it says, as the format takes
+ * it (a to z, 0 to 9 and _, 40 at most), and not one already taken.
+ */
+export function promiseId(from: string, taken: string[]): string {
+  const base =
+    from
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 36)
+      .replace(/_+$/, "") || "promise";
+  if (!taken.includes(base)) return base;
+  for (let n = 2; ; n++) if (!taken.includes(`${base}_${n}`)) return `${base}_${n}`;
+}
+
 /** The roles of a draft, once each, in the order the people are listed. */
 export function rolesOf(draft: Draft): string[] {
   const found: string[] = [];
@@ -370,6 +428,7 @@ export const SECTION_NAMES: Record<Section["kind"], string> = {
   ending: "Ending it",
   changing: "Changing it",
   witnesses: "Witnesses",
+  promise: "A promise",
   ais: "AIs named in it",
   other: "Another section",
 };
@@ -401,6 +460,10 @@ export function newSection(kind: Exclude<Section["kind"], "other">, draft: Draft
       return { kind, who: rolesOf(draft), needed: undefined, toTighten: undefined };
     case "witnesses":
       return { kind, who: [""] };
+    case "promise": {
+      const roles = rolesOf(draft);
+      return { kind, id: "", who: roles[1] ?? roles[0] ?? "", to: roles.length > 1 ? roles[0] : "", what: "", by: { date: "", moment: null } };
+    }
     case "ais":
       return { kind, named: [newAi()] };
   }
@@ -482,6 +545,14 @@ export function sentenceOf(section: Section, name: (who: string) => string): str
       if (named.length === 0) return "No witness is named yet.";
       return `${inWords(named, "and")} ${named.length > 1 ? "are" : "is"} told of every change and ${named.length > 1 ? "do" : "does"} not sign.`;
     }
+    case "promise": {
+      const what = section.what.trim().replace(/\.$/, "");
+      if (!what) return "What is promised is not said yet.";
+      const who = section.who ? roleWords([section.who])[0] : "someone";
+      const to = section.to ? `, for ${roleWords([section.to])[0]}` : "";
+      const by = dayText(section.by.date);
+      return `${who.charAt(0).toUpperCase()}${who.slice(1)} is to: ${what}${to}${by ? `, by ${by}` : ""}.`;
+    }
     case "ais":
       return section.named.length === 1 ? "One AI is named in it." : `${section.named.length} AIs are named in it.`;
     case "other":
@@ -491,6 +562,7 @@ export function sentenceOf(section: Section, name: (who: string) => string): str
 
 /** The blocks an agreement can be built from, in the order the stack shows them. */
 export const BLOCKS: { kind: Exclude<Section["kind"], "other">; name: string; about: string; once: boolean }[] = [
+  { kind: "promise", name: "A promise", about: "One thing someone is to do, and by when", once: false },
   { kind: "dates", name: "Dates", about: "When it starts and when it ends", once: true },
   { kind: "ending", name: "Ending it", about: "Who can end it, and with how much notice", once: true },
   { kind: "changing", name: "Changing it", about: "Who must sign a change", once: true },

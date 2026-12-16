@@ -4876,7 +4876,7 @@ mod tests {
             .chain(seeds.iter().map(|seed| (seed, flowsta_agreements::Act::Sign)))
             .map(|(seed, act)| {
                 let signer = did(*seed);
-                let mut record = flowsta_agreements::Signed { act, party: signer.clone(), signer, at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+                let mut record = flowsta_agreements::Signed { act, party: signer.clone(), signer, at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
                 record.signature = ed25519_dalek::SigningKey::from_bytes(&[*seed; 32]).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
                 record.to_value()
             })
@@ -5116,7 +5116,7 @@ mod tests {
             .into_iter()
             .map(|(seed, act)| {
                 use ed25519_dalek::Signer;
-                let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+                let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
                 record.signature = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
                 record.to_value()
             })
@@ -5507,7 +5507,7 @@ mod tests {
         let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
         let record = |seed: u8, act: flowsta_agreements::Act| {
             use ed25519_dalek::Signer;
-            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
             record.signature = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
             record.to_value()
         };
@@ -5549,7 +5549,7 @@ mod tests {
         let (document, agreement) = crate::agreements::final_document(&draft, &did(1), T0).expect("it can be sent");
         let record = |seed: u8, act: flowsta_agreements::Act| {
             use ed25519_dalek::Signer;
-            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
             record.signature = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
             record.to_value()
         };
@@ -6083,7 +6083,7 @@ mod tests {
 
         let record = |seed: u8, act: flowsta_agreements::Act| {
             use ed25519_dalek::Signer;
-            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
             record.signature = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
             record.to_value()
         };

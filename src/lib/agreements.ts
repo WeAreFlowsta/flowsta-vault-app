@@ -79,6 +79,36 @@ export interface Summary {
   written: { heading: string | null; text: string }[];
   attachments: { name: string; sha256: string }[];
   notes: string[];
+  /** What each party is to do for another, one sentence a promise. */
+  promised?: string[];
+}
+
+/** Where one promise of an agreement stands. */
+export interface Promise_ {
+  id: string;
+  who: string;
+  to: string | null;
+  what: string;
+  by: number | null;
+  state: "not_yet" | "open" | "done" | "received" | "problem";
+  /** I am the one to do it. */
+  mine: boolean;
+  /** It was made to me. */
+  for_me: boolean;
+  done_by: string | null;
+  done_at: number | null;
+  handed: { name: string; sha256: string; look: boolean } | null;
+  /** The date the public record gives the "done" record. */
+  sealed_at: number | null;
+  answers: { by: string; at: number; problem: string | null }[];
+  /** My own answer is among them. */
+  answered: boolean;
+}
+
+/** How a file I was given compares with what was handed over. */
+export interface FileCheck {
+  same: boolean;
+  alike: number | null;
 }
 
 /** Any JSON value: a document as it was written. */
@@ -110,6 +140,8 @@ export interface Detail {
   /** When it is a team's agreement: its tools and what it says is kept. */
   team: { tools: Tool[]; keeping: Keeping; pause_ais: Who; later: Later[] } | null;
   /** Where its review stands, when it asks for one and is in force. */
+  /** Where each thing promised in it stands. */
+  promises?: Promise_[];
   review: {
     asked_at: number | null;
     next_at: number;
@@ -402,3 +434,54 @@ export function suggestPeople(typed: string, known: KnownPerson[]): KnownPerson[
     .slice(0, 5);
 }
 
+
+/** One line about a promise: the Vault's words, and what a person wrote, kept apart. */
+export interface PromiseLine {
+  says: string;
+  /** A file's name or a person's note: theirs, shown as a quotation. */
+  theirs?: string;
+}
+
+/**
+ * Where a promise stands, in lines: what happened, in the order it did.
+ * `name` gives a person as the page names them ("You", "@dana"). Every
+ * date is the clock of whoever signed.
+ */
+export function promiseLines(p: Promise_, name: (did: string) => string): PromiseLine[] {
+  if (p.state === "not_yet") return [{ says: "Starts once everyone has signed." }];
+  if (p.state === "open" || !p.done_by || p.done_at === null) return [{ says: "Not done yet." }];
+  const said = name(p.done_by);
+  const lines: PromiseLine[] = [
+    p.handed
+      ? { says: `${said} said this was done on ${day(p.done_at)}, and handed over a file:`, theirs: p.handed.name }
+      : { says: `${said} said this was done on ${day(p.done_at)}.` },
+  ];
+  if (p.sealed_at !== null)
+    lines.push({ says: `Your seal of that is on the public record since ${day(p.sealed_at)}.` });
+  for (const answer of p.answers) {
+    const who = name(answer.by);
+    lines.push(
+      answer.problem === null
+        ? { says: `${who} said ${who === "You" ? "you" : "they"} received it on ${day(answer.at)}.` }
+        : { says: `${who} said something is wrong on ${day(answer.at)}:`, theirs: answer.problem },
+    );
+  }
+  return lines;
+}
+
+/** What checking my copy of a handed-over file found, in a sentence. */
+export function fileCheckLine(check: FileCheck): string {
+  if (check.same) return "This is the file that was handed over, byte for byte.";
+  if (check.alike !== null && check.alike >= 90)
+    return "Not the same file, but it looks like the same picture: it may have been resized or saved again.";
+  return "This is not the file that was handed over.";
+}
+
+/** The mark and word for a promise's state. */
+export const PROMISE_STATE = {
+  not_yet: { mark: "wait", says: "Not started" },
+  open: { mark: "wait", says: "Not done yet" },
+  done: { mark: "wait", says: "Said done" },
+  received: { mark: "ok", says: "Received" },
+  problem: { mark: "warn", says: "Something is wrong" },
+} as const;

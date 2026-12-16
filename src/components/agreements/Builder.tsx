@@ -686,6 +686,79 @@ const SectionFields = component$<{
           />
         </>
       );
+    case "promise":
+      return (
+        <>
+          <div class="flex flex-wrap gap-2.5">
+            <label class="flex flex-1 flex-col gap-1.5">
+              <span class="text-[13px] font-bold text-fg-2">Who does it</span>
+              <select
+                class={PICK}
+                value={section.who}
+                onChange$={(_, el) => (section.who = el.value)}
+                data-testid="builder-promise-who"
+              >
+                {roles.map((role) => (
+                  <option
+                    key={role}
+                    value={role}
+                    selected={section.who === role}
+                  >
+                    {`The ${role.replace(/_/g, " ")}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label class="flex flex-1 flex-col gap-1.5">
+              <span class="text-[13px] font-bold text-fg-2">For whom</span>
+              <select
+                class={PICK}
+                value={section.to}
+                onChange$={(_, el) => (section.to = el.value)}
+                data-testid="builder-promise-to"
+              >
+                <option value="" selected={section.to === ""}>
+                  Everyone else in it
+                </option>
+                {roles
+                  .filter((role) => role !== section.who)
+                  .map((role) => (
+                    <option
+                      key={role}
+                      value={role}
+                      selected={section.to === role}
+                    >
+                      {`The ${role.replace(/_/g, " ")}`}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+          <Field
+            label="What they are to do, in one line"
+            value={section.what}
+            placeholder="Deliver the logo as a vector file"
+            onInput$={(v) => (section.what = v.slice(0, 200))}
+            data-testid="builder-promise-what"
+          />
+          <label class="flex flex-col gap-1.5">
+            <span class="text-[13px] font-bold text-fg-2">
+              By when (optional)
+            </span>
+            <input
+              type="date"
+              value={section.by.date}
+              onInput$={(_, el) => (section.by.date = el.value)}
+              class={PICK}
+              data-testid="builder-promise-by"
+            />
+          </label>
+          <span class="text-[13px] text-fg-2">
+            The Vault records this and who said it was done and received.
+            Nothing makes anyone do it.
+          </span>
+        </>
+      );
     case "dates":
       return (
         <div class="flex flex-wrap gap-2.5">

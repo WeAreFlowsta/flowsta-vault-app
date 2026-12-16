@@ -499,6 +499,7 @@ fn summary_json(agreement: &format::Agreement) -> Value {
         "enforced": s.enforced,
         "ais": s.ais,
         "public": s.public,
+        "promised": s.promised,
         "written": s.written.iter().map(|w| json!({ "heading": w.heading, "text": w.text })).collect::<Vec<_>>(),
         "attachments": s.attachments.iter().map(|(name, sha256)| json!({ "name": name, "sha256": sha256 })).collect::<Vec<_>>(),
         "notes": s.notes,
@@ -772,7 +773,14 @@ pub(crate) fn signed_record(
     sign: &dyn Fn(&[u8]) -> Option<([u8; 32], Vec<u8>)>,
     certificate: Option<flowsta_certificates::DeviceCertificate>,
 ) -> Result<Value, String> {
-    let mut signed = format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username, stated_name, note, covered, device_key: None, certificate: None, signature: Vec::new() };
+    sign_as(agreement, format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username, stated_name, note, covered, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() }, sign, certificate)
+}
+
+/// Signs a record this device wrote for its own identity (`signed.signer`),
+/// and checks it as anyone else will.
+pub(crate) fn sign_as(agreement: &format::Agreement, mut signed: format::Signed, sign: &dyn Fn(&[u8]) -> Option<([u8; 32], Vec<u8>)>, certificate: Option<flowsta_certificates::DeviceCertificate>) -> Result<Value, String> {
+    let me = signed.signer.clone();
+    let me = me.as_str();
     let (device_key, signature) = sign(signed.statement(&agreement.hash).as_bytes()).ok_or("Unlock your Vault to sign.")?;
     signed.signature = signature;
     if format::did_key(me) != Some(device_key) {
@@ -866,7 +874,8 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
         format::Act::End => in_force,
         // Looking at it again is for an agreement that asks for it.
         format::Act::Review => in_force && agreement.blocks.iter().any(|b| matches!(b, format::Block::Review { .. })),
-        format::Act::Made => false,
+        // What was promised has its own steps, on the promise.
+        format::Act::Made | format::Act::Done | format::Act::Received | format::Act::Problem => false,
     };
     if !allowed {
         return Err(match act {
@@ -1002,6 +1011,8 @@ pub struct Detail {
     pub brought_from: Option<crate::words::BroughtFrom>,
     /// When it is a team's agreement: its tools and what it says is kept.
     pub team: Option<crate::team_home::WrittenOut>,
+    /// Where each thing promised in it stands.
+    pub promises: Vec<crate::promises::PromiseOut>,
 }
 
 /// The review of an agreement, as its page shows it.
@@ -1144,7 +1155,8 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
         }
     }
     let review = review_out(&kept, me.as_deref(), now);
-    Ok(Some(Detail { team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: check_text(&text), seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
+    let promises = crate::promises::shown(&state, &kept, me.as_deref(), now).await;
+    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: check_text(&text), seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
 }
 
 /// One signed record this identity made on an agreement, as the Signatures
@@ -1547,7 +1559,7 @@ mod tests {
     fn sign(seed: &[u8; 32], act: format::Act, at: u64) -> Value {
         let hash = format::check(&document()).unwrap().hash;
         let signer = did(seed);
-        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }
@@ -1637,7 +1649,7 @@ mod tests {
         let (me, dana) = (did(&ME), did(&DANA));
         let named = |name: &str| {
             let hash = format::check(&document()).unwrap().hash;
-            let mut signed = format::Signed { act: format::Act::Sign, party: dana.clone(), signer: dana.clone(), at: NOW - 500, username: Some(name.into()), stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+            let mut signed = format::Signed { act: format::Act::Sign, party: dana.clone(), signer: dana.clone(), at: NOW - 500, username: Some(name.into()), stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
             signed.signature = SigningKey::from_bytes(&DANA).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
             signed.to_value()
         };
@@ -1667,7 +1679,7 @@ mod tests {
         assert_eq!(others(&agreement, &me), [dana.clone()]);
         assert_eq!(reached(&agreement, &me), [dana.clone(), witness.clone()]);
 
-        let mut made = format::Signed { act: format::Act::Made, party: me.clone(), signer: me.clone(), at: NOW - 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+        let mut made = format::Signed { act: format::Act::Made, party: me.clone(), signer: me.clone(), at: NOW - 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
         made.signature = SigningKey::from_bytes(&ME).sign(made.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
         let text = format::write_file(&doc, &[made.to_value()]);
         // The witness's Vault keeps it; nothing waits for them.
@@ -1706,7 +1718,7 @@ mod tests {
         let hash = format::check(&doc).unwrap().hash;
         let rec = |seed: &[u8; 32], act: format::Act, at: u64| {
             let signer = did(seed);
-            let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+            let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
             signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
             signed.to_value()
         };
@@ -1850,7 +1862,7 @@ mod tests {
     fn sign_on(document: &Value, seed: &[u8; 32], act: format::Act, at: u64) -> Value {
         let hash = format::check(document).unwrap().hash;
         let signer = did(seed);
-        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }

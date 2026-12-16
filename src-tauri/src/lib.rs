@@ -5,6 +5,7 @@ mod backup_lane;
 mod backup_sync;
 mod bundles;
 mod agreements;
+mod promises;
 mod allowance;
 mod words;
 mod delivery;
@@ -718,6 +719,9 @@ pub fn run() {
             commands::take_pending_sign_paths,
             allowance::agreement_can_cover_everyone,
             agreements::agreement_check_attachment,
+            promises::agreement_promise_done,
+            promises::agreement_promise_answer,
+            promises::agreement_promise_check_file,
             agreements::agreement_print,
             agreements::agreement_seal_now,
             agreements::agreement_bring_in_document,

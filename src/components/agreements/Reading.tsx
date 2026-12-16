@@ -30,6 +30,7 @@ import {
   outLine,
 } from "~/lib/agreements";
 import { whatChanged } from "~/lib/versions";
+import { Promises } from "./Promises";
 import { ToolRow } from "~/components/teams/ToolRow";
 import { endingSentences, leavingSentences, whoText } from "~/lib/teams";
 
@@ -506,6 +507,15 @@ export const Reading = component$<{
             ))}
           </div>
         </Card>
+      )}
+
+      {(detail.promises?.length ?? 0) > 0 && (
+        <Promises
+          agreement={row.key}
+          promises={detail.promises ?? []}
+          sentences={summary?.promised ?? []}
+          parties={row.parties}
+        />
       )}
 
       {detail.team && (
