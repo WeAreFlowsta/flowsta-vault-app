@@ -20,6 +20,7 @@ import {
 } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
+import { Steps } from "./Steps";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
@@ -53,6 +54,13 @@ const AREA =
 const PICK =
   "v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg";
 
+/** What is on the builder's steps, kept while "Check and send" is open. */
+export interface BuilderHeld {
+  draft: Draft;
+  typed: string[];
+  names: Record<string, string>;
+}
+
 export const Builder = component$<{
   detail: Detail;
   onCancel$: QRL<() => void>;
@@ -60,9 +68,24 @@ export const Builder = component$<{
   onStart$?: QRL<() => void>;
   /** Open at what is agreed: coming back from "Check and send". */
   atWhat?: boolean;
-  onSaved$: QRL<(key: string) => void>;
-}>(({ detail, onCancel$, onStart$, atWhat, onSaved$ }) => {
-  const draft = useStore<Draft>(fromDocument(detail.document), { deep: true });
+  /** Saved: on to "Check and send". What was on the steps goes with it. */
+  onSaved$: QRL<(key: string, held: BuilderHeld) => void>;
+  /** What was on the steps when it was last saved, to come back to. */
+  held?: BuilderHeld;
+}>(({ detail, onCancel$, onStart$, atWhat, onSaved$, held }) => {
+  // Coming back from "Check and send", the steps are as they were left:
+  // a block or a person with nothing filled in yet is not in the saved
+  // draft, and is still here. Who pays is set on that step, so it is read
+  // from the draft.
+  const draft = useStore<Draft>(
+    held
+      ? {
+          ...held.draft,
+          coverEveryone: fromDocument(detail.document).coverEveryone,
+        }
+      : fromDocument(detail.document),
+    { deep: true },
+  );
   // "I cover everyone" is offered on a paid plan only.
   const canCover = useSignal(false);
   // eslint-disable-next-line qwik/no-use-visible-task
@@ -73,11 +96,13 @@ export const Builder = component$<{
   });
   // What is typed for each person: a username, an identity, or nothing.
   const typed = useStore<{ list: string[] }>({
-    list: fromDocument(detail.document).people.map((p) =>
-      p.kind === "person" ? p.who : "",
-    ),
+    list: held
+      ? [...held.typed]
+      : fromDocument(detail.document).people.map((p) =>
+          p.kind === "person" ? p.who : "",
+        ),
   });
-  const names = useStore<Record<string, string>>({});
+  const names = useStore<Record<string, string>>(held ? { ...held.names } : {});
   const checked = useSignal<CheckedText>(detail.checked);
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
@@ -176,11 +201,15 @@ export const Builder = component$<{
     failed.value = null;
     try {
       if (await settle()) {
+        const key = await invoke<string>("agreement_save_draft", {
+          key: detail.row.key,
+          document: toDocument(draft, detail.document),
+        });
         await onSaved$(
-          await invoke<string>("agreement_save_draft", {
-            key: detail.row.key,
-            document: toDocument(draft, detail.document),
-          }),
+          key,
+          JSON.parse(
+            JSON.stringify({ draft, typed: typed.list, names }),
+          ) as BuilderHeld,
         );
       }
     } catch (e) {
@@ -260,11 +289,17 @@ export const Builder = component$<{
           class="v-focus w-full rounded-[18px] border border-transparent bg-transparent px-1 text-[32px] font-extrabold leading-tight text-fg placeholder:text-fg-2 hover:border-control-line focus:border-control-line"
           data-testid="builder-title"
         />
-        <p class="px-1 text-[15px] text-fg-2" data-testid="builder-step">
-          {step.value === 1
-            ? "Step 2 of 4: who is agreeing."
-            : "Step 3 of 4: what is agreed."}
-        </p>
+        <Steps
+          at={step.value === 1 ? 2 : 3}
+          can={[...(onStart$ ? [1] : []), 2, 3, 4]}
+          disabled={busy.value}
+          onGo$={async (to) => {
+            if (to === 1) await onStart$?.();
+            else if (to === 2) step.value = 1;
+            else if (to === 3) await next();
+            else await save();
+          }}
+        />
       </div>
       {broughtLine(detail.brought_from) && (
         <Alert
@@ -367,58 +402,81 @@ export const Builder = component$<{
                           if (event.key === "Enter" || event.key === " ")
                             void add(block.kind);
                         }}
-                        onPointerDown$={(event, el) => {
-                          if (there) return;
-                          el.setPointerCapture(event.pointerId);
+                        onPointerDown$={(event) => {
+                          if (there || event.button !== 0) return;
+                          // The pointer is followed on the window until it
+                          // is let go. The button never holds it.
+                          const kind = block.kind;
+                          const from = { x: event.clientX, y: event.clientY };
                           dragging.value = {
-                            kind: block.kind,
-                            x: event.clientX,
-                            y: event.clientY,
+                            kind,
+                            ...from,
                             over: null,
                             moved: false,
                           };
-                        }}
-                        onPointerMove$={async (event) => {
-                          const now = dragging.value;
-                          if (!now) return;
-                          const far =
-                            now.moved ||
-                            Math.abs(event.clientX - now.x) +
-                              Math.abs(event.clientY - now.y) >
-                              8;
-                          if (!far) return;
-                          const over = await placeUnder(
-                            event.clientX,
-                            event.clientY,
-                          );
-                          dragging.value = {
-                            kind: now.kind,
-                            x: event.clientX,
-                            y: event.clientY,
-                            over: over === undefined ? -1 : over,
-                            moved: true,
+                          const at = (
+                            x: number,
+                            y: number,
+                          ): number | null | undefined => {
+                            for (const under of document.elementsFromPoint(
+                              x,
+                              y,
+                            )) {
+                              const row = (under as HTMLElement).closest?.(
+                                "[data-drop-at]",
+                              ) as HTMLElement | null;
+                              if (row) return Number(row.dataset.dropAt);
+                              if (
+                                (under as HTMLElement).closest?.(
+                                  "[data-drop-end]",
+                                )
+                              )
+                                return null;
+                            }
+                            return undefined;
                           };
-                        }}
-                        onPointerUp$={async (event, el) => {
-                          // Let go of the pointer before anything on the page
-                          // changes under it.
-                          if (el.hasPointerCapture(event.pointerId))
-                            el.releasePointerCapture(event.pointerId);
-                          const now = dragging.value;
-                          dragging.value = null;
-                          if (!now) return;
-                          // Pressed without moving: it goes at the end.
-                          if (!now.moved) return add(now.kind);
-                          const over = await placeUnder(
-                            event.clientX,
-                            event.clientY,
-                          );
-                          if (over !== undefined) await add(now.kind, over);
-                        }}
-                        onPointerCancel$={() => (dragging.value = null)}
-                        onLostPointerCapture$={() => {
-                          if (dragging.value && !dragging.value.moved)
+                          const move = (e: PointerEvent) => {
+                            const now = dragging.value;
+                            if (!now) return;
+                            const far =
+                              now.moved ||
+                              Math.abs(e.clientX - from.x) +
+                                Math.abs(e.clientY - from.y) >
+                                8;
+                            if (!far) return;
+                            const over = at(e.clientX, e.clientY);
+                            dragging.value = {
+                              kind,
+                              x: e.clientX,
+                              y: e.clientY,
+                              over: over === undefined ? -1 : over,
+                              moved: true,
+                            };
+                          };
+                          const stop = () => {
+                            window.removeEventListener("pointermove", move);
+                            window.removeEventListener("pointerup", up);
+                            window.removeEventListener("pointercancel", cancel);
+                            window.removeEventListener("blur", cancel);
+                          };
+                          const cancel = () => {
+                            stop();
                             dragging.value = null;
+                          };
+                          const up = (e: PointerEvent) => {
+                            stop();
+                            const now = dragging.value;
+                            dragging.value = null;
+                            if (!now) return;
+                            // Pressed without moving: it goes at the end.
+                            if (!now.moved) return void add(kind);
+                            const over = at(e.clientX, e.clientY);
+                            if (over !== undefined) void add(kind, over);
+                          };
+                          window.addEventListener("pointermove", move);
+                          window.addEventListener("pointerup", up);
+                          window.addEventListener("pointercancel", cancel);
+                          window.addEventListener("blur", cancel);
                         }}
                       >
                         <span class="text-[15px] font-bold text-fg">

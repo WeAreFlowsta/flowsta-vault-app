@@ -719,6 +719,7 @@ pub fn run() {
             commands::take_pending_sign_paths,
             allowance::agreement_can_cover_everyone,
             agreements::agreement_check_attachment,
+            commands::page_problem,
             promises::agreement_promise_done,
             promises::agreement_promise_answer,
             promises::agreement_promise_check_file,

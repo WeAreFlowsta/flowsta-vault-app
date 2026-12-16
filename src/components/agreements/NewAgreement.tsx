@@ -13,6 +13,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
+import { Steps } from "./Steps";
 import { type Template } from "~/lib/agreements";
 
 const CHOICE =
@@ -84,12 +85,13 @@ export const NewAgreement = component$<{
 
   return (
     <div class="flex max-w-3xl flex-col gap-5" data-testid="agreement-new">
-      <div class="flex flex-col gap-1.5">
+      <div class="flex flex-col gap-3">
         <h1 class="text-[32px] font-extrabold leading-tight text-fg">
           New agreement
         </h1>
+        <Steps at={1} />
         <p class="text-[15px] text-fg-2" data-testid="agreement-new-step">
-          Step 1 of 4: how do you want to start?
+          How do you want to start?
         </p>
       </div>
       {failed.value && (

@@ -13,7 +13,7 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { StateMark } from "~/components/ui/StateMark";
-import { Builder } from "~/components/agreements/Builder";
+import { Builder, type BuilderHeld } from "~/components/agreements/Builder";
 import { NewAgreement } from "~/components/agreements/NewAgreement";
 import { Reading } from "~/components/agreements/Reading";
 import {
@@ -57,6 +57,9 @@ export default component$(() => {
   const fresh = useSignal<string | null>(null);
   // The builder opens at "what is agreed": coming back from "Check and send".
   const atWhat = useSignal(false);
+  // What was on the builder's steps when it was last saved, kept while
+  // "Check and send" is open, so going back finds it as it was left.
+  const held = useSignal<{ key: string; state: BuilderHeld } | null>(null);
 
   // How many reads in a row have failed. While it is not zero the list is
   // read again every few seconds: the Vault restarts its own Holochain
@@ -257,6 +260,7 @@ export default component$(() => {
   });
 
   const open = $(async (key: string | null) => {
+    if (held.value?.key !== key) held.value = null;
     making.value = false;
     editing.value = false;
     brought.value = null;
@@ -300,6 +304,11 @@ export default component$(() => {
         detail={reading.value}
         onCancel$={leave}
         atWhat={atWhat.value}
+        held={
+          held.value?.key === reading.value.row.key
+            ? held.value.state
+            : undefined
+        }
         onStart$={
           fresh.value === reading.value.row.key
             ? $(async () => {
@@ -310,9 +319,10 @@ export default component$(() => {
               })
             : undefined
         }
-        onSaved$={async (key) => {
+        onSaved$={async (key, state) => {
           fresh.value = null;
           await open(key);
+          held.value = { key, state };
         }}
       />
     );
@@ -328,9 +338,10 @@ export default component$(() => {
         now={now.value}
         onBack$={() => open(null)}
         onChanged$={open}
-        onEdit$={() => {
-          // Back from "Check and send" is back to what is agreed.
-          atWhat.value = true;
+        onEdit$={(at) => {
+          // Back from "Check and send" is back to what is agreed, unless
+          // the step bar asked for who is agreeing.
+          atWhat.value = at !== 2;
           editing.value = true;
         }}
         onSuggested$={async (key: string) => {

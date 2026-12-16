@@ -12,6 +12,7 @@ export default component$(() => {
         <RouterHead />
         <script src="/theme.js" />
         <script src="/unlock-feedback.js" />
+        <script src="/page-problems.js" />
       </head>
       <body lang="en" class="dark">
         <RouterOutlet />

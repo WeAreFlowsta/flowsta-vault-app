@@ -31,6 +31,7 @@ import {
 } from "~/lib/agreements";
 import { whatChanged } from "~/lib/versions";
 import { Promises } from "./Promises";
+import { Steps } from "./Steps";
 import { ToolRow } from "~/components/teams/ToolRow";
 import { endingSentences, leavingSentences, whoText } from "~/lib/teams";
 
@@ -60,7 +61,8 @@ export const Reading = component$<{
   now: number;
   onBack$: QRL<() => void>;
   onChanged$: QRL<(key: string | null) => void>;
-  onEdit$: QRL<() => void>;
+  /** Back into making it: at what is agreed, or at who is agreeing (2). */
+  onEdit$: QRL<(at?: 2 | 3) => void>;
   onSuggested$: QRL<(key: string) => void>;
 }>(({ detail, now, onBack$, onChanged$, onEdit$, onSuggested$ }) => {
   const busy = useSignal(false);
@@ -339,9 +341,17 @@ export const Reading = component$<{
           </StateMark>
         </div>
         {row.state === "draft" && row.made_by_me && (
-          <p class="text-[15px] text-fg-2" data-testid="agreement-step">
-            Step 4 of 4: check it, then send it. Nothing is sent until you do.
-          </p>
+          <div class="flex flex-col gap-2" data-testid="agreement-step">
+            <Steps
+              at={4}
+              can={[2, 3]}
+              disabled={busy.value}
+              onGo$={(to) => onEdit$(to === 2 ? 2 : 3)}
+            />
+            <p class="text-[15px] text-fg-2">
+              Check it, then send it. Nothing is sent until you do.
+            </p>
+          </div>
         )}
         <p class="text-[15px] text-fg-2">
           {row.made_by_me
@@ -819,7 +829,7 @@ export const Reading = component$<{
             </Button>
             <Button
               disabled={busy.value}
-              onClick$={onEdit$}
+              onClick$={() => onEdit$(3)}
               data-testid="agreement-edit-draft"
             >
               Back
@@ -923,7 +933,7 @@ export const Reading = component$<{
             </Button>
             <Button
               disabled={busy.value}
-              onClick$={onEdit$}
+              onClick$={() => onEdit$(3)}
               data-testid="agreement-edit-draft"
             >
               Back

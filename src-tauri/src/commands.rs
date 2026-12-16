@@ -10107,3 +10107,35 @@ mod profile_record_tests {
         assert!(profile_record_body(Some(""), Some("  "), None, 7).is_none());
     }
 }
+
+/// Something that went wrong on the page, written to this device's log so
+/// a fault can be found afterwards. One short line, with nothing in it
+/// that can pass for another log line, and a few a minute at most.
+#[tauri::command]
+pub fn page_problem(says: String) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WINDOW: AtomicU64 = AtomicU64::new(0);
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let minute = crate::agreements::now_ms() / 60_000;
+    if WINDOW.swap(minute, Ordering::Relaxed) != minute {
+        COUNT.store(0, Ordering::Relaxed);
+    }
+    if COUNT.fetch_add(1, Ordering::Relaxed) >= 20 {
+        return;
+    }
+    log::warn!("[page] {}", page_problem_line(&says));
+}
+
+pub(crate) fn page_problem_line(says: &str) -> String {
+    says.chars().filter(|c| !c.is_control()).take(600).collect()
+}
+
+#[cfg(test)]
+mod page_problem_tests {
+    #[test]
+    fn a_page_problem_is_one_short_line() {
+        let line = super::page_problem_line(&format!("broke\n[2026-01-01][INFO] forged{}", "x".repeat(2000)));
+        assert!(!line.contains('\n') && line.chars().count() == 600);
+    }
+}
+
