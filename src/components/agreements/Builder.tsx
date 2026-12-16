@@ -129,7 +129,13 @@ export const Builder = component$<{
   onSaved$: QRL<(key: string, held: BuilderHeld) => void>;
   /** What was on the steps when it was last saved, to come back to. */
   held?: BuilderHeld;
-}>(({ detail, onCancel$, onStart$, atWhat, onSaved$, held }) => {
+}>(({ detail: given, onCancel$, onStart$, atWhat, onSaved$, held }) => {
+  // The agreement as it was when these steps opened, read once. The page
+  // can let go of it (the menu's Agreements, pressed in here) a moment
+  // before these steps are taken off the screen, and nothing below may
+  // then be reading it afresh.
+  const opened = useSignal<Detail>(() => given);
+  const detail = opened.value;
   // Coming back from "Check and send", the steps are as they were left:
   // a block or a person with nothing filled in yet is not in the saved
   // draft, and is still here. Who pays is set on that step, so it is read

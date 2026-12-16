@@ -32,6 +32,19 @@
     var d = e.detail || {};
     say("handler failed: " + (d.error && d.error.message ? d.error.message : d.error) + " (" + (d.symbol || "") + ")");
   });
+  // What the page's own framework reports when a screen cannot be drawn:
+  // it says so on the console and nowhere else, and the screen then stays
+  // as it was. Only the first thing said, and only when it is an error.
+  var consoleError = console.error;
+  console.error = function () {
+    try {
+      var e = null;
+      for (var i = 0; i < arguments.length && i < 4 && !e; i++) if (arguments[i] instanceof Error) e = arguments[i];
+      if (e) say("could not draw: " + e.message);
+      else if (typeof arguments[0] === "string" && arguments[0].indexOf("QWIK ERROR") !== -1) say("could not draw: " + String(arguments[2]));
+    } catch (x) { /* the console still gets it */ }
+    return consoleError.apply(console, arguments);
+  };
   // A press on a button that has a handler, after which no handler ran.
   var ran = 0;
   document.addEventListener("qsymbol", function () { ran += 1; });
