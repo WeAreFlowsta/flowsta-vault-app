@@ -56,10 +56,12 @@ const PICK =
 export const Builder = component$<{
   detail: Detail;
   onCancel$: QRL<() => void>;
-  /** "Start from a template or a document" on the first step. */
-  onTemplates$?: QRL<() => void>;
+  /** Back to "How do you want to start", for an agreement just begun. */
+  onStart$?: QRL<() => void>;
+  /** Open at what is agreed: coming back from "Check and send". */
+  atWhat?: boolean;
   onSaved$: QRL<(key: string) => void>;
-}>(({ detail, onCancel$, onTemplates$, onSaved$ }) => {
+}>(({ detail, onCancel$, onStart$, atWhat, onSaved$ }) => {
   const draft = useStore<Draft>(fromDocument(detail.document), { deep: true });
   // "I cover everyone" is offered on a paid plan only.
   const canCover = useSignal(false);
@@ -189,7 +191,7 @@ export const Builder = component$<{
 
   // Two steps: who is agreeing, then what is agreed. What it comes to is
   // read on the agreement's own page, after it is saved.
-  const step = useSignal<1 | 2>(1);
+  const step = useSignal<1 | 2>(atWhat ? 2 : 1);
   const next = $(async () => {
     busy.value = true;
     failed.value = null;
@@ -260,8 +262,8 @@ export const Builder = component$<{
         />
         <p class="px-1 text-[15px] text-fg-2" data-testid="builder-step">
           {step.value === 1
-            ? "Step 1 of 2: who is agreeing."
-            : "Step 2 of 2: what is agreed. Press any part to change it."}
+            ? "Step 2 of 4: who is agreeing."
+            : "Step 3 of 4: what is agreed."}
         </p>
       </div>
       {broughtLine(detail.brought_from) && (
@@ -282,7 +284,7 @@ export const Builder = component$<{
           {failed.value}
         </Alert>
       )}
-      <div class="flex max-w-3xl flex-col gap-5">
+      <div class={["flex flex-col gap-5", step.value === 1 && "max-w-3xl"]}>
         <div class="flex flex-col gap-5">
           {step.value === 1 && (
             <Card data-testid="builder-people">
@@ -340,118 +342,13 @@ export const Builder = component$<{
           )}
 
           {step.value === 2 && (
-            <Card data-testid="builder-sections">
-              <SectionLabel>What is agreed</SectionLabel>
-              <div class="flex flex-col gap-2.5" data-drop-end>
-                {draft.sections.length === 0 && (
-                  <span
-                    class="text-[15px] text-fg-2"
-                    data-testid="builder-empty"
-                  >
-                    Nothing yet. Press a block, or drag one in here.
-                  </span>
-                )}
-                {draft.sections.map((section, i) => (
-                  <div key={i} data-drop-at={i} class="flex flex-col gap-1.5">
-                    {drag?.moved && drag.over === i && (
-                      <div class="h-1 rounded-full bg-selected-line" />
-                    )}
-                    <Inset selected={openAt.value === i}>
-                      {openAt.value === i ? (
-                        <div class="flex flex-col gap-2.5">
-                          <div class="flex flex-wrap items-center justify-between gap-2">
-                            <span class="text-[13px] font-bold text-fg-2">
-                              {section.kind === "other"
-                                ? `${SECTION_NAMES.other}: ${String(section.block.block).replace(/_/g, " ")} (kept as written)`
-                                : SECTION_NAMES[section.kind]}
-                            </span>
-                            <div class="flex gap-1.5">
-                              <Button
-                                kind="quiet"
-                                disabled={i === 0}
-                                onClick$={() => {
-                                  draft.sections = moved(draft.sections, i, -1);
-                                  openAt.value = i - 1;
-                                }}
-                                data-testid="builder-section-up"
-                              >
-                                Up
-                              </Button>
-                              <Button
-                                kind="quiet"
-                                disabled={i === draft.sections.length - 1}
-                                onClick$={() => {
-                                  draft.sections = moved(draft.sections, i, 1);
-                                  openAt.value = i + 1;
-                                }}
-                                data-testid="builder-section-down"
-                              >
-                                Down
-                              </Button>
-                              <Button
-                                kind="quiet"
-                                onClick$={() => {
-                                  draft.sections.splice(i, 1);
-                                  openAt.value = null;
-                                }}
-                                data-testid="builder-section-remove"
-                              >
-                                Remove
-                              </Button>
-                              <Button
-                                kind="quiet"
-                                onClick$={() => (openAt.value = null)}
-                                data-testid="builder-section-done"
-                              >
-                                Done
-                              </Button>
-                            </div>
-                          </div>
-                          <SectionFields
-                            section={section}
-                            roles={roles}
-                            people={draft.people.flatMap((p) =>
-                              p.kind === "person" &&
-                              p.who.startsWith("did:flowsta:")
-                                ? [
-                                    {
-                                      did: p.who,
-                                      label: `${names[p.who] || shortDid(p.who)} (${p.role.replace(/_/g, " ")})`,
-                                    },
-                                  ]
-                                : [],
-                            )}
-                          />
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          class="v-focus flex w-full flex-col gap-1 rounded-xl text-left"
-                          onClick$={() => (openAt.value = i)}
-                          data-testid="builder-section-open"
-                        >
-                          <span class="text-xs font-bold uppercase tracking-[0.12em] text-label">
-                            {section.kind === "other"
-                              ? SECTION_NAMES.other
-                              : SECTION_NAMES[section.kind]}
-                          </span>
-                          <span class="whitespace-pre-wrap break-words text-[15px] text-fg">
-                            {sentenceOf(section, nameOf)}
-                          </span>
-                        </button>
-                      )}
-                    </Inset>
-                  </div>
-                ))}
-                {drag?.moved && drag.over === null && (
-                  <div class="h-1 rounded-full bg-selected-line" />
-                )}
-              </div>
-              <div class="flex flex-col gap-2" data-testid="builder-blocks">
-                <span class="text-[13px] font-bold text-fg-2">
-                  Add to it: press one, or drag it to where it goes.
+            <div class="grid items-start gap-5 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
+              <Card data-testid="builder-blocks">
+                <SectionLabel>Blocks</SectionLabel>
+                <span class="text-[13px] text-fg-2">
+                  Drag a block into your agreement, or press it.
                 </span>
-                <div class="grid gap-2 sm:grid-cols-2">
+                <div class="flex flex-col gap-2">
                   {BLOCKS.map((block) => {
                     const there =
                       block.once &&
@@ -534,76 +431,128 @@ export const Builder = component$<{
                     );
                   })}
                 </div>
-              </div>
-              {needsWins(draft) && (
-                <label class="flex flex-col gap-1.5">
-                  <span class="text-[13px] font-bold text-fg-2">
-                    If the words and the rules disagree
-                  </span>
-                  <select
-                    class={PICK}
-                    value={draft.wins}
-                    onChange$={(_, el) =>
-                      (draft.wins = el.value as Draft["wins"])
-                    }
-                    data-testid="builder-wins"
+              </Card>
+              <Card data-testid="builder-sections">
+                <SectionLabel>Your agreement</SectionLabel>
+                <div class="flex flex-col gap-2.5" data-drop-end>
+                  {draft.sections.map((section, i) => (
+                    <div key={i} data-drop-at={i} class="flex flex-col gap-1.5">
+                      {drag?.moved && drag.over === i && (
+                        <div class="h-1 rounded-full bg-selected-line" />
+                      )}
+                      <Inset>
+                        <div
+                          class="flex flex-col gap-2.5"
+                          data-testid="builder-section"
+                        >
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span class="text-xs font-bold uppercase tracking-[0.12em] text-label">
+                              {section.kind === "other"
+                                ? `${SECTION_NAMES.other}: ${String(section.block.block).replace(/_/g, " ")} (kept as written)`
+                                : SECTION_NAMES[section.kind]}
+                            </span>
+                            <div class="flex gap-1.5">
+                              <Button
+                                kind="quiet"
+                                disabled={i === 0}
+                                onClick$={() => {
+                                  draft.sections = moved(draft.sections, i, -1);
+                                }}
+                                data-testid="builder-section-up"
+                              >
+                                Up
+                              </Button>
+                              <Button
+                                kind="quiet"
+                                disabled={i === draft.sections.length - 1}
+                                onClick$={() => {
+                                  draft.sections = moved(draft.sections, i, 1);
+                                }}
+                                data-testid="builder-section-down"
+                              >
+                                Down
+                              </Button>
+                              <Button
+                                kind="quiet"
+                                onClick$={() => {
+                                  draft.sections.splice(i, 1);
+                                }}
+                                data-testid="builder-section-remove"
+                              >
+                                Remove
+                              </Button>
+                            </div>
+                          </div>
+                          <SectionFields
+                            section={section}
+                            roles={roles}
+                            people={draft.people.flatMap((p) =>
+                              p.kind === "person" &&
+                              p.who.startsWith("did:flowsta:")
+                                ? [
+                                    {
+                                      did: p.who,
+                                      label: `${names[p.who] || shortDid(p.who)} (${p.role.replace(/_/g, " ")})`,
+                                    },
+                                  ]
+                                : [],
+                            )}
+                          />
+                        </div>
+                      </Inset>
+                    </div>
+                  ))}
+                  <div
+                    class={[
+                      "flex items-center justify-center rounded-[18px] border-2 border-dashed px-4 py-7 text-center text-[15px] text-fg-2",
+                      draft.sections.length === 0 && "min-h-[22rem]",
+                      drag?.moved && drag.over === null
+                        ? "border-selected-line bg-selected"
+                        : "border-inset-line",
+                    ]}
+                    data-testid="builder-drop-here"
                   >
-                    <option value="words" selected={draft.wins === "words"}>
-                      The words win
-                    </option>
-                    <option value="rules" selected={draft.wins === "rules"}>
-                      The rules win
-                    </option>
-                  </select>
-                </label>
-              )}
-            </Card>
-          )}
-
-          {step.value === 2 && canCover.value && (
-            <details class="group" data-testid="builder-more">
-              <summary class="v-focus w-fit cursor-pointer rounded-full px-1 text-[15px] font-medium text-fg-2">
-                Who pays for the signatures
-              </summary>
-              <Card class="mt-3">
-                {
+                    {draft.sections.length === 0
+                      ? "Your agreement is built here. Drag a block in, or press one."
+                      : "Drag the next block here, or press one."}
+                  </div>
+                </div>
+                {needsWins(draft) && (
                   <label class="flex flex-col gap-1.5">
                     <span class="text-[13px] font-bold text-fg-2">
-                      Who pays for the signatures
+                      If the words and the rules disagree
                     </span>
                     <select
                       class={PICK}
-                      value={draft.coverEveryone ? "me" : "each"}
+                      value={draft.wins}
                       onChange$={(_, el) =>
-                        (draft.coverEveryone = el.value === "me")
+                        (draft.wins = el.value as Draft["wins"])
                       }
-                      data-testid="builder-cover"
+                      data-testid="builder-wins"
                     >
-                      <option value="each" selected={!draft.coverEveryone}>
-                        Each person their own; yours covers anyone who has run
-                        out
+                      <option value="words" selected={draft.wins === "words"}>
+                        The words win
                       </option>
-                      <option value="me" selected={draft.coverEveryone}>
-                        I cover everyone's signatures on this agreement
+                      <option value="rules" selected={draft.wins === "rules"}>
+                        The rules win
                       </option>
                     </select>
                   </label>
-                }
+                )}
               </Card>
-            </details>
+            </div>
           )}
 
           {step.value === 1 ? (
             <div class="flex flex-wrap items-center justify-between gap-2.5">
               <div>
-                {onTemplates$ && (
+                {onStart$ && (
                   <Button
-                    kind="quiet"
                     disabled={busy.value}
-                    onClick$={onTemplates$}
-                    data-testid="builder-templates"
+                    onClick$={onStart$}
+                    data-testid="builder-back-start"
                   >
-                    Start from a template or a document
+                    Back
                   </Button>
                 )}
               </div>

@@ -1,8 +1,7 @@
 /**
- * Starting an agreement: one question, what it is for. Picking an answer
- * makes a draft and opens it as the agreement itself, where the people and
- * everything agreed are set. A document written elsewhere can be brought
- * in as the start.
+ * The first step of making an agreement: how to start. Blank is already
+ * picked; a template or a document written elsewhere can be picked in its
+ * place. Next makes the draft and goes on to who is agreeing.
  */
 import {
   $,
@@ -17,7 +16,12 @@ import { Button } from "~/components/ui/Button";
 import { type Template } from "~/lib/agreements";
 
 const CHOICE =
-  "v-focus flex min-h-[92px] flex-col gap-1 rounded-[18px] border border-inset-line bg-inset px-4 py-3.5 text-left transition-colors hover:border-selected-line disabled:pointer-events-none disabled:opacity-50";
+  "v-focus flex min-h-[92px] flex-col gap-1 rounded-[18px] border px-4 py-3.5 text-left transition-colors hover:border-selected-line";
+const PICKED = "border-selected-line bg-selected";
+const NOT_PICKED = "border-inset-line bg-inset";
+
+/** What "Bring in a document" is picked as. */
+const DOCUMENT = "a-document";
 
 export const NewAgreement = component$<{
   onCancel$: QRL<() => void>;
@@ -27,6 +31,7 @@ export const NewAgreement = component$<{
   onFile$: QRL<(event: Event, input: HTMLInputElement) => void>;
 }>(({ onCancel$, onMade$, onFile$ }) => {
   const templates = useSignal<Template[]>([]);
+  const picked = useSignal("blank");
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
 
@@ -37,14 +42,18 @@ export const NewAgreement = component$<{
     );
   });
 
-  const start = $(async (template: string) => {
+  const next = $(async () => {
     if (busy.value) return;
+    if (picked.value === DOCUMENT) {
+      document.getElementById("agreement-new-file")?.click();
+      return;
+    }
     busy.value = true;
     failed.value = null;
     try {
       await onMade$(
         await invoke<string>("agreement_new", {
-          template,
+          template: picked.value,
           title: "",
           other: "",
           text: "",
@@ -56,15 +65,31 @@ export const NewAgreement = component$<{
     busy.value = false;
   });
 
+  const choices = [
+    {
+      id: "blank",
+      name: "Blank",
+      about: "Start with nothing in it and add what you need.",
+    },
+    ...templates.value
+      .filter((t) => t.id !== "blank")
+      .map((t) => ({ id: t.id, name: t.name, about: t.about })),
+    {
+      id: DOCUMENT,
+      name: "Bring in a document",
+      about:
+        "A Word file, Markdown, text or a PDF written elsewhere. Its words become the start, and you can change them.",
+    },
+  ];
+
   return (
-    <div class="flex flex-col gap-5" data-testid="agreement-new">
+    <div class="flex max-w-3xl flex-col gap-5" data-testid="agreement-new">
       <div class="flex flex-col gap-1.5">
         <h1 class="text-[32px] font-extrabold leading-tight text-fg">
-          Start from a template
+          New agreement
         </h1>
-        <p class="text-[15px] text-fg-2">
-          Pick the closest, or bring in a document written elsewhere. You can
-          change everything in it afterwards.
+        <p class="text-[15px] text-fg-2" data-testid="agreement-new-step">
+          Step 1 of 4: how do you want to start?
         </p>
       </div>
       {failed.value && (
@@ -72,37 +97,25 @@ export const NewAgreement = component$<{
           {failed.value}
         </Alert>
       )}
-      <div class="grid gap-3 sm:grid-cols-2">
-        {templates.value
-          .filter((t) => t.id !== "blank")
-          .map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              class={CHOICE}
-              disabled={busy.value}
-              onClick$={() => start(t.id)}
-              data-testid={`agreement-template-${t.id}`}
-            >
-              <span class="text-base font-bold text-fg">{t.name}</span>
-              <span class="text-[13px] text-fg-2">{t.about}</span>
-            </button>
-          ))}
-        <button
-          type="button"
-          class={CHOICE}
-          disabled={busy.value}
-          onClick$={() =>
-            document.getElementById("agreement-new-file")?.click()
-          }
-          data-testid="agreement-new-bring-in"
-        >
-          <span class="text-base font-bold text-fg">Bring in a document</span>
-          <span class="text-[13px] text-fg-2">
-            A Word file, Markdown, text or a PDF written elsewhere. Its words
-            become the start of a draft you can change.
-          </span>
-        </button>
+      <div class="grid gap-3 sm:grid-cols-2" role="radiogroup">
+        {choices.map((choice) => (
+          <button
+            key={choice.id}
+            type="button"
+            role="radio"
+            aria-checked={picked.value === choice.id}
+            class={[CHOICE, picked.value === choice.id ? PICKED : NOT_PICKED]}
+            onClick$={() => (picked.value = choice.id)}
+            data-testid={
+              choice.id === DOCUMENT
+                ? "agreement-new-bring-in"
+                : `agreement-template-${choice.id}`
+            }
+          >
+            <span class="text-base font-bold text-fg">{choice.name}</span>
+            <span class="text-[13px] text-fg-2">{choice.about}</span>
+          </button>
+        ))}
         <input
           id="agreement-new-file"
           type="file"
@@ -112,13 +125,21 @@ export const NewAgreement = component$<{
           onChange$={onFile$}
         />
       </div>
-      <div class="flex justify-end">
+      <div class="flex flex-wrap justify-end gap-2.5">
         <Button
           disabled={busy.value}
           onClick$={onCancel$}
           data-testid="agreement-new-cancel"
         >
           Cancel
+        </Button>
+        <Button
+          kind="primary"
+          disabled={busy.value}
+          onClick$={next}
+          data-testid="agreement-new-next"
+        >
+          Next
         </Button>
       </div>
     </div>

@@ -235,9 +235,10 @@ const RULES = ["dates", "review", "ending", "ais", "witnesses", "changing"];
 /** True when what the draft will write has both words and rules, so it must say which wins. */
 export const needsWins = (draft: Draft): boolean => {
   const kinds = sectionBlocks(draft, rolesOf(draft)).map((b) => String(b.block));
+  // A promise is neither words nor a rule: it never calls for the choice.
   return (
     kinds.some((k) => RULES.includes(k)) &&
-    kinds.some((k) => !RULES.includes(k))
+    kinds.some((k) => !RULES.includes(k) && k !== "promise")
   );
 };
 

@@ -275,6 +275,38 @@ export const Reading = component$<{
     busy.value = false;
   });
 
+  // Who pays for the signatures, for the maker of a draft on a paid plan.
+  const canCover = useSignal(false);
+  const coverAll = useSignal(
+    (detail.document as { cover?: { when?: string } } | null)?.cover?.when ===
+      "always",
+  );
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(async () => {
+    if (row.state !== "draft") return;
+    canCover.value = await invoke<boolean>(
+      "agreement_can_cover_everyone",
+    ).catch(() => false);
+  });
+  const setCover = $(async (everyone: boolean) => {
+    busy.value = true;
+    failed.value = null;
+    try {
+      const next = { ...(detail.document as Record<string, unknown>) };
+      if (everyone)
+        next.cover = {
+          when: "always",
+          up_to: Math.max(1, row.parties.length - 1),
+        };
+      else delete next.cover;
+      await invoke("agreement_save_draft", { key: row.key, document: next });
+      coverAll.value = everyone;
+    } catch (e) {
+      failed.value = String(e);
+    }
+    busy.value = false;
+  });
+
   const deleteDraft = $(() =>
     run(async () => {
       await invoke("agreement_delete_draft", { key: row.key });
@@ -285,16 +317,19 @@ export const Reading = component$<{
   return (
     <div class="flex flex-col gap-5" data-testid="agreement-reading">
       <div class="flex flex-col gap-2">
-        <div>
-          <Button
-            kind="quiet"
-            onClick$={onBack$}
-            data-testid="agreement-back"
-            class="-ml-3"
-          >
-            All agreements
-          </Button>
-        </div>
+        {/* A draft being made is a step of making it: Back is with its buttons. */}
+        {!(row.state === "draft" && row.made_by_me) && (
+          <div>
+            <Button
+              kind="quiet"
+              onClick$={onBack$}
+              data-testid="agreement-back"
+              class="-ml-3"
+            >
+              All agreements
+            </Button>
+          </div>
+        )}
         <div class="flex flex-wrap items-start justify-between gap-4">
           <h1 class="min-w-0 break-words text-[32px] font-extrabold leading-tight text-fg">
             {row.title}
@@ -303,6 +338,11 @@ export const Reading = component$<{
             {state.label}
           </StateMark>
         </div>
+        {row.state === "draft" && row.made_by_me && (
+          <p class="text-[15px] text-fg-2" data-testid="agreement-step">
+            Step 4 of 4: check it, then send it. Nothing is sent until you do.
+          </p>
+        )}
         <p class="text-[15px] text-fg-2">
           {row.made_by_me
             ? "Titled by you."
@@ -508,6 +548,18 @@ export const Reading = component$<{
           </div>
         </Card>
       )}
+
+      {(detail.promises?.length ?? 0) === 0 &&
+        (summary?.promised?.length ?? 0) > 0 && (
+          <Card data-testid="agreement-promised">
+            <SectionLabel>What is promised</SectionLabel>
+            <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
+              {(summary?.promised ?? []).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </Card>
+        )}
 
       {(detail.promises?.length ?? 0) > 0 && (
         <Promises
@@ -770,7 +822,7 @@ export const Reading = component$<{
               onClick$={onEdit$}
               data-testid="agreement-edit-draft"
             >
-              Edit
+              Back
             </Button>
             <Button
               kind="primary"
@@ -786,6 +838,27 @@ export const Reading = component$<{
 
       {row.state === "draft" && invited.length === 0 && noted.length === 0 && (
         <Card data-testid="agreement-draft-actions">
+          {canCover.value && (
+            <label class="flex flex-col gap-1.5">
+              <span class="text-[13px] font-bold text-fg-2">
+                Who pays for the signatures
+              </span>
+              <select
+                class="v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg"
+                value={coverAll.value ? "me" : "each"}
+                disabled={busy.value}
+                onChange$={(_, el) => setCover(el.value === "me")}
+                data-testid="agreement-cover"
+              >
+                <option value="each" selected={!coverAll.value}>
+                  Each person their own; yours covers anyone who has run out
+                </option>
+                <option value="me" selected={coverAll.value}>
+                  I cover everyone's signatures on this agreement
+                </option>
+              </select>
+            </label>
+          )}
           {checked.ok && !heldOpen && (
             <Field
               label="Your name as you state it (optional)"
@@ -853,7 +926,7 @@ export const Reading = component$<{
               onClick$={onEdit$}
               data-testid="agreement-edit-draft"
             >
-              Edit
+              Back
             </Button>
             <Button
               disabled={busy.value || !checked.ok}

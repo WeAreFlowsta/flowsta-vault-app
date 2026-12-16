@@ -55,6 +55,8 @@ export default component$(() => {
   // A draft "New agreement" just made, until it is first saved: leaving it
   // before then leaves nothing behind.
   const fresh = useSignal<string | null>(null);
+  // The builder opens at "what is agreed": coming back from "Check and send".
+  const atWhat = useSignal(false);
 
   // How many reads in a row have failed. While it is not zero the list is
   // read again every few seconds: the Vault restarts its own Holochain
@@ -269,24 +271,6 @@ export default component$(() => {
     await load();
   });
 
-  // "New agreement": a blank one, open at its first step. A template or a
-  // document is one press away from there.
-  const startNew = $(async () => {
-    failed.value = null;
-    try {
-      const key = await invoke<string>("agreement_new", {
-        template: "blank",
-        title: "",
-        other: "",
-        text: "",
-      });
-      await open(key);
-      fresh.value = key;
-      editing.value = reading.value?.row.state === "draft";
-    } catch (e) {
-      failed.value = String(e);
-    }
-  });
   // Leaving the draft being made, without saving: back to the list.
   const leave = $(async () => {
     const unsaved = fresh.value;
@@ -301,14 +285,9 @@ export default component$(() => {
       <NewAgreement
         onCancel$={() => (making.value = false)}
         onMade$={async (key) => {
-          // The template's draft takes the place of the blank one.
-          const blank = fresh.value;
-          if (blank && blank !== key)
-            await invoke("agreement_delete_draft", { key: blank }).catch(
-              () => {},
-            );
           await open(key);
           fresh.value = key;
+          atWhat.value = false;
           editing.value = reading.value?.row.state === "draft";
         }}
         onFile$={openFile}
@@ -320,7 +299,17 @@ export default component$(() => {
         key={reading.value.row.key + reading.value.row.updated_at}
         detail={reading.value}
         onCancel$={leave}
-        onTemplates$={() => (making.value = true)}
+        atWhat={atWhat.value}
+        onStart$={
+          fresh.value === reading.value.row.key
+            ? $(async () => {
+                // Back to "how do you want to start": the draft made from
+                // that answer goes, and the answer is given again.
+                await leave();
+                making.value = true;
+              })
+            : undefined
+        }
         onSaved$={async (key) => {
           fresh.value = null;
           await open(key);
@@ -339,7 +328,11 @@ export default component$(() => {
         now={now.value}
         onBack$={() => open(null)}
         onChanged$={open}
-        onEdit$={() => (editing.value = true)}
+        onEdit$={() => {
+          // Back from "Check and send" is back to what is agreed.
+          atWhat.value = true;
+          editing.value = true;
+        }}
         onSuggested$={async (key: string) => {
           await open(key);
           editing.value = true;
@@ -367,7 +360,7 @@ export default component$(() => {
           <Button
             kind="primary"
             data-testid="agreement-new-open"
-            onClick$={startNew}
+            onClick$={() => (making.value = true)}
           >
             New agreement
           </Button>
