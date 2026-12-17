@@ -651,7 +651,7 @@ impl Pieces {
     /// nobody else, and the note is the owner's own: the wait counts from
     /// when their own Vault had seen it, and never starts while it has not.
     fn began(&self, chain: &Chain, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, crate::node_time::Times>, records: &impl flowsta_certificates::Records) -> Option<u64> {
-        let teams::Act::ReplaceStart { owner, .. } = &start.proposal.act else { return None };
+        let teams::Act::ReplaceStart { who: owner, .. } = &start.proposal.act else { return None };
         let hash = start.hash();
         let held = times.get(&hash)?.from;
         let others: Vec<&str> = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != start.proposal.by && member.did != *owner).map(|member| member.did.as_str()).collect();
@@ -1612,7 +1612,9 @@ pub(crate) fn timed_waiting(pieces: &Pieces, record: &teams::Record, known: &BTr
         // it back.
         let (hash, by) = (proposal.hash(), proposal.by.as_str());
         let may = match &proposal.act {
-            teams::Act::ReplaceFinish { start } => state.replacing.iter().any(|wait| wait.start == *start && (wait.by == by || (state.is_owner(by) && by != wait.owner))),
+            // The history counts who signed the end of a wait; whoever proposes
+            // it is a person in the team, or the person named who began it.
+            teams::Act::ReplaceFinish { start } => state.replacing.iter().any(|wait| wait.start == *start && (wait.by == by || state.person(by).is_some())),
             _ => state.person(by).is_some(),
         };
         let made = record.applied.iter().any(|applied| applied.entry.proposal.hash() == hash);
@@ -2117,12 +2119,14 @@ pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Optio
     if state.ended {
         return (Vec::new(), None);
     }
-    let (may, days) = match &state.rules.if_an_owner_cannot_act {
-        teams::IfAnOwnerCannotAct::OthersAfter { days } => (state.is_owner(me), *days),
-        teams::IfAnOwnerCannotAct::Named { who, days } => (who == me, *days),
-    };
-    let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != me && state.is_owner(&member.did) && !state.replacing.iter().any(|wait| wait.owner == member.did)).map(|member| member.did.clone());
-    (if may { owners.collect() } else { Vec::new() }, Some(days))
+    let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != me && state.may_change(&member.did) && !state.replacing.iter().any(|wait| wait.who == member.did)).map(|member| member.did.clone());
+    match &state.rules.if_someone_cannot_act {
+        // Counted as removing them is: `me` may begin it for the people
+        // whose removal their signature would count toward.
+        teams::IfSomeoneCannotAct::TheOthers { days } => (owners.filter(|who| state.progress(&teams::Act::ReplaceStart { who: who.clone(), takes: None, agreement: state.rules.hash.clone() }, &[]).could_sign.iter().any(|did| did == me)).collect(), Some(*days)),
+        teams::IfSomeoneCannotAct::Named { who, days } => (if who == me { owners.collect() } else { Vec::new() }, Some(*days)),
+        teams::IfSomeoneCannotAct::NobodyYet => (Vec::new(), None),
+    }
 }
 
 /// The signatures on a waiting change that go into the history with it:
@@ -2160,7 +2164,7 @@ pub(crate) fn cancel_again(pieces: &Pieces, record: &teams::Record, me: &str) ->
         teams::Act::ReplaceCancel { start }
             if aside.went_first.is_some()
                 && aside.entry.proposal.by == me
-                && record.state.replacing.iter().any(|wait| wait.start == *start && wait.owner == me)
+                && record.state.replacing.iter().any(|wait| wait.start == *start && wait.who == me)
                 && !waiting.iter().any(|(proposal, _)| proposal.by == me && matches!(&proposal.act, teams::Act::ReplaceCancel { start: of } if of == start)) =>
         {
             Some(start.clone())
@@ -2198,14 +2202,18 @@ pub(crate) fn replacing_out(state: &teams::State, known: &BTreeMap<String, u64>,
             let began = known.get(&wait.entry).copied();
             ReplacingOut {
                 start: wait.start.clone(),
-                owner: wait.owner.clone(),
+                owner: wait.who.clone(),
                 takes: wait.takes.clone(),
                 by: wait.by.clone(),
                 days: wait.days,
                 began,
                 over_at: began.map(|began| began.saturating_add(u64::from(wait.days) * DAY_MS)),
-                i_may_finish: wait.by == me || (state.is_owner(me) && wait.owner != me),
-                i_may_cancel: wait.owner == me,
+                i_may_finish: match &state.rules.if_someone_cannot_act {
+                    teams::IfSomeoneCannotAct::Named { who, .. } => who == me && wait.by == me,
+                    teams::IfSomeoneCannotAct::TheOthers { .. } => state.progress(&teams::Act::ReplaceFinish { start: wait.start.clone() }, &[]).could_sign.iter().any(|did| did == me),
+                    teams::IfSomeoneCannotAct::NobodyYet => false,
+                },
+                i_may_cancel: wait.who == me,
             }
         })
         .collect()
@@ -2627,7 +2635,7 @@ pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
                 answers_to_role: ai.answers_to_role.clone(),
                 until: ai.until,
                 paused_by: ai.paused.as_ref().map(|paused| paused.by.clone()),
-                i_can_renew: state.person(me).is_some() && (state.is_owner(me) || state.answerers(ai).iter().any(|answerer| answerer.did == me)),
+                i_can_renew: state.person(me).is_some() && (state.may_change(me) || state.answerers(ai).iter().any(|answerer| answerer.did == me)),
                 i_can_pause: can_pause.iter().any(|did| did == me),
                 can_pause,
             }
@@ -2680,9 +2688,9 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             replacing: record.as_ref().map(|record| replacing_out(&record.state, &known, &me)).unwrap_or_default(),
             can_replace: record.as_ref().map(|record| can_replace(&record.state, &me).0).unwrap_or_default(),
             replace_after_days: record.as_ref().ok().and_then(|record| can_replace(&record.state, &me).1),
-            replace_takes: record.as_ref().ok().and_then(|record| match &record.state.rules.if_an_owner_cannot_act {
-                teams::IfAnOwnerCannotAct::Named { who, .. } => Some(who.clone()),
-                teams::IfAnOwnerCannotAct::OthersAfter { .. } => None,
+            replace_takes: record.as_ref().ok().and_then(|record| match &record.state.rules.if_someone_cannot_act {
+                teams::IfSomeoneCannotAct::Named { who, .. } => Some(who.clone()),
+                teams::IfSomeoneCannotAct::TheOthers { .. } | teams::IfSomeoneCannotAct::NobodyYet => None,
             }),
             keeping: record.as_ref().ok().map(|record| keeping(&record.state.rules)),
             people,
@@ -3024,11 +3032,11 @@ fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &st
         return Ok(vec![
             json!({ "block": "roles", "text": format!("Everyone in the team runs it: those who hold the role {owner} and those who hold the role {member} alike invite and remove people, give roles, and can change this agreement or end the team.{apps_say}"), "custom": roles_custom }),
             json!({ "block": "who_may", "text": format!("Any one person in the team can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}. If one of them cannot act, the others can replace them after {} days. {}{tools_say}{tail}", shared.after_days, shared.pause_says),
-                "custom": { "needed": needed, "if_an_owner_cannot_act": { "others_after_days": shared.after_days }, "pause": pause } }),
+                "custom": { "needed": needed, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": shared.after_days }, "pause": pause } }),
             keeping,
         ]);
     }
-    let mut who_may = json!({ "needed": needed, "if_an_owner_cannot_act": shared.cannot_act.0, "pause": pause });
+    let mut who_may = json!({ "needed": needed, "if_someone_cannot_act": shared.cannot_act.0, "pause": pause });
     let signs = if holds.everyone_signs {
         who_may["a_new_agreement_needs"] = json!("every_person");
         " A new version of this agreement also needs the signature of every person in the team."
@@ -3238,9 +3246,13 @@ fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> R
     if owner == member {
         return Err("The two roles need different names.".into());
     }
-    let several = setup.kind == "owners";
+    // Started alone, nobody can be named to take over yet: it is written
+    // as a team whose owners replace one another, with one owner. The
+    // owner names who takes over once someone else is in the team.
+    let alone = people.is_empty();
+    let several = setup.kind == "owners" || alone;
     let also: Vec<String> = if several { people.iter().filter(|who| setup.owners.contains(who)).cloned().collect() } else { Vec::new() };
-    if several && also.is_empty() {
+    if several && !alone && also.is_empty() {
         return Err("Say who owns the team with you. With nobody else it has one owner.".into());
     }
     if several && setup.owners.iter().any(|who| !people.contains(who)) {
@@ -3283,7 +3295,7 @@ fn shared_answers(setup: &Setup, owner: &str, several: bool, people: &[String]) 
         return Err("The wait before an owner who cannot act is replaced is 7, 30 or 90 days.".into());
     }
     let cannot_act = if several {
-        (json!({ "others_after_days": setup.after_days }), format!("If one of them cannot act, the others can replace them after {} days.", setup.after_days))
+        (json!({ "the_others": "remove_count", "after_days": setup.after_days }), format!("If one of them cannot act, the others can replace them after {} days.", setup.after_days))
     } else {
         let successor = setup.successor.clone().or_else(|| people.first().cloned()).filter(|who| people.contains(who)).ok_or("The person who takes over when you cannot act is one of the people in the team.")?;
         (json!({ "named": successor, "after_days": setup.after_days }), format!("If they cannot act, the person this agreement names for it takes over after {} days.", setup.after_days))
@@ -3416,10 +3428,10 @@ fn read_as(blocks: &[Value], owner: &str, member: &str) -> Option<Written> {
     }
     let holds = holds_of(rules, member)?;
     let custom = &blocks[2]["custom"];
-    let cannot_act = &custom["if_an_owner_cannot_act"];
-    let (successor, after_days, several) = match (cannot_act["named"].as_str(), cannot_act["after_days"].as_u64(), cannot_act["others_after_days"].as_u64()) {
+    let cannot_act = &custom["if_someone_cannot_act"];
+    let (successor, after_days, several) = match (cannot_act["named"].as_str(), cannot_act["after_days"].as_u64(), cannot_act["the_others"].as_str()) {
         (Some(who), Some(days), None) => (Some(who.to_string()), days as u32, false),
-        (None, None, Some(days)) => (None, days as u32, true),
+        (None, Some(days), Some("remove_count")) => (None, days as u32, true),
         _ => return None,
     };
     let pause = match &custom["pause"]["ais"] {
@@ -3537,7 +3549,7 @@ pub(crate) fn read_setup(document: &Value, state: &teams::State) -> Option<Answe
 /// says under them.
 pub(crate) fn changed_agreement(current: &Value, state: &teams::State, me: &str, setup: &Setup, keep: &[String], now: u64) -> Result<Value, String> {
     const NOT_HERE: &str = "This team's agreement was not written on this screen, so it is not changed from here.";
-    if !state.is_owner(me) {
+    if !state.may_change(me) {
         return Err("Only those who run the team change its agreement.".into());
     }
     let (written, stands) = (read_document(current).ok_or(NOT_HERE)?, read_setup(current, state).ok_or(NOT_HERE)?);
@@ -3649,7 +3661,7 @@ const NOT_FROM_HERE: &str = "This team's agreement was written another way, so F
 /// The team's answers, for someone who may add an app to it.
 async fn answers_for_app(state: &Arc<AppState>, team: &str) -> Result<Answers, String> {
     let (me, _, _, _, record) = open_team(state, team).await?;
-    if !record.state.is_owner(&me) {
+    if !record.state.may_change(&me) {
         return Err("Only those who run the team can add an app to it.".into());
     }
     change_open(state, team).await?.ok_or_else(|| NOT_FROM_HERE.to_string())
@@ -4438,7 +4450,7 @@ pub(crate) fn team_link_waiting() -> bool {
 /// the screen writes.
 pub(crate) async fn change_open(state: &Arc<AppState>, team: &str) -> Result<Option<Answers>, String> {
     let (me, _, _, pieces, record) = open_team(state, team).await?;
-    if record.state.ended || !record.state.is_owner(&me) {
+    if record.state.ended || !record.state.may_change(&me) {
         return Ok(None);
     }
     Ok(current_agreement(&pieces, &record).and_then(|document| read_setup(&document, &record.state)))
@@ -4485,8 +4497,9 @@ pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String], setup: &S
     if title.chars().count() > flowsta_agreements::MAX_TITLE {
         return Err(format!("A team's name is {} characters at most.", flowsta_agreements::MAX_TITLE));
     }
-    if people.is_empty() {
-        return Err("Name at least one other person. A team starts with two or more.".into());
+    // A team can start with its maker alone: the others are invited once it exists.
+    if people.is_empty() && !matches!(setup.kind.as_str(), "owner" | "owners") {
+        return Err("Name at least one other person: a team that everyone runs together starts with two or more.".into());
     }
     if people.len() > MAX_STARTING {
         return Err(format!("Start with {MAX_STARTING} people at most. Others can be invited once the team exists."));
@@ -4891,7 +4904,7 @@ mod tests {
         let at = T0 + 10_000 + state.number * 1000;
         // A wait to replace an owner begins under the agreement as it stands.
         let act = match act {
-            teams::Act::ReplaceStart { owner, takes, agreement } if agreement.is_empty() => teams::Act::ReplaceStart { owner, takes, agreement: state.rules.hash.clone() },
+            teams::Act::ReplaceStart { who, takes, agreement } if agreement.is_empty() => teams::Act::ReplaceStart { who, takes, agreement: state.rules.hash.clone() },
             other => other,
         };
         let proposal = teams::Proposal { team: team.clone(), act, by: did(by), at, open_until: None, note: None, using: None, rests_on: None };
@@ -4930,12 +4943,12 @@ mod tests {
         // would stand by this device's clock is decided by them alone.
         let held0 = T0 as i64 - 60 * DAY as i64;
         let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
-        let days = match pieces.read(&team, &none).unwrap().state.rules.if_an_owner_cannot_act {
-            teams::IfAnOwnerCannotAct::OthersAfter { days } => days as i64,
+        let days = match pieces.read(&team, &none).unwrap().state.rules.if_someone_cannot_act {
+            teams::IfSomeoneCannotAct::TheOthers { days } => days as i64,
             other => panic!("the test team's rule: {other:?}"),
         };
-        // 1 begins the wait to replace 3, and at once places its end too.
-        change(&mut pieces, teams::Act::ReplaceStart { owner: did(3), takes: None, agreement: String::new() }, 1, &[1], 1);
+        // 1 and 2 begin the wait to replace 3 (it is counted as removing 3 is: two of them), and at once place its end too.
+        change(&mut pieces, teams::Act::ReplaceStart { who: did(3), takes: None, agreement: String::new() }, 1, &[1, 2], 1);
         let start = pieces.entries[0].clone();
         let (record, known) = pieces.read_timed(&team, &none).unwrap();
         assert_eq!(record.state.replacing.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
@@ -4950,7 +4963,7 @@ mod tests {
         assert!(replace_change("finish", None, None).is_none() && replace_change("cancel", None, Some("h")).is_some());
         assert!(times_wanted(&pieces, &record, &known, &did(2), now).is_empty(), "nobody else does, at first");
         assert_eq!(times_wanted(&pieces, &record, &known, &did(2), now + PLACE_BY_ANYONE_AFTER_MS), vec![start.hash()], "ten minutes on, anyone does");
-        change(&mut pieces, teams::Act::ReplaceFinish { start: start.proposal.hash() }, 1, &[1], 1);
+        change(&mut pieces, teams::Act::ReplaceFinish { start: start.proposal.hash() }, 1, &[1, 2], 1);
         let finish = pieces.entries[1].clone();
         let fin = proposal_about(&finish.proposal.hash());
         let applied = |pieces: &Pieces| pieces.read(&team, &none).unwrap().applied.len();
@@ -5125,7 +5138,7 @@ mod tests {
         let mut pieces = Pieces { founding: Some(document), founding_signed: signed, holders: Some(nodes(2)), ..Default::default() };
         let team = pieces.read(&agreement.hash, &none).unwrap().state.team.clone();
         let state = pieces.read(&team, &none).unwrap().state;
-        assert!(!state.is_owner(&dana));
+        assert!(!state.may_change(&dana));
         let stage = later_out(&state, &dana)[0].id.clone();
         // Anyone in the team says the date has come.
         change(&mut pieces, teams::Act::Happened { event: stage, agreement: state.rules.hash.clone() }, 2, &[2], 2);
@@ -5144,7 +5157,7 @@ mod tests {
         let stage_id = later_out(&state, &dana)[0].id.clone();
         assert_eq!(said_and_waiting(&saying, &team, &stage_id, date + 1000), Some(said.proposal.hash()));
         assert_eq!((said_and_waiting(&saying, &team, &stage_id, date - 1), said_and_waiting(&saying, &team, "another", date + 1000)), (None, None));
-        let in_force = |pieces: &Pieces| pieces.read(&team, &none).unwrap().state.is_owner(&dana);
+        let in_force = |pieces: &Pieces| pieces.read(&team, &none).unwrap().state.may_change(&dana);
         // A Vault says a date has come by itself, a while past it, once.
         {
             let unsaid = Pieces { entries: Vec::new(), ..pieces.clone() };
@@ -5207,7 +5220,7 @@ mod tests {
         let mut pieces = group(&[1, 3]);
         pieces.holders = Some(nodes(2));
         let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
-        change(&mut pieces, teams::Act::ReplaceStart { owner: did(3), takes: None, agreement: String::new() }, 1, &[1], 1);
+        change(&mut pieces, teams::Act::ReplaceStart { who: did(3), takes: None, agreement: String::new() }, 1, &[1], 1);
         let start = pieces.entries[0].clone();
         change(&mut pieces, teams::Act::ReplaceFinish { start: start.proposal.hash() }, 1, &[1], 1);
         let finish = pieces.entries[1].clone();
@@ -5252,7 +5265,7 @@ mod tests {
         // The owner cancels, and a change the other person placed beside
         // it and vouched for goes first: the owner's Vault cancels again.
         let mut began = group(&[1, 3]);
-        change(&mut began, teams::Act::ReplaceStart { owner: did(3), takes: None, agreement: String::new() }, 1, &[1], 1);
+        change(&mut began, teams::Act::ReplaceStart { who: did(3), takes: None, agreement: String::new() }, 1, &[1], 1);
         assert_eq!(cancel_again(&began, &began.read(&team, &none).unwrap(), &did(3)), None);
         // A cancel in the owner's name that nobody signed is not one of theirs.
         let mut forged = began.clone();
@@ -5468,8 +5481,8 @@ mod tests {
         assert!(text.contains("Once the team has 3 people, everyone in the team runs it together. What holds from then on is written out in this agreement, and nobody signs again for it."), "{text}");
         let then = &rules.later[0].then;
         assert!(then.may("member").contains(&teams::May::ChangeAgreement) && then.may("owner").contains(&teams::May::ChangeAgreement));
-        assert_eq!(then.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::OthersAfter { days: 30 }, "nobody is named to take over once everyone is an owner");
-        assert!(matches!(rules.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::Named { .. }));
+        assert_eq!(then.if_someone_cannot_act, teams::IfSomeoneCannotAct::TheOthers { days: 30 }, "nobody is named to take over once everyone is an owner");
+        assert!(matches!(rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::Named { .. }));
         assert_eq!(super::written(&document).unwrap().later, written, "the reading page shows the same");
 
         // Once every owner confirms something, in the person's own words.
@@ -5517,7 +5530,7 @@ mod tests {
         // To come: the two owners can confirm it, the member cannot.
         let mine = later_out(&state, &me);
         assert_eq!((mine.len(), mine[0].state, mine[0].can_confirm.clone(), mine[0].i_can_confirm), (1, "to_come", vec![me.clone(), dana.clone()], true));
-        assert!(!later_out(&state, &erin)[0].i_can_confirm && !state.is_owner(&erin));
+        assert!(!later_out(&state, &erin)[0].i_can_confirm && !state.may_change(&erin));
 
         // Both owners confirm it.
         let team = state.team.clone();
@@ -5533,7 +5546,7 @@ mod tests {
         assert_eq!(read.applied.len(), 1, "{:?}", read.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
         let after = later_out(&read.state, &erin);
         assert_eq!((after[0].state, after[0].can_confirm.len(), after[0].i_can_confirm), ("in_force", 0, false));
-        assert!(read.state.is_owner(&erin), "everyone runs it now");
+        assert!(read.state.may_change(&erin), "everyone runs it now");
         let history = history_out(&read, None);
         assert_eq!((history[0].act, history[0].brought.as_deref()), ("happened", Some("Once every holder of the role owner confirms that the cooperative is registered, everyone in the team runs it together.")));
         // Someone else is told of it once; whoever brought it about is not, nor is a Vault reading the team for the first time.
@@ -5881,7 +5894,7 @@ mod tests {
         assert_eq!(next["blocks"][0], document["blocks"][0], "the people it is between are as they were");
         let (rules, _) = teams::rules(&next).expect("a team's agreement");
         assert_eq!(rules.later.iter().map(|stage| stage.id.as_str()).collect::<Vec<_>>(), vec!["everyone_runs_it", "step_1"]);
-        assert_eq!(rules.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::Named { who: dana.clone(), days: 90 });
+        assert_eq!(rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::Named { who: dana.clone(), days: 90 });
         assert_eq!(format!("{:?}", rules.later[1].then.needed(teams::May::ChangeAgreement)), "Some(Share(ThreeQuarters))");
         let changed = shown_change(&document, Some(&state), &next);
         assert!(changed.now.iter().any(|sentence| sentence.contains("after 90 days")) && changed.before.iter().any(|sentence| sentence.contains("after 30 days")), "{changed:?}");
@@ -5997,7 +6010,7 @@ mod tests {
         assert_eq!(founders.iter().filter(|(_, roles)| roles.contains(&"owner".to_string())).map(|(who, _)| who.clone()).collect::<Vec<_>>(), vec![me.clone()]);
         assert_eq!(founders.iter().filter(|(_, roles)| roles == &vec!["member".to_string()]).count(), 2);
         assert_eq!(format!("{:?}", rules.needed(teams::May::RemoveMember)), "Some(Count(1))");
-        assert_eq!(rules.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::Named { who: dana.clone(), days: 30 });
+        assert_eq!(rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::Named { who: dana.clone(), days: 30 });
         assert_eq!(keeping(&rules), KeepingOut { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: None });
         assert!(rules.may("member").iter().all(|may| matches!(may, teams::May::Read | teams::May::Contribute)));
 
@@ -6007,7 +6020,7 @@ mod tests {
         let (document, _) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
         let (rules, _) = teams::rules(&document).expect("a team's agreement");
         assert_eq!(format!("{:?}", rules.needed(teams::May::RemoveMember)), "Some(All)");
-        assert_eq!(rules.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::Named { who: erin.clone(), days: 90 });
+        assert_eq!(rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::Named { who: erin.clone(), days: 90 });
         assert_eq!(keeping(&rules).added, "goes_with_them");
         assert_eq!(who_out(&rules.pause.ais), WhoOut { every_person: false, roles: vec!["owner".into()], people: vec![] });
         let text = document["blocks"].as_array().unwrap().iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join(" ");
@@ -6043,7 +6056,7 @@ mod tests {
         assert_eq!(rules.is_a.as_deref(), Some("a cooperative"));
         let holds = |role: &str| founders.iter().filter(|(_, roles)| roles.contains(&role.to_string())).map(|(who, _)| who.clone()).collect::<Vec<_>>();
         assert_eq!((holds("steward"), holds("working_member")), (vec![me.clone(), dana.clone()], vec![erin.clone()]));
-        assert_eq!(rules.if_an_owner_cannot_act, teams::IfAnOwnerCannotAct::OthersAfter { days: 30 });
+        assert_eq!(rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::TheOthers { days: 30 });
         assert_eq!(format!("{:?}", rules.needed(teams::May::ChangeAgreement)), "Some(All)");
         // Everyone an owner: the second role is still there to invite people into.
         let all = Setup { owners: people.to_vec(), ..board.clone() };
@@ -6052,13 +6065,55 @@ mod tests {
         assert!(rules.has_role("working_member") && founders.iter().all(|(_, roles)| roles == &vec!["steward".to_string()]));
     }
 
+    /// A team started by its maker alone: a name is all it takes. It is
+    /// founded by their own signature, they run it, and the others are
+    /// invited into it once it exists.
+    #[test]
+    fn a_team_started_alone_is_founded_by_its_makers_signature_and_people_are_invited_after() {
+        let (me, dana) = (did(1), did(2));
+        let setup = Setup { kind: "owner".into(), ..Setup::equals() };
+        let draft = new_team_draft("Acme", &me, &[], &setup).unwrap();
+        let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
+        assert!(agreement.before_signing().is_empty(), "{:?}", agreement.before_signing());
+        let (rules, founders) = teams::rules(&document).expect("a team's agreement");
+        assert_eq!(founders, vec![(me.clone(), vec!["owner".to_string()])]);
+        // The second role is written, for the people who are invited.
+        assert!(rules.has_role("member"));
+        // Nobody can be named to take over yet: another owner, once there is one, replaces one who cannot act.
+        assert_eq!(rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::TheOthers { days: 30 });
+        let record = |seed: u8, act: flowsta_agreements::Act| {
+            use ed25519_dalek::Signer;
+            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
+            record.signature = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+            record.to_value()
+        };
+        // Made and not yet signed: it is being started, waiting for nobody else.
+        let made = vec![record(1, flowsta_agreements::Act::Made)];
+        assert!(teams::found(&document, &made, &flowsta_certificates::NoRecords).is_err());
+        // Their own signature founds it: no one else is waited for.
+        let signed = vec![record(1, flowsta_agreements::Act::Made), record(1, flowsta_agreements::Act::Sign)];
+        assert_eq!(starting_of(&document, &signed, T0 + 2000), None);
+        let state = teams::found(&document, &signed, &flowsta_certificates::NoRecords).expect("the team is founded");
+        assert!(state.may_change(&me) && state.members.len() == 1);
+        assert!(state.holders(teams::May::AddMember).iter().any(|member| member.did == me));
+        // Nobody else signs anything for it, and somebody else's signature does not found it.
+        let theirs = vec![record(1, flowsta_agreements::Act::Made), record(2, flowsta_agreements::Act::Sign)];
+        assert!(teams::found(&document, &theirs, &flowsta_certificates::NoRecords).is_err());
+        // The Change screen opens on it: one owner, nobody yet who could take over.
+        let answers = read_setup(&document, &state).expect("it reads back as written");
+        assert_eq!((answers.people, answers.successors.len()), (1, 0));
+        // Started alone, a team that everyone runs together is still refused.
+        assert!(new_team_draft("Acme", &me, &[], &Setup::equals()).unwrap_err().contains("two or more"));
+        let _ = dana;
+    }
+
     #[test]
     fn a_new_team_is_the_group_agreement_and_reads_as_starting_until_everyone_signed() {
         let (me, dana, erin) = (did(1), did(2), did(3));
         // What the page can get wrong is said in words.
         for (title, people, why) in [
             ("  ", vec![dana.clone()], "Give the team a name."),
-            ("Acme", vec![], "Name at least one other person"),
+            ("Acme", vec![], "starts with two or more"),
             ("Acme", vec![me.clone()], "You are in the team already"),
             ("Acme", vec![dana.clone(), dana.clone()], "named twice"),
             ("Acme", vec!["did:flowsta:unobody".to_string()], "not a Flowsta identity"),

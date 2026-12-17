@@ -774,8 +774,10 @@ export function setupSentences(setup: Setup, people: { did: string; name: string
   const rest = people.length - also.length;
   return [
     ...what,
-    (several ? `${listed(["You", ...also.map((person) => person.name)])} hold the role ${owner} and decide together.` : `You hold the role ${owner}.`) +
-      (rest > 0 || people.length === 0 ? ` The others hold the role ${member}.` : ""),
+    // Who holds a role changes over time: this says who runs the team, and who that is now.
+    (several
+      ? `Those who hold the role ${owner} run the team and decide together. Now that is ${listed(["you", ...also.map((person) => person.name)])}.`
+      : `Whoever holds the role ${owner} runs the team. Now that is you.`) + (rest > 0 || people.length === 0 ? ` Everyone else holds the role ${member}.` : ""),
     setup.remove === "any_owner" ? `Any one ${owner} can remove someone.` : `Removing someone takes every ${owner}.`,
     setup.added === "team_keeps_and_copy"
       ? "Someone who leaves or is removed keeps a copy of what they added."

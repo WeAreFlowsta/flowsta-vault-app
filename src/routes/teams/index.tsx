@@ -1299,16 +1299,13 @@ export default component$(() => {
 
       {making.value && (
         <NewTeam
-          onDone$={async (started) => {
+          onDone$={async (made) => {
             making.value = false;
-            if (started) {
-              said.value = {
-                tone: "ok",
-                title: "Signed and sent",
-                line: "The team starts once everyone has signed its agreement.",
-              };
-              await load();
-            }
+            if (!made) return;
+            said.value = null;
+            await load();
+            // Straight to the new team's page, where people are invited.
+            if (teams.value.some((one) => one.team === made)) open.value = made;
           }}
         />
       )}

@@ -227,7 +227,7 @@ test("a team a person is no longer in says how that came about, and what they ke
 test("the setup reads as sentences, filled in and after each answer is changed", () => {
   const people = [{ did: SAM, name: "@sam" }, { did: DANA, name: "Dana" }];
   assert.deepEqual(setupSentences(SETUP_FILLED, people), [
-    "You hold the role owner. The others hold the role member.",
+    "Whoever holds the role owner runs the team. Now that is you. Everyone else holds the role member.",
     "Any one owner can remove someone.",
     "Someone who leaves or is removed keeps a copy of what they added.",
     "If you cannot act, @sam takes over after 30 days.",
@@ -250,14 +250,14 @@ test("several owners, the team's own names for its roles, and its own word for w
   const board = { ...SETUP_FILLED, kind: "owners" as const, owners: [SAM], owner_name: " Steward ", member_name: "Working Member", is_a: " a cooperative ", pause: "owners" as const };
   assert.deepEqual(setupSentences(board, people), [
     "It calls itself a cooperative. That is a name: it changes no rule.",
-    "You and @sam hold the role steward and decide together. The others hold the role working_member.",
+    "Those who hold the role steward run the team and decide together. Now that is you and @sam. Everyone else holds the role working_member.",
     "Any one steward can remove someone.",
     "Someone who leaves or is removed keeps a copy of what they added.",
     "If one of you cannot act, the others can replace them after 30 days.",
     "Only a steward can pause an AI that is in the team.",
   ]);
-  assert.equal(setupSentences({ ...board, owners: [SAM, DANA] }, people)[1], "You, @sam and Dana hold the role steward and decide together.");
-  assert.equal(setupSentences({ ...board, owners: [] }, people)[1], "You hold the role steward. The others hold the role working_member.", "nobody picked yet: one owner");
+  assert.equal(setupSentences({ ...board, owners: [SAM, DANA] }, people)[1], "Those who hold the role steward run the team and decide together. Now that is you, @sam and Dana.");
+  assert.equal(setupSentences({ ...board, owners: [] }, people)[1], "Whoever holds the role steward runs the team. Now that is you. Everyone else holds the role working_member.", "nobody picked yet: one owner");
   assert.equal(setupSentences({ ...board, kind: "equals" }, people)[0], "It calls itself a cooperative. That is a name: it changes no rule.");
   assert.deepEqual([roleNameOf(null, "owner"), roleNameOf("  ", "owner"), roleNameOf("Board  Member", "owner")], ["owner", "owner", "board_member"]);
   assert.ok(IS_A_OFFERED.includes("an organisation") && IS_A_OFFERED.includes("an organization"));

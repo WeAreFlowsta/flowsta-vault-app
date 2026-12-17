@@ -33,6 +33,8 @@
  *       withdraw, block, link, save and prove agreements through the real mailbox, and reach the end of
  *       the month's signatures (MATRIX_PHASE=agreement scripts/matrix-devices.sh). It calls the staging
  *       test door eight times, and the door takes 10 calls in 15 minutes: leave 15 minutes between runs.
+ *   node scripts/bridge-matrix.mjs --phase=solo      # 2.0: a team started with a name alone, then an invite,
+ *       between two fresh instances (MATRIX_PHASE=solo scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=blocks    # 2.0: agreements as the builder writes them, between two
  *       throwaway staging identities: every block at once, promises, comments, what is new, a name asked
  *       for, definitions, signing for a company, an attached file, endings, a change
@@ -9831,6 +9833,193 @@ async function runAgreementLeg() {
   );
 }
 
+// ── A team started alone (--phase=solo) ──────────────────────────────────
+// A name is all a new team takes: it exists at once, run by its maker.
+// The maker invites someone from the team's page; they accept in their
+// own Vault. Two FRESH instances, as for the other team legs.
+async function runSoloLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b)
+    throw new Error(
+      "--phase=solo needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
+  const stamp = Date.now();
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 300);
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-solo-${randomHash().slice(0, 12)}!`,
+        email: `matrix-solo-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Solo ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
+    if (made.status !== 200) return null;
+    record(
+      `conductor ready after ${tag.toUpperCase()}`,
+      await waitConductorReady(port, 180),
+    );
+    return made.data;
+  };
+  const A = await make(a, "a");
+  const B = await make(b, "b");
+  if (!A || !B) return;
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, "/dev/agreement", {
+      method: "POST",
+      body,
+    });
+    return {
+      ok: r.status === 200,
+      data: r.data?.data,
+      why: r.data?.description || "",
+    };
+  };
+  const until = async (test, secs = 120, every = 3000) => {
+    const t0 = Date.now();
+    for (;;) {
+      await ag(a, { do: "round" });
+      await ag(b, { do: "round" });
+      const got = await test();
+      if (got)
+        return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, every));
+    }
+  };
+  // What the New team screen sends: a name, nobody else, the filled-in answers.
+  const setup = {
+    kind: "owner",
+    is_a: null,
+    owners: [],
+    owner_name: null,
+    member_name: null,
+    remove: "any_owner",
+    added: "team_keeps_and_copy",
+    successor: null,
+    after_days: 30,
+    pause: "every_person",
+    decide: "all",
+    everyone_signs: false,
+    later: [],
+  };
+  const noName = await ag(a, {
+    do: "team-new",
+    title: "  ",
+    people: [],
+    setup,
+  });
+  record(
+    "a team with no name is refused, in words",
+    !noName.ok && /Give the team a name/.test(noName.why),
+    noName.why,
+  );
+  const started = await ag(a, {
+    do: "team-new",
+    title: "Started alone",
+    people: [],
+    setup,
+  });
+  const team = started.data?.key;
+  record(
+    "A starts a team with a name and nobody else",
+    started.ok && /^[0-9a-f]{64}$/.test(team || ""),
+    `${started.why} ${short(started.data)}`,
+  );
+  if (!team) return;
+  const founding = ((await ag(a, { do: "list" })).data || []).find(
+    (row) => row.key === team,
+  );
+  record(
+    "its agreement is in force on A's own signature: nobody else is waited for",
+    founding?.state === "in_force" && founding?.parties?.length === 1,
+    `${founding?.state} ${short(founding?.parties)}`,
+  );
+  const teamOn = async (port) =>
+    ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === team);
+  const homeA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 300);
+  record(
+    "the team exists at once in A's Vault: a home, A in it, one member, and A may invite and change the agreement",
+    homeA.ok &&
+      homeA.got?.members?.length === 1 &&
+      homeA.got?.members?.[0] === A.did &&
+      homeA.got?.i_may?.includes("add_member") &&
+      homeA.got?.i_may?.includes("change_agreement"),
+    `${homeA.secs} s ${short(homeA.got || (await teamOn(a)))}`,
+  );
+  if (!homeA.ok) return;
+  // A invites B from the team's page.
+  const invite = await ag(a, {
+    do: "team-change",
+    team,
+    change: { act: "add", member: B.did, kind: "person", roles: ["member"] },
+  });
+  record(
+    "A invites B: the change waits for B's own signature",
+    invite.ok &&
+      (await teamOn(a))?.changes?.some(
+        (c) =>
+          c.proposal === invite.data?.proposal && c.must_sign?.includes(B.did),
+      ),
+    `${invite.why} ${short((await teamOn(a))?.changes)}`,
+  );
+  const invitesOn = async (port) =>
+    ((await ag(port, { do: "team-invites" })).data || []).find(
+      (i) => i.proposal === invite.data?.proposal,
+    );
+  const gotInvite = await until(async () => invitesOn(b), 300);
+  record(
+    "the invite reaches B's Vault, which reads the team's name, who invites and who is in it",
+    gotInvite.ok &&
+      gotInvite.got?.state === "waiting" &&
+      gotInvite.got?.by === A.did &&
+      gotInvite.got?.title === "Started alone" &&
+      gotInvite.got?.members?.length === 1 &&
+      gotInvite.got?.roles?.join() === "member" &&
+      !gotInvite.got?.problem,
+    `${gotInvite.secs} s ${short(gotInvite.got || (await ag(b, { do: "team-invites" })).data)}`,
+  );
+  const accepted = gotInvite.ok
+    ? await ag(b, { do: "team-accept", proposal: invite.data.proposal })
+    : { ok: false, why: "never arrived" };
+  record("B accepts", accepted.ok, accepted.why);
+  const backA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.members?.length === 2 && t.handed_to?.includes(B.did) ? t : null;
+  }, 300);
+  record(
+    "A's Vault takes the answer: two members, and B is handed the home's key",
+    backA.ok && backA.got?.changes?.length === 0,
+    `${backA.secs} s ${short(backA.got || (await teamOn(a)))}`,
+  );
+  const backB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.in_team && t.members?.length === 2 ? t : null;
+  }, 600);
+  record(
+    "B is in the team, as a member who cannot change its agreement",
+    backB.ok && !backB.got?.i_may?.includes("change_agreement"),
+    `${backB.secs} s ${short(backB.got || (await teamOn(b)))}`,
+  );
+  // With someone else in the team, A can name who takes over.
+  const answers = await ag(a, { do: "team-change-open", team });
+  record(
+    "the Change screen opens on it for A, and B can now be named to take over",
+    answers.ok && (answers.data?.successors || []).includes(B.did),
+    `${answers.why} ${short(answers.data)}`,
+  );
+}
+
 // ── Agreement blocks leg (--phase=blocks) ────────────────────────────────
 // Two throwaway staging identities, A and B. The agreements are the ones
 // the builder's own tests write (src-tauri/src/fixtures/builder_combinations.json),
@@ -12737,6 +12926,18 @@ async function hardeningLeg() {
   if (PHASE === "agreement") {
     await askForRateLimitExemption();
     await runAgreementLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "solo") {
+    await askForRateLimitExemption();
+    await runSoloLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
