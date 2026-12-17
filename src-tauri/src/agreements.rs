@@ -198,6 +198,11 @@ pub struct Row {
     /// "withdrawn", "expired", "ending" or "ended".
     pub state: &'static str,
     pub parties: Vec<PartyRow>,
+    /// What the parties have said about it while it is open: their own
+    /// words, no part of the agreement. Oldest first.
+    pub comments: Vec<CommentOut>,
+    /// True while this identity can add a comment.
+    pub can_comment: bool,
     /// True when this identity is a party that has not answered yet.
     pub waiting_for_me: bool,
     /// From an identity this person has never dealt with.
@@ -321,7 +326,7 @@ pub(crate) fn known_people(held: &[Kept], me: &str, found: &std::collections::Ha
         let Ok(agreement) = format::check(&kept.document) else { continue };
         let records = checked(&agreement, &kept.signed);
         for did in others(&agreement, me) {
-            let signed_as = records.iter().filter(|c| c.signed.signer == did).find_map(|c| c.signed.username.clone());
+            let signed_as = records.iter().filter(|c| c.signed.signer == did && !matches!(c.signed.act, format::Act::AskName | format::Act::Comment)).find_map(|c| c.signed.username.clone());
             let username = signed_as.or_else(|| found.get(&did).cloned());
             match people.iter_mut().find(|p| p.did == did) {
                 Some(known) => known.username = known.username.take().or(username),
@@ -348,6 +353,49 @@ pub(crate) fn dealt_with(held: &[Kept], who: &str, me: &str) -> bool {
     })
 }
 
+/// The most records kept about one agreement, whoever sends them.
+const RECORDS_KEPT: usize = 1000;
+/// The most comments, and the most asks for a name, kept from one person:
+/// what a person can make, and a few more for one who writes from two
+/// devices.
+const COMMENTS_KEPT: usize = COMMENTS_PER_PERSON + 4;
+const ASKS_KEPT: usize = 40;
+
+/// Adds to `held` the records of `incoming` that are new here and whose
+/// signatures hold; nothing held is taken away. What is said beside an
+/// agreement is kept in measure, by arrival: a person's comments and asks
+/// up to a count, so nobody fills another's Vault or pushes the file past
+/// what can be sent, and a comment only while the agreement, as it stood
+/// here before these records, was still open, so nobody adds words under
+/// a clause after it was signed or turned down.
+pub(crate) fn take_in(agreement: &format::Agreement, held: &mut Vec<Value>, incoming: &[Value], now: u64) {
+    let act_of = |record: &Value| record.get("act").and_then(Value::as_str).map(str::to_string);
+    let from = |record: &Value| record.get("signer").and_then(Value::as_str).map(str::to_string);
+    let open = held.is_empty() || matches!(format::standing(agreement, &checked(agreement, held), now, &no_team_rule).state, format::State::Waiting | format::State::PartlySigned);
+    for record in incoming {
+        if held.len() >= RECORDS_KEPT {
+            return;
+        }
+        if held.contains(record) || format::check_signed(agreement, record, &NoRecords).is_err() {
+            continue;
+        }
+        let act = act_of(record);
+        let limit = match act.as_deref() {
+            Some("comment") if !open => continue,
+            Some("comment") => Some(COMMENTS_KEPT),
+            Some("ask_name") => Some(ASKS_KEPT),
+            _ => None,
+        };
+        if let Some(limit) = limit {
+            let signer = from(record);
+            if held.iter().filter(|kept| act_of(kept) == act && from(kept) == signer).count() >= limit {
+                continue;
+            }
+        }
+        held.push(record.clone());
+    }
+}
+
 /// What a delivered file becomes, or `None` when it is not kept: it is not
 /// an agreement with its maker's own record, it does not name this
 /// identity, or its maker is blocked. Records are added to the ones held,
@@ -360,14 +408,11 @@ pub(crate) fn from_delivery(text: &str, me: &str, held: &[Kept], blocked: &[Stri
     }
     if let Some(have) = held.iter().find(|kept| kept.key == file.agreement.hash && !kept.draft) {
         let mut signed = have.signed.clone();
-        for record in &file.signed {
-            if !signed.contains(record) && format::check_signed(&file.agreement, record, &NoRecords).is_ok() {
-                signed.push(record.clone());
-            }
-        }
+        take_in(&file.agreement, &mut signed, &file.signed, now_ms());
         return Some((Kept { signed, ..have.clone() }, false));
     }
-    let records: Vec<Value> = file.signed.iter().filter(|record| format::check_signed(&file.agreement, record, &NoRecords).is_ok()).cloned().collect();
+    let mut records = Vec::new();
+    take_in(&file.agreement, &mut records, &file.signed, now_ms());
     let made = records.iter().any(|record| record.get("act").and_then(Value::as_str) == Some("made") && record.get("signer").and_then(Value::as_str) == Some(maker.as_str()));
     let names_me = maker == me || reached(&file.agreement, &maker).iter().any(|did| did == me);
     if !made || !names_me {
@@ -443,6 +488,8 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 title: untitled(),
                 state: "draft",
                 parties: Vec::new(),
+                comments: Vec::new(),
+                can_comment: false,
                 waiting_for_me: false,
                 request: false,
                 second_use_at: None,
@@ -487,7 +534,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 kind,
                 is_me: kind == "person" && me == Some(who.as_str()),
                 delivery: delivery.iter().find(|(to, _)| *to == who).map(|(_, state)| *state),
-                name: if kind == "person" { records.iter().filter(|c| c.signed.signer == who).find_map(|c| c.signed.username.as_ref()).map(|name| format!("@{name}")) } else { None },
+                name: if kind == "person" { records.iter().filter(|c| c.signed.signer == who && !matches!(c.signed.act, format::Act::AskName | format::Act::Comment)).find_map(|c| c.signed.username.as_ref()).map(|name| format!("@{name}")) } else { None },
                 signed_as: if kind == "person" {
                     // The name they stated in their own record when they made or signed it: theirs, and fixed with their signature.
                     records.iter().filter(|c| c.signed.signer == who && matches!(c.signed.act, format::Act::Sign | format::Act::Made)).find_map(|c| c.signed.stated_name.clone())
@@ -527,9 +574,50 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
         problems: match me { Some(me) if kept.draft => final_document(&kept.document, me, now).err().map_or(0, |lacks| lacks.len()), _ if kept.draft => agreement.before_sending().len(), _ => 0 },
         open_until: agreement.open_until.as_ref().map(|m| m.ms),
         ends_at: standing.ends_at,
+        comments: comments_out(&records, me, now),
+        can_comment: !kept.draft && !kept.request && matches!(standing.state, format::State::Waiting | format::State::PartlySigned) && me.is_some_and(|me| parties.iter().any(|party| party.kind == "person" && party.who == me) && records.iter().filter(|c| c.signed.act == format::Act::Comment && c.signed.signer == me).count() < COMMENTS_PER_PERSON),
         parties,
         updated_at,
     }
+}
+
+/// One thing a party said about an agreement.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct CommentOut {
+    pub by: String,
+    /// Its writer as this Vault names them; `None` when it knows no name.
+    pub by_name: Option<String>,
+    pub by_me: bool,
+    /// The clause it is about; 0 for the agreement as a whole.
+    pub on: u32,
+    pub text: String,
+    pub at: u64,
+}
+
+/// The most comments of one party that are shown, and that this identity
+/// makes: each is a signed record every party carries.
+const COMMENTS_PER_PERSON: usize = 20;
+
+/// The comments among the records as the page shows them: each party's
+/// first few as they arrived here, so nobody fills another's screen or
+/// pushes an earlier comment of their own off it with later ones dated
+/// before it.
+fn comments_out(records: &[format::Checked], me: Option<&str>, now: u64) -> Vec<CommentOut> {
+    let mut made: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let first: Vec<format::Checked> = records
+        .iter()
+        .filter(|record| record.signed.act == format::Act::Comment)
+        .filter(|record| {
+            let count = made.entry(record.signed.signer.as_str()).or_insert(0);
+            *count += 1;
+            *count <= COMMENTS_PER_PERSON
+        })
+        .cloned()
+        .collect();
+    format::comments(&first, now)
+        .into_iter()
+        .map(|said| CommentOut { by_me: me == Some(said.by.as_str()), by: said.by, by_name: None, on: said.on, text: said.text, at: said.at })
+        .collect()
 }
 
 /// The summary as the page reads it.
@@ -835,7 +923,7 @@ pub(crate) fn signed_record(
     sign: &dyn Fn(&[u8]) -> Option<([u8; 32], Vec<u8>)>,
     certificate: Option<flowsta_certificates::DeviceCertificate>,
 ) -> Result<Value, String> {
-    sign_as(agreement, format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username, stated_name, note, covered, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() }, sign, certificate)
+    sign_as(agreement, format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username, stated_name, note, covered, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() }, sign, certificate)
 }
 
 /// Signs a record this device wrote for its own identity (`signed.signer`),
@@ -948,6 +1036,8 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
         format::Act::Made | format::Act::Done | format::Act::Received | format::Act::Problem => false,
         // Asking for a name has its own step, with who is asked.
         format::Act::AskName => false,
+        // A comment has its own step, with what is said.
+        format::Act::Comment => false,
     };
     if !allowed {
         return Err(match act {
@@ -984,11 +1074,13 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
     Ok(row(&kept, now, Some(&me), now))
 }
 
-/// The records a proof carries: every one but the asks for a name, which
+/// The records a proof carries: every one but the asks for a name and
+/// the comments, which
 /// prove nothing about the agreement and which an older checker does not
 /// know.
 pub(crate) fn for_a_proof(signed: &[Value]) -> Vec<Value> {
-    signed.iter().filter(|record| record.get("act").and_then(Value::as_str) != Some(format::Act::AskName.as_str())).cloned().collect()
+    let left_out = [format::Act::AskName.as_str(), format::Act::Comment.as_str()];
+    signed.iter().filter(|record| !record.get("act").and_then(Value::as_str).is_some_and(|act| left_out.contains(&act))).cloned().collect()
 }
 
 /// The most asks one party keeps making of another on one agreement:
@@ -1007,6 +1099,53 @@ pub async fn agreement_ask_name(key: String, whom: String, name: String, state: 
     kept.signed.push(record);
     keep(&state, &kept).await?;
     Ok(row(&kept, now, Some(&me), now))
+}
+
+/// Say something about an agreement, or one clause of it, to the other
+/// parties while it is open. It is a signed record of this identity's,
+/// delivered like any other, and no part of the agreement.
+#[tauri::command]
+pub async fn agreement_comment(key: String, on: u32, text: String, state: State<'_, Arc<AppState>>) -> Result<Row, String> {
+    let me = me(&state).ok_or("Unlock your Vault first.")?;
+    let Some((mut kept, _, _)) = find(&state, &key).await? else { return Err("This agreement is no longer here.".into()) };
+    let now = now_ms();
+    let record = comment_record(&kept, &me, on, &text, now, &|message| crate::device_registry::sign_as_device(message), crate::certificate::held(&state))?;
+    kept.signed.push(record);
+    keep(&state, &kept).await?;
+    Ok(row(&kept, now, Some(&me), now))
+}
+
+/// The record of a comment by `me` on clause `on`, or why it cannot be
+/// made: the agreement is not open, `me` is not a party, there is no such
+/// clause, or the words cannot be shown.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn comment_record(kept: &Kept, me: &str, on: u32, text: &str, now: u64, sign: &dyn Fn(&[u8]) -> Option<([u8; 32], Vec<u8>)>, certificate: Option<flowsta_certificates::DeviceCertificate>) -> Result<Value, String> {
+    if kept.draft {
+        return Err("A draft is sent before anything else can be done with it.".into());
+    }
+    if kept.request {
+        return Err("Accept this request before commenting on it.".into());
+    }
+    let agreement = format::check(&kept.document).map_err(|_| "This agreement no longer passes the check.".to_string())?;
+    let records = checked(&agreement, &kept.signed);
+    let standing = format::standing(&agreement, &records, now, &no_team_rule);
+    if !matches!(standing.state, format::State::Waiting | format::State::PartlySigned) {
+        return Err("This agreement is no longer open, so it takes no more comments.".into());
+    }
+    if !standing.parties.iter().any(|(party, _)| matches!(party, format::Party::Person(did) if did == me)) {
+        return Err("Only the people agreeing can comment on it.".into());
+    }
+    let text: String = text.chars().filter(|c| !c.is_control()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return Err("Type what you want to say.".into());
+    }
+    if text.chars().count() > format::MAX_COMMENT {
+        return Err(format!("A comment is {} characters at most.", format::MAX_COMMENT));
+    }
+    if records.iter().filter(|c| c.signed.act == format::Act::Comment && c.signed.signer == me).count() >= COMMENTS_PER_PERSON {
+        return Err("You have commented many times on this one. Suggest a change, or talk it through.".into());
+    }
+    sign_as(&agreement, format::Signed { act: format::Act::Comment, party: me.to_string(), signer: me.to_string(), at: now, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: Some(format::Comment { on, text }), device_key: None, certificate: None, signature: Vec::new() }, sign, certificate)
 }
 
 /// The record that asks `whom` to sign with `name`, or why it cannot be
@@ -1035,7 +1174,7 @@ pub(crate) fn ask_name_record(kept: &Kept, me: &str, whom: &str, name: &str, now
     if asked_before >= ASKS_PER_PERSON {
         return Err("You have asked them a few times already. Talk to them about the name.".into());
     }
-    sign_as(&agreement, format::Signed { act: format::Act::AskName, party: me.to_string(), signer: me.to_string(), at: now, username, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: Some(format::Ask { whom: whom.to_string(), name }), device_key: None, certificate: None, signature: Vec::new() }, sign, certificate)
+    sign_as(&agreement, format::Signed { act: format::Act::AskName, party: me.to_string(), signer: me.to_string(), at: now, username, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: Some(format::Ask { whom: whom.to_string(), name }), comment: None, device_key: None, certificate: None, signature: Vec::new() }, sign, certificate)
 }
 
 /// Ties the versions of an agreement together. A version that a newer one
@@ -1107,6 +1246,9 @@ pub(crate) fn name_parties(rows: &mut [Row], found: &std::collections::HashMap<S
         let names: Vec<(String, Option<String>)> = row.parties.iter().map(|party| (party.who.clone(), party.name.clone())).collect();
         for ask in row.parties.iter_mut().flat_map(|party| party.asked.iter_mut()) {
             ask.by_name = names.iter().find(|(who, _)| *who == ask.by).and_then(|(_, name)| name.clone());
+        }
+        for said in row.comments.iter_mut() {
+            said.by_name = names.iter().find(|(who, _)| *who == said.by).and_then(|(_, name)| name.clone());
         }
     }
 }
@@ -1473,7 +1615,7 @@ pub(crate) fn signature_records(kept: &Kept, me: &str, now: u64) -> Vec<Signatur
     checked(&agreement, &kept.signed)
         .iter()
         // An ask for a name is no signature a person looks for in a list.
-        .filter(|record| record.signed.signer == me && record.signed.act != format::Act::AskName)
+        .filter(|record| record.signed.signer == me && !matches!(record.signed.act, format::Act::AskName | format::Act::Comment))
         .map(|record| SignatureRecord {
             kind: "agreement",
             thing_id: kept.key.clone(),
@@ -1665,10 +1807,9 @@ pub async fn agreement_bring_in(text: String, state: State<'_, Arc<AppState>>) -
     let kept = match find(&state, &kept.key).await? {
         Some((held, _, _)) if !kept.draft => {
             let mut signed = held.signed.clone();
-            for record in &kept.signed {
-                if !signed.contains(record) {
-                    signed.push(record.clone());
-                }
+            match format::check(&held.document) {
+                Ok(agreement) => take_in(&agreement, &mut signed, &kept.signed, now_ms()),
+                Err(_) => return Err("The agreement held here no longer passes the check.".into()),
             }
             Kept { signed, ..held }
         }
@@ -1850,7 +1991,7 @@ mod tests {
     fn sign(seed: &[u8; 32], act: format::Act, at: u64) -> Value {
         let hash = format::check(&document()).unwrap().hash;
         let signer = did(seed);
-        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }
@@ -1940,7 +2081,7 @@ mod tests {
         let (me, dana) = (did(&ME), did(&DANA));
         let hash = format::check(&document()).unwrap().hash;
         let signed = {
-            let mut signed = format::Signed { act: format::Act::Sign, party: dana.clone(), signer: dana.clone(), at: NOW - 500, username: Some("dana".into()), stated_name: Some("Dana Reyes".into()), note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
+            let mut signed = format::Signed { act: format::Act::Sign, party: dana.clone(), signer: dana.clone(), at: NOW - 500, username: Some("dana".into()), stated_name: Some("Dana Reyes".into()), note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
             signed.signature = SigningKey::from_bytes(&DANA).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
             signed.to_value()
         };
@@ -2035,6 +2176,62 @@ mod tests {
     }
 
     #[test]
+    fn a_party_comments_on_a_clause_while_it_is_open() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        let by = |seed: &'static [u8; 32]| move |message: &[u8]| { let key = SigningKey::from_bytes(seed); Some((key.verifying_key().to_bytes(), key.sign(message).to_bytes().to_vec())) };
+        let mut held = kept(vec![sign(&ME, format::Act::Made, NOW - 1000)]);
+        assert!(row(&held, 5, Some(&me), NOW).can_comment);
+        assert!(row(&held, 5, Some(&dana), NOW).can_comment);
+        assert!(!row(&held, 5, Some(&did(&[9; 32])), NOW).can_comment);
+        let said = comment_record(&held, &me, 1, "  Can this\u{7} be   30 days? ", NOW, &by(&ME), None).expect("I may comment");
+        assert_eq!(said["comment"], json!({ "on": 1, "text": "Can this be 30 days?" }));
+        held.signed.push(said);
+        held.signed.push(comment_record(&held, &dana, 0, "Yes.", NOW + 10, &by(&DANA), None).expect("so may she"));
+
+        // Both see both, each knowing which is theirs.
+        let looked_up: std::collections::HashMap<String, String> = [(me.clone(), "Me (@me)".to_string())].into_iter().collect();
+        let mut rows = vec![row(&held, 5, Some(&dana), NOW + 20)];
+        name_parties(&mut rows, &looked_up);
+        assert_eq!(rows[0].comments, [
+            CommentOut { by: me.clone(), by_name: Some("Me (@me)".into()), by_me: false, on: 1, text: "Can this be 30 days?".into(), at: NOW },
+            CommentOut { by: dana.clone(), by_name: None, by_me: true, on: 0, text: "Yes.".into(), at: NOW + 10 },
+        ]);
+        // Mine is mine to deliver, and no signature in the lists or in a proof.
+        assert_eq!(own_records(&held, &me), 2);
+        assert!(signature_records(&held, &me, NOW).iter().all(|record| record.act != "comment"));
+
+        // Taken in from another Vault: a person's comments up to a count, and none once it is signed by everyone.
+        let agreement = format::check(&document()).unwrap();
+        let flood: Vec<Value> = (0..COMMENTS_KEPT + 10).map(|n| comment_record(&Kept { signed: vec![held.signed[0].clone()], ..held.clone() }, &dana, 0, &format!("More {n}"), NOW + 100 + n as u64, &by(&DANA), None).unwrap()).collect();
+        let mut taken = held.signed.clone();
+        take_in(&agreement, &mut taken, &flood, NOW + 500);
+        assert_eq!(taken.iter().filter(|record| record["act"] == "comment" && record["signer"] == json!(dana)).count(), COMMENTS_KEPT);
+        let mut closed = vec![held.signed[0].clone(), sign(&ME, format::Act::Sign, NOW), sign(&DANA, format::Act::Sign, NOW + 1)];
+        let before = closed.len();
+        take_in(&agreement, &mut closed, &flood[..1], NOW + 500);
+        assert_eq!(closed.len(), before, "nothing is said under a clause once it is signed");
+        assert_eq!(for_a_proof(&held.signed).len(), 1);
+        // Where the agreement stands is as it was.
+        assert_eq!(row(&held, 5, Some(&me), NOW).state, row(&kept(vec![sign(&ME, format::Act::Made, NOW - 1000)]), 5, Some(&me), NOW).state);
+
+        // Not someone outside it, not empty, not too long, not a clause there is none of, not unseen words, not a draft or a request.
+        assert!(comment_record(&held, &did(&[9; 32]), 1, "Hello", NOW, &by(&ME), None).is_err());
+        assert!(comment_record(&held, &me, 1, " \u{7} ", NOW, &by(&ME), None).is_err());
+        assert!(comment_record(&held, &me, 1, &"x".repeat(format::MAX_COMMENT + 1), NOW, &by(&ME), None).is_err());
+        assert!(comment_record(&held, &me, 99, "Hello", NOW, &by(&ME), None).is_err());
+        assert!(comment_record(&held, &me, 1, "a\u{200b}b", NOW, &by(&ME), None).is_err());
+        assert!(comment_record(&Kept { request: true, ..held.clone() }, &me, 1, "Hello", NOW, &by(&ME), None).is_err());
+        assert!(comment_record(&Kept { draft: true, ..held.clone() }, &me, 1, "Hello", NOW, &by(&ME), None).is_err());
+        // Many times, then no more; and no more of one writer's are shown than that.
+        let mut many = held.clone();
+        for n in 1..COMMENTS_PER_PERSON {
+            many.signed.push(comment_record(&many, &me, 0, &format!("Again {n}"), NOW + n as u64, &by(&ME), None).expect("still allowed"));
+        }
+        assert!(comment_record(&many, &me, 0, "Once more", NOW + 99, &by(&ME), None).unwrap_err().contains("many times"));
+        assert_eq!(row(&many, 5, Some(&me), NOW + 100).comments.iter().filter(|said| said.by_me).count(), COMMENTS_PER_PERSON);
+    }
+
+    #[test]
     fn a_party_asks_another_to_sign_with_a_name_until_they_sign() {
         let (me, dana) = (did(&ME), did(&DANA));
         let by = |seed: &'static [u8; 32]| move |message: &[u8]| { let key = SigningKey::from_bytes(seed); Some((key.verifying_key().to_bytes(), key.sign(message).to_bytes().to_vec())) };
@@ -2075,7 +2272,7 @@ mod tests {
 
         // Once she has signed, with the name she chose, the ask is gone and she cannot be asked.
         let hash = format::check(&document()).unwrap().hash;
-        let mut hers = format::Signed { act: format::Act::Sign, party: dana.clone(), signer: dana.clone(), at: NOW + 500, username: None, stated_name: Some("Dana K.".into()), note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
+        let mut hers = format::Signed { act: format::Act::Sign, party: dana.clone(), signer: dana.clone(), at: NOW + 500, username: None, stated_name: Some("Dana K.".into()), note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
         hers.signature = SigningKey::from_bytes(&DANA).sign(hers.statement(&hash).as_bytes()).to_bytes().to_vec();
         held.signed.push(hers.to_value());
         let after = row(&held, 5, Some(&me), NOW + 1000);
@@ -2089,7 +2286,7 @@ mod tests {
         let (me, dana) = (did(&ME), did(&DANA));
         let named = |name: &str| {
             let hash = format::check(&document()).unwrap().hash;
-            let mut signed = format::Signed { act: format::Act::Sign, party: dana.clone(), signer: dana.clone(), at: NOW - 500, username: Some(name.into()), stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
+            let mut signed = format::Signed { act: format::Act::Sign, party: dana.clone(), signer: dana.clone(), at: NOW - 500, username: Some(name.into()), stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
             signed.signature = SigningKey::from_bytes(&DANA).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
             signed.to_value()
         };
@@ -2119,7 +2316,7 @@ mod tests {
         assert_eq!(others(&agreement, &me), [dana.clone()]);
         assert_eq!(reached(&agreement, &me), [dana.clone(), witness.clone()]);
 
-        let mut made = format::Signed { act: format::Act::Made, party: me.clone(), signer: me.clone(), at: NOW - 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
+        let mut made = format::Signed { act: format::Act::Made, party: me.clone(), signer: me.clone(), at: NOW - 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
         made.signature = SigningKey::from_bytes(&ME).sign(made.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
         let text = format::write_file(&doc, &[made.to_value()]);
         // The witness's Vault keeps it; nothing waits for them.
@@ -2158,7 +2355,7 @@ mod tests {
         let hash = format::check(&doc).unwrap().hash;
         let rec = |seed: &[u8; 32], act: format::Act, at: u64| {
             let signer = did(seed);
-            let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
+            let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
             signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
             signed.to_value()
         };
@@ -2398,7 +2595,7 @@ mod tests {
     fn sign_on(document: &Value, seed: &[u8; 32], act: format::Act, at: u64) -> Value {
         let hash = format::check(document).unwrap().hash;
         let signer = did(seed);
-        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }

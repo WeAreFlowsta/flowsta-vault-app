@@ -6,10 +6,12 @@
 import { component$ } from "@builder.io/qwik";
 import type {
   ClauseLine,
+  Comment,
   Section,
   TableRow,
   TermShown,
 } from "~/lib/agreements";
+import { commentBy } from "~/lib/agreements";
 import { unseen } from "~/lib/versions";
 
 const INDENT = { 1: "", 2: "pl-6", 3: "pl-12" } as const;
@@ -77,6 +79,32 @@ export const LineWords = component$<{
   );
 });
 
+/**
+ * What the parties said about one clause, or about the agreement as a
+ * whole. Set apart from the clauses: these are a person's words, and no
+ * part of what anyone signs.
+ */
+export const Comments = component$<{ said: Comment[] }>(({ said }) =>
+  said.length === 0 ? null : (
+    <div
+      class="flex flex-col gap-1.5 border-l-2 border-line pl-3"
+      data-testid="agreement-comments"
+    >
+      {said.map((one, i) => (
+        <p
+          key={i}
+          dir="auto"
+          class="min-w-0 break-words text-[14px] text-fg-2"
+          data-testid="agreement-comment-line"
+        >
+          <span class="font-bold">Comment from {commentBy(one)}:</span>{" "}
+          {one.text}
+        </p>
+      ))}
+    </div>
+  ),
+);
+
 /** What each defined term means, for showing where it is used. */
 export function meaningsOf(
   terms: TermShown[] | undefined,
@@ -108,7 +136,9 @@ export const ClauseList = component$<{
   terms?: TermShown[];
   /** Says under each clause whether it is a rule or the author's words. */
   tagged?: boolean;
-}>(({ sections, terms, tagged }) => {
+  /** What the parties said, shown under the clause each is about. */
+  comments?: Comment[];
+}>(({ sections, terms, tagged, comments }) => {
   const meanings = meaningsOf(terms);
   return (
     <div class="flex flex-col gap-4" data-testid="agreement-clauses">
@@ -254,6 +284,11 @@ export const ClauseList = component$<{
                 </p>
               )}
             </div>
+          )}
+          {comments && section.change !== "removed" && (
+            <Comments
+              said={comments.filter((one) => one.on === section.number)}
+            />
           )}
         </div>
       ))}

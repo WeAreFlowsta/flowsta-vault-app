@@ -60,6 +60,26 @@ export function askedLine(ask: NameAsked, toMe: boolean): string {
 
 export type Delivery = "not_sent" | "sent" | "delivered" | "not_collected" | "no_vault";
 
+/** What a party said about an open agreement. Their words, no part of it. */
+export interface Comment {
+  by: string;
+  /** Its writer as this Vault names them; null when it knows no name. */
+  by_name: string | null;
+  by_me: boolean;
+  /** The clause it is about; 0 for the agreement as a whole. */
+  on: number;
+  text: string;
+  at: number;
+}
+
+/** The most characters a comment holds. */
+export const MAX_COMMENT = 500;
+
+/** "You" or the name over a comment. */
+export function commentBy(said: Comment): string {
+  return said.by_me ? "You" : (said.by_name ?? fullDid(said.by));
+}
+
 /** Where my copy for another person is, in a few words. */
 export const DELIVERY: Record<Delivery, string> = {
   not_sent: "Not sent yet",
@@ -77,6 +97,10 @@ export interface AgreementRow {
   title: string;
   state: AgreementState;
   parties: PartyRow[];
+  /** What the parties said about it while it was open, oldest first. */
+  comments?: Comment[];
+  /** True while this identity can add a comment. */
+  can_comment?: boolean;
   waiting_for_me: boolean;
   /** From an identity this person has never dealt with. */
   request: boolean;

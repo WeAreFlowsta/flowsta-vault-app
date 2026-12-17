@@ -212,3 +212,11 @@ test("who a party signs for reads as one line", async () => {
   assert.equal(signsForWords({ ...party, signs_for: twice }), "Acme");
   assert.equal(signsForWords({ ...party, signs_for: [twice[0], { role: "the_payer", for: "Beta", as: "Agent" }] }), "Acme (client); Beta, as Agent (the payer)");
 });
+
+test("a comment is headed by who wrote it", async () => {
+  const { commentBy } = await import("./agreements");
+  const said = { by: "did:flowsta:uhCAkabc", by_name: "Acme (@acme)", by_me: false, on: 1, text: "Can this be 30 days?", at: 5 };
+  assert.equal(commentBy(said), "Acme (@acme)");
+  assert.equal(commentBy({ ...said, by_me: true }), "You");
+  assert.equal(commentBy({ ...said, by_name: null }), "did:flowsta:uhCAkabc");
+});

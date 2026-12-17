@@ -22,6 +22,7 @@ import { StateMark } from "~/components/ui/StateMark";
 import {
   DELIVERY,
   askedLine,
+  MAX_COMMENT,
   signsForWords,
   copyLine,
   type CopyCheck,
@@ -40,7 +41,7 @@ import { anyChange, changesInPlace, whatChanged } from "~/lib/versions";
 import { Promises } from "./Promises";
 import { Steps } from "./Steps";
 import { PrintSheet } from "./PrintSheet";
-import { ClauseList } from "./ClauseList";
+import { ClauseList, Comments } from "./ClauseList";
 import { ToolRow } from "~/components/teams/ToolRow";
 import { endingSentences, leavingSentences, whoText } from "~/lib/teams";
 
@@ -83,6 +84,9 @@ export const Reading = component$<{
   // Asking another person to sign with a certain name: who, and the name.
   const askingWho = useSignal<string | null>(null);
   const askingName = useSignal("");
+  const commenting = useSignal(false);
+  const commentOn = useSignal(0);
+  const commentText = useSignal("");
   const otherWays = useSignal(false);
   // The last step of making one: what few people need, shown when asked for.
   const moreSending = useSignal(false);
@@ -191,6 +195,18 @@ export const Reading = component$<{
       });
       askingWho.value = null;
       askingName.value = "";
+      return row.key;
+    }),
+  );
+  const comment = $(() =>
+    run(async () => {
+      await invoke("agreement_comment", {
+        key: row.key,
+        on: commentOn.value,
+        text: commentText.value,
+      });
+      commenting.value = false;
+      commentText.value = "";
       return row.key;
     }),
   );
@@ -829,7 +845,96 @@ export const Reading = component$<{
               }
               terms={summary.terms}
               tagged
+              comments={row.comments}
             />
+            <Comments
+              said={(row.comments ?? []).filter(
+                (one) =>
+                  one.on === 0 ||
+                  !summary.in_order!.some((s) => s.number === one.on),
+              )}
+            />
+            {row.can_comment &&
+              (commenting.value ? (
+                <div
+                  class="flex flex-col gap-2.5"
+                  data-testid="agreement-comment-open"
+                >
+                  <label class="flex flex-col gap-1.5">
+                    <span class="text-[13px] font-bold text-fg-2">
+                      What it is about
+                    </span>
+                    <select
+                      class="v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg"
+                      data-testid="agreement-comment-on"
+                      onChange$={(_, el) =>
+                        (commentOn.value = Number(el.value))
+                      }
+                    >
+                      <option value="0" selected={commentOn.value === 0}>
+                        The whole agreement
+                      </option>
+                      {summary.in_order.map((s) => (
+                        <option
+                          key={s.number}
+                          value={String(s.number)}
+                          selected={commentOn.value === s.number}
+                        >
+                          {`${s.number}. ${s.heading ?? ""}`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label class="flex flex-col gap-1.5">
+                    <span class="text-[13px] font-bold text-fg-2">
+                      Your comment
+                    </span>
+                    <textarea
+                      rows={3}
+                      maxLength={MAX_COMMENT}
+                      value={commentText.value}
+                      class="v-focus w-full rounded-[18px] border border-control-line bg-field px-[18px] py-3 text-base text-fg"
+                      data-testid="agreement-comment-field"
+                      onInput$={(_, el) => (commentText.value = el.value)}
+                    />
+                  </label>
+                  <p class="text-[13px] text-fg-2">
+                    Everyone in this agreement sees it. It is not part of what
+                    anyone signs.
+                  </p>
+                  <div class="flex flex-wrap justify-end gap-2.5">
+                    <Button
+                      kind="quiet"
+                      disabled={busy.value}
+                      onClick$={() => (commenting.value = false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      disabled={busy.value || commentText.value.trim() === ""}
+                      onClick$={comment}
+                      data-testid="agreement-comment-send"
+                    >
+                      Send
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div class="flex justify-end">
+                  <Button
+                    kind="quiet"
+                    disabled={busy.value}
+                    onClick$={() => {
+                      commentOn.value = 0;
+                      commentText.value = "";
+                      commenting.value = true;
+                    }}
+                    data-testid="agreement-comment"
+                  >
+                    Comment
+                  </Button>
+                </div>
+              ))}
           </Card>
         )}
 

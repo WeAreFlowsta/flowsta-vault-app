@@ -748,7 +748,7 @@ fn made_by_invite(held: &LockedInvite, who: &str, now: u64) -> Result<(Value, Va
     let document = with_party(&held.prepared, &held.role, who).ok_or("They are already a party, or the place is gone.")?;
     let agreement = flowsta_agreements::check(&document).map_err(|problems| problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" "))?;
     let key = ed25519_dalek::SigningKey::from_bytes(&held.seed);
-    let mut made = flowsta_agreements::Signed { act: flowsta_agreements::Act::Made, party: held.maker.clone(), signer: held.maker.clone(), at: now, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: Some(key.verifying_key().to_bytes()), certificate: Some(held.grant.clone()), signature: Vec::new() };
+    let mut made = flowsta_agreements::Signed { act: flowsta_agreements::Act::Made, party: held.maker.clone(), signer: held.maker.clone(), at: now, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: Some(key.verifying_key().to_bytes()), certificate: Some(held.grant.clone()), signature: Vec::new() };
     made.signature = key.sign(made.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     let made = made.to_value();
     flowsta_agreements::check_signed(&agreement, &made, &flowsta_certificates::NoRecords)?;
@@ -1239,7 +1239,7 @@ mod tests {
         let signed = [(1u8, flowsta_agreements::Act::Made), (1, flowsta_agreements::Act::Sign), (3, flowsta_agreements::Act::Sign)]
             .iter()
             .map(|(seed, act)| {
-                let mut record = flowsta_agreements::Signed { act: *act, party: did(*seed), signer: did(*seed), at: now - 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
+                let mut record = flowsta_agreements::Signed { act: *act, party: did(*seed), signer: did(*seed), at: now - 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
                 record.signature = ed25519_dalek::SigningKey::from_bytes(&[*seed; 32]).sign(record.statement(&team).as_bytes()).to_bytes().to_vec();
                 record.to_value()
             })
