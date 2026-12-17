@@ -182,7 +182,7 @@ test("each block reads as one sentence while the agreement is made", () => {
     sentenceOf({ kind: "changing", who: ["owner"], needed: 2, toTighten: undefined }, name),
     "A change needs 2 of the owner to sign.",
   );
-  assert.equal(sentenceOf({ kind: "witnesses", who: [""] }, name), "No witness is named yet.");
+  assert.equal(sentenceOf({ kind: "witnesses", who: [""] }, name), "No observer is named yet.");
   assert.equal(sentenceOf({ kind: "witnesses", who: [DANA] }, name), "Dana is told of every change and does not sign.");
   assert.equal(sentenceOf({ kind: "other", block: { block: "keeping_and_deleting" } }, name), "keeping and deleting, kept as written.");
 });

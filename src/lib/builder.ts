@@ -590,7 +590,7 @@ export const SECTION_NAMES: Record<Section["kind"], string> = {
   review: "A review",
   ending: "Ending it",
   changing: "Changing it",
-  witnesses: "Witnesses",
+  witnesses: "Observers",
   promise: "A promise",
   ais: "AIs named in it",
   other: "Another section",
@@ -964,7 +964,7 @@ export function sentenceOf(section: Section, name: (who: string) => string): str
     }
     case "witnesses": {
       const named = section.who.map((who) => who.trim()).filter(Boolean).map(name);
-      if (named.length === 0) return "No witness is named yet.";
+      if (named.length === 0) return "No observer is named yet.";
       return `${inWords(named, "and")} ${named.length > 1 ? "are" : "is"} told of every change and ${named.length > 1 ? "do" : "does"} not sign.`;
     }
     case "promise": {
@@ -988,7 +988,7 @@ export const BLOCKS: { kind: Exclude<Section["kind"], "other">; name: string; ab
   { kind: "dates", name: "Dates", about: "When it starts and when it ends", once: true },
   { kind: "ending", name: "Ending it", about: "Who can end it, and with how much notice", once: true },
   { kind: "changing", name: "Changing it", about: "Who must sign a change", once: true },
-  { kind: "witnesses", name: "Witnesses", about: "People told of every change, who do not sign", once: true },
+  { kind: "witnesses", name: "Observers", about: "People told of every change, who do not sign", once: true },
   { kind: "review", name: "A review", about: "A reminder to look at it again", once: true },
   { kind: "ais", name: "An AI", about: "An AI that may act under it, and who answers for it", once: true },
   { kind: "words", name: "Words", about: "Anything in your own words", once: false },
@@ -1096,7 +1096,7 @@ export function emptyOnes(draft: Draft): string[] {
         if (!s.who.map(roleName).some((r) => roles.includes(r))) lines.push(`${SECTION_NAMES.changing}: pick who must sign a change.`);
         break;
       case "witnesses":
-        if (!s.who.some((w) => w.trim())) lines.push(`${SECTION_NAMES.witnesses}: name a witness.`);
+        if (!s.who.some((w) => w.trim())) lines.push(`${SECTION_NAMES.witnesses}: name an observer.`);
         break;
       case "promise":
         if (!s.what.trim()) lines.push(`${SECTION_NAMES.promise}: say what is to be done.`);

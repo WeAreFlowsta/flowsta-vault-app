@@ -315,7 +315,7 @@ export const Builder = component$<{
           return false;
         }
       }
-      // A witness or an AI typed as a username becomes the identity it names.
+      // An observer or an AI typed as a username becomes the identity it names.
       const identityOf = async (value: string): Promise<string | null> => {
         const typedIn = value.trim();
         if (!typedIn || typedIn.startsWith("did:flowsta:")) return typedIn;
@@ -1525,7 +1525,7 @@ const SectionFields = component$<{
               <div key={i} class="flex flex-wrap items-end gap-2.5">
                 <div class="min-w-0 flex-1">
                   <Field
-                    label="A witness: username or identity"
+                    label="An observer: username or identity"
                     value={who.startsWith("did:flowsta:") ? fullDid(who) : who}
                     onInput$={(v) => (section.who[i] = v)}
                     data-testid="builder-witness-who"
@@ -1545,7 +1545,7 @@ const SectionFields = component$<{
                 onClick$={() => section.who.push("")}
                 data-testid="builder-witness-add"
               >
-                Add a witness
+                Add an observer
               </Button>
             </div>
           </>
