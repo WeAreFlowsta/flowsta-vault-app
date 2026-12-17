@@ -1207,23 +1207,14 @@ const SectionFields = component$<{
                   class="flex flex-col gap-1.5"
                   data-testid="builder-definition"
                 >
-                  <div class="flex flex-wrap items-end gap-2.5">
-                    <div class="w-full sm:w-48">
+                  <div class="flex items-end justify-between gap-2.5">
+                    <div class="min-w-0 flex-1 sm:max-w-xs">
                       <Field
                         label="Word or phrase"
                         value={row.term}
                         placeholder="Fee"
                         onInput$={(v) => (row.term = v)}
                         data-testid="builder-definition-term"
-                      />
-                    </div>
-                    <div class="min-w-0 flex-1">
-                      <Field
-                        label="What it means"
-                        value={row.means}
-                        placeholder="the amount the client pays the designer"
-                        onInput$={(v) => (row.means = v)}
-                        data-testid="builder-definition-means"
                       />
                     </div>
                     <Button
@@ -1236,6 +1227,13 @@ const SectionFields = component$<{
                       Remove
                     </Button>
                   </div>
+                  <Field
+                    label="What it means"
+                    value={row.means}
+                    placeholder="the amount the client pays the designer"
+                    onInput$={(v) => (row.means = v)}
+                    data-testid="builder-definition-means"
+                  />
                   {rowProblems[n] && (
                     <span
                       class="text-[13px] text-warn"
