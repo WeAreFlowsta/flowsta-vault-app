@@ -6447,10 +6447,17 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
                 Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
             }
         }
+        "team-templates" => out(Ok::<serde_json::Value, String>(to(&crate::team_rules::templates_out(&crate::agreements::me(&app).unwrap_or_default())))),
+        "team-rules" => out(crate::team_home::rules_of(&app, &text("team")).await.map(|rules| to(&rules))),
+        "team-rule-preview" | "team-rule-change" => match serde_json::from_value::<Vec<crate::team_rules::RuleEdit>>(body.get("edits").cloned().unwrap_or(serde_json::Value::Null)) {
+            Ok(edits) if text("do") == "team-rule-preview" => out(crate::team_home::rule_preview(&app, &text("team"), &text("version"), &edits).await.map(|changed| to(&changed))),
+            Ok(edits) => out(crate::team_home::rule_change(&app, &text("team"), &text("version"), &edits).await.map(|placed| json!({ "placed": placed }))),
+            Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
+        },
         "team-new" => {
             let people: Vec<String> = body.get("people").and_then(|v| v.as_array()).map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
             match body.get("setup").filter(|v| !v.is_null()).map(|v| serde_json::from_value::<crate::team_home::Setup>(v.clone())).transpose() {
-                Ok(setup) => out(crate::team_home::start(&app, &text("title"), &people, setup).await.map(|key| json!({ "key": key }))),
+                Ok(setup) => out(crate::team_home::start(&app, &text("title"), &people, setup, body.get("template").and_then(|t| t.as_str())).await.map(|key| json!({ "key": key }))),
                 Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
             }
         }

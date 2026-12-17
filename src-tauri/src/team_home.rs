@@ -1979,8 +1979,10 @@ pub(crate) async fn sign_change(state: &Arc<AppState>, team: &str, proposal: &st
         return Err("The team's agreement changed since this was proposed. It has to be proposed again.".into());
     }
     // A new version of the agreement is signed only when what it changes can be shown.
-    if matches!(&found.act, teams::Act::ChangeAgreement { document } if read_document(document).is_none()) {
-        return Err("This new version of the team's agreement was written another way, so Flowsta Vault cannot show what it changes and does not sign it.".into());
+    if let teams::Act::ChangeAgreement { document } = &found.act {
+        if current_agreement(&pieces, &record).is_none_or(|stands| shown_change(&stands, Some(&record.state), document).unreadable) {
+            return Err("This new version of the team's agreement was written another way, so Flowsta Vault cannot show what it changes and does not sign it.".into());
+        }
     }
     let now = crate::agreements::now_ms().max(found.at);
     if found.open_until.is_some_and(|until| now > until) {
@@ -3636,7 +3638,25 @@ fn stands_sentences(current: &Value, state: Option<&teams::State>) -> (Vec<Strin
 /// What `proposed`, a new version of the agreement, changes: for whoever
 /// is about to sign it, and for the history.
 pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, proposed: &Value) -> ChangedOut {
-    let Some(next) = read_document(proposed) else { return ChangedOut { unreadable: true, ..Default::default() } };
+    let Some(next) = read_document(proposed) else {
+        // Not written by the setup screen: it is shown when its words
+        // are exactly what its rules say, sentence by sentence from the
+        // rules themselves. Any other is not shown and not signed.
+        let Some(new) = crate::team_rules::says_what_it_states(proposed).filter(|_| crate::team_rules::keeps_the_rest(current, proposed)) else { return ChangedOut { unreadable: true, ..Default::default() } };
+        let old = state.map(|state| state.rules.clone()).or_else(|| teams::rules(current).ok().map(|(rules, _)| rules));
+        let Some(old) = old else { return ChangedOut { unreadable: true, ..Default::default() } };
+        let changed = crate::team_rules::changes(&old, &new);
+        let named = |rules: &teams::Rules| match &rules.if_someone_cannot_act {
+            teams::IfSomeoneCannotAct::Named { who, .. } => Some(who.clone()),
+            _ => None,
+        };
+        let takes_over = named(&new).filter(|who| Some(who) != named(&old).as_ref());
+        // Rules that differ where no sentence does are not shown as no change.
+        if changed.is_empty() && takes_over.is_none() && !crate::team_rules::same_rules(&old, &new) {
+            return ChangedOut { unreadable: true, ..Default::default() };
+        }
+        return ChangedOut { now: changed.iter().filter_map(|change| change.now.clone()).collect(), before: changed.iter().filter_map(|change| change.before.clone()).collect(), takes_over, unreadable: false };
+    };
     let (old, named) = stands_sentences(current, state);
     let new = sentences_of(proposed["blocks"].as_array().map(Vec::as_slice).unwrap_or_default());
     ChangedOut {
@@ -4489,6 +4509,62 @@ pub(crate) async fn team_change_agreement(team: String, setup: Setup, keep: Vec<
     change_agreement(state.inner(), &team, &setup, &keep).await
 }
 
+/// How a team works, sentence by sentence, made from its rules; and
+/// whether this identity may change them.
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct RulesOut {
+    pub sentences: Vec<crate::team_rules::Sentence>,
+    pub i_may_change: bool,
+    /// The agreement these are the rules of. A change names it, so that
+    /// what was looked at is what is changed.
+    pub version: String,
+}
+
+pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesOut, String> {
+    let (me, _, _, _, record) = open_team(state, team).await?;
+    Ok(RulesOut { sentences: crate::team_rules::sentences(&record.state.rules), i_may_change: !record.state.ended && record.state.may_change(&me), version: record.state.rules.hash.clone() })
+}
+
+/// The next version of the team's agreement with these rules changed,
+/// and what changes, in sentences.
+async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits: &[crate::team_rules::RuleEdit]) -> Result<(Value, Vec<crate::team_rules::RuleChange>), String> {
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
+    if record.state.ended || !record.state.may_change(&me) {
+        return Err("Only those who run the team change its agreement.".into());
+    }
+    if record.state.rules.hash != version {
+        return Err("The team's agreement changed while this was open. Look at it again before changing it.".into());
+    }
+    let current = current_agreement(&pieces, &record).ok_or("The team's agreement is not here yet.")?;
+    crate::team_rules::next_version(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))
+}
+
+/// What changing these rules would change, before anything is signed.
+pub(crate) async fn rule_preview(state: &Arc<AppState>, team: &str, version: &str, edits: &[crate::team_rules::RuleEdit]) -> Result<Vec<crate::team_rules::RuleChange>, String> {
+    rule_change_of(state, team, version, edits).await.map(|(_, changed)| changed)
+}
+
+/// Proposes the new version and signs it. Gives whether it is in force already.
+pub(crate) async fn rule_change(state: &Arc<AppState>, team: &str, version: &str, edits: &[crate::team_rules::RuleEdit]) -> Result<bool, String> {
+    let (document, _) = rule_change_of(state, team, version, edits).await?;
+    propose(state, team, json!({ "act": "change_agreement", "document": document }), None).await.map(|(_, placed)| placed)
+}
+
+#[tauri::command]
+pub(crate) async fn team_rules(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<RulesOut, String> {
+    rules_of(state.inner(), &team).await
+}
+
+#[tauri::command]
+pub(crate) async fn team_rule_preview(team: String, version: String, edits: Vec<crate::team_rules::RuleEdit>, state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<crate::team_rules::RuleChange>, String> {
+    rule_preview(state.inner(), &team, &version, &edits).await
+}
+
+#[tauri::command]
+pub(crate) async fn team_rule_change(team: String, version: String, edits: Vec<crate::team_rules::RuleEdit>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    rule_change(state.inner(), &team, &version, &edits).await
+}
+
 pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String], setup: &Setup) -> Result<Value, String> {
     let title = title.trim();
     if title.is_empty() {
@@ -4527,17 +4603,45 @@ pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String], setup: &S
     Ok(document)
 }
 
-/// Starts a team: its founding agreement is made, signed by this identity
-/// and sent to the others. The team exists once each of them has signed.
-/// Gives the agreement's key.
+/// Starts a team: its founding agreement is made and signed by this
+/// identity. Started from a template it has its maker alone, exists at
+/// once, and people are invited afterward. Started with other people
+/// named, it is sent to them and exists once each has signed. Gives the
+/// agreement's key.
 #[tauri::command]
-pub(crate) async fn team_new(title: String, people: Vec<String>, setup: Option<Setup>, state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
-    start(state.inner(), &title, &people, setup).await
+pub(crate) async fn team_new(title: String, people: Vec<String>, setup: Option<Setup>, template: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
+    start(state.inner(), &title, &people, setup, template.as_deref()).await
 }
 
-pub(crate) async fn start(state: &Arc<AppState>, title: &str, people: &[String], setup: Option<Setup>) -> Result<String, String> {
+/// What a team can start from, each with the sentences it fills in.
+#[tauri::command]
+pub(crate) async fn team_templates(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<crate::team_rules::TemplateOut>, String> {
+    let me = crate::agreements::me(state.inner()).ok_or("Unlock your Vault first.")?;
+    Ok(crate::team_rules::templates_out(&me))
+}
+
+/// The founding agreement of a team started from a template, by its
+/// maker alone.
+pub(crate) fn template_draft(title: &str, me: &str, template: &str) -> Result<Value, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("Give the team a name.".into());
+    }
+    if title.chars().count() > flowsta_agreements::MAX_TITLE {
+        return Err(format!("A team's name is {} characters at most.", flowsta_agreements::MAX_TITLE));
+    }
+    let template = crate::team_rules::templates().into_iter().find(|one| one.id == template).ok_or("That is not a template a team can start from.")?;
+    crate::team_rules::from_template(&template, title, me).map(|(document, _)| document)
+}
+
+pub(crate) async fn start(state: &Arc<AppState>, title: &str, people: &[String], setup: Option<Setup>, template: Option<&str>) -> Result<String, String> {
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
-    let draft = crate::agreements::keep_draft(state, new_team_draft(title, &me, people, &setup.unwrap_or_else(Setup::equals))?).await?;
+    let document = match template {
+        Some(_) if !people.is_empty() => return Err("A team started from a template starts with you. Invite the others once it exists.".into()),
+        Some(template) => template_draft(title, &me, template)?,
+        None => new_team_draft(title, &me, people, &setup.unwrap_or_else(Setup::equals))?,
+    };
+    let draft = crate::agreements::keep_draft(state, document).await?;
     match crate::agreements::make_final(state, &draft, true, None).await? {
         Ok(key) => Ok(key),
         Err(problems) => Err(format!("{} The team's agreement is kept as a draft in Agreements.", problems.iter().map(|problem| problem.says.as_str()).collect::<Vec<_>>().join(" "))),

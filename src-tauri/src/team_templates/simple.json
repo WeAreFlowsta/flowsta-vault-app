@@ -1,0 +1,18 @@
+{
+  "id": "simple",
+  "name": "Start simple",
+  "line": "You decide for now. Invite people and change anything later.",
+  "founder_role": "organizer",
+  "roles": {
+    "roles": {
+      "organizer": ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute"],
+      "member": ["read", "contribute"]
+    }
+  },
+  "who_may": {
+    "needed": { "add_member": 1, "remove_member": 1, "give_role": 1, "change_agreement": "all", "end_team": "all", "sign": 1, "tighten": "all" },
+    "if_someone_cannot_act": "nobody_yet",
+    "pause": { "ais": "every_person" }
+  },
+  "keeping": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" }
+}

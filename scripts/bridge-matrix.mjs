@@ -9894,27 +9894,26 @@ async function runSoloLeg() {
       await new Promise((r) => setTimeout(r, every));
     }
   };
-  // What the New team screen sends: a name, nobody else, the filled-in answers.
-  const setup = {
-    kind: "owner",
-    is_a: null,
-    owners: [],
-    owner_name: null,
-    member_name: null,
-    remove: "any_owner",
-    added: "team_keeps_and_copy",
-    successor: null,
-    after_days: 30,
-    pause: "every_person",
-    decide: "all",
-    everyone_signs: false,
-    later: [],
-  };
+  // What the New team screen offers: the plain start first, then templates,
+  // each with the sentences it fills in.
+  const offered = (await ag(a, { do: "team-templates" })).data || [];
+  record(
+    "the templates are offered with their sentences, the plain start first, and none says owner",
+    offered.length >= 2 &&
+      offered[0]?.id === "simple" &&
+      offered[0]?.name === "Start simple" &&
+      offered.every(
+        (t) =>
+          t.sentences?.length >= 10 &&
+          !t.sentences.some((s) => /owner/i.test(s.says)),
+      ),
+    short(offered.map((t) => [t.id, t.name, t.sentences?.length])),
+  );
   const noName = await ag(a, {
     do: "team-new",
     title: "  ",
     people: [],
-    setup,
+    template: "simple",
   });
   record(
     "a team with no name is refused, in words",
@@ -9925,7 +9924,7 @@ async function runSoloLeg() {
     do: "team-new",
     title: "Started alone",
     people: [],
-    setup,
+    template: "simple",
   });
   const team = started.data?.key;
   record(
@@ -10011,12 +10010,88 @@ async function runSoloLeg() {
     backB.ok && !backB.got?.i_may?.includes("change_agreement"),
     `${backB.secs} s ${short(backB.got || (await teamOn(b)))}`,
   );
-  // With someone else in the team, A can name who takes over.
-  const answers = await ag(a, { do: "team-change-open", team });
+  // How the team works is read as sentences made from its rules.
+  const rulesA = (await ag(a, { do: "team-rules", team })).data;
+  const says = (rules, id) =>
+    (rules?.sentences || []).find((s) => s.id === id)?.says || "";
   record(
-    "the Change screen opens on it for A, and B can now be named to take over",
-    answers.ok && (answers.data?.successors || []).includes(B.did),
-    `${answers.why} ${short(answers.data)}`,
+    "A reads how the team works in sentences, may change them, and nobody takes over yet",
+    rulesA?.i_may_change === true &&
+      /Nobody takes over yet/.test(says(rulesA, "cannot_act")) &&
+      /organizer run the team/.test(says(rulesA, "run")),
+    short(rulesA),
+  );
+  const rulesB = (await ag(b, { do: "team-rules", team })).data;
+  record(
+    "B reads the same sentences and may not change them",
+    rulesB?.i_may_change === false &&
+      says(rulesB, "cannot_act") === says(rulesA, "cannot_act"),
+    short(rulesB),
+  );
+  const refusedB = await ag(b, {
+    do: "team-rule-change",
+    team,
+    version: rulesB?.version,
+    edits: [{ rule: "keeping.added", value: "team_keeps" }],
+  });
+  record(
+    "B's change of a rule is refused, in words",
+    !refusedB.ok && /Only those who run the team/.test(refusedB.why),
+    refusedB.why,
+  );
+  // With someone else in the team, A names who takes over: one sentence pressed.
+  const edits = [
+    { rule: "cannot_act", value: { named: B.did, after_days: 30 } },
+  ];
+  const version = rulesA?.version;
+  const preview = await ag(a, {
+    do: "team-rule-preview",
+    team,
+    version,
+    edits,
+  });
+  record(
+    "before anything is signed, A is shown the one sentence that changes",
+    preview.ok &&
+      preview.data?.length === 1 &&
+      preview.data[0].id === "cannot_act" &&
+      /Nobody takes over yet/.test(preview.data[0].before) &&
+      /takes over after 30 days/.test(preview.data[0].now),
+    `${preview.why} ${short(preview.data)}`,
+  );
+  const changed = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version,
+    edits,
+  });
+  record("A changes it", changed.ok, `${changed.why} ${short(changed.data)}`);
+  const named = await until(async () => {
+    const [ra, rb] = [
+      (await ag(a, { do: "team-rules", team })).data,
+      (await ag(b, { do: "team-rules", team })).data,
+    ];
+    return /takes over after 30 days/.test(says(ra, "cannot_act")) &&
+      /takes over after 30 days/.test(says(rb, "cannot_act"))
+      ? ra
+      : null;
+  }, 600);
+  record(
+    "the new version is in force in both Vaults: someone is named to take over",
+    named.ok,
+    `${named.secs} s ${short((await ag(b, { do: "team-rules", team })).data)}`,
+  );
+  // A change made against the version that was replaced is refused.
+  const stale = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version,
+    edits: [{ rule: "keeping.added", value: "team_keeps" }],
+  });
+  record(
+    "a change made against the version before is refused, in words",
+    !stale.ok && /changed while this was open/.test(stale.why),
+    stale.why,
   );
 }
 

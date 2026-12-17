@@ -14,6 +14,7 @@ mod email_invites;
 mod pause_asks;
 mod team_keeper;
 mod team_home;
+mod team_rules;
 mod team_secrets;
 mod seals;
 mod node_time;
@@ -646,6 +647,10 @@ pub fn run() {
             agreements::people_known,
             team_home::teams_list,
             team_home::team_new,
+            team_home::team_templates,
+            team_home::team_rules,
+            team_home::team_rule_preview,
+            team_home::team_rule_change,
             team_home::team_invite,
             team_home::team_member_change,
             team_home::team_replace,
