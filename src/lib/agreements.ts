@@ -305,6 +305,8 @@ export interface Detail {
   before: Json | null;
   /** That version clause by clause, to show what changed where it changed. */
   before_in_order?: Section[] | null;
+  /** The version it names as replaced was already replaced by another in force. */
+  before_passed_over?: boolean;
   /** What signing it costs me, while I can still sign it. */
   cost: Cost | null;
   /** The maker: the username they gave, or their short identity. */

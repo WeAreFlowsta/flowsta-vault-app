@@ -1169,6 +1169,10 @@ pub struct Detail {
     /// That version clause by clause, as the summary of this one is, so
     /// the page can show what changed where it changed.
     pub before_in_order: Option<Value>,
+    /// True when the version this one names as the one it replaces has
+    /// already been replaced by another that came into force: what
+    /// changed is then shown against a version that no longer stands.
+    pub before_passed_over: bool,
     /// What signing it costs this person, while they can still sign it.
     pub cost: Option<crate::allowance::Cost>,
     /// The maker as the page names them: the username they gave when they
@@ -1391,6 +1395,14 @@ pub async fn agreement_seal_now(key: String, state: State<'_, Arc<AppState>>) ->
     Ok(crate::seals::seal_of(&state, &key).await)
 }
 
+/// Whether the version `key` says it replaces was already replaced by a
+/// different version that came into force. A sender picks what a new
+/// version names; the reader is told when it is not the one that stands.
+pub(crate) fn passed_over(rows: &[Row], key: &str) -> bool {
+    let Some(replaced) = rows.iter().find(|row| row.key == key).and_then(|row| row.replaces.as_ref()) else { return false };
+    rows.iter().any(|row| row.key != key && row.replaces.as_ref() == Some(replaced) && matches!(row.state, "in_force" | "ending" | "ended"))
+}
+
 #[tauri::command]
 pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Result<Option<Detail>, String> {
     let Some((kept, _, updated_at)) = find(&state, &key).await? else { return Ok(None) };
@@ -1402,6 +1414,7 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
     mark_second_uses(&mut rows, &held.iter().map(|(kept, _, _)| kept).collect::<Vec<_>>());
     link_versions(&mut rows);
     name_parties(&mut rows, &people_labels(&state));
+    let before_passed_over = passed_over(&rows, &kept.key);
     let Some(this) = rows.into_iter().find(|row| row.key == kept.key) else { return Ok(None) };
     let before = this.replaces.as_ref().and_then(|hash| held.iter().find(|(kept, _, _)| !kept.draft && kept.key == *hash)).map(|(kept, _, _)| kept.document.clone());
     let _ = updated_at;
@@ -1429,7 +1442,7 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
         }
     }
     let my_name = state.vault_config.lock().unwrap().as_ref().and_then(|c| crate::delivery::clean_shown(c.display_name.as_deref()?));
-    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now, &names), _ => check_text_named(&text, &names) }, my_name, seen: kept.seen, document: kept.document, came: kept.came, seal, before_in_order: before.as_ref().and_then(|document| format::check(document).ok()).map(|agreement| summary_json(&agreement, &names)["in_order"].clone()), before, cost, maker_name: maker }))
+    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now, &names), _ => check_text_named(&text, &names) }, my_name, seen: kept.seen, document: kept.document, came: kept.came, seal, before_passed_over, before_in_order: before.as_ref().and_then(|document| format::check(document).ok()).map(|agreement| summary_json(&agreement, &names)["in_order"].clone()), before, cost, maker_name: maker }))
 }
 
 /// One signed record this identity made on an agreement, as the Signatures
@@ -2466,6 +2479,20 @@ mod tests {
         // A request Dana has not acted on is not "dealt with".
         let unanswered = Kept { request: true, ..danas_copy };
         assert!(from_delivery(&file, &dana, &[unanswered], &[]).unwrap().0.request);
+    }
+
+    #[test]
+    fn a_version_that_names_one_already_replaced_is_known() {
+        let me = did(&ME);
+        let first = row(&kept(Vec::new()), NOW, Some(&me), NOW);
+        let hash = first.hash.clone().unwrap();
+        let next = |key: &str, state: &'static str| Row { key: key.into(), hash: Some(key.into()), replaces: Some(hash.clone()), state, ..first.clone() };
+        // The second version came into force; a third names the first again.
+        assert!(passed_over(&[first.clone(), next("two", "in_force"), next("three", "waiting")], "three"));
+        assert!(!passed_over(&[first.clone(), next("two", "in_force"), next("three", "waiting")], "two"));
+        // Two suggestions for the same version, neither in force: neither is passed over.
+        assert!(!passed_over(&[first.clone(), next("two", "waiting"), next("three", "waiting")], "three"));
+        assert!(!passed_over(&[first.clone()], &first.key));
     }
 
     #[test]

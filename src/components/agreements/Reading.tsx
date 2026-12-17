@@ -453,6 +453,18 @@ export const Reading = component$<{
         {row.replaces && (
           <Card data-testid="agreement-changes">
             <SectionLabel>What changed from the version before</SectionLabel>
+            {detail.before_passed_over && (
+              <Alert
+                tone="warn"
+                title="This is compared with an older version"
+                data-testid="agreement-before-passed-over"
+              >
+                The version it says it replaces was already replaced by another
+                one that is in force. What is marked here is what differs from
+                that older version, not from the one in force now. Read every
+                clause before you sign.
+              </Alert>
+            )}
             {changes === null ? (
               <p class="text-[15px] text-fg">
                 This is a new version of an agreement. The version before it is
