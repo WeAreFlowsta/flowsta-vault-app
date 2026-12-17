@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { movedTo, nextRole, BLOCKS, promiseId, dayText, fromDocument, moved, momentOf, needsWins, newSection, placed, roleName, rolesOf, sentenceOf, toDocument } from "./builder";
+import { emptyOnes, identityOf, problemLine, templateStart, movedTo, nextRole, BLOCKS, promiseId, dayText, fromDocument, moved, momentOf, needsWins, newSection, placed, roleName, rolesOf, sentenceOf, toDocument } from "./builder";
 
 const ME = "did:flowsta:uhCAkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const DANA = "did:flowsta:uhCAkBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -239,4 +239,49 @@ test("one more person gets a part with a name of its own", () => {
   assert.equal(nextRole(["client", "contractor", "third_party"]), "fourth_party");
   assert.equal(nextRole(["a", "third_party"]), "fourth_party");
   assert.equal(nextRole(Array.from({ length: 10 }, (_, i) => `r${i}`)), "party_11");
+});
+
+test("an identity is taken whole or as its key alone, and a username is not one", () => {
+  const key = "uhCAk" + "aB3_-".repeat(9) + "abc";
+  assert.equal(identityOf(`did:flowsta:${key}`), `did:flowsta:${key}`);
+  assert.equal(identityOf(`  ${key} `), `did:flowsta:${key}`);
+  assert.equal(identityOf("@ana"), null);
+  assert.equal(identityOf("uhcak"), null);
+  assert.equal(identityOf(key.slice(0, 40)), null, "a key cut short is not an identity");
+});
+
+test("what the check says is put in the words of the screen", () => {
+  const doc = { blocks: [{ block: "parties" }, { block: "ais", named: [{}] }, { block: "clause" }] };
+  assert.equal(problemLine({ at: "blocks[1].named[0].until", says: "is missing." }, doc), "AIs named in it: the end date is missing.");
+  assert.equal(problemLine({ at: "blocks[2].text", says: "is too long." }, doc), "Words: what is written is too long.");
+  assert.equal(problemLine({ at: "title", says: "is empty." }, doc), "The title is empty.");
+  assert.equal(problemLine({ at: "", says: "Something." }, doc), "Something.");
+});
+
+test("a block with nothing filled in is named with what it wants", () => {
+  const draft = fromDocument({ title: "x", blocks: [{ block: "parties", roles: { a: [ME], b: [DANA] } }] });
+  draft.sections = [newSection("promise", draft), newSection("words", draft), newSection("dates", draft), newSection("ending", draft)];
+  assert.deepEqual(emptyOnes(draft).map((line) => line.split(":")[0]), ["A promise", "Words", "Dates"], "ending starts filled in");
+  (draft.sections[0] as any).what = "Deliver it";
+  assert.equal(emptyOnes(draft).length, 2);
+});
+
+test("each template opens with the blocks its kind of agreement has", () => {
+  const start = (template: string, roles: [string, string], blocks: unknown[] = []) => {
+    const draft = fromDocument({ title: "x", blocks: [{ block: "parties", roles: { [roles[0]]: [ME], [roles[1]]: [DANA] } }, ...blocks] });
+    draft.sections = templateStart(template, draft);
+    return draft;
+  };
+  const loan = start("loan", ["lender", "borrower"]);
+  assert.deepEqual(loan.sections.map((s) => s.kind), ["promise", "words"]);
+  assert.deepEqual([(loan.sections[0] as any).who, (loan.sections[0] as any).to], ["borrower", "lender"]);
+  const work = start("contractor", ["client", "contractor"], [{ block: "ending", who: ["client", "contractor"], notice_days: 14 }]);
+  assert.deepEqual(work.sections.map((s) => s.kind), ["promise", "dates", "ending"]);
+  assert.deepEqual(emptyOnes(work).map((l) => l.split(":")[0]), ["A promise", "Dates"]);
+  const quiet = start("confidentiality", ["discloser", "recipient"]);
+  assert.deepEqual(quiet.sections.map((s) => s.kind), ["words", "promise", "dates"]);
+  const consent = start("consent", ["asking", "consenting"], [{ block: "ending", who: ["asking", "consenting"], notice_days: 0 }]);
+  assert.deepEqual(consent.sections.map((s) => s.kind), ["words", "ending"]);
+  assert.deepEqual((consent.sections[1] as any).who, ["consenting"]);
+  assert.deepEqual(start("blank", ["first_party", "second_party"]).sections, []);
 });

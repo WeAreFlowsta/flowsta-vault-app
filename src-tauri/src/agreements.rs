@@ -483,7 +483,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
         made_by_me: kept.came == Came::Here || (me.is_some() && agreement.made_by.as_deref() == me),
         written_by_program: agreement.written_by_program,
         drafted_by: kept.proposal.as_ref().map(|p| p.app.clone()),
-        problems: if kept.draft { agreement.before_sending().len() } else { 0 },
+        problems: match me { Some(me) if kept.draft => final_document(&kept.document, me, now).err().map_or(0, |lacks| lacks.len()), _ if kept.draft => agreement.before_sending().len(), _ => 0 },
         open_until: agreement.open_until.as_ref().map(|m| m.ms),
         ends_at: standing.ends_at,
         parties,
@@ -545,6 +545,19 @@ pub(crate) fn check_text(text: &str) -> CheckedText {
             before_sending: Vec::new(),
         },
     }
+}
+
+/// The check of a draft this identity is writing. Who made it, when, and
+/// until when it can be signed are filled in at sending, so they are not
+/// said to be missing; anything else it lacks before it can be sent is.
+pub(crate) fn check_draft_text(text: &str, maker: &str, now: u64) -> CheckedText {
+    let mut checked = check_text(text);
+    if checked.ok {
+        if let Ok(draft) = serde_json::from_str::<Value>(text) {
+            checked.before_sending = final_document(&draft, maker, now).err().map(|lacks| problems_out(&lacks)).unwrap_or_default();
+        }
+    }
+    checked
 }
 
 /// What a file becomes when it is brought in: a draft when it is the
@@ -1156,7 +1169,7 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
     }
     let review = review_out(&kept, me.as_deref(), now);
     let promises = crate::promises::shown(&state, &kept, me.as_deref(), now).await;
-    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: check_text(&text), seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
+    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now), _ => check_text(&text) }, seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
 }
 
 /// One signed record this identity made on an agreement, as the Signatures
@@ -1211,8 +1224,11 @@ pub async fn agreement_signatures(state: State<'_, Arc<AppState>>) -> Result<Vec
 
 /// Checks a text against the format without keeping anything.
 #[tauri::command]
-pub fn agreement_check(text: String) -> CheckedText {
-    check_text(&text)
+pub fn agreement_check(text: String, state: State<'_, Arc<AppState>>) -> CheckedText {
+    match me(&state) {
+        Some(me) => check_draft_text(&text, &me, now_ms()),
+        None => check_text(&text),
+    }
 }
 
 /// Saves a draft made in this Vault, new or being edited. A draft is saved
@@ -1880,6 +1896,21 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} problem(s) in {} combinations:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_draft_being_written_is_not_told_what_sending_fills_in() {
+        let me = did(&ME);
+        let draft = draft_from_template(&TEMPLATES[0], &me, "", &did(&DANA), "We meet on Fridays.");
+        // Checked as any text, it lacks who made it, when, and until when.
+        assert_eq!(check_text(&draft.to_string()).before_sending.len(), 3);
+        // Checked as this identity's draft, it lacks nothing.
+        let checked = check_draft_text(&draft.to_string(), &me, NOW);
+        assert!(checked.ok && checked.before_sending.is_empty(), "{:?}", checked.before_sending);
+        // What sending cannot fill in is still said.
+        let open = draft_from_template(&TEMPLATES[0], &me, "", "", "We meet on Fridays.");
+        let checked = check_draft_text(&open.to_string(), &me, NOW);
+        assert!(checked.before_sending.iter().all(|p| !["made_by", "made_at", "open_until"].contains(&p.at.as_str())), "{:?}", checked.before_sending);
     }
 
     #[test]

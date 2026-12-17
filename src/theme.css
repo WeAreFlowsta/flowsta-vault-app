@@ -320,19 +320,27 @@
   }
 }
 
-/* The printed sheet: ink on paper, the same in both themes. Its colors are
-   the paper's, not the screen's, so they are named here and nowhere else. */
+/* The printed sheet: ink on paper, the same in both themes, set as a
+   contract is. Its colors and type are the paper's, not the screen's, so
+   they are named here and nowhere else. */
 :root {
   --print-paper: #fff;
-  --print-ink: #000;
+  --print-ink: #111;
   --print-soft: #444;
-  --print-faint: #666;
-  --print-line: #d4d4d4;
-  --print-accent: #0e7490;
+  --print-faint: #777;
+  --print-line: #bbb;
+}
+@page {
+  margin: 24mm 22mm;
 }
 .v-print-sheet {
   background: var(--print-paper);
   color: var(--print-ink);
+  font-family:
+    "Iowan Old Style", "Palatino Linotype", Palatino, Georgia,
+    "Times New Roman", serif;
+  font-size: 11pt;
+  line-height: 1.55;
 }
 .v-print-soft {
   color: var(--print-soft);
@@ -340,15 +348,76 @@
 .v-print-faint {
   color: var(--print-faint);
 }
-.v-print-accent {
-  color: var(--print-accent);
+.v-print-small {
+  font-size: 9.5pt;
+}
+.v-print-tiny {
+  font-size: 7pt;
+  line-height: 1.35;
+}
+.v-print-kicker {
+  font-size: 9pt;
+  letter-spacing: 0.32em;
+  text-transform: uppercase;
+  color: var(--print-soft);
+}
+.v-print-title {
+  margin-top: 10pt;
+  font-size: 24pt;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 .v-print-rule {
-  border-color: var(--print-accent);
+  width: 48pt;
+  margin-top: 12pt;
+  margin-bottom: 10pt;
+  border-top: 1pt solid var(--print-ink);
 }
-.v-print-line {
-  border-color: var(--print-line);
+.v-print-part {
+  margin-top: 22pt;
 }
-.v-print-ink-line {
-  border-color: var(--print-ink);
+.v-print-together {
+  break-inside: avoid;
+}
+.v-print-heading {
+  margin-bottom: 6pt;
+  padding-bottom: 3pt;
+  border-bottom: 0.5pt solid var(--print-line);
+  font-size: 9.5pt;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  break-after: avoid;
+}
+.v-print-para {
+  margin-top: 2pt;
+}
+.v-print-clause {
+  display: grid;
+  grid-template-columns: 30pt 1fr;
+  margin-top: 4pt;
+  break-inside: avoid;
+}
+.v-print-number {
+  color: var(--print-soft);
+  font-variant-numeric: tabular-nums;
+}
+.v-print-signature {
+  display: flex;
+  align-items: flex-end;
+  height: 34pt;
+  margin-bottom: 4pt;
+  padding-bottom: 2pt;
+  border-bottom: 0.75pt solid var(--print-ink);
+  font-style: italic;
+  font-size: 14pt;
+}
+.v-print-foot {
+  margin-top: 30pt;
+  padding-top: 8pt;
+  border-top: 0.5pt solid var(--print-line);
+  color: var(--print-faint);
+  font-size: 7.5pt;
+  line-height: 1.45;
 }

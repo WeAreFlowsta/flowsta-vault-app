@@ -606,3 +606,140 @@ export function placed<T>(list: T[], item: T, at: number | null): T[] {
   const index = at === null || at < 0 || at > list.length ? list.length : at;
   return [...list.slice(0, index), item, ...list.slice(index)];
 }
+
+/**
+ * What was typed for a person, if it is an identity and not a username:
+ * the whole identity, or its key alone without "did:flowsta:" in front.
+ * Given back as the whole identity; null for anything else.
+ */
+export function identityOf(typed: string): string | null {
+  const value = typed.trim();
+  const key = value.startsWith("did:flowsta:") ? value.slice(12) : value;
+  return /^uhCAk[A-Za-z0-9_-]{48}$/.test(key) ? `did:flowsta:${key}` : null;
+}
+
+const BLOCK_NAMES: Record<string, string> = {
+  parties: "Who is agreeing",
+  clause: SECTION_NAMES.words,
+  dates: SECTION_NAMES.dates,
+  ending: SECTION_NAMES.ending,
+  changing: SECTION_NAMES.changing,
+  witnesses: SECTION_NAMES.witnesses,
+  review: SECTION_NAMES.review,
+  ais: SECTION_NAMES.ais,
+  promise: SECTION_NAMES.promise,
+};
+
+const FIELD_NAMES: Record<string, string> = {
+  until: "the end date",
+  from: "the start date",
+  by: "the date it is due",
+  what: "what is to be done",
+  who: "who",
+  to: "for whom",
+  may: "what it may do",
+  answers_to: "who answers for it",
+  name: "the name",
+  ai: "its identity",
+  text: "what is written",
+  heading: "the heading",
+  notice_days: "the days of notice",
+  every_days: "how often",
+  needed: "how many must sign",
+  roles: "the people",
+};
+
+/**
+ * What the check says of a document, in the words of the screen: the block
+ * it is about by its name and the field by what it is called there, in
+ * place of where it sits in the file ("blocks[2].named[0].until").
+ */
+export function problemLine(problem: { at: string; says: string }, document: unknown): string {
+  const at = problem.at.trim();
+  if (!at) return problem.says;
+  const inBlock = /^blocks\[(\d+)\](?:\.(.*))?$/.exec(at);
+  const last = (path: string) => {
+    const member = /([a-z_]+)(?:\[\d+\])?$/.exec(path);
+    return member ? (FIELD_NAMES[member[1]] ?? member[1].replace(/_/g, " ")) : "";
+  };
+  if (inBlock) {
+    const blocks = isObject(document) && Array.isArray(document.blocks) ? document.blocks : [];
+    const block = blocks[Number(inBlock[1])];
+    const kind = isObject(block) ? text(block.block) : "";
+    const name = BLOCK_NAMES[kind] ?? (kind ? kind.replace(/_/g, " ") : "A block");
+    const field = inBlock[2] ? last(inBlock[2]) : "";
+    return field ? `${name}: ${field} ${problem.says}` : `${name} ${problem.says}`;
+  }
+  if (at === "title") return `The title ${problem.says}`;
+  return `${last(at) || at} ${problem.says}`.replace(/^./, (c) => c.toUpperCase());
+}
+
+/**
+ * The blocks in a draft that nothing has been filled in for yet, each with
+ * what it wants. A block left like this writes nothing to the agreement.
+ */
+export function emptyOnes(draft: Draft): string[] {
+  const roles = rolesOf(draft);
+  const lines: string[] = [];
+  for (const s of draft.sections) {
+    switch (s.kind) {
+      case "words":
+        if (!s.text.trim()) lines.push(`${SECTION_NAMES.words}: nothing is written yet.`);
+        break;
+      case "dates":
+        if (!momentOf(s.from, false) && !momentOf(s.until, true)) lines.push(`${SECTION_NAMES.dates}: pick a start, an end, or both.`);
+        break;
+      case "review":
+        if (whole(s.everyDays) === null) lines.push(`${SECTION_NAMES.review}: say how many days between reviews.`);
+        break;
+      case "ending":
+        if (!s.who.map(roleName).some((r) => roles.includes(r))) lines.push(`${SECTION_NAMES.ending}: pick who can end it.`);
+        break;
+      case "changing":
+        if (!s.who.map(roleName).some((r) => roles.includes(r))) lines.push(`${SECTION_NAMES.changing}: pick who must sign a change.`);
+        break;
+      case "witnesses":
+        if (!s.who.some((w) => w.trim())) lines.push(`${SECTION_NAMES.witnesses}: name a witness.`);
+        break;
+      case "promise":
+        if (!s.what.trim()) lines.push(`${SECTION_NAMES.promise}: say what is to be done.`);
+        break;
+      case "ais":
+        if (!s.named.some((row) => row.name.trim() || row.may.trim())) lines.push(`${SECTION_NAMES.ais}: give it a name and say what it may do.`);
+        break;
+    }
+  }
+  return lines;
+}
+
+/**
+ * The blocks a template opens with, beside any its draft holds already:
+ * the ones that kind of agreement usually has, filled in where the kind
+ * itself says what goes there and left empty where only its maker can.
+ */
+export function templateStart(template: string, draft: Draft): Section[] {
+  const [first, second] = rolesOf(draft);
+  if (!first || !second) return draft.sections;
+  const empty = { date: "", moment: null };
+  const has = (kind: Section["kind"]) => draft.sections.some((s) => s.kind === kind);
+  const promise = (who: string, to: string, what: string): Section => ({ kind: "promise", id: "", who, to, what, by: { ...empty } });
+  const words = (heading: string): Section => ({ kind: "words", heading, text: "" });
+  const dates = (): Section => ({ kind: "dates", from: { ...empty }, until: { ...empty } });
+  const kept = draft.sections;
+  switch (template) {
+    case "loan":
+      // The lender is first, the borrower second.
+      return [promise(second, first, "Repay the loan"), words("The loan"), ...kept];
+    case "contractor":
+      // The client is first, the contractor second.
+      return [promise(second, first, ""), ...(has("dates") ? [] : [dates()]), ...kept];
+    case "confidentiality":
+      // Whoever shares is first, whoever keeps it second.
+      return [words("What is kept confidential"), promise(second, first, "Keep it confidential"), ...(has("dates") ? [] : [dates()]), ...kept];
+    case "consent":
+      // Whoever asks is first, whoever consents second: consent can be taken back by the one who gave it.
+      return [words("What is agreed to"), ...kept.map((s): Section => (s.kind === "ending" ? { ...s, who: [second], noticeDays: "0" } : s))];
+    default:
+      return kept;
+  }
+}

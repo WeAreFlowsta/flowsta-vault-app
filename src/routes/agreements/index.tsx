@@ -57,6 +57,9 @@ export default component$(() => {
   const fresh = useSignal<string | null>(null);
   // The builder opens at "what is agreed": coming back from "Check and send".
   const atWhat = useSignal(false);
+  // The start a new draft was made from, so its steps open with that
+  // start's blocks.
+  const startedFrom = useSignal<{ key: string; template: string } | null>(null);
   // What was on the builder's steps when it was last saved, kept while
   // "Check and send" is open, so going back finds it as it was left.
   const held = useSignal<{ key: string; state: BuilderHeld } | null>(null);
@@ -288,9 +291,10 @@ export default component$(() => {
     return (
       <NewAgreement
         onCancel$={() => (making.value = false)}
-        onMade$={async (key) => {
+        onMade$={async (key, template) => {
           await open(key);
           fresh.value = key;
+          startedFrom.value = { key, template };
           atWhat.value = false;
           editing.value = reading.value?.row.state === "draft";
         }}
@@ -302,6 +306,11 @@ export default component$(() => {
       <Builder
         key={reading.value.row.key + reading.value.row.updated_at}
         detail={reading.value}
+        template={
+          startedFrom.value?.key === reading.value.row.key
+            ? startedFrom.value.template
+            : undefined
+        }
         onCancel$={leave}
         atWhat={atWhat.value}
         held={

@@ -28,7 +28,7 @@ const DOCUMENT = "a-document";
 export const NewAgreement = component$<{
   onCancel$: QRL<() => void>;
   /** A draft was made: it opens to be filled in. */
-  onMade$: QRL<(key: string) => void>;
+  onMade$: QRL<(key: string, template: string) => void>;
   /** A document was picked to start from. */
   onFile$: QRL<(event: Event, input: HTMLInputElement) => void>;
 }>(({ onCancel$, onMade$, onFile$ }) => {
@@ -61,6 +61,7 @@ export const NewAgreement = component$<{
           other: "",
           text: "",
         }),
+        picked.value,
       );
     } catch (e) {
       failed.value = String(e);
