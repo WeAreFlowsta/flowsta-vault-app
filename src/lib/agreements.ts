@@ -72,6 +72,48 @@ export interface Comment {
   at: number;
 }
 
+/** One thing that happened to an agreement since it was last opened. */
+export interface News {
+  kind: "arrived" | "request" | "signed" | "declined" | "withdrawn" | "ended" | "in_force" | "asked_name" | "commented";
+  who: string;
+  /** The person as this Vault names them; null when it knows no name. */
+  who_name: string | null;
+  at: number;
+}
+
+const NEWS_SAYS: Record<News["kind"], (who: string) => string> = {
+  arrived: (who) => `from ${who}`,
+  request: () => "a request from someone you have not agreed with before",
+  signed: (who) => `${who} signed`,
+  declined: (who) => `${who} declined`,
+  withdrawn: (who) => `${who} withdrew it`,
+  ended: (who) => `${who} ended it`,
+  in_force: () => "signed by everyone",
+  asked_name: (who) => `${who} asked you to sign with a different name`,
+  commented: (who) => `${who} commented`,
+};
+
+/** "New: Ana commented": what happened to an agreement, in one line; null when nothing did. */
+export function newsLine(news: News[] | undefined): string | null {
+  if (!news?.length) return null;
+  const said: string[] = [];
+  for (const item of [...news].sort((a, b) => a.at - b.at)) {
+    const line = NEWS_SAYS[item.kind]?.(item.who_name ?? "Someone");
+    if (line && !said.includes(line)) said.push(line);
+  }
+  if (said.length === 0) return null;
+  const shown = said.slice(-2);
+  // One person did both: their name is said once.
+  const first = news.find((item) => item.who_name)?.who_name;
+  if (first && shown.length === 2 && shown.every((line) => line.startsWith(`${first} `))) shown[1] = shown[1].slice(first.length + 1);
+  return `New: ${shown.join(", ")}${said.length > 2 ? ", and more" : ""}`;
+}
+
+/** True for a comment that arrived since the agreement was last opened. */
+export function isNewComment(said: Comment, news: News[] | undefined): boolean {
+  return (news ?? []).some((item) => item.kind === "commented" && item.who === said.by && item.at === said.at);
+}
+
 /** The most characters a comment holds. */
 export const MAX_COMMENT = 500;
 
@@ -101,6 +143,8 @@ export interface AgreementRow {
   comments?: Comment[];
   /** True while this identity can add a comment. */
   can_comment?: boolean;
+  /** What happened to it since it was last opened. */
+  news?: News[];
   waiting_for_me: boolean;
   /** From an identity this person has never dealt with. */
   request: boolean;

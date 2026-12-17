@@ -7,11 +7,12 @@ import { component$ } from "@builder.io/qwik";
 import type {
   ClauseLine,
   Comment,
+  News,
   Section,
   TableRow,
   TermShown,
 } from "~/lib/agreements";
-import { commentBy } from "~/lib/agreements";
+import { commentBy, isNewComment } from "~/lib/agreements";
 import { unseen } from "~/lib/versions";
 
 const INDENT = { 1: "", 2: "pl-6", 3: "pl-12" } as const;
@@ -84,7 +85,11 @@ export const LineWords = component$<{
  * whole. Set apart from the clauses: these are a person's words, and no
  * part of what anyone signs.
  */
-export const Comments = component$<{ said: Comment[] }>(({ said }) =>
+export const Comments = component$<{
+  said: Comment[];
+  /** What arrived since this was last opened: those comments say "New". */
+  news?: News[];
+}>(({ said, news }) =>
   said.length === 0 ? null : (
     <div
       class="flex flex-col gap-1.5 border-l-2 border-line pl-3"
@@ -97,6 +102,11 @@ export const Comments = component$<{ said: Comment[] }>(({ said }) =>
           class="min-w-0 break-words text-[14px] text-fg-2"
           data-testid="agreement-comment-line"
         >
+          {isNewComment(one, news) && (
+            <span class="font-bold text-fg" data-testid="agreement-comment-new">
+              New.{" "}
+            </span>
+          )}
           <span class="font-bold">Comment from {commentBy(one)}:</span>{" "}
           {one.text}
         </p>
@@ -138,7 +148,8 @@ export const ClauseList = component$<{
   tagged?: boolean;
   /** What the parties said, shown under the clause each is about. */
   comments?: Comment[];
-}>(({ sections, terms, tagged, comments }) => {
+  news?: News[];
+}>(({ sections, terms, tagged, comments, news }) => {
   const meanings = meaningsOf(terms);
   return (
     <div class="flex flex-col gap-4" data-testid="agreement-clauses">
@@ -288,6 +299,7 @@ export const ClauseList = component$<{
           {comments && section.change !== "removed" && (
             <Comments
               said={comments.filter((one) => one.on === section.number)}
+              news={news}
             />
           )}
         </div>

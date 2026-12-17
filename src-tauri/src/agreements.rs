@@ -203,6 +203,8 @@ pub struct Row {
     pub comments: Vec<CommentOut>,
     /// True while this identity can add a comment.
     pub can_comment: bool,
+    /// What happened to it since this person last opened it.
+    pub news: Vec<crate::news::NewsOut>,
     /// True when this identity is a party that has not answered yet.
     pub waiting_for_me: bool,
     /// From an identity this person has never dealt with.
@@ -490,6 +492,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 parties: Vec::new(),
                 comments: Vec::new(),
                 can_comment: false,
+                news: Vec::new(),
                 waiting_for_me: false,
                 request: false,
                 second_use_at: None,
@@ -574,6 +577,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
         problems: match me { Some(me) if kept.draft => final_document(&kept.document, me, now).err().map_or(0, |lacks| lacks.len()), _ if kept.draft => agreement.before_sending().len(), _ => 0 },
         open_until: agreement.open_until.as_ref().map(|m| m.ms),
         ends_at: standing.ends_at,
+        news: Vec::new(),
         comments: comments_out(&records, me, now),
         can_comment: !kept.draft && !kept.request && matches!(standing.state, format::State::Waiting | format::State::PartlySigned) && me.is_some_and(|me| parties.iter().any(|party| party.kind == "person" && party.who == me) && records.iter().filter(|c| c.signed.act == format::Act::Comment && c.signed.signer == me).count() < COMMENTS_PER_PERSON),
         parties,
@@ -597,6 +601,19 @@ pub struct CommentOut {
 /// The most comments of one party that are shown, and that this identity
 /// makes: each is a signed record every party carries.
 const COMMENTS_PER_PERSON: usize = 20;
+
+/// How many agreements have something new, for the mark beside
+/// Agreements in the menu.
+#[tauri::command]
+pub async fn agreements_news_count(state: State<'_, Arc<AppState>>) -> Result<usize, String> {
+    if me(&state).is_none() {
+        crate::news::closed();
+        return Ok(0);
+    }
+    // News of an agreement that is gone (a blocked request, a deleted one) is not counted.
+    let held: Vec<String> = all(&state).await?.into_iter().map(|(kept, _, _)| kept.key).collect();
+    Ok(crate::news::keep_only(&state.identity_root(), &|key| held.iter().any(|have| have == key)).len())
+}
 
 /// The comments among the records as the page shows them: each party's
 /// first few as they arrived here, so nobody fills another's screen or
@@ -1289,8 +1306,31 @@ pub async fn agreements_list(state: State<'_, Arc<AppState>>) -> Result<Vec<Row>
     let mut rows: Vec<Row> = held.iter().map(|(kept, _, updated_at)| row(kept, *updated_at, me.as_deref(), now)).collect();
     mark_second_uses(&mut rows, &held.iter().map(|(kept, _, _)| kept).collect::<Vec<_>>());
     link_versions(&mut rows);
-    name_parties(&mut rows, &people_labels(&state));
-    // Every version of one agreement is one row: the newest this identity holds.
+    let labels = people_labels(&state);
+    name_parties(&mut rows, &labels);
+    // What is new since each was last opened; news of one no longer held is forgotten.
+    let news = crate::news::keep_only(&state.identity_root(), &|key| rows.iter().any(|row| row.key == key));
+    for row in rows.iter_mut() {
+        if let Some(items) = news.get(&row.key) {
+            row.news = crate::news::named(items.clone(), &labels);
+        }
+    }
+    // Every version of one agreement is one row: the newest this identity
+    // holds, carrying what is new in the ones before it.
+    let newest = |rows: &[Row], from: &Row| {
+        let (mut key, mut steps) = (from.newer.clone(), 0);
+        while let Some(next) = key.as_ref().and_then(|key| rows.iter().find(|row| &row.key == key)).and_then(|row| row.newer.clone()).filter(|_| steps < 50) {
+            key = Some(next);
+            steps += 1;
+        }
+        key
+    };
+    let older: Vec<(Option<String>, Vec<crate::news::NewsOut>)> = rows.iter().filter(|row| row.newer.is_some() && !row.news.is_empty()).map(|row| (newest(&rows, row), row.news.clone())).collect();
+    for (newer, items) in older {
+        if let Some(row) = rows.iter_mut().find(|row| Some(&row.key) == newer.as_ref()) {
+            row.news.extend(items);
+        }
+    }
     rows.retain(|row| row.newer.is_none());
     rows.sort_by(|a, b| b.waiting_for_me.cmp(&a.waiting_for_me).then(b.updated_at.cmp(&a.updated_at)));
     Ok(rows)
@@ -1546,7 +1586,16 @@ pub(crate) fn passed_over(rows: &[Row], key: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Result<Option<Detail>, String> {
+pub async fn agreement_open(key: String, seen: Option<bool>, state: State<'_, Arc<AppState>>, app: tauri::AppHandle) -> Result<Option<Detail>, String> {
+    // `seen`: a person is looking at it. A reload behind a hidden window
+    // says false, and what is new stays marked.
+    open_detail(key, state, if seen.unwrap_or(false) { Some(app) } else { None }).await
+}
+
+/// An agreement as it is read. With `seen_by_person` (the window opened
+/// it) what was new in it is given this once and no longer counted; a
+/// program reading it for the person leaves their marks as they are.
+pub async fn open_detail(key: String, state: State<'_, Arc<AppState>>, seen_by_person: Option<tauri::AppHandle>) -> Result<Option<Detail>, String> {
     let Some((kept, _, updated_at)) = find(&state, &key).await? else { return Ok(None) };
     let text = serde_json::to_string(&kept.document).map_err(|e| e.to_string())?;
     let seal = crate::seals::seal_of(&state, &kept.key).await;
@@ -1557,7 +1606,39 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
     link_versions(&mut rows);
     name_parties(&mut rows, &people_labels(&state));
     let before_passed_over = passed_over(&rows, &kept.key);
-    let Some(this) = rows.into_iter().find(|row| row.key == kept.key) else { return Ok(None) };
+    // Every version before this one, however many there were.
+    let mut versions_before: Vec<String> = Vec::new();
+    let mut at = vec![kept.key.clone()];
+    while let Some(key) = at.pop() {
+        for row in rows.iter().filter(|row| row.newer.as_deref() == Some(key.as_str())) {
+            if !versions_before.contains(&row.key) && row.key != kept.key {
+                versions_before.push(row.key.clone());
+                at.push(row.key.clone());
+            }
+        }
+    }
+    let Some(mut this) = rows.into_iter().find(|row| row.key == kept.key) else { return Ok(None) };
+    // Opened is seen: what was new, in it and in the version it replaced,
+    // is shown this once and no longer counted.
+    let mut seen_now = Vec::new();
+    match seen_by_person {
+        Some(app) => {
+            for key in std::iter::once(&kept.key).chain(&versions_before) {
+                seen_now.extend(crate::news::take(&state.identity_root(), key));
+            }
+            if !seen_now.is_empty() {
+                use tauri::Emitter;
+                let _ = app.emit("agreements-news", json!({}));
+            }
+        }
+        None => {
+            let news = crate::news::read(&state.identity_root());
+            for key in std::iter::once(&kept.key).chain(&versions_before) {
+                seen_now.extend(news.get(key).cloned().unwrap_or_default());
+            }
+        }
+    }
+    this.news = crate::news::named(seen_now, &people_labels(&state));
     let before = this.replaces.as_ref().and_then(|hash| held.iter().find(|(kept, _, _)| !kept.draft && kept.key == *hash)).map(|(kept, _, _)| kept.document.clone());
     let _ = updated_at;
     // What signing costs, for the maker of a draft and for a party who has not answered.
@@ -2229,6 +2310,37 @@ mod tests {
         }
         assert!(comment_record(&many, &me, 0, "Once more", NOW + 99, &by(&ME), None).unwrap_err().contains("many times"));
         assert_eq!(row(&many, 5, Some(&me), NOW + 100).comments.iter().filter(|said| said.by_me).count(), COMMENTS_PER_PERSON);
+    }
+
+    #[test]
+    fn what_another_person_did_is_news_and_my_own_doing_is_not() {
+        use crate::news::{of_delivery, News};
+        let (me, dana) = (did(&ME), did(&DANA));
+        let by = |seed: &'static [u8; 32]| move |message: &[u8]| { let key = SigningKey::from_bytes(seed); Some((key.verifying_key().to_bytes(), key.sign(message).to_bytes().to_vec())) };
+        let before = kept(vec![sign(&ME, format::Act::Made, NOW - 1000)]);
+        let kinds = |news: Vec<News>| news.into_iter().map(|item| (item.kind, item.who)).collect::<Vec<_>>();
+
+        // New here: arrived from its maker, or a request; nothing when it is my own from another device.
+        assert_eq!(kinds(of_delivery(None, &before, &dana, NOW)), [("arrived".to_string(), me.clone())]);
+        assert_eq!(kinds(of_delivery(None, &Kept { request: true, ..before.clone() }, &dana, NOW)), [("request".to_string(), me.clone())]);
+        assert!(of_delivery(None, &before, &me, NOW).is_empty());
+
+        // She comments and asks me for a name; my own comment from another device is no news to me.
+        let mut after = before.clone();
+        after.signed.push(comment_record(&before, &dana, 1, "Can this be 30 days?", NOW, &by(&DANA), None).unwrap());
+        after.signed.push(ask_name_record(&before, &dana, &me, "Me Example", NOW + 1, None, &by(&DANA), None).unwrap());
+        after.signed.push(comment_record(&before, &me, 0, "Mine.", NOW + 2, &by(&ME), None).unwrap());
+        assert_eq!(kinds(of_delivery(Some(&before), &after, &me, NOW + 5)), [("commented".to_string(), dana.clone()), ("asked_name".to_string(), dana.clone())]);
+        // An ask of hers to someone else would be none of my news: here she is the one asked.
+        assert_eq!(kinds(of_delivery(Some(&before), &after, &dana, NOW + 5)), [("commented".to_string(), me.clone())]);
+
+        // The last signature: she signed, and it is now signed by everyone.
+        let mine = kept(vec![sign(&ME, format::Act::Made, NOW - 1000), sign(&ME, format::Act::Sign, NOW)]);
+        let mut both = mine.clone();
+        both.signed.push(sign(&DANA, format::Act::Sign, NOW + 1));
+        assert_eq!(kinds(of_delivery(Some(&mine), &both, &me, NOW + 5)), [("signed".to_string(), dana.clone()), ("in_force".to_string(), String::new())]);
+        // The same file again is no news.
+        assert!(of_delivery(Some(&both), &both, &me, NOW + 5).is_empty());
     }
 
     #[test]

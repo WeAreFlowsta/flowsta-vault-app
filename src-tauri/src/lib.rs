@@ -9,6 +9,7 @@ mod promises;
 mod allowance;
 mod words;
 mod delivery;
+mod news;
 mod email_invites;
 mod pause_asks;
 mod team_keeper;
@@ -413,16 +414,24 @@ pub fn run() {
                 .item(&quit_item)
                 .build()?;
 
+            // Shown as the second line only while something is new in Agreements.
+            let news_item = MenuItemBuilder::with_id("news", "").build(app)?;
             let tray_icon = Image::from_path("icons/32x32.png")
                 .or_else(|_| Image::from_path("src-tauri/icons/32x32.png"))
                 .unwrap_or_else(|_| Image::from_bytes(include_bytes!("../icons/32x32.png")).expect("Failed to load tray icon"));
 
+            let plain_icon = tray_icon.clone();
+            let marked_icon = Image::new_owned(crate::news::marked(tray_icon.rgba(), tray_icon.width(), tray_icon.height()), tray_icon.width(), tray_icon.height());
             let _tray = TrayIconBuilder::new()
                 .icon(tray_icon)
                 .tooltip("Flowsta Vault")
                 .menu(&tray_menu)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
+                    "news" => {
+                        show_main_window(app);
+                        let _ = app.emit("agreement-files-requested", ());
+                    }
                     "lock" => {
                         // Emit lock event to frontend - it handles the actual lock logic
                         let _ = app.emit("vault-lock-requested", ());
@@ -484,7 +493,31 @@ pub fn run() {
                 let state: Arc<AppState> = app.state::<Arc<AppState>>().inner().clone();
                 tauri::async_runtime::spawn(async move {
                     let mut shown = "";
+                    let mut counted = 0usize;
+                    let mut open: Option<std::path::PathBuf> = None;
                     loop {
+                        // Something new in Agreements: a mark on the picture and a line that opens them.
+                        // Read again whenever another identity is the one open; nothing is counted while locked.
+                        let now_open = crate::agreements::me(&state).map(|_| state.identity_root());
+                        match &now_open {
+                            Some(root) if open.as_ref() != Some(root) => {
+                                crate::news::read(root);
+                            }
+                            None => crate::news::closed(),
+                            _ => {}
+                        }
+                        open = now_open;
+                        let count = crate::news::NEW.load(std::sync::atomic::Ordering::Relaxed);
+                        if count != counted {
+                            let _ = news_item.set_text(crate::news::tray_line(count));
+                            if counted == 0 {
+                                let _ = tray_menu.insert(&news_item, 1);
+                            } else if count == 0 {
+                                let _ = tray_menu.remove(&news_item);
+                            }
+                            let _ = tray.set_icon(Some(if count > 0 { marked_icon.clone() } else { plain_icon.clone() }));
+                            counted = count;
+                        }
                         let label = commands::tray_state_label(&state);
                         if label != shown {
                             let _ = state_item.set_text(label);
@@ -599,6 +632,7 @@ pub fn run() {
             agreements::agreement_act,
             agreements::agreement_ask_name,
             agreements::agreement_comment,
+            agreements::agreements_news_count,
             agreements::agreement_attach,
             agreements::agreement_suggest_change,
             delivery::agreements_deliver_now,

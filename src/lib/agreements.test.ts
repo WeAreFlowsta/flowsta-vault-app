@@ -220,3 +220,19 @@ test("a comment is headed by who wrote it", async () => {
   assert.equal(commentBy({ ...said, by_me: true }), "You");
   assert.equal(commentBy({ ...said, by_name: null }), "did:flowsta:uhCAkabc");
 });
+
+test("what is new in an agreement reads as one line", async () => {
+  const { newsLine, isNewComment } = await import("./agreements");
+  const item = (kind: string, who_name: string | null, at: number) => ({ kind, who: "did:flowsta:a", who_name, at }) as import("./agreements").News;
+  assert.equal(newsLine(undefined), null);
+  assert.equal(newsLine([]), null);
+  assert.equal(newsLine([item("commented", "Ana", 1)]), "New: Ana commented");
+  assert.equal(newsLine([item("commented", "Ana", 1), item("commented", "Ana", 2)]), "New: Ana commented");
+  assert.equal(newsLine([item("signed", "Ana", 2), item("in_force", null, 3)]), "New: Ana signed, signed by everyone");
+  assert.equal(newsLine([item("arrived", null, 1)]), "New: from Someone");
+  assert.equal(newsLine([item("commented", "Ana", 1), item("asked_name", "Ana", 2), item("signed", "Ana", 3)]), "New: Ana asked you to sign with a different name, signed, and more");
+  const said = { by: "did:flowsta:a", by_name: null, by_me: false, on: 1, text: "x", at: 2 };
+  assert.equal(isNewComment(said, [item("commented", "Ana", 2)]), true);
+  assert.equal(isNewComment(said, [item("commented", "Ana", 3)]), false);
+  assert.equal(isNewComment(said, undefined), false);
+});

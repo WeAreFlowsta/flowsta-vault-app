@@ -4,7 +4,15 @@
  * and "Lock Vault". Navy in both themes (the menu tokens in src/theme.css).
  * The layout owns the state and hands it in.
  */
-import { component$, type QRL, type Signal } from "@builder.io/qwik";
+import {
+  component$,
+  useSignal,
+  useVisibleTask$,
+  type QRL,
+  type Signal,
+} from "@builder.io/qwik";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { VaultLogo } from "~/components/ui/Logo";
 import { Link, useLocation } from "@builder.io/qwik-city";
 import { DevicesChip } from "~/components/vault/DevicesChip";
@@ -107,6 +115,22 @@ export const SideMenu = component$<SideMenuProps>(
     onLock$,
   }) => {
     const loc = useLocation();
+    // How many agreements have something new since they were last opened.
+    const newAgreements = useSignal(0);
+    // eslint-disable-next-line qwik/no-use-visible-task
+    useVisibleTask$(async ({ cleanup }) => {
+      const count = async () => {
+        newAgreements.value = await invoke<number>(
+          "agreements_news_count",
+        ).catch(() => 0);
+      };
+      await count();
+      const stops = [
+        listen("agreements-changed", count),
+        listen("agreements-news", count),
+      ];
+      cleanup(() => stops.forEach((stop) => stop.then((u) => u())));
+    });
     const ready = conductorStatus.value === "ready" && cellsReady.value;
     const light =
       conductorStatus.value === "ready"
@@ -154,6 +178,15 @@ export const SideMenu = component$<SideMenuProps>(
                   class={isActive ? "text-menu-accent" : ""}
                 />
                 <span>{item.label}</span>
+                {item.href === "/agreements/" && newAgreements.value > 0 && (
+                  <span
+                    class="ml-auto min-w-6 rounded-full bg-menu-accent px-2 text-center text-[13px] font-bold text-menu-on-accent"
+                    aria-label={`${newAgreements.value} new`}
+                    data-testid="menu-agreements-new"
+                  >
+                    {newAgreements.value}
+                  </span>
+                )}
               </Link>
             );
           })}

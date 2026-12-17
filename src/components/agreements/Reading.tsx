@@ -846,8 +846,10 @@ export const Reading = component$<{
               terms={summary.terms}
               tagged
               comments={row.comments}
+              news={row.news}
             />
             <Comments
+              news={row.news}
               said={(row.comments ?? []).filter(
                 (one) =>
                   one.on === 0 ||

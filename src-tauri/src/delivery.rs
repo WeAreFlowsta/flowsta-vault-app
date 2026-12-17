@@ -287,7 +287,8 @@ async fn read_receipts(api: &Api, kept: &mut Kept) -> bool {
 /// (each with the name its maker's record gives), and whether anything changed.
 #[derive(Default)]
 struct Collected {
-    from: Vec<Option<String>>,
+    /// One line for each agreement something happened to, for a system notification.
+    says: Vec<String>,
     changed: bool,
     /// How many asks from a team arrived (someone asks this person to pause something).
     asks: usize,
@@ -298,6 +299,7 @@ struct Collected {
 /// Collects what waits for this identity.
 async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected, String> {
     let seed = identity_seed(state).ok_or("locked")?;
+    let root = state.identity_root();
     let identity = format::did_key(me).ok_or("no identity")?;
     if ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().to_bytes() != identity {
         return Err("this Vault does not hold the key mail to this identity is sealed to".into());
@@ -325,8 +327,24 @@ async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected
                     if let Some((kept, new)) = agreements::from_delivery(&file, me, &held, &blocked) {
                         agreements::keep(state, &kept).await?;
                         collected.changed = true;
-                        if new && !kept.request {
-                            collected.from.push(maker_name(&kept));
+                        // What this changed for the person: marked in the window and the tray until they open it.
+                        let before = if new { None } else { held.iter().find(|have| have.key == kept.key && !have.draft) };
+                        // Nothing a blocked person did is news, and nothing is written for an identity that is no longer the one open.
+                        let news: Vec<crate::news::News> = crate::news::of_delivery(before, &kept, me, agreements::now_ms()).into_iter().filter(|item| !blocked.contains(&item.who)).collect();
+                        if !news.is_empty() && state.identity_root() == root {
+                            // One notification for an agreement until it is opened, and
+                            // none for a request, whatever is sent after it: a stranger
+                            // interrupts nobody. A person is named only as this Vault
+                            // itself found them, never by a name their own record claims.
+                            let already = crate::news::read(&root).contains_key(&kept.key);
+                            crate::news::add(&root, &kept.key, &news);
+                            if !already && !kept.request {
+                                if let Some(line) = crate::news::says(&news, &agreements::people_labels(state)) {
+                                    if !collected.says.contains(&line) {
+                                        collected.says.push(line);
+                                    }
+                                }
+                            }
                         }
                     }
                     done.push(id.to_string());
@@ -407,13 +425,13 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
                     log::info!("[mail] an ask to pause arrived (notification not shown: {})", e);
                 }
             }
-            for from in collected.from {
+            // A few at most in one round: more than that is one line.
+            let lines = if collected.says.len() > 3 { vec![format!("{} things are new in your agreements.", collected.says.len())] } else { collected.says };
+            // Only while the same identity is still open, and a few in ten minutes at most.
+            let still = agreements::me(state).as_deref() == Some(me.as_str());
+            for body in lines.into_iter().filter(|_| still && crate::news::may_notify()) {
                 use tauri_plugin_notification::NotificationExt;
-                // Never the title: a notification is read by whoever sees the screen.
-                let body = match from {
-                    Some(name) => format!("{name} sent you an agreement."),
-                    None => "Someone you have agreed with before sent you an agreement.".to_string(),
-                };
+                // Never the title, never anyone's words: a notification is read by whoever sees the screen.
                 if let Err(e) = app.notification().builder().title("Flowsta Vault").body(body).show() {
                     log::info!("[mail] an agreement arrived (notification not shown: {})", e);
                 }

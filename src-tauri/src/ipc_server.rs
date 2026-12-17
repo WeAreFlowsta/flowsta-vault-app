@@ -6391,7 +6391,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "suggest" => out(agreements::agreement_suggest_change(text("key"), held()).await.map(|key| json!({ "key": key }))),
         "list" => out(agreements::agreements_list(held()).await.map(|rows| to(&rows))),
         "open" => {
-            let detail = match agreements::agreement_open(text("key"), held()).await {
+            let detail = match agreements::open_detail(text("key"), held(), None).await {
                 Ok(detail) => detail,
                 Err(why) => return out(Err(why)),
             };

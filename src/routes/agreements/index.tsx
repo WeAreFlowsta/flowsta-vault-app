@@ -19,6 +19,7 @@ import { Reading } from "~/components/agreements/Reading";
 import {
   detailOf,
   stateOf,
+  newsLine,
   type AgreementRow,
   type Brought,
   isAgreementFile,
@@ -92,6 +93,7 @@ export default component$(() => {
       sessionStorage.removeItem(OPEN_AGREEMENT);
       reading.value = await invoke<Detail | null>("agreement_open", {
         key: asked,
+        seen: true,
       }).catch(() => null);
     }
     // "Upgrade" opens the browser. When the person comes back to the Vault
@@ -109,8 +111,12 @@ export default component$(() => {
       );
       const fresh = await invoke<Detail | null>("agreement_open", {
         key,
+        seen: true,
       }).catch(() => null);
-      if (fresh && reading.value?.row.key === key) reading.value = fresh;
+      if (fresh && reading.value?.row.key === key) {
+        if (!fresh.row.news?.length) fresh.row.news = reading.value.row.news;
+        reading.value = fresh;
+      }
     };
     window.addEventListener("focus", back);
     document.addEventListener("visibilitychange", back);
@@ -124,10 +130,18 @@ export default component$(() => {
       await load();
       const key = reading.value?.row.key;
       if (key) {
+        // Seen only when a person is looking: a reload behind a hidden
+        // window leaves what is new marked, in here and in the tray.
         const fresh = await invoke<Detail | null>("agreement_open", {
           key,
+          seen: document.visibilityState === "visible" && document.hasFocus(),
         }).catch(() => null);
-        if (reading.value?.row.key === key) reading.value = fresh;
+        if (reading.value?.row.key === key) {
+          // What was marked new stays marked while it is being read.
+          if (fresh && !fresh.row.news?.length)
+            fresh.row.news = reading.value.row.news;
+          reading.value = fresh;
+        }
       }
     });
     cleanup(unlisten);
@@ -221,6 +235,7 @@ export default component$(() => {
       brought.value = null;
       reading.value = await invoke<Detail | null>("agreement_open", {
         key: last.key,
+        seen: true,
       }).catch(() => null);
     } else {
       reading.value = null;
@@ -269,7 +284,7 @@ export default component$(() => {
     brought.value = null;
     try {
       reading.value = key
-        ? await invoke<Detail | null>("agreement_open", { key })
+        ? await invoke<Detail | null>("agreement_open", { key, seen: true })
         : null;
     } catch (e) {
       failed.value = String(e);
@@ -539,6 +554,7 @@ const Row = component$<{
   onOpen$: QRL<() => void>;
 }>(({ row, now, onOpen$ }) => {
   const state = stateOf(row, now);
+  const news = newsLine(row.news);
   return (
     <button
       type="button"
@@ -563,6 +579,14 @@ const Row = component$<{
                 ? " · a second use of an invite you emailed"
                 : ""}
             </span>
+            {news && (
+              <span
+                class="truncate text-[13px] font-bold text-fg"
+                data-testid="agreement-row-news"
+              >
+                {news}
+              </span>
+            )}
           </div>
           <StateMark mark={state.mark}>{state.label}</StateMark>
         </div>
