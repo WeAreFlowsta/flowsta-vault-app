@@ -23,8 +23,12 @@ export interface Editor {
   setNumbers: (number: number, refs: Record<string, number>) => void;
   bold: () => void;
   italic: () => void;
-  /** Makes the line an item, or an item a paragraph again. */
-  item: () => void;
+  /**
+   * Makes the line an item, or an item a paragraph again. False when
+   * nothing could change: the first line has no line above it to be an
+   * item under.
+   */
+  item: () => boolean;
   /** Moves the lines of the selection in (1) or out (-1). */
   indent: (by: 1 | -1) => void;
   /** Puts a reference where the caret was. */
@@ -626,12 +630,14 @@ export function mount(root: HTMLElement, options: EditorOptions): Editor {
     item: () => {
       back();
       const all = picked();
+      const before = all.map(levelOf).join();
       const to = all.some((line) => levelOf(line) === 1) ? 1 : -1;
       if (to === 1) shift(1);
       else {
         for (const line of all) line.dataset.level = "1";
         sync();
       }
+      return all.map(levelOf).join() !== before;
     },
     indent: (by) => {
       back();

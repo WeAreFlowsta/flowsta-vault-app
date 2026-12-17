@@ -92,7 +92,13 @@ export const ClauseEditor = component$<{
           class={TOOL}
           title="A list item: (a), (b), (c)"
           preventdefault:mousedown
-          onClick$={() => editor.value?.item()}
+          onClick$={() => {
+            // The first line cannot be an item: said, not left looking broken.
+            said.value =
+              editor.value?.item() === false
+                ? "A list goes under the line that introduces it. Press Enter to start a new line, then press (a) List."
+                : null;
+          }}
           data-testid="clause-item"
         >
           (a) List
