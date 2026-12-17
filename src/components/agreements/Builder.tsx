@@ -1472,8 +1472,7 @@ const SectionFields = component$<{
               data-testid="builder-promise-by"
             />
             <span class="text-[13px] text-fg-2">
-              The Vault records this and who said it was done and received.
-              Nothing makes anyone do it.
+              The Vault records this, and who said it was done and received.
             </span>
           </>
         );

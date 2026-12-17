@@ -36,6 +36,7 @@ import {
   reviewLine,
   outLine,
   outsideClauses,
+  shownNotes,
 } from "~/lib/agreements";
 import { anyChange, changesInPlace, whatChanged } from "~/lib/versions";
 import { Promises } from "./Promises";
@@ -1069,13 +1070,13 @@ export const Reading = component$<{
             </Card>
           )}
 
-        {summary && summary.notes.length > 0 && (
+        {summary && shownNotes(summary.notes).length > 0 && (
           <Alert
             tone="info"
             title="About this document"
             data-testid="agreement-notes"
           >
-            {summary.notes.join(" ")}
+            {shownNotes(summary.notes).join(" ")}
           </Alert>
         )}
 

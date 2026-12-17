@@ -728,6 +728,14 @@ export function promiseLines(p: Promise_, name: (did: string) => string): Promis
   return lines;
 }
 
+/**
+ * The notes about an agreement that the screen shows. That nothing makes
+ * anyone keep a promise is true of every agreement and is not said.
+ */
+export function shownNotes(notes: string[]): string[] {
+  return notes.filter((note) => !note.includes("Nothing makes anyone do it"));
+}
+
 /** What checking my copy of a handed-over file found, in a sentence. */
 export function fileCheckLine(check: FileCheck): string {
   if (check.same) return "This is the file that was handed over, byte for byte.";

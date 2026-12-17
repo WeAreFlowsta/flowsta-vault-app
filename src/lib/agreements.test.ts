@@ -5,6 +5,7 @@ import { DELIVERY, proofTitle, signatureLine, stateWord, broughtLine, costLine, 
   FAILURES_BEFORE_TOLD,
   suggestPeople,
   promiseLines,
+  shownNotes,
   fileCheckLine,
   type Promise_,
 } from "./agreements";
@@ -135,6 +136,12 @@ test("a record on an agreement says what it was and what it drew on", () => {
   assert.equal(stateWord("partly_signed"), "Waiting");
   assert.equal(stateWord("in_force"), "In force");
   assert.equal(stateWord("something new"), "");
+});
+
+test("the note that a promise is only recorded is not shown; the others are", () => {
+  const promise = "What is promised is recorded, with who said it was done and who said it was received. Nothing makes anyone do it.";
+  assert.deepEqual(shownNotes([promise]), []);
+  assert.deepEqual(shownNotes(["Written by a program.", promise]), ["Written by a program."]);
 });
 
 test("a promise reads as what happened, in order", () => {
