@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { definedAt, letters, lineText, linesOf, numbersOf, parse, quotedTerms, roman, runsOf, termOk, usesOf, write } from "./clause-text";
+import { definedAt, holdsAt, tailOf, letters, lineText, linesOf, numbersOf, parse, quotedTerms, roman, runsOf, termOk, usesOf, write } from "./clause-text";
 
 const shown = (raw: string) => runsOf(raw).map((r) => (r.ref ? `<${r.ref}>` : `${r.bold ? "B" : ""}${r.italic ? "I" : ""}[${r.text}]`)).join("");
 
@@ -63,6 +63,13 @@ test("a defined term is found where the clause sets it", () => {
   assert.equal(definedAt(text, "Work"), ".1(b)");
   assert.equal(definedAt("The Fee is due.\n\nThe **Fee** means 4,000.", "Fee"), ".2");
   assert.equal(definedAt("The Fee is 4,000.", "Fee"), "");
+  assert.equal(definedAt("The Fee is due.\n\n\u201cFee\u201d means 4,000.", "Fee"), ".2");
+  assert.equal(holdsAt("The Fee is due.\n\nOther.", ".1", "Fee"), true);
+  assert.equal(holdsAt("The Fee is due.\n\nOther.", ".2", "Fee"), false);
+  assert.equal(tailOf("One.\n- item", 1), "(a)");
+  // A line carried on that starts with dashes is never an item of its own.
+  for (const typed of ["a\n- - x", "a\n-   - x", "a\n- -"])
+    assert.equal(parse(write([{ level: 1, runs: [{ text: typed, bold: false, italic: false }] }])).length, 1, typed);
   assert.equal(definedAt("A Feeble thing, see [[fee]].", "Fee"), null);
   assert.deepEqual(usesOf("Fee, Fees and the Fee's", "Fee"), [0, 18]);
   assert.deepEqual(quotedTerms(text + ' He said "ok" and "Net Fee" and "10".'), ["Fee", "Work", "Net Fee"]);

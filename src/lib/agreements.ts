@@ -15,10 +15,30 @@ export interface PartyRow {
   signed_as?: string | null;
   /** The names they are being asked to sign with, while they have not signed. */
   asked?: NameAsked[];
+  /** Who the agreement says they sign for, by role. Nothing checks it. */
+  signs_for?: SignsFor[];
   state: "waiting" | "signed" | "declined" | "held_open";
   is_me: boolean;
   /** For another person, once there is something of mine to deliver to them. */
   delivery: Delivery | null;
+}
+
+/** Who a person signs for in one role, as the agreement says it. */
+export interface SignsFor {
+  role: string;
+  for: string;
+  as: string | null;
+}
+
+/** "Acme Pty Ltd, as Director": who a party signs for, as the agreement says it. */
+export function signsForWords(p: PartyRow): string | null {
+  const stated = p.signs_for ?? [];
+  if (stated.length === 0) return null;
+  const several = new Set(stated.map((s) => `${s.for}\n${s.as ?? ""}`)).size > 1;
+  return stated
+    .filter((s, n) => several || n === 0)
+    .map((s) => `${s.for}${s.as ? `, as ${s.as}` : ""}${several ? ` (${s.role.replace(/_/g, " ")})` : ""}`)
+    .join("; ");
 }
 
 /** One party's ask that another sign with a certain name. It binds nobody. */

@@ -49,6 +49,10 @@ pub struct BroughtFrom {
     pub left_out: Vec<String>,
 }
 
+/// The most characters a document's words can come to and still fit.
+const MAX_WORDS: usize = MAX_CLAUSES * format::MAX_CLAUSE;
+const TOO_LONG: &str = "This document is too long for an agreement. To sign the file exactly as it is, use Signatures.";
+
 fn clip(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
@@ -71,6 +75,31 @@ fn sections(paras: Vec<Para>) -> Result<Words, String> {
             }
         }
     };
+    // Nothing is worked on that could never fit.
+    let mut total = 0usize;
+    for para in &paras {
+        total += match para {
+            Para::Title(text) | Para::Heading(text) | Para::Text(text) | Para::Item(_, text) => text.chars().count(),
+            Para::Table(_) => 0,
+        };
+        if total > MAX_WORDS {
+            return Err(TOO_LONG.into());
+        }
+    }
+    // A title or heading is one line. One too long to be a heading (a
+    // whole clause styled as one) comes across as words.
+    let paras = paras.into_iter().filter_map(|para| match para {
+        Para::Title(text) | Para::Heading(text) if text.trim().is_empty() => None,
+        Para::Title(text) => {
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            Some(if line.chars().count() > format::MAX_TITLE { Para::Text(line) } else { Para::Title(line) })
+        }
+        Para::Heading(text) => {
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            Some(if line.chars().count() > format::MAX_TITLE { Para::Text(line) } else { Para::Heading(line) })
+        }
+        other => Some(other),
+    });
     for para in paras {
         match para {
             Para::Title(text) if title.is_none() && out.is_empty() && open.is_none() => title = Some(clip(text.trim(), format::MAX_TITLE)),
@@ -94,10 +123,11 @@ fn sections(paras: Vec<Para>) -> Result<Words, String> {
                 if text.trim().is_empty() {
                     continue;
                 }
-                let mut rest: Vec<char> = text.chars().collect();
+                let all: Vec<char> = text.chars().collect();
+                let mut rest: &[char] = &all;
                 // A paragraph that does not fit beside what is held starts the next clause.
                 let held = open.as_ref().map(|(_, held)| held.chars().count()).unwrap_or(0);
-                if held > 0 && held + 2 + rest.len() > format::MAX_CLAUSE {
+                if held > 0 && held + lead.chars().count() + rest.len() > format::MAX_CLAUSE {
                     close(&mut open, &mut out);
                 }
                 // One paragraph longer than a clause is cut where a clause ends.
@@ -108,13 +138,17 @@ fn sections(paras: Vec<Para>) -> Result<Words, String> {
                     } else if lead != "\n\n" {
                         held.push_str(lead.trim_start_matches('\n'));
                     }
-                    let room = format::MAX_CLAUSE - held.chars().count();
+                    let room = format::MAX_CLAUSE.saturating_sub(held.chars().count());
                     if rest.len() <= room {
-                        held.extend(rest.drain(..));
+                        held.extend(rest.iter());
                         break;
                     }
-                    held.extend(rest.drain(..room));
+                    held.extend(rest[..room].iter());
+                    rest = &rest[room..];
                     close(&mut open, &mut out);
+                    if out.len() > MAX_CLAUSES {
+                        return Err(TOO_LONG.into());
+                    }
                 }
             }
         }
@@ -158,6 +192,8 @@ pub(crate) fn from_markdown(text: &str) -> Result<Words, String> {
     let mut paras = Vec::new();
     let mut para = String::new();
     let mut fenced = false;
+    // Whether the line before this one, in this paragraph, was an item.
+    let mut after_item = false;
     let flush = |para: &mut String, paras: &mut Vec<Para>| {
         if !para.is_empty() {
             paras.push(Para::Text(std::mem::take(para)));
@@ -172,24 +208,37 @@ pub(crate) fn from_markdown(text: &str) -> Result<Words, String> {
         match heading {
             Some(heading) if !heading.is_empty() => {
                 flush(&mut para, &mut paras);
+                after_item = false;
                 paras.push(if hashes == 1 && paras.is_empty() { Para::Title(heading) } else { Para::Heading(heading) });
             }
-            _ if line.trim().is_empty() && !fenced => flush(&mut para, &mut paras),
+            _ if line.trim().is_empty() && !fenced => {
+                flush(&mut para, &mut paras);
+                after_item = false;
+            }
             _ => {
+                // A line that only looks like an item ("30. After that...",
+                // carried over from the line above) stays as it was written:
+                // an item opens a paragraph, or follows an item or a line
+                // that ends in a colon.
+                let may_be_item = !fenced && (para.is_empty() || after_item || para.ends_with(':'));
                 if !para.is_empty() {
                     para.push('\n');
                 }
                 // "* item", "+ item" and "1. item" are items as "- item" is.
                 let start = line.trim_start();
                 let numbered = start.split_once(". ").filter(|(n, _)| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit())).map(|(_, rest)| rest);
-                let item = if fenced { None } else { start.strip_prefix("* ").or_else(|| start.strip_prefix("+ ")).or(numbered) };
+                let item = if !may_be_item { None } else { start.strip_prefix("* ").or_else(|| start.strip_prefix("+ ")).or(numbered) };
                 match item {
                     Some(item) if !item.trim().is_empty() => {
                         let under = line.starts_with("  ") || line.starts_with('\t');
                         para.push_str(if under { "  - " } else { "- " });
                         para.push_str(item.trim());
+                        after_item = true;
                     }
-                    _ => para.push_str(line.trim_end()),
+                    _ => {
+                        para.push_str(line.trim_end());
+                        after_item = may_be_item && start.starts_with("- ");
+                    }
                 }
             }
         }
@@ -306,7 +355,10 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
     const NOT_WORD: &str = "This file could not be read as a Word document (.docx).";
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| NOT_WORD.to_string())?;
     let mut xml = String::new();
-    archive.by_name("word/document.xml").map_err(|_| NOT_WORD.to_string())?.take(64 * 1024 * 1024).read_to_string(&mut xml).map_err(|_| NOT_WORD.to_string())?;
+    archive.by_name("word/document.xml").map_err(|_| NOT_WORD.to_string())?.take(64 * 1024 * 1024 + 1).read_to_string(&mut xml).map_err(|_| NOT_WORD.to_string())?;
+    if xml.len() > 64 * 1024 * 1024 {
+        return Err(TOO_LONG.into());
+    }
     let mut notes = std::collections::HashMap::new();
     for (file, element, kind) in [("word/footnotes.xml", "w:footnote", "f"), ("word/endnotes.xml", "w:endnote", "e")] {
         let mut held = String::new();
@@ -339,6 +391,8 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
     let mut marked_notes: Vec<String> = Vec::new();
     // The table being read: its rows of cells.
     let mut table: Vec<Vec<String>> = Vec::new();
+    // How much has been read: a document past what an agreement holds is refused there and then.
+    let mut read_so_far = 0usize;
     fn say(runs: &mut Vec<(String, bool, bool)>, words: &str, bold: bool, italic: bool) {
         match runs.last_mut() {
             Some((held, b, i)) if *b == bold && *i == italic => held.push_str(words),
@@ -359,9 +413,10 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
                             table.clear();
                         }
                     }
-                    "w:tr" if start && in_table == 1 => table.push(Vec::new()),
+                    // One row and one cell past what a table holds are kept, so the table reads as too large.
+                    "w:tr" if start && in_table == 1 && table.len() <= format::MAX_TABLE_ROWS => table.push(Vec::new()),
                     "w:tc" if start && in_table == 1 => {
-                        if let Some(row) = table.last_mut() {
+                        if let Some(row) = table.last_mut().filter(|row| row.len() <= format::MAX_TABLE_COLUMNS) {
                             row.push(String::new());
                         }
                     }
@@ -400,10 +455,13 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
                     "w:footnoteReference" | "w:endnoteReference" => {
                         let kind = if name.as_ref() == "w:footnoteReference" { "f" } else { "e" };
                         let id = e.attributes().flatten().find(|a| a.key.as_ref() == "w:id").map(|a| format!("{kind}{}", a.value));
-                        match id.and_then(|id| notes.get(&id)) {
-                            // A footnote comes across as an item under the paragraph it was marked on.
-                            Some(said) if in_para && in_table == 0 => marked_notes.push(said.clone()),
-                            _ => note("footnotes", &mut left_out),
+                        // A footnote comes across once, as an item under the paragraph it was marked on.
+                        match id.filter(|_| in_para && in_table == 0).and_then(|id| notes.remove(&id)) {
+                            Some(said) => {
+                                read_so_far += said.len();
+                                marked_notes.push(said);
+                            }
+                            None => note("footnotes", &mut left_out),
                         }
                     }
                     "w:commentReference" => note("comments", &mut left_out),
@@ -456,7 +514,7 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
                         } else if fits {
                             paras.push(Para::Table(rows));
                         } else {
-                            note("tables too large for an agreement (100 rows of 8 columns at most)", &mut left_out);
+                            note("tables too large for an agreement (100 rows of 8 columns at most, 500 characters in a cell)", &mut left_out);
                         }
                     }
                 }
@@ -496,6 +554,12 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
             },
             _ => {}
         }
+        if let Event::Text(t) = &event {
+            read_so_far += t.len();
+        }
+        if read_so_far > MAX_WORDS * 4 {
+            return Err(TOO_LONG.into());
+        }
     }
     let mut words = sections(paras)?;
     words.left_out = left_out.into_iter().map(str::to_string).collect();
@@ -530,7 +594,8 @@ pub(crate) fn read(name: &str, bytes: &[u8]) -> Result<Words, String> {
         return Err("This document is too large to bring in (20 MB at most).".into());
     }
     let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    let as_text = || String::from_utf8(bytes.to_vec()).map_err(|_| "This file is not text that can be read (UTF-8).".to_string());
+    // A mark some programs put at the start of a text file is not part of its words.
+    let as_text = || String::from_utf8(bytes.to_vec()).map(|text| text.trim_start_matches('\u{feff}').to_string()).map_err(|_| "This file is not text that can be read (UTF-8).".to_string());
     match extension.as_str() {
         "docx" => from_docx(bytes),
         "md" | "markdown" => from_markdown(&as_text()?),
@@ -688,6 +753,76 @@ mod tests {
         assert!(problems.iter().all(|p| p.says.contains("parties") || p.at.contains("parties") || p.at == "blocks"), "{problems:?}");
         let lines: Vec<(u8, String)> = format::clause_lines(1, &words.sections[0].1).into_iter().map(|l| (l.level, l.text)).collect();
         assert_eq!(lines.iter().map(|(level, text)| (*level, text.as_str())).collect::<Vec<_>>(), [(1, "The **Fee** is *due* when:"), (2, "Net of tax."), (2, "the files are delivered"), (3, "in writing"), (1, "unbelievable, 2(net)")]);
+    }
+
+    #[test]
+    fn a_footnote_marked_many_times_comes_across_once() {
+        let marks = r#"<w:r><w:footnoteReference w:id="2"/></w:r>"#.repeat(5000);
+        let document = format!(r#"<?xml version="1.0"?><w:document xmlns:w="x"><w:body><w:p><w:r><w:t>Words.</w:t></w:r>{marks}</w:p></w:body></w:document>"#);
+        let note = "n".repeat(100_000);
+        let footnotes = format!(r#"<?xml version="1.0"?><w:footnotes xmlns:w="x"><w:footnote w:id="2"><w:p><w:r><w:t>{note}</w:t></w:r></w:p></w:footnote></w:footnotes>"#);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        {
+            use std::io::Write;
+            let mut archive = zip::ZipWriter::new(&mut bytes);
+            for (name, body) in [("word/document.xml", &document), ("word/footnotes.xml", &footnotes)] {
+                archive.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                archive.write_all(body.as_bytes()).unwrap();
+            }
+            archive.finish().unwrap();
+        }
+        let words = from_docx(&bytes.into_inner()).unwrap();
+        let all: usize = words.sections.iter().map(|(_, text)| text.len()).sum();
+        assert!(all < 110_000, "the note is held once, not once a mark: {all}");
+        assert!(words.left_out.iter().any(|what| what == "footnotes"));
+    }
+
+    #[test]
+    fn a_document_past_what_an_agreement_holds_is_refused_early() {
+        let long = "a".repeat(MAX_WORDS + 1);
+        assert_eq!(from_text(&long).unwrap_err(), TOO_LONG);
+        let document = format!(r#"<?xml version="1.0"?><w:document xmlns:w="x"><w:body><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:body></w:document>"#, "a".repeat(MAX_WORDS * 4 + 1));
+        assert_eq!(from_docx(&docx(&document)).unwrap_err(), TOO_LONG);
+        // A table of rows without end is not held: it reads as too large.
+        let rows = "<w:tr><w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr>".repeat(5000);
+        let document = format!(r#"<?xml version="1.0"?><w:document xmlns:w="x"><w:body><w:p><w:r><w:t>Words.</w:t></w:r></w:p><w:tbl>{rows}</w:tbl></w:body></w:document>"#);
+        let words = from_docx(&docx(&document)).unwrap();
+        assert!(words.tables.is_empty());
+        assert!(words.left_out.iter().any(|what| what.starts_with("tables too large")));
+    }
+
+    #[test]
+    fn an_item_that_lands_on_the_limit_opens_the_next_clause() {
+        for held in [format::MAX_CLAUSE - 4, format::MAX_CLAUSE - 3, format::MAX_CLAUSE - 1, format::MAX_CLAUSE] {
+            for item in ["x", "xy"] {
+                let words = sections(vec![Para::Text("a".repeat(held)), Para::Item(true, item.to_string()), Para::Item(false, "z".to_string())]).unwrap();
+                assert!(words.sections.iter().all(|(_, text)| text.chars().count() <= format::MAX_CLAUSE), "{held} {item}");
+                let kept: String = words.sections.iter().map(|(_, text)| text.as_str()).collect();
+                assert!(kept.contains(item) && kept.contains('z'));
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrapped_line_that_looks_like_an_item_keeps_its_words() {
+        let words = from_markdown("The fee is due on day\n30. After that interest accrues.\n+ 20% VAT is added\n* as noted\n\n1. first\n2. second\n* third\n").unwrap();
+        assert_eq!(words.sections[0].1, "The fee is due on day\n30. After that interest accrues.\n+ 20% VAT is added\n* as noted\n\n- first\n- second\n- third");
+    }
+
+    #[test]
+    fn a_heading_is_one_line_and_a_long_one_is_words() {
+        let long = "word ".repeat(60);
+        let document = format!(
+            r#"<?xml version="1.0"?><w:document xmlns:w="x"><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Fees</w:t><w:br/><w:t>and</w:t><w:tab/><w:t>costs</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Paid monthly.</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>{long}</w:t></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        let words = from_docx(&docx(&document)).unwrap();
+        assert_eq!(words.sections[0].0.as_deref(), Some("Fees and costs"));
+        assert!(words.sections[0].1.ends_with(long.trim()), "a heading too long to be one is kept as words");
+        assert_eq!(read("a.md", "\u{feff}# Title\n\nWords.".as_bytes()).unwrap().title.as_deref(), Some("Title"));
     }
 
     #[test]

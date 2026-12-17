@@ -21,6 +21,7 @@ import { StateMark } from "~/components/ui/StateMark";
 import {
   DELIVERY,
   askedLine,
+  signsForWords,
   copyLine,
   type CopyCheck,
   referredLine,
@@ -588,6 +589,16 @@ export const Reading = component$<{
                       {p.kind === "person" && (p.name || p.is_me) && (
                         <span class="break-all text-[13px] text-fg-2">
                           {short(p.who)}
+                        </span>
+                      )}
+                      {signsForWords(p) && (
+                        <span
+                          class="break-words text-[13px] text-fg-2"
+                          data-testid="agreement-party-signs-for"
+                        >
+                          {p.is_me ? "You sign" : "Signs"} for{" "}
+                          {signsForWords(p)}. The agreement says so; nothing
+                          checks it.
                         </span>
                       )}
                       {p.kind === "person" &&
@@ -1178,6 +1189,15 @@ export const Reading = component$<{
               autocomplete="name"
               data-testid="agreement-stated-name"
             />
+            {signsForWords(me) && (
+              <span
+                class="break-words text-[14px] text-fg-2"
+                data-testid="agreement-sign-for"
+              >
+                This agreement says you sign for {signsForWords(me)}. The
+                signature is your own.
+              </span>
+            )}
             {(me.asked ?? [])
               .filter((ask) => ask.name !== statedName.value)
               .map((ask) => (

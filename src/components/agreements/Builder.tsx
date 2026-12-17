@@ -51,12 +51,15 @@ import {
   SECTION_NAMES,
   toDocument,
   type Draft,
+  type PersonRow,
   type Section,
   referTargets,
   attach,
   type Attached,
   referenceNotes,
   defineTerm,
+  numberAt,
+  removeSection,
   lostTerms,
   nameAt,
   refNumbers,
@@ -270,6 +273,7 @@ export const Builder = component$<{
         if (row.kind === "other") continue;
         const value = (typed.list[i] ?? "").trim();
         if (!value) {
+          // Nobody named yet: nothing can be said about who they sign for.
           draft.people[i] = {
             role: row.role,
             kind: "open",
@@ -284,6 +288,8 @@ export const Builder = component$<{
             role: row.role,
             kind: "person",
             who: whole ?? value,
+            signsFor: row.signsFor,
+            signsAs: row.signsAs,
           };
           continue;
         }
@@ -297,7 +303,13 @@ export const Builder = component$<{
           }
           names[found.did] = nameOfFound(found);
           typed.list[i] = found.did;
-          draft.people[i] = { role: row.role, kind: "person", who: found.did };
+          draft.people[i] = {
+            role: row.role,
+            kind: "person",
+            who: found.did,
+            signsFor: row.signsFor,
+            signsAs: row.signsAs,
+          };
         } catch (e) {
           failed.value = String(e);
           return false;
@@ -624,6 +636,7 @@ export const Builder = component$<{
                             {fullDid(mine)}
                           </span>
                         </div>
+                        <SignsFor row={row} mine />
                       </div>
                     ) : (
                       <div class="flex flex-col gap-1.5">
@@ -697,6 +710,7 @@ export const Builder = component$<{
                             {foundLine(typed.list[i] ?? "", looked)}
                           </span>
                         )}
+                        {(typed.list[i] ?? "").trim() && <SignsFor row={row} />}
                       </div>
                     )}
                   </Inset>
@@ -793,9 +807,11 @@ export const Builder = component$<{
                                   <circle cx="3" cy="13" r="1.5" />
                                   <circle cx="9" cy="13" r="1.5" />
                                 </svg>
-                                <span class="tabular-nums text-fg-2">
-                                  {i + 1}.
-                                </span>
+                                {numberAt(draft, i).has !== null && (
+                                  <span class="tabular-nums text-fg-2">
+                                    {numberAt(draft, i).has}.
+                                  </span>
+                                )}
                                 {section.kind === "other"
                                   ? `${SECTION_NAMES.other}: ${String(section.block.block).replace(/_/g, " ")} (kept as written)`
                                   : SECTION_NAMES[section.kind]}
@@ -804,7 +820,7 @@ export const Builder = component$<{
                                 <Button
                                   kind="quiet"
                                   onClick$={() => {
-                                    draft.sections.splice(i, 1);
+                                    removeSection(draft, i);
                                   }}
                                   data-testid="builder-section-remove"
                                 >
@@ -816,7 +832,7 @@ export const Builder = component$<{
                               section={section}
                               targets={referTargets(draft, i)}
                               notes={referenceNotes(draft, i)}
-                              number={i + 1}
+                              number={numberAt(draft, i).takes}
                               refs={refNumbers(draft)}
                               terms={termsIn(draft, i)}
                               lost={lostTerms(draft)}
@@ -825,7 +841,9 @@ export const Builder = component$<{
                                 .filter((found) => found.at === i)
                                 .map((found) => found.term)}
                               onRefer$={(to) => nameAt(draft, to)}
-                              onDefine$={(words) => defineTerm(draft, i, words)}
+                              onDefine$={(words, line) =>
+                                defineTerm(draft, i, words, line)
+                              }
                               onForget$={(term) => {
                                 draft.terms = draft.terms.filter(
                                   (t) => t.term !== term,
@@ -1106,7 +1124,7 @@ const SectionFields = component$<{
   /** Clause numbers typed as words that the agreement does not have. */
   typed: string[];
   onRefer$: QRL<(to: number) => string | null>;
-  onDefine$: QRL<(words: string) => string | null>;
+  onDefine$: QRL<(words: string, line?: number) => string | null>;
   onForget$: QRL<(term: string) => void>;
 }>(
   ({
@@ -1228,7 +1246,12 @@ const SectionFields = component$<{
                       value={cell}
                       maxLength={500}
                       aria-label={`Row ${r + 1}, column ${c + 1}`}
-                      onInput$={(_, el) => (section.rows[r][c] = el.value)}
+                      onInput$={(_, el) => {
+                        // A cell holds no "|": what is shown is what is kept.
+                        if (el.value.includes("|"))
+                          el.value = el.value.replace(/\|/g, "/");
+                        section.rows[r][c] = el.value;
+                      }}
                       class={`v-focus min-h-11 min-w-0 flex-1 rounded-[12px] border border-control-line bg-field px-3 text-[15px] text-fg ${section.header && r === 0 ? "font-bold" : ""}`}
                       data-testid="builder-table-cell"
                     />
@@ -1636,5 +1659,66 @@ const SectionFields = component$<{
           </p>
         );
     }
+  },
+);
+
+/**
+ * Who a person signs for: a company, or another person. It is what the
+ * agreement says and nothing more, so it is two plain fields, shown only
+ * when asked for.
+ */
+const SignsFor = component$<{ row: PersonRow; mine?: boolean }>(
+  ({ row, mine }) => {
+    if (row.kind === "other") return null;
+    if (row.signsFor === undefined)
+      return (
+        <div class="flex w-full justify-start">
+          <Button
+            kind="quiet"
+            onClick$={() => (row.signsFor = "")}
+            data-testid="builder-person-for-open"
+          >
+            {mine ? "I sign for a company" : "They sign for a company"}
+          </Button>
+        </div>
+      );
+    return (
+      <div class="flex w-full flex-col gap-1.5">
+        <div class="flex flex-wrap items-end gap-2.5">
+          <div class="min-w-0 flex-1">
+            <Field
+              label="Signing for"
+              value={row.signsFor}
+              placeholder="Acme Pty Ltd"
+              onInput$={(v) => (row.signsFor = v)}
+              data-testid="builder-person-for"
+            />
+          </div>
+          <div class="w-56">
+            <Field
+              label="As (optional)"
+              value={row.signsAs ?? ""}
+              placeholder="Director"
+              onInput$={(v) => (row.signsAs = v)}
+              data-testid="builder-person-as"
+            />
+          </div>
+          <Button
+            kind="quiet"
+            onClick$={() => {
+              row.signsFor = undefined;
+              row.signsAs = undefined;
+            }}
+            data-testid="builder-person-for-clear"
+          >
+            Remove
+          </Button>
+        </div>
+        <span class="text-[13px] text-fg-2">
+          The agreement will say this. Nothing checks it: the signature is{" "}
+          {mine ? "your own" : "the person's own"}.
+        </span>
+      </div>
+    );
   },
 );

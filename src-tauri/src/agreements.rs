@@ -165,6 +165,9 @@ pub struct PartyRow {
     /// The names they are asked to sign with, while they have not signed:
     /// each other party's latest ask. An ask binds nobody.
     pub asked: Vec<AskedOut>,
+    /// Who the agreement says this person signs for, by role. The
+    /// agreement's own claim: nothing checks it.
+    pub signs_for: Vec<SignsForOut>,
     /// "waiting", "signed", "declined" or "held_open".
     pub state: &'static str,
     pub is_me: bool,
@@ -172,6 +175,16 @@ pub struct PartyRow {
     /// "not_sent", "sent" (waiting in the mailbox), "delivered",
     /// "not_collected" (30 days passed) or "no_vault".
     pub delivery: Option<&'static str>,
+}
+
+/// Who a person signs for in one role, as the agreement says it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SignsForOut {
+    pub role: String,
+    #[serde(rename = "for")]
+    pub for_whom: String,
+    #[serde(rename = "as")]
+    pub as_what: Option<String>,
 }
 
 /// One agreement as the list shows it.
@@ -481,6 +494,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 } else {
                     None
                 },
+                signs_for: agreement.signs_for().iter().filter(|stated| kind == "person" && stated.person == who).map(|stated| SignsForOut { role: stated.role.clone(), for_whom: stated.for_whom.clone(), as_what: stated.as_what.clone() }).collect(),
                 asked: if kind == "person" && matches!(state, format::PartyState::Waiting) {
                     format::names_asked(&records, &who).into_iter().map(|ask| AskedOut { by_me: me == Some(ask.by.as_str()), by: ask.by, by_name: None, name: ask.name }).collect()
                 } else {
@@ -2449,6 +2463,21 @@ mod tests {
         // A request Dana has not acted on is not "dealt with".
         let unanswered = Kept { request: true, ..danas_copy };
         assert!(from_delivery(&file, &dana, &[unanswered], &[]).unwrap().0.request);
+    }
+
+    #[test]
+    fn who_a_person_signs_for_is_shown_on_their_row_and_nobody_elses() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        let mut stated = document();
+        stated["blocks"][0]["roles"]["contractor"] = json!([{ "person": dana, "for": "Dana Design Ltd", "as": "Director" }]);
+        let draft = Kept { key: "d".into(), draft: true, document: stated, ..kept(Vec::new()) };
+        let shown = row(&draft, NOW, Some(&me), NOW);
+        assert!(shown.parties.iter().find(|p| p.who == me).unwrap().signs_for.is_empty());
+        assert_eq!(
+            shown.parties.iter().find(|p| p.who == dana).unwrap().signs_for,
+            vec![SignsForOut { role: "contractor".into(), for_whom: "Dana Design Ltd".into(), as_what: Some("Director".into()) }]
+        );
+        assert_eq!(serde_json::to_value(&shown.parties[1].signs_for[0]).unwrap(), json!({ "role": "contractor", "for": "Dana Design Ltd", "as": "Director" }));
     }
 
     #[test]

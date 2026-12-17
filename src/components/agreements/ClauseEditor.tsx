@@ -30,7 +30,7 @@ export const ClauseEditor = component$<{
   /** The name block `to` is referred to by; it is given one when it has none. */
   onRefer$: QRL<(to: number) => string | null>;
   /** Makes the selected words a defined term; returns what is wrong, if anything. */
-  onDefine$: QRL<(words: string) => string | null>;
+  onDefine$: QRL<(words: string, line?: number) => string | null>;
 }>(({ text, number, refs, targets, onText$, onRefer$, onDefine$ }) => {
   const area = useSignal<HTMLDivElement>();
   const editor = useSignal<NoSerialize<Editor>>();
@@ -125,7 +125,10 @@ export const ClauseEditor = component$<{
           title="Make the selected words a defined term"
           preventdefault:mousedown
           onClick$={async () => {
-            said.value = await onDefine$(editor.value?.selected() ?? "");
+            said.value = await onDefine$(
+              editor.value?.selected() ?? "",
+              editor.value?.selectedLine(),
+            );
           }}
           data-testid="clause-define"
         >

@@ -7,6 +7,7 @@ import { component$ } from "@builder.io/qwik";
 import {
   fullDid,
   outsideClauses,
+  signsForWords,
   stateOf,
   type Detail,
   type PartyRow,
@@ -101,7 +102,9 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
           <div class="v-print-heading">Between</div>
           {row.parties.map((p, i) => (
             <p key={p.role + p.who} class="v-print-para">
-              <strong>{nameOf(p)}</strong> ({part(p.role)})
+              <strong>{nameOf(p)}</strong>
+              {signsForWords(p) ? `, signing for ${signsForWords(p)}` : ""} (
+              {part(p.role)})
               {i < row.parties.length - 2
                 ? ","
                 : i === row.parties.length - 2
@@ -174,6 +177,9 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
                 <div>
                   <strong>{nameOf(p)}</strong>, {part(p.role)}
                 </div>
+                {signsForWords(p) && (
+                  <div class="v-print-small">for {signsForWords(p)}</div>
+                )}
                 <div class="v-print-soft v-print-small">
                   {draft ? "Not signed: a draft" : SIGNED[p.state]}
                   {p.state === "signed" ? " electronically" : ""}

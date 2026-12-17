@@ -411,7 +411,7 @@ test("a table, defined terms, typed clause numbers and an AI with no end date", 
   assert.deepEqual(doc.terms, [{ term: "Fee", defined_in: "payment_2.1(a)" }, { term: "Day Rate", defined_in: "rates" }]);
   assert.deepEqual((doc.blocks as { block: string; name?: string }[]).map((b) => [b.block, b.name]), [["parties", undefined], ["clause", "payment_2"], ["table", "rates"]]);
   const back = fromDocument(doc);
-  assert.deepEqual(back.terms, [{ term: "Fee", in: "payment_2" }, { term: "Day Rate", in: "rates" }]);
+  assert.deepEqual(back.terms, [{ term: "Fee", in: "payment_2", part: ".1(a)" }, { term: "Day Rate", in: "rates", part: "" }]);
   assert.deepEqual(toDocument(back, doc), doc);
   // The words change and no longer hold the term: it is said, and the term is not written.
   if (draft.sections[0].kind === "words") draft.sections[0].text = "Nothing of it here.";
@@ -421,7 +421,76 @@ test("a table, defined terms, typed clause numbers and an AI with no end date", 
   assert.deepEqual(lostTerms(draft), ["Fee", "Day Rate"]);
   assert.deepEqual((toDocument(draft, {}).terms as { term: string }[]).map((t) => t.term), ["Fee"]);
 
+  // A table whose first row was left empty has no heading row: the next row is not made one.
+  const loose = fromDocument({ blocks: [{ block: "parties", roles: { a: [ME], b: [DANA] } }] });
+  loose.sections = [{ kind: "table", heading: "", header: true, rows: [["", ""], ["Design", "500"], ["Build", "900"]] }];
+  assert.equal("header" in (toDocument(loose, {}).blocks as object[])[1], false);
+
   const ai = fromDocument({ blocks: [{ block: "parties", roles: { a: [ME] } }] });
   ai.sections = [{ kind: "ais", named: [{ name: "Scribe", ai: "", answersTo: ME, may: "Draft notes.", until: { date: "", moment: null } }] }];
   assert.match(emptyOnes(ai).join(" "), /always named until a date/);
+});
+
+test("a block's number is the one the agreement will give it", async () => {
+  const { blockNumbers, numberAt, refNumbers, referTargets, referenceNotes, typedClauses, nameAt } = await import("./builder");
+  const draft = fromDocument({ blocks: [{ block: "parties", roles: { a: [ME], b: [DANA] } }] });
+  draft.sections = [
+    { kind: "dates", from: { date: "", moment: null }, until: { date: "", moment: null } } as never,
+    { kind: "words", heading: "Payment", text: "Paid on delivery." },
+    { kind: "words", heading: "", text: "" },
+    { kind: "words", heading: "Late", text: "As set out in clause 2 and clause 3." },
+  ];
+  // The empty dates and the empty words are left out of what is sent, so they take no number.
+  assert.deepEqual(blockNumbers(draft), [null, 1, null, 2]);
+  assert.deepEqual(numberAt(draft, 2), { has: null, takes: 2 });
+  assert.equal(nameAt(draft, 1), "payment_2");
+  if (draft.sections[3].kind === "words") draft.sections[3].text += " See [[payment_2]].";
+  assert.deepEqual(refNumbers(draft), { payment_2: 1 });
+  assert.deepEqual(referTargets(draft, 3).map((t) => t.label), ["Dates", "1. Payment", "Words"]);
+  assert.equal(referenceNotes(draft, 3)[0].reads, "clause 1 (Payment)");
+  assert.deepEqual(typedClauses(draft, 3), ["3"]);
+  const sent = toDocument(draft, {}).blocks as { block: string }[];
+  assert.deepEqual(sent.map((b) => b.block), ["parties", "clause", "clause"]);
+});
+
+test("a block that is removed takes its terms, and its name is not handed on while something points at it", async () => {
+  const { defineTerm, removeSection, nameAt } = await import("./builder");
+  const draft = fromDocument({ blocks: [{ block: "parties", roles: { a: [ME], b: [DANA] } }] });
+  draft.sections = [
+    { kind: "words", heading: "Fee", text: "The Fee is 4,000." },
+    { kind: "words", heading: "Late", text: "Interest runs." },
+  ];
+  assert.equal(defineTerm(draft, 0, "Fee"), null);
+  assert.equal(nameAt(draft, 0), "fee");
+  if (draft.sections[1].kind === "words") draft.sections[1].text = "Interest runs, see [[fee]].";
+  removeSection(draft, 0);
+  assert.deepEqual(draft.terms, []);
+  // The term can be defined again, and a new block headed the same is not what the old reference means.
+  draft.sections.push({ kind: "words", heading: "Fee", text: "Another Fee." });
+  assert.equal(nameAt(draft, 1), "fee_2");
+  assert.equal(defineTerm(draft, 1, "Fee"), null);
+});
+
+test("a term keeps the line its author picked while that line holds it", async () => {
+  const { defineTerm } = await import("./builder");
+  const draft = fromDocument({ blocks: [{ block: "parties", roles: { a: [ME], b: [DANA] } }] });
+  draft.sections = [{ kind: "words", heading: "Fee", text: "The Fee is due on signing.\n\nOther words.\n\nFee means the amount in the table." }];
+  assert.equal(defineTerm(draft, 0, "Fee", 2), null);
+  assert.deepEqual(toDocument(draft, {}).terms, [{ term: "Fee", defined_in: "fee.3" }]);
+  // The picked line stops holding it: the first line that does is where it is defined.
+  if (draft.sections[0].kind === "words") draft.sections[0].text = "The Fee is due on signing.\n\nOther words.\n\nIt means the amount.";
+  assert.deepEqual(toDocument(draft, {}).terms, [{ term: "Fee", defined_in: "fee.1" }]);
+});
+
+test("who a person signs for is written with them and read back", () => {
+  const draft = fromDocument({ blocks: [{ block: "parties", roles: { client: [{ person: ME, for: "Acme Pty Ltd", as: "Director" }], maker: [DANA] } }] });
+  assert.deepEqual(draft.people[0], { role: "client", kind: "person", who: ME, wrapped: true, signsFor: "Acme Pty Ltd", signsAs: "Director" });
+  const same = toDocument(draft, {}).blocks as { roles: Record<string, unknown[]> }[];
+  assert.deepEqual(same[0].roles, { client: [{ person: ME, for: "Acme Pty Ltd", as: "Director" }], maker: [DANA] });
+  // Typed with loose spaces and no capacity: one line, and no "as".
+  draft.people[1] = { role: "maker", kind: "person", who: DANA, signsFor: "  Dana   Design  Ltd ", signsAs: " " };
+  // Cleared: the person stands for themselves again.
+  draft.people[0] = { role: "client", kind: "person", who: ME, signsFor: "", signsAs: "Director" };
+  const now = toDocument(draft, {}).blocks as { roles: Record<string, unknown[]> }[];
+  assert.deepEqual(now[0].roles, { client: [ME], maker: [{ person: DANA, for: "Dana Design Ltd" }] });
 });

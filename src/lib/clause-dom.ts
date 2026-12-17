@@ -31,6 +31,8 @@ export interface Editor {
   refer: (ref: string) => void;
   /** The words selected, on one line; empty when there are none. */
   selected: () => string;
+  /** Which line the selection is on, counting the lines that hold words; -1 when on none. */
+  selectedLine: () => number;
   destroy: () => void;
 }
 
@@ -44,7 +46,7 @@ const levelOf = (line: Element): 1 | 2 | 3 => {
 /** How a reference reads: the number of what it points at. */
 function refLabel(ref: string, refs: Record<string, number>): string | null {
   const name = /^[a-z0-9_]+/.exec(ref)?.[0] ?? "";
-  const number = refs[name];
+  const number = Object.hasOwn(refs, name) ? refs[name] : undefined;
   return number === undefined ? null : `clause ${number}${ref.slice(name.length)}`;
 }
 
@@ -108,6 +110,18 @@ function lookOf(el: HTMLElement, bold: boolean, italic: boolean): [boolean, bool
   return [bold, italic];
 }
 
+/** A reference as the format writes one, without its brackets. */
+const REF = /^[a-z0-9_]{1,40}(?:[.(][a-z0-9.()]{0,39})?$/;
+
+/** The reference an element stands for: only the editor's own pieces are one. */
+const refOf = (el: HTMLElement): string | null => {
+  const ref = el.dataset?.ref;
+  return ref && el.classList.contains("v-ce-ref") && REF.test(ref) ? ref : null;
+};
+
+/** What the editor's own writing and the browser's own editing leave in a line. */
+const PLAIN = new Set(["DIV", "P", "B", "I", "STRONG", "EM", "BR", "SPAN", "FONT"]);
+
 function readRuns(node: Node, bold: boolean, italic: boolean, out: Run[]): void {
   for (const child of Array.from(node.childNodes)) {
     if (child.nodeType === 3) {
@@ -115,7 +129,8 @@ function readRuns(node: Node, bold: boolean, italic: boolean, out: Run[]): void 
       if (text) out.push({ text, bold, italic });
     } else if (child.nodeType === 1) {
       const el = child as HTMLElement;
-      if (el.dataset?.ref) out.push({ text: "", bold: false, italic: false, ref: el.dataset.ref });
+      const ref = refOf(el);
+      if (ref) out.push({ text: "", bold: false, italic: false, ref });
       else if (el.tagName === "BR") out.push({ text: "\n", bold: false, italic: false });
       else {
         if (el.tagName === "DIV" || el.tagName === "P") out.push({ text: "\n", bold: false, italic: false });
@@ -148,6 +163,7 @@ export function fromHtml(html: string): EditLine[] {
   // Word puts each footnote's text in an element of its own at the end.
   const notes = new Map<string, string>();
   for (const note of Array.from(body.querySelectorAll('[id^="ftn"], [id^="edn"]'))) {
+    if (!/^(ftn|edn)\d+$/.test(note.id)) continue;
     const said = (note.textContent ?? "").replace(/^\s*\[?\d+\]?\s*/, "").replace(/\s+/g, " ").trim();
     if (said) notes.set(note.id, said);
     note.remove();
@@ -243,11 +259,15 @@ export function mount(root: HTMLElement, options: EditorOptions): Editor {
 
   const lines = () => Array.from(root.children).filter((child) => child.classList.contains(LINE)) as HTMLElement[];
 
+  // A line with nothing on it is not kept, so it takes no number and the
+  // lines after it do not count it: the numbers shown are the numbers stored.
   const renumber = () => {
     const all = lines();
-    const numbers = numbersOf(all.map(levelOf));
+    const kept = all.filter((line) => !empty(line));
+    const numbers = numbersOf(kept.map(levelOf));
     let any = false;
-    all.forEach((line, n) => {
+    for (const line of all) line.dataset.n = "";
+    kept.forEach((line, n) => {
       const shown = numbers[n].shown;
       line.dataset.n = shown.startsWith(".") ? `${number}${shown}` : shown;
       if (shown) any = true;
@@ -276,17 +296,61 @@ export function mount(root: HTMLElement, options: EditorOptions): Editor {
       root.append(first);
       if (document.activeElement === root) caretIn(first, true);
     }
-    // No line sits more than one step under the line above it.
+    // No line sits more than one step under the line with words above it.
     let above = 0;
     for (const line of lines()) {
+      // A line typed as "- words" is an item, as it would be read back.
+      const first = line.firstChild;
+      if (first && first.nodeType === 3 && /^-[ \u00a0]/.test(first.textContent ?? "")) {
+        const here = getSelection();
+        const inIt = here && here.rangeCount > 0 && here.getRangeAt(0).startContainer === first;
+        (first as Text).deleteData(0, 2);
+        if (!first.textContent) first.remove();
+        line.dataset.level = String(Math.min(3, levelOf(line) + 1));
+        if (!line.firstChild) {
+          line.append(document.createElement("br"));
+          if (inIt) caretIn(line, true);
+        }
+      }
       const level = Math.min(levelOf(line), above + 1);
       line.dataset.level = String(level);
       if (!line.firstChild) line.append(document.createElement("br"));
-      above = level;
+      if (!empty(line)) above = level;
+    }
+  };
+
+  /**
+   * Nothing but words, bold, italic and the editor's own references stays
+   * in the area. Whatever else arrives, by a way in that was not closed,
+   * is cut down to its words; what the browser's own editing leaves keeps
+   * no setting that could fetch anything.
+   */
+  const clean = () => {
+    let foreign = false;
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+      if (el.parentNode === root && el.classList.contains(LINE)) continue;
+      if (refOf(el)) continue;
+      if (!PLAIN.has(el.tagName) || el.hasAttribute("data-ref")) {
+        foreign = true;
+        break;
+      }
+      for (const name of el.getAttributeNames()) {
+        if (name !== "style" || /url|image|@|\\|expression/i.test(el.getAttribute("style") ?? "")) el.removeAttribute(name);
+      }
+    }
+    if (!foreign) return;
+    const text = write(read(root));
+    const focused = document.activeElement === root;
+    show(text);
+    last = "\u0000";
+    if (focused) {
+      const all = lines();
+      caretIn(all[all.length - 1], false);
     }
   };
 
   const sync = () => {
+    clean();
     mend();
     renumber();
     const text = write(read(root));
@@ -316,7 +380,24 @@ export function mount(root: HTMLElement, options: EditorOptions): Editor {
     const selection = getSelection();
     if (!selection || selection.rangeCount === 0) return null;
     const found = selection.getRangeAt(0);
-    return root.contains(found.commonAncestorContainer) ? found : null;
+    if (!root.contains(found.commonAncestorContainer)) return null;
+    // A reference is one piece: a place inside it is the place beside it.
+    const pieceAt = (node: Node): HTMLElement | null => {
+      const el = node.nodeType === 1 ? (node as HTMLElement) : node.parentElement;
+      const piece = el?.closest<HTMLElement>("[data-ref]") ?? null;
+      return piece && root.contains(piece) ? piece : null;
+    };
+    const flat = found.collapsed;
+    const startIn = pieceAt(found.startContainer);
+    const endIn = pieceAt(found.endContainer);
+    if (flat && startIn) {
+      found.setStartAfter(startIn);
+      found.collapse(true);
+    } else {
+      if (startIn) found.setStartBefore(startIn);
+      if (endIn) found.setEndAfter(endIn);
+    }
+    return found;
   };
 
   const lineOf = (node: Node | null, offset = 0): HTMLElement | null => {
@@ -378,9 +459,21 @@ export function mount(root: HTMLElement, options: EditorOptions): Editor {
 
   const insert = (pasted: EditLine[]) => {
     if (pasted.length === 0) return;
-    const found = range();
+    let found = range();
     if (!found) return;
     found.deleteContents();
+    // With every line selected nothing is left to write in: a line is put back.
+    if (lines().length === 0 || found.startContainer === root) {
+      mend();
+      const all = lines();
+      const at = all[Math.min(found.startOffset, all.length - 1)];
+      const here = document.createRange();
+      here.selectNodeContents(at);
+      here.collapse(true);
+      getSelection()?.removeAllRanges();
+      getSelection()?.addRange(here);
+      found = here;
+    }
     if (pasted.length === 1) {
       const nodes = runNodes(pasted[0].runs, refs);
       const end = nodes[nodes.length - 1];
@@ -441,13 +534,28 @@ export function mount(root: HTMLElement, options: EditorOptions): Editor {
     }
   };
 
-  const onPaste = (event: ClipboardEvent) => {
-    event.preventDefault();
-    const html = event.clipboardData?.getData("text/html") ?? "";
-    const plain = event.clipboardData?.getData("text/plain") ?? "";
+  const take = (from: DataTransfer | null) => {
+    const html = from?.getData("text/html") ?? "";
+    const plain = from?.getData("text/plain") ?? "";
     const fromRich = html ? fromHtml(html) : [];
     insert(fromRich.length ? fromRich : fromPlain(plain));
     sync();
+  };
+
+  const onPaste = (event: ClipboardEvent) => {
+    event.preventDefault();
+    take(event.clipboardData);
+  };
+
+  // A way of putting something in that is not the paste above (a menu, a
+  // middle click, a drag) goes through the same cutting down, or not at all.
+  const onBefore = (event: InputEvent) => {
+    if (event.inputType === "insertFromPaste" || event.inputType === "insertFromYank" || event.inputType === "insertFromPasteAsQuotation") {
+      event.preventDefault();
+      take(event.dataTransfer);
+    } else if (event.inputType === "insertFromDrop" || event.inputType === "insertLink" || event.inputType.startsWith("format") && !/^format(Bold|Italic)$/.test(event.inputType)) {
+      event.preventDefault();
+    }
   };
 
   const onBlur = () => {
@@ -467,6 +575,7 @@ export function mount(root: HTMLElement, options: EditorOptions): Editor {
   root.addEventListener("keydown", onKey);
   root.addEventListener("input", sync);
   root.addEventListener("paste", onPaste);
+  root.addEventListener("beforeinput", onBefore);
   root.addEventListener("blur", onBlur);
   root.addEventListener("drop", onDrop);
   show(options.text);
@@ -558,10 +667,17 @@ export function mount(root: HTMLElement, options: EditorOptions): Editor {
       if (lineOf(found.startContainer, found.startOffset) !== lineOf(found.endContainer, found.endOffset)) return "";
       return found.toString().replace(/\s+/g, " ").trim();
     },
+    selectedLine: () => {
+      const found = range() ?? kept;
+      if (!found || !root.contains(found.commonAncestorContainer)) return -1;
+      const line = lineOf(found.startContainer, found.startOffset);
+      return line ? lines().filter((each) => !empty(each)).indexOf(line) : -1;
+    },
     destroy: () => {
       root.removeEventListener("keydown", onKey);
       root.removeEventListener("input", sync);
       root.removeEventListener("paste", onPaste);
+      root.removeEventListener("beforeinput", onBefore);
       root.removeEventListener("blur", onBlur);
       root.removeEventListener("drop", onDrop);
     },

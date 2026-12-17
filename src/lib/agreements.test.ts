@@ -200,3 +200,15 @@ test("a copy that looks alike is never called the same picture", async () => {
   assert.equal(copyLine({ same: false, alike: null, described_wrongly: false }), "That is a different file from the one this agreement names.");
   assert.match(copyLine({ same: true, alike: null, described_wrongly: true }), /Do not sign/);
 });
+
+test("who a party signs for reads as one line", async () => {
+  const { signsForWords } = await import("./agreements");
+  const party = { role: "client", kind: "person", who: "x", name: null, state: "waiting", is_me: false, delivery: null } as const;
+  assert.equal(signsForWords(party), null);
+  assert.equal(signsForWords({ ...party, signs_for: [{ role: "client", for: "Acme Pty Ltd", as: "Director" }] }), "Acme Pty Ltd, as Director");
+  assert.equal(signsForWords({ ...party, signs_for: [{ role: "client", for: "Acme Pty Ltd", as: null }] }), "Acme Pty Ltd");
+  // The same in two roles is said once; different ones are said with their role.
+  const twice = [{ role: "client", for: "Acme", as: null }, { role: "payer", for: "Acme", as: null }];
+  assert.equal(signsForWords({ ...party, signs_for: twice }), "Acme");
+  assert.equal(signsForWords({ ...party, signs_for: [twice[0], { role: "the_payer", for: "Beta", as: "Agent" }] }), "Acme (client); Beta, as Agent (the payer)");
+});

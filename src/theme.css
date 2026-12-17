@@ -437,6 +437,8 @@
   margin-top: 0.6em;
 }
 .v-ce-ref {
+  -webkit-user-select: all;
+  user-select: all;
   color: var(--color-link);
   text-decoration: underline;
   white-space: nowrap;

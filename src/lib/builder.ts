@@ -4,11 +4,12 @@
  * everything else in a document is carried through untouched, so a draft a
  * program wrote loses nothing by being opened here.
  */
-import { definedAt, parse, quotedTerms, shownOf, termOk, usesOf } from "./clause-text";
+import { definedAt, holdsAt, tailOf, parse, quotedTerms, shownOf, termOk, usesOf } from "./clause-text";
 
 export type PersonRow =
-  | { role: string; kind: "person"; who: string; wrapped?: boolean }
-  | { role: string; kind: "open"; who: string }
+  | { role: string; kind: "person"; who: string; wrapped?: boolean; signsFor?: string; signsAs?: string }
+  /** `signsFor` is held while the person is being typed; it is written once they are named. */
+  | { role: string; kind: "open"; who: string; signsFor?: string; signsAs?: string }
   /** A party the builder does not edit (a team): kept as written. */
   | { role: string; kind: "other"; who: Json };
 
@@ -80,6 +81,8 @@ export interface Term {
   term: string;
   /** The name of the clause or table that defines it. */
   in: string;
+  /** The line of the clause its author picked: what follows the name, ".3" or ".2(a)". */
+  part?: string;
 }
 
 /** A file an agreement names: what binds is its SHA-256. */
@@ -164,6 +167,9 @@ export function roleName(typed: string): string {
   return name;
 }
 
+/** Typed words as one line: single spaces, none at the ends. */
+const oneLine = (typed: string | undefined): string => (typed ?? "").replace(/\s+/g, " ").trim();
+
 export function fromDocument(document: unknown): Draft {
   const doc: Doc = isObject(document) ? document : {};
   const blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
@@ -184,6 +190,7 @@ export function fromDocument(document: unknown): Draft {
                 kind: "person",
                 who: holder.person,
                 wrapped: true,
+                ...(typeof holder.for === "string" ? { signsFor: holder.for, signsAs: text(holder.as) } : {}),
               });
             else if (isObject(holder) && typeof holder.open === "string")
               people.push({ role, kind: "open", who: holder.open });
@@ -196,7 +203,8 @@ export function fromDocument(document: unknown): Draft {
         sections.push({
           kind: "words",
           heading: text(block.heading),
-          text: text(block.text),
+          // A mark some programs leave in text is no part of its words.
+          text: text(block.text).replace(/\ufeff/g, ""),
           ...(typeof block.name === "string" ? { name: block.name } : {}),
         });
         break;
@@ -292,7 +300,13 @@ export function fromDocument(document: unknown): Draft {
     attachments: attachedOf(doc),
     terms: (Array.isArray(doc.terms) ? doc.terms : []).flatMap((entry) =>
       isObject(entry) && typeof entry.term === "string" && typeof entry.defined_in === "string"
-        ? [{ term: entry.term, in: /^[a-z0-9_]*/.exec(entry.defined_in)?.[0] ?? "" }]
+        ? [
+            {
+              term: entry.term,
+              in: /^[a-z0-9_]*/.exec(entry.defined_in)?.[0] ?? "",
+              part: entry.defined_in.replace(/^[a-z0-9_]*/, ""),
+            },
+          ]
         : [],
     ),
   };
@@ -335,7 +349,9 @@ function sectionBlocks(draft: Draft, roles: string[]): { [member: string]: Json 
         const table: { [member: string]: Json } = { block: "table" };
         if (s.name && isNeeded(draft, s.name)) table.name = s.name;
         if (s.heading.trim()) table.heading = s.heading.trim();
-        if (s.header && rows.length > 1) table.header = true;
+        // The first row is a heading row only when it is the row that was written as one.
+        if (s.header && rows.length > 1 && (s.rows[0] ?? []).some((cell) => cell.replace(/[\s|]+/g, " ").trim()))
+          table.header = true;
         table.rows = rows;
         blocks.push(table);
         break;
@@ -438,9 +454,15 @@ export function toDocument(draft: Draft, base: unknown): Doc {
     if (!role) continue;
     const holder =
       row.kind === "person"
-        ? row.wrapped
-          ? { person: row.who.trim() }
-          : row.who.trim()
+        ? oneLine(row.signsFor)
+          ? {
+              person: row.who.trim(),
+              for: oneLine(row.signsFor),
+              ...(oneLine(row.signsAs) ? { as: oneLine(row.signsAs) } : {}),
+            }
+          : row.wrapped
+            ? { person: row.who.trim() }
+            : row.who.trim()
         : row.kind === "open"
           ? { open: row.who.trim() || "The other party" }
           : row.who;
@@ -473,7 +495,14 @@ export function toDocument(draft: Draft, base: unknown): Doc {
     const home = draft.sections.find((s) => (s.kind === "words" || s.kind === "table") && s.name === t.in);
     if (!home || !blocks.some((b) => b.name === t.in)) return [];
     // The part of the clause that sets the term; the whole clause when none seems to.
-    const part = home.kind === "words" ? (definedAt(home.text.trim(), t.term) ?? "") : "";
+    // The line its author picked while that line still holds it.
+    const words = home.kind === "words" ? home.text.trim() : "";
+    const part =
+      home.kind !== "words"
+        ? ""
+        : t.part !== undefined && holdsAt(words, t.part, t.term)
+          ? t.part
+          : (definedAt(words, t.term) ?? "");
     return [{ term: t.term, defined_in: `${t.in}${part}` }];
   });
   if (terms.length > 0) kept.terms = terms;
@@ -623,20 +652,48 @@ function refersBy(section: Section): string | null {
   return BY_KIND.includes(section.kind) ? section.kind : null;
 }
 
-/** A block as a line to pick or read: "2. Payment". */
-export function blockLabel(section: Section, at: number): string {
+/**
+ * The clause number of each block as the agreement will count them: a
+ * block left empty is left out, so it has no number (null) and the blocks
+ * after it do not count it.
+ */
+export function blockNumbers(draft: Draft): (number | null)[] {
+  const roles = rolesOf(draft);
+  let n = 0;
+  return draft.sections.map((section) =>
+    sectionBlocks({ ...draft, sections: [section] }, roles).length > 0 ? ++n : null,
+  );
+}
+
+/** The number block `at` has, or the one it takes once something is written in it. */
+export function numberAt(draft: Draft, at: number): { has: number | null; takes: number } {
+  const numbers = blockNumbers(draft);
+  const has = numbers[at] ?? null;
+  return { has, takes: has ?? numbers.slice(0, at).filter((n) => n !== null).length + 1 };
+}
+
+/** A block as a line to pick or read: "2. Payment". One left empty has no number yet. */
+export function blockLabel(section: Section, number: number | null): string {
   const said =
     section.kind === "words" || section.kind === "table"
       ? section.heading.trim() || SECTION_NAMES[section.kind]
       : SECTION_NAMES[section.kind];
-  return `${at + 1}. ${said}`;
+  return number === null ? said : `${number}. ${said}`;
+}
+
+/** Takes block `at` out, and the terms it defined with it. */
+export function removeSection(draft: Draft, at: number): void {
+  const [gone] = draft.sections.splice(at, 1);
+  const name = gone && (gone.kind === "words" || gone.kind === "table") ? gone.name : undefined;
+  if (name) draft.terms = draft.terms.filter((t) => t.in !== name);
 }
 
 /** The other blocks a clause can refer to, each by its place in the draft. */
 export function referTargets(draft: Draft, from: number): { at: number; label: string }[] {
+  const numbers = blockNumbers(draft);
   return draft.sections.flatMap((section, at) =>
     at !== from && (section.kind === "words" || section.kind === "table" || BY_KIND.includes(section.kind))
-      ? [{ at, label: blockLabel(section, at) }]
+      ? [{ at, label: blockLabel(section, numbers[at]) }]
       : [],
   );
 }
@@ -649,9 +706,15 @@ export function nameAt(draft: Draft, at: number): string | null {
   const target = draft.sections[at];
   if (!target) return null;
   if ((target.kind === "words" || target.kind === "table") && !target.name) {
-    const taken = draft.sections.flatMap((s) =>
-      (s.kind === "words" || s.kind === "table") && s.name ? [s.name] : s.kind === "promise" && s.id ? [s.id] : [],
-    );
+    // A name something still points at, a term or a reference left behind
+    // by a block that is gone, is never handed to another block.
+    const taken = [
+      ...draft.sections.flatMap((s) =>
+        (s.kind === "words" || s.kind === "table") && s.name ? [s.name] : s.kind === "promise" && s.id ? [s.id] : [],
+      ),
+      ...draft.terms.map((t) => t.in),
+      ...draft.sections.flatMap((s) => (s.kind === "words" ? [...s.text.matchAll(REFERENCE)].map((found) => found[1]) : [])),
+    ];
     target.name = clauseName(target.heading || (target.kind === "table" ? "table" : "clause"), taken);
   }
   return refersBy(target);
@@ -660,9 +723,11 @@ export function nameAt(draft: Draft, at: number): string | null {
 /** The clause number each name refers to, as the builder counts them. */
 export function refNumbers(draft: Draft): Record<string, number> {
   const out: Record<string, number> = {};
+  const numbers = blockNumbers(draft);
   draft.sections.forEach((section, at) => {
     const name = refersBy(section);
-    if (name) out[name] = at + 1;
+    const number = numbers[at];
+    if (name && number !== null) out[name] = number;
   });
   return out;
 }
@@ -678,7 +743,7 @@ export function termsIn(draft: Draft, at: number): string[] {
  * Makes the selected words a defined term, defined by block `at`. Returns
  * what is wrong with them when they cannot be one.
  */
-export function defineTerm(draft: Draft, at: number, words: string): string | null {
+export function defineTerm(draft: Draft, at: number, words: string, line?: number): string | null {
   const term = words.replace(/^["\u201c\s]+|["\u201d\s]+$/g, "");
   if (!term) return "Select the words to define first.";
   if (!termOk(term))
@@ -689,7 +754,8 @@ export function defineTerm(draft: Draft, at: number, words: string): string | nu
     return `These words do not hold "${term}".`;
   const name = nameAt(draft, at);
   if (!name) return "A term is defined in words of your own.";
-  draft.terms.push({ term, in: name });
+  const part = section?.kind === "words" && line !== undefined && line >= 0 ? tailOf(section.text.trim(), line) : null;
+  draft.terms.push(part !== null && section?.kind === "words" && holdsAt(section.text.trim(), part, term) ? { term, in: name, part } : { term, in: name });
   return null;
 }
 
@@ -714,9 +780,10 @@ export function typedClauses(draft: Draft, at: number): string[] {
   const section = draft.sections[at];
   if (!section || section.kind !== "words") return [];
   const found: string[] = [];
+  const count = blockNumbers(draft).filter((n) => n !== null).length;
   for (const line of parse(section.text))
     for (const hit of shownOf(line.runs).matchAll(/\b[Cc]lauses?\s+(\d{1,3})\b/g))
-      if ((Number(hit[1]) < 1 || Number(hit[1]) > draft.sections.length) && !found.includes(hit[1])) found.push(hit[1]);
+      if ((Number(hit[1]) < 1 || Number(hit[1]) > count) && !found.includes(hit[1])) found.push(hit[1]);
   return found;
 }
 
@@ -759,6 +826,7 @@ export function referTo(draft: Draft, from: number, to: number, caret: number | 
 export function referenceNotes(draft: Draft, from: number): { written: string; reads: string | null }[] {
   const source = draft.sections[from];
   if (!source || source.kind !== "words") return [];
+  const numbers = blockNumbers(draft);
   return [...source.text.matchAll(REFERENCE)].map((found) => {
     const to = draft.sections.findIndex((s) => refersBy(s) === found[1]);
     const tail = found[2] ?? "";
@@ -767,7 +835,9 @@ export function referenceNotes(draft: Draft, from: number): { written: string; r
       reads:
         to < 0
           ? null
-          : `clause ${to + 1}${tail} (${blockLabel(draft.sections[to], to).replace(/^\d+\. /, "")})`,
+          : numbers[to] === null
+            ? null
+            : `clause ${numbers[to]}${tail} (${blockLabel(draft.sections[to], null)})`,
     };
   });
 }

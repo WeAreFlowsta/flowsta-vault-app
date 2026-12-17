@@ -247,7 +247,8 @@ export function write(lines: EditLine[]): string {
       .map((part) => part.trim())
       .filter((part) => part)
       // A line carried on is never read as an item of its own.
-      .map((part, n) => (n > 0 && part.startsWith("- ") ? part.slice(2) : part))
+      .map((part, n) => (n > 0 ? part.replace(/^(-\s+)+/, "") : part))
+      .filter((part) => part)
       .join("\n");
     if (!text) continue;
     const level = Math.min(line.level, above + 1);
@@ -354,11 +355,27 @@ export function definedAt(text: string, term: string): string | null {
   for (const [n, line] of lines.entries()) {
     const shown = shownOf(line.runs);
     if (usesOf(shown, term).length === 0) continue;
-    const marked = shown.includes(`"${term}"`) || line.runs.some((run) => run.bold && usesOf(run.text, term).length > 0);
+    const marked =
+      shown.includes(`"${term}"`) ||
+      shown.includes(`\u201c${term}\u201d`) ||
+      line.runs.some((run) => run.bold && usesOf(run.text, term).length > 0);
     if (marked) return numbers[n].tail;
     held ??= numbers[n].tail;
   }
   return held;
+}
+
+/** Whether the line of `text` that a reference would end in `tail` holds `term`. */
+export function holdsAt(text: string, tail: string, term: string): boolean {
+  const lines = parse(text);
+  const at = numbersOf(lines.map((line) => line.level)).findIndex((number) => number.tail === tail);
+  return at >= 0 && usesOf(shownOf(lines[at].runs), term).length > 0;
+}
+
+/** What follows a clause's name in a reference to its line `n`, counting the lines that hold words. */
+export function tailOf(text: string, n: number): string | null {
+  const lines = parse(text);
+  return numbersOf(lines.map((line) => line.level))[n]?.tail ?? null;
 }
 
 /** Words set in quotes with a capital, as a contract sets a term it defines. */
