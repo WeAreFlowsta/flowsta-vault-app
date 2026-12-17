@@ -188,8 +188,8 @@ test("each block reads as one sentence while the agreement is made", () => {
 });
 
 test("the stack of blocks: every kind the builder edits, and a block put in where it was dropped", () => {
-  assert.deepEqual(BLOCKS.map((block) => block.kind).sort(), ["ais", "changing", "dates", "ending", "promise", "review", "witnesses", "words"]);
-  assert.ok(BLOCKS.every((block) => block.once === (block.kind !== "words" && block.kind !== "promise")));
+  assert.deepEqual(BLOCKS.map((block) => block.kind).sort(), ["ais", "changing", "dates", "ending", "promise", "review", "table", "witnesses", "words"]);
+  assert.ok(BLOCKS.every((block) => block.once === (block.kind !== "words" && block.kind !== "promise" && block.kind !== "table")));
   assert.deepEqual(placed(["a", "b"], "x", 0), ["x", "a", "b"]);
   assert.deepEqual(placed(["a", "b"], "x", 1), ["a", "x", "b"]);
   assert.deepEqual(placed(["a", "b"], "x", null), ["a", "b", "x"]);

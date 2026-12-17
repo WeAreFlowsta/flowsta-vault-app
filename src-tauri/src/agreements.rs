@@ -2275,8 +2275,16 @@ mod tests {
             if said("promised") != holds("promise") {
                 wrong.push(format!("{name}: {} promise(s), the summary says {:?}", holds("promise"), summary["promised"]));
             }
-            if said("written") != holds("clause") {
-                wrong.push(format!("{name}: {} part(s) in words, the summary has {}", holds("clause"), said("written")));
+            if said("written") != holds("clause") + holds("table") {
+                wrong.push(format!("{name}: {} part(s) in words, the summary has {}", holds("clause") + holds("table"), said("written")));
+            }
+            let tables = summary["in_order"].as_array().map_or(0, |all| all.iter().filter(|section| section["table"].is_object()).count());
+            if tables != holds("table") {
+                wrong.push(format!("{name}: {} table(s), the summary shows {tables}", holds("table")));
+            }
+            let terms = case["document"]["terms"].as_array().map_or(0, Vec::len);
+            if said("terms") != terms {
+                wrong.push(format!("{name}: {terms} defined term(s), the summary lists {}", said("terms")));
             }
             if (holds("ais") > 0) != (said("ais") > 0) {
                 wrong.push(format!("{name}: AIs: the summary says {:?}", summary["ais"]));

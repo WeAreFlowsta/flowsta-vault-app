@@ -4,6 +4,7 @@
  * everything else in a document is carried through untouched, so a draft a
  * program wrote loses nothing by being opened here.
  */
+import { definedAt, parse, quotedTerms, shownOf, termOk, usesOf } from "./clause-text";
 
 export type PersonRow =
   | { role: string; kind: "person"; who: string; wrapped?: boolean }
@@ -14,6 +15,8 @@ export type PersonRow =
 export type Section =
   /** `name`: what other clauses refer to this one by; made when first needed. */
   | { kind: "words"; heading: string; text: string; name?: string }
+  /** Rows of plain cells, every row as long as the first. */
+  | { kind: "table"; heading: string; header: boolean; rows: string[][]; name?: string }
   | { kind: "dates"; from: DateField; until: DateField }
   | { kind: "review"; everyDays: string }
   | { kind: "ending"; who: string[]; noticeDays: string; needed: Json | undefined }
@@ -69,6 +72,14 @@ export interface Draft {
   sections: Section[];
   /** Files the agreement names by their fingerprint. Never the files themselves. */
   attachments: Attached[];
+  /** The defined terms, each with the name of the block that says what it means. */
+  terms: Term[];
+}
+
+export interface Term {
+  term: string;
+  /** The name of the clause or table that defines it. */
+  in: string;
 }
 
 /** A file an agreement names: what binds is its SHA-256. */
@@ -189,6 +200,19 @@ export function fromDocument(document: unknown): Draft {
           ...(typeof block.name === "string" ? { name: block.name } : {}),
         });
         break;
+      case "table": {
+        const rows = (Array.isArray(block.rows) ? block.rows : []).map((row) =>
+          (Array.isArray(row) ? row : []).map((cell) => text(cell)),
+        );
+        sections.push({
+          kind: "table",
+          heading: text(block.heading),
+          header: block.header === true,
+          rows: rows.length ? rows : [["", ""], ["", ""]],
+          ...(typeof block.name === "string" ? { name: block.name } : {}),
+        });
+        break;
+      }
       case "dates":
         sections.push({
           kind: "dates",
@@ -266,6 +290,11 @@ export function fromDocument(document: unknown): Draft {
     people,
     sections,
     attachments: attachedOf(doc),
+    terms: (Array.isArray(doc.terms) ? doc.terms : []).flatMap((entry) =>
+      isObject(entry) && typeof entry.term === "string" && typeof entry.defined_in === "string"
+        ? [{ term: entry.term, in: /^[a-z0-9_]*/.exec(entry.defined_in)?.[0] ?? "" }]
+        : [],
+    ),
   };
 }
 
@@ -294,10 +323,21 @@ function sectionBlocks(draft: Draft, roles: string[]): { [member: string]: Json 
         if (!s.text.trim()) break;
         const clause: { [member: string]: Json } = { block: "clause" };
         // A name is written only while something refers to it.
-        if (s.name && isReferredTo(draft, s.name)) clause.name = s.name;
+        if (s.name && isNeeded(draft, s.name)) clause.name = s.name;
         if (s.heading.trim()) clause.heading = s.heading.trim();
         clause.text = s.text.trim();
         blocks.push(clause);
+        break;
+      }
+      case "table": {
+        const rows = tableRows(s.rows);
+        if (rows.length === 0) break;
+        const table: { [member: string]: Json } = { block: "table" };
+        if (s.name && isNeeded(draft, s.name)) table.name = s.name;
+        if (s.heading.trim()) table.heading = s.heading.trim();
+        if (s.header && rows.length > 1) table.header = true;
+        table.rows = rows;
+        blocks.push(table);
         break;
       }
       case "dates": {
@@ -429,6 +469,15 @@ export function toDocument(draft: Draft, base: unknown): Doc {
     delete kept.attachments;
     delete kept.if_document_and_attachment_disagree;
   }
+  const terms = draft.terms.flatMap((t) => {
+    const home = draft.sections.find((s) => (s.kind === "words" || s.kind === "table") && s.name === t.in);
+    if (!home || !blocks.some((b) => b.name === t.in)) return [];
+    // The part of the clause that sets the term; the whole clause when none seems to.
+    const part = home.kind === "words" ? (definedAt(home.text.trim(), t.term) ?? "") : "";
+    return [{ term: t.term, defined_in: `${t.in}${part}` }];
+  });
+  if (terms.length > 0) kept.terms = terms;
+  else delete kept.terms;
   if (draft.public === "sealed") delete kept.public;
   else kept.public = draft.public;
   // The cover is the Vault's to write when the agreement is sent, from
@@ -507,6 +556,7 @@ export function nextRole(taken: string[]): string {
 
 export const SECTION_NAMES: Record<Section["kind"], string> = {
   words: "Words",
+  table: "A table",
   dates: "Dates",
   review: "A review",
   ending: "Ending it",
@@ -528,6 +578,21 @@ const BY_KIND = ["dates", "review", "ending", "changing", "witnesses", "ais"];
 
 /** A reference as written in a clause's text: [[name]] or [[name.2(b)(i)]]. */
 const REFERENCE = /\[\[([a-z0-9_]{1,40})((?:[.(][a-z0-9.()]{0,39})?)\]\]/g;
+
+/** A table's rows as they are written: cells trimmed, rows with nothing in them left out, none at all when it is empty. */
+export function tableRows(rows: string[][]): string[][] {
+  const width = Math.min(8, Math.max(1, ...rows.map((row) => row.length)));
+  const kept = rows
+    .map((row) => Array.from({ length: width }, (_, c) => (row[c] ?? "").replace(/[\s|]+/g, " ").trim()))
+    .filter((row) => row.some((cell) => cell));
+  // A column nobody wrote in is left out too.
+  const used = Array.from({ length: width }, (_, c) => kept.some((row) => row[c]));
+  return kept.map((row) => row.filter((_, c) => used[c])).slice(0, 100);
+}
+
+/** True while a block's name has to be written: something refers to it, or a term is defined in it. */
+export const isNeeded = (draft: Draft, name: string): boolean =>
+  isReferredTo(draft, name) || draft.terms.some((t) => t.in === name);
 
 export function isReferredTo(draft: Draft, name: string): boolean {
   return draft.sections.some(
@@ -554,15 +619,15 @@ export function clauseName(from: string, taken: string[]): string {
 
 /** What a block is referred to by, or null when it cannot be yet. */
 function refersBy(section: Section): string | null {
-  if (section.kind === "words") return section.name ?? null;
+  if (section.kind === "words" || section.kind === "table") return section.name ?? null;
   return BY_KIND.includes(section.kind) ? section.kind : null;
 }
 
 /** A block as a line to pick or read: "2. Payment". */
 export function blockLabel(section: Section, at: number): string {
   const said =
-    section.kind === "words"
-      ? section.heading.trim() || SECTION_NAMES.words
+    section.kind === "words" || section.kind === "table"
+      ? section.heading.trim() || SECTION_NAMES[section.kind]
       : SECTION_NAMES[section.kind];
   return `${at + 1}. ${said}`;
 }
@@ -570,10 +635,86 @@ export function blockLabel(section: Section, at: number): string {
 /** The other blocks a clause can refer to, each by its place in the draft. */
 export function referTargets(draft: Draft, from: number): { at: number; label: string }[] {
   return draft.sections.flatMap((section, at) =>
-    at !== from && (section.kind === "words" || BY_KIND.includes(section.kind))
+    at !== from && (section.kind === "words" || section.kind === "table" || BY_KIND.includes(section.kind))
       ? [{ at, label: blockLabel(section, at) }]
       : [],
   );
+}
+
+/**
+ * What block `at` is referred to by. A clause or a table is given a name
+ * the first time, from its heading.
+ */
+export function nameAt(draft: Draft, at: number): string | null {
+  const target = draft.sections[at];
+  if (!target) return null;
+  if ((target.kind === "words" || target.kind === "table") && !target.name) {
+    const taken = draft.sections.flatMap((s) =>
+      (s.kind === "words" || s.kind === "table") && s.name ? [s.name] : s.kind === "promise" && s.id ? [s.id] : [],
+    );
+    target.name = clauseName(target.heading || (target.kind === "table" ? "table" : "clause"), taken);
+  }
+  return refersBy(target);
+}
+
+/** The clause number each name refers to, as the builder counts them. */
+export function refNumbers(draft: Draft): Record<string, number> {
+  const out: Record<string, number> = {};
+  draft.sections.forEach((section, at) => {
+    const name = refersBy(section);
+    if (name) out[name] = at + 1;
+  });
+  return out;
+}
+
+/** The terms defined in block `at`. */
+export function termsIn(draft: Draft, at: number): string[] {
+  const section = draft.sections[at];
+  const name = section && (section.kind === "words" || section.kind === "table") ? section.name : undefined;
+  return name ? draft.terms.filter((t) => t.in === name).map((t) => t.term) : [];
+}
+
+/**
+ * Makes the selected words a defined term, defined by block `at`. Returns
+ * what is wrong with them when they cannot be one.
+ */
+export function defineTerm(draft: Draft, at: number, words: string): string | null {
+  const term = words.replace(/^["\u201c\s]+|["\u201d\s]+$/g, "");
+  if (!term) return "Select the words to define first.";
+  if (!termOk(term))
+    return "A term is a few plain words with a letter in it: letters, numbers, spaces and - ' & . , / only.";
+  if (draft.terms.some((t) => t.term.toLowerCase() === term.toLowerCase())) return `"${term}" is defined already.`;
+  const section = draft.sections[at];
+  if (section?.kind === "words" && usesOf(parse(section.text).map((line) => shownOf(line.runs)).join("\n"), term).length === 0)
+    return `These words do not hold "${term}".`;
+  const name = nameAt(draft, at);
+  if (!name) return "A term is defined in words of your own.";
+  draft.terms.push({ term, in: name });
+  return null;
+}
+
+/** Words set in quotes with a capital that are not defined terms yet: block and words. */
+export function undefinedTerms(draft: Draft): { at: number; term: string }[] {
+  const known = draft.terms.map((t) => t.term.toLowerCase());
+  const out: { at: number; term: string }[] = [];
+  draft.sections.forEach((section, at) => {
+    if (section.kind !== "words") return;
+    for (const term of quotedTerms(section.text))
+      if (!known.includes(term.toLowerCase()) && !out.some((o) => o.term.toLowerCase() === term.toLowerCase())) out.push({ at, term });
+  });
+  return out;
+}
+
+/** The terms whose block is gone or no longer holds them. */
+export function lostTerms(draft: Draft): string[] {
+  return draft.terms
+    .filter((t) => {
+      const home = draft.sections.find((s) => (s.kind === "words" || s.kind === "table") && s.name === t.in);
+      if (!home) return true;
+      if (home.kind === "words") return definedAt(home.text, t.term) === null;
+      return home.kind === "table" && !home.rows.flat().some((cell) => usesOf(cell, t.term).length > 0);
+    })
+    .map((t) => t.term);
 }
 
 /**
@@ -585,11 +726,7 @@ export function referTo(draft: Draft, from: number, to: number, caret: number | 
   const source = draft.sections[from];
   const target = draft.sections[to];
   if (!source || !target || source.kind !== "words") return;
-  if (target.kind === "words" && !target.name) {
-    const taken = draft.sections.flatMap((s) => (s.kind === "words" && s.name ? [s.name] : []));
-    target.name = clauseName(target.heading || "clause", taken);
-  }
-  const name = refersBy(target);
+  const name = nameAt(draft, to);
   if (!name) return;
   const at = caret === null ? source.text.length : Math.min(Math.max(caret, 0), source.text.length);
   const before = source.text.slice(0, at);
@@ -637,6 +774,8 @@ export function newSection(kind: Exclude<Section["kind"], "other">, draft: Draft
   switch (kind) {
     case "words":
       return { kind, heading: "", text: "" };
+    case "table":
+      return { kind, heading: "", header: true, rows: [["", ""], ["", ""], ["", ""]] };
     case "dates":
       return { kind, from: { date: "", moment: null }, until: { date: "", moment: null } };
     case "review":
@@ -698,7 +837,18 @@ export function sentenceOf(section: Section, name: (who: string) => string): str
       const text = section.text.trim();
       if (!text) return "Nothing written here yet.";
       const heading = section.heading.trim();
-      return heading ? `${heading}: ${text}` : text;
+      // As it reads, without the marks for bold and italic.
+      const said = parse(text)
+        .map((line) => line.runs.map((run) => (run.ref ? `[[${run.ref}]]` : run.text)).join(""))
+        .join(" ");
+      return heading ? `${heading}: ${said}` : said;
+    }
+    case "table": {
+      const rows = tableRows(section.rows);
+      if (rows.length === 0) return "Nothing written in the table yet.";
+      const heading = section.heading.trim();
+      const size = `A table of ${rows.length} ${rows.length === 1 ? "row" : "rows"} and ${rows[0].length} ${rows[0].length === 1 ? "column" : "columns"}`;
+      return heading ? `${heading}: ${size.charAt(0).toLowerCase()}${size.slice(1)}.` : `${size}.`;
     }
     case "dates": {
       const [from, until] = [dayText(section.from.date), dayText(section.until.date)];
@@ -757,6 +907,7 @@ export const BLOCKS: { kind: Exclude<Section["kind"], "other">; name: string; ab
   { kind: "review", name: "A review", about: "A reminder to look at it again", once: true },
   { kind: "ais", name: "An AI", about: "An AI that may act under it, and who answers for it", once: true },
   { kind: "words", name: "Words", about: "Anything in your own words", once: false },
+  { kind: "table", name: "A table", about: "Rows and columns, such as rates or a schedule", once: false },
 ];
 
 /** A section put in at a place: before the section there now, or at the end. */
@@ -843,6 +994,9 @@ export function emptyOnes(draft: Draft): string[] {
     switch (s.kind) {
       case "words":
         if (!s.text.trim()) lines.push(`${SECTION_NAMES.words}: nothing is written yet.`);
+        break;
+      case "table":
+        if (tableRows(s.rows).length === 0) lines.push(`${SECTION_NAMES.table}: nothing is written in it yet.`);
         break;
       case "dates":
         if (!momentOf(s.from, false) && !momentOf(s.until, true)) lines.push(`${SECTION_NAMES.dates}: pick a start, an end, or both.`);

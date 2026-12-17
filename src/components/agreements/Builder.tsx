@@ -49,7 +49,6 @@ import {
   rolesOf,
   roleName,
   SECTION_NAMES,
-  sentenceOf,
   toDocument,
   type Draft,
   type Section,
@@ -57,8 +56,14 @@ import {
   attach,
   type Attached,
   referenceNotes,
-  referTo,
+  defineTerm,
+  lostTerms,
+  nameAt,
+  refNumbers,
+  termsIn,
+  undefinedTerms,
 } from "~/lib/builder";
+import { ClauseEditor } from "./ClauseEditor";
 import { foundLine, nameOfFound, usernameOf, type Looked } from "~/lib/people";
 
 const AREA =
@@ -434,8 +439,6 @@ export const Builder = component$<{
     } | null>(null);
 
     const roles = rolesOf(draft);
-    const nameOf = (who: string) =>
-      names[who] || (who.startsWith("did:flowsta:") ? fullDid(who) : who);
     // A press on a block, to add it or to move it, is heard by one listener
     // that is there from the moment the page is: a press never has to wait
     // for its handler to load, which could miss the letting go.
@@ -812,9 +815,20 @@ export const Builder = component$<{
                               section={section}
                               targets={referTargets(draft, i)}
                               notes={referenceNotes(draft, i)}
-                              onRefer$={(to, caret) =>
-                                referTo(draft, i, to, caret)
-                              }
+                              number={i + 1}
+                              refs={refNumbers(draft)}
+                              terms={termsIn(draft, i)}
+                              lost={lostTerms(draft)}
+                              quoted={undefinedTerms(draft)
+                                .filter((found) => found.at === i)
+                                .map((found) => found.term)}
+                              onRefer$={(to) => nameAt(draft, to)}
+                              onDefine$={(words) => defineTerm(draft, i, words)}
+                              onForget$={(term) => {
+                                draft.terms = draft.terms.filter(
+                                  (t) => t.term !== term,
+                                );
+                              }}
                               roles={roles}
                               people={draft.people.flatMap((p) =>
                                 p.kind === "person" &&
@@ -1080,396 +1094,531 @@ const SectionFields = component$<{
   targets: { at: number; label: string }[];
   /** How each reference in its words reads now. */
   notes: { written: string; reads: string | null }[];
-  onRefer$: QRL<(to: number, caret: number | null) => void>;
-}>(({ section, roles, people, targets, notes, onRefer$ }) => {
-  // Where the caret last was in the words, so a reference lands there.
-  const caret = useSignal<number | null>(null);
-  switch (section.kind) {
-    case "words":
-      return (
-        <>
-          <Field
-            label="Heading (optional)"
-            value={section.heading}
-            onInput$={(v) => (section.heading = v)}
-            data-testid="builder-words-heading"
-          />
-          <textarea
-            rows={5}
-            value={section.text}
-            onInput$={(_, el) => (section.text = el.value)}
-            onBlur$={(_, el) => (caret.value = el.selectionStart)}
-            class={AREA}
-            data-testid="builder-words-text"
-          />
-          {targets.length > 0 && (
-            <select
-              class={PICK}
-              aria-label="Refer to another clause"
-              onChange$={(_, el) => {
-                if (el.value !== "")
-                  void onRefer$(Number(el.value), caret.value);
-                el.value = "";
-                caret.value = null;
+  /** This block's number, and the number each name refers to. */
+  number: number;
+  refs: Record<string, number>;
+  /** The terms this block defines, the terms whose words are gone, and words in quotes that are not terms yet. */
+  terms: string[];
+  lost: string[];
+  quoted: string[];
+  onRefer$: QRL<(to: number) => string | null>;
+  onDefine$: QRL<(words: string) => string | null>;
+  onForget$: QRL<(term: string) => void>;
+}>(
+  ({
+    section,
+    roles,
+    people,
+    targets,
+    notes,
+    number,
+    refs,
+    terms,
+    lost,
+    quoted,
+    onRefer$,
+    onDefine$,
+    onForget$,
+  }) => {
+    const termLines = (
+      <>
+        {terms.map((term) => (
+          <span
+            key={term}
+            class={`flex flex-wrap items-center gap-2 text-[13px] ${lost.includes(term) ? "text-warn" : "text-fg-2"}`}
+            data-testid="builder-term"
+          >
+            {lost.includes(term)
+              ? `"${term}" is a defined term, and it is no longer written here.`
+              : `"${term}" is a defined term. Where it is used, a reader can see what it means.`}
+            <button
+              type="button"
+              class="v-focus cursor-pointer font-bold text-link hover:text-link-hover"
+              onClick$={() => onForget$(term)}
+              data-testid="builder-term-remove"
+            >
+              Remove
+            </button>
+          </span>
+        ))}
+      </>
+    );
+    switch (section.kind) {
+      case "words":
+        return (
+          <>
+            <Field
+              label="Heading (optional)"
+              value={section.heading}
+              onInput$={(v) => (section.heading = v)}
+              data-testid="builder-words-heading"
+            />
+            <ClauseEditor
+              text={section.text}
+              number={number}
+              refs={refs}
+              targets={targets}
+              onText$={(text) => {
+                section.text = text;
               }}
-              data-testid="builder-words-refer"
-            >
-              <option value="" selected>
-                Refer to another clause
-              </option>
-              {targets.map((target) => (
-                <option key={target.at} value={String(target.at)}>
-                  {target.label}
-                </option>
+              onRefer$={onRefer$}
+              onDefine$={onDefine$}
+            />
+            {notes
+              .filter((note) => !note.reads)
+              .map((note, n) => (
+                <span
+                  key={`${note.written}${n}`}
+                  class="text-[13px] text-warn"
+                  data-testid="builder-words-reference"
+                >
+                  {`${note.written} points at nothing in this agreement.`}
+                </span>
               ))}
-            </select>
-          )}
-          {notes.map((note, n) => (
-            <span
-              key={`${note.written}${n}`}
-              class={`text-[13px] ${note.reads ? "text-fg-2" : "text-warn"}`}
-              data-testid="builder-words-reference"
-            >
-              {note.reads
-                ? `${note.written} reads as ${note.reads}. It follows the clause if you move it.`
-                : `${note.written} points at nothing in this agreement.`}
-            </span>
-          ))}
-        </>
-      );
-    case "promise":
-      return (
-        <>
-          <div class="flex flex-wrap gap-2.5">
-            <label class="flex flex-1 flex-col gap-1.5">
-              <span class="text-[13px] font-bold text-fg-2">Who does it</span>
-              <select
-                class={PICK}
-                value={section.who}
-                onChange$={(_, el) => (section.who = el.value)}
-                data-testid="builder-promise-who"
+            {termLines}
+            {quoted.map((term) => (
+              <span
+                key={term}
+                class="flex flex-wrap items-center gap-2 text-[13px] text-fg-2"
+                data-testid="builder-term-quoted"
               >
-                {roles.map((role) => (
-                  <option
-                    key={role}
-                    value={role}
-                    selected={section.who === role}
+                {`"${term}" is set in quotes. Is it a term this agreement defines?`}
+                <button
+                  type="button"
+                  class="v-focus cursor-pointer font-bold text-link hover:text-link-hover"
+                  onClick$={() => onDefine$(term)}
+                  data-testid="builder-term-define"
+                >
+                  Define it
+                </button>
+              </span>
+            ))}
+          </>
+        );
+      case "table":
+        return (
+          <>
+            <Field
+              label="Heading (optional)"
+              value={section.heading}
+              onInput$={(v) => (section.heading = v)}
+              data-testid="builder-table-heading"
+            />
+            <div class="flex flex-col gap-1.5" data-testid="builder-table">
+              {section.rows.map((row, r) => (
+                <div key={r} class="flex items-center gap-1.5">
+                  {row.map((cell, c) => (
+                    <input
+                      key={c}
+                      type="text"
+                      value={cell}
+                      maxLength={500}
+                      aria-label={`Row ${r + 1}, column ${c + 1}`}
+                      onInput$={(_, el) => (section.rows[r][c] = el.value)}
+                      class={`v-focus min-h-11 min-w-0 flex-1 rounded-[12px] border border-control-line bg-field px-3 text-[15px] text-fg ${section.header && r === 0 ? "font-bold" : ""}`}
+                      data-testid="builder-table-cell"
+                    />
+                  ))}
+                  <button
+                    type="button"
+                    class="v-focus min-h-11 min-w-11 cursor-pointer rounded-full text-fg-2 hover:text-fg disabled:opacity-40"
+                    title="Remove this row"
+                    aria-label={`Remove row ${r + 1}`}
+                    disabled={section.rows.length <= 1}
+                    onClick$={() => {
+                      section.rows = section.rows.filter((_, n) => n !== r);
+                    }}
+                    data-testid="builder-table-row-remove"
                   >
-                    {`The ${role.replace(/_/g, " ")}`}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label class="flex flex-1 flex-col gap-1.5">
-              <span class="text-[13px] font-bold text-fg-2">For whom</span>
-              <select
-                class={PICK}
-                value={section.to}
-                onChange$={(_, el) => (section.to = el.value)}
-                data-testid="builder-promise-to"
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Button
+                kind="quiet"
+                disabled={section.rows.length >= 100}
+                onClick$={() => {
+                  section.rows = [
+                    ...section.rows,
+                    Array.from(
+                      { length: section.rows[0]?.length ?? 1 },
+                      () => "",
+                    ),
+                  ];
+                }}
+                data-testid="builder-table-row-add"
               >
-                <option value="" selected={section.to === ""}>
-                  Everyone else in it
-                </option>
-                {roles
-                  .filter((role) => role !== section.who)
-                  .map((role) => (
+                Add a row
+              </Button>
+              <Button
+                kind="quiet"
+                disabled={(section.rows[0]?.length ?? 0) >= 8}
+                onClick$={() => {
+                  section.rows = section.rows.map((row) => [...row, ""]);
+                }}
+                data-testid="builder-table-column-add"
+              >
+                Add a column
+              </Button>
+              <Button
+                kind="quiet"
+                disabled={(section.rows[0]?.length ?? 0) <= 1}
+                onClick$={() => {
+                  section.rows = section.rows.map((row) => row.slice(0, -1));
+                }}
+                data-testid="builder-table-column-remove"
+              >
+                Remove the last column
+              </Button>
+            </div>
+            <label class="flex min-h-11 items-center gap-2.5 text-[15px] text-fg">
+              <input
+                type="checkbox"
+                checked={section.header}
+                onChange$={(_, el) => (section.header = el.checked)}
+                data-testid="builder-table-header"
+              />
+              The first row names the columns
+            </label>
+            {termLines}
+          </>
+        );
+      case "promise":
+        return (
+          <>
+            <div class="flex flex-wrap gap-2.5">
+              <label class="flex flex-1 flex-col gap-1.5">
+                <span class="text-[13px] font-bold text-fg-2">Who does it</span>
+                <select
+                  class={PICK}
+                  value={section.who}
+                  onChange$={(_, el) => (section.who = el.value)}
+                  data-testid="builder-promise-who"
+                >
+                  {roles.map((role) => (
                     <option
                       key={role}
                       value={role}
-                      selected={section.to === role}
+                      selected={section.who === role}
                     >
                       {`The ${role.replace(/_/g, " ")}`}
                     </option>
                   ))}
-              </select>
+                </select>
+              </label>
+              <label class="flex flex-1 flex-col gap-1.5">
+                <span class="text-[13px] font-bold text-fg-2">For whom</span>
+                <select
+                  class={PICK}
+                  value={section.to}
+                  onChange$={(_, el) => (section.to = el.value)}
+                  data-testid="builder-promise-to"
+                >
+                  <option value="" selected={section.to === ""}>
+                    Everyone else in it
+                  </option>
+                  {roles
+                    .filter((role) => role !== section.who)
+                    .map((role) => (
+                      <option
+                        key={role}
+                        value={role}
+                        selected={section.to === role}
+                      >
+                        {`The ${role.replace(/_/g, " ")}`}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            </div>
+            <Field
+              label="What they are to do, in one line"
+              value={section.what}
+              placeholder="Deliver the logo as a vector file"
+              onInput$={(v) => (section.what = v.slice(0, 200))}
+              data-testid="builder-promise-what"
+            />
+            <label class="flex flex-col gap-1.5">
+              <span class="text-[13px] font-bold text-fg-2">
+                By when (optional)
+              </span>
+              <input
+                type="date"
+                value={section.by.date}
+                onInput$={(_, el) => (section.by.date = el.value)}
+                class={PICK}
+                data-testid="builder-promise-by"
+              />
+            </label>
+            <span class="text-[13px] text-fg-2">
+              The Vault records this and who said it was done and received.
+              Nothing makes anyone do it.
+            </span>
+          </>
+        );
+      case "dates":
+        return (
+          <div class="flex flex-wrap gap-2.5">
+            <label class="flex flex-1 flex-col gap-1.5">
+              <span class="text-[13px] font-bold text-fg-2">Starts</span>
+              <input
+                type="date"
+                value={section.from.date}
+                onInput$={(_, el) => (section.from.date = el.value)}
+                class={PICK}
+                data-testid="builder-dates-from"
+              />
+            </label>
+            <label class="flex flex-1 flex-col gap-1.5">
+              <span class="text-[13px] font-bold text-fg-2">Ends</span>
+              <input
+                type="date"
+                value={section.until.date}
+                onInput$={(_, el) => (section.until.date = el.value)}
+                class={PICK}
+                data-testid="builder-dates-until"
+              />
             </label>
           </div>
+        );
+      case "review":
+        return (
           <Field
-            label="What they are to do, in one line"
-            value={section.what}
-            placeholder="Deliver the logo as a vector file"
-            onInput$={(v) => (section.what = v.slice(0, 200))}
-            data-testid="builder-promise-what"
+            label="Everyone looks at it again every (days)"
+            value={section.everyDays}
+            onInput$={(v) => (section.everyDays = v)}
+            data-testid="builder-review-days"
           />
-          <label class="flex flex-col gap-1.5">
-            <span class="text-[13px] font-bold text-fg-2">
-              By when (optional)
-            </span>
-            <input
-              type="date"
-              value={section.by.date}
-              onInput$={(_, el) => (section.by.date = el.value)}
-              class={PICK}
-              data-testid="builder-promise-by"
-            />
-          </label>
-          <span class="text-[13px] text-fg-2">
-            The Vault records this and who said it was done and received.
-            Nothing makes anyone do it.
-          </span>
-        </>
-      );
-    case "dates":
-      return (
-        <div class="flex flex-wrap gap-2.5">
-          <label class="flex flex-1 flex-col gap-1.5">
-            <span class="text-[13px] font-bold text-fg-2">Starts</span>
-            <input
-              type="date"
-              value={section.from.date}
-              onInput$={(_, el) => (section.from.date = el.value)}
-              class={PICK}
-              data-testid="builder-dates-from"
-            />
-          </label>
-          <label class="flex flex-1 flex-col gap-1.5">
-            <span class="text-[13px] font-bold text-fg-2">Ends</span>
-            <input
-              type="date"
-              value={section.until.date}
-              onInput$={(_, el) => (section.until.date = el.value)}
-              class={PICK}
-              data-testid="builder-dates-until"
-            />
-          </label>
-        </div>
-      );
-    case "review":
-      return (
-        <Field
-          label="Everyone looks at it again every (days)"
-          value={section.everyDays}
-          onInput$={(v) => (section.everyDays = v)}
-          data-testid="builder-review-days"
-        />
-      );
-    case "ending":
-      return (
-        <>
-          <span class="text-[13px] font-bold text-fg-2">Who can end it</span>
-          <div class="flex flex-wrap gap-x-5 gap-y-1.5">
-            {roles.map((role) => (
-              <label
-                key={role}
-                class="flex items-center gap-2 text-[15px] text-fg"
-              >
-                <input
-                  type="checkbox"
-                  checked={section.who.includes(role)}
-                  onChange$={(_, el) => {
-                    section.who = el.checked
-                      ? [...section.who.filter((r) => r !== role), role]
-                      : section.who.filter((r) => r !== role);
-                  }}
-                  data-testid="builder-ending-who"
-                />
-                {role.replace(/_/g, " ")}
-              </label>
-            ))}
-          </div>
-          <Field
-            label="Days of notice"
-            value={section.noticeDays}
-            onInput$={(v) => (section.noticeDays = v)}
-            data-testid="builder-ending-notice"
-          />
-        </>
-      );
-    case "changing":
-      return (
-        <>
-          <span class="text-[13px] font-bold text-fg-2">
-            Who must agree to a change
-          </span>
-          <div class="flex flex-wrap gap-x-5 gap-y-1.5">
-            {roles.map((role) => (
-              <label
-                key={role}
-                class="flex items-center gap-2 text-[15px] text-fg"
-              >
-                <input
-                  type="checkbox"
-                  checked={section.who.includes(role)}
-                  onChange$={(_, el) => {
-                    section.who = el.checked
-                      ? [...section.who.filter((r) => r !== role), role]
-                      : section.who.filter((r) => r !== role);
-                  }}
-                  data-testid="builder-changing-who"
-                />
-                {role.replace(/_/g, " ")}
-              </label>
-            ))}
-          </div>
-          <label class="flex flex-col gap-1.5">
-            <span class="text-[13px] font-bold text-fg-2">
-              How many of them
-            </span>
-            <select
-              class={PICK}
-              value={neededPick(section.needed)}
-              onChange$={(_, el) =>
-                (section.needed =
-                  el.value === "all" ? undefined : Number(el.value))
-              }
-              data-testid="builder-changing-needed"
-            >
-              <option
-                value="all"
-                selected={neededPick(section.needed) === "all"}
-              >
-                All of them
-              </option>
-              <option value="1" selected={neededPick(section.needed) === "1"}>
-                Any one of them
-              </option>
-              {!["all", "1"].includes(neededPick(section.needed)) && (
-                <option value={neededPick(section.needed)} selected>
-                  {`${neededPick(section.needed)} of them`}
-                </option>
-              )}
-            </select>
-          </label>
-        </>
-      );
-    case "witnesses":
-      return (
-        <>
-          {section.who.map((who, i) => (
-            <div key={i} class="flex flex-wrap items-end gap-2.5">
-              <div class="min-w-0 flex-1">
-                <Field
-                  label="A witness: username or identity"
-                  value={who.startsWith("did:flowsta:") ? fullDid(who) : who}
-                  onInput$={(v) => (section.who[i] = v)}
-                  data-testid="builder-witness-who"
-                />
-              </div>
-              <Button
-                kind="quiet"
-                onClick$={() => section.who.splice(i, 1)}
-                data-testid="builder-witness-remove"
-              >
-                Remove
-              </Button>
+        );
+      case "ending":
+        return (
+          <>
+            <span class="text-[13px] font-bold text-fg-2">Who can end it</span>
+            <div class="flex flex-wrap gap-x-5 gap-y-1.5">
+              {roles.map((role) => (
+                <label
+                  key={role}
+                  class="flex items-center gap-2 text-[15px] text-fg"
+                >
+                  <input
+                    type="checkbox"
+                    checked={section.who.includes(role)}
+                    onChange$={(_, el) => {
+                      section.who = el.checked
+                        ? [...section.who.filter((r) => r !== role), role]
+                        : section.who.filter((r) => r !== role);
+                    }}
+                    data-testid="builder-ending-who"
+                  />
+                  {role.replace(/_/g, " ")}
+                </label>
+              ))}
             </div>
-          ))}
-          <div class="flex justify-end">
-            <Button
-              onClick$={() => section.who.push("")}
-              data-testid="builder-witness-add"
-            >
-              Add a witness
-            </Button>
-          </div>
-        </>
-      );
-    case "ais":
-      return (
-        <>
-          {section.named.map((row, i) => (
-            <div key={i} class="flex flex-col gap-2.5">
-              <div class="flex flex-wrap items-end gap-2.5">
+            <Field
+              label="Days of notice"
+              value={section.noticeDays}
+              onInput$={(v) => (section.noticeDays = v)}
+              data-testid="builder-ending-notice"
+            />
+          </>
+        );
+      case "changing":
+        return (
+          <>
+            <span class="text-[13px] font-bold text-fg-2">
+              Who must agree to a change
+            </span>
+            <div class="flex flex-wrap gap-x-5 gap-y-1.5">
+              {roles.map((role) => (
+                <label
+                  key={role}
+                  class="flex items-center gap-2 text-[15px] text-fg"
+                >
+                  <input
+                    type="checkbox"
+                    checked={section.who.includes(role)}
+                    onChange$={(_, el) => {
+                      section.who = el.checked
+                        ? [...section.who.filter((r) => r !== role), role]
+                        : section.who.filter((r) => r !== role);
+                    }}
+                    data-testid="builder-changing-who"
+                  />
+                  {role.replace(/_/g, " ")}
+                </label>
+              ))}
+            </div>
+            <label class="flex flex-col gap-1.5">
+              <span class="text-[13px] font-bold text-fg-2">
+                How many of them
+              </span>
+              <select
+                class={PICK}
+                value={neededPick(section.needed)}
+                onChange$={(_, el) =>
+                  (section.needed =
+                    el.value === "all" ? undefined : Number(el.value))
+                }
+                data-testid="builder-changing-needed"
+              >
+                <option
+                  value="all"
+                  selected={neededPick(section.needed) === "all"}
+                >
+                  All of them
+                </option>
+                <option value="1" selected={neededPick(section.needed) === "1"}>
+                  Any one of them
+                </option>
+                {!["all", "1"].includes(neededPick(section.needed)) && (
+                  <option value={neededPick(section.needed)} selected>
+                    {`${neededPick(section.needed)} of them`}
+                  </option>
+                )}
+              </select>
+            </label>
+          </>
+        );
+      case "witnesses":
+        return (
+          <>
+            {section.who.map((who, i) => (
+              <div key={i} class="flex flex-wrap items-end gap-2.5">
                 <div class="min-w-0 flex-1">
                   <Field
-                    label="The AI's name"
-                    value={row.name}
-                    onInput$={(v) => (row.name = v)}
-                    data-testid="builder-ai-name"
+                    label="A witness: username or identity"
+                    value={who.startsWith("did:flowsta:") ? fullDid(who) : who}
+                    onInput$={(v) => (section.who[i] = v)}
+                    data-testid="builder-witness-who"
                   />
                 </div>
                 <Button
                   kind="quiet"
-                  onClick$={() => section.named.splice(i, 1)}
-                  data-testid="builder-ai-remove"
+                  onClick$={() => section.who.splice(i, 1)}
+                  data-testid="builder-witness-remove"
                 >
                   Remove
                 </Button>
               </div>
-              <label class="flex flex-col gap-1.5">
-                <span class="text-[13px] font-bold text-fg-2">
-                  Who answers for it
-                </span>
-                <select
-                  class={PICK}
-                  value={row.answersTo}
-                  onChange$={(_, el) => (row.answersTo = el.value)}
-                  data-testid="builder-ai-answers-to"
-                >
-                  <option value="" selected={!row.answersTo}>
-                    Pick one of the people agreeing
-                  </option>
-                  {people.map((p) => (
-                    <option
-                      key={p.did}
-                      value={p.did}
-                      selected={row.answersTo === p.did}
-                    >
-                      {p.label}
-                    </option>
-                  ))}
-                  {row.answersTo &&
-                    !people.some((p) => p.did === row.answersTo) && (
-                      <option value={row.answersTo} selected>
-                        {fullDid(row.answersTo)}
-                      </option>
-                    )}
-                </select>
-              </label>
-              <span class="text-[13px] font-bold text-fg-2">
-                What it may do
-              </span>
-              <textarea
-                rows={3}
-                value={row.may}
-                onInput$={(_, el) => (row.may = el.value)}
-                class={AREA}
-                data-testid="builder-ai-may"
-              />
-              <div class="flex flex-wrap gap-2.5">
-                <label class="flex flex-1 flex-col gap-1.5">
-                  <span class="text-[13px] font-bold text-fg-2">Until</span>
-                  <input
-                    type="date"
-                    value={row.until.date}
-                    onInput$={(_, el) => (row.until.date = el.value)}
+            ))}
+            <div class="flex justify-end">
+              <Button
+                onClick$={() => section.who.push("")}
+                data-testid="builder-witness-add"
+              >
+                Add a witness
+              </Button>
+            </div>
+          </>
+        );
+      case "ais":
+        return (
+          <>
+            {section.named.map((row, i) => (
+              <div key={i} class="flex flex-col gap-2.5">
+                <div class="flex flex-wrap items-end gap-2.5">
+                  <div class="min-w-0 flex-1">
+                    <Field
+                      label="The AI's name"
+                      value={row.name}
+                      onInput$={(v) => (row.name = v)}
+                      data-testid="builder-ai-name"
+                    />
+                  </div>
+                  <Button
+                    kind="quiet"
+                    onClick$={() => section.named.splice(i, 1)}
+                    data-testid="builder-ai-remove"
+                  >
+                    Remove
+                  </Button>
+                </div>
+                <label class="flex flex-col gap-1.5">
+                  <span class="text-[13px] font-bold text-fg-2">
+                    Who answers for it
+                  </span>
+                  <select
                     class={PICK}
-                    data-testid="builder-ai-until"
-                  />
+                    value={row.answersTo}
+                    onChange$={(_, el) => (row.answersTo = el.value)}
+                    data-testid="builder-ai-answers-to"
+                  >
+                    <option value="" selected={!row.answersTo}>
+                      Pick one of the people agreeing
+                    </option>
+                    {people.map((p) => (
+                      <option
+                        key={p.did}
+                        value={p.did}
+                        selected={row.answersTo === p.did}
+                      >
+                        {p.label}
+                      </option>
+                    ))}
+                    {row.answersTo &&
+                      !people.some((p) => p.did === row.answersTo) && (
+                        <option value={row.answersTo} selected>
+                          {fullDid(row.answersTo)}
+                        </option>
+                      )}
+                  </select>
                 </label>
-                <div class="min-w-0 flex-1">
-                  <Field
-                    label="Its own identity (optional)"
-                    value={
-                      row.ai.startsWith("did:flowsta:")
-                        ? fullDid(row.ai)
-                        : row.ai
-                    }
-                    onInput$={(v) => (row.ai = v)}
-                    data-testid="builder-ai-identity"
-                  />
+                <span class="text-[13px] font-bold text-fg-2">
+                  What it may do
+                </span>
+                <textarea
+                  rows={3}
+                  value={row.may}
+                  onInput$={(_, el) => (row.may = el.value)}
+                  class={AREA}
+                  data-testid="builder-ai-may"
+                />
+                <div class="flex flex-wrap gap-2.5">
+                  <label class="flex flex-1 flex-col gap-1.5">
+                    <span class="text-[13px] font-bold text-fg-2">Until</span>
+                    <input
+                      type="date"
+                      value={row.until.date}
+                      onInput$={(_, el) => (row.until.date = el.value)}
+                      class={PICK}
+                      data-testid="builder-ai-until"
+                    />
+                  </label>
+                  <div class="min-w-0 flex-1">
+                    <Field
+                      label="Its own identity (optional)"
+                      value={
+                        row.ai.startsWith("did:flowsta:")
+                          ? fullDid(row.ai)
+                          : row.ai
+                      }
+                      onInput$={(v) => (row.ai = v)}
+                      data-testid="builder-ai-identity"
+                    />
+                  </div>
                 </div>
               </div>
+            ))}
+            <div class="flex justify-end">
+              <Button
+                onClick$={() => section.named.push(newAi())}
+                data-testid="builder-ai-add"
+              >
+                Name another AI
+              </Button>
             </div>
-          ))}
-          <div class="flex justify-end">
-            <Button
-              onClick$={() => section.named.push(newAi())}
-              data-testid="builder-ai-add"
-            >
-              Name another AI
-            </Button>
-          </div>
-        </>
-      );
-    case "other":
-      return (
-        <p class="whitespace-pre-wrap break-words text-[13px] text-fg-2">
-          {typeof section.block.text === "string"
-            ? section.block.text
-            : "The builder does not edit this kind of section yet."}
-        </p>
-      );
-  }
-});
+          </>
+        );
+      case "other":
+        return (
+          <p class="whitespace-pre-wrap break-words text-[13px] text-fg-2">
+            {typeof section.block.text === "string"
+              ? section.block.text
+              : "The builder does not edit this kind of section yet."}
+          </p>
+        );
+    }
+  },
+);

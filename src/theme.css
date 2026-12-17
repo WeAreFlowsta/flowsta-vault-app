@@ -405,6 +405,45 @@
 .v-print-level-3 {
   margin-left: 60pt;
 }
+/* The clause editor: lines with the numbers they will be read with. */
+.v-ce {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.v-ce-line {
+  position: relative;
+  min-height: 1.5em;
+  padding-left: 3.4em;
+}
+.v-ce[data-plain] .v-ce-line {
+  padding-left: 0;
+}
+.v-ce-line::before {
+  content: attr(data-n);
+  position: absolute;
+  left: 0;
+  color: var(--color-fg-2);
+  font-variant-numeric: tabular-nums;
+}
+.v-ce-line[data-level="2"] {
+  margin-left: 1.5em;
+  padding-left: 2.4em;
+}
+.v-ce-line[data-level="3"] {
+  margin-left: 3.9em;
+  padding-left: 2.4em;
+}
+.v-ce-line + .v-ce-line[data-level="1"] {
+  margin-top: 0.6em;
+}
+.v-ce-ref {
+  color: var(--color-link);
+  text-decoration: underline;
+  white-space: nowrap;
+}
+.v-ce-ref[data-gone] {
+  color: var(--color-warn);
+}
 .v-print-table {
   width: 100%;
   margin-top: 6pt;

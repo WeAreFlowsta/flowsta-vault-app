@@ -59,6 +59,10 @@ const WAYS: Record<Kind, Record<string, Section[]>> = {
     "both sign a change": [{ kind: "changing", who: ["first_party", "second_party"], needed: "all", toTighten: undefined }],
     "one side can change it": [{ kind: "changing", who: ["first_party"], needed: undefined, toTighten: undefined }],
   },
+  table: {
+    "with a header": [{ kind: "table", heading: "Day rates", header: true, rows: [["Role", "Day rate"], ["Designer", "600"], ["Illustrator", ""]] }],
+    "one column, no header, an empty row": [{ kind: "table", heading: "", header: false, rows: [["Monday"], [""], ["Friday"]] }],
+  },
   witnesses: {
     "one witness": [{ kind: "witnesses", who: [HELPER] }],
   },
@@ -82,7 +86,7 @@ const two: PersonRow[] = [
   { role: "second_party", kind: "person", who: DANA },
 ];
 
-const draftOf = (people: PersonRow[], sections: Section[], wins: Draft["wins"] = "rules"): Draft => ({ title: "A test agreement", public: "sealed", wins, coverEveryone: false, people, sections, attachments: [] });
+const draftOf = (people: PersonRow[], sections: Section[], wins: Draft["wins"] = "rules"): Draft => ({ title: "A test agreement", public: "sealed", wins, coverEveryone: false, people, sections, attachments: [], terms: [] });
 
 interface Case {
   name: string;
@@ -124,6 +128,15 @@ function cases(): Case[] {
   const held: PersonRow[] = [two[0], { role: "second_party", kind: "open", who: "" }];
   add("second person not named yet, a promise from them", draftOf(held, first("promise")), true);
   add("third person not named yet, everything", draftOf([...two, { role: "third_party", kind: "open", who: "" }], KINDS.flatMap(first)), true);
+  // Words with bold and italic, a list three deep, a reference to a table and to a rule, and defined terms.
+  const rich: Draft = draftOf(two, [
+    { kind: "words", heading: "Payment", name: "fee", text: '"**Fee**" means the 4,000 paid for the work.\n\nThe Fee is due when:\n- the files are *delivered*\n- they are approved:\n  - in writing, at the rates in [[rates]]\n\n2*3*4 and *.* stay as typed.' },
+    { kind: "table", heading: "Rates", name: "rates", header: true, rows: [["Role", "Day Rate"], ["Designer", "600"]] },
+    { kind: "ending", who: ["first_party", "second_party"], noticeDays: "14", needed: undefined },
+    { kind: "words", heading: "", text: "After notice under [[ending]], the Fee already paid is kept. See [[fee.2(b)(i)]]." },
+  ]);
+  rich.terms = [{ term: "Fee", in: "fee" }, { term: "Day Rate", in: "rates" }, { term: "Gone", in: "nowhere" }];
+  add("bold, a list, references, a table and defined terms", rich);
   // Parts called by their own names.
   const named: PersonRow[] = [
     { role: "client", kind: "person", who: ME },
@@ -153,7 +166,7 @@ test("a combination says which wins exactly when it has both words and rules", (
   const RULES = ["dates", "review", "ending", "ais", "witnesses", "changing"];
   for (const c of cases()) {
     const kinds = Object.keys(c.holds);
-    const both = kinds.includes("clause") && kinds.some((k) => RULES.includes(k));
+    const both = (kinds.includes("clause") || kinds.includes("table")) && kinds.some((k) => RULES.includes(k));
     assert.equal("if_words_and_rules_disagree" in (c.document as object), both, c.name);
     assert.equal(needsWins(fromDocument(c.document)), both, c.name);
   }
