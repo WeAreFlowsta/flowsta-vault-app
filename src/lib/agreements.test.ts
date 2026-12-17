@@ -185,3 +185,9 @@ test("the lines outside every clause are what the clauses do not already say", a
   };
   assert.deepEqual(outsideClauses(summary), ["Client: @acme.", "It is in force once all 2 parties have signed."]);
 });
+
+test("a reference for a last look says where it is and what it points at", async () => {
+  const { referredLine } = await import("./agreements");
+  assert.equal(referredLine({ from: "6", to: "5.2(b)", heading: "Payment", text: "they are approved" }), "Clause 6 refers to clause 5.2(b) (Payment): they are approved");
+  assert.equal(referredLine({ from: "6", to: "2", heading: null, text: "x".repeat(200) }).length, "Clause 6 refers to clause 2: ".length + 120);
+});

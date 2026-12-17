@@ -21,6 +21,7 @@ import { StateMark } from "~/components/ui/StateMark";
 import {
   DELIVERY,
   askedLine,
+  referredLine,
   sealOf,
   fullDid,
   stateOf,
@@ -803,6 +804,22 @@ export const Reading = component$<{
                   </div>
                 ))
               )}
+              {row.state === "draft" &&
+                (summary.references?.length ?? 0) > 0 && (
+                  <>
+                    <SectionLabel>References between clauses</SectionLabel>
+                    <ul
+                      class="flex list-disc flex-col gap-1.5 pl-5 text-[14px] text-fg-2"
+                      data-testid="agreement-references"
+                    >
+                      {(summary.references ?? []).map((r, i) => (
+                        <li key={i} class="break-words">
+                          {referredLine(r)}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
               {summary.attachments.length > 0 && (
                 <>
                   <SectionLabel>Attached files</SectionLabel>

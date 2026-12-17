@@ -529,6 +529,7 @@ fn summary_json(agreement: &format::Agreement, names: &std::collections::HashMap
         "promised": s.promised,
         "written": s.written.iter().map(|w| json!({ "heading": w.heading, "text": w.text })).collect::<Vec<_>>(),
         "in_order": s.in_order.iter().map(|section| section.to_value()).collect::<Vec<_>>(),
+        "references": s.references.iter().map(|referred| referred.to_value()).collect::<Vec<_>>(),
         "attachments": s.attachments.iter().map(|(name, sha256)| json!({ "name": name, "sha256": sha256 })).collect::<Vec<_>>(),
         "notes": s.notes,
     })
@@ -1837,6 +1838,16 @@ mod tests {
         assert_eq!(clauses.iter().map(|c| (c["number"].as_u64().unwrap(), c["kind"].as_str().unwrap())).collect::<Vec<_>>(), [(1, "clause"), (2, "dates")]);
         let references: Vec<&str> = clauses[0]["lines"].as_array().unwrap().iter().map(|l| l["reference"].as_str().unwrap()).collect();
         assert_eq!(references, ["1.1", "1.2", "1.2(a)", "1.2(b)"]);
+
+        // A reference reads as the number of what it points at, and is listed for a last look.
+        doc["blocks"][1]["name"] = json!("work");
+        doc["blocks"].as_array_mut().unwrap().push(json!({ "block": "clause", "text": "Late delivery under [[work.2(a)]] costs nothing." }));
+        let summary = summary_json(&format::check(&doc).unwrap(), &Default::default());
+        assert_eq!(summary["in_order"][2]["lines"][0]["text"], "Late delivery under clause 1.2(a) costs nothing.");
+        assert_eq!(summary["references"], json!([{ "from": "3", "to": "1.2(a)", "heading": null, "text": "the files arrive" }]));
+        // One that points at nothing is a problem a draft is told about.
+        doc["blocks"][3]["text"] = json!("See [[gone]].");
+        assert!(format::check(&doc).unwrap_err()[0].says.contains("nothing in this agreement is named"));
     }
 
     #[test]

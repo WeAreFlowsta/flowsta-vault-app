@@ -53,6 +53,9 @@ import {
   toDocument,
   type Draft,
   type Section,
+  referTargets,
+  referenceNotes,
+  referTo,
 } from "~/lib/builder";
 import { foundLine, nameOfFound, usernameOf, type Looked } from "~/lib/people";
 
@@ -782,6 +785,11 @@ export const Builder = component$<{
                             </div>
                             <SectionFields
                               section={section}
+                              targets={referTargets(draft, i)}
+                              notes={referenceNotes(draft, i)}
+                              onRefer$={(to, caret) =>
+                                referTo(draft, i, to, caret)
+                              }
                               roles={roles}
                               people={draft.people.flatMap((p) =>
                                 p.kind === "person" &&
@@ -975,7 +983,14 @@ const SectionFields = component$<{
   section: Section;
   roles: string[];
   people: { did: string; label: string }[];
-}>(({ section, roles, people }) => {
+  /** The other blocks this one's words can refer to. */
+  targets: { at: number; label: string }[];
+  /** How each reference in its words reads now. */
+  notes: { written: string; reads: string | null }[];
+  onRefer$: QRL<(to: number, caret: number | null) => void>;
+}>(({ section, roles, people, targets, notes, onRefer$ }) => {
+  // Where the caret last was in the words, so a reference lands there.
+  const caret = useSignal<number | null>(null);
   switch (section.kind) {
     case "words":
       return (
@@ -990,9 +1005,43 @@ const SectionFields = component$<{
             rows={5}
             value={section.text}
             onInput$={(_, el) => (section.text = el.value)}
+            onBlur$={(_, el) => (caret.value = el.selectionStart)}
             class={AREA}
             data-testid="builder-words-text"
           />
+          {targets.length > 0 && (
+            <select
+              class={PICK}
+              aria-label="Refer to another clause"
+              onChange$={(_, el) => {
+                if (el.value !== "")
+                  void onRefer$(Number(el.value), caret.value);
+                el.value = "";
+                caret.value = null;
+              }}
+              data-testid="builder-words-refer"
+            >
+              <option value="" selected>
+                Refer to another clause
+              </option>
+              {targets.map((target) => (
+                <option key={target.at} value={String(target.at)}>
+                  {target.label}
+                </option>
+              ))}
+            </select>
+          )}
+          {notes.map((note, n) => (
+            <span
+              key={`${note.written}${n}`}
+              class={`text-[13px] ${note.reads ? "text-fg-2" : "text-warn"}`}
+              data-testid="builder-words-reference"
+            >
+              {note.reads
+                ? `${note.written} reads as ${note.reads}. It follows the clause if you move it.`
+                : `${note.written} points at nothing in this agreement.`}
+            </span>
+          ))}
         </>
       );
     case "promise":

@@ -303,3 +303,53 @@ test("the line under a typed person says who it names", async () => {
   assert.match(personLine(key, { [`did:flowsta:${key}`]: "nobody" }, "x"), /No name is known/);
   assert.equal(personLine("ana@example.com", {}, "x", true), "", "an email is not looked up");
 });
+
+test("a reference to another clause is written by its name and reads as its number", async () => {
+  const { referTo, referTargets, referenceNotes, clauseName, isReferredTo } = await import("./builder");
+  const doc = {
+    format: "flowsta.agreement.v1",
+    title: "x",
+    blocks: [
+      { block: "parties", roles: { a: [ME] } },
+      { block: "clause", heading: "Payment", text: "The fee is 4,000." },
+      { block: "ending", who: ["a"], notice_days: 14 },
+      { block: "clause", heading: "Late payment", text: "Interest runs." },
+    ],
+  };
+  const draft = fromDocument(doc);
+  // Nothing refers to anything: no clause carries a name.
+  assert.deepEqual(toDocument(draft, doc).blocks, doc.blocks);
+  assert.deepEqual(referTargets(draft, 2).map((t) => t.label), ["1. Payment", "2. Ending it"]);
+
+  // "payment" is a kind of block, so the name steps aside.
+  referTo(draft, 2, 0, null);
+  referTo(draft, 2, 1, 0);
+  const late = draft.sections[2];
+  assert.equal(late.kind === "words" && late.text, "[[ending]] Interest runs. [[payment_2]]");
+  assert.deepEqual(referenceNotes(draft, 2), [
+    { written: "[[ending]]", reads: "clause 2 (Ending it)" },
+    { written: "[[payment_2]]", reads: "clause 1 (Payment)" },
+  ]);
+  const blocks = toDocument(draft, doc).blocks as { name?: string }[];
+  assert.deepEqual(blocks.map((b) => b.name), [undefined, "payment_2", undefined, undefined]);
+
+  // Moved, the reference reads as the new number, and what is written does not change.
+  draft.sections.unshift(draft.sections.pop()!);
+  assert.deepEqual(referenceNotes(draft, 0).map((n) => n.reads), ["clause 3 (Ending it)", "clause 2 (Payment)"]);
+  // A part of a clause, typed by hand, keeps its tail.
+  const first = draft.sections[0];
+  if (first.kind === "words") first.text = "See [[payment_2.2(b)(i)]] and [[gone]].";
+  assert.deepEqual(referenceNotes(draft, 0), [
+    { written: "[[payment_2.2(b)(i)]]", reads: "clause 2.2(b)(i) (Payment)" },
+    { written: "[[gone]]", reads: null },
+  ]);
+  // No longer referred to: the name is not written.
+  if (first.kind === "words") first.text = "Nothing.";
+  assert.equal(isReferredTo(draft, "payment_2"), false);
+  assert.ok((toDocument(draft, doc).blocks as { name?: string }[]).every((b) => b.name === undefined));
+  // A name read from a document is kept.
+  const named = fromDocument({ ...doc, blocks: [doc.blocks[0], { block: "clause", name: "fee", text: "x" }, { block: "clause", text: "See [[fee]]." }] });
+  assert.equal((toDocument(named, doc).blocks as { name?: string }[])[1].name, "fee");
+  assert.equal(clauseName("The Fee!", ["the_fee"]), "the_fee_2");
+  assert.equal(clauseName("", []), "clause_2");
+});

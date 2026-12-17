@@ -12,7 +12,8 @@ export type PersonRow =
   | { role: string; kind: "other"; who: Json };
 
 export type Section =
-  | { kind: "words"; heading: string; text: string }
+  /** `name`: what other clauses refer to this one by; made when first needed. */
+  | { kind: "words"; heading: string; text: string; name?: string }
   | { kind: "dates"; from: DateField; until: DateField }
   | { kind: "review"; everyDays: string }
   | { kind: "ending"; who: string[]; noticeDays: string; needed: Json | undefined }
@@ -146,6 +147,7 @@ export function fromDocument(document: unknown): Draft {
           kind: "words",
           heading: text(block.heading),
           text: text(block.text),
+          ...(typeof block.name === "string" ? { name: block.name } : {}),
         });
         break;
       case "dates":
@@ -250,6 +252,8 @@ function sectionBlocks(draft: Draft, roles: string[]): { [member: string]: Json 
       case "words": {
         if (!s.text.trim()) break;
         const clause: { [member: string]: Json } = { block: "clause" };
+        // A name is written only while something refers to it.
+        if (s.name && isReferredTo(draft, s.name)) clause.name = s.name;
         if (s.heading.trim()) clause.heading = s.heading.trim();
         clause.text = s.text.trim();
         blocks.push(clause);
@@ -461,6 +465,109 @@ export const SECTION_NAMES: Record<Section["kind"], string> = {
   ais: "AIs named in it",
   other: "Another section",
 };
+
+/** The names a clause cannot take: each is a kind of block. */
+const KIND_NAMES = [
+  "parties", "dates", "ending", "changing", "review", "witnesses", "ais", "promise", "clause",
+  "roles", "who_may", "keeping", "payment", "shares",
+];
+
+/** The rule blocks there is one of: referred to by their kind. */
+const BY_KIND = ["dates", "review", "ending", "changing", "witnesses", "ais"];
+
+/** A reference as written in a clause's text: [[name]] or [[name.2(b)(i)]]. */
+const REFERENCE = /\[\[([a-z0-9_]{1,40})((?:[.(][a-z0-9.()]{0,39})?)\]\]/g;
+
+export function isReferredTo(draft: Draft, name: string): boolean {
+  return draft.sections.some(
+    (s) =>
+      s.kind === "words" &&
+      [...s.text.matchAll(REFERENCE)].some((found) => found[1] === name),
+  );
+}
+
+/** A clause's name from its heading, as the format takes it, not one taken. */
+export function clauseName(from: string, taken: string[]): string {
+  const base =
+    from
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 36)
+      .replace(/_+$/, "") || "clause";
+  const free = (name: string) => !taken.includes(name) && !KIND_NAMES.includes(name);
+  if (free(base)) return base;
+  for (let n = 2; ; n++) if (free(`${base}_${n}`)) return `${base}_${n}`;
+}
+
+/** What a block is referred to by, or null when it cannot be yet. */
+function refersBy(section: Section): string | null {
+  if (section.kind === "words") return section.name ?? null;
+  return BY_KIND.includes(section.kind) ? section.kind : null;
+}
+
+/** A block as a line to pick or read: "2. Payment". */
+export function blockLabel(section: Section, at: number): string {
+  const said =
+    section.kind === "words"
+      ? section.heading.trim() || SECTION_NAMES.words
+      : SECTION_NAMES[section.kind];
+  return `${at + 1}. ${said}`;
+}
+
+/** The other blocks a clause can refer to, each by its place in the draft. */
+export function referTargets(draft: Draft, from: number): { at: number; label: string }[] {
+  return draft.sections.flatMap((section, at) =>
+    at !== from && (section.kind === "words" || BY_KIND.includes(section.kind))
+      ? [{ at, label: blockLabel(section, at) }]
+      : [],
+  );
+}
+
+/**
+ * Writes a reference to block `to` into the words of block `from`, where
+ * the caret was (or at the end). The block referred to is given a name
+ * the first time, from its heading.
+ */
+export function referTo(draft: Draft, from: number, to: number, caret: number | null): void {
+  const source = draft.sections[from];
+  const target = draft.sections[to];
+  if (!source || !target || source.kind !== "words") return;
+  if (target.kind === "words" && !target.name) {
+    const taken = draft.sections.flatMap((s) => (s.kind === "words" && s.name ? [s.name] : []));
+    target.name = clauseName(target.heading || "clause", taken);
+  }
+  const name = refersBy(target);
+  if (!name) return;
+  const at = caret === null ? source.text.length : Math.min(Math.max(caret, 0), source.text.length);
+  const before = source.text.slice(0, at);
+  const after = source.text.slice(at);
+  // A reader sees a number there: nothing is left touching it.
+  const gap = before && !/[\s("]$/.test(before) ? " " : "";
+  const then = after && !/^[\s.,;:)"]/.test(after) ? " " : "";
+  source.text = `${before}${gap}[[${name}]]${then}${after}`;
+}
+
+/**
+ * Each reference in a block's words, as a line that says how it reads:
+ * the clause's number where it stands now, or that it points at nothing.
+ */
+export function referenceNotes(draft: Draft, from: number): { written: string; reads: string | null }[] {
+  const source = draft.sections[from];
+  if (!source || source.kind !== "words") return [];
+  return [...source.text.matchAll(REFERENCE)].map((found) => {
+    const to = draft.sections.findIndex((s) => refersBy(s) === found[1]);
+    const tail = found[2] ?? "";
+    return {
+      written: found[0],
+      reads:
+        to < 0
+          ? null
+          : `clause ${to + 1}${tail} (${blockLabel(draft.sections[to], to).replace(/^\d+\. /, "")})`,
+    };
+  });
+}
 
 export const newAi = (): AiRow => ({
   name: "",

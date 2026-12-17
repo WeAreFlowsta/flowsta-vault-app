@@ -104,6 +104,22 @@ export interface Summary {
   promised?: string[];
   /** The whole agreement as numbered clauses, in its author's order. */
   in_order?: Section[];
+  /** Each reference one clause makes to another, as it resolves. */
+  references?: Referred[];
+}
+
+/** A reference in the written words: where it is and what it points at. */
+export interface Referred {
+  from: string;
+  to: string;
+  heading: string | null;
+  text: string;
+}
+
+/** A reference for a last look: "Clause 6 refers to clause 5.2 (Payment): ...". */
+export function referredLine(r: Referred): string {
+  const words = r.text.length > 120 ? `${r.text.slice(0, 117)}...` : r.text;
+  return `Clause ${r.from} refers to clause ${r.to}${r.heading ? ` (${r.heading})` : ""}: ${words}`;
 }
 
 /** One block as a numbered clause; the number is its place, never typed. */
