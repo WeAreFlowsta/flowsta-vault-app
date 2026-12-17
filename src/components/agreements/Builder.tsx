@@ -1154,7 +1154,7 @@ const SectionFields = component$<{
           >
             {lost.includes(term)
               ? `"${term}" is a defined term, and it is no longer written here.`
-              : `"${term}" is a defined term. Where it is used, a reader can see what it means.`}
+              : `"${term}" is a defined term: what is written here is its meaning. Wherever "${term}" appears in the agreement, a reader can point at it and read this.`}
             <button
               type="button"
               class="v-focus cursor-pointer font-bold text-link hover:text-link-hover"

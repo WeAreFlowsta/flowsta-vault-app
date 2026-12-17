@@ -106,6 +106,16 @@ export const ClauseEditor = component$<{
         <button
           type="button"
           class={TOOL}
+          title="A new line in the same paragraph, with no new number (Shift+Enter)"
+          preventdefault:mousedown
+          onClick$={() => editor.value?.newLine()}
+          data-testid="clause-new-line"
+        >
+          New line
+        </button>
+        <button
+          type="button"
+          class={TOOL}
           title="Move the line in (Tab)"
           aria-label="Move the line in"
           preventdefault:mousedown
@@ -128,7 +138,7 @@ export const ClauseEditor = component$<{
         <button
           type="button"
           class={TOOL}
-          title="Make the selected words a defined term"
+          title="Make the selected words a defined term: what this clause says is their meaning"
           preventdefault:mousedown
           onClick$={async () => {
             said.value = await onDefine$(

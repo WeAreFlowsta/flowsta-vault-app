@@ -29,6 +29,8 @@ export interface Editor {
    * item under.
    */
   item: () => boolean;
+  /** A new line in the same numbered paragraph, where the caret is: what Shift+Enter does. */
+  newLine: () => void;
   /** Moves the lines of the selection in (1) or out (-1). */
   indent: (by: 1 | -1) => void;
   /** Puts a reference where the caret was. */
@@ -638,6 +640,11 @@ export function mount(root: HTMLElement, options: EditorOptions): Editor {
         sync();
       }
       return all.map(levelOf).join() !== before;
+    },
+    newLine: () => {
+      back();
+      document.execCommand("insertLineBreak");
+      sync();
     },
     indent: (by) => {
       back();
