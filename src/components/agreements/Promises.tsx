@@ -16,7 +16,7 @@ import {
   PROMISE_STATE,
   fileCheckLine,
   promiseLines,
-  shortDid,
+  fullDid,
   type AgreementRow,
   type FileCheck,
   type Promise_,
@@ -85,7 +85,7 @@ export const Promises = component$<{
 
   const name = (did: string) => {
     const party = parties.find((p) => p.who === did);
-    return party?.is_me ? "You" : (party?.name ?? shortDid(did));
+    return party?.is_me ? "You" : (party?.name ?? fullDid(did));
   };
 
   return (

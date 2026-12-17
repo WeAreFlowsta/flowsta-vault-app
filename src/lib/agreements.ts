@@ -312,6 +312,10 @@ export const shortDid = (who: string) => {
   return key.length <= 16 ? key : `${key.slice(0, 9)}...${key.slice(-6)}`;
 };
 
+/** An identity written whole, "did:flowsta:" in front: never cut short on a screen. */
+export const fullDid = (who: string) =>
+  who.startsWith("uhCAk") ? `did:flowsta:${who}` : who;
+
 export interface Brought {
   key: string | null;
   draft: boolean;

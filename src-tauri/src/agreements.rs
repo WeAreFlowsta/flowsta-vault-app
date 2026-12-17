@@ -492,8 +492,8 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
 }
 
 /// The summary as the page reads it.
-fn summary_json(agreement: &format::Agreement) -> Value {
-    let s = format::summary(agreement, &format::Plain);
+fn summary_json(agreement: &format::Agreement, names: &std::collections::HashMap<String, String>) -> Value {
+    let s = format::summary(agreement, &Named(names));
     json!({
         "which_wins": s.which_wins,
         "enforced": s.enforced,
@@ -521,6 +521,11 @@ pub struct CheckedText {
 }
 
 pub(crate) fn check_text(text: &str) -> CheckedText {
+    check_text_named(text, &std::collections::HashMap::new())
+}
+
+/// The same, with the people in its summary named as this Vault knows them.
+pub(crate) fn check_text_named(text: &str, names: &std::collections::HashMap<String, String>) -> CheckedText {
     match format::read_file(text) {
         Ok(file) => CheckedText {
             ok: true,
@@ -528,7 +533,7 @@ pub(crate) fn check_text(text: &str) -> CheckedText {
             to_give_back: String::new(),
             hash: Some(file.agreement.hash.clone()),
             title: Some(file.agreement.title.clone()),
-            summary: Some(summary_json(&file.agreement)),
+            summary: Some(summary_json(&file.agreement, names)),
             before_sending: problems_out(&file.agreement.before_sending()),
         },
         Err(problems) => CheckedText {
@@ -550,8 +555,8 @@ pub(crate) fn check_text(text: &str) -> CheckedText {
 /// The check of a draft this identity is writing. Who made it, when, and
 /// until when it can be signed are filled in at sending, so they are not
 /// said to be missing; anything else it lacks before it can be sent is.
-pub(crate) fn check_draft_text(text: &str, maker: &str, now: u64) -> CheckedText {
-    let mut checked = check_text(text);
+pub(crate) fn check_draft_text(text: &str, maker: &str, now: u64, names: &std::collections::HashMap<String, String>) -> CheckedText {
+    let mut checked = check_text_named(text, names);
     if checked.ok {
         if let Ok(draft) = serde_json::from_str::<Value>(text) {
             checked.before_sending = final_document(&draft, maker, now).err().map(|lacks| problems_out(&lacks)).unwrap_or_default();
@@ -979,7 +984,35 @@ pub async fn agreement_suggest_change(key: String, state: State<'_, Arc<AppState
 pub(crate) fn name_parties(rows: &mut [Row], found: &std::collections::HashMap<String, String>) {
     for party in rows.iter_mut().flat_map(|row| row.parties.iter_mut()).filter(|party| party.kind == "person") {
         if let Some(name) = found.get(&party.who) {
-            party.name = Some(format!("@{name}"));
+            party.name = Some(name.clone());
+        }
+    }
+}
+
+/// How people are named on this identity's screens: everyone it has
+/// looked up, and itself by the name it shows.
+pub(crate) fn people_labels(state: &AppState) -> std::collections::HashMap<String, String> {
+    let mut labels = crate::delivery::labels(&state.identity_root());
+    let mine = state.vault_config.lock().unwrap().as_ref().and_then(|c| Some((written_one_way(&c.did), crate::delivery::clean_shown(c.display_name.as_deref()?)?)));
+    if let Some((me, name)) = mine {
+        let label = match labels.get(&me) {
+            Some(username) if username.starts_with('@') => format!("{name} ({username})"),
+            _ => name,
+        };
+        labels.insert(me, label);
+    }
+    labels
+}
+
+/// Shows a person by whole identity, with the name this Vault knows them
+/// by in front when there is one. Never the identity cut short: two
+/// identities can share a beginning and an end.
+pub(crate) struct Named<'a>(pub &'a std::collections::HashMap<String, String>);
+impl format::Show for Named<'_> {
+    fn person(&self, did: &str) -> String {
+        match self.0.get(did) {
+            Some(name) => format!("{name}, {did}"),
+            None => did.to_string(),
         }
     }
 }
@@ -992,7 +1025,7 @@ pub async fn agreements_list(state: State<'_, Arc<AppState>>) -> Result<Vec<Row>
     let mut rows: Vec<Row> = held.iter().map(|(kept, _, updated_at)| row(kept, *updated_at, me.as_deref(), now)).collect();
     mark_second_uses(&mut rows, &held.iter().map(|(kept, _, _)| kept).collect::<Vec<_>>());
     link_versions(&mut rows);
-    name_parties(&mut rows, &crate::delivery::found_names(&state.identity_root()));
+    name_parties(&mut rows, &people_labels(&state));
     // Every version of one agreement is one row: the newest this identity holds.
     rows.retain(|row| row.newer.is_none());
     rows.sort_by(|a, b| b.waiting_for_me.cmp(&a.waiting_for_me).then(b.updated_at.cmp(&a.updated_at)));
@@ -1150,7 +1183,7 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
     let mut rows: Vec<Row> = held.iter().map(|(kept, _, updated_at)| row(kept, *updated_at, me.as_deref(), now)).collect();
     mark_second_uses(&mut rows, &held.iter().map(|(kept, _, _)| kept).collect::<Vec<_>>());
     link_versions(&mut rows);
-    name_parties(&mut rows, &crate::delivery::found_names(&state.identity_root()));
+    name_parties(&mut rows, &people_labels(&state));
     let Some(this) = rows.into_iter().find(|row| row.key == kept.key) else { return Ok(None) };
     let before = this.replaces.as_ref().and_then(|hash| held.iter().find(|(kept, _, _)| !kept.draft && kept.key == *hash)).map(|(kept, _, _)| kept.document.clone());
     let _ = updated_at;
@@ -1169,7 +1202,7 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
     }
     let review = review_out(&kept, me.as_deref(), now);
     let promises = crate::promises::shown(&state, &kept, me.as_deref(), now).await;
-    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now), _ => check_text(&text) }, seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
+    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now, &people_labels(&state)), _ => check_text_named(&text, &people_labels(&state)) }, seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
 }
 
 /// One signed record this identity made on an agreement, as the Signatures
@@ -1225,9 +1258,10 @@ pub async fn agreement_signatures(state: State<'_, Arc<AppState>>) -> Result<Vec
 /// Checks a text against the format without keeping anything.
 #[tauri::command]
 pub fn agreement_check(text: String, state: State<'_, Arc<AppState>>) -> CheckedText {
+    let names = people_labels(&state);
     match me(&state) {
-        Some(me) => check_draft_text(&text, &me, now_ms()),
-        None => check_text(&text),
+        Some(me) => check_draft_text(&text, &me, now_ms(), &names),
+        None => check_text_named(&text, &names),
     }
 }
 
@@ -1680,7 +1714,7 @@ mod tests {
         changed["username"] = json!("acme");
         assert_eq!(name_of(&row(&kept(vec![changed]), 5, Some(&me), NOW)), None);
         // What this Vault found by looking her up comes first.
-        name_parties(&mut rows, &[(dana.clone(), "dana.k".to_string())].into_iter().collect());
+        name_parties(&mut rows, &crate::delivery::label_map(&[(dana.clone(), "dana.k".to_string())].into_iter().collect(), &Default::default()));
         assert_eq!(name_of(&rows[0]).as_deref(), Some("@dana.k"));
     }
 
@@ -1876,7 +1910,7 @@ mod tests {
             } else if !before.is_empty() {
                 wrong.push(format!("{name}: before signing: {before:?}"));
             }
-            let summary = summary_json(&agreement);
+            let summary = summary_json(&agreement, &Default::default());
             let said = |part: &str| summary[part].as_array().map_or(0, Vec::len);
             if said("promised") != holds("promise") {
                 wrong.push(format!("{name}: {} promise(s), the summary says {:?}", holds("promise"), summary["promised"]));
@@ -1905,12 +1939,29 @@ mod tests {
         // Checked as any text, it lacks who made it, when, and until when.
         assert_eq!(check_text(&draft.to_string()).before_sending.len(), 3);
         // Checked as this identity's draft, it lacks nothing.
-        let checked = check_draft_text(&draft.to_string(), &me, NOW);
+        let checked = check_draft_text(&draft.to_string(), &me, NOW, &Default::default());
         assert!(checked.ok && checked.before_sending.is_empty(), "{:?}", checked.before_sending);
         // What sending cannot fill in is still said.
         let open = draft_from_template(&TEMPLATES[0], &me, "", "", "We meet on Fridays.");
-        let checked = check_draft_text(&open.to_string(), &me, NOW);
+        let checked = check_draft_text(&open.to_string(), &me, NOW, &Default::default());
         assert!(checked.before_sending.iter().all(|p| !["made_by", "made_at", "open_until"].contains(&p.at.as_str())), "{:?}", checked.before_sending);
+    }
+
+    #[test]
+    fn a_summary_names_people_by_whole_identity_with_their_name_in_front() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        let draft = draft_from_template(&TEMPLATES[0], &me, "", &dana, "We meet on Fridays.");
+        let usernames = [(dana.clone(), "dana".to_string())].into_iter().collect();
+        let shown = [(dana.clone(), "Dana R.".to_string())].into_iter().collect();
+        let names = crate::delivery::label_map(&usernames, &shown);
+        let checked = check_text_named(&draft.to_string(), &names);
+        let enforced = checked.summary.unwrap()["enforced"].to_string();
+        assert!(enforced.contains(&format!("First party: {me}.")), "{enforced}");
+        assert!(enforced.contains(&format!("Second party: Dana R. (@dana), {dana}.")), "{enforced}");
+        assert!(!enforced.contains("..."), "no identity is cut short: {enforced}");
+        // A shown name is kept as one clean line.
+        assert_eq!(crate::delivery::clean_shown(" Dana \u{7}  R.\n"), Some("Dana R.".into()));
+        assert_eq!(crate::delivery::clean_shown(" \n"), None);
     }
 
     #[test]

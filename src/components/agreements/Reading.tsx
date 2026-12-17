@@ -21,7 +21,7 @@ import { StateMark } from "~/components/ui/StateMark";
 import {
   DELIVERY,
   sealOf,
-  shortDid,
+  fullDid,
   stateOf,
   type Detail,
   type Problem,
@@ -55,7 +55,7 @@ const PARTY_MARK = {
   held_open: "warn",
 } as const;
 
-const short = shortDid;
+const short = fullDid;
 
 export const Reading = component$<{
   detail: Detail;
@@ -306,6 +306,8 @@ export const Reading = component$<{
       else delete next.cover;
       await invoke("agreement_save_draft", { key: row.key, document: next });
       coverAll.value = everyone;
+      // What it costs to sign depends on who pays: read again.
+      await onChanged$(row.key);
     } catch (e) {
       failed.value = String(e);
     }
@@ -542,20 +544,26 @@ export const Reading = component$<{
                 <Inset key={p.role + p.who} selected={p.is_me}>
                   <div class="flex items-center justify-between gap-4">
                     <div class="flex min-w-0 flex-col gap-0.5">
-                      <span class="truncate text-[15px] font-bold text-fg">
+                      <span class="break-words text-[15px] font-bold text-fg">
                         {p.is_me
-                          ? "You"
+                          ? p.name
+                            ? `You (${p.name})`
+                            : "You"
                           : p.kind === "open"
-                            ? p.who
+                            ? p.who || "Not named yet"
                             : p.kind === "team"
                               ? `A team (${p.who.slice(0, 8)})`
                               : (p.name ?? short(p.who))}
                       </span>
-                      <span class="truncate text-[13px] text-fg-2">
+                      <span class="text-[13px] text-fg-2">
                         {p.role.replace(/_/g, " ")}
-                        {p.name && !p.is_me ? ` · ${short(p.who)}` : ""}
                         {p.delivery ? ` · ${DELIVERY[p.delivery]}` : ""}
                       </span>
+                      {p.kind === "person" && (p.name || p.is_me) && (
+                        <span class="break-all text-[13px] text-fg-2">
+                          {short(p.who)}
+                        </span>
+                      )}
                     </div>
                     <StateMark mark={PARTY_MARK[p.state]}>
                       {PARTY_STATE[p.state]}

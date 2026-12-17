@@ -597,6 +597,60 @@ async fn card_from_flowsta(who: &str) -> Result<Option<Person>, String> {
     Ok(Some(person))
 }
 
+fn shown_path(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("people_shown.json")
+}
+
+/// The names people show themselves by, as this Vault has seen them when
+/// looking people up, by identity. A name is whatever its owner typed: it
+/// is shown beside the identity, never in its place.
+pub(crate) fn shown_names(root: &std::path::Path) -> std::collections::HashMap<String, String> {
+    std::fs::read_to_string(shown_path(root)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// A shown name as it is kept: one line, no control characters, 64 characters at most.
+pub(crate) fn clean_shown(name: &str) -> Option<String> {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = name.chars().take(64).collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Keeps the newest 500, as the usernames are kept.
+pub(crate) fn remember_shown(root: &std::path::Path, did: &str, name: &str) {
+    let Some(name) = clean_shown(name) else { return };
+    let mut names = shown_names(root);
+    if names.get(did) == Some(&name) {
+        return;
+    }
+    if names.len() >= 500 && !names.contains_key(did) {
+        if let Some(first) = names.keys().next().cloned() {
+            names.remove(&first);
+        }
+    }
+    names.insert(did.to_string(), name);
+    if let Ok(text) = serde_json::to_string(&names) {
+        let _ = std::fs::write(shown_path(root), text);
+    }
+}
+
+/// How each person this Vault has looked up is named on a screen: the name
+/// they show and their username, whichever there is.
+pub(crate) fn labels(root: &std::path::Path) -> std::collections::HashMap<String, String> {
+    label_map(&found_names(root), &shown_names(root))
+}
+
+pub(crate) fn label_map(usernames: &std::collections::HashMap<String, String>, shown: &std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    let mut labels: std::collections::HashMap<String, String> = usernames.iter().map(|(did, username)| (did.clone(), format!("@{username}"))).collect();
+    for (did, name) in shown {
+        let label = match usernames.get(did) {
+            Some(username) => format!("{name} (@{username})"),
+            None => name.clone(),
+        };
+        labels.insert(did.clone(), label);
+    }
+    labels
+}
+
 /// Finds a person by username or identity. `None` when nobody answers to it.
 #[tauri::command]
 pub async fn find_person(who: String, state: State<'_, Arc<AppState>>) -> Result<Option<Person>, String> {
@@ -633,6 +687,9 @@ pub(crate) async fn find_person_inner(who: String, state: &Arc<AppState>) -> Res
     };
     if let Some(username) = person.username.as_deref() {
         remember_found(&state.identity_root(), &person.did, username);
+    }
+    if let Some(name) = person.display_name.as_deref() {
+        remember_shown(&state.identity_root(), &person.did, name);
     }
     if let Some(me) = agreements::me(&state) {
         let held: Vec<Kept> = agreements::all(&state).await?.into_iter().map(|(kept, _, _)| kept).collect();

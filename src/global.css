@@ -125,4 +125,15 @@ body {
   [data-noprint] {
     display: none !important;
   }
+  /* Nothing of the screen behind the page: no fill, no inset, no column width. */
+  body * {
+    background-color: transparent !important;
+    background-image: none !important;
+  }
+  main,
+  main > div {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
 }

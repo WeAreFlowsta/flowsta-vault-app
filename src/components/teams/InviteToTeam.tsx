@@ -1,8 +1,10 @@
+import { PersonField } from "~/components/ui/PersonField";
+import { identityOf } from "~/lib/builder";
+import { nameOfFound } from "~/lib/people";
 import { $, component$, useSignal, type QRL } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
-import { Field } from "~/components/ui/Field";
 import { isValidEmail } from "~/lib/email";
 import { type Person } from "~/lib/agreements";
 
@@ -24,7 +26,8 @@ export const InviteToTeam = component$<{
   const failed = useSignal<string | null>(null);
 
   const send = $(async () => {
-    const who = typed.value.trim();
+    // An identity is taken with or without "did:flowsta:" in front.
+    const who = identityOf(typed.value) ?? typed.value.trim();
     if (busy.value || !who) return;
     busy.value = true;
     failed.value = null;
@@ -43,7 +46,7 @@ export const InviteToTeam = component$<{
         if (!found && !pasted)
           throw `Nobody has the username ${who.replace(/^@/, "")}.`;
         to = found?.did ?? who;
-        shown = found?.username ? `@${found.username}` : "them";
+        shown = (found && nameOfFound(found)) || "them";
       }
       const byEmail = await invoke<boolean>("team_invite", {
         team,
@@ -67,10 +70,12 @@ export const InviteToTeam = component$<{
           {failed.value}
         </Alert>
       )}
-      <Field
-        label="Who: their username or email"
+      <PersonField
+        label="Their Flowsta username, DID or email"
         value={typed.value}
-        placeholder="username or name@example.com"
+        placeholder="@username"
+        email
+        mine="That is you. You are in the team already."
         onInput$={(v) => (typed.value = v)}
         data-testid="team-invite-who"
       />

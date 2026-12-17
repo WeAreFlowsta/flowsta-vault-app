@@ -1,10 +1,13 @@
+import { PersonField } from "~/components/ui/PersonField";
+import { identityOf } from "~/lib/builder";
+import { nameOfFound } from "~/lib/people";
 import { $, component$, useSignal, type QRL } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
-import { shortDid, type Person } from "~/lib/agreements";
+import { type Person } from "~/lib/agreements";
 import {
   IS_A_OFFERED,
   MAX_STEPS,
@@ -37,7 +40,8 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
 
     // Adds whoever is typed, by username or identity. Gives false when nobody was added.
     const add = $(async (): Promise<boolean> => {
-      const who = typed.value.trim();
+      // An identity is taken with or without "did:flowsta:" in front.
+      const who = identityOf(typed.value) ?? typed.value.trim();
       if (!who) return true;
       failed.value = null;
       const pasted = who.startsWith("did:flowsta:");
@@ -65,7 +69,7 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
       }
       people.value = [
         ...people.value,
-        { did, name: found?.username ? `@${found.username}` : shortDid(did) },
+        { did, name: (found && nameOfFound(found)) || did },
       ];
       typed.value = "";
       return true;
@@ -135,10 +139,11 @@ export const NewTeam = component$<{ onDone$: QRL<(started: boolean) => void> }>(
         />
         <div class="flex flex-wrap items-end gap-2.5">
           <div class="min-w-0 flex-1">
-            <Field
-              label="Who is in it: a username"
+            <PersonField
+              label="Who is in it: their Flowsta username or DID"
               value={typed.value}
-              placeholder="username"
+              placeholder="@username"
+              mine="That is you. You are in the team already."
               onInput$={(v) => (typed.value = v)}
               data-testid="team-new-person"
             />

@@ -1,3 +1,5 @@
+import { PersonField } from "~/components/ui/PersonField";
+import { identityOf } from "~/lib/builder";
 import {
   $,
   component$,
@@ -9,7 +11,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
-import { Field } from "~/components/ui/Field";
 import { type KnownPerson, type Person } from "~/lib/agreements";
 import { keeperLine, keptLine, nameOf, type Kept } from "~/lib/teams";
 
@@ -34,7 +35,8 @@ export const TeamKeepers = component$<{
   const failed = useSignal<string | null>(null);
 
   const add = $(async () => {
-    const who = typed.value.trim();
+    // An identity is taken with or without "did:flowsta:" in front.
+    const who = identityOf(typed.value) ?? typed.value.trim();
     if (busy.value || !who) return;
     busy.value = true;
     failed.value = null;
@@ -132,10 +134,11 @@ export const TeamKeepers = component$<{
             find it when the others are offline. It is never given the team's
             key, so it reads none of it.
           </span>
-          <Field
-            label="The identity its Vault runs as"
+          <PersonField
+            label="The Flowsta username or DID its Vault runs as"
             value={typed.value}
-            placeholder="username"
+            placeholder="@username"
+            mine="That is you. Your own computers already keep this team's work."
             onInput$={(v) => (typed.value = v)}
             data-testid="team-keeper-who"
           />

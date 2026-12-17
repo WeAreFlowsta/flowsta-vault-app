@@ -25,7 +25,7 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
 import {
-  shortDid,
+  fullDid,
   broughtLine,
   type CheckedText,
   type Detail,
@@ -54,6 +54,7 @@ import {
   type Draft,
   type Section,
 } from "~/lib/builder";
+import { foundLine, nameOfFound, usernameOf, type Looked } from "~/lib/people";
 
 const AREA =
   "v-focus w-full rounded-[18px] border border-control-line bg-field px-[18px] py-3 text-base text-fg placeholder:text-fg-2";
@@ -126,58 +127,6 @@ export interface BuilderHeld {
 const started = (draft: Draft, template: string | undefined): Draft =>
   template ? { ...draft, sections: templateStart(template, draft) } : draft;
 
-/** How a person who was looked up is named on these steps. */
-const nameOfFound = (found: Person): string =>
-  found.username
-    ? found.display_name
-      ? `${found.display_name} (@${found.username})`
-      : `@${found.username}`
-    : (found.display_name ?? "");
-
-/** True for an identity, whole or still being typed or pasted: never a username. */
-const looksLikeIdentity = (typed: string): boolean =>
-  /^(did:|uhCAk)/.test(typed.trim());
-
-/** What was typed, as a username to look up: nothing for an identity or for too little. */
-const usernameOf = (typed: string): string | null => {
-  if (looksLikeIdentity(typed)) return null;
-  const name = typed.trim().replace(/^@/, "").toLowerCase();
-  return /^[a-z][a-z0-9_-]{1,}$/.test(name) ? name : null;
-};
-
-/** What is said under a typed username about who it names. */
-const foundLine = (
-  typed: string,
-  looked: Record<string, "looking" | "nobody" | "failed" | Person>,
-): string => {
-  const value = typed.trim();
-  if (!value || asIdentity(value)) return "";
-  if (looksLikeIdentity(value))
-    return "An identity starts with uhCAk and is 53 characters long. This one is not whole yet.";
-  const name = usernameOf(value);
-  // One letter so far: still being typed.
-  if (/^@?[a-zA-Z]?$/.test(value)) return "";
-  if (!name)
-    return "A username starts with a letter and has letters, numbers, - or _.";
-  const found = looked[name];
-  if (!found || found === "looking") return `Looking for @${name}...`;
-  if (found === "failed")
-    return "That could not be looked up just now. It is looked up again when you press Next.";
-  if (found === "nobody")
-    return `Nobody has the username @${name}. Check the spelling, or leave this empty and name them later.`;
-  if (found.is_me) return "That is you. You are in the agreement already.";
-  const who = found.display_name
-    ? `${found.display_name} (@${name})`
-    : `@${name}`;
-  return (
-    `Found: ${who}.` +
-    (found.known ? " You have an agreement with them already." : "") +
-    (found.has_vault
-      ? ""
-      : " They have no Flowsta Vault yet, so they get a link to it.")
-  );
-};
-
 export const Builder = component$<{
   detail: Detail;
   /** The start a new draft was made from: its blocks are put in. */
@@ -246,6 +195,7 @@ export const Builder = component$<{
     const more = useSignal(false);
     // Which of the people is the one making it.
     const mine = detail.row.parties.find((p) => p.is_me)?.who ?? null;
+    const myName = detail.row.parties.find((p) => p.is_me)?.name ?? null;
 
     useTask$(({ track, cleanup }) => {
       const text = track(() =>
@@ -266,9 +216,7 @@ export const Builder = component$<{
 
     // A username is looked up while it is typed, so who it names is seen
     // before going on. Kept by what was typed, without the @.
-    const looked = useStore<
-      Record<string, "looking" | "nobody" | "failed" | Person>
-    >({});
+    const looked = useStore<Looked>({});
     useTask$(({ track, cleanup }) => {
       const all = track(() => typed.list.join("\n"));
       if (!isBrowser) return;
@@ -459,7 +407,7 @@ export const Builder = component$<{
 
     const roles = rolesOf(draft);
     const nameOf = (who: string) =>
-      names[who] || (who.startsWith("did:flowsta:") ? shortDid(who) : who);
+      names[who] || (who.startsWith("did:flowsta:") ? fullDid(who) : who);
     // A press on a block, to add it or to move it, is heard by one listener
     // that is there from the moment the page is: a press never has to wait
     // for its handler to load, which could miss the letting go.
@@ -637,9 +585,11 @@ export const Builder = component$<{
                           />
                         </div>
                         <div class="flex min-h-12 min-w-0 flex-1 flex-col justify-center px-[18px]">
-                          <span class="text-base font-bold text-fg">You</span>
-                          <span class="truncate text-[13px] text-fg-2">
-                            {detail.maker_name || shortDid(mine)}
+                          <span class="text-base font-bold text-fg">
+                            {myName ? `You (${myName})` : "You"}
+                          </span>
+                          <span class="break-all text-[13px] text-fg-2">
+                            {fullDid(mine)}
                           </span>
                         </div>
                       </div>
@@ -663,10 +613,14 @@ export const Builder = component$<{
                               data-testid="builder-person-named"
                               title={typed.list[i]}
                             >
-                              <span class="truncate text-base font-bold text-fg">
-                                {names[typed.list[i]] ||
-                                  shortDid(typed.list[i])}
+                              <span class="break-all text-base font-bold text-fg">
+                                {names[typed.list[i]] || fullDid(typed.list[i])}
                               </span>
+                              {names[typed.list[i]] && (
+                                <span class="break-all text-[13px] text-fg-2">
+                                  {fullDid(typed.list[i])}
+                                </span>
+                              )}
                               {!names[typed.list[i]] &&
                                 looked[typed.list[i]] === "nobody" && (
                                   <span class="text-[13px] text-fg-2">
@@ -678,9 +632,9 @@ export const Builder = component$<{
                           ) : (
                             <div class="min-w-0 flex-1">
                               <Field
-                                label="Their Flowsta username"
+                                label="Their Flowsta username or DID"
                                 value={typed.list[i] ?? ""}
-                                placeholder="@username or their identity; empty if they have neither yet"
+                                placeholder="Leave empty to name them later"
                                 onInput$={(v) => (typed.list[i] = v)}
                                 data-testid="builder-person-who"
                               />
@@ -832,7 +786,7 @@ export const Builder = component$<{
                                   ? [
                                       {
                                         did: p.who,
-                                        label: `${names[p.who] || shortDid(p.who)} (${p.role.replace(/_/g, " ")})`,
+                                        label: `${names[p.who] || fullDid(p.who)} (${p.role.replace(/_/g, " ")})`,
                                       },
                                     ]
                                   : [],
@@ -1242,7 +1196,7 @@ const SectionFields = component$<{
               <div class="min-w-0 flex-1">
                 <Field
                   label="A witness: username or identity"
-                  value={who.startsWith("did:flowsta:") ? shortDid(who) : who}
+                  value={who.startsWith("did:flowsta:") ? fullDid(who) : who}
                   onInput$={(v) => (section.who[i] = v)}
                   data-testid="builder-witness-who"
                 />
@@ -1313,7 +1267,7 @@ const SectionFields = component$<{
                   {row.answersTo &&
                     !people.some((p) => p.did === row.answersTo) && (
                       <option value={row.answersTo} selected>
-                        {shortDid(row.answersTo)}
+                        {fullDid(row.answersTo)}
                       </option>
                     )}
                 </select>
@@ -1344,7 +1298,7 @@ const SectionFields = component$<{
                     label="Its own identity (optional)"
                     value={
                       row.ai.startsWith("did:flowsta:")
-                        ? shortDid(row.ai)
+                        ? fullDid(row.ai)
                         : row.ai
                     }
                     onInput$={(v) => (row.ai = v)}

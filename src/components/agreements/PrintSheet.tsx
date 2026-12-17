@@ -4,12 +4,7 @@
  * the time and shown only to the printer.
  */
 import { component$ } from "@builder.io/qwik";
-import {
-  shortDid,
-  stateOf,
-  type Detail,
-  type PartyRow,
-} from "~/lib/agreements";
+import { fullDid, stateOf, type Detail, type PartyRow } from "~/lib/agreements";
 
 const SIGNED: Record<PartyRow["state"], string> = {
   waiting: "Not signed yet",
@@ -46,7 +41,7 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
           ? `A team (${p.who.slice(0, 8)})`
           : (p.name ??
             (p.is_me && row.made_by_me ? detail.maker_name : null) ??
-            shortDid(p.who));
+            fullDid(p.who));
     const clauses: { title: string; lines?: string[]; written?: boolean }[] = [
       { title: "What is promised", lines: summary?.promised ?? [] },
       { title: "Terms", lines: summary?.enforced ?? [] },
@@ -94,6 +89,11 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
                 : i === row.parties.length - 2
                   ? ", and"
                   : "."}
+              {p.kind === "person" && (
+                <span class="v-print-faint v-print-tiny block break-all">
+                  {fullDid(p.who)}
+                </span>
+              )}
             </p>
           ))}
         </div>

@@ -285,3 +285,21 @@ test("each template opens with the blocks its kind of agreement has", () => {
   assert.deepEqual((consent.sections[1] as any).who, ["consenting"]);
   assert.deepEqual(start("blank", ["first_party", "second_party"]).sections, []);
 });
+
+test("the line under a typed person says who it names", async () => {
+  const { foundLine, personLine, usernameOf, lookupKey } = await import("./people");
+  const key = "uhCAk" + "a".repeat(48);
+  const ana = { did: `did:flowsta:${key}`, username: "ana", display_name: "Ana Ruiz", profile_picture: null, has_vault: true, known: false, is_me: false };
+  assert.equal(usernameOf("@Ana"), "ana");
+  assert.equal(usernameOf(key), null, "an identity is never taken for a username");
+  assert.equal(lookupKey(key), `did:flowsta:${key}`);
+  assert.equal(foundLine("ana", { ana }), "Found: Ana Ruiz (@ana).");
+  assert.equal(foundLine("ana", {}), "Looking for @ana...");
+  assert.match(foundLine("zed", { zed: "nobody" }), /^Nobody has the username @zed/);
+  assert.equal(foundLine(key, {}), "", "a whole identity needs no line here");
+  assert.match(foundLine("uhCAkabc", {}), /not whole yet/);
+  assert.equal(personLine("ana", { ana: { ...ana, is_me: true } }, "That is you."), "That is you.");
+  assert.equal(personLine(key, { [`did:flowsta:${key}`]: ana }, "x"), "Found: Ana Ruiz (@ana).");
+  assert.match(personLine(key, { [`did:flowsta:${key}`]: "nobody" }, "x"), /No name is known/);
+  assert.equal(personLine("ana@example.com", {}, "x", true), "", "an email is not looked up");
+});
