@@ -34,6 +34,12 @@ import {
 } from "~/lib/agreements";
 import {
   BLOCKS,
+  addDefinition,
+  definitionProblem,
+  definitionsAt,
+  kindName,
+  syncDefinitions,
+  type BlockKind,
   emptyOnes,
   fromDocument,
   identityOf as asIdentity,
@@ -58,7 +64,6 @@ import {
   attach,
   type Attached,
   referenceNotes,
-  defineTerm,
   numberAt,
   removeSection,
   lostTerms,
@@ -203,6 +208,16 @@ export const Builder = component$<{
     const names = useStore<Record<string, string>>(
       held ? { ...held.names } : {},
     );
+    // The list of definitions is rows; its words and its terms are written
+    // from them after a row changes, never while a key is being handled.
+    useTask$(({ track }) => {
+      const at = track(() => definitionsAt(draft));
+      track(() => {
+        const list = at >= 0 ? draft.sections[at] : null;
+        return list?.kind === "words" ? JSON.stringify(list.rows) : "";
+      });
+      if (at >= 0) syncDefinitions(draft, at);
+    });
     const checked = useSignal<CheckedText>(detail.checked);
     const busy = useSignal(false);
     const failed = useSignal<string | null>(null);
@@ -430,20 +445,16 @@ export const Builder = component$<{
     const openAt = useSignal<number | null>(null);
     // A block put in at a place (before the one there now) or at the end,
     // and opened to be filled in.
-    const add = $(
-      (kind: Exclude<Section["kind"], "other">, at: number | null = null) => {
-        const index =
-          at === null || at > draft.sections.length
-            ? draft.sections.length
-            : at;
-        draft.sections = placed(draft.sections, newSection(kind, draft), index);
-        openAt.value = index;
-      },
-    );
+    const add = $((kind: BlockKind, at: number | null = null) => {
+      const index =
+        at === null || at > draft.sections.length ? draft.sections.length : at;
+      draft.sections = placed(draft.sections, newSection(kind, draft), index);
+      openAt.value = index;
+    });
     // A block being dragged from the stack: which, where the pointer is, and
     // the place it would land.
     const dragging = useSignal<{
-      kind: Exclude<Section["kind"], "other">;
+      kind: BlockKind;
       x: number;
       y: number;
       over: number | null;
@@ -470,10 +481,7 @@ export const Builder = component$<{
           ) as HTMLElement | null;
           if (adds) {
             if (adds.getAttribute("aria-disabled") === "true") return;
-            const kind = adds.dataset.addBlock as Exclude<
-              Section["kind"],
-              "other"
-            >;
+            const kind = adds.dataset.addBlock as BlockKind;
             dragging.value = {
               kind,
               x: event.clientX,
@@ -735,9 +743,13 @@ export const Builder = component$<{
                     {BLOCKS.map((block) => {
                       const there =
                         block.once &&
-                        draft.sections.some(
-                          (section) => section.kind === block.kind,
-                        );
+                        (block.kind === "definitions"
+                          ? definitionsAt(draft) >= 0
+                          : draft.sections.some(
+                              (section) =>
+                                section.kind === block.kind &&
+                                !(section.kind === "words" && section.rows),
+                            ));
                       return (
                         <button
                           key={block.kind}
@@ -789,7 +801,7 @@ export const Builder = component$<{
                                 title="Drag to move it"
                                 tabIndex={0}
                                 role="button"
-                                aria-label={`Move this block: ${section.kind === "other" ? SECTION_NAMES.other : SECTION_NAMES[section.kind]}. Arrow up or arrow down.`}
+                                aria-label={`Move this block: ${kindName(section)}. Arrow up or arrow down.`}
                                 data-testid="builder-section-handle"
                                 data-move-block={i}
                               >
@@ -815,7 +827,7 @@ export const Builder = component$<{
                                 )}
                                 {section.kind === "other"
                                   ? `${SECTION_NAMES.other}: ${String(section.block.block).replace(/_/g, " ")} (kept as written)`
-                                  : SECTION_NAMES[section.kind]}
+                                  : kindName(section)}
                               </span>
                               <div class="flex gap-1.5">
                                 <Button
@@ -842,9 +854,17 @@ export const Builder = component$<{
                                 .filter((found) => found.at === i)
                                 .map((found) => found.term)}
                               onRefer$={(to) => nameAt(draft, to)}
-                              onDefine$={(words, line) =>
-                                defineTerm(draft, i, words, line)
+                              rowProblems={
+                                section.kind === "words" && section.rows
+                                  ? section.rows.map((_, n) =>
+                                      definitionProblem(draft, i, n),
+                                    )
+                                  : []
                               }
+                              onDefine$={(words) => {
+                                // Into the list of definitions, made when there is none; opened to type what it means.
+                                openAt.value = addDefinition(draft, words);
+                              }}
                               onForget$={(term) => {
                                 draft.terms = draft.terms.filter(
                                   (t) => t.term !== term,
@@ -1098,7 +1118,7 @@ export const Builder = component$<{
             class="pointer-events-none fixed z-50 rounded-full border border-selected-line bg-selected px-4 py-2 text-sm font-bold text-fg"
             style={{ left: `${drag.x + 12}px`, top: `${drag.y + 12}px` }}
           >
-            {SECTION_NAMES[drag.kind]}
+            {BLOCKS.find((block) => block.kind === drag.kind)?.name}
           </div>
         )}
       </div>
@@ -1125,7 +1145,10 @@ const SectionFields = component$<{
   /** Clause numbers typed as words that the agreement does not have. */
   typed: string[];
   onRefer$: QRL<(to: number) => string | null>;
-  onDefine$: QRL<(words: string, line?: number) => string | null>;
+  /** What is wrong with each row of a Definitions block. */
+  rowProblems: (string | null)[];
+  /** Puts words in the list of definitions. */
+  onDefine$: QRL<(words: string) => void>;
   onForget$: QRL<(term: string) => void>;
 }>(
   ({
@@ -1141,6 +1164,7 @@ const SectionFields = component$<{
     quoted,
     typed,
     onRefer$,
+    rowProblems,
     onDefine$,
     onForget$,
   }) => {
@@ -1169,6 +1193,72 @@ const SectionFields = component$<{
     );
     switch (section.kind) {
       case "words":
+        if (section.rows) {
+          const rows = section.rows;
+          return (
+            <>
+              <span class="text-[13px] text-fg-2">
+                Wherever one of these is written in the agreement, a reader can
+                point at it and see what it means.
+              </span>
+              {rows.map((row, n) => (
+                <div
+                  key={n}
+                  class="flex flex-col gap-1.5"
+                  data-testid="builder-definition"
+                >
+                  <div class="flex flex-wrap items-end gap-2.5">
+                    <div class="w-full sm:w-48">
+                      <Field
+                        label="Word or phrase"
+                        value={row.term}
+                        placeholder="Fee"
+                        onInput$={(v) => (row.term = v)}
+                        data-testid="builder-definition-term"
+                      />
+                    </div>
+                    <div class="min-w-0 flex-1">
+                      <Field
+                        label="What it means"
+                        value={row.means}
+                        placeholder="the amount the client pays the designer"
+                        onInput$={(v) => (row.means = v)}
+                        data-testid="builder-definition-means"
+                      />
+                    </div>
+                    <Button
+                      kind="quiet"
+                      onClick$={() => {
+                        rows.splice(n, 1);
+                      }}
+                      data-testid="builder-definition-remove"
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                  {rowProblems[n] && (
+                    <span
+                      class="text-[13px] text-warn"
+                      data-testid="builder-definition-problem"
+                    >
+                      {rowProblems[n]}
+                    </span>
+                  )}
+                </div>
+              ))}
+              <div class="flex justify-start">
+                <Button
+                  onClick$={() => {
+                    rows.push({ term: "", means: "" });
+                  }}
+                  data-testid="builder-definition-add"
+                >
+                  Add a term
+                </Button>
+              </div>
+            </>
+          );
+        }
         return (
           <>
             <Field
@@ -1186,7 +1276,6 @@ const SectionFields = component$<{
                 section.text = text;
               }}
               onRefer$={onRefer$}
-              onDefine$={onDefine$}
             />
             {notes
               .filter((note) => !note.reads)

@@ -188,7 +188,7 @@ test("each block reads as one sentence while the agreement is made", () => {
 });
 
 test("the stack of blocks: every kind the builder edits, and a block put in where it was dropped", () => {
-  assert.deepEqual(BLOCKS.map((block) => block.kind).sort(), ["ais", "changing", "dates", "ending", "promise", "review", "table", "witnesses", "words"]);
+  assert.deepEqual(BLOCKS.map((block) => block.kind).sort(), ["ais", "changing", "dates", "definitions", "ending", "promise", "review", "table", "witnesses", "words"]);
   assert.ok(BLOCKS.every((block) => block.once === (block.kind !== "words" && block.kind !== "promise" && block.kind !== "table")));
   assert.deepEqual(placed(["a", "b"], "x", 0), ["x", "a", "b"]);
   assert.deepEqual(placed(["a", "b"], "x", 1), ["a", "x", "b"]);
@@ -493,4 +493,57 @@ test("who a person signs for is written with them and read back", () => {
   draft.people[0] = { role: "client", kind: "person", who: ME, signsFor: "", signsAs: "Director" };
   const now = toDocument(draft, {}).blocks as { roles: Record<string, unknown[]> }[];
   assert.deepEqual(now[0].roles, { client: [ME], maker: [{ person: DANA, for: "Dana Design Ltd" }] });
+});
+
+test("the list of definitions: rows become a clause and its terms, and open again as rows", async () => {
+  const { addDefinition, definitionProblem, definitionRows, definitionsAt, kindName, newSection, syncDefinitions } = await import("./builder");
+  const draft = fromDocument({});
+  draft.people = [
+    { role: "first_party", kind: "person", who: "did:flowsta:uhCAkaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    { role: "second_party", kind: "person", who: "did:flowsta:uhCAkbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+  ];
+  draft.sections = [newSection("definitions", draft), { kind: "words", heading: "Payment", text: 'The Fee is due. See the "Services".' }];
+  assert.equal(definitionsAt(draft), 0);
+  assert.equal(kindName(draft.sections[0]), "Definitions");
+  const list = draft.sections[0];
+  assert.ok(list.kind === "words" && list.rows);
+  // Nothing is written, and nothing is wrong, while a row is empty.
+  syncDefinitions(draft, 0);
+  assert.equal(list.text, "");
+  assert.equal(definitionProblem(draft, 0, 0), null);
+  list.rows[0] = { term: "Fee", means: "  the amount   paid, 4,000 " };
+  list.rows.push({ term: "fee", means: "again" }, { term: "Bad*term", means: "x" }, { term: "Half", means: "" }, { term: "", means: "no word" });
+  syncDefinitions(draft, 0);
+  assert.equal(list.text, '"Fee" means the amount paid, 4,000');
+  assert.deepEqual(draft.terms, [{ term: "Fee", in: "definitions", part: "" }]);
+  assert.equal(definitionProblem(draft, 0, 0), null);
+  assert.match(definitionProblem(draft, 0, 1) ?? "", /in this list already/);
+  assert.match(definitionProblem(draft, 0, 2) ?? "", /plain words/);
+  assert.match(definitionProblem(draft, 0, 3) ?? "", /Say what "Half" means/);
+  assert.match(definitionProblem(draft, 0, 4) ?? "", /Name the word/);
+  // "Define it" on words set in quotes: into the list, its meaning still to type; not twice.
+  assert.equal(addDefinition(draft, '"Services"'), 0);
+  assert.equal(addDefinition(draft, "services"), 0);
+  assert.equal(list.rows.filter((row) => row.term === "Services").length, 1);
+  list.rows.find((row) => row.term === "Services")!.means = "the design work";
+  syncDefinitions(draft, 0);
+  assert.equal(list.text, '"Fee" means the amount paid, 4,000\n\n"Services" means the design work');
+  assert.deepEqual(draft.terms.map((t) => `${t.term}@${t.in}${t.part ?? ""}`), ["Fee@definitions.1", "Services@definitions.2"]);
+  // Written into the document as a clause with its terms, and opened again as rows.
+  const document = toDocument(draft, {}) as { blocks: { block: string; heading?: string; name?: string; text?: string }[]; terms: { term: string; defined_in: string }[] };
+  const clause = document.blocks.find((block) => block.heading === "Definitions");
+  assert.equal(clause?.name, "definitions");
+  assert.deepEqual(document.terms, [{ term: "Fee", defined_in: "definitions.1" }, { term: "Services", defined_in: "definitions.2" }]);
+  const again = fromDocument(document);
+  const opened = again.sections[definitionsAt(again)];
+  assert.ok(opened.kind === "words");
+  assert.deepEqual(opened.rows, [{ term: "Fee", means: "the amount paid, 4,000" }, { term: "Services", means: "the design work" }]);
+  // A clause headed "Definitions" that holds other words stays words.
+  assert.equal(definitionRows('"Fee" means x\n\nAnd something else.'), null);
+  assert.equal(definitionRows(""), null);
+  // With no list yet, "Define it" makes one, first.
+  const bare = fromDocument({});
+  bare.sections = [{ kind: "words", heading: "", text: "x" }];
+  assert.equal(addDefinition(bare, "Term"), 0);
+  assert.equal(bare.sections.length, 2);
 });

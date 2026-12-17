@@ -4,7 +4,7 @@
  * everything else in a document is carried through untouched, so a draft a
  * program wrote loses nothing by being opened here.
  */
-import { definedAt, holdsAt, tailOf, parse, quotedTerms, shownOf, termOk, usesOf } from "./clause-text";
+import { definedAt, holdsAt, tailOf, parse, quotedTerms, shownOf, termOk, usesOf, write } from "./clause-text";
 
 export type PersonRow =
   | { role: string; kind: "person"; who: string; wrapped?: boolean; signsFor?: string; signsAs?: string }
@@ -15,7 +15,8 @@ export type PersonRow =
 
 export type Section =
   /** `name`: what other clauses refer to this one by; made when first needed. */
-  | { kind: "words"; heading: string; text: string; name?: string }
+  /** `rows`: it is the list of definitions, and its text is written from them. */
+  | { kind: "words"; heading: string; text: string; name?: string; rows?: Definition[] }
   /** Rows of plain cells, every row as long as the first. */
   | { kind: "table"; heading: string; header: boolean; rows: string[][]; name?: string }
   | { kind: "dates"; from: DateField; until: DateField }
@@ -76,6 +77,17 @@ export interface Draft {
   /** The defined terms, each with the name of the block that says what it means. */
   terms: Term[];
 }
+
+/** One row of the Definitions block: a term and what it means. */
+export interface Definition {
+  term: string;
+  means: string;
+}
+
+/** What can be added from the stack of blocks. Definitions are words the builder writes from rows. */
+export type BlockKind = Exclude<Section["kind"], "other"> | "definitions";
+
+export const DEFINITIONS = "Definitions";
 
 export interface Term {
   term: string;
@@ -206,6 +218,10 @@ export function fromDocument(document: unknown): Draft {
           // A mark some programs leave in text is no part of its words.
           text: text(block.text).replace(/\ufeff/g, ""),
           ...(typeof block.name === "string" ? { name: block.name } : {}),
+          // A clause headed "Definitions" whose every line is '"X" means ...' opens as rows.
+          ...(text(block.heading).trim() === DEFINITIONS && definitionRows(text(block.text))
+            ? { rows: definitionRows(text(block.text))! }
+            : {}),
         });
         break;
       case "table": {
@@ -761,7 +777,11 @@ export function defineTerm(draft: Draft, at: number, words: string, line?: numbe
 
 /** Words set in quotes with a capital that are not defined terms yet: block and words. */
 export function undefinedTerms(draft: Draft): { at: number; term: string }[] {
-  const known = draft.terms.map((t) => t.term.toLowerCase());
+  const known = [
+    ...draft.terms.map((t) => t.term.toLowerCase()),
+    // A term in the list whose meaning is still being typed is not asked about again.
+    ...draft.sections.flatMap((s) => (s.kind === "words" && s.rows ? s.rows.map((row) => row.term.trim().toLowerCase()) : [])),
+  ];
   const out: { at: number; term: string }[] = [];
   draft.sections.forEach((section, at) => {
     if (section.kind !== "words") return;
@@ -854,9 +874,101 @@ export const newAi = (): AiRow => ({
 export const neededPick = (needed: Json | undefined): string =>
   needed === undefined || needed === "all" ? "all" : String(needed);
 
+/** One row as the line the agreement holds, or null while it is not whole. */
+function definitionLine(row: Definition): string | null {
+  const term = row.term.trim();
+  // A meaning is plain words on one line: no reference is written into it.
+  const means = oneLine(row.means).replace(/\[\[|\]\]/g, "").slice(0, 500);
+  return term && means && termOk(term) ? `"${term}" means ${means}` : null;
+}
+
+/** The rows a clause's text holds when every line of it reads '"X" means ...'; null when it is other words. */
+export function definitionRows(text: string): Definition[] | null {
+  const lines = parse(text);
+  if (lines.length === 0) return null;
+  const rows: Definition[] = [];
+  for (const line of lines) {
+    const found = /^["\u201c]([^"\u201c\u201d\n]+)["\u201d] means (.+)$/su.exec(shownOf(line.runs));
+    if (line.level !== 1 || line.runs.some((run) => run.ref || run.bold || run.italic) || !found) return null;
+    rows.push({ term: found[1].trim(), means: found[2].trim() });
+  }
+  return rows;
+}
+
+/** Where the Definitions block is, or -1. */
+export function definitionsAt(draft: Draft): number {
+  return draft.sections.findIndex((s) => s.kind === "words" && s.rows !== undefined);
+}
+
+/** What is wrong with row `n` of the Definitions block at `at`, said under it; null when nothing is. */
+export function definitionProblem(draft: Draft, at: number, n: number): string | null {
+  const section = draft.sections[at];
+  if (section?.kind !== "words" || !section.rows) return null;
+  const row = section.rows[n];
+  const term = row.term.trim();
+  if (!term) return row.means.trim() ? "Name the word or phrase this defines." : null;
+  if (!termOk(term)) return "A term is a few plain words with a letter in it: letters, numbers, spaces and - ' & . , / only.";
+  const same = (other: string) => other.trim().toLowerCase() === term.toLowerCase();
+  if (section.rows.findIndex((other) => same(other.term)) < n) return `"${term}" is in this list already.`;
+  if (draft.terms.some((t) => t.in !== section.name && same(t.term))) return `"${term}" is defined in another clause already.`;
+  return row.means.trim() ? null : `Say what "${term}" means.`;
+}
+
+/**
+ * Writes the Definitions block at `at` from its rows: its heading, its
+ * words (a line for each whole row) and the terms it defines. Called after
+ * any change to a row.
+ */
+export function syncDefinitions(draft: Draft, at: number): void {
+  const section = draft.sections[at];
+  if (section?.kind !== "words" || !section.rows) return;
+  section.heading = DEFINITIONS;
+  const whole = section.rows
+    .map((row, n) => ({ term: row.term.trim(), line: definitionLine(row), n }))
+    .filter((row): row is { term: string; line: string; n: number } => row.line !== null && definitionProblem(draft, at, row.n) === null);
+  section.text = write(whole.map((row) => ({ level: 1 as const, runs: [{ text: row.line, bold: false, italic: false }] })));
+  const name = nameAt(draft, at);
+  if (!name) return;
+  draft.terms = draft.terms.filter((t) => t.in !== name);
+  whole.forEach((row, n) => {
+    const part = tailOf(section.text, n);
+    draft.terms.push(part !== null && holdsAt(section.text, part, row.term) ? { term: row.term, in: name, part } : { term: row.term, in: name });
+  });
+}
+
+/**
+ * Puts `term` in the Definitions block, with its meaning still to be
+ * typed; the block is made, first in the agreement, when there is none.
+ * Returns where the block is.
+ */
+export function addDefinition(draft: Draft, term: string): number {
+  let at = definitionsAt(draft);
+  if (at < 0) {
+    draft.sections = [{ kind: "words", heading: DEFINITIONS, text: "", rows: [] }, ...draft.sections];
+    at = 0;
+  }
+  const section = draft.sections[at];
+  if (section.kind !== "words" || !section.rows) return at;
+  const word = term.replace(/^["\u201c\s]+|["\u201d\s]+$/g, "");
+  if (word && !section.rows.some((row) => row.term.trim().toLowerCase() === word.toLowerCase())) {
+    const empty = section.rows.findIndex((row) => !row.term.trim() && !row.means.trim());
+    if (empty >= 0) section.rows[empty].term = word;
+    else section.rows.push({ term: word, means: "" });
+  }
+  syncDefinitions(draft, at);
+  return at;
+}
+
+/** The name a block is shown by: its kind, or "Definitions" for the list of them. */
+export function kindName(section: Section): string {
+  return section.kind === "words" && section.rows ? DEFINITIONS : SECTION_NAMES[section.kind];
+}
+
 /** A new, empty section of a kind. */
-export function newSection(kind: Exclude<Section["kind"], "other">, draft: Draft): Section {
+export function newSection(kind: BlockKind, draft: Draft): Section {
   switch (kind) {
+    case "definitions":
+      return { kind: "words", heading: DEFINITIONS, text: "", rows: [{ term: "", means: "" }] };
     case "words":
       return { kind, heading: "", text: "" };
     case "table":
@@ -983,7 +1095,7 @@ export function sentenceOf(section: Section, name: (who: string) => string): str
 }
 
 /** The blocks an agreement can be built from, in the order the stack shows them. */
-export const BLOCKS: { kind: Exclude<Section["kind"], "other">; name: string; about: string; once: boolean }[] = [
+export const BLOCKS: { kind: BlockKind; name: string; about: string; once: boolean }[] = [
   { kind: "promise", name: "A promise", about: "One thing someone is to do, and by when", once: false },
   { kind: "dates", name: "Dates", about: "When it starts and when it ends", once: true },
   { kind: "ending", name: "Ending it", about: "Who can end it, and with how much notice", once: true },
@@ -991,6 +1103,7 @@ export const BLOCKS: { kind: Exclude<Section["kind"], "other">; name: string; ab
   { kind: "witnesses", name: "Observers", about: "People told of every change, who do not sign", once: true },
   { kind: "review", name: "A review", about: "A reminder to look at it again", once: true },
   { kind: "ais", name: "An AI", about: "An AI that may act under it, and who answers for it", once: true },
+  { kind: "definitions", name: DEFINITIONS, about: "What words and phrases in it mean", once: true },
   { kind: "words", name: "Words", about: "Anything in your own words", once: false },
   { kind: "table", name: "A table", about: "Rows and columns, such as rates or a schedule", once: false },
 ];

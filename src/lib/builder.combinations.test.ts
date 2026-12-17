@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { BLOCKS, fromDocument, needsWins, toDocument, type Draft, type PersonRow, type Section } from "./builder";
+import { BLOCKS, fromDocument, needsWins, syncDefinitions, toDocument, type Draft, type PersonRow, type Section } from "./builder";
 
 const FILE = new URL("../../src-tauri/src/fixtures/builder_combinations.json", import.meta.url);
 
@@ -80,7 +80,8 @@ const WAYS: Record<Kind, Record<string, Section[]>> = {
   },
 };
 
-const KINDS = BLOCKS.map((b) => b.kind);
+// The list of definitions is words the builder writes from rows: it has its own cases below.
+const KINDS = BLOCKS.map((b) => b.kind).filter((kind): kind is Kind => kind !== "definitions");
 const two: PersonRow[] = [
   { role: "first_party", kind: "person", who: ME },
   { role: "second_party", kind: "person", who: DANA },
@@ -137,6 +138,16 @@ function cases(): Case[] {
   ]);
   rich.terms = [{ term: "Fee", in: "fee" }, { term: "Day Rate", in: "rates" }, { term: "Gone", in: "nowhere" }];
   add("bold, a list, references, a table and defined terms", rich);
+  // The list of definitions, first in the agreement, its terms used in a clause after it.
+  const defined: Draft = draftOf(two, [
+    { kind: "words", heading: "", text: "", rows: [{ term: "Fee", means: "the amount the client pays the designer, 4,000" }, { term: "Services", means: "the design work set out in [[x]] this agreement *as written*" }, { term: "", means: "left without its word" }] },
+    { kind: "words", heading: "Payment", text: "The Fee is paid when the Services are done." },
+  ]);
+  syncDefinitions(defined, 0);
+  add("a list of definitions and a clause that uses them", defined);
+  const single: Draft = draftOf(two, [{ kind: "words", heading: "", text: "", rows: [{ term: "Fee", means: "what is paid" }] }]);
+  syncDefinitions(single, 0);
+  add("a list of definitions with one term", single);
   // Parts called by their own names.
   const named: PersonRow[] = [
     { role: "client", kind: "person", who: ME },

@@ -15,8 +15,40 @@ import {
 } from "@builder.io/qwik";
 import { mount, type Editor } from "~/lib/clause-dom";
 
+/** One tool of the bar: a square with a picture, no outline of its own. */
 const TOOL =
-  "v-focus inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-control-line bg-transparent px-3 text-[15px] text-fg transition-colors hover:border-accent";
+  "v-focus inline-flex h-9 min-w-9 items-center justify-center rounded-[10px] px-2 text-[15px] text-fg-2 transition-colors hover:bg-selected hover:text-fg";
+/** A thin line between groups of tools. */
+const GAP = "mx-1 h-5 w-px shrink-0 bg-line";
+
+/** A tool's picture, drawn in lines. */
+const Picture = component$<{ d: string[] }>(({ d }) => (
+  <svg
+    aria-hidden="true"
+    width="18"
+    height="18"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  >
+    {d.map((path) => (
+      <path key={path} d={path} />
+    ))}
+  </svg>
+));
+
+const PICTURES = {
+  // Three lines, each with its mark in front.
+  list: ["M9 6h11", "M9 12h11", "M9 18h11", "M4 6h1", "M4 12h1", "M4 18h1"],
+  // Down and back to the left: a new line.
+  line: ["M20 5v7a3 3 0 0 1-3 3H5", "M9 11l-4 4 4 4"],
+  // Lines pushed in, and pulled out.
+  inward: ["M4 6h16", "M11 12h9", "M11 18h9", "M4 10l4 4-4 4"],
+  outward: ["M4 6h16", "M11 12h9", "M11 18h9", "M8 10l-4 4 4 4"],
+};
 
 export const ClauseEditor = component$<{
   text: string;
@@ -29,9 +61,7 @@ export const ClauseEditor = component$<{
   onText$: QRL<(text: string) => void>;
   /** The name block `to` is referred to by; it is given one when it has none. */
   onRefer$: QRL<(to: number) => string | null>;
-  /** Makes the selected words a defined term; returns what is wrong, if anything. */
-  onDefine$: QRL<(words: string, line?: number) => string | null>;
-}>(({ text, number, refs, targets, onText$, onRefer$, onDefine$ }) => {
+}>(({ text, number, refs, targets, onText$, onRefer$ }) => {
   const area = useSignal<HTMLDivElement>();
   const editor = useSignal<NoSerialize<Editor>>();
   const said = useSignal<string | null>(null);
@@ -60,130 +90,124 @@ export const ClauseEditor = component$<{
 
   return (
     <div class="flex flex-col gap-2">
-      <div
-        class="flex flex-wrap items-center gap-1.5"
-        data-ce-tools
-        data-testid="clause-tools"
-      >
-        <button
-          type="button"
-          class={`${TOOL} font-bold`}
-          title="Bold"
-          aria-label="Bold"
-          preventdefault:mousedown
-          onClick$={() => editor.value?.bold()}
-          data-testid="clause-bold"
+      {/* The tools and the words are one box: the bar is its top edge. */}
+      <div class="overflow-hidden rounded-[18px] border border-control-line bg-field focus-within:border-accent">
+        <div
+          role="toolbar"
+          aria-label="Shape the words"
+          class="flex flex-wrap items-center gap-0.5 border-b border-line bg-inset px-2 py-1.5"
+          data-ce-tools
+          data-testid="clause-tools"
         >
-          B
-        </button>
-        <button
-          type="button"
-          class={`${TOOL} italic`}
-          title="Italic"
-          aria-label="Italic"
-          preventdefault:mousedown
-          onClick$={() => editor.value?.italic()}
-          data-testid="clause-italic"
-        >
-          I
-        </button>
-        <button
-          type="button"
-          class={TOOL}
-          title="A list item: (a), (b), (c)"
-          preventdefault:mousedown
-          onClick$={() => {
-            // The first line cannot be an item: said, not left looking broken.
-            said.value =
-              editor.value?.item() === false
-                ? "A list goes under the line that introduces it. Press Enter to start a new line, then press (a) List."
-                : null;
-          }}
-          data-testid="clause-item"
-        >
-          (a) List
-        </button>
-        <button
-          type="button"
-          class={TOOL}
-          title="A new line in the same paragraph, with no new number (Shift+Enter)"
-          preventdefault:mousedown
-          onClick$={() => editor.value?.newLine()}
-          data-testid="clause-new-line"
-        >
-          New line
-        </button>
-        <button
-          type="button"
-          class={TOOL}
-          title="Move the line in (Tab)"
-          aria-label="Move the line in"
-          preventdefault:mousedown
-          onClick$={() => editor.value?.indent(1)}
-          data-testid="clause-in"
-        >
-          →
-        </button>
-        <button
-          type="button"
-          class={TOOL}
-          title="Move the line out (Shift+Tab)"
-          aria-label="Move the line out"
-          preventdefault:mousedown
-          onClick$={() => editor.value?.indent(-1)}
-          data-testid="clause-out"
-        >
-          ←
-        </button>
-        <button
-          type="button"
-          class={TOOL}
-          title="Make the selected words a defined term: what this clause says is their meaning"
-          preventdefault:mousedown
-          onClick$={async () => {
-            said.value = await onDefine$(
-              editor.value?.selected() ?? "",
-              editor.value?.selectedLine(),
-            );
-          }}
-          data-testid="clause-define"
-        >
-          Define a term
-        </button>
-        {targets.length > 0 && (
-          <select
-            class="v-focus min-h-11 max-w-56 rounded-full border border-control-line bg-field px-3 text-[15px] text-fg"
-            aria-label="Refer to another clause"
-            onChange$={async (_, el) => {
-              const to = el.value;
-              el.value = "";
-              if (to === "") return;
-              const name = await onRefer$(Number(to));
-              if (name) editor.value?.refer(name);
-            }}
-            data-testid="clause-refer"
+          <button
+            type="button"
+            class={`${TOOL} font-bold`}
+            title="Bold"
+            aria-label="Bold"
+            preventdefault:mousedown
+            onClick$={() => editor.value?.bold()}
+            data-testid="clause-bold"
           >
-            <option value="" selected>
-              Refer to a clause
-            </option>
-            {targets.map((target) => (
-              <option key={target.at} value={String(target.at)}>
-                {target.label}
+            B
+          </button>
+          <button
+            type="button"
+            class={`${TOOL} italic`}
+            title="Italic"
+            aria-label="Italic"
+            preventdefault:mousedown
+            onClick$={() => editor.value?.italic()}
+            data-testid="clause-italic"
+          >
+            I
+          </button>
+          <span class={GAP} />
+          <button
+            type="button"
+            class={TOOL}
+            title="A list item: (a), (b), (c)"
+            aria-label="A list item"
+            preventdefault:mousedown
+            onClick$={() => {
+              // The first line cannot be an item: said, not left looking broken.
+              said.value =
+                editor.value?.item() === false
+                  ? "A list goes under the line that introduces it. Press Enter to start a new line, then press the list button."
+                  : null;
+            }}
+            data-testid="clause-item"
+          >
+            <Picture d={PICTURES.list} />
+          </button>
+          <button
+            type="button"
+            class={TOOL}
+            title="A new line in the same paragraph, with no new number (Shift+Enter)"
+            aria-label="A new line in the same paragraph"
+            preventdefault:mousedown
+            onClick$={() => editor.value?.newLine()}
+            data-testid="clause-new-line"
+          >
+            <Picture d={PICTURES.line} />
+          </button>
+          <button
+            type="button"
+            class={TOOL}
+            title="Move the line in (Tab)"
+            aria-label="Move the line in"
+            preventdefault:mousedown
+            onClick$={() => editor.value?.indent(1)}
+            data-testid="clause-in"
+          >
+            <Picture d={PICTURES.inward} />
+          </button>
+          <button
+            type="button"
+            class={TOOL}
+            title="Move the line out (Shift+Tab)"
+            aria-label="Move the line out"
+            preventdefault:mousedown
+            onClick$={() => editor.value?.indent(-1)}
+            data-testid="clause-out"
+          >
+            <Picture d={PICTURES.outward} />
+          </button>
+          {targets.length > 0 && <span class={GAP} />}
+          {targets.length > 0 && (
+            <select
+              class="v-focus h-9 max-w-56 cursor-pointer appearance-none rounded-[10px] border-0 bg-transparent px-2 text-[14px] text-fg-2 hover:bg-selected hover:text-fg"
+              aria-label="Refer to another clause"
+              onChange$={async (_, el) => {
+                const to = el.value;
+                el.value = "";
+                if (to === "") return;
+                const name = await onRefer$(Number(to));
+                if (name) editor.value?.refer(name);
+              }}
+              data-testid="clause-refer"
+            >
+              <option value="" selected>
+                Refer to a clause
               </option>
-            ))}
-          </select>
-        )}
+              {targets.map((target) => (
+                <option key={target.at} value={String(target.at)}>
+                  {target.label}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <div
+          ref={area}
+          contentEditable="true"
+          role="textbox"
+          aria-multiline="true"
+          aria-label="The words of this clause"
+          spellcheck
+          class="v-ce min-h-32 w-full px-[18px] py-3 text-base text-fg outline-none"
+          data-testid="builder-words-text"
+        />
       </div>
-      <div
-        ref={area}
-        contentEditable="true"
-        role="textbox"
-        aria-multiline="true"
-        aria-label="The words of this clause"
-        spellcheck
-        class="v-focus v-ce min-h-32 w-full rounded-[18px] border border-control-line bg-field px-[18px] py-3 text-base text-fg"
-        data-testid="builder-words-text"
-      />
       {said.value && (
         <span class="text-[13px] text-warn" data-testid="clause-said">
           {said.value}

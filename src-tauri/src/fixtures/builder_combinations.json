@@ -35948,6 +35948,89 @@
   }
  },
  {
+  "name": "a list of definitions and a clause that uses them",
+  "holds": {
+   "parties": 1,
+   "clause": 2
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "clause",
+     "name": "definitions",
+     "heading": "Definitions",
+     "text": "\"Fee\" means the amount the client pays the designer, 4,000\n\n\"Services\" means the design work set out in x this agreement \\*as written\\*"
+    },
+    {
+     "block": "clause",
+     "heading": "Payment",
+     "text": "The Fee is paid when the Services are done."
+    }
+   ],
+   "terms": [
+    {
+     "term": "Fee",
+     "defined_in": "definitions.1"
+    },
+    {
+     "term": "Services",
+     "defined_in": "definitions.2"
+    }
+   ]
+  }
+ },
+ {
+  "name": "a list of definitions with one term",
+  "holds": {
+   "parties": 1,
+   "clause": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "clause",
+     "name": "definitions",
+     "heading": "Definitions",
+     "text": "\"Fee\" means what is paid"
+    }
+   ],
+   "terms": [
+    {
+     "term": "Fee",
+     "defined_in": "definitions"
+    }
+   ]
+  }
+ },
+ {
   "name": "parts with their own names",
   "holds": {
    "parties": 1,
