@@ -23,6 +23,7 @@ import { Alert } from "~/components/ui/Alert";
 import { Steps } from "./Steps";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { DateField } from "~/components/ui/DateField";
 import { Field } from "~/components/ui/Field";
 import {
   fullDid,
@@ -1377,18 +1378,12 @@ const SectionFields = component$<{
               onInput$={(v) => (section.what = v.slice(0, 200))}
               data-testid="builder-promise-what"
             />
-            <label class="flex flex-col gap-1.5">
-              <span class="text-[13px] font-bold text-fg-2">
-                By when (optional)
-              </span>
-              <input
-                type="date"
-                value={section.by.date}
-                onInput$={(_, el) => (section.by.date = el.value)}
-                class={PICK}
-                data-testid="builder-promise-by"
-              />
-            </label>
+            <DateField
+              label="By when (optional)"
+              value={section.by.date}
+              onPick$={(v) => (section.by.date = v)}
+              data-testid="builder-promise-by"
+            />
             <span class="text-[13px] text-fg-2">
               The Vault records this and who said it was done and received.
               Nothing makes anyone do it.
@@ -1398,26 +1393,18 @@ const SectionFields = component$<{
       case "dates":
         return (
           <div class="flex flex-wrap gap-2.5">
-            <label class="flex flex-1 flex-col gap-1.5">
-              <span class="text-[13px] font-bold text-fg-2">Starts</span>
-              <input
-                type="date"
-                value={section.from.date}
-                onInput$={(_, el) => (section.from.date = el.value)}
-                class={PICK}
-                data-testid="builder-dates-from"
-              />
-            </label>
-            <label class="flex flex-1 flex-col gap-1.5">
-              <span class="text-[13px] font-bold text-fg-2">Ends</span>
-              <input
-                type="date"
-                value={section.until.date}
-                onInput$={(_, el) => (section.until.date = el.value)}
-                class={PICK}
-                data-testid="builder-dates-until"
-              />
-            </label>
+            <DateField
+              label="Starts"
+              value={section.from.date}
+              onPick$={(v) => (section.from.date = v)}
+              data-testid="builder-dates-from"
+            />
+            <DateField
+              label="Ends"
+              value={section.until.date}
+              onPick$={(v) => (section.until.date = v)}
+              data-testid="builder-dates-until"
+            />
           </div>
         );
       case "review":
@@ -1613,18 +1600,12 @@ const SectionFields = component$<{
                   data-testid="builder-ai-may"
                 />
                 <div class="flex flex-wrap gap-2.5">
-                  <label class="flex flex-1 flex-col gap-1.5">
-                    <span class="text-[13px] font-bold text-fg-2">
-                      Until (needed)
-                    </span>
-                    <input
-                      type="date"
-                      value={row.until.date}
-                      onInput$={(_, el) => (row.until.date = el.value)}
-                      class={PICK}
-                      data-testid="builder-ai-until"
-                    />
-                  </label>
+                  <DateField
+                    label="Until (needed)"
+                    value={row.until.date}
+                    onPick$={(v) => (row.until.date = v)}
+                    data-testid="builder-ai-until"
+                  />
                   <div class="min-w-0 flex-1">
                     <Field
                       label="Its own identity (optional)"
