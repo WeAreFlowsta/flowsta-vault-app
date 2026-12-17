@@ -528,6 +528,7 @@ fn summary_json(agreement: &format::Agreement, names: &std::collections::HashMap
         "public": s.public,
         "promised": s.promised,
         "written": s.written.iter().map(|w| json!({ "heading": w.heading, "text": w.text })).collect::<Vec<_>>(),
+        "in_order": s.in_order.iter().map(|section| section.to_value()).collect::<Vec<_>>(),
         "attachments": s.attachments.iter().map(|(name, sha256)| json!({ "name": name, "sha256": sha256 })).collect::<Vec<_>>(),
         "notes": s.notes,
     })
@@ -1823,6 +1824,19 @@ mod tests {
         name_parties(&mut rows, &looked_up);
         assert_eq!(party(&rows[0]).signed_as.as_deref(), Some("Dana Reyes"));
         assert_eq!(party(&rows[0]).name.as_deref(), Some("Dana Reyes (@dana)"));
+    }
+
+    #[test]
+    fn the_page_is_given_the_clauses_numbered_in_the_authors_order() {
+        let mut doc = document();
+        doc["blocks"][1]["text"] = json!("Dana delivers the design.\n\nShe is paid when:\n- the files arrive\n- they are approved");
+        doc["blocks"].as_array_mut().unwrap().push(json!({ "block": "dates", "from": "2027-01-10T00:00:00Z" }));
+        doc["if_words_and_rules_disagree"] = json!("rules");
+        let summary = summary_json(&format::check(&doc).unwrap(), &Default::default());
+        let clauses = summary["in_order"].as_array().unwrap();
+        assert_eq!(clauses.iter().map(|c| (c["number"].as_u64().unwrap(), c["kind"].as_str().unwrap())).collect::<Vec<_>>(), [(1, "clause"), (2, "dates")]);
+        let references: Vec<&str> = clauses[0]["lines"].as_array().unwrap().iter().map(|l| l["reference"].as_str().unwrap()).collect();
+        assert_eq!(references, ["1.1", "1.2", "1.2(a)", "1.2(b)"]);
     }
 
     #[test]

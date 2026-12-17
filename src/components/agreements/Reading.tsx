@@ -34,6 +34,7 @@ import { whatChanged } from "~/lib/versions";
 import { Promises } from "./Promises";
 import { Steps } from "./Steps";
 import { PrintSheet } from "./PrintSheet";
+import { ClauseList } from "./ClauseList";
 import { ToolRow } from "~/components/teams/ToolRow";
 import { endingSentences, leavingSentences, whoText } from "~/lib/teams";
 
@@ -784,18 +785,24 @@ export const Reading = component$<{
           (summary.written.length > 0 || summary.attachments.length > 0) && (
             <Card data-testid="agreement-written">
               <SectionLabel>What the author wrote</SectionLabel>
-              {summary.written.map((w, i) => (
-                <div key={i} class="flex flex-col gap-1">
-                  {w.heading && (
-                    <span class="text-[15px] font-bold text-fg">
-                      {w.heading}
-                    </span>
-                  )}
-                  <p class="whitespace-pre-wrap break-words text-[15px] text-fg">
-                    {w.text}
-                  </p>
-                </div>
-              ))}
+              {summary.in_order ? (
+                <ClauseList
+                  sections={summary.in_order.filter((s) => s.written)}
+                />
+              ) : (
+                summary.written.map((w, i) => (
+                  <div key={i} class="flex flex-col gap-1">
+                    {w.heading && (
+                      <span class="text-[15px] font-bold text-fg">
+                        {w.heading}
+                      </span>
+                    )}
+                    <p class="whitespace-pre-wrap break-words text-[15px] text-fg">
+                      {w.text}
+                    </p>
+                  </div>
+                ))
+              )}
               {summary.attachments.length > 0 && (
                 <>
                   <SectionLabel>Attached files</SectionLabel>

@@ -761,6 +761,9 @@ export const Builder = component$<{
                                   <circle cx="3" cy="13" r="1.5" />
                                   <circle cx="9" cy="13" r="1.5" />
                                 </svg>
+                                <span class="tabular-nums text-fg-2">
+                                  {i + 1}.
+                                </span>
                                 {section.kind === "other"
                                   ? `${SECTION_NAMES.other}: ${String(section.block.block).replace(/_/g, " ")} (kept as written)`
                                   : SECTION_NAMES[section.kind]}

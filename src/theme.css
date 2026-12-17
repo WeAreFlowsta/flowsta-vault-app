@@ -399,6 +399,12 @@
   margin-top: 4pt;
   break-inside: avoid;
 }
+.v-print-level-2 {
+  margin-left: 30pt;
+}
+.v-print-level-3 {
+  margin-left: 60pt;
+}
 .v-print-number {
   color: var(--print-soft);
   font-variant-numeric: tabular-nums;

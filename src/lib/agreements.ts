@@ -102,6 +102,37 @@ export interface Summary {
   notes: string[];
   /** What each party is to do for another, one sentence a promise. */
   promised?: string[];
+  /** The whole agreement as numbered clauses, in its author's order. */
+  in_order?: Section[];
+}
+
+/** One block as a numbered clause; the number is its place, never typed. */
+export interface Section {
+  number: number;
+  kind: string;
+  heading: string | null;
+  /** The author's own words, or the Vault's sentence for a rule. */
+  written: boolean;
+  lines: ClauseLine[];
+}
+
+export interface ClauseLine {
+  /** 1 a paragraph ("3.2"), 2 an item ("(a)"), 3 an item under it ("(i)"). */
+  level: 1 | 2 | 3;
+  number: string;
+  reference: string;
+  text: string;
+}
+
+/**
+ * The lines of the summary that belong to no clause: who is agreeing is
+ * said elsewhere, so what is left is how it comes into force and who pays.
+ */
+export function outsideClauses(summary: Summary): string[] {
+  const inside = new Set(
+    (summary.in_order ?? []).flatMap((s) => s.lines.map((l) => l.text)),
+  );
+  return summary.enforced.filter((line) => !inside.has(line));
 }
 
 /** Where one promise of an agreement stands. */

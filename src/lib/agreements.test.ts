@@ -175,3 +175,13 @@ test("an ask for a name reads as who asked whom", async () => {
   assert.equal(askedLine({ ...ask, by_me: true }, false), 'You asked them to sign as "Dana Kovacs".');
   assert.equal(askedLine({ ...ask, by_name: null }, true), 'Another party asked you to sign as "Dana Kovacs".');
 });
+
+test("the lines outside every clause are what the clauses do not already say", async () => {
+  const { outsideClauses } = await import("./agreements");
+  const summary = {
+    which_wins: [], ais: [], public: "", written: [], attachments: [], notes: [],
+    enforced: ["Client: @acme.", "It is in force once all 2 parties have signed.", "It starts on January 4, 2027."],
+    in_order: [{ number: 1, kind: "dates", heading: "Dates", written: false, lines: [{ level: 1 as const, number: "", reference: "1", text: "It starts on January 4, 2027." }] }],
+  };
+  assert.deepEqual(outsideClauses(summary), ["Client: @acme.", "It is in force once all 2 parties have signed."]);
+});

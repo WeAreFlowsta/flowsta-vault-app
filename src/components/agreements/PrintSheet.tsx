@@ -4,7 +4,13 @@
  * the time and shown only to the printer.
  */
 import { component$ } from "@builder.io/qwik";
-import { fullDid, stateOf, type Detail, type PartyRow } from "~/lib/agreements";
+import {
+  fullDid,
+  outsideClauses,
+  stateOf,
+  type Detail,
+  type PartyRow,
+} from "~/lib/agreements";
 
 const SIGNED: Record<PartyRow["state"], string> = {
   waiting: "Not signed yet",
@@ -42,11 +48,19 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
           : (p.name ??
             (p.is_me && row.made_by_me ? detail.maker_name : null) ??
             fullDid(p.who));
-    const clauses: { title: string; lines?: string[]; written?: boolean }[] = [
-      { title: "What is promised", lines: summary?.promised ?? [] },
-      { title: "Terms", lines: summary?.enforced ?? [] },
-      { title: "AI named in this agreement", lines: summary?.ais ?? [] },
-      { title: "In the parties' own words", written: true },
+    const sections = summary?.in_order ?? [];
+    // What belongs to no clause, after them and without a number.
+    const after: { title: string; lines: string[] }[] = [
+      {
+        // Who holds each part is said under "Between": the summary's
+        // first lines, one a part, are left out here.
+        title: "Signing",
+        lines: summary
+          ? outsideClauses(summary).slice(
+              new Set(row.parties.flatMap((p) => p.role.split(", "))).size,
+            )
+          : [],
+      },
       {
         title: "If the words and the terms disagree",
         lines: summary?.which_wins ?? [],
@@ -57,11 +71,7 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
           (a) => `${a.name} (SHA-256 ${a.sha256})`,
         ),
       },
-    ].filter((c) =>
-      c.written
-        ? (summary?.written.length ?? 0) > 0
-        : (c.lines?.length ?? 0) > 0,
-    );
+    ].filter((c) => c.lines.length > 0);
     return (
       <div
         class="v-print-sheet hidden print:block"
@@ -98,31 +108,31 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
           ))}
         </div>
 
-        {clauses.map((clause, i) => (
-          <div key={clause.title} class="v-print-part">
+        {sections.map((section) => (
+          <div key={section.number} class="v-print-part">
             <div class="v-print-heading">
-              {i + 1}. {clause.title}
+              {section.number}. {section.heading ?? ""}
             </div>
-            {clause.written
-              ? (summary?.written ?? []).map((w, n) => (
-                  <div key={n} class="v-print-clause">
-                    <span class="v-print-number">
-                      {i + 1}.{n + 1}
-                    </span>
-                    <div>
-                      {w.heading && <strong>{w.heading}. </strong>}
-                      <span class="whitespace-pre-wrap">{w.text}</span>
-                    </div>
-                  </div>
-                ))
-              : (clause.lines ?? []).map((line, n) => (
-                  <div key={line} class="v-print-clause">
-                    <span class="v-print-number">
-                      {i + 1}.{n + 1}
-                    </span>
-                    <div class="break-words">{line}</div>
-                  </div>
-                ))}
+            {section.lines.map((line) => (
+              <div
+                key={line.reference + line.level}
+                class={`v-print-clause v-print-level-${line.level}`}
+              >
+                <span class="v-print-number">{line.number}</span>
+                <div class="whitespace-pre-wrap break-words">{line.text}</div>
+              </div>
+            ))}
+          </div>
+        ))}
+
+        {after.map((part) => (
+          <div key={part.title} class="v-print-part">
+            <div class="v-print-heading">{part.title}</div>
+            {part.lines.map((line) => (
+              <p key={line} class="v-print-para break-words">
+                {line}
+              </p>
+            ))}
           </div>
         ))}
 
