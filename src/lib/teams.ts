@@ -1026,3 +1026,31 @@ export function teamAccessWords(request: TeamAccessRequestInfo): {
   };
 }
 
+/** A rule's answer, as a change gives it: a word, a number, or who takes over. */
+export type RuleAnswer =
+  | string
+  | number
+  | { named: string; after_days: number }
+  | { the_others: true; after_days: number };
+
+
+/** Which of the three answers "who takes over" is. */
+export function takeoverKind(answer: RuleAnswer | undefined): string {
+  if (answer && typeof answer === "object") {
+    return "named" in answer ? "named" : "the_others";
+  }
+  return "nobody_yet";
+}
+
+/** The answer a number of days and a kind make, or nothing while it is not whole. */
+export function takeoverAnswer(
+  kind: string,
+  who: string,
+  days: string,
+): RuleAnswer | null {
+  if (kind === "nobody_yet") return kind;
+  const count = Number(days);
+  if (!Number.isInteger(count) || count < 1) return null;
+  if (kind === "the_others") return { the_others: true, after_days: count };
+  return who ? { named: who, after_days: count } : null;
+}

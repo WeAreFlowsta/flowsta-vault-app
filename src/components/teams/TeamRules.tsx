@@ -1,0 +1,354 @@
+import {
+  $,
+  component$,
+  Slot,
+  useSignal,
+  useVisibleTask$,
+  type QRL,
+} from "@builder.io/qwik";
+import { invoke } from "@tauri-apps/api/core";
+import { Alert } from "~/components/ui/Alert";
+import { Button } from "~/components/ui/Button";
+import { Field } from "~/components/ui/Field";
+import { Pick } from "~/components/teams/Pick";
+import {
+  takeoverAnswer,
+  takeoverKind,
+  type RuleAnswer as Answer,
+} from "~/lib/teams";
+
+interface Sentence {
+  id: string;
+  says: string;
+}
+
+interface Rules {
+  sentences: Sentence[];
+  i_may_change: boolean;
+  version: string;
+  answers: Record<string, Answer>;
+  ask_who_takes_over: boolean;
+}
+
+interface RuleChange {
+  id: string;
+  before: string | null;
+  now: string | null;
+}
+
+/** The sentences a team's page opens with. The rest are one press away. */
+const FIRST = [
+  "run",
+  "needed.add_member",
+  "needed.change_agreement",
+  "cannot_act",
+];
+
+const HOW_MANY: [string, string][] = [
+  ["1", "Any one of them"],
+  ["more_than_half", "More than half"],
+  ["two_thirds", "Two thirds"],
+  ["three_quarters", "Three quarters"],
+  ["all", "All of them"],
+];
+
+/** The choices of a rule that is one word. */
+const WORDS: Record<string, { label: string; choices: [string, string][] }> = {
+  "keeping.added": {
+    label: "What someone added, when they go",
+    choices: [
+      ["team_keeps_and_copy", "Stays with the team, and they keep a copy"],
+      ["team_keeps", "Stays with the team"],
+      ["goes_with_them", "Goes with them"],
+    ],
+  },
+  "keeping.received": {
+    label: "What they had already received",
+    choices: [
+      ["keep", "They keep it"],
+      ["no_rights", "They have no rights to it"],
+    ],
+  },
+  "keeping.when_ended": {
+    label: "If the team ends",
+    choices: [
+      ["keep", "Everyone keeps what they have"],
+      ["no_rights", "Nobody has rights to what they hold"],
+    ],
+  },
+};
+
+/**
+ * How a team works, as sentences made from its rules. Whoever may change
+ * the agreement has Change beside each sentence that can be changed from
+ * here: one answer, what it would say, then their signature. What the
+ * page puts inside is shown only where no sentence can be changed here.
+ */
+export const TeamRules = component$<{
+  team: string;
+  /** The people in the team who can be named to take over, with their names. */
+  people: { did: string; name: string }[];
+  onDone$: QRL<(inForce: boolean) => void>;
+}>(({ team, people, onDone$ }) => {
+  const rules = useSignal<Rules | null>(null);
+  const open = useSignal<string | null>(null);
+  const answer = useSignal<Answer | null>(null);
+  const kind = useSignal("nobody_yet");
+  const who = useSignal("");
+  const days = useSignal("30");
+  const preview = useSignal<RuleChange[] | null>(null);
+  const problem = useSignal<string | null>(null);
+  const busy = useSignal(false);
+  const asked = useSignal(0);
+
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(async () => {
+    rules.value = await invoke<Rules>("team_rules", { team }).catch(() => null);
+  });
+
+  const look = $(async (next: Answer | null) => {
+    answer.value = next;
+    [preview.value, problem.value] = [null, null];
+    if (next === null || !rules.value || !open.value) return;
+    const mine = ++asked.value;
+    try {
+      const changed = await invoke<RuleChange[]>("team_rule_preview", {
+        team,
+        version: rules.value.version,
+        edits: [{ rule: open.value, value: next }],
+      });
+      if (mine === asked.value) preview.value = changed;
+    } catch (e) {
+      if (mine !== asked.value) return;
+      const why = String(e);
+      problem.value = why === "Nothing is changed yet." ? null : why;
+    }
+  });
+
+  const start = $((id: string) => {
+    const stands = rules.value?.answers[id];
+    open.value = id;
+    [answer.value, preview.value, problem.value] = [null, null, null];
+    if (id === "cannot_act") {
+      kind.value = takeoverKind(stands);
+      who.value =
+        stands && typeof stands === "object" && "named" in stands
+          ? stands.named
+          : (people[0]?.did ?? "");
+      days.value =
+        stands && typeof stands === "object" ? String(stands.after_days) : "30";
+    } else if (id === "keeping.keep_days") {
+      days.value = typeof stands === "number" ? String(stands) : "";
+    }
+  });
+
+  const sign = $(async () => {
+    if (busy.value || !rules.value || !open.value || answer.value === null)
+      return;
+    busy.value = true;
+    try {
+      const inForce = await invoke<boolean>("team_rule_change", {
+        team,
+        version: rules.value.version,
+        edits: [{ rule: open.value, value: answer.value }],
+      });
+      busy.value = false;
+      open.value = null;
+      await onDone$(inForce);
+      rules.value = await invoke<Rules>("team_rules", { team }).catch(
+        () => rules.value,
+      );
+      return;
+    } catch (e) {
+      problem.value = String(e);
+    }
+    busy.value = false;
+  });
+
+  const all = rules.value;
+  if (!all) return null;
+  const first = all.sentences.filter((s) => FIRST.includes(s.id));
+  const rest = all.sentences.filter((s) => !FIRST.includes(s.id));
+
+  const row = (sentence: Sentence) => {
+    const stands = all.answers[sentence.id];
+    const editing = open.value === sentence.id;
+    const asks = sentence.id === "cannot_act" && all.ask_who_takes_over;
+    return (
+      <div
+        key={sentence.id}
+        class="flex flex-col gap-2.5"
+        data-testid={`team-rule-${sentence.id}`}
+      >
+        <div class="flex items-center justify-between gap-3">
+          <span class="text-sm text-fg">{sentence.says}</span>
+          {stands !== undefined && !editing && (
+            <Button
+              kind="quiet"
+              disabled={busy.value}
+              data-testid={`team-rule-change-${sentence.id}`}
+              onClick$={() => start(sentence.id)}
+            >
+              {asks ? "Choose who" : "Change"}
+            </Button>
+          )}
+        </div>
+        {editing && (
+          <div class="flex flex-col gap-2.5 rounded-2xl border border-line p-4">
+            {sentence.id.startsWith("needed.") && (
+              <Pick
+                label="How many it takes"
+                value={String(stands)}
+                choices={
+                  HOW_MANY.some(([key]) => key === String(stands))
+                    ? HOW_MANY
+                    : [[String(stands), `${stands} of them`], ...HOW_MANY]
+                }
+                testid="team-rule-pick"
+                onPick$={(value) =>
+                  look(/^\d+$/.test(value) ? Number(value) : value)
+                }
+              />
+            )}
+            {WORDS[sentence.id] && (
+              <Pick
+                label={WORDS[sentence.id].label}
+                value={String(stands)}
+                choices={WORDS[sentence.id].choices}
+                testid="team-rule-pick"
+                onPick$={(value) => look(value)}
+              />
+            )}
+            {sentence.id === "keeping.keep_days" && (
+              <Field
+                label="Days the team's data is kept (empty for no limit)"
+                value={days.value}
+                data-testid="team-rule-days"
+                onInput$={(value) => {
+                  days.value = value;
+                  const count = Number(value);
+                  return look(
+                    value.trim() === ""
+                      ? "no_limit"
+                      : Number.isInteger(count) && count > 0
+                        ? count
+                        : null,
+                  );
+                }}
+              />
+            )}
+            {sentence.id === "cannot_act" && (
+              <>
+                <Pick
+                  label="Who takes over"
+                  value={kind.value}
+                  choices={[
+                    ["named", "Someone in the team"],
+                    ["the_others", "The others who run it"],
+                    ["nobody_yet", "Nobody yet"],
+                  ]}
+                  testid="team-rule-pick"
+                  onPick$={(value) => {
+                    kind.value = value;
+                    return look(takeoverAnswer(value, who.value, days.value));
+                  }}
+                />
+                {kind.value === "named" && (
+                  <Pick
+                    label="Who"
+                    value={who.value}
+                    choices={people.map((person) => [person.did, person.name])}
+                    testid="team-rule-who"
+                    onPick$={(value) => {
+                      who.value = value;
+                      return look(
+                        takeoverAnswer(kind.value, value, days.value),
+                      );
+                    }}
+                  />
+                )}
+                {kind.value !== "nobody_yet" && (
+                  <Field
+                    label="After how many days"
+                    value={days.value}
+                    data-testid="team-rule-days"
+                    onInput$={(value) => {
+                      days.value = value;
+                      return look(takeoverAnswer(kind.value, who.value, value));
+                    }}
+                  />
+                )}
+              </>
+            )}
+            {problem.value && (
+              <Alert
+                tone="warn"
+                title="Not yet"
+                data-testid="team-rule-problem"
+              >
+                {problem.value}
+              </Alert>
+            )}
+            {preview.value && (
+              <div class="flex flex-col gap-1" data-testid="team-rule-preview">
+                <span class="text-[13px] font-bold text-fg-2">
+                  It would say
+                </span>
+                {preview.value
+                  .filter((change) => change.now)
+                  .map((change) => (
+                    <span key={change.id} class="text-sm text-fg">
+                      {change.now}
+                      {change.id === "cannot_act" &&
+                        typeof answer.value === "object" &&
+                        answer.value &&
+                        "named" in answer.value &&
+                        ` That is ${people.find((person) => person.did === who.value)?.name ?? "the person chosen"}.`}
+                    </span>
+                  ))}
+              </div>
+            )}
+            <div class="flex flex-wrap justify-end gap-2.5">
+              <Button
+                kind="secondary"
+                disabled={busy.value}
+                data-testid="team-rule-cancel"
+                onClick$={() => (open.value = null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                kind="primary"
+                disabled={busy.value || !preview.value}
+                data-testid="team-rule-sign"
+                onClick$={sign}
+              >
+                Sign the change
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div class="flex flex-col gap-2.5" data-testid="team-rules">
+      {first.map(row)}
+      {rest.length > 0 && (
+        <details open={rest.some((sentence) => sentence.id === open.value)}>
+          <summary
+            class="v-focus cursor-pointer rounded-xl text-sm font-bold text-link"
+            data-testid="team-rules-more"
+          >
+            Everything the agreement says
+          </summary>
+          <div class="mt-2.5 flex flex-col gap-2.5">{rest.map(row)}</div>
+        </details>
+      )}
+      {/* An agreement that holds more than is changed sentence by sentence
+          keeps the way to change it that the page gives. */}
+      {all.i_may_change && Object.keys(all.answers).length === 0 && <Slot />}
+    </div>
+  );
+});

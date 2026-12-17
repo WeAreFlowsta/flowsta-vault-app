@@ -281,8 +281,8 @@ export const ChangedLines = component$<{
     {takesOver && (
       <span class="text-sm text-fg">
         {tense === "would"
-          ? `${takesOver} would take over if the owner cannot act.`
-          : `${takesOver} takes over if the owner cannot act.`}
+          ? `${takesOver} would take over if whoever runs the team can no longer take part.`
+          : `${takesOver} takes over if whoever runs the team can no longer take part.`}
       </span>
     )}
     {changed.now.length > 0 && (

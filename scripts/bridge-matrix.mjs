@@ -10017,6 +10017,9 @@ async function runSoloLeg() {
   record(
     "A reads how the team works in sentences, may change them, and nobody takes over yet",
     rulesA?.i_may_change === true &&
+      rulesA?.ask_who_takes_over === true &&
+      rulesA?.answers?.cannot_act === "nobody_yet" &&
+      rulesA?.answers?.["needed.add_member"] === 1 &&
       /Nobody takes over yet/.test(says(rulesA, "cannot_act")) &&
       /organizer run the team/.test(says(rulesA, "run")),
     short(rulesA),
@@ -10025,6 +10028,8 @@ async function runSoloLeg() {
   record(
     "B reads the same sentences and may not change them",
     rulesB?.i_may_change === false &&
+      rulesB?.ask_who_takes_over === false &&
+      Object.keys(rulesB?.answers || { none: 1 }).length === 0 &&
       says(rulesB, "cannot_act") === says(rulesA, "cannot_act"),
     short(rulesB),
   );
@@ -10072,7 +10077,9 @@ async function runSoloLeg() {
       (await ag(b, { do: "team-rules", team })).data,
     ];
     return /takes over after 30 days/.test(says(ra, "cannot_act")) &&
-      /takes over after 30 days/.test(says(rb, "cannot_act"))
+      /takes over after 30 days/.test(says(rb, "cannot_act")) &&
+      ra?.ask_who_takes_over === false &&
+      ra?.answers?.cannot_act?.named === B.did
       ? ra
       : null;
   }, 600);

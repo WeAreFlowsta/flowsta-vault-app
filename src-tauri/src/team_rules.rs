@@ -320,6 +320,21 @@ pub(crate) fn says_what_it_states(document: &Value) -> Option<Rules> {
     Some(rules)
 }
 
+/// Whether a rule of this agreement can be changed from a page: written
+/// again from its rules, it is one this Vault shows in full.
+pub(crate) fn could_change(current: &Value) -> bool {
+    let Ok((rules, _)) = teams::rules(current) else { return false };
+    let mut written = current.clone();
+    let Some(blocks) = written["blocks"].as_array_mut() else { return false };
+    if blocks.len() != 4 {
+        return false;
+    }
+    for (block, now) in blocks.iter_mut().skip(1).zip(rules.blocks(&block_text)) {
+        *block = now;
+    }
+    says_what_it_states(&written).is_some()
+}
+
 /// Whether a new version leaves alone all that the sentences do not
 /// cover: the team's name and the people it was started by.
 pub(crate) fn keeps_the_rest(current: &Value, proposed: &Value) -> bool {
@@ -330,9 +345,9 @@ pub(crate) fn keeps_the_rest(current: &Value, proposed: &Value) -> bool {
 /// Whether two sets of rules are the same rules, whichever agreement
 /// each was read from.
 pub(crate) fn same_rules(one: &Rules, other: &Rules) -> bool {
-    let mut other = other.clone();
-    other.hash = one.hash.clone();
-    *one == other
+    // As each writes out, so that the order a count was set in is no difference.
+    let written = |rules: &Rules| rules.blocks(&|_, _| String::new());
+    one.title == other.title && written(one) == written(other)
 }
 
 /// One rule changed: the sentence's id, and the new answer as the page
@@ -419,6 +434,32 @@ fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
         },
     }
     Ok(())
+}
+
+/// The answer each rule has now, for the rules a page can change: by the
+/// sentence's id, in the form a change gives it back in.
+pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
+    let mut all = serde_json::Map::new();
+    let shown: Vec<String> = sentences(rules).into_iter().map(|sentence| sentence.id).collect();
+    for (id, needed) in [("needed.add_member", rules.needed(May::AddMember)), ("needed.remove_member", rules.needed(May::RemoveMember)), ("needed.give_role", rules.needed(May::GiveRole)), ("needed.change_agreement", rules.needed(May::ChangeAgreement)), ("needed.end_team", rules.needed(May::EndTeam)), ("needed.sign", rules.needed(May::Sign))] {
+        if let (true, Some(needed)) = (shown.iter().any(|one| one == id), needed) {
+            all.insert(id.into(), match needed {
+                Needed::Count(count) => json!(count),
+                Needed::All => json!("all"),
+                Needed::Share(share) => json!(share.as_str()),
+            });
+        }
+    }
+    all.insert("cannot_act".into(), match &rules.if_someone_cannot_act {
+        IfSomeoneCannotAct::TheOthers { days } => json!({ "the_others": true, "after_days": days }),
+        IfSomeoneCannotAct::Named { who, days } => json!({ "named": who, "after_days": days }),
+        IfSomeoneCannotAct::NobodyYet => json!("nobody_yet"),
+    });
+    all.insert("keeping.added".into(), json!(rules.added.as_str()));
+    all.insert("keeping.received".into(), json!(rules.received.as_str()));
+    all.insert("keeping.when_ended".into(), json!(rules.when_ended.as_str()));
+    all.insert("keeping.keep_days".into(), rules.keep_days.map_or(json!("no_limit"), |days| json!(days)));
+    all
 }
 
 /// What differs between two sets of rules, sentence by sentence.
@@ -659,6 +700,13 @@ mod tests {
         let (other, changed) = next_version(&document, &again, false, &me, &[edit("cannot_act", json!({ "named": did(3), "after_days": 30 }))], "2027-04-01T09:00:00Z").unwrap();
         assert_eq!((changed.len(), changed[0].id.as_str()), (1, "cannot_act"));
         assert_eq!(teams::rules(&other).unwrap().0.if_someone_cannot_act, IfSomeoneCannotAct::Named { who: did(3), days: 30 });
+
+        // Each answer a page can change is given as a change gives it back: put again, nothing changes.
+        let stands = answers(&rules);
+        assert_eq!((stands["cannot_act"].clone(), stands["needed.add_member"].clone(), stands["keeping.keep_days"].clone()), (json!("nobody_yet"), json!(1), json!("no_limit")));
+        for (id, value) in &stands {
+            assert_eq!(next(&[edit(id, value.clone())]).unwrap_err(), "Nothing is changed yet.", "{id}");
+        }
 
         // Several at once, each by its own id.
         let (_, changed) = next(&[edit("needed.remove_member", json!("all")), edit("keeping.added", json!("goes_with_them")), edit("keeping.removed", json!({ "added": "team_keeps", "received": "no_rights" }))]).unwrap();

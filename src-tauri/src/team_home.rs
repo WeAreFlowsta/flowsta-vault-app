@@ -4518,11 +4518,28 @@ pub(crate) struct RulesOut {
     /// The agreement these are the rules of. A change names it, so that
     /// what was looked at is what is changed.
     pub version: String,
+    /// The answer each rule a page can change has now, by its sentence's id.
+    /// Empty where the agreement holds more than is changed from here.
+    pub answers: serde_json::Map<String, Value>,
+    /// One person can change the agreement, others are in the team, and
+    /// nobody is named to take over: the page asks, quietly.
+    pub ask_who_takes_over: bool,
 }
 
 pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesOut, String> {
-    let (me, _, _, _, record) = open_team(state, team).await?;
-    Ok(RulesOut { sentences: crate::team_rules::sentences(&record.state.rules), i_may_change: !record.state.ended && record.state.may_change(&me), version: record.state.rules.hash.clone() })
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
+    let rules = &record.state.rules;
+    let i_may_change = !record.state.ended && record.state.may_change(&me);
+    // Changed from here only where the agreement in force is one a new version of it could be shown in full.
+    let here = i_may_change && record.state.happened.is_empty() && current_agreement(&pieces, &record).is_some_and(|current| crate::team_rules::could_change(&current));
+    let people = record.state.members.iter().filter(|member| member.kind == teams::Kind::Person).count();
+    Ok(RulesOut {
+        sentences: crate::team_rules::sentences(rules),
+        i_may_change,
+        version: rules.hash.clone(),
+        answers: if here { crate::team_rules::answers(rules) } else { Default::default() },
+        ask_who_takes_over: here && people > 1 && rules.if_someone_cannot_act == teams::IfSomeoneCannotAct::NobodyYet,
+    })
 }
 
 /// The next version of the team's agreement with these rules changed,

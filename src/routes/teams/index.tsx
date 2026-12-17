@@ -16,6 +16,7 @@ import { StateMark } from "~/components/ui/StateMark";
 import { NewTeam } from "~/components/teams/NewTeam";
 import { AddApp } from "~/components/teams/AddApp";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
+import { TeamRules } from "~/components/teams/TeamRules";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
 import { KeptHere, TeamKeepers } from "~/components/teams/Keepers";
 import { TeamSecrets } from "~/components/teams/Secrets";
@@ -899,7 +900,7 @@ export default component$(() => {
           />
         )}
 
-        {((team.works && team.works.tools.length > 0) || mayChange) && (
+        {team.in_team && !team.ended && (
           <Card data-testid="team-works">
             {changing.value ? (
               <ChangeTeam
@@ -944,6 +945,41 @@ export default component$(() => {
             ) : (
               <>
                 <SectionLabel>How this team works</SectionLabel>
+                <TeamRules
+                  key={`${teamId}-${team.number}`}
+                  team={teamId}
+                  people={team.people
+                    .filter((p) => !p.ai && !p.keeper && p.did !== me)
+                    .map((p) => ({
+                      did: p.did,
+                      name: nameOf(p.did, me, known.value),
+                    }))}
+                  onDone$={async (inForce) => {
+                    said.value = {
+                      tone: "ok",
+                      title: inForce
+                        ? "The team's agreement changed"
+                        : "You signed the change",
+                      line: inForce
+                        ? "The new version holds from now. It is in the team's history."
+                        : "It holds once the others who must sign have signed.",
+                    };
+                    await load();
+                  }}
+                >
+                  {mayChange && (
+                    <div class="flex justify-end">
+                      <Button
+                        kind="secondary"
+                        disabled={busy.value !== null}
+                        data-testid="team-change-open"
+                        onClick$={() => (changing.value = true)}
+                      >
+                        Change how this team works
+                      </Button>
+                    </div>
+                  )}
+                </TeamRules>
                 {team.works && team.works.tools.length > 0 && (
                   <>
                     <span class="text-[13px] text-fg-2">
@@ -1002,14 +1038,6 @@ export default component$(() => {
                       onClick$={() => (adding.value = true)}
                     >
                       Add an app
-                    </Button>
-                    <Button
-                      kind="secondary"
-                      disabled={busy.value !== null}
-                      data-testid="team-change-open"
-                      onClick$={() => (changing.value = true)}
-                    >
-                      Change how this team works
                     </Button>
                   </div>
                 )}

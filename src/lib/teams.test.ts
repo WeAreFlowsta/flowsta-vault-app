@@ -472,3 +472,19 @@ test("a program asks for a secret to be supplied: the words say who never sees i
   assert.ok(again.from.endsWith("It takes the place of the value set now."));
   assert.equal(again.yes, "Change it");
 });
+
+test("who takes over is read from its answer and written back as one", async () => {
+  const { takeoverKind, takeoverAnswer } = await import("./teams");
+  assert.equal(takeoverKind("nobody_yet"), "nobody_yet");
+  assert.equal(takeoverKind(undefined), "nobody_yet");
+  assert.equal(takeoverKind({ named: "did:flowsta:a", after_days: 30 }), "named");
+  assert.equal(takeoverKind({ the_others: true, after_days: 14 }), "the_others");
+  assert.equal(takeoverAnswer("nobody_yet", "", ""), "nobody_yet");
+  assert.deepEqual(takeoverAnswer("the_others", "", "14"), { the_others: true, after_days: 14 });
+  assert.deepEqual(takeoverAnswer("named", "did:flowsta:a", "30"), { named: "did:flowsta:a", after_days: 30 });
+  // No answer while nobody is chosen, or the days are not a whole number above none.
+  assert.equal(takeoverAnswer("named", "", "30"), null);
+  assert.equal(takeoverAnswer("the_others", "", "1.5"), null);
+  assert.equal(takeoverAnswer("the_others", "", "0"), null);
+  assert.equal(takeoverAnswer("the_others", "", "soon"), null);
+});
