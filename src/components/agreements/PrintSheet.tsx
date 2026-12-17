@@ -20,7 +20,6 @@ const PARTY_STATE: Record<PartyRow["state"], string> = {
 };
 
 const SERIF = "font-family: Georgia, 'Times New Roman', serif";
-const RULE = "border-color: #0e7490";
 
 const day = (ms: number) =>
   new Date(ms).toLocaleDateString(undefined, {
@@ -61,14 +60,11 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
     );
     return (
       <div
-        class="hidden bg-white text-black print:block"
+        class="v-print-sheet hidden print:block"
         style="font-size: 11pt; line-height: 1.5"
         data-testid="agreement-print-sheet"
       >
-        <div
-          class="flex items-center justify-between border-b-2 pb-3"
-          style={RULE}
-        >
+        <div class="v-print-rule flex items-center justify-between border-b-2 pb-3">
           <div class="flex items-center gap-2.5">
             <Logo size={24} whole />
             <span
@@ -95,7 +91,7 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
           {row.title}
         </h1>
         {(detail.maker_name || !Number.isNaN(madeAt)) && (
-          <p class="mt-2" style="color: #444; font-size: 10pt">
+          <p class="v-print-soft mt-2" style="font-size: 10pt">
             {detail.maker_name ? `Made by ${detail.maker_name}` : "Made"}
             {Number.isNaN(madeAt) ? "" : ` on ${day(madeAt)}`}
           </p>
@@ -103,23 +99,16 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
 
         <div class="mt-8">
           <div
-            class="font-bold uppercase"
-            style="letter-spacing: 0.18em; font-size: 8.5pt; color: #0e7490"
+            class="v-print-accent font-bold uppercase"
+            style="letter-spacing: 0.18em; font-size: 8.5pt"
           >
             Between
           </div>
           <table class="mt-2 w-full border-collapse">
             <tbody>
               {row.parties.map((p) => (
-                <tr
-                  key={p.role + p.who}
-                  class="border-b"
-                  style="border-color: #d4d4d4"
-                >
-                  <td
-                    class="w-1/4 py-2 pr-4 align-top capitalize"
-                    style="color: #444"
-                  >
+                <tr key={p.role + p.who} class="v-print-line border-b">
+                  <td class="v-print-soft w-1/4 py-2 pr-4 align-top capitalize">
                     {p.role.replace(/_/g, " ")}
                   </td>
                   <td class="py-2 pr-4 align-top">
@@ -128,8 +117,8 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
                     </div>
                     {p.kind === "person" && (
                       <div
-                        class="break-all font-mono"
-                        style="font-size: 7.5pt; color: #666"
+                        class="v-print-faint break-all font-mono"
+                        style="font-size: 7.5pt"
                       >
                         {p.who}
                       </div>
@@ -148,8 +137,8 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
           <div key={section.title} class="mt-7" style="break-inside: avoid">
             <div class="flex items-baseline gap-3">
               <span
-                class="font-bold"
-                style={`${SERIF}; font-size: 16pt; color: #0e7490`}
+                class="v-print-accent font-bold"
+                style={`${SERIF}; font-size: 16pt`}
               >
                 {i + 1}
               </span>
@@ -190,8 +179,8 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
               <div key={a.sha256} class="mt-1.5">
                 <span style={SERIF}>{a.name}</span>
                 <div
-                  class="break-all font-mono"
-                  style="font-size: 7.5pt; color: #666"
+                  class="v-print-faint break-all font-mono"
+                  style="font-size: 7.5pt"
                 >
                   SHA-256 {a.sha256}
                 </div>
@@ -204,13 +193,13 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
           {row.parties.map((p) => (
             <div key={p.role + p.who} style="break-inside: avoid">
               <div
-                class="flex h-12 items-end border-b pb-1 font-bold"
-                style={`border-color: #000; ${SERIF}`}
+                class="v-print-ink-line flex h-12 items-end border-b pb-1 font-bold"
+                style={SERIF}
               >
                 {p.state === "signed" ? `Signed in Flowsta Vault` : ""}
               </div>
               <div class="mt-1 font-bold">{nameOf(p)}</div>
-              <div class="capitalize" style="color: #444; font-size: 9.5pt">
+              <div class="v-print-soft capitalize" style="font-size: 9.5pt">
                 {p.role.replace(/_/g, " ")}
               </div>
             </div>
@@ -218,15 +207,15 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
         </div>
 
         <div
-          class="mt-10 border-t-2 pt-3"
-          style={`${RULE}; font-size: 8pt; color: #444; break-inside: avoid`}
+          class="v-print-rule v-print-soft mt-10 border-t-2 pt-3"
+          style="font-size: 8pt; break-inside: avoid"
           data-testid="agreement-print-foot"
         >
           {row.hash ? (
             <>
               <div
-                class="font-bold uppercase"
-                style="letter-spacing: 0.18em; color: #0e7490"
+                class="v-print-accent font-bold uppercase"
+                style="letter-spacing: 0.18em"
               >
                 Fingerprint of this agreement
               </div>

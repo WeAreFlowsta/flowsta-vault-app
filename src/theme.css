@@ -319,3 +319,36 @@
     --v-bad-line: #fca5a5;
   }
 }
+
+/* The printed sheet: ink on paper, the same in both themes. Its colors are
+   the paper's, not the screen's, so they are named here and nowhere else. */
+:root {
+  --print-paper: #fff;
+  --print-ink: #000;
+  --print-soft: #444;
+  --print-faint: #666;
+  --print-line: #d4d4d4;
+  --print-accent: #0e7490;
+}
+.v-print-sheet {
+  background: var(--print-paper);
+  color: var(--print-ink);
+}
+.v-print-soft {
+  color: var(--print-soft);
+}
+.v-print-faint {
+  color: var(--print-faint);
+}
+.v-print-accent {
+  color: var(--print-accent);
+}
+.v-print-rule {
+  border-color: var(--print-accent);
+}
+.v-print-line {
+  border-color: var(--print-line);
+}
+.v-print-ink-line {
+  border-color: var(--print-ink);
+}
