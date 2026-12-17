@@ -37,6 +37,10 @@ export const NewAgreement = component$<{
   const title = useSignal("");
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
+  /** The Vault is still starting: the draft is made by itself once it can be. */
+  const starting = useSignal(false);
+  /** Cancel was pressed while it waited: nothing is made after all. */
+  const stopped = useSignal(false);
 
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async () => {
@@ -53,18 +57,35 @@ export const NewAgreement = component$<{
     }
     busy.value = true;
     failed.value = null;
-    try {
-      await onMade$(
-        await invoke<string>("agreement_new", {
+    // Pressed before the Vault has finished starting: no error, it goes
+    // on by itself once the Vault can keep the draft. Three minutes at
+    // most, then it says so.
+    for (let tries = 0; ; tries++) {
+      if (stopped.value) break;
+      try {
+        const key = await invoke<string>("agreement_new", {
           template: picked.value,
           title: title.value.trim(),
           other: "",
           text: "",
-        }),
-        picked.value,
-      );
-    } catch (e) {
-      failed.value = String(e);
+        });
+        starting.value = false;
+        await onMade$(key, picked.value);
+        break;
+      } catch (e) {
+        const ready = await invoke<boolean>("cells_ready").catch(() => true);
+        const notYet = !ready || /conductor not running/i.test(String(e));
+        if (notYet && tries < 90) {
+          starting.value = true;
+          await new Promise((done) => setTimeout(done, 2000));
+          continue;
+        }
+        starting.value = false;
+        failed.value = notYet
+          ? "Your Vault is taking longer than usual to start. Try again in a minute."
+          : String(e);
+        break;
+      }
     }
     busy.value = false;
   });
@@ -140,10 +161,21 @@ export const NewAgreement = component$<{
           onChange$={onFile$}
         />
       </div>
+      {starting.value && (
+        <p
+          class="text-right text-[14px] text-fg-2"
+          data-testid="agreement-new-starting"
+        >
+          Your Vault is still starting. This continues by itself in a moment.
+        </p>
+      )}
       <div class="flex flex-wrap justify-end gap-2.5">
         <Button
-          disabled={busy.value}
-          onClick$={onCancel$}
+          disabled={busy.value && !starting.value}
+          onClick$={async () => {
+            stopped.value = true;
+            await onCancel$();
+          }}
           data-testid="agreement-new-cancel"
         >
           Cancel
