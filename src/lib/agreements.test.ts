@@ -158,6 +158,11 @@ test("a promise reads as what happened, in order", () => {
   assert.equal(wrong[0].theirs, undefined);
   assert.match(wrong[1].says, /^@dana said something is wrong on .+:$/);
   assert.equal(wrong[1].theirs, "It will not open.");
+  // Received first, a fault found later: both are told, in order.
+  const later = promiseLines({ ...done, handed: null, state: "problem", answers: [{ by: "did:me", at: NOW + 2 * DAY, problem: "The colors are off.", received_before: NOW + DAY }] }, name);
+  assert.match(later[1].says, /^You said you received it on .+\.$/);
+  assert.match(later[2].says, /^You then said something is wrong on .+:$/);
+  assert.equal(later[2].theirs, "The colors are off.");
 });
 
 test("checking a copy of a handed-over file says what was found", () => {

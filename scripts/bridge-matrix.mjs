@@ -10757,6 +10757,142 @@ async function runBlocksLeg() {
       `${accept.why} ${replaced.secs} s`,
     );
   }
+
+  // 7. Received, then a fault found later by the same person: it reads as
+  //    a problem on both, and the earlier "received" is still told.
+  const later = await inForce(
+    named("promise: to one, by a date"),
+    "Received, then a fault found later",
+  );
+  record(
+    "an agreement with one promise from B to A comes into force",
+    later.ok,
+    later.why,
+  );
+  if (later.ok) {
+    const one = async (port) =>
+      ((await detail(port, later.key))?.promises || [])[0];
+    const id = (await one(b))?.id;
+    const done = await ag(b, {
+      do: "promise-done",
+      key: later.key,
+      promise: id,
+    });
+    const atA = await until(async () =>
+      (await one(a))?.state === "done" ? true : null,
+    );
+    const got = atA.ok
+      ? await ag(a, { do: "promise-answer", key: later.key, promise: id })
+      : { ok: false, why: "never arrived" };
+    const receivedAtB = await until(async () =>
+      (await one(b))?.state === "received" ? true : null,
+    );
+    record(
+      "B says done, A says received, B reads it received",
+      done.ok && got.ok && receivedAtB.ok,
+      `${done.why} ${got.why} ${receivedAtB.secs} s`,
+    );
+    // A second later by A's clock, so the two answers are in order.
+    await new Promise((r) => setTimeout(r, 1500));
+    const fault = await ag(a, {
+      do: "promise-answer",
+      key: later.key,
+      promise: id,
+      problem: "The colors are off.",
+    });
+    const faultAtB = await until(async () => {
+      const p = await one(b);
+      return p?.state === "problem" ? p : null;
+    });
+    const mine = await one(a);
+    const told = (p) =>
+      (p?.answers || []).find((x) => x.problem === "The colors are off.");
+    record(
+      "A then says something is wrong: both read a problem, in A's words",
+      fault.ok && faultAtB.ok && mine?.state === "problem" && !!told(mine),
+      `${fault.why} ${faultAtB.secs} s ${short(mine?.answers)}`,
+    );
+    record(
+      'both are still told when A had said "received", beside the fault',
+      typeof told(mine)?.received_before === "number" &&
+        told(mine).received_before < told(mine).at &&
+        told(faultAtB.got)?.received_before === told(mine).received_before,
+      `${short(told(mine))} ${short(told(faultAtB.got))}`,
+    );
+    const again = await ag(b, {
+      do: "promise-done",
+      key: later.key,
+      promise: id,
+    });
+    const fresh = await until(async () => {
+      const p = await one(a);
+      return p?.state === "done" && (p.answers || []).length === 0 ? p : null;
+    });
+    record(
+      "B says done again: a new hand-over, with no answer yet on either side",
+      again.ok && fresh.ok,
+      `${again.why} ${fresh.secs} s ${short((await one(a))?.answers)}`,
+    );
+  }
+
+  // 8. A reference to a block that is no longer there: it cannot be sent.
+  const dangling = named(
+    "bold, a list, references, a table and defined terms",
+    (doc) => {
+      doc.blocks = doc.blocks.filter((block) => block.block !== "table");
+    },
+  );
+  const notSent = await sendDoc(a, dangling, "A reference to nothing");
+  const saidWhy = JSON.stringify([
+    notSent.checked?.problems,
+    notSent.checked?.before_sending,
+    notSent.problems,
+    notSent.why,
+  ]);
+  record(
+    "a draft whose words refer to a removed block is not sent, and the reference is named",
+    !notSent.key && /rates/.test(saidWhy),
+    `${short(notSent)} ${saidWhy.slice(0, 300)}`,
+  );
+
+  // 9. A draft a program wrote, with a file its maker has never checked.
+  const report = fileOf("report.txt", `The report of ${stamp}.\n`);
+  const crypto = await import("node:crypto");
+  const sha256 = crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(report))
+    .digest("hex");
+  const written = named("words: with a heading", (doc) => {
+    doc.attachments = [{ name: "report.txt", sha256 }];
+  });
+  const programDraft = (
+    await ag(a, {
+      do: "save",
+      document: { ...written, title: "A file its maker has not checked" },
+    })
+  ).data?.key;
+  const unchecked = await ag(a, { do: "final", key: programDraft, sign: true });
+  record(
+    "its maker cannot sign and send it before checking their copy of the file, and is told which file",
+    !!programDraft &&
+      !unchecked.data?.key &&
+      /report\.txt/.test(
+        `${unchecked.why} ${JSON.stringify(unchecked.data?.problems ?? null)}`,
+      ),
+    `${unchecked.why} ${short(unchecked.data)}`,
+  );
+  const ownCopy = await ag(a, {
+    do: "check_attachment",
+    key: programDraft,
+    name: "report.txt",
+    path: report,
+  });
+  const nowSent = await ag(a, { do: "final", key: programDraft, sign: true });
+  record(
+    "once their copy is checked as the very file, it is signed and sent",
+    ownCopy.data?.same === true && !!nowSent.data?.key,
+    `${ownCopy.why} ${short(ownCopy.data)} ${nowSent.why} ${short(nowSent.data?.problems)}`,
+  );
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 

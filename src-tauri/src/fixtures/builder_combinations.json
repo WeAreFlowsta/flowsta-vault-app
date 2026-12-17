@@ -36071,5 +36071,696 @@
     }
    ]
   }
+ },
+ {
+  "name": "template: blank, as it opens",
+  "holds": {
+   "parties": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "template: blank, filled in",
+  "holds": {
+   "parties": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "template: loan, as it opens",
+  "holds": {
+   "parties": 1,
+   "promise": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "lender": [
+       "did:flowsta:ME"
+      ],
+      "borrower": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "promise",
+     "id": "repay_the_loan",
+     "who": "borrower",
+     "to": "lender",
+     "what": "Repay the loan"
+    }
+   ]
+  }
+ },
+ {
+  "name": "template: loan, filled in",
+  "holds": {
+   "parties": 1,
+   "promise": 1,
+   "clause": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "lender": [
+       "did:flowsta:ME"
+      ],
+      "borrower": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "promise",
+     "id": "repay_the_loan",
+     "who": "borrower",
+     "to": "lender",
+     "what": "Repay the loan",
+     "by": "2027-03-01T12:00:00Z"
+    },
+    {
+     "block": "clause",
+     "heading": "The loan",
+     "text": "What the two of us have agreed, in our own words."
+    }
+   ]
+  }
+ },
+ {
+  "name": "template: contractor, as it opens",
+  "holds": {
+   "parties": 1,
+   "ending": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "client": [
+       "did:flowsta:ME"
+      ],
+      "contractor": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "ending",
+     "who": [
+      "client",
+      "contractor"
+     ],
+     "notice_days": 14
+    }
+   ]
+  }
+ },
+ {
+  "name": "template: contractor, filled in",
+  "holds": {
+   "parties": 1,
+   "promise": 1,
+   "dates": 1,
+   "ending": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "client": [
+       "did:flowsta:ME"
+      ],
+      "contractor": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "promise",
+     "id": "do_the_work_set_out_here",
+     "who": "contractor",
+     "to": "client",
+     "what": "Do the work set out here",
+     "by": "2027-03-01T12:00:00Z"
+    },
+    {
+     "block": "dates",
+     "from": "2027-02-01T12:00:00Z",
+     "until": "2027-06-30T12:00:00Z"
+    },
+    {
+     "block": "ending",
+     "who": [
+      "client",
+      "contractor"
+     ],
+     "notice_days": 14
+    }
+   ]
+  }
+ },
+ {
+  "name": "template: confidentiality, as it opens",
+  "holds": {
+   "parties": 1,
+   "promise": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "discloser": [
+       "did:flowsta:ME"
+      ],
+      "recipient": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "promise",
+     "id": "keep_it_confidential",
+     "who": "recipient",
+     "to": "discloser",
+     "what": "Keep it confidential"
+    }
+   ]
+  }
+ },
+ {
+  "name": "template: confidentiality, filled in",
+  "holds": {
+   "parties": 1,
+   "clause": 1,
+   "promise": 1,
+   "dates": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "discloser": [
+       "did:flowsta:ME"
+      ],
+      "recipient": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "clause",
+     "heading": "What is kept confidential",
+     "text": "What the two of us have agreed, in our own words."
+    },
+    {
+     "block": "promise",
+     "id": "keep_it_confidential",
+     "who": "recipient",
+     "to": "discloser",
+     "what": "Keep it confidential",
+     "by": "2027-03-01T12:00:00Z"
+    },
+    {
+     "block": "dates",
+     "from": "2027-02-01T12:00:00Z",
+     "until": "2027-06-30T12:00:00Z"
+    }
+   ],
+   "if_words_and_rules_disagree": "rules"
+  }
+ },
+ {
+  "name": "template: consent, as it opens",
+  "holds": {
+   "parties": 1,
+   "ending": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "asking": [
+       "did:flowsta:ME"
+      ],
+      "consenting": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "ending",
+     "who": [
+      "consenting"
+     ],
+     "notice_days": 0
+    }
+   ]
+  }
+ },
+ {
+  "name": "template: consent, filled in",
+  "holds": {
+   "parties": 1,
+   "clause": 1,
+   "ending": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "asking": [
+       "did:flowsta:ME"
+      ],
+      "consenting": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "clause",
+     "heading": "What is agreed to",
+     "text": "What the two of us have agreed, in our own words."
+    },
+    {
+     "block": "ending",
+     "who": [
+      "consenting"
+     ],
+     "notice_days": 0
+    }
+   ],
+   "if_words_and_rules_disagree": "rules"
+  }
+ },
+ {
+  "name": "half filled: a promise with no words",
+  "holds": {
+   "parties": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: a promise with no words, beside a finished promise",
+  "holds": {
+   "parties": 1,
+   "promise": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "promise",
+     "id": "deliver_the_logo_as_a_vector_file",
+     "who": "second_party",
+     "to": "first_party",
+     "what": "Deliver the logo as a vector file",
+     "by": "2027-03-01T12:00:00Z"
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: an observer row left empty",
+  "holds": {
+   "parties": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: an observer row left empty, beside a finished promise",
+  "holds": {
+   "parties": 1,
+   "promise": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "promise",
+     "id": "deliver_the_logo_as_a_vector_file",
+     "who": "second_party",
+     "to": "first_party",
+     "what": "Deliver the logo as a vector file",
+     "by": "2027-03-01T12:00:00Z"
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: words with a heading only",
+  "holds": {
+   "parties": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: words with a heading only, beside a finished promise",
+  "holds": {
+   "parties": 1,
+   "promise": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "promise",
+     "id": "deliver_the_logo_as_a_vector_file",
+     "who": "second_party",
+     "to": "first_party",
+     "what": "Deliver the logo as a vector file",
+     "by": "2027-03-01T12:00:00Z"
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: a table with only empty cells",
+  "holds": {
+   "parties": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: a table with only empty cells, beside a finished promise",
+  "holds": {
+   "parties": 1,
+   "promise": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "promise",
+     "id": "deliver_the_logo_as_a_vector_file",
+     "who": "second_party",
+     "to": "first_party",
+     "what": "Deliver the logo as a vector file",
+     "by": "2027-03-01T12:00:00Z"
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: dates with nothing picked",
+  "holds": {
+   "parties": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: dates with nothing picked, beside a finished promise",
+  "holds": {
+   "parties": 1,
+   "promise": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "promise",
+     "id": "deliver_the_logo_as_a_vector_file",
+     "who": "second_party",
+     "to": "first_party",
+     "what": "Deliver the logo as a vector file",
+     "by": "2027-03-01T12:00:00Z"
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: a review with no days",
+  "holds": {
+   "parties": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "half filled: a review with no days, beside a finished promise",
+  "holds": {
+   "parties": 1,
+   "promise": 1
+  },
+  "open": false,
+  "document": {
+   "format": "flowsta.agreement.v1",
+   "title": "A test agreement",
+   "blocks": [
+    {
+     "block": "parties",
+     "roles": {
+      "first_party": [
+       "did:flowsta:ME"
+      ],
+      "second_party": [
+       "did:flowsta:DANA"
+      ]
+     }
+    },
+    {
+     "block": "promise",
+     "id": "deliver_the_logo_as_a_vector_file",
+     "who": "second_party",
+     "to": "first_party",
+     "what": "Deliver the logo as a vector file",
+     "by": "2027-03-01T12:00:00Z"
+    }
+   ]
+  }
  }
 ]

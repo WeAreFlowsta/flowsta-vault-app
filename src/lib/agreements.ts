@@ -320,7 +320,8 @@ export interface Promise_ {
   handed: { name: string; sha256: string; look: boolean } | null;
   /** The date the public record gives the "done" record. */
   sealed_at: number | null;
-  answers: { by: string; at: number; problem: string | null }[];
+  /** `received_before`: on a problem, when the same person had said it was received. */
+  answers: { by: string; at: number; problem: string | null; received_before?: number | null }[];
   /** My own answer is among them. */
   answered: boolean;
 }
@@ -712,10 +713,16 @@ export function promiseLines(p: Promise_, name: (did: string) => string): Promis
     lines.push({ says: `Your seal of that is on the public record since ${day(p.sealed_at)}.` });
   for (const answer of p.answers) {
     const who = name(answer.by);
+    const they = who === "You" ? "you" : "they";
+    if (answer.problem !== null && answer.received_before != null)
+      lines.push({ says: `${who} said ${they} received it on ${day(answer.received_before)}.` });
     lines.push(
       answer.problem === null
-        ? { says: `${who} said ${who === "You" ? "you" : "they"} received it on ${day(answer.at)}.` }
-        : { says: `${who} said something is wrong on ${day(answer.at)}:`, theirs: answer.problem },
+        ? { says: `${who} said ${they} received it on ${day(answer.at)}.` }
+        : {
+            says: `${who} ${answer.received_before != null ? "then " : ""}said something is wrong on ${day(answer.at)}:`,
+            theirs: answer.problem,
+          },
     );
   }
   return lines;

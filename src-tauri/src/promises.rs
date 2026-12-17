@@ -44,6 +44,9 @@ pub struct AnswerOut {
     pub at: u64,
     /// What they say is wrong; `None` when they said it was received.
     pub problem: Option<String>,
+    /// On a problem: when this same person had said this hand-over was
+    /// received, if they had. A fault found later does not hide that.
+    pub received_before: Option<u64>,
 }
 
 /// Where one promise stands, for the agreement's page.
@@ -118,7 +121,25 @@ pub(crate) fn standing_of(kept: &Kept, me: Option<&str>, now: u64) -> Vec<Promis
                 done_at: p.done.as_ref().map(|d| d.at),
                 handed: p.done.as_ref().and_then(|d| d.handed.as_ref()).map(|h| HandedOut { name: h.name.clone(), sha256: h.sha256.clone(), look: h.perceptual.is_some() }),
                 sealed_at: None,
-                answers: p.answers.iter().map(|a| AnswerOut { by: a.by.clone(), at: a.at, problem: a.problem.clone() }).collect(),
+                answers: p
+                    .answers
+                    .iter()
+                    .map(|a| AnswerOut {
+                        by: a.by.clone(),
+                        at: a.at,
+                        problem: a.problem.clone(),
+                        received_before: a.problem.as_ref().and(p.done.as_ref()).and_then(|done| {
+                            records
+                                .iter()
+                                .map(|c| &c.signed)
+                                .filter(|s| s.act == format::Act::Received && s.signer == a.by && s.team().is_none())
+                                .filter(|s| s.promise.as_deref() == Some(p.id.as_str()) && s.answers.as_deref() == Some(done.mark.as_str()))
+                                .filter(|s| complete.is_some_and(|complete| s.at >= complete) && s.at < a.at)
+                                .map(|s| s.at)
+                                .max()
+                        }),
+                    })
+                    .collect(),
                 id: p.id,
                 who: p.who,
                 to: p.to,
@@ -397,7 +418,7 @@ mod tests {
         received.answers = Some(stands.mark.clone());
         let mut with_answer = with_done.clone();
         with_answer.push(sign(&agreement, 1, received));
-        let got = standing_of(&kept(with_answer), Some(&client), NOW);
+        let got = standing_of(&kept(with_answer.clone()), Some(&client), NOW);
         assert_eq!((got[0].state, got[0].answered, got[0].answers.len()), ("received", true, 1));
 
         let mut problem = blank(format::Act::Problem, &client, NOW - 5_000, None, "logo");
@@ -405,8 +426,15 @@ mod tests {
         problem.answers = Some(stands.mark);
         let mut with_problem = with_done;
         with_problem.push(sign(&agreement, 1, problem));
-        let wrong = standing_of(&kept(with_problem), Some(&contractor), NOW);
+        let wrong = standing_of(&kept(with_problem.clone()), Some(&contractor), NOW);
         assert_eq!((wrong[0].state, wrong[0].answers[0].problem.as_deref(), wrong[0].answered), ("problem", Some("It will not open."), false));
+        assert_eq!(wrong[0].answers[0].received_before, None);
+
+        // Received first, a fault found later: it reads as a problem, and the earlier "received" is still told.
+        let mut both = with_answer.clone();
+        both.push(with_problem.last().unwrap().clone());
+        let later = standing_of(&kept(both), Some(&contractor), NOW);
+        assert_eq!((later[0].state, later[0].answers.len(), later[0].answers[0].received_before), ("problem", 1, Some(NOW - 10_000)));
 
         // Someone who is no party sees it and can do nothing with it.
         let outside = standing_of(&kept(signed), Some(&did(9)), NOW);

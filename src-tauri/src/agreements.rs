@@ -2663,6 +2663,38 @@ mod tests {
         assert!(wrong.is_empty(), "{} problem(s) in {} combinations:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
     }
 
+    /// Fields at their edges, as the page's builder writes them (the
+    /// page's own tests keep the file in step). Each is sent or refused as
+    /// the file says, and a refusal names where and why.
+    #[test]
+    fn what_the_builder_writes_at_the_edges_is_sent_or_refused_in_words() {
+        let me = did(&ME);
+        let text = include_str!("fixtures/builder_edges.json").replace("did:flowsta:ME", &me).replace("did:flowsta:DANA", &did(&DANA));
+        let cases: Vec<Value> = serde_json::from_str(&text).unwrap();
+        assert!(cases.len() >= 15, "only {} edge cases", cases.len());
+        let mut wrong = Vec::new();
+        for case in &cases {
+            let name = case["name"].as_str().unwrap();
+            let sent = case["sent"].as_bool().unwrap();
+            match final_document(&case["document"], &me, NOW) {
+                Ok((_, agreement)) => {
+                    let before = agreement.before_signing();
+                    if !sent || !before.is_empty() {
+                        wrong.push(format!("{name}: passed the check (to be sent: {sent}); before signing: {before:?}"));
+                    }
+                }
+                Err(problems) => {
+                    if sent {
+                        wrong.push(format!("{name}: refused: {problems:?}"));
+                    } else if problems.is_empty() || problems.iter().any(|p| p.at.trim().is_empty() || p.says.trim().is_empty()) {
+                        wrong.push(format!("{name}: refused without words: {problems:?}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} of {} edge cases:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+    }
+
     #[test]
     fn a_draft_being_written_is_not_told_what_sending_fills_in() {
         let me = did(&ME);

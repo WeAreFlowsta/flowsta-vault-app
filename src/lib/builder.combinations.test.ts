@@ -8,9 +8,10 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { BLOCKS, fromDocument, needsWins, syncDefinitions, toDocument, type Draft, type PersonRow, type Section } from "./builder";
+import { BLOCKS, fromDocument, needsWins, syncDefinitions, templateStart, toDocument, type Draft, type PersonRow, type Section } from "./builder";
 
 const FILE = new URL("../../src-tauri/src/fixtures/builder_combinations.json", import.meta.url);
+const EDGES = new URL("../../src-tauri/src/fixtures/builder_edges.json", import.meta.url);
 
 // Stand-ins the Vault's tests put real identities in place of.
 const ME = "did:flowsta:ME";
@@ -157,8 +158,102 @@ function cases(): Case[] {
     { kind: "promise", id: "", who: "designer", to: "client", what: "Deliver the logo", by: day("2027-03-01") },
     { kind: "ending", who: ["client", "designer"], noticeDays: "14", needed: undefined },
   ]));
+  // Each template: as it opens with nothing typed, and with every block it opens with filled in.
+  for (const [template, roles, extra] of TEMPLATES) {
+    const start = (): Draft => {
+      const draft = fromDocument({ title: "A test agreement", public: "sealed", blocks: [{ block: "parties", roles: { [roles[0]]: [ME], [roles[1]]: [DANA] } }, ...extra] });
+      draft.sections = templateStart(template, draft);
+      return draft;
+    };
+    add(`template: ${template}, as it opens`, start());
+    const full = start();
+    full.sections = full.sections.map(filled);
+    if (needsWins(full)) full.wins = "rules";
+    add(`template: ${template}, filled in`, full);
+  }
+  // Half filled: what is not finished is left out, never written half.
+  const half: Record<string, Section> = {
+    "a promise with no words": { kind: "promise", id: "", who: "second_party", to: "first_party", what: "   ", by: day("2027-03-01") },
+    "an observer row left empty": { kind: "witnesses", who: ["", "  "] },
+    "words with a heading only": { kind: "words", heading: "Scope", text: " \n " },
+    "a table with only empty cells": { kind: "table", heading: "Rates", header: true, rows: [["", ""], ["", ""]] },
+    "dates with nothing picked": { kind: "dates", from: none, until: none },
+    "a review with no days": { kind: "review", everyDays: "" },
+  };
+  for (const [what, section] of Object.entries(half)) {
+    add(`half filled: ${what}`, draftOf(two, [section]));
+    add(`half filled: ${what}, beside a finished promise`, draftOf(two, [section, ...first("promise")]));
+  }
   return out;
 }
+
+/** A template, the parts it names, and the blocks its starting document holds. */
+const TEMPLATES: [string, [string, string], unknown[]][] = [
+  ["blank", ["first_party", "second_party"], []],
+  ["loan", ["lender", "borrower"], []],
+  ["contractor", ["client", "contractor"], [{ block: "ending", who: ["client", "contractor"], notice_days: 14 }]],
+  ["confidentiality", ["discloser", "recipient"], []],
+  ["consent", ["asking", "consenting"], [{ block: "ending", who: ["asking", "consenting"], notice_days: 0 }]],
+];
+
+/** A block as a template opens it, with what it leaves empty typed in. */
+function filled(section: Section): Section {
+  switch (section.kind) {
+    case "promise":
+      return { ...section, what: section.what.trim() || "Do the work set out here", by: day("2027-03-01") };
+    case "words":
+      return section.rows ? section : { ...section, text: section.text.trim() || "What the two of us have agreed, in our own words." };
+    case "dates":
+      return { ...section, from: day("2027-02-01"), until: day("2027-06-30") };
+    default:
+      return section;
+  }
+}
+
+/**
+ * Fields at their edges, as the builder writes them. `sent` says whether
+ * the Vault's check lets the document be sent: the Vault's tests hold each
+ * to it, and a refusal must come with words.
+ */
+function edges(): { name: string; sent: boolean; document: unknown }[] {
+  const out: { name: string; sent: boolean; document: unknown }[] = [];
+  const add = (name: string, sent: boolean, draft: Draft) => out.push({ name, sent, document: toDocument(draft, {}) });
+  const words = (text: string): Section => ({ kind: "words", heading: "Scope", text });
+  const titled = (title: string): Draft => ({ ...draftOf(two, [words("We meet on Fridays.")]), title });
+  add("a title of one letter", true, titled("A"));
+  add("a title of 200 letters", true, titled("T".repeat(200)));
+  add("a title of 201 letters", false, titled("T".repeat(201)));
+  add("no title", false, titled("   "));
+  add("words of 20,000 letters", true, draftOf(two, [words("w".repeat(20_000))]));
+  add("words of 20,001 letters", false, draftOf(two, [words("w".repeat(20_001))]));
+  add("dates in the past", true, draftOf(two, [{ kind: "dates", from: day("2020-01-01"), until: day("2020-06-30") }]));
+  add("an end before the start", false, draftOf(two, [{ kind: "dates", from: day("2027-06-30"), until: day("2027-02-01") }]));
+  const ending = (noticeDays: string): Section => ({ kind: "ending", who: ["first_party", "second_party"], noticeDays, needed: undefined });
+  add("notice of 0 days", true, draftOf(two, [ending("0")]));
+  add("notice of 3650 days", true, draftOf(two, [ending("3650")]));
+  add("notice of 99999 days", false, draftOf(two, [ending("99999")]));
+  add("a review every 0 days", false, draftOf(two, [{ kind: "review", everyDays: "0" }]));
+  add("a review every 99999 days", false, draftOf(two, [{ kind: "review", everyDays: "99999" }]));
+  const parts = (a: string, b: string, whoB = DANA): PersonRow[] => [
+    { role: a, kind: "person", who: ME },
+    { role: b, kind: "person", who: whoB },
+  ];
+  add("parts named with spaces, capitals and symbols", true, draftOf(parts("The Client (Pty) Ltd!", "  lead-DESIGNER #2 "), [words("We meet on Fridays.")]));
+  add("two people given the same part name", true, draftOf(parts("partner", "Partner"), [words("We meet on Fridays.")]));
+  // The check takes one person in two parts; the screen is what says "That is you. You are in the agreement already."
+  add("the same person twice", true, draftOf(parts("first_party", "second_party", ME), [words("We meet on Fridays.")]));
+  // An AI that is named is written, so the check can say what it still needs.
+  add("an AI with a name only", false, draftOf(two, [{ kind: "ais", named: [{ name: "Scribe", ai: "", answersTo: "", may: "", until: none }] }]));
+  // A part whose name comes to nothing is not written, and its person goes with it: what is left passes the check.
+  add("a part with no name", true, draftOf(parts("first_party", " ! "), [words("We meet on Fridays.")]));
+  return out;
+}
+
+test("the kept edge documents are what the builder writes today", () => {
+  const text = JSON.stringify(edges(), null, 1) + "\n";
+  if (process.env.WRITE_FIXTURES) writeFileSync(EDGES, text);
+  assert.equal(readFileSync(EDGES, "utf8"), text, "the builder writes something else at the edges now: run with WRITE_FIXTURES=1 and let the Vault's tests check the new documents");
+});
 
 test("the kept documents are what the builder writes today", () => {
   const text = JSON.stringify(cases(), null, 1) + "\n";
