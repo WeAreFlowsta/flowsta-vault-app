@@ -353,3 +353,33 @@ test("a reference to another clause is written by its name and reads as its numb
   assert.equal(clauseName("The Fee!", ["the_fee"]), "the_fee_2");
   assert.equal(clauseName("", []), "clause_2");
 });
+
+test("a file is attached by its fingerprint, once, and calls for which wins beside a rule", async () => {
+  const { attach } = await import("./builder");
+  const doc = {
+    format: "flowsta.agreement.v1",
+    title: "x",
+    blocks: [
+      { block: "parties", roles: { a: [ME] } },
+      { block: "ending", who: ["a"], notice_days: 14 },
+    ],
+  };
+  const draft = fromDocument(doc);
+  assert.deepEqual(draft.attachments, []);
+  assert.equal(needsWins(draft), false);
+  const plan = { name: "plan.png", sha256: "a".repeat(64), perceptual: "0f".repeat(8) };
+  assert.equal(attach(draft, plan), null);
+  assert.match(attach(draft, { ...plan, name: "other.png" }) ?? "", /already attached/);
+  assert.match(attach(draft, { name: "plan.png", sha256: "b".repeat(64) }) ?? "", /Rename one/);
+  assert.equal(attach(draft, { name: "terms.pdf", sha256: "b".repeat(64) }), null);
+  // An attached file is the author's words: beside a rule, the agreement says which wins.
+  assert.equal(needsWins(draft), true);
+  const out = toDocument(draft, doc);
+  assert.deepEqual(out.attachments, [plan, { name: "terms.pdf", sha256: "b".repeat(64) }]);
+  assert.equal(out.if_words_and_rules_disagree, "rules");
+  // Read back as it was written; with the last one removed, nothing about files is left.
+  assert.deepEqual(fromDocument(out).attachments, draft.attachments);
+  draft.attachments.length = 0;
+  const bare = toDocument(draft, { ...out, if_document_and_attachment_disagree: "attachment" });
+  assert.equal("attachments" in bare || "if_document_and_attachment_disagree" in bare, false);
+});

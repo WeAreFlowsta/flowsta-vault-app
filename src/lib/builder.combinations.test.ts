@@ -82,7 +82,7 @@ const two: PersonRow[] = [
   { role: "second_party", kind: "person", who: DANA },
 ];
 
-const draftOf = (people: PersonRow[], sections: Section[], wins: Draft["wins"] = "rules"): Draft => ({ title: "A test agreement", public: "sealed", wins, coverEveryone: false, people, sections });
+const draftOf = (people: PersonRow[], sections: Section[], wins: Draft["wins"] = "rules"): Draft => ({ title: "A test agreement", public: "sealed", wins, coverEveryone: false, people, sections, attachments: [] });
 
 interface Case {
   name: string;

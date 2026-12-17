@@ -179,6 +179,28 @@ export interface FileCheck {
   alike: number | null;
 }
 
+/** How my copy compares with a file the agreement names. */
+export interface CopyCheck {
+  same: boolean;
+  alike: number | null;
+  /** The very file, and the agreement says it looks like another picture. */
+  described_wrongly: boolean;
+}
+
+/**
+ * What a copy that did not pass is. A look-alike is never called the same
+ * picture: it can be a resized copy, and it can be a different one.
+ */
+export function copyLine(check: CopyCheck): string {
+  if (check.same)
+    return check.described_wrongly
+      ? "This is the file the agreement names, but the agreement describes it as a different picture. Do not sign. Ask whoever made the agreement."
+      : "Your copy matches.";
+  if (check.alike !== null && check.alike >= 90)
+    return "This is not the file the agreement names. It looks similar: it may be a resized or re-saved copy, or a different picture. Get the original, and read that one.";
+  return "That is a different file from the one this agreement names.";
+}
+
 /** Any JSON value: a document as it was written. */
 export type Json =
   | string

@@ -54,6 +54,8 @@ import {
   type Draft,
   type Section,
   referTargets,
+  attach,
+  type Attached,
   referenceNotes,
   referTo,
 } from "~/lib/builder";
@@ -331,6 +333,29 @@ export const Builder = component$<{
         return false;
       }
       return true;
+    });
+
+    // The look of each picture attached in this sitting, by its hash.
+    const looks = useStore<Record<string, string>>({});
+    const attachFile = $(async () => {
+      const { open: pick } = await import("@tauri-apps/plugin-dialog");
+      const path = await pick({ multiple: false, title: "A file to attach" });
+      if (typeof path !== "string") return;
+      busy.value = true;
+      failed.value = null;
+      try {
+        const file = await invoke<Attached>("agreement_attach", {
+          key: detail.row.key,
+          path,
+        });
+        // How a picture looks is kept aside: it goes into the agreement
+        // only when its maker chooses, because it says more than a hash.
+        if (file.perceptual) looks[file.sha256] = file.perceptual;
+        failed.value = attach(draft, { name: file.name, sha256: file.sha256 });
+      } catch (e) {
+        failed.value = String(e);
+      }
+      busy.value = false;
     });
 
     const save = $(async () => {
@@ -918,6 +943,74 @@ export const Builder = component$<{
               </div>
             )}
           </div>
+
+          {step.value === 2 && (
+            <Card data-testid="builder-attachments">
+              <SectionLabel>Attached files</SectionLabel>
+              <p class="text-[14px] text-fg-2">
+                For a schedule, a price list or a plan that is part of the
+                agreement. The agreement names the file by its fingerprint. Send
+                them the file yourself: their Vault checks their copy is the
+                same file before they sign.
+              </p>
+              {draft.attachments.map((file, n) => (
+                <div
+                  key={file.sha256}
+                  class="flex flex-wrap items-center justify-between gap-2.5"
+                  data-testid="builder-attached"
+                >
+                  <div class="flex min-w-0 flex-col gap-1">
+                    <span class="break-words text-[15px] font-bold text-fg">
+                      {file.name}
+                    </span>
+                    {(file.perceptual || looks[file.sha256]) && (
+                      <label class="flex items-start gap-2 text-[13px] text-fg-2">
+                        <input
+                          type="checkbox"
+                          checked={!!file.perceptual}
+                          onChange$={(_, el) => {
+                            if (el.checked)
+                              file.perceptual =
+                                looks[file.sha256] ?? file.perceptual;
+                            else {
+                              if (file.perceptual)
+                                looks[file.sha256] = file.perceptual;
+                              delete file.perceptual;
+                            }
+                          }}
+                          data-testid="builder-attached-look"
+                        />
+                        <span>
+                          Tell them when their copy is this picture resized or
+                          saved again. This puts a fingerprint of how the
+                          picture looks into the agreement.
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                  <Button
+                    kind="quiet"
+                    disabled={busy.value}
+                    onClick$={() => {
+                      draft.attachments.splice(n, 1);
+                    }}
+                    data-testid="builder-attached-remove"
+                  >
+                    Remove
+                  </Button>
+                </div>
+              ))}
+              <div class="flex justify-start">
+                <Button
+                  disabled={busy.value}
+                  onClick$={attachFile}
+                  data-testid="builder-attach"
+                >
+                  Attach a file
+                </Button>
+              </div>
+            </Card>
+          )}
 
           <div class="flex flex-col gap-5" data-testid="builder-reading">
             {step.value === 2 && !checked.value.ok && (

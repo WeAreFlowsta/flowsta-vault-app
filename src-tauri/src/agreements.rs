@@ -889,13 +889,21 @@ pub(crate) async fn make_final_with(state: &Arc<AppState>, key: &str, sign: bool
         if !blocking.is_empty() {
             return Ok(Err(problems_out(&blocking)));
         }
+        // Whoever signs has held each attached file, the maker too: a draft
+        // that came from a program or a file names files this Vault never read.
+        let left = attachments_left(&agreement, &draft.seen);
+        if !left.is_empty() {
+            return Ok(Err(vec![ProblemOut { at: "attachments".into(), says: format!("Check your copy of each attached file before you sign. Still to check: {}.", left.join(", ")) }]));
+        }
         if let crate::allowance::Cost::Out { period_end, held, .. } = crate::allowance::cost_to_sign(&agreement, &me, cache.as_ref(), reserved) {
             let says = crate::allowance::out_message("", true, period_end.as_deref(), held);
             return Ok(Err(vec![ProblemOut { at: String::new(), says: if held > 0 { format!("{says} You can also send this one without signing yet.") } else { says } }]));
         }
         signed.push(signed_record(&agreement, format::Act::Sign, &me, now, username, clean(stated_name), None, false, &signer, certificate)?);
     }
-    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now), sent: Vec::new(), request: false, link: None, proposal: draft.proposal.clone(), counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None };
+    // The files the maker attached are their own copies: checked already.
+    let seen = seen_carried(&draft.seen, &agreement);
+    let kept = Kept { key: agreement.hash.clone(), draft: false, document, signed, came: Came::Here, sent_at: Some(now), sent: Vec::new(), request: false, link: None, proposal: draft.proposal.clone(), counted: Vec::new(), count_reported: false, seen, brought_from: None };
     keep(&state, &kept).await?;
     crate::sealed::sealed_delete_inner(&state, &draft_action).await?;
     Ok(Ok(kept.key))
@@ -1204,6 +1212,7 @@ pub(crate) fn attachments_left(agreement: &format::Agreement, seen: &[String]) -
 }
 
 /// The SHA-256 of a file, read in pieces.
+#[cfg(test)]
 fn file_sha256(path: &str) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -1224,19 +1233,109 @@ fn file_sha256(path: &str) -> Result<String, String> {
 /// fingerprint, never the file; a signer checks the copy they were given
 /// before they sign.
 #[tauri::command]
-pub async fn agreement_check_attachment(key: String, name: String, path: String, state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+pub async fn agreement_check_attachment(key: String, name: String, path: String, state: State<'_, Arc<AppState>>) -> Result<CopyCheck, String> {
+    let named = |kept: &Kept| -> Result<format::Attachment, String> {
+        let agreement = format::check(&kept.document).map_err(|_| "This agreement no longer passes the check.".to_string())?;
+        agreement.attachments.iter().find(|a| a.name == name).cloned().ok_or_else(|| "The agreement names no such file.".to_string())
+    };
+    let Some((kept, _, _)) = find(&state, &key).await? else { return Err("This agreement is no longer here.".into()) };
+    named(&kept)?;
+    let found = tokio::task::spawn_blocking(move || crate::promises::fingerprints(&path)).await.map_err(|e| e.to_string())??;
+    // Read again: reading a large file takes a while, and a record may
+    // have arrived, or the file's entry changed, in the meantime.
     let Some((mut kept, _, _)) = find(&state, &key).await? else { return Err("This agreement is no longer here.".into()) };
-    let agreement = format::check(&kept.document).map_err(|_| "This agreement no longer passes the check.".to_string())?;
-    let Some(attached) = agreement.attachments.iter().find(|a| a.name == name) else { return Err("The agreement names no such file.".into()) };
-    let found = tokio::task::spawn_blocking(move || file_sha256(&path)).await.map_err(|e| e.to_string())??;
-    if found != attached.sha256 {
-        return Ok(false);
-    }
-    if !kept.seen.contains(&found) {
-        kept.seen.push(found);
+    let check = copy_check(&named(&kept)?, &found);
+    if let Some(seen) = seen_after(&kept.seen, &check, &found.sha256) {
+        kept.seen = seen;
         keep(&state, &kept).await?;
     }
-    Ok(true)
+    Ok(check)
+}
+
+/// How a person's copy compares with an attached file.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct CopyCheck {
+    /// Byte for byte the file the agreement names.
+    pub same: bool,
+    /// When it is not, and both are pictures: how alike they look, 0 to 100.
+    /// A hint for the person and nothing more.
+    pub alike: Option<u32>,
+    /// It is the very file, and the agreement says it looks like some
+    /// other picture: whoever wrote the agreement described it wrongly.
+    pub described_wrongly: bool,
+}
+
+/// From this on, two pictures are said to look alike.
+const LOOKS_ALIKE: u32 = 90;
+
+/// The same file by its SHA-256, or not, with how alike two pictures look
+/// as a hint. The look an agreement gives for a file is its maker's claim:
+/// when the very file does not look like it, that is said, so a look
+/// written for one picture cannot vouch for another.
+pub(crate) fn copy_check(attached: &format::Attachment, found: &format::Handed) -> CopyCheck {
+    let claimed = format::Handed { name: attached.name.clone(), sha256: attached.sha256.clone(), perceptual: attached.perceptual.clone() };
+    let compared = crate::promises::compare(&claimed, found);
+    let described_wrongly = compared.same
+        && attached.perceptual.is_some()
+        && !crate::promises::compare(&format::Handed { sha256: String::new(), ..claimed }, found).alike.is_some_and(|alike| alike >= LOOKS_ALIKE);
+    CopyCheck { same: compared.same, alike: compared.alike, described_wrongly }
+}
+
+/// The checked copies after one more check, when that adds one: only the
+/// very file counts, and not one the agreement describes as another picture.
+pub(crate) fn seen_after(seen: &[String], check: &CopyCheck, sha256: &str) -> Option<Vec<String>> {
+    (check.same && !check.described_wrongly && !seen.iter().any(|known| known == sha256)).then(|| seen.iter().cloned().chain([sha256.to_string()]).collect())
+}
+
+/// The checked copies a sent agreement starts with: the ones its maker
+/// checked on the draft, for the files the final document names.
+pub(crate) fn seen_carried(draft_seen: &[String], agreement: &format::Agreement) -> Vec<String> {
+    draft_seen.iter().filter(|sha| agreement.attachments.iter().any(|a| a.sha256 == **sha)).cloned().collect()
+}
+
+/// A file to attach to a draft, as the document will name it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ToAttach {
+    pub name: String,
+    pub sha256: String,
+    /// For a picture: how it looks, so a resized copy can be told apart from another file.
+    pub perceptual: Option<String>,
+}
+
+/// The fingerprints of a file its maker attaches to a draft. The file is
+/// read and nothing of it is kept or sent: the agreement names it by its
+/// hash, and the maker's own copy counts as checked.
+#[tauri::command]
+pub async fn agreement_attach(key: String, path: String, state: State<'_, Arc<AppState>>) -> Result<ToAttach, String> {
+    let editable = |state: &Arc<AppState>, key: &str| {
+        let (state, key) = (state.clone(), key.to_string());
+        async move {
+            let Some((kept, _, _)) = find(&state, &key).await? else { return Err("This draft is no longer here.".to_string()) };
+            if !kept.draft {
+                return Err("This agreement was sent and can no longer be edited. Use \"Suggest a change\".".to_string());
+            }
+            if crate::email_invites::waits_on_invites(&state, &key).await? {
+                return Err("This draft is waiting for someone to open their invite, and is sent as it stands when they do. Take the invite back to change it.".to_string());
+            }
+            Ok(kept)
+        }
+    };
+    editable(&state, &key).await?;
+    let found = tokio::task::spawn_blocking(move || crate::promises::fingerprints(&path)).await.map_err(|e| e.to_string())??;
+    // Read again after the file: the draft may have been sent meanwhile.
+    let mut kept = editable(&state, &key).await?;
+    if !kept.seen.contains(&found.sha256) {
+        kept.seen.push(found.sha256.clone());
+        keep(&state, &kept).await?;
+    }
+    Ok(ToAttach { name: attachment_name(&found.name), sha256: found.sha256, perceptual: found.perceptual })
+}
+
+/// A file's name as the format takes it: nothing that cannot be shown.
+pub(crate) fn attachment_name(name: &str) -> String {
+    let shown: String = name.chars().filter(|c| !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')).take(200).collect();
+    let shown = shown.trim();
+    if shown.is_empty() { "file".into() } else { shown.to_string() }
 }
 
 /// The maker's name as their own `made` record gives it, or their short identity.
@@ -1825,6 +1924,49 @@ mod tests {
         name_parties(&mut rows, &looked_up);
         assert_eq!(party(&rows[0]).signed_as.as_deref(), Some("Dana Reyes"));
         assert_eq!(party(&rows[0]).name.as_deref(), Some("Dana Reyes (@dana)"));
+    }
+
+    #[test]
+    fn only_the_very_file_is_the_attached_file_and_a_look_alike_is_only_told_apart() {
+        let attached = format::Attachment { name: "plan.png".into(), sha256: "ab".repeat(32), perceptual: Some("ff00ff00ff00ff00".into()) };
+        let copy = |sha: &str, look: Option<&str>| format::Handed { name: "my copy.png".into(), sha256: sha.repeat(32), perceptual: look.map(str::to_string) };
+        let none: Vec<String> = Vec::new();
+        // The same bytes, looking as the agreement says: the file, whatever it is called, and it counts as checked.
+        let very = copy_check(&attached, &copy("ab", Some("ff00ff00ff00ff00")));
+        assert_eq!(very, CopyCheck { same: true, alike: None, described_wrongly: false });
+        assert_eq!(seen_after(&none, &very, &"ab".repeat(32)), Some(vec!["ab".repeat(32)]));
+        assert_eq!(seen_after(&["ab".repeat(32)], &very, &"ab".repeat(32)), None, "once");
+        // Other bytes that look the same: not the file, said to look alike, and never counted as checked.
+        let resized = copy_check(&attached, &copy("cd", Some("ff00ff00ff00ff01")));
+        assert!(!resized.same && !resized.described_wrongly && resized.alike.is_some_and(|alike| alike >= 90), "{resized:?}");
+        assert_eq!(seen_after(&none, &resized, &"cd".repeat(32)), None);
+        // Other bytes that look different, or are no picture: not the file, no more to say.
+        let other = copy_check(&attached, &copy("cd", Some("00ff00ff00ff00ff")));
+        assert!(!other.same && other.alike.is_some_and(|alike| alike < 90));
+        assert_eq!(copy_check(&attached, &copy("cd", None)), CopyCheck { same: false, alike: None, described_wrongly: false });
+        // The very file, described in the agreement as some other picture (or as a picture when it is none): said, and not counted.
+        for look in [Some("00ff00ff00ff00ff"), None] {
+            let swapped = copy_check(&attached, &copy("ab", look));
+            assert!(swapped.same && swapped.described_wrongly, "{look:?}");
+            assert_eq!(seen_after(&none, &swapped, &"ab".repeat(32)), None);
+        }
+        // A file attached with no look is matched by its hash alone.
+        let plain = format::Attachment { perceptual: None, ..attached.clone() };
+        assert_eq!(copy_check(&plain, &copy("cd", Some("ff00ff00ff00ff00"))), CopyCheck { same: false, alike: None, described_wrongly: false });
+        assert_eq!(copy_check(&plain, &copy("ab", None)), CopyCheck { same: true, alike: None, described_wrongly: false });
+
+        // What a sent agreement starts with: the maker's checked copies of the files it names, and no others.
+        let mut doc = document();
+        doc["attachments"] = json!([{ "name": "brief.pdf", "sha256": "ab".repeat(32) }, { "name": "terms.pdf", "sha256": "cd".repeat(32) }]);
+        doc["if_words_and_rules_disagree"] = json!("rules");
+        let agreement = format::check(&doc).unwrap();
+        let carried = seen_carried(&["ab".repeat(32), "ee".repeat(32)], &agreement);
+        assert_eq!(carried, ["ab".repeat(32)]);
+        assert_eq!(attachments_left(&agreement, &carried), ["terms.pdf"], "one file still to check before signing");
+        assert!(attachments_left(&agreement, &seen_carried(&["ab".repeat(32), "cd".repeat(32)], &agreement)).is_empty());
+        // A name the format would refuse is cleaned when the file is attached.
+        assert_eq!(attachment_name("pl\u{202E}an\u{7}.png\u{2028}"), "plan.png");
+        assert_eq!(attachment_name(" \u{7} "), "file");
     }
 
     #[test]

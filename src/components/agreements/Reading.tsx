@@ -21,6 +21,8 @@ import { StateMark } from "~/components/ui/StateMark";
 import {
   DELIVERY,
   askedLine,
+  copyLine,
+  type CopyCheck,
   referredLine,
   sealOf,
   fullDid,
@@ -96,6 +98,8 @@ export const Reading = component$<{
   // The attached files I have checked my copy of, and the one that did not match.
   const seen = useSignal<string[]>(detail.seen);
   const notTheFile = useSignal<string | null>(null);
+  // What the last copy that did not pass was: another file, or a look-alike.
+  const copySays = useSignal("");
   const toCheck = (summary?.attachments ?? []).filter(
     (a) => !seen.value.includes(a.sha256),
   );
@@ -105,12 +109,14 @@ export const Reading = component$<{
     if (typeof path !== "string") return;
     notTheFile.value = null;
     try {
-      const same = await invoke<boolean>("agreement_check_attachment", {
+      const check = await invoke<CopyCheck>("agreement_check_attachment", {
         key: row.key,
         name,
         path,
       });
-      if (same) seen.value = [...seen.value, sha256];
+      copySays.value = copyLine(check);
+      if (check.same && !check.described_wrongly)
+        seen.value = [...seen.value, sha256];
       else notTheFile.value = name;
     } catch (e) {
       failed.value = String(e);
@@ -840,8 +846,7 @@ export const Reading = component$<{
                             class="text-[13px] text-fg"
                             data-testid="agreement-attachment-differs"
                           >
-                            That is a different file from the one this agreement
-                            names.
+                            {copySays.value}
                           </span>
                         )}
                       </div>

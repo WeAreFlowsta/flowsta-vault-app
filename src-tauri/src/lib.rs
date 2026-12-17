@@ -598,6 +598,7 @@ pub fn run() {
             agreements::agreement_make_final,
             agreements::agreement_act,
             agreements::agreement_ask_name,
+            agreements::agreement_attach,
             agreements::agreement_suggest_change,
             delivery::agreements_deliver_now,
             delivery::agreement_link,

@@ -67,6 +67,45 @@ export interface Draft {
   coverEveryone: boolean;
   people: PersonRow[];
   sections: Section[];
+  /** Files the agreement names by their fingerprint. Never the files themselves. */
+  attachments: Attached[];
+}
+
+/** A file an agreement names: what binds is its SHA-256. */
+export interface Attached {
+  name: string;
+  sha256: string;
+  /** For a picture: how it looks, a hint for a resized copy. */
+  perceptual?: string;
+}
+
+/** The files a document names, as the builder holds them. */
+function attachedOf(doc: { [member: string]: Json }): Attached[] {
+  const files = Array.isArray(doc.attachments) ? doc.attachments : [];
+  return files.flatMap((file) =>
+    isObject(file) && typeof file.name === "string" && typeof file.sha256 === "string"
+      ? [
+          {
+            name: file.name,
+            sha256: file.sha256,
+            ...(typeof file.perceptual === "string" ? { perceptual: file.perceptual } : {}),
+          },
+        ]
+      : [],
+  );
+}
+
+/**
+ * Adds a file to the draft, or says why not: the same file is named once,
+ * and two files do not share a name.
+ */
+export function attach(draft: Draft, file: Attached): string | null {
+  if (draft.attachments.some((a) => a.sha256 === file.sha256)) return "This file is already attached.";
+  if (draft.attachments.some((a) => a.name === file.name))
+    return `Another file called ${file.name} is already attached. Rename one of them.`;
+  if (draft.attachments.length >= 50) return "An agreement names 50 files at most.";
+  draft.attachments.push(file);
+  return null;
 }
 
 import type { Json } from "./agreements";
@@ -226,6 +265,7 @@ export function fromDocument(document: unknown): Draft {
     coverEveryone: isObject(doc.cover) && doc.cover.when === "always",
     people,
     sections,
+    attachments: attachedOf(doc),
   };
 }
 
@@ -238,9 +278,10 @@ const RULES = ["dates", "review", "ending", "ais", "witnesses", "changing"];
 export const needsWins = (draft: Draft): boolean => {
   const kinds = sectionBlocks(draft, rolesOf(draft)).map((b) => String(b.block));
   // A promise is neither words nor a rule: it never calls for the choice.
+  // An attached file is the author's words too.
   return (
     kinds.some((k) => RULES.includes(k)) &&
-    kinds.some((k) => !RULES.includes(k) && k !== "promise")
+    (draft.attachments.length > 0 || kinds.some((k) => !RULES.includes(k) && k !== "promise"))
   );
 };
 
@@ -378,6 +419,16 @@ export function toDocument(draft: Draft, base: unknown): Doc {
   kept.format = "flowsta.agreement.v1";
   kept.title = draft.title.trim();
   kept.blocks = blocks;
+  if (draft.attachments.length > 0)
+    kept.attachments = draft.attachments.map((a) => ({
+      name: a.name,
+      sha256: a.sha256,
+      ...(a.perceptual ? { perceptual: a.perceptual } : {}),
+    }));
+  else {
+    delete kept.attachments;
+    delete kept.if_document_and_attachment_disagree;
+  }
   if (draft.public === "sealed") delete kept.public;
   else kept.public = draft.public;
   // The cover is the Vault's to write when the agreement is sent, from
