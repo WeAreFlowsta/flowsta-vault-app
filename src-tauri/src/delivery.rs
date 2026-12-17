@@ -710,7 +710,7 @@ pub async fn agreement_save_proof(key: String, path: String, state: State<'_, Ar
     }
     let me = agreements::me(&state).ok_or("Unlock your Vault first.")?;
     let seals: Vec<format::ShownSeal> = crate::seals::shown_seal(&state, &kept.key, &me).await.into_iter().collect();
-    std::fs::write(&path, format::write_proof(&kept.document, &kept.signed, &seals)).map_err(|e| format!("The file could not be written: {e}"))
+    std::fs::write(&path, format::write_proof(&kept.document, &crate::agreements::for_a_proof(&kept.signed), &seals)).map_err(|e| format!("The file could not be written: {e}"))
 }
 
 /// A blocked identity, for Settings.

@@ -13,10 +13,29 @@ export interface PartyRow {
   name: string | null;
   /** The name they stated when they made or signed it; null until then. */
   signed_as?: string | null;
+  /** The names they are being asked to sign with, while they have not signed. */
+  asked?: NameAsked[];
   state: "waiting" | "signed" | "declined" | "held_open";
   is_me: boolean;
   /** For another person, once there is something of mine to deliver to them. */
   delivery: Delivery | null;
+}
+
+/** One party's ask that another sign with a certain name. It binds nobody. */
+export interface NameAsked {
+  by: string;
+  /** The asker as this Vault names them; null when it knows no name. */
+  by_name: string | null;
+  by_me: boolean;
+  name: string;
+}
+
+/** The sentence under a person who was asked, or over my own name field. */
+export function askedLine(ask: NameAsked, toMe: boolean): string {
+  const who = ask.by_me ? "You" : (ask.by_name ?? "Another party");
+  return toMe
+    ? `${who} asked you to sign as "${ask.name}".`
+    : `${who} asked them to sign as "${ask.name}".`;
 }
 
 export type Delivery = "not_sent" | "sent" | "delivered" | "not_collected" | "no_vault";

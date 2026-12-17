@@ -20,6 +20,7 @@ import { Field } from "~/components/ui/Field";
 import { StateMark } from "~/components/ui/StateMark";
 import {
   DELIVERY,
+  askedLine,
   sealOf,
   fullDid,
   stateOf,
@@ -71,6 +72,9 @@ export const Reading = component$<{
   const missing = useSignal<Problem[]>([]);
   // Starts as the name this person shows; theirs to change before signing.
   const statedName = useSignal(detail.my_name ?? "");
+  // Asking another person to sign with a certain name: who, and the name.
+  const askingWho = useSignal<string | null>(null);
+  const askingName = useSignal("");
   const otherWays = useSignal(false);
   // The last step of making one: what few people need, shown when asked for.
   const moreSending = useSignal(false);
@@ -163,6 +167,18 @@ export const Reading = component$<{
         statedName: what === "sign" ? statedName.value || null : null,
         note: null,
       });
+      return row.key;
+    }),
+  );
+  const askName = $(() =>
+    run(async () => {
+      await invoke("agreement_ask_name", {
+        key: row.key,
+        whom: askingWho.value,
+        name: askingName.value,
+      });
+      askingWho.value = null;
+      askingName.value = "";
       return row.key;
     }),
   );
@@ -578,11 +594,75 @@ export const Reading = component$<{
                               : "The name they show now. They choose the name they sign with."}
                           </span>
                         )}
+                      {(p.asked ?? []).map((ask) => (
+                        <span
+                          key={ask.by}
+                          class="break-words text-[13px] text-fg-2"
+                          data-testid="agreement-party-asked"
+                        >
+                          {askedLine(ask, p.is_me)}
+                        </span>
+                      ))}
                     </div>
                     <StateMark mark={PARTY_MARK[p.state]}>
                       {PARTY_STATE[p.state]}
                     </StateMark>
                   </div>
+                  {open &&
+                    me &&
+                    !row.request &&
+                    p.kind === "person" &&
+                    !p.is_me &&
+                    p.state === "waiting" &&
+                    (askingWho.value === p.who ? (
+                      <div
+                        class="mt-2.5 flex flex-col gap-2.5"
+                        data-testid="agreement-ask-name-open"
+                      >
+                        <Field
+                          label="The name you would like them to sign with"
+                          value={askingName.value}
+                          onInput$={(v) => (askingName.value = v)}
+                          data-testid="agreement-ask-name-field"
+                        />
+                        <p class="text-[13px] text-fg-2">
+                          They see this when they open it to sign. The name they
+                          sign with is still theirs to choose.
+                        </p>
+                        <div class="flex flex-wrap justify-end gap-2.5">
+                          <Button
+                            kind="quiet"
+                            disabled={busy.value}
+                            onClick$={() => (askingWho.value = null)}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            disabled={
+                              busy.value || askingName.value.trim() === ""
+                            }
+                            onClick$={askName}
+                            data-testid="agreement-ask-name-send"
+                          >
+                            Ask
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div class="mt-1 flex justify-end">
+                        <Button
+                          kind="quiet"
+                          disabled={busy.value}
+                          onClick$={() => {
+                            askingWho.value = p.who;
+                            askingName.value = "";
+                          }}
+                          data-testid="agreement-ask-name"
+                        >
+                          Ask them to change their name
+                        </Button>
+                      </div>
+                    ))}
                 </Inset>
               ))}
             </div>
@@ -1048,6 +1128,27 @@ export const Reading = component$<{
               autocomplete="name"
               data-testid="agreement-stated-name"
             />
+            {(me.asked ?? [])
+              .filter((ask) => ask.name !== statedName.value)
+              .map((ask) => (
+                <div
+                  key={ask.by}
+                  class="flex flex-wrap items-center justify-between gap-2.5"
+                  data-testid="agreement-name-asked"
+                >
+                  <span class="break-words text-[14px] text-fg-2">
+                    {askedLine(ask, true)}
+                  </span>
+                  <Button
+                    kind="quiet"
+                    disabled={busy.value}
+                    onClick$={() => (statedName.value = ask.name)}
+                    data-testid="agreement-use-asked-name"
+                  >
+                    Use this name
+                  </Button>
+                </div>
+              ))}
             {out && (
               <Alert tone="warn" title={out.title} data-testid="agreement-out">
                 {out.says}{" "}

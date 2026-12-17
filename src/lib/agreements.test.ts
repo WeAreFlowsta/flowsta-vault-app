@@ -166,3 +166,12 @@ test("checking a copy of a handed-over file says what was found", () => {
   assert.equal(fileCheckLine({ same: false, alike: 40 }), "This is not the file that was handed over.");
   assert.equal(fileCheckLine({ same: false, alike: null }), "This is not the file that was handed over.");
 });
+
+test("an ask for a name reads as who asked whom", async () => {
+  const { askedLine } = await import("./agreements");
+  const ask = { by: "did:flowsta:a", by_name: "Acme (@acme)", by_me: false, name: "Dana Kovacs" };
+  assert.equal(askedLine(ask, true), 'Acme (@acme) asked you to sign as "Dana Kovacs".');
+  assert.equal(askedLine(ask, false), 'Acme (@acme) asked them to sign as "Dana Kovacs".');
+  assert.equal(askedLine({ ...ask, by_me: true }, false), 'You asked them to sign as "Dana Kovacs".');
+  assert.equal(askedLine({ ...ask, by_name: null }, true), 'Another party asked you to sign as "Dana Kovacs".');
+});

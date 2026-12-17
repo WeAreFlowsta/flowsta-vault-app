@@ -379,7 +379,7 @@ mod tests {
     fn record(document: &Value, act: format::Act, seed: &[u8; 32], covered: bool, at: u64) -> Value {
         let agreement = format::check(document).unwrap();
         let signer = did(seed);
-        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }

@@ -254,7 +254,7 @@ async fn record(state: &Arc<AppState>, mut kept: Kept, agreement: &format::Agree
 }
 
 fn blank(act: format::Act, me: &str, at: u64, username: Option<String>, promise: &str) -> format::Signed {
-    format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username, stated_name: None, note: None, covered: false, promise: Some(promise.to_string()), handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() }
+    format::Signed { act, party: me.to_string(), signer: me.to_string(), at, username, stated_name: None, note: None, covered: false, promise: Some(promise.to_string()), handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() }
 }
 
 /// "I have done this", with the file that was made when there is one.
