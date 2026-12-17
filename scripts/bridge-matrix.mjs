@@ -33,6 +33,10 @@
  *       withdraw, block, link, save and prove agreements through the real mailbox, and reach the end of
  *       the month's signatures (MATRIX_PHASE=agreement scripts/matrix-devices.sh). It calls the staging
  *       test door eight times, and the door takes 10 calls in 15 minutes: leave 15 minutes between runs.
+ *   node scripts/bridge-matrix.mjs --phase=blocks    # 2.0: agreements as the builder writes them, between two
+ *       throwaway staging identities: every block at once, promises, comments, what is new, a name asked
+ *       for, definitions, signing for a company, an attached file, endings, a change
+ *       (MATRIX_PHASE=blocks scripts/matrix-devices.sh). It calls the staging test door twice.
  *   node scripts/bridge-matrix.mjs --phase=stage     # 2.0: a team whose agreement says what changes later; the
  *       owner changes the agreement twice (the second takes every person's signature), then confirms the step and
  *       both Vaults read the later rules in force (MATRIX_PHASE=stage scripts/matrix-devices.sh).
@@ -9827,6 +9831,935 @@ async function runAgreementLeg() {
   );
 }
 
+// ── Agreement blocks leg (--phase=blocks) ────────────────────────────────
+// Two throwaway staging identities, A and B. The agreements are the ones
+// the builder's own tests write (src-tauri/src/fixtures/builder_combinations.json),
+// with the two of them named, saved as the builder's Next saves a draft.
+async function runBlocksLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b)
+    throw new Error(
+      "--phase=blocks needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  let testKey = process.env.VAULT_MATRIX_TEST_KEY || "";
+  if (!testKey) {
+    try {
+      testKey = fs
+        .readFileSync(
+          `${process.env.HOME}/.config/flowsta/staging-test-key`,
+          "utf8",
+        )
+        .trim();
+    } catch {
+      /* none */
+    }
+  }
+  if (!testKey) {
+    record("the staging test key is on this machine", false);
+    return;
+  }
+  const cases = JSON.parse(
+    fs.readFileSync(
+      new URL(
+        "../src-tauri/src/fixtures/builder_combinations.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  const stamp = Date.now();
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 260);
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-blocks-${randomHash().slice(0, 12)}!`,
+        email: `matrix-blocks-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Blocks ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
+    if (made.status !== 200) return null;
+    record(
+      `conductor ready after ${tag.toUpperCase()}`,
+      await waitConductorReady(port, 180),
+    );
+    return made.data;
+  };
+  const A = await make(a, "a");
+  const B = await make(b, "b");
+  if (!A || !B) return;
+
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, "/dev/agreement", {
+      method: "POST",
+      body,
+    });
+    return {
+      ok: r.status === 200,
+      data: r.data?.data,
+      why: r.data?.description || "",
+    };
+  };
+  const round = (port) => ag(port, { do: "round" });
+  const open = async (port, key) => (await ag(port, { do: "open", key })).data;
+  const detail = async (port, key) => (await open(port, key))?.detail;
+  const rowOf = async (port, key) =>
+    ((await ag(port, { do: "list" })).data || []).find(
+      (row) => row.key === key,
+    );
+  const news = async (port) => (await ag(port, { do: "news" })).data?.count;
+  const until = async (test, secs = 120) => {
+    const t0 = Date.now();
+    for (;;) {
+      await round(a);
+      await round(b);
+      const got = await test();
+      if (got)
+        return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  };
+  const both = async (key, state, secs = 120) =>
+    until(async () => {
+      const [ra, rb] = [await rowOf(a, key), await rowOf(b, key)];
+      return ra?.state === state && rb?.state === state ? true : null;
+    }, secs);
+  const states = async (key) =>
+    `A ${(await rowOf(a, key))?.state} B ${(await rowOf(b, key))?.state}`;
+  // A document the builder wrote, with A as the first person and B as the
+  // second. Blocks that name a third identity are left out.
+  const named = (name, change = (d) => d) => {
+    const found = cases.find((c) => c.name === name);
+    if (!found) throw new Error(`no builder case named "${name}"`);
+    const text = JSON.stringify(found.document)
+      .replaceAll("did:flowsta:ME", A.did)
+      .replaceAll("did:flowsta:DANA", B.did);
+    const doc = JSON.parse(text);
+    doc.blocks = doc.blocks.filter(
+      (block) => !JSON.stringify(block).includes("did:flowsta:HELPER"),
+    );
+    return change(doc) || doc;
+  };
+  // The builder's Next, then "Sign and send" (or the unsigned send).
+  const sendDoc = async (port, document, title, sign = true) => {
+    document.title = title;
+    const saved = await ag(port, { do: "save", document });
+    const draft = saved.data?.key;
+    const before = draft ? await detail(port, draft) : null;
+    const final = draft
+      ? await ag(port, { do: "final", key: draft, sign })
+      : { why: saved.why };
+    return {
+      key: final.data?.key,
+      draft,
+      checked: before?.checked,
+      problems: final.data?.problems,
+      why: saved.why || final.why,
+    };
+  };
+  // Sent by A, signed by B, in force on both.
+  const inForce = async (document, title) => {
+    const sent = await sendDoc(a, document, title);
+    if (!sent.key) return { ok: false, why: `not sent: ${short(sent)}` };
+    const got = await until(async () => rowOf(b, sent.key));
+    if (!got.ok) return { ok: false, key: sent.key, why: "never reached B" };
+    const signed = await ag(b, { do: "act", key: sent.key, act: "sign" });
+    const done = await both(sent.key, "in_force");
+    return {
+      ok: signed.ok && done.ok,
+      key: sent.key,
+      checked: sent.checked,
+      why: `${signed.why} ${done.ok ? "" : await states(sent.key)}`,
+    };
+  };
+
+  // Both on a paid plan for the run: the free plan's two signatures a
+  // month would end it after two agreements.
+  const setPlan = async (who) => {
+    const response = await fetch(`${API}/api/v1/test/plan`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-flowsta-test-key": testKey,
+      },
+      body: JSON.stringify({
+        agent_pub_key: who.agent_pub_key,
+        tier: "premium",
+      }),
+    });
+    return response.status;
+  };
+  const plans = [await setPlan(A), await setPlan(B)];
+  const quota = async (port) => (await ag(port, { do: "quota" })).data;
+  const [qa, qb] = [await quota(a), await quota(b)];
+  record(
+    "the test door puts both on a paid plan for the run",
+    plans.every((s) => s === 200) && qa?.limit > 2 && qb?.limit > 2,
+    `${short(plans)} ${short(qa)} ${short(qb)}`,
+  );
+  if (!(qa?.limit > 2 && qb?.limit > 2)) return;
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "matrix-blocks-"));
+  const fileOf = (name, words) => {
+    const at = path.join(tmp, name);
+    fs.writeFileSync(at, words);
+    return at;
+  };
+
+  // 1. Every block at once, as the builder writes it.
+  const everything = named("everything, reversed", (doc) => {
+    // Starts at once: what is promised can be done in this run.
+    for (const block of doc.blocks)
+      if (block.block === "dates") delete block.from;
+  });
+  const kinds = everything.blocks.map((block) => block.block);
+  const all = await sendDoc(a, everything, "Every block at once");
+  record(
+    "a draft with every block passes the check on the last step, with nothing still to fill in",
+    all.checked?.ok === true &&
+      (all.checked?.problems || []).length === 0 &&
+      (all.checked?.before_sending || []).length === 0,
+    `${short(kinds)} ${short(all.checked?.problems)} ${short(all.checked?.before_sending)}`,
+  );
+  record("A signs and sends it", !!all.key, short(all));
+  if (!all.key) return;
+  const allAtB = await until(async () => rowOf(b, all.key));
+  const [da, db] = [await detail(a, all.key), await detail(b, all.key)];
+  record(
+    "it reaches B as the same agreement: the same fingerprint, and B's check passes",
+    allAtB.ok &&
+      !!da?.row?.hash &&
+      da.row.hash === db?.row?.hash &&
+      db?.checked?.ok === true,
+    `${allAtB.secs} s ${da?.row?.hash} ${db?.row?.hash} ${short(db?.checked?.problems)}`,
+  );
+  const said = (d) => JSON.stringify(d?.checked?.summary ?? null);
+  record(
+    "both are told the AI by name, and the same about which wins if the words and the rules disagree",
+    said(da).includes("Scribe") &&
+      said(db).includes("Scribe") &&
+      da?.document?.if_words_and_rules_disagree === "rules" &&
+      db?.document?.if_words_and_rules_disagree === "rules",
+    `${said(da).length} ${said(db).length} chars; ${da?.document?.if_words_and_rules_disagree} ${db?.document?.if_words_and_rules_disagree}`,
+  );
+  const promiseId = "deliver_the_logo_as_a_vector_file";
+  const waitingPromise = (db?.promises || []).find((p) => p.id === promiseId);
+  record(
+    "before it is in force, what is promised reads as not yet to do",
+    waitingPromise?.state === "not_yet" && waitingPromise?.mine === true,
+    short(waitingPromise),
+  );
+  const earlyDone = await ag(b, {
+    do: "promise-done",
+    key: all.key,
+    promise: promiseId,
+  });
+  record("and B cannot say it is done yet", !earlyDone.ok, earlyDone.why);
+  const allSigned = await ag(b, { do: "act", key: all.key, act: "sign" });
+  const allIn = await both(all.key, "in_force");
+  record(
+    "B signs: in force on both",
+    allSigned.ok && allIn.ok,
+    `${allSigned.why} ${await states(all.key)}`,
+  );
+  if (allIn.ok) {
+    const done = await ag(b, {
+      do: "promise-done",
+      key: all.key,
+      promise: promiseId,
+    });
+    const seenDone = await until(async () => {
+      const p = ((await detail(a, all.key))?.promises || []).find(
+        (x) => x.id === promiseId,
+      );
+      return p?.state === "done" ? p : null;
+    });
+    record(
+      "B says what it promised is done: A's Vault shows it done, by B, and A's to answer",
+      done.ok &&
+        seenDone.ok &&
+        seenDone.got?.for_me === true &&
+        seenDone.got?.done_by === B.did,
+      `${done.why} ${seenDone.secs} s ${short(seenDone.got)}`,
+    );
+    const received = await ag(a, {
+      do: "promise-answer",
+      key: all.key,
+      promise: promiseId,
+    });
+    const seenReceived = await until(async () => {
+      const p = ((await detail(b, all.key))?.promises || []).find(
+        (x) => x.id === promiseId,
+      );
+      return p?.state === "received" ? p : null;
+    });
+    record(
+      "A says it was received: both read it so",
+      received.ok && seenReceived.ok,
+      `${received.why} ${seenReceived.secs} s`,
+    );
+    const reviewed = await ag(a, { do: "act", key: all.key, act: "review" });
+    record(
+      "A marks it as looked at again (the review block)",
+      reviewed.ok,
+      reviewed.why,
+    );
+    const proof = await ag(a, { do: "proof", key: all.key });
+    let proofActs = [];
+    try {
+      const text = proof.data?.text || "";
+      proofActs = [...text.matchAll(/"act"\s*:\s*"([a-z_]+)"/g)].map(
+        (m) => m[1],
+      );
+    } catch {
+      /* reported below */
+    }
+    record(
+      "a proof file is saved from it, with the making and both signatures in it",
+      proof.ok &&
+        proofActs.includes("made") &&
+        proofActs.filter((act) => act === "sign").length === 2,
+      `${proof.why} ${short(proofActs)}`,
+    );
+    // Either may end it, with 14 days' notice.
+    const ending = await ag(a, { do: "act", key: all.key, act: "end" });
+    const seenEnding = await both(all.key, "ending");
+    const endsAt = (await rowOf(b, all.key))?.ends_at;
+    const days = endsAt ? (endsAt - Date.now()) / 86400000 : 0;
+    record(
+      'A ends it with 14 days of notice: both read "ending", until 14 days from now',
+      ending.ok && seenEnding.ok && days > 13.9 && days < 14.1,
+      `${ending.why} ${await states(all.key)} ${days.toFixed(2)} days`,
+    );
+  }
+
+  // 2. Comments, what is new, a name asked for, and two promises.
+  const talk = await sendDoc(
+    a,
+    named("promise: two promises, one each way"),
+    "Two promises",
+  );
+  record(
+    "A sends an agreement with a promise each way",
+    !!talk.key,
+    short(talk),
+  );
+  if (!talk.key) return;
+  const newsB0 = await until(async () =>
+    (await news(b)) >= 1 ? await rowOf(b, talk.key) : null,
+  );
+  record(
+    "B's Vault counts it as new, and its row says it arrived",
+    newsB0.ok && (newsB0.got?.news || []).some((n) => n.kind === "arrived"),
+    `${newsB0.secs} s ${short(newsB0.got?.news)} count ${await news(b)}`,
+  );
+  const beforeLook = await news(b);
+  await open(b, talk.key);
+  const notLooked = await news(b);
+  await ag(b, { do: "seen", key: talk.key });
+  const looked = await news(b);
+  record(
+    "a read by a program leaves it new; B opening it clears it",
+    notLooked === beforeLook && looked === beforeLook - 1,
+    `${beforeLook} ${notLooked} ${looked}`,
+  );
+  const newsA0 = await news(a);
+  const c1 = await ag(b, {
+    do: "comment",
+    key: talk.key,
+    on: 2,
+    text: "Five days is short for feedback.",
+  });
+  const c2 = await ag(b, {
+    do: "comment",
+    key: talk.key,
+    on: 0,
+    text: "Happy with the rest.",
+  });
+  const commentsAtA = await until(async () => {
+    const row = await rowOf(a, talk.key);
+    return (row?.comments || []).length === 2 ? row : null;
+  });
+  const fromB = (commentsAtA.got?.comments || []).filter(
+    (c) => c.by === B.did && !c.by_me,
+  );
+  record(
+    "B comments on clause 2 and on the whole agreement: A sees both, each where it was said, as B's",
+    c1.ok &&
+      c2.ok &&
+      commentsAtA.ok &&
+      fromB.length === 2 &&
+      fromB.some(
+        (c) => c.on === 2 && c.text === "Five days is short for feedback.",
+      ) &&
+      fromB.some((c) => c.on === 0 && c.text === "Happy with the rest."),
+    `${c1.why} ${c2.why} ${commentsAtA.secs} s ${short(commentsAtA.got?.comments)}`,
+  );
+  record(
+    "A's Vault counts the agreement once as new, and its row says B commented",
+    (await news(a)) === newsA0 + 1 &&
+      (commentsAtA.got?.news || []).some(
+        (n) => n.kind === "commented" && n.who === B.did,
+      ),
+    `count ${await news(a)} ${short(commentsAtA.got?.news)}`,
+  );
+  await ag(a, { do: "seen", key: talk.key });
+  const clearedA = (await rowOf(a, talk.key))?.news || [];
+  record(
+    "A opens it: nothing is new anymore",
+    (await news(a)) === newsA0 && clearedA.length === 0,
+    `count ${await news(a)} ${short(clearedA)}`,
+  );
+  const tooFar = await ag(b, {
+    do: "comment",
+    key: talk.key,
+    on: 9,
+    text: "On a clause that is not there.",
+  });
+  record(
+    "a comment on a clause the agreement does not have is refused",
+    !tooFar.ok,
+    tooFar.why,
+  );
+  const answer = await ag(a, {
+    do: "comment",
+    key: talk.key,
+    on: 2,
+    text: "Ten days then, in the next version.",
+  });
+  const answerAtB = await until(async () => {
+    const row = await rowOf(b, talk.key);
+    return (row?.comments || []).length === 3 ? row : null;
+  });
+  record(
+    "A answers under clause 2: B sees three comments, and that A commented",
+    answer.ok &&
+      answerAtB.ok &&
+      (answerAtB.got?.news || []).some(
+        (n) => n.kind === "commented" && n.who === A.did,
+      ),
+    `${answer.why} ${answerAtB.secs} s ${short(answerAtB.got?.news)}`,
+  );
+  // A asks B to sign with a certain name.
+  const asked = await ag(a, {
+    do: "ask_name",
+    key: talk.key,
+    whom: B.did,
+    name: "Dana Whitfield",
+  });
+  const askAtB = await until(async () => {
+    const me = ((await rowOf(b, talk.key))?.parties || []).find((p) => p.is_me);
+    return (me?.asked || []).length ? await rowOf(b, talk.key) : null;
+  });
+  const meAtB = (askAtB.got?.parties || []).find((p) => p.is_me);
+  record(
+    "A asks B to sign as a certain name: B's Vault shows the ask on B's line and says so in what is new",
+    asked.ok &&
+      askAtB.ok &&
+      meAtB?.asked?.[0]?.name === "Dana Whitfield" &&
+      meAtB?.asked?.[0]?.by === A.did &&
+      (askAtB.got?.news || []).some((n) => n.kind === "asked_name"),
+    `${asked.why} ${askAtB.secs} s ${short(meAtB?.asked)} ${short(askAtB.got?.news)}`,
+  );
+  const talkSigned = await ag(b, {
+    do: "act",
+    key: talk.key,
+    act: "sign",
+    stated_name: "D. Whitfield",
+  });
+  const talkIn = await both(talk.key, "in_force");
+  const lineOfB = async (port) =>
+    ((await rowOf(port, talk.key))?.parties || []).find((p) => p.who === B.did);
+  const [bAtA, bAtB] = [await lineOfB(a), await lineOfB(b)];
+  record(
+    "B signs with another name: in force, and both show the name B signed with",
+    talkSigned.ok &&
+      talkIn.ok &&
+      bAtA?.signed_as === "D. Whitfield" &&
+      bAtB?.signed_as === "D. Whitfield",
+    `${talkSigned.why} ${await states(talk.key)} ${short(bAtA?.signed_as)} ${short(bAtB?.signed_as)}`,
+  );
+  const rowA = await rowOf(a, talk.key);
+  record(
+    "A's row says B signed and that it is in force",
+    (rowA?.news || []).some((n) => n.kind === "signed" && n.who === B.did) &&
+      (rowA?.news || []).some((n) => n.kind === "in_force"),
+    short(rowA?.news),
+  );
+  const askLate = await ag(a, {
+    do: "ask_name",
+    key: talk.key,
+    whom: B.did,
+    name: "Someone Else",
+  });
+  record("A can no longer ask for a name", !askLate.ok, askLate.why);
+  const late = await ag(b, {
+    do: "comment",
+    key: talk.key,
+    on: 0,
+    text: "After signing.",
+  });
+  const [ca, cb] = [await rowOf(a, talk.key), await rowOf(b, talk.key)];
+  record(
+    "once both signed nobody can comment, and the three comments still read on both",
+    !late.ok &&
+      ca?.can_comment === false &&
+      cb?.can_comment === false &&
+      (ca?.comments || []).length === 3 &&
+      (cb?.comments || []).length === 3,
+    `${late.why} ${ca?.can_comment} ${cb?.can_comment} ${(ca?.comments || []).length} ${(cb?.comments || []).length}`,
+  );
+  const talkProof = await ag(b, { do: "proof", key: talk.key });
+  const talkText = talkProof.data?.text || "";
+  record(
+    "the proof file carries no comment and no ask for a name",
+    talkProof.ok &&
+      talkText.length > 0 &&
+      !talkText.includes("Five days is short") &&
+      !/"act"\s*:\s*"(comment|ask_name)"/.test(talkText) &&
+      !talkText.includes("Dana Whitfield"),
+    `${talkProof.why} ${talkText.length} chars`,
+  );
+  const talkPromises = (await detail(b, talk.key))?.promises || [];
+  const ofB = talkPromises.find((p) => p.mine)?.id;
+  const ofA = talkPromises.find((p) => p.for_me)?.id;
+  record(
+    "the two promises read on B's Vault as one of B's and one made to B",
+    talkPromises.length === 2 && !!ofB && !!ofA && ofA !== ofB,
+    short(
+      talkPromises.map((p) => ({ id: p.id, mine: p.mine, for_me: p.for_me })),
+    ),
+  );
+  if (talkIn.ok && ofA && ofB) {
+    // B's promise, with a file handed over; A finds something wrong.
+    const report = fileOf("report.txt", `The report of ${stamp}.\n`);
+    const other = fileOf("other.txt", `Another file of ${stamp}.\n`);
+    const doneB = await ag(b, {
+      do: "promise-done",
+      key: talk.key,
+      promise: ofB,
+      file: report,
+    });
+    const doneAtA = await until(async () => {
+      const p = ((await detail(a, talk.key))?.promises || []).find(
+        (x) => x.id === ofB,
+      );
+      return p?.state === "done" ? p : null;
+    });
+    record(
+      "B says the report is sent, naming the file: A's Vault shows it done with the file's name",
+      doneB.ok && doneAtA.ok && doneAtA.got?.handed?.name === "report.txt",
+      `${doneB.why} ${doneAtA.secs} s ${short(doneAtA.got?.handed)}`,
+    );
+    const same = await ag(a, {
+      do: "promise-check-file",
+      key: talk.key,
+      promise: ofB,
+      path: report,
+    });
+    const differs = await ag(a, {
+      do: "promise-check-file",
+      key: talk.key,
+      promise: ofB,
+      path: other,
+    });
+    record(
+      '"Check my copy": the very file is the same, another file is not',
+      same.data?.same === true && differs.data?.same === false,
+      `${same.why} ${short(same.data)} ${differs.why} ${short(differs.data)}`,
+    );
+    const wrong = await ag(a, {
+      do: "promise-answer",
+      key: talk.key,
+      promise: ofB,
+      problem: "Page 2 is missing.",
+    });
+    const wrongAtB = await until(async () => {
+      const p = ((await detail(b, talk.key))?.promises || []).find(
+        (x) => x.id === ofB,
+      );
+      return p?.state === "problem" ? p : null;
+    });
+    record(
+      "A says something is wrong with it: B reads that, in A's words",
+      wrong.ok &&
+        wrongAtB.ok &&
+        JSON.stringify(wrongAtB.got?.answers || []).includes(
+          "Page 2 is missing.",
+        ),
+      `${wrong.why} ${wrongAtB.secs} s ${short(wrongAtB.got?.answers)}`,
+    );
+    const notMine = await ag(b, {
+      do: "promise-done",
+      key: talk.key,
+      promise: ofA,
+    });
+    record("B cannot say A's promise is done", !notMine.ok, notMine.why);
+    const doneA = await ag(a, {
+      do: "promise-done",
+      key: talk.key,
+      promise: ofA,
+    });
+    const gotIt = await until(async () => {
+      const p = ((await detail(b, talk.key))?.promises || []).find(
+        (x) => x.id === ofA,
+      );
+      return p?.state === "done" ? p : null;
+    });
+    const thanks = gotIt.ok
+      ? await ag(b, {
+          do: "promise-answer",
+          key: talk.key,
+          promise: ofA,
+        })
+      : { ok: false, why: "never arrived" };
+    const closed = await until(async () => {
+      const p = ((await detail(a, talk.key))?.promises || []).find(
+        (x) => x.id === ofA,
+      );
+      return p?.state === "received" ? p : null;
+    });
+    record(
+      "the promise the other way: A says done, B says received, A reads it",
+      doneA.ok && thanks.ok && closed.ok,
+      `${doneA.why} ${thanks.why} ${closed.secs} s`,
+    );
+  }
+
+  // 3. Definitions, bold, a list, references and a table; a person who
+  //    signs for a company; a decline and a withdrawal.
+  const defs = named(
+    "a list of definitions and a clause that uses them",
+    (doc) => {
+      const roles = doc.blocks.find((block) => block.block === "parties").roles;
+      roles.second_party = [
+        { person: B.did, for: "Acme Pty Ltd", as: "Director" },
+      ];
+    },
+  );
+  const sentDefs = await sendDoc(a, defs, "Definitions and a company");
+  const defsAtB = sentDefs.key
+    ? await until(async () => rowOf(b, sentDefs.key))
+    : { ok: false };
+  const [fa, fb] = sentDefs.key
+    ? [await detail(a, sentDefs.key), await detail(b, sentDefs.key)]
+    : [null, null];
+  const termsOf = (d) =>
+    (d?.checked?.summary?.terms || [])
+      .map((t) => `${t.term}@${t.defined_at}`)
+      .sort();
+  record(
+    "a Definitions block: both Vaults list the same two defined terms and where each is defined",
+    !!sentDefs.key &&
+      defsAtB.ok &&
+      sentDefs.checked?.ok === true &&
+      termsOf(fa).length === 2 &&
+      short(termsOf(fa)) === short(termsOf(fb)) &&
+      termsOf(fa).some((t) => t.startsWith("Fee@")) &&
+      termsOf(fa).some((t) => t.startsWith("Services@")),
+    `${short(sentDefs)} ${short(termsOf(fa))} ${short(termsOf(fb))}`,
+  );
+  record(
+    'both read a clause headed "Definitions" with each meaning in it',
+    [fa, fb].every(
+      (d) =>
+        JSON.stringify(d?.checked?.summary ?? null).includes("Definitions") &&
+        JSON.stringify(d?.checked?.summary ?? null).includes(
+          "the amount the client pays the designer",
+        ),
+    ),
+    `${JSON.stringify(fb?.checked?.summary?.in_order ?? null).slice(0, 200)}`,
+  );
+  const forOf = (row) =>
+    (row?.parties || []).find((p) => p.who === B.did)?.signs_for?.[0];
+  const [sa, sb] = [forOf(fa?.row), forOf(fb?.row)];
+  record(
+    "B is named as signing for a company, and as what: both show it on B's line before anyone signs",
+    sa?.for === "Acme Pty Ltd" &&
+      sa?.as === "Director" &&
+      sb?.for === "Acme Pty Ltd" &&
+      sb?.as === "Director",
+    `${short(sa)} ${short(sb)}`,
+  );
+  const declined = defsAtB.ok
+    ? await ag(b, {
+        do: "act",
+        key: sentDefs.key,
+        act: "decline",
+        note: "Not for a company.",
+      })
+    : { ok: false };
+  const declinedBoth = defsAtB.ok
+    ? await both(sentDefs.key, "declined")
+    : { ok: false };
+  const newsDeclined = (await rowOf(a, sentDefs.key))?.news || [];
+  record(
+    "B declines: both read it declined, and A's row says B declined",
+    declined.ok &&
+      declinedBoth.ok &&
+      newsDeclined.some((n) => n.kind === "declined" && n.who === B.did),
+    `${declined.why} ${sentDefs.key ? await states(sentDefs.key) : ""} ${short(newsDeclined)}`,
+  );
+  const rich = await sendDoc(
+    a,
+    named("bold, a list, references, a table and defined terms"),
+    "Bold, a list and a table",
+  );
+  const richAtB = rich.key
+    ? await until(async () => rowOf(b, rich.key))
+    : { ok: false };
+  const [ra, rb] = rich.key
+    ? [await detail(a, rich.key), await detail(b, rich.key)]
+    : [null, null];
+  const order = (d) => JSON.stringify(d?.document ?? null);
+  record(
+    "bold, a three-deep list, references and a table: it passes the check, and both read the same fingerprint, terms and table",
+    !!rich.key &&
+      richAtB.ok &&
+      rich.checked?.ok === true &&
+      ra?.row?.hash === rb?.row?.hash &&
+      short(termsOf(ra)) === short(termsOf(rb)) &&
+      termsOf(ra).length > 0 &&
+      order(ra).includes("Day Rate") &&
+      order(rb).includes("Day Rate"),
+    `${short(rich)} ${short(termsOf(rb))} ${order(rb).length} chars`,
+  );
+  const withdrawn = rich.key
+    ? await ag(a, { do: "act", key: rich.key, act: "withdraw" })
+    : { ok: false };
+  const withdrawnBoth = rich.key
+    ? await both(rich.key, "withdrawn")
+    : { ok: false };
+  const newsWithdrawn = rich.key ? (await rowOf(b, rich.key))?.news || [] : [];
+  record(
+    "A withdraws it: both read it withdrawn, and B's row says so",
+    withdrawn.ok &&
+      withdrawnBoth.ok &&
+      newsWithdrawn.some((n) => n.kind === "withdrawn"),
+    `${withdrawn.why} ${rich.key ? await states(rich.key) : ""} ${short(newsWithdrawn)}`,
+  );
+
+  // 4. An attached file, and an ending only one side may make.
+  const oneSide = named("ending: one side, no notice");
+  const draftKey = (
+    await ag(a, {
+      do: "save",
+      document: { ...oneSide, title: "A file and one side's ending" },
+    })
+  ).data?.key;
+  const brief = fileOf("brief.txt", `The brief of ${stamp}.\n`);
+  const notBrief = fileOf(
+    "brief-edited.txt",
+    `The brief of ${stamp}, edited.\n`,
+  );
+  const attached = await ag(a, { do: "attach", key: draftKey, path: brief });
+  record(
+    "A attaches a file to the draft: the Vault hands back its name and fingerprint",
+    attached.ok &&
+      attached.data?.name === "brief.txt" &&
+      /^[0-9a-f]{64}$/.test(attached.data?.sha256 || ""),
+    `${attached.why} ${short(attached.data)}`,
+  );
+  oneSide.attachments = [
+    { name: attached.data?.name, sha256: attached.data?.sha256 },
+  ];
+  oneSide.title = "A file and one side's ending";
+  // A file is part of the words: the builder asks which wins.
+  oneSide.if_words_and_rules_disagree = "rules";
+  const resaved = await ag(a, { do: "save", key: draftKey, document: oneSide });
+  const sentFile = await ag(a, { do: "final", key: draftKey, sign: true });
+  const fileKey = sentFile.data?.key;
+  record(
+    "A signs and sends it without a second check of its own copy",
+    resaved.ok && !!fileKey,
+    `${resaved.why} ${sentFile.why} ${short(sentFile.data?.problems)}`,
+  );
+  if (fileKey) {
+    const fileAtB = await until(async () => rowOf(b, fileKey));
+    const early = await ag(b, { do: "act", key: fileKey, act: "sign" });
+    record(
+      "B cannot sign before checking a copy of the file, and is told which file",
+      fileAtB.ok && !early.ok && /brief\.txt/.test(early.why),
+      `${fileAtB.secs} s ${early.why}`,
+    );
+    const wrongCopy = await ag(b, {
+      do: "check_attachment",
+      key: fileKey,
+      name: "brief.txt",
+      path: notBrief,
+    });
+    const stillNo = await ag(b, { do: "act", key: fileKey, act: "sign" });
+    record(
+      "a different file is told apart and does not count",
+      wrongCopy.data?.same === false && !stillNo.ok,
+      `${wrongCopy.why} ${short(wrongCopy.data)} ${stillNo.why}`,
+    );
+    const rightCopy = await ag(b, {
+      do: "check_attachment",
+      key: fileKey,
+      name: "brief.txt",
+      path: brief,
+    });
+    const nowSigns = await ag(b, { do: "act", key: fileKey, act: "sign" });
+    const fileIn = await both(fileKey, "in_force");
+    record(
+      "the very file counts: B signs and it is in force on both",
+      rightCopy.data?.same === true && nowSigns.ok && fileIn.ok,
+      `${rightCopy.why} ${short(rightCopy.data)} ${nowSigns.why} ${await states(fileKey)}`,
+    );
+    if (fileIn.ok) {
+      // Only the first party may end it.
+      const recordsAtA = (await open(a, fileKey))?.kept?.records ?? 0;
+      const notTheirs = await ag(b, { do: "act", key: fileKey, act: "end" });
+      // Give B's record, if one was written, time to reach A.
+      await until(
+        async () =>
+          ((await open(a, fileKey))?.kept?.records ?? 0) > recordsAtA
+            ? true
+            : null,
+        45,
+      );
+      const [sa1, sb1] = [
+        (await rowOf(a, fileKey))?.state,
+        (await rowOf(b, fileKey))?.state,
+      ];
+      record(
+        "the other side's ending does not end it: still in force on both",
+        sa1 === "in_force" && sb1 === "in_force",
+        `ok=${notTheirs.ok} ${notTheirs.why} A ${sa1} B ${sb1}`,
+      );
+      const theirs = await ag(a, { do: "act", key: fileKey, act: "end" });
+      const ended = await both(fileKey, "ended");
+      const newsEnded = (await rowOf(b, fileKey))?.news || [];
+      record(
+        "the side named ends it, with no notice: ended on both, and B's row says A ended it",
+        theirs.ok &&
+          ended.ok &&
+          newsEnded.some((n) => n.kind === "ended" && n.who === A.did),
+        `${theirs.why} ${await states(fileKey)} ${short(newsEnded)}`,
+      );
+    }
+  }
+
+  // 5. An ending both must sign, with 30 days' notice.
+  const mutual = await inForce(
+    named("ending: both must sign"),
+    "Both must sign the ending",
+  );
+  record(
+    "an agreement whose ending both must sign comes into force",
+    mutual.ok,
+    mutual.why,
+  );
+  if (mutual.ok) {
+    const recordsAtB = (await open(b, mutual.key))?.kept?.records ?? 0;
+    const one = await ag(a, { do: "act", key: mutual.key, act: "end" });
+    const reached = await until(
+      async () =>
+        ((await open(b, mutual.key))?.kept?.records ?? 0) > recordsAtB
+          ? true
+          : null,
+      90,
+    );
+    const [s1, s2] = [
+      (await rowOf(a, mutual.key))?.state,
+      (await rowOf(b, mutual.key))?.state,
+    ];
+    record(
+      "one signature on the ending does not end it: in force on both once it has reached the other",
+      one.ok && reached.ok && s1 === "in_force" && s2 === "in_force",
+      `${one.why} reached ${reached.ok} A ${s1} B ${s2}`,
+    );
+    const two = await ag(b, { do: "act", key: mutual.key, act: "end" });
+    const endingBoth = await both(mutual.key, "ending");
+    const endsAt = (await rowOf(a, mutual.key))?.ends_at;
+    const days = endsAt ? (endsAt - Date.now()) / 86400000 : 0;
+    record(
+      'the second does: both read "ending", until 30 days from now',
+      two.ok && endingBoth.ok && days > 29.9 && days < 30.1,
+      `${two.why} ${await states(mutual.key)} ${days.toFixed(2)} days`,
+    );
+  }
+
+  // 6. A change, marked where it changed.
+  const base = await inForce(named("words: two parts"), "Words in two parts");
+  record(
+    "an agreement of two parts of words comes into force",
+    base.ok,
+    base.why,
+  );
+  if (base.ok) {
+    const suggestion = await ag(b, { do: "suggest", key: base.key });
+    const draft = suggestion.data?.key
+      ? await detail(b, suggestion.data.key)
+      : null;
+    const document = draft?.document
+      ? JSON.parse(JSON.stringify(draft.document))
+      : null;
+    const clause = document?.blocks?.find((block) => block.block === "clause");
+    const was = clause?.text;
+    if (clause)
+      clause.text = `${clause.text}\n\nAdded by the second party in the new version.`;
+    const saved = document
+      ? await ag(b, { do: "save", key: suggestion.data.key, document })
+      : { ok: false, why: "no draft" };
+    const sentNext = saved.ok
+      ? await ag(b, { do: "final", key: suggestion.data.key, sign: true })
+      : { why: saved.why };
+    const next = sentNext.data?.key;
+    const nextAtA = next
+      ? await until(async () =>
+          (await detail(a, next))?.row?.waiting_for_me ? true : null,
+        )
+      : { ok: false };
+    const shown = next ? await detail(a, next) : null;
+    record(
+      "B suggests a change to the words: A has the new version to sign, with the version before it to show what changed",
+      !!next &&
+        nextAtA.ok &&
+        !!shown?.before &&
+        shown?.before_in_order != null &&
+        JSON.stringify(shown?.document).includes("Added by the second party") &&
+        !JSON.stringify(shown?.before).includes("Added by the second party") &&
+        !!was,
+      `${suggestion.why} ${saved.why} ${sentNext.why} ${short(sentNext.data?.problems)} before=${!!shown?.before}`,
+    );
+    const accept = next
+      ? await ag(a, { do: "act", key: next, act: "sign" })
+      : { ok: false };
+    const replaced = next
+      ? await until(async () => {
+          const [x, y] = [
+            (await detail(a, base.key))?.row,
+            (await detail(b, base.key))?.row,
+          ];
+          return x?.state === "replaced" &&
+            y?.state === "replaced" &&
+            (await rowOf(b, next))?.state === "in_force"
+            ? true
+            : null;
+        })
+      : { ok: false };
+    record(
+      'A signs it: the new version is in force and the first reads "replaced" on both',
+      accept.ok && replaced.ok,
+      `${accept.why} ${replaced.secs} s`,
+    );
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
 // ── Signing v1.7 with two devices (--phase=v17-devices) ──────────────────
 // One identity on two devices that move to signing v1.7 at different
 // times. Both instances start with VAULT_TEST_HOLD_V17=1 (debug builds
@@ -11647,6 +12580,18 @@ async function hardeningLeg() {
     const passedV = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedV}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "blocks") {
+    await askForRateLimitExemption();
+    await runBlocksLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
     );
     if (failures)
       for (const r of results.filter((x) => !x.ok))

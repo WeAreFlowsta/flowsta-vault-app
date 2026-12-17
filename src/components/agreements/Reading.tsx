@@ -228,12 +228,12 @@ export const Reading = component$<{
   // The clauses with what changed from the version before marked in them:
   // worked out once for an agreement, not each time the screen is drawn.
   const marked = useComputed$(() => {
+    // Read once more as this screen is left: the agreement is gone by
+    // then, and a fault here kept the screen from being left at all.
+    const held = detail as Detail | null;
     const sections =
-      detail.before_in_order && detail.checked.summary?.in_order
-        ? changesInPlace(
-            detail.before_in_order,
-            detail.checked.summary.in_order,
-          )
+      held?.before_in_order && held.checked?.summary?.in_order
+        ? changesInPlace(held.before_in_order, held.checked.summary.in_order)
         : null;
     return { sections, any: sections ? anyChange(sections) : false };
   });

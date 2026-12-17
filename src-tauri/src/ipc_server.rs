@@ -6387,7 +6387,19 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
             Ok(key) => json!({ "key": key }),
             Err(problems) => json!({ "problems": problems }),
         })),
-        "act" => out(agreements::agreement_act(text("key"), text("act"), None, maybe("note"), held()).await.map(|row| to(&row))),
+        "act" => out(agreements::agreement_act(text("key"), text("act"), maybe("stated_name"), maybe("note"), held()).await.map(|row| to(&row))),
+        // The builder's Next: a draft as the page writes it.
+        "save" => out(agreements::agreement_save_draft(maybe("key"), body.get("document").cloned().unwrap_or_default(), held()).await.map(|key| json!({ "key": key }))),
+        "comment" => out(agreements::agreement_comment(text("key"), body.get("on").and_then(|v| v.as_u64()).unwrap_or(0) as u32, text("text"), held()).await.map(|row| to(&row))),
+        "ask_name" => out(agreements::agreement_ask_name(text("key"), text("whom"), text("name"), held()).await.map(|row| to(&row))),
+        "news" => out(agreements::agreements_news_count(held()).await.map(|count| json!({ "count": count }))),
+        // Opened by a person looking at it: what is new on it is taken as seen.
+        "seen" => out(agreements::open_detail(text("key"), held(), Some(state.app_handle.clone())).await.map(|detail| to(&detail))),
+        "attach" => out(agreements::agreement_attach(text("key"), text("path"), held()).await.map(|attached| to(&attached))),
+        "check_attachment" => out(agreements::agreement_check_attachment(text("key"), text("name"), text("path"), held()).await.map(|check| to(&check))),
+        "promise-done" => out(crate::promises::agreement_promise_done(text("key"), text("promise"), maybe("file"), held()).await.map(|list| to(&list))),
+        "promise-answer" => out(crate::promises::agreement_promise_answer(text("key"), text("promise"), maybe("problem"), held()).await.map(|list| to(&list))),
+        "promise-check-file" => out(crate::promises::agreement_promise_check_file(text("key"), text("promise"), text("path"), held()).await.map(|check| to(&check))),
         "suggest" => out(agreements::agreement_suggest_change(text("key"), held()).await.map(|key| json!({ "key": key }))),
         "list" => out(agreements::agreements_list(held()).await.map(|rows| to(&rows))),
         "open" => {
