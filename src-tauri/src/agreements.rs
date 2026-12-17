@@ -149,6 +149,9 @@ pub struct PartyRow {
     /// For a person: "@username", from this Vault's own lookup of them, or
     /// else the name their own signed record gives. `None` when neither.
     pub name: Option<String>,
+    /// The name they stated when they made or signed it, from their own
+    /// checked record. `None` until then, and when they stated none.
+    pub signed_as: Option<String>,
     /// "waiting", "signed", "declined" or "held_open".
     pub state: &'static str,
     pub is_me: bool,
@@ -459,6 +462,12 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
                 is_me: kind == "person" && me == Some(who.as_str()),
                 delivery: delivery.iter().find(|(to, _)| *to == who).map(|(_, state)| *state),
                 name: if kind == "person" { records.iter().filter(|c| c.signed.signer == who).find_map(|c| c.signed.username.as_ref()).map(|name| format!("@{name}")) } else { None },
+                signed_as: if kind == "person" {
+                    // The name they stated in their own record when they made or signed it: theirs, and fixed with their signature.
+                    records.iter().filter(|c| c.signed.signer == who && matches!(c.signed.act, format::Act::Sign | format::Act::Made)).find_map(|c| c.signed.stated_name.clone())
+                } else {
+                    None
+                },
                 who,
                 state: match state {
                     format::PartyState::Waiting => "waiting",
@@ -983,7 +992,14 @@ pub async fn agreement_suggest_change(key: String, state: State<'_, Arc<AppState
 /// record gives: the lookup was this Vault's own, the record's is a claim.
 pub(crate) fn name_parties(rows: &mut [Row], found: &std::collections::HashMap<String, String>) {
     for party in rows.iter_mut().flat_map(|row| row.parties.iter_mut()).filter(|party| party.kind == "person") {
-        if let Some(name) = found.get(&party.who) {
+        // The name a person signed with is theirs and fixed: it comes
+        // before anything this Vault has looked up since.
+        if let Some(signed) = party.signed_as.clone() {
+            party.name = Some(match party.name.as_deref() {
+                Some(username) if username.starts_with('@') => format!("{signed} ({username})"),
+                _ => signed,
+            });
+        } else if let Some(name) = found.get(&party.who) {
             party.name = Some(name.clone());
         }
     }
@@ -1049,6 +1065,8 @@ pub struct Detail {
     /// The maker as the page names them: the username they gave when they
     /// made it, or the short form of their identity.
     pub maker_name: Option<String>,
+    /// The name this identity shows: what "your name as you state it" starts as.
+    pub my_name: Option<String>,
     /// The attached files this person has checked a copy of, by SHA-256.
     pub seen: Vec<String>,
     /// Where its review stands, when it asks for one and is in force.
@@ -1202,7 +1220,16 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
     }
     let review = review_out(&kept, me.as_deref(), now);
     let promises = crate::promises::shown(&state, &kept, me.as_deref(), now).await;
-    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now, &people_labels(&state)), _ => check_text_named(&text, &people_labels(&state)) }, seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
+    // The summary names each person as the parties card does: by the name
+    // they signed with once they have, by what this Vault knows until then.
+    let mut names = people_labels(&state);
+    for party in this.parties.iter().filter(|party| party.signed_as.is_some()) {
+        if let Some(name) = &party.name {
+            names.insert(party.who.clone(), name.clone());
+        }
+    }
+    let my_name = state.vault_config.lock().unwrap().as_ref().and_then(|c| crate::delivery::clean_shown(c.display_name.as_deref()?));
+    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now, &names), _ => check_text_named(&text, &names) }, my_name, seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
 }
 
 /// One signed record this identity made on an agreement, as the Signatures
@@ -1692,6 +1719,28 @@ mod tests {
         forged["at"] = json!(NOW - 400);
         let with_forged = row(&kept(vec![sign(&ME, format::Act::Sign, NOW - 1000), forged]), 5, Some(&me), NOW);
         assert_eq!(with_forged.state, "partly_signed");
+    }
+
+    #[test]
+    fn the_name_a_party_signed_with_comes_before_anything_looked_up_since() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        let hash = format::check(&document()).unwrap().hash;
+        let signed = {
+            let mut signed = format::Signed { act: format::Act::Sign, party: dana.clone(), signer: dana.clone(), at: NOW - 500, username: Some("dana".into()), stated_name: Some("Dana Reyes".into()), note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
+            signed.signature = SigningKey::from_bytes(&DANA).sign(signed.statement(&hash).as_bytes()).to_bytes().to_vec();
+            signed.to_value()
+        };
+        let party = |row: &Row| row.parties.iter().find(|p| p.who == dana).cloned().unwrap();
+        // Not signed yet: no signed name, and the looked-up name is shown.
+        let looked_up = crate::delivery::label_map(&[(dana.clone(), "dana".to_string())].into_iter().collect(), &[(dana.clone(), "Dana the Great".to_string())].into_iter().collect());
+        let mut waiting = vec![row(&kept(vec![]), 5, Some(&me), NOW)];
+        name_parties(&mut waiting, &looked_up);
+        assert_eq!((party(&waiting[0]).signed_as, party(&waiting[0]).name.as_deref()), (None, Some("Dana the Great (@dana)")));
+        // Signed: the name in her own record, whatever she shows herself as now.
+        let mut rows = vec![row(&kept(vec![signed]), 5, Some(&me), NOW)];
+        name_parties(&mut rows, &looked_up);
+        assert_eq!(party(&rows[0]).signed_as.as_deref(), Some("Dana Reyes"));
+        assert_eq!(party(&rows[0]).name.as_deref(), Some("Dana Reyes (@dana)"));
     }
 
     #[test]

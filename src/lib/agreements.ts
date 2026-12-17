@@ -11,6 +11,8 @@ export interface PartyRow {
   who: string;
   /** "@username" for a person, when this Vault found one or their record gives one. */
   name: string | null;
+  /** The name they stated when they made or signed it; null until then. */
+  signed_as?: string | null;
   state: "waiting" | "signed" | "declined" | "held_open";
   is_me: boolean;
   /** For another person, once there is something of mine to deliver to them. */
@@ -133,6 +135,8 @@ export interface Detail {
   cost: Cost | null;
   /** The maker: the username they gave, or their short identity. */
   maker_name: string | null;
+  /** The name this identity shows: what "your name as you state it" starts as. */
+  my_name?: string | null;
   /** The attached files I have checked a copy of, by SHA-256. */
   seen: string[];
   /** The document a draft's words were pulled in from. */

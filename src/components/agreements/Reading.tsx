@@ -69,7 +69,8 @@ export const Reading = component$<{
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
   const missing = useSignal<Problem[]>([]);
-  const statedName = useSignal("");
+  // Starts as the name this person shows; theirs to change before signing.
+  const statedName = useSignal(detail.my_name ?? "");
   const otherWays = useSignal(false);
   // The last step of making one: what few people need, shown when asked for.
   const moreSending = useSignal(false);
@@ -564,6 +565,19 @@ export const Reading = component$<{
                           {short(p.who)}
                         </span>
                       )}
+                      {p.kind === "person" &&
+                        row.state !== "draft" &&
+                        p.name &&
+                        !p.is_me && (
+                          <span
+                            class="text-[13px] text-fg-2"
+                            data-testid="agreement-party-name-from"
+                          >
+                            {p.signed_as
+                              ? "The name they signed with."
+                              : "The name they show now. They choose the name they sign with."}
+                          </span>
+                        )}
                     </div>
                     <StateMark mark={PARTY_MARK[p.state]}>
                       {PARTY_STATE[p.state]}
@@ -982,7 +996,7 @@ export const Reading = component$<{
                   >
                     {checked.ok && !heldOpen && !out && (
                       <Field
-                        label="Your name as you state it (optional)"
+                        label="Your name as you sign it"
                         value={statedName.value}
                         onInput$={(v) => (statedName.value = v)}
                         autocomplete="name"
@@ -1028,7 +1042,7 @@ export const Reading = component$<{
         {open && me?.state === "waiting" && (
           <Card data-testid="agreement-sign-actions">
             <Field
-              label="Your name as you state it (optional)"
+              label="Your name as you sign it"
               value={statedName.value}
               onInput$={(v) => (statedName.value = v)}
               autocomplete="name"
