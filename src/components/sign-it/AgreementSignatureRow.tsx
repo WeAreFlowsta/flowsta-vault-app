@@ -11,7 +11,7 @@ import {
 /**
  * One agreement in the Signatures lists: a single row however many records
  * the person signed on it. The newest record is shown; the earlier ones
- * open under it. "Open" goes to the agreement itself.
+ * open under it. "Open agreement" goes to the agreement itself.
  */
 
 const date = (ms: number) =>
@@ -50,7 +50,7 @@ export const AgreementSignatureRow = component$<Props>(
       >
         <div class="flex items-center gap-3 min-w-0">
           <img
-            src="/sign-it/thumbnails/document.svg"
+            src="/sign-it/thumbnails/agreement.svg"
             alt=""
             width={compact ? 40 : 48}
             height={compact ? 40 : 48}
@@ -82,8 +82,12 @@ export const AgreementSignatureRow = component$<Props>(
               </span>
             </div>
           </div>
-          <PillButton accent="sky" onClick$={open}>
-            Open
+          <PillButton
+            accent="sky"
+            onClick$={open}
+            data-testid="signature-open-agreement"
+          >
+            Open agreement
           </PillButton>
         </div>
         {earlier.length > 0 && (
