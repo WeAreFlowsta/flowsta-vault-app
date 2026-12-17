@@ -705,7 +705,14 @@ pub(crate) fn check_text_named(text: &str, names: &std::collections::HashMap<Str
 /// until when it can be signed are filled in at sending, so they are not
 /// said to be missing; anything else it lacks before it can be sent is.
 pub(crate) fn check_draft_text(text: &str, maker: &str, now: u64, names: &std::collections::HashMap<String, String>) -> CheckedText {
-    let mut checked = check_text_named(text, names);
+    // "I pay for everyone" is the maker's to offer, so the format asks who
+    // the maker is. In a draft that is this identity, written in at sending:
+    // it is read so here too, never said to be missing.
+    let as_mine = serde_json::from_str::<Value>(text).ok().filter(|draft| draft.get("cover").is_some() && draft.get("made_by").is_none()).and_then(|mut draft| {
+        draft.as_object_mut()?.insert("made_by".into(), json!(maker));
+        serde_json::to_string(&draft).ok()
+    });
+    let mut checked = check_text_named(as_mine.as_deref().unwrap_or(text), names);
     if checked.ok {
         if let Ok(draft) = serde_json::from_str::<Value>(text) {
             checked.before_sending = final_document(&draft, maker, now).err().map(|lacks| problems_out(&lacks)).unwrap_or_default();
@@ -2315,6 +2322,21 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_whose_maker_pays_for_everyone_passes_the_check_before_it_is_sent() {
+        let mut draft = document();
+        for key in ["made_by", "made_at", "open_until"] {
+            draft.as_object_mut().unwrap().remove(key);
+        }
+        draft["cover"] = json!({ "when": "always", "up_to": 1 });
+        let text = serde_json::to_string(&draft).unwrap();
+        // Read as a file it lacks its maker; as my draft it does not.
+        assert!(!check_text(&text).ok);
+        let checked = check_draft_text(&text, &did(&ME), NOW, &Default::default());
+        assert!(checked.ok, "{:?}", checked.problems.iter().map(|p| p.says.clone()).collect::<Vec<_>>());
+        assert!(checked.summary.is_some());
+    }
+
+    #[test]
     fn what_another_person_did_is_news_and_my_own_doing_is_not() {
         use crate::news::{of_delivery, News};
         let (me, dana) = (did(&ME), did(&DANA));
@@ -2703,7 +2725,7 @@ mod tests {
         let summary = checked.summary.unwrap();
         assert!(summary["enforced"].as_array().unwrap().iter().any(|line| line == "It is in force once all 2 parties have signed."));
         assert_eq!(summary["written"][0]["text"], "Dana delivers the site design in three stages.");
-        assert!(summary["public"].as_str().unwrap().starts_with("Private, with public proof of the date."));
+        assert!(summary["public"].as_str().unwrap().starts_with("Private agreement, with public signature."));
     }
 
     fn sign_on(document: &Value, seed: &[u8; 32], act: format::Act, at: u64) -> Value {
