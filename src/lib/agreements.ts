@@ -165,7 +165,34 @@ export function referredLine(r: Referred): string {
 }
 
 /** One block as a numbered clause; the number is its place, never typed. */
+/** How a piece of a newer version differs from the version before it. */
+export type Change = "added" | "removed";
+
+/** A run of words in a line that changed: as it was, new, or taken out. */
+export interface Part {
+  text: string;
+  change: Change | null;
+  bold?: boolean;
+  italic?: boolean;
+}
+
+/** A table's row beside the version before: new, taken out, or with what its changed cells said. */
+export interface TableRow {
+  cells: string[];
+  change?: Change;
+  /** What each cell said before; null where it says the same. */
+  was?: (string | null)[];
+  /** The row that names the columns. */
+  head: boolean;
+}
+
 export interface Section {
+  /** Set when it is shown beside the version before: a clause that is new, or one taken out. */
+  change?: Change;
+  /** It stands in another place among the clauses than it did. */
+  moved?: boolean;
+  /** The heading in parts, when it changed. */
+  headingParts?: Part[];
   number: number;
   kind: string;
   heading: string | null;
@@ -173,7 +200,14 @@ export interface Section {
   written: boolean;
   lines: ClauseLine[];
   /** A table of the author's own: rows of plain cells. */
-  table?: { header: boolean; rows: string[][] } | null;
+  table?: {
+    header: boolean;
+    rows: string[][];
+    /** Beside the version before: every row, with those taken out, in place of `rows`. */
+    shown?: TableRow[];
+    /** Whether the first row names the columns changed. */
+    headerChanged?: boolean;
+  } | null;
 }
 
 export interface ClauseLine {
@@ -184,6 +218,10 @@ export interface ClauseLine {
   text: string;
   /** The line in runs; joined, they are `text`. */
   pieces?: Piece[];
+  /** Beside the version before: a line that is new, or one taken out. */
+  change?: Change;
+  /** The line in parts, when some of its words changed. */
+  parts?: Part[];
 }
 
 /**
@@ -265,6 +303,8 @@ export interface Detail {
   seal: { state: "waiting" | "sealed"; at: number } | null;
   /** The version this one replaces, when it is held here. */
   before: Json | null;
+  /** That version clause by clause, to show what changed where it changed. */
+  before_in_order?: Section[] | null;
   /** What signing it costs me, while I can still sign it. */
   cost: Cost | null;
   /** The maker: the username they gave, or their short identity. */

@@ -443,6 +443,18 @@
   text-decoration: underline;
   white-space: nowrap;
 }
+/* Words beside the version before: new ones underlined, ones taken out struck. */
+.v-added {
+  background: var(--color-ok-soft);
+  text-decoration: underline;
+  text-decoration-color: var(--color-ok);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+.v-removed {
+  color: var(--color-fg-2);
+  text-decoration: line-through;
+}
 .v-ce-ref[data-gone] {
   color: var(--color-warn);
 }

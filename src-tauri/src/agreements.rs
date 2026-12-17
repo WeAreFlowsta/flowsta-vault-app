@@ -1166,6 +1166,9 @@ pub struct Detail {
     pub seal: Option<crate::seals::SealRow>,
     /// The version this one replaces, when this identity holds it.
     pub before: Option<Value>,
+    /// That version clause by clause, as the summary of this one is, so
+    /// the page can show what changed where it changed.
+    pub before_in_order: Option<Value>,
     /// What signing it costs this person, while they can still sign it.
     pub cost: Option<crate::allowance::Cost>,
     /// The maker as the page names them: the username they gave when they
@@ -1426,7 +1429,7 @@ pub async fn agreement_open(key: String, state: State<'_, Arc<AppState>>) -> Res
         }
     }
     let my_name = state.vault_config.lock().unwrap().as_ref().and_then(|c| crate::delivery::clean_shown(c.display_name.as_deref()?));
-    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now, &names), _ => check_text_named(&text, &names) }, my_name, seen: kept.seen, document: kept.document, came: kept.came, seal, before, cost, maker_name: maker }))
+    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now, &names), _ => check_text_named(&text, &names) }, my_name, seen: kept.seen, document: kept.document, came: kept.came, seal, before_in_order: before.as_ref().and_then(|document| format::check(document).ok()).map(|agreement| summary_json(&agreement, &names)["in_order"].clone()), before, cost, maker_name: maker }))
 }
 
 /// One signed record this identity made on an agreement, as the Signatures

@@ -4,7 +4,13 @@
  * the agreement.
  */
 import { component$ } from "@builder.io/qwik";
-import type { ClauseLine, Section, TermShown } from "~/lib/agreements";
+import type {
+  ClauseLine,
+  Section,
+  TableRow,
+  TermShown,
+} from "~/lib/agreements";
+import { unseen } from "~/lib/versions";
 
 const INDENT = { 1: "", 2: "pl-6", 3: "pl-12" } as const;
 
@@ -80,6 +86,23 @@ export function meaningsOf(
   );
 }
 
+/** A table's cell; beside the version before, what it said then stands struck before what it says now. */
+const Cell = component$<{ cell: string; was?: string | null }>(
+  ({ cell, was }) =>
+    was === null || was === undefined ? (
+      <>{cell}</>
+    ) : (
+      <>
+        {was && <span class="v-removed">{was}</span>}
+        {was && cell ? " " : ""}
+        <span class="v-added">{cell}</span>
+      </>
+    ),
+);
+
+/** How words read beside the version before. */
+const MARK = { same: "", added: "v-added", removed: "v-removed" };
+
 export const ClauseList = component$<{
   sections: Section[];
   terms?: TermShown[];
@@ -89,17 +112,52 @@ export const ClauseList = component$<{
   const meanings = meaningsOf(terms);
   return (
     <div class="flex flex-col gap-4" data-testid="agreement-clauses">
-      {sections.map((section) => (
+      {sections.map((section, at) => (
         <div
-          key={section.number}
-          id={`agreement-clause-${section.number}`}
+          key={`${at}:${section.number}`}
+          id={
+            section.change === "removed"
+              ? undefined
+              : `agreement-clause-${section.number}`
+          }
           class="flex scroll-mt-4 flex-col gap-1.5"
           data-testid="agreement-clause"
+          data-change={section.change}
         >
-          <span class="text-[15px] font-bold text-fg">
-            <span class="tabular-nums">{section.number}.</span>{" "}
-            {section.heading ?? ""}
+          <span
+            class={`text-[15px] font-bold text-fg ${section.change === "removed" ? "v-removed" : ""}`}
+          >
+            {section.change !== "removed" && (
+              <>
+                <span class="tabular-nums">{section.number}.</span>{" "}
+              </>
+            )}
+            {section.headingParts
+              ? section.headingParts.map((part, i) => (
+                  <span key={i} class={MARK[part.change ?? "same"]}>
+                    {part.text}
+                  </span>
+                ))
+              : (section.heading ?? "")}
           </span>
+          {section.change && (
+            <span
+              class="text-[13px] font-bold text-fg"
+              data-testid="agreement-clause-change"
+            >
+              {section.change === "added"
+                ? "New in this version."
+                : "Taken out in this version."}
+            </span>
+          )}
+          {section.moved && (
+            <span
+              class="text-[13px] font-bold text-fg"
+              data-testid="agreement-clause-moved"
+            >
+              Moved in this version.
+            </span>
+          )}
           {tagged && (
             <span
               class="text-[13px] text-fg-2"
@@ -112,18 +170,43 @@ export const ClauseList = component$<{
                   : "A rule. The Vault enforces it."}
             </span>
           )}
-          {section.lines.map((line) => (
+          {section.lines.map((line, n) => (
             <div
-              key={line.reference + line.level}
+              key={`${n}:${line.reference}:${line.level}`}
               class={`flex gap-2.5 text-[15px] text-fg ${INDENT[line.level]}`}
+              data-change={
+                line.change ??
+                (line.parts?.some((part) => part.change)
+                  ? "changed"
+                  : undefined)
+              }
             >
               {line.number && (
                 <span class="shrink-0 tabular-nums text-fg-2">
                   {line.number}
                 </span>
               )}
-              <p class="min-w-0 whitespace-pre-wrap break-words">
-                <LineWords line={line} meanings={meanings} />
+              <p
+                class={`min-w-0 whitespace-pre-wrap break-words ${MARK[line.change ?? "same"]}`}
+              >
+                {line.parts ? (
+                  line.parts.map((part, i) => (
+                    <span
+                      key={i}
+                      class={`${MARK[part.change ?? "same"]} ${part.bold ? "font-bold" : ""} ${part.italic ? "italic" : ""}`}
+                      title={
+                        unseen(part)
+                          ? "Spacing or a character that cannot be seen"
+                          : undefined
+                      }
+                    >
+                      {unseen(part) ? "\u2423" : ""}
+                      {part.text}
+                    </span>
+                  ))
+                ) : (
+                  <LineWords line={line} meanings={meanings} />
+                )}
               </p>
             </div>
           ))}
@@ -134,29 +217,42 @@ export const ClauseList = component$<{
                 data-testid="agreement-table"
               >
                 <tbody>
-                  {section.table.rows.map((row, r) => (
-                    <tr key={r}>
-                      {row.map((cell, c) =>
-                        section.table!.header && r === 0 ? (
-                          <th
-                            key={c}
-                            class="border border-line px-3 py-2 align-top font-bold break-words"
-                          >
-                            {cell}
-                          </th>
-                        ) : (
-                          <td
-                            key={c}
-                            class="border border-line px-3 py-2 align-top break-words"
-                          >
-                            {cell}
-                          </td>
-                        ),
-                      )}
+                  {(
+                    section.table.shown ??
+                    section.table.rows.map(
+                      (cells, r): TableRow => ({
+                        cells,
+                        head: section.table!.header && r === 0,
+                      }),
+                    )
+                  ).map((row, r) => (
+                    <tr key={r} data-change={row.change}>
+                      {row.cells.map((cell, c) => (
+                        <td
+                          key={c}
+                          class={`border border-line px-3 py-2 align-top break-words ${row.head ? "font-bold" : ""}`}
+                        >
+                          {row.change ? (
+                            <span class={MARK[row.change]}>{cell}</span>
+                          ) : (
+                            <Cell cell={cell} was={row.was?.[c]} />
+                          )}
+                        </td>
+                      ))}
                     </tr>
                   ))}
                 </tbody>
               </table>
+              {section.table.headerChanged && (
+                <p
+                  class="mt-1.5 text-[13px] font-bold text-fg"
+                  data-testid="agreement-table-header-changed"
+                >
+                  {section.table.header
+                    ? "The first row now names the columns."
+                    : "The first row no longer names the columns."}
+                </p>
+              )}
             </div>
           )}
         </div>

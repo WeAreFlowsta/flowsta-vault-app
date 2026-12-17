@@ -7,6 +7,7 @@
 import {
   $,
   component$,
+  useComputed$,
   useSignal,
   useVisibleTask$,
   type QRL,
@@ -35,7 +36,7 @@ import {
   outLine,
   outsideClauses,
 } from "~/lib/agreements";
-import { whatChanged } from "~/lib/versions";
+import { anyChange, changesInPlace, whatChanged } from "~/lib/versions";
 import { Promises } from "./Promises";
 import { Steps } from "./Steps";
 import { PrintSheet } from "./PrintSheet";
@@ -74,6 +75,7 @@ export const Reading = component$<{
   onSuggested$: QRL<(key: string) => void>;
 }>(({ detail, now, onBack$, onChanged$, onEdit$, onSuggested$ }) => {
   const busy = useSignal(false);
+  const showChanges = useSignal(true);
   const failed = useSignal<string | null>(null);
   const missing = useSignal<Problem[]>([]);
   // Starts as the name this person shows; theirs to change before signing.
@@ -207,6 +209,19 @@ export const Reading = component$<{
   const changes = detail.before
     ? whatChanged(detail.before, detail.document)
     : null;
+  // The clauses with what changed from the version before marked in them:
+  // worked out once for an agreement, not each time the screen is drawn.
+  const marked = useComputed$(() => {
+    const sections =
+      detail.before_in_order && detail.checked.summary?.in_order
+        ? changesInPlace(
+            detail.before_in_order,
+            detail.checked.summary.in_order,
+          )
+        : null;
+    return { sections, any: sections ? anyChange(sections) : false };
+  });
+  const inPlace = marked.value.sections;
   const block = $(() =>
     run(async () => {
       await invoke("agreement_block_sender", { key: row.key });
@@ -762,8 +777,44 @@ export const Reading = component$<{
         {summary?.in_order && summary.in_order.length > 0 && (
           <Card data-testid="agreement-in-order">
             <SectionLabel>What it says, clause by clause</SectionLabel>
+            {row.replaces && changes !== null && !inPlace && (
+              <span
+                class="text-[14px] text-fg-2"
+                data-testid="agreement-changes-not-marked"
+              >
+                The changes from the version before cannot be marked in the
+                clauses here. Read every clause.
+              </span>
+            )}
+            {inPlace && (
+              <div class="flex flex-wrap items-center justify-between gap-2.5">
+                <span
+                  class="text-[14px] text-fg-2"
+                  data-testid="agreement-changes-in-place"
+                >
+                  {!marked.value.any
+                    ? "No words in the clauses changed from the version before."
+                    : showChanges.value
+                      ? "Changes from the version before are marked: new words are underlined, words taken out are struck through."
+                      : "This version as it reads, without the marks."}
+                </span>
+                {marked.value.any && (
+                  <Button
+                    kind="quiet"
+                    onClick$={() => (showChanges.value = !showChanges.value)}
+                    data-testid="agreement-changes-toggle"
+                  >
+                    {showChanges.value
+                      ? "Hide the changes"
+                      : "Show the changes"}
+                  </Button>
+                )}
+              </div>
+            )}
             <ClauseList
-              sections={summary.in_order}
+              sections={
+                inPlace && showChanges.value ? inPlace : summary.in_order
+              }
               terms={summary.terms}
               tagged
             />
