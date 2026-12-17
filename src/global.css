@@ -107,6 +107,7 @@ body {
   html,
   body {
     height: auto !important;
+    background: #fff !important;
   }
   * {
     overflow: visible !important;

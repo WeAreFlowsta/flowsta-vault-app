@@ -118,6 +118,51 @@ export interface BuilderHeld {
   names: Record<string, string>;
 }
 
+/** How a person who was looked up is named on these steps. */
+const nameOfFound = (found: Person): string =>
+  found.username
+    ? found.display_name
+      ? `${found.display_name} (@${found.username})`
+      : `@${found.username}`
+    : (found.display_name ?? "");
+
+/** What was typed, as a username to look up: nothing for an identity or for too little. */
+const usernameOf = (typed: string): string | null => {
+  const name = typed.trim().replace(/^@/, "").toLowerCase();
+  return /^[a-z][a-z0-9_-]{1,}$/.test(name) ? name : null;
+};
+
+/** What is said under a typed username about who it names. */
+const foundLine = (
+  typed: string,
+  looked: Record<string, "looking" | "nobody" | "failed" | Person>,
+): string => {
+  const value = typed.trim();
+  if (!value || value.startsWith("did:flowsta:")) return "";
+  const name = usernameOf(value);
+  // One letter so far: still being typed.
+  if (/^@?[a-zA-Z]?$/.test(value)) return "";
+  if (!name)
+    return "A username starts with a letter and has letters, numbers, - or _.";
+  const found = looked[name];
+  if (!found || found === "looking") return `Looking for @${name}...`;
+  if (found === "failed")
+    return "That could not be looked up just now. It is looked up again when you press Next.";
+  if (found === "nobody")
+    return `Nobody has the username @${name}. Check the spelling, or leave this empty and name them later.`;
+  if (found.is_me) return "That is you. You are in the agreement already.";
+  const who = found.display_name
+    ? `${found.display_name} (@${name})`
+    : `@${name}`;
+  return (
+    `Found: ${who}.` +
+    (found.known ? " You have an agreement with them already." : "") +
+    (found.has_vault
+      ? ""
+      : " They have no Flowsta Vault yet, so they get a link to it.")
+  );
+};
+
 export const Builder = component$<{
   detail: Detail;
   onCancel$: QRL<() => void>;
@@ -189,6 +234,30 @@ export const Builder = component$<{
     cleanup(() => clearTimeout(timer));
   });
 
+  // A username is looked up while it is typed, so who it names is seen
+  // before going on. Kept by what was typed, without the @.
+  const looked = useStore<
+    Record<string, "looking" | "nobody" | "failed" | Person>
+  >({});
+  useTask$(({ track, cleanup }) => {
+    const all = track(() => typed.list.join("\n"));
+    if (!isBrowser) return;
+    const timer = setTimeout(() => {
+      for (const value of all.split("\n")) {
+        const name = usernameOf(value);
+        if (!name || (looked[name] && looked[name] !== "failed")) continue;
+        looked[name] = "looking";
+        invoke<Person | null>("find_person", { who: name })
+          .then((found) => {
+            looked[name] = found ?? "nobody";
+            if (found) names[found.did] = nameOfFound(found);
+          })
+          .catch(() => (looked[name] = "failed"));
+      }
+    }, 500);
+    cleanup(() => clearTimeout(timer));
+  });
+
   // Each typed username becomes the identity it names. Returns false, with
   // the reason shown, when one cannot be found.
   const settle = $(async (): Promise<boolean> => {
@@ -216,8 +285,7 @@ export const Builder = component$<{
           failed.value = `Nobody has the username ${value.replace(/^@/, "")}.`;
           return false;
         }
-        names[found.did] =
-          found.display_name ?? (found.username ? `@${found.username}` : "");
+        names[found.did] = nameOfFound(found);
         typed.list[i] = found.did;
         draft.people[i] = { role: row.role, kind: "person", who: found.did };
       } catch (e) {
@@ -236,8 +304,7 @@ export const Builder = component$<{
         failed.value = `Nobody has the username ${typedIn.replace(/^@/, "")}.`;
         return null;
       }
-      names[found.did] =
-        found.display_name ?? (found.username ? `@${found.username}` : "");
+      names[found.did] = nameOfFound(found);
       return found.did;
     };
     try {
@@ -520,39 +587,65 @@ export const Builder = component$<{
                       </div>
                     </div>
                   ) : (
-                    <div class="flex flex-wrap items-end gap-2.5">
-                      <div class="w-56">
-                        <Field
-                          label="Called in this agreement"
-                          value={row.role.replace(/_/g, " ")}
-                          placeholder="client"
-                          onInput$={(v) => (draft.people[i].role = roleName(v))}
-                          data-testid="builder-person-role"
-                        />
+                    <div class="flex flex-col gap-1.5">
+                      <div class="flex flex-wrap items-end gap-2.5">
+                        <div class="w-56">
+                          <Field
+                            label="Called in this agreement"
+                            value={row.role.replace(/_/g, " ")}
+                            placeholder="client"
+                            onInput$={(v) =>
+                              (draft.people[i].role = roleName(v))
+                            }
+                            data-testid="builder-person-role"
+                          />
+                        </div>
+                        {typed.list[i]?.startsWith("did:flowsta:") ? (
+                          <div
+                            class="flex min-h-12 min-w-0 flex-1 flex-col justify-center px-[18px]"
+                            data-testid="builder-person-named"
+                            title={typed.list[i]}
+                          >
+                            <span class="truncate text-base font-bold text-fg">
+                              {names[typed.list[i]] || shortDid(typed.list[i])}
+                            </span>
+                          </div>
+                        ) : (
+                          <div class="min-w-0 flex-1">
+                            <Field
+                              label="Their Flowsta username"
+                              value={typed.list[i] ?? ""}
+                              placeholder="@username, or empty if they have none yet"
+                              onInput$={(v) => (typed.list[i] = v)}
+                              data-testid="builder-person-who"
+                            />
+                          </div>
+                        )}
+                        {typed.list[i]?.startsWith("did:flowsta:") && (
+                          <Button
+                            kind="quiet"
+                            onClick$={() => (typed.list[i] = "")}
+                            data-testid="builder-person-change"
+                          >
+                            Change
+                          </Button>
+                        )}
+                        <Button
+                          kind="quiet"
+                          onClick$={() => removePerson(i)}
+                          data-testid="builder-person-remove"
+                        >
+                          Remove
+                        </Button>
                       </div>
-                      <div class="min-w-0 flex-1">
-                        <Field
-                          label={
-                            names[typed.list[i]]
-                              ? names[typed.list[i]]
-                              : "Username or identity (empty if they have none yet)"
-                          }
-                          value={
-                            typed.list[i]?.startsWith("did:flowsta:")
-                              ? shortDid(typed.list[i])
-                              : (typed.list[i] ?? "")
-                          }
-                          onInput$={(v) => (typed.list[i] = v)}
-                          data-testid="builder-person-who"
-                        />
-                      </div>
-                      <Button
-                        kind="quiet"
-                        onClick$={() => removePerson(i)}
-                        data-testid="builder-person-remove"
-                      >
-                        Remove
-                      </Button>
+                      {foundLine(typed.list[i] ?? "", looked) && (
+                        <span
+                          class="text-[13px] text-fg-2 sm:pl-[14.625rem]"
+                          data-testid="builder-person-found"
+                        >
+                          {foundLine(typed.list[i] ?? "", looked)}
+                        </span>
+                      )}
                     </div>
                   )}
                 </Inset>

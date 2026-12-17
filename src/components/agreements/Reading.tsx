@@ -32,6 +32,7 @@ import {
 import { whatChanged } from "~/lib/versions";
 import { Promises } from "./Promises";
 import { Steps } from "./Steps";
+import { PrintSheet } from "./PrintSheet";
 import { ToolRow } from "~/components/teams/ToolRow";
 import { endingSentences, leavingSentences, whoText } from "~/lib/teams";
 
@@ -319,902 +320,926 @@ export const Reading = component$<{
   );
 
   return (
-    <div class="flex flex-col gap-5" data-testid="agreement-reading">
-      <div class="flex flex-col gap-2">
-        {/* A draft being made is a step of making it: Back is with its buttons. */}
-        {!(row.state === "draft" && row.made_by_me) && (
-          <div>
-            <Button
-              kind="quiet"
-              onClick$={onBack$}
-              data-testid="agreement-back"
-              class="-ml-3"
-            >
-              All agreements
-            </Button>
-          </div>
-        )}
-        <div class="flex flex-wrap items-start justify-between gap-4">
-          <h1 class="min-w-0 break-words text-[32px] font-extrabold leading-tight text-fg">
-            {row.title}
-          </h1>
-          <StateMark mark={state.mark} class="mt-3">
-            {state.label}
-          </StateMark>
-        </div>
-        {row.state === "draft" && row.made_by_me && (
-          <div class="flex flex-col gap-2" data-testid="agreement-step">
-            <Steps
-              at={4}
-              can={[2, 3]}
-              disabled={busy.value}
-              onGo$={(to) => onEdit$(to === 2 ? 2 : 3)}
-            />
-            <p class="text-[15px] text-fg-2">
-              Check it, then send it. Nothing is sent until you do.
-            </p>
-          </div>
-        )}
-        <p class="text-[15px] text-fg-2">
-          {row.made_by_me
-            ? "Titled by you."
-            : "Titled by its author, not by the Vault."}
-          {row.drafted_by
-            ? ` Drafted by ${row.drafted_by}: read the summary below.`
-            : row.written_by_program
-              ? " Written by a program: read the summary below."
-              : detail.brought_from
-                ? ` Its words were brought in from ${detail.brought_from.name}.`
-                : ""}
-        </p>
-      </div>
-
-      {failed.value && (
-        <Alert
-          tone="warn"
-          title="That did not work"
-          data-testid="agreement-failed"
-        >
-          {failed.value}
-        </Alert>
-      )}
-
-      {row.newer && (
-        <Alert
-          tone="info"
-          title="There is a newer version of this agreement"
-          data-testid="agreement-newer"
-        >
-          {row.state === "replaced"
-            ? "This version was replaced. A signature is on one exact version and never moves to another."
-            : "This version stands until the newer one is signed."}
-          <div class="mt-3">
-            <Button
-              kind="secondary"
-              onClick$={() => onChanged$(row.newer)}
-              data-testid="agreement-open-newer"
-            >
-              Open the newer version
-            </Button>
-          </div>
-        </Alert>
-      )}
-
-      {row.replaces && (
-        <Card data-testid="agreement-changes">
-          <SectionLabel>What changed from the version before</SectionLabel>
-          {changes === null ? (
-            <p class="text-[15px] text-fg">
-              This is a new version of an agreement. The version before it is
-              not in this Vault, so what changed cannot be shown.
-            </p>
-          ) : changes.length === 0 ? (
-            <p class="text-[15px] text-fg">
-              Nothing in what it says. It was sent again as a new version.
-            </p>
-          ) : (
-            <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
-              {changes.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          )}
-          {changes !== null && (
-            <div class="flex justify-end">
+    <>
+      <PrintSheet detail={detail} now={now} />
+      <div
+        class="flex flex-col gap-5 print:hidden"
+        data-testid="agreement-reading"
+      >
+        <div class="flex flex-col gap-2">
+          {/* A draft being made is a step of making it: Back is with its buttons. */}
+          {!(row.state === "draft" && row.made_by_me) && (
+            <div>
               <Button
                 kind="quiet"
-                onClick$={() => onChanged$(row.replaces)}
-                data-testid="agreement-open-before"
+                onClick$={onBack$}
+                data-testid="agreement-back"
+                class="-ml-3"
               >
-                See the version before
+                All agreements
               </Button>
             </div>
           )}
-        </Card>
-      )}
-
-      {row.second_use_at !== null && (
-        <Alert
-          tone="warn"
-          title="This invite was used a second time"
-          data-testid="agreement-second-use"
-        >
-          On{" "}
-          {new Date(row.second_use_at).toLocaleDateString(undefined, {
-            day: "numeric",
-            month: "long",
-            year: "numeric",
-          })}{" "}
-          the link you emailed was opened again, by someone else. It already
-          made an agreement with the first person who opened it. You have signed
-          nothing with this one.
-          <div class="mt-3 flex flex-wrap justify-end gap-2.5">
-            <Button
-              kind="secondary"
-              disabled={busy.value}
-              data-testid="agreement-second-use-block"
-              onClick$={block}
-            >
-              Block this identity
-            </Button>
-            {open && row.made_by_me && (
-              <Button
-                kind="primary"
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <h1 class="min-w-0 break-words text-[32px] font-extrabold leading-tight text-fg">
+              {row.title}
+            </h1>
+            <StateMark mark={state.mark} class="mt-3">
+              {state.label}
+            </StateMark>
+          </div>
+          {row.state === "draft" && row.made_by_me && (
+            <div class="flex flex-col gap-2" data-testid="agreement-step">
+              <Steps
+                at={4}
+                can={[2, 3]}
                 disabled={busy.value}
-                data-testid="agreement-second-use-withdraw"
-                onClick$={() => act("withdraw")}
+                onGo$={(to) => onEdit$(to === 2 ? 2 : 3)}
+              />
+              <p class="text-[15px] text-fg-2">
+                Check it, then send it. Nothing is sent until you do.
+              </p>
+            </div>
+          )}
+          <p class="text-[15px] text-fg-2">
+            {row.made_by_me
+              ? "Titled by you."
+              : "Titled by its author, not by the Vault."}
+            {row.drafted_by
+              ? ` Drafted by ${row.drafted_by}: read the summary below.`
+              : row.written_by_program
+                ? " Written by a program: read the summary below."
+                : detail.brought_from
+                  ? ` Its words were brought in from ${detail.brought_from.name}.`
+                  : ""}
+          </p>
+        </div>
+
+        {failed.value && (
+          <Alert
+            tone="warn"
+            title="That did not work"
+            data-testid="agreement-failed"
+          >
+            {failed.value}
+          </Alert>
+        )}
+
+        {row.newer && (
+          <Alert
+            tone="info"
+            title="There is a newer version of this agreement"
+            data-testid="agreement-newer"
+          >
+            {row.state === "replaced"
+              ? "This version was replaced. A signature is on one exact version and never moves to another."
+              : "This version stands until the newer one is signed."}
+            <div class="mt-3">
+              <Button
+                kind="secondary"
+                onClick$={() => onChanged$(row.newer)}
+                data-testid="agreement-open-newer"
               >
-                Withdraw it
+                Open the newer version
               </Button>
+            </div>
+          </Alert>
+        )}
+
+        {row.replaces && (
+          <Card data-testid="agreement-changes">
+            <SectionLabel>What changed from the version before</SectionLabel>
+            {changes === null ? (
+              <p class="text-[15px] text-fg">
+                This is a new version of an agreement. The version before it is
+                not in this Vault, so what changed cannot be shown.
+              </p>
+            ) : changes.length === 0 ? (
+              <p class="text-[15px] text-fg">
+                Nothing in what it says. It was sent again as a new version.
+              </p>
+            ) : (
+              <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
+                {changes.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
             )}
-          </div>
-        </Alert>
-      )}
-
-      {row.request && (
-        <Alert
-          tone="info"
-          title="From someone you have not dealt with before"
-          data-testid="agreement-request"
-        >
-          This identity has not agreed anything with you before. If you do not
-          know them you can block them: nothing they send reaches you again, and
-          they are not told.
-          <div class="mt-3">
-            <Button
-              kind="secondary"
-              disabled={busy.value}
-              data-testid="agreement-block"
-              onClick$={block}
-            >
-              Block this identity
-            </Button>
-          </div>
-        </Alert>
-      )}
-
-      {!checked.ok && (
-        <Alert
-          tone="warn"
-          title="This draft is not a valid agreement yet"
-          data-testid="agreement-problems"
-        >
-          <ul class="flex list-disc flex-col gap-1 pl-5">
-            {checked.problems.map((p) => (
-              <li key={p.at + p.says}>
-                {p.at ? (
-                  <span class="font-mono text-[13px]">{p.at}</span>
-                ) : null}{" "}
-                {p.says}
-              </li>
-            ))}
-          </ul>
-          <div class="mt-3">
-            <CopyButton
-              text={checked.to_give_back}
-              label="Copy this to give back to whoever wrote it"
-            />
-          </div>
-        </Alert>
-      )}
-
-      {summary && summary.which_wins.length > 0 && (
-        <Alert
-          tone="info"
-          title={summary.which_wins[0]}
-          data-testid="agreement-which-wins"
-        >
-          {summary.which_wins.slice(1).join(" ")}
-        </Alert>
-      )}
-
-      {row.parties.length > 0 && (
-        <Card data-testid="agreement-parties">
-          <SectionLabel>Who is agreeing</SectionLabel>
-          <div class="flex flex-col gap-2.5">
-            {row.parties.map((p) => (
-              <Inset key={p.role + p.who} selected={p.is_me}>
-                <div class="flex items-center justify-between gap-4">
-                  <div class="flex min-w-0 flex-col gap-0.5">
-                    <span class="truncate text-[15px] font-bold text-fg">
-                      {p.is_me
-                        ? "You"
-                        : p.kind === "open"
-                          ? p.who
-                          : p.kind === "team"
-                            ? `A team (${p.who.slice(0, 8)})`
-                            : (p.name ?? short(p.who))}
-                    </span>
-                    <span class="truncate text-[13px] text-fg-2">
-                      {p.role.replace(/_/g, " ")}
-                      {p.name && !p.is_me ? ` · ${short(p.who)}` : ""}
-                      {p.delivery ? ` · ${DELIVERY[p.delivery]}` : ""}
-                    </span>
-                  </div>
-                  <StateMark mark={PARTY_MARK[p.state]}>
-                    {PARTY_STATE[p.state]}
-                  </StateMark>
-                </div>
-              </Inset>
-            ))}
-          </div>
-        </Card>
-      )}
-
-      {(detail.promises?.length ?? 0) === 0 &&
-        (summary?.promised?.length ?? 0) > 0 && (
-          <Card data-testid="agreement-promised">
-            <SectionLabel>What is promised</SectionLabel>
-            <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
-              {(summary?.promised ?? []).map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
+            {changes !== null && (
+              <div class="flex justify-end">
+                <Button
+                  kind="quiet"
+                  onClick$={() => onChanged$(row.replaces)}
+                  data-testid="agreement-open-before"
+                >
+                  See the version before
+                </Button>
+              </div>
+            )}
           </Card>
         )}
 
-      {(detail.promises?.length ?? 0) > 0 && (
-        <Promises
-          agreement={row.key}
-          promises={detail.promises ?? []}
-          sentences={summary?.promised ?? []}
-          parties={row.parties}
-        />
-      )}
+        {row.second_use_at !== null && (
+          <Alert
+            tone="warn"
+            title="This invite was used a second time"
+            data-testid="agreement-second-use"
+          >
+            On{" "}
+            {new Date(row.second_use_at).toLocaleDateString(undefined, {
+              day: "numeric",
+              month: "long",
+              year: "numeric",
+            })}{" "}
+            the link you emailed was opened again, by someone else. It already
+            made an agreement with the first person who opened it. You have
+            signed nothing with this one.
+            <div class="mt-3 flex flex-wrap justify-end gap-2.5">
+              <Button
+                kind="secondary"
+                disabled={busy.value}
+                data-testid="agreement-second-use-block"
+                onClick$={block}
+              >
+                Block this identity
+              </Button>
+              {open && row.made_by_me && (
+                <Button
+                  kind="primary"
+                  disabled={busy.value}
+                  data-testid="agreement-second-use-withdraw"
+                  onClick$={() => act("withdraw")}
+                >
+                  Withdraw it
+                </Button>
+              )}
+            </div>
+          </Alert>
+        )}
 
-      {detail.team && (
-        <Card data-testid="agreement-team">
-          <SectionLabel>How this team works</SectionLabel>
-          {detail.team.tools.length > 0 && (
+        {row.request && (
+          <Alert
+            tone="info"
+            title="From someone you have not dealt with before"
+            data-testid="agreement-request"
+          >
+            This identity has not agreed anything with you before. If you do not
+            know them you can block them: nothing they send reaches you again,
+            and they are not told.
+            <div class="mt-3">
+              <Button
+                kind="secondary"
+                disabled={busy.value}
+                data-testid="agreement-block"
+                onClick$={block}
+              >
+                Block this identity
+              </Button>
+            </div>
+          </Alert>
+        )}
+
+        {!checked.ok && (
+          <Alert
+            tone="warn"
+            title="This draft is not a valid agreement yet"
+            data-testid="agreement-problems"
+          >
+            <ul class="flex list-disc flex-col gap-1 pl-5">
+              {checked.problems.map((p) => (
+                <li key={p.at + p.says}>
+                  {p.at ? (
+                    <span class="font-mono text-[13px]">{p.at}</span>
+                  ) : null}{" "}
+                  {p.says}
+                </li>
+              ))}
+            </ul>
+            <div class="mt-3">
+              <CopyButton
+                text={checked.to_give_back}
+                label="Copy this to give back to whoever wrote it"
+              />
+            </div>
+          </Alert>
+        )}
+
+        {summary && summary.which_wins.length > 0 && (
+          <Alert
+            tone="info"
+            title={summary.which_wins[0]}
+            data-testid="agreement-which-wins"
+          >
+            {summary.which_wins.slice(1).join(" ")}
+          </Alert>
+        )}
+
+        {row.parties.length > 0 && (
+          <Card data-testid="agreement-parties">
+            <SectionLabel>Who is agreeing</SectionLabel>
             <div class="flex flex-col gap-2.5">
-              {detail.team.tools.map((tool) => (
-                <ToolRow
-                  key={tool.tool}
-                  tool={tool}
-                  line=""
-                  who={tool.pause ? whoText(tool.pause, "", []) : ""}
-                  busy={null}
-                  onPause$={$(() => {})}
-                />
+              {row.parties.map((p) => (
+                <Inset key={p.role + p.who} selected={p.is_me}>
+                  <div class="flex items-center justify-between gap-4">
+                    <div class="flex min-w-0 flex-col gap-0.5">
+                      <span class="truncate text-[15px] font-bold text-fg">
+                        {p.is_me
+                          ? "You"
+                          : p.kind === "open"
+                            ? p.who
+                            : p.kind === "team"
+                              ? `A team (${p.who.slice(0, 8)})`
+                              : (p.name ?? short(p.who))}
+                      </span>
+                      <span class="truncate text-[13px] text-fg-2">
+                        {p.role.replace(/_/g, " ")}
+                        {p.name && !p.is_me ? ` · ${short(p.who)}` : ""}
+                        {p.delivery ? ` · ${DELIVERY[p.delivery]}` : ""}
+                      </span>
+                    </div>
+                    <StateMark mark={PARTY_MARK[p.state]}>
+                      {PARTY_STATE[p.state]}
+                    </StateMark>
+                  </div>
+                </Inset>
               ))}
             </div>
+          </Card>
+        )}
+
+        {(detail.promises?.length ?? 0) === 0 &&
+          (summary?.promised?.length ?? 0) > 0 && (
+            <Card data-testid="agreement-promised">
+              <SectionLabel>What is promised</SectionLabel>
+              <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
+                {(summary?.promised ?? []).map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </Card>
           )}
-          {detail.team.later.length > 0 && (
-            <details data-testid="agreement-team-later">
+
+        {(detail.promises?.length ?? 0) > 0 && (
+          <Promises
+            agreement={row.key}
+            promises={detail.promises ?? []}
+            sentences={summary?.promised ?? []}
+            parties={row.parties}
+          />
+        )}
+
+        {detail.team && (
+          <Card data-testid="agreement-team">
+            <SectionLabel>How this team works</SectionLabel>
+            {detail.team.tools.length > 0 && (
+              <div class="flex flex-col gap-2.5">
+                {detail.team.tools.map((tool) => (
+                  <ToolRow
+                    key={tool.tool}
+                    tool={tool}
+                    line=""
+                    who={tool.pause ? whoText(tool.pause, "", []) : ""}
+                    busy={null}
+                    onPause$={$(() => {})}
+                  />
+                ))}
+              </div>
+            )}
+            {detail.team.later.length > 0 && (
+              <details data-testid="agreement-team-later">
+                <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
+                  What changes later
+                </summary>
+                <div class="mt-2 flex flex-col gap-2">
+                  {detail.team.later.map((later) => (
+                    <span key={later.id} class="text-[13px] text-fg-2">
+                      {later.says}
+                    </span>
+                  ))}
+                </div>
+              </details>
+            )}
+            <details>
               <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
-                What changes later
+                If you leave or are removed
               </summary>
               <div class="mt-2 flex flex-col gap-2">
-                {detail.team.later.map((later) => (
-                  <span key={later.id} class="text-[13px] text-fg-2">
-                    {later.says}
+                {[
+                  ...leavingSentences(detail.team.keeping, "you"),
+                  ...endingSentences(detail.team.keeping),
+                ].map((sentence) => (
+                  <span key={sentence} class="text-[13px] text-fg-2">
+                    {sentence}
                   </span>
                 ))}
               </div>
             </details>
-          )}
-          <details>
-            <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
-              If you leave or are removed
-            </summary>
-            <div class="mt-2 flex flex-col gap-2">
-              {[
-                ...leavingSentences(detail.team.keeping, "you"),
-                ...endingSentences(detail.team.keeping),
-              ].map((sentence) => (
-                <span key={sentence} class="text-[13px] text-fg-2">
-                  {sentence}
-                </span>
+          </Card>
+        )}
+
+        {summary && (
+          <Card data-testid="agreement-enforced">
+            <SectionLabel>What the Vault enforces</SectionLabel>
+            <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
+              {summary.enforced.map((line) => (
+                <li key={line}>{line}</li>
               ))}
-            </div>
-          </details>
-        </Card>
-      )}
-
-      {summary && (
-        <Card data-testid="agreement-enforced">
-          <SectionLabel>What the Vault enforces</SectionLabel>
-          <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
-            {summary.enforced.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-          {summary.ais.length > 0 && (
-            <>
-              <SectionLabel>AIs named in it</SectionLabel>
-              <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
-                {summary.ais.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            </>
-          )}
-          <SectionLabel>How public it is</SectionLabel>
-          <p class="text-[15px] text-fg">{summary.public}</p>
-          {sealOf(seal.value) && (
-            <div class="flex flex-wrap items-center gap-3">
-              <p class="text-[13px] text-fg-2" data-testid="agreement-seal">
-                {sealWaits.value
-                  ? "The public record could not be reached just now. Your seal goes on it as soon as it can."
-                  : sealOf(seal.value)}
-              </p>
-              {seal.value?.state === "waiting" && !sealWaits.value && (
-                <Button
-                  disabled={busy.value}
-                  onClick$={sealNow}
-                  data-testid="agreement-seal-now"
-                >
-                  Seal now
-                </Button>
-              )}
-            </div>
-          )}
-        </Card>
-      )}
-
-      {summary &&
-        (summary.written.length > 0 || summary.attachments.length > 0) && (
-          <Card data-testid="agreement-written">
-            <SectionLabel>What the author wrote</SectionLabel>
-            {summary.written.map((w, i) => (
-              <div key={i} class="flex flex-col gap-1">
-                {w.heading && (
-                  <span class="text-[15px] font-bold text-fg">{w.heading}</span>
-                )}
-                <p class="whitespace-pre-wrap break-words text-[15px] text-fg">
-                  {w.text}
-                </p>
-              </div>
-            ))}
-            {summary.attachments.length > 0 && (
+            </ul>
+            {summary.ais.length > 0 && (
               <>
-                <SectionLabel>Attached files</SectionLabel>
-                {summary.attachments.map((a) => (
-                  <div
-                    key={a.name}
-                    class="flex flex-wrap items-center justify-between gap-2.5"
-                  >
-                    <div class="flex min-w-0 flex-col">
-                      <span class="text-[15px] font-bold text-fg">
-                        {a.name}
-                      </span>
-                      <span class="break-all font-mono text-[12px] text-fg-2">
-                        {a.sha256}
-                      </span>
-                      {notTheFile.value === a.name && (
-                        <span
-                          class="text-[13px] text-fg"
-                          data-testid="agreement-attachment-differs"
-                        >
-                          That is a different file from the one this agreement
-                          names.
-                        </span>
-                      )}
-                    </div>
-                    {seen.value.includes(a.sha256) ? (
-                      <StateMark mark="ok">Your copy matches</StateMark>
-                    ) : (
-                      <Button
-                        onClick$={() => checkCopy(a.name, a.sha256)}
-                        data-testid="agreement-attachment-check"
-                      >
-                        Check my copy
-                      </Button>
-                    )}
-                  </div>
-                ))}
+                <SectionLabel>AIs named in it</SectionLabel>
+                <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
+                  {summary.ais.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
               </>
+            )}
+            <SectionLabel>How public it is</SectionLabel>
+            <p class="text-[15px] text-fg">{summary.public}</p>
+            {sealOf(seal.value) && (
+              <div class="flex flex-wrap items-center gap-3">
+                <p class="text-[13px] text-fg-2" data-testid="agreement-seal">
+                  {sealWaits.value
+                    ? "The public record could not be reached just now. Your seal goes on it as soon as it can."
+                    : sealOf(seal.value)}
+                </p>
+                {seal.value?.state === "waiting" && !sealWaits.value && (
+                  <Button
+                    disabled={busy.value}
+                    onClick$={sealNow}
+                    data-testid="agreement-seal-now"
+                  >
+                    Seal now
+                  </Button>
+                )}
+              </div>
             )}
           </Card>
         )}
 
-      {summary && summary.notes.length > 0 && (
-        <Alert
-          tone="info"
-          title="About this document"
-          data-testid="agreement-notes"
-        >
-          {summary.notes.join(" ")}
-        </Alert>
-      )}
-
-      {missing.value.length > 0 && (
-        <Alert
-          tone="warn"
-          title="Not ready yet"
-          data-testid="agreement-missing"
-        >
-          <ul class="flex list-disc flex-col gap-1 pl-5">
-            {missing.value.map((p) => (
-              <li key={p.at + p.says}>
-                {p.at} {p.says}
-              </li>
-            ))}
-          </ul>
-        </Alert>
-      )}
-
-      {row.state === "draft" && invited.length > 0 && (
-        <Card data-testid="agreement-invited">
-          <p class="text-[15px] font-bold text-fg">
-            Waiting for {invited.map((p) => p.email).join(", ")} to open the
-            invite
-          </p>
-          <p class="text-sm text-fg-2">
-            Then it goes to them to sign, and you sign too.
-          </p>
-          {invited.every((p) => p.without_waiting) ? (
-            <p class="text-sm text-fg-2" data-testid="agreement-no-wait">
-              They can open it without waiting for your Vault.
-            </p>
-          ) : (
-            <p class="text-sm text-fg-2" data-testid="agreement-keep-running">
-              Keep Flowsta Vault running and it reaches them the moment they
-              open it. Locked is fine.
-            </p>
-          )}
-          <div class="flex flex-wrap justify-end gap-2.5">
-            <Button
-              kind="quiet"
-              disabled={busy.value}
-              onClick$={deleteDraft}
-              data-testid="agreement-delete-draft"
-            >
-              Delete draft
-            </Button>
-            <Button
-              disabled={busy.value}
-              onClick$={() => emailWork("agreement_email_take_back")}
-              data-testid="agreement-take-back-invite"
-            >
-              Take back to edit
-            </Button>
-          </div>
-        </Card>
-      )}
-
-      {row.state === "draft" && invited.length === 0 && noted.length > 0 && (
-        <Card data-testid="agreement-to-invite">
-          <p class="text-sm text-fg-2">
-            {noted.map((p) => p.email).join(", ")} will get an email invite.
-            Once opened, it goes to them to sign, and you sign too.
-          </p>
-          {noted.length === 1 && (
-            <label class="flex items-center gap-2 text-sm text-fg">
-              <input
-                type="checkbox"
-                checked={withoutWaiting.value}
-                onChange$={(_, el) => (withoutWaiting.value = el.checked)}
-                data-testid="agreement-without-waiting"
-              />
-              They can open it without waiting
-            </label>
-          )}
-          {noted.length === 1 && withoutWaiting.value && (
-            <p
-              class="text-sm text-fg-2"
-              data-testid="agreement-without-waiting-says"
-            >
-              Your Vault can be closed. The email holds the key, so anyone who
-              can read that email could read this, Flowsta's mail service
-              included.
-            </p>
-          )}
-          <div class="flex flex-wrap justify-end gap-2.5">
-            <Button
-              kind="quiet"
-              disabled={busy.value}
-              onClick$={deleteDraft}
-              data-testid="agreement-delete-draft"
-            >
-              Delete draft
-            </Button>
-            <Button
-              disabled={busy.value}
-              onClick$={() => onEdit$(3)}
-              data-testid="agreement-edit-draft"
-            >
-              Back
-            </Button>
-            <Button
-              kind="primary"
-              disabled={busy.value || !checked.ok}
-              onClick$={() => emailWork("agreement_email_send")}
-              data-testid="agreement-send-invite"
-            >
-              Send invite
-            </Button>
-          </div>
-        </Card>
-      )}
-
-      {row.state === "draft" && invited.length === 0 && noted.length === 0 && (
-        <Card data-testid="agreement-draft-actions">
-          {canCover.value && (
-            <label class="flex flex-col gap-1.5">
-              <span class="text-[13px] font-bold text-fg-2">
-                Who pays for the signatures
-              </span>
-              <select
-                class="v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg"
-                value={coverAll.value ? "me" : "each"}
-                disabled={busy.value}
-                onChange$={(_, el) => setCover(el.value === "me")}
-                data-testid="agreement-cover"
-              >
-                <option value="each" selected={!coverAll.value}>
-                  Each person their own; yours covers anyone who has run out
-                </option>
-                <option value="me" selected={coverAll.value}>
-                  I cover everyone's signatures on this agreement
-                </option>
-              </select>
-            </label>
-          )}
-          {heldOpen && (
-            <p class="text-sm text-fg-2">
-              A party is not named yet. You can send it now; nobody's signature
-              counts until they are named and you have approved that version.
-            </p>
-          )}
-          {out && (
-            <Alert tone="warn" title={out.title} data-testid="agreement-out">
-              You can send it without signing yet. {out.says}{" "}
-              <a
-                href="https://flowsta.com/dashboard/premium"
-                target="_blank"
-                rel="noopener"
-                class="font-bold text-link underline hover:text-link-hover"
-              >
-                Upgrade
-              </a>
-              {holding.length > 0 && (
-                <p class="mt-2" data-testid="agreement-held-for">
-                  Held for:{" "}
-                  {holding.map((held, i) => (
-                    <span key={held.key}>
-                      {i > 0 && ", "}
-                      <button
-                        type="button"
-                        class="v-focus font-bold text-link underline hover:text-link-hover"
-                        onClick$={() => onChanged$(held.key)}
-                      >
-                        {held.title}
-                      </button>
+        {summary &&
+          (summary.written.length > 0 || summary.attachments.length > 0) && (
+            <Card data-testid="agreement-written">
+              <SectionLabel>What the author wrote</SectionLabel>
+              {summary.written.map((w, i) => (
+                <div key={i} class="flex flex-col gap-1">
+                  {w.heading && (
+                    <span class="text-[15px] font-bold text-fg">
+                      {w.heading}
                     </span>
-                  ))}
-                </p>
-              )}
-            </Alert>
-          )}
-          {cost && !heldOpen && (
-            <p
-              class="text-right text-[13px] text-fg-2"
-              data-testid="agreement-cost"
-            >
-              {cost}
-            </p>
-          )}
-          <div class="flex flex-wrap justify-end gap-2.5">
-            <Button
-              kind="quiet"
-              disabled={busy.value}
-              onClick$={() => (moreSending.value = !moreSending.value)}
-              data-testid="agreement-send-more"
-            >
-              More
-            </Button>
-            <Button
-              disabled={busy.value}
-              onClick$={() => onEdit$(3)}
-              data-testid="agreement-edit-draft"
-            >
-              Back
-            </Button>
-            {heldOpen || out ? (
-              <Button
-                kind="primary"
-                disabled={busy.value || !checked.ok}
-                onClick$={() => makeFinal(false)}
-                data-testid="agreement-send-unsigned"
-              >
-                Send without signing yet
-              </Button>
-            ) : (
-              <Button
-                kind="primary"
-                disabled={busy.value || !checked.ok}
-                onClick$={() => makeFinal(true)}
-                data-testid="agreement-sign-and-send"
-              >
-                Sign and send
-              </Button>
-            )}
-          </div>
-          {moreSending.value && (
-            <Inset>
-              <div
-                class="flex flex-col gap-2.5"
-                data-testid="agreement-send-more-open"
-              >
-                {checked.ok && !heldOpen && !out && (
-                  <Field
-                    label="Your name as you state it (optional)"
-                    value={statedName.value}
-                    onInput$={(v) => (statedName.value = v)}
-                    autocomplete="name"
-                    data-testid="agreement-stated-name"
-                  />
-                )}
-                <div class="flex flex-wrap justify-end gap-2.5">
-                  <Button
-                    kind="quiet"
-                    disabled={busy.value}
-                    onClick$={deleteDraft}
-                    data-testid="agreement-delete-draft"
-                  >
-                    Delete draft
-                  </Button>
-                  {!heldOpen && !out && (
-                    <Button
-                      disabled={busy.value || !checked.ok}
-                      onClick$={() => makeFinal(false)}
-                      data-testid="agreement-send-unsigned"
-                    >
-                      Send without signing yet
-                    </Button>
                   )}
+                  <p class="whitespace-pre-wrap break-words text-[15px] text-fg">
+                    {w.text}
+                  </p>
                 </div>
-              </div>
-            </Inset>
-          )}
-        </Card>
-      )}
-
-      {open && me?.state === "waiting" && (
-        <Card data-testid="agreement-sign-actions">
-          <Field
-            label="Your name as you state it (optional)"
-            value={statedName.value}
-            onInput$={(v) => (statedName.value = v)}
-            autocomplete="name"
-            data-testid="agreement-stated-name"
-          />
-          {out && (
-            <Alert tone="warn" title={out.title} data-testid="agreement-out">
-              {out.says}{" "}
-              <a
-                href="https://flowsta.com/dashboard/premium"
-                target="_blank"
-                rel="noopener"
-                class="font-bold text-link underline hover:text-link-hover"
-              >
-                Upgrade
-              </a>
-              {holding.length > 0 && (
-                <p class="mt-2" data-testid="agreement-held-for">
-                  Held for:{" "}
-                  {holding.map((held, i) => (
-                    <span key={held.key}>
-                      {i > 0 && ", "}
-                      <button
-                        type="button"
-                        class="v-focus font-bold text-link underline hover:text-link-hover"
-                        onClick$={() => onChanged$(held.key)}
-                      >
-                        {held.title}
-                      </button>
-                    </span>
-                  ))}
-                </p>
-              )}
-            </Alert>
-          )}
-          {toCheck.length > 0 && (
-            <p
-              class="text-right text-[13px] text-fg-2"
-              data-testid="agreement-attachments-left"
-            >
-              Check your copy of each attached file before you sign.
-            </p>
-          )}
-          {cost && (
-            <p
-              class="text-right text-[13px] text-fg-2"
-              data-testid="agreement-cost"
-            >
-              {cost}
-            </p>
-          )}
-          <div class="flex flex-wrap justify-end gap-2.5">
-            <Button
-              disabled={busy.value}
-              onClick$={() => act("decline")}
-              data-testid="agreement-decline"
-            >
-              Decline
-            </Button>
-            <Button
-              kind="primary"
-              disabled={busy.value || heldOpen || !!out || toCheck.length > 0}
-              onClick$={() => act("sign")}
-              data-testid="agreement-sign"
-            >
-              Sign
-            </Button>
-          </div>
-        </Card>
-      )}
-
-      {open && row.made_by_me && (
-        <div class="flex justify-end">
-          <Button
-            kind="quiet"
-            disabled={busy.value}
-            onClick$={() => act("withdraw")}
-            data-testid="agreement-withdraw"
-          >
-            Withdraw this agreement
-          </Button>
-        </div>
-      )}
-
-      {row.state !== "draft" && !row.request && (
-        <div class="flex flex-col items-end gap-2.5">
-          <div class="flex flex-wrap justify-end gap-2.5">
-            {SUGGEST_IN.includes(row.state) && !row.newer && (
-              <Button
-                kind="quiet"
-                disabled={busy.value}
-                onClick$={suggest}
-                data-testid="agreement-suggest"
-              >
-                Suggest a change
-              </Button>
-            )}
-            {PROVE_IN.includes(row.state) && (
-              <Button
-                kind="quiet"
-                onClick$={saveProof}
-                data-testid="agreement-prove"
-              >
-                Prove this agreement
-              </Button>
-            )}
-            <Button
-              kind="quiet"
-              onClick$={() =>
-                invoke("agreement_print").catch(
-                  (e) => (failed.value = String(e)),
-                )
-              }
-              data-testid="agreement-print"
-            >
-              Print or save as PDF
-            </Button>
-            <Button
-              kind="quiet"
-              onClick$={() => (otherWays.value = !otherWays.value)}
-              data-testid="agreement-other-ways"
-            >
-              Send another way
-            </Button>
-          </div>
-          {proved.value && (
-            <span class="text-[13px] text-fg-2" data-testid="agreement-proved">
-              Saved. Whoever you hand it to can check it with no account. It
-              holds the whole agreement, so hand it only to someone who may read
-              it.
-            </span>
-          )}
-          {otherWays.value && (
-            <Card data-testid="agreement-other-ways-open">
-              <Inset>
-                <div class="flex flex-wrap items-center justify-between gap-4">
-                  <span class="min-w-0 flex-1 text-[13px] text-fg-2">
-                    A link, for someone without Flowsta Vault. Anyone who holds
-                    the link can read this agreement. It works for 30 days.
-                  </span>
-                  {link.value ? (
-                    <CopyButton text={link.value} label="Copy the link" />
-                  ) : (
-                    <Button
-                      disabled={busy.value}
-                      onClick$={makeLink}
-                      data-testid="agreement-make-link"
+              ))}
+              {summary.attachments.length > 0 && (
+                <>
+                  <SectionLabel>Attached files</SectionLabel>
+                  {summary.attachments.map((a) => (
+                    <div
+                      key={a.name}
+                      class="flex flex-wrap items-center justify-between gap-2.5"
                     >
-                      Make a link
-                    </Button>
-                  )}
-                </div>
-              </Inset>
-              <Inset>
-                <div class="flex flex-wrap items-center justify-between gap-4">
-                  <span class="min-w-0 flex-1 text-[13px] text-fg-2">
-                    {saved.value
-                      ? "Saved. Send the file yourself; the other person opens it in their Vault."
-                      : "A file you send yourself. No server takes part."}
-                  </span>
-                  <Button onClick$={saveFile} data-testid="agreement-save-file">
-                    Save as a file
-                  </Button>
-                </div>
-              </Inset>
+                      <div class="flex min-w-0 flex-col">
+                        <span class="text-[15px] font-bold text-fg">
+                          {a.name}
+                        </span>
+                        <span class="break-all font-mono text-[12px] text-fg-2">
+                          {a.sha256}
+                        </span>
+                        {notTheFile.value === a.name && (
+                          <span
+                            class="text-[13px] text-fg"
+                            data-testid="agreement-attachment-differs"
+                          >
+                            That is a different file from the one this agreement
+                            names.
+                          </span>
+                        )}
+                      </div>
+                      {seen.value.includes(a.sha256) ? (
+                        <StateMark mark="ok">Your copy matches</StateMark>
+                      ) : (
+                        <Button
+                          onClick$={() => checkCopy(a.name, a.sha256)}
+                          data-testid="agreement-attachment-check"
+                        >
+                          Check my copy
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </>
+              )}
             </Card>
           )}
-        </div>
-      )}
 
-      {detail.review &&
-        (detail.review.waits_for_me ? (
+        {summary && summary.notes.length > 0 && (
           <Alert
             tone="info"
-            title="Time to look at this again"
-            data-testid="agreement-review-due"
+            title="About this document"
+            data-testid="agreement-notes"
           >
-            <div class="flex flex-wrap items-center justify-between gap-2.5">
-              <span class="min-w-0 flex-1">
-                {reviewLine(detail.review)} It stays in force either way.
-              </span>
+            {summary.notes.join(" ")}
+          </Alert>
+        )}
+
+        {missing.value.length > 0 && (
+          <Alert
+            tone="warn"
+            title="Not ready yet"
+            data-testid="agreement-missing"
+          >
+            <ul class="flex list-disc flex-col gap-1 pl-5">
+              {missing.value.map((p) => (
+                <li key={p.at + p.says}>
+                  {p.at} {p.says}
+                </li>
+              ))}
+            </ul>
+          </Alert>
+        )}
+
+        {row.state === "draft" && invited.length > 0 && (
+          <Card data-testid="agreement-invited">
+            <p class="text-[15px] font-bold text-fg">
+              Waiting for {invited.map((p) => p.email).join(", ")} to open the
+              invite
+            </p>
+            <p class="text-sm text-fg-2">
+              Then it goes to them to sign, and you sign too.
+            </p>
+            {invited.every((p) => p.without_waiting) ? (
+              <p class="text-sm text-fg-2" data-testid="agreement-no-wait">
+                They can open it without waiting for your Vault.
+              </p>
+            ) : (
+              <p class="text-sm text-fg-2" data-testid="agreement-keep-running">
+                Keep Flowsta Vault running and it reaches them the moment they
+                open it. Locked is fine.
+              </p>
+            )}
+            <div class="flex flex-wrap justify-end gap-2.5">
+              <Button
+                kind="quiet"
+                disabled={busy.value}
+                onClick$={deleteDraft}
+                data-testid="agreement-delete-draft"
+              >
+                Delete draft
+              </Button>
               <Button
                 disabled={busy.value}
-                onClick$={() => act("review")}
-                data-testid="agreement-review"
+                onClick$={() => emailWork("agreement_email_take_back")}
+                data-testid="agreement-take-back-invite"
               >
-                I have looked at it again
+                Take back to edit
               </Button>
             </div>
-          </Alert>
-        ) : (
-          <p class="text-[13px] text-fg-2" data-testid="agreement-review-line">
-            {reviewLine(detail.review)}
-          </p>
-        ))}
+          </Card>
+        )}
 
-      {row.hash && (
-        <p
-          class="hidden break-all text-[12px] text-fg-2 print:block"
-          data-testid="agreement-print-foot"
-        >
-          Fingerprint of this agreement: {row.hash}. Printed from Flowsta Vault
-          on {new Date(now).toLocaleDateString()}. A printed copy proves nothing
-          by itself. The proof file does: anyone can check it at
-          flowsta.com/check.
-        </p>
-      )}
+        {row.state === "draft" && invited.length === 0 && noted.length > 0 && (
+          <Card data-testid="agreement-to-invite">
+            <p class="text-sm text-fg-2">
+              {noted.map((p) => p.email).join(", ")} will get an email invite.
+              Once opened, it goes to them to sign, and you sign too.
+            </p>
+            {noted.length === 1 && (
+              <label class="flex items-center gap-2 text-sm text-fg">
+                <input
+                  type="checkbox"
+                  checked={withoutWaiting.value}
+                  onChange$={(_, el) => (withoutWaiting.value = el.checked)}
+                  data-testid="agreement-without-waiting"
+                />
+                They can open it without waiting
+              </label>
+            )}
+            {noted.length === 1 && withoutWaiting.value && (
+              <p
+                class="text-sm text-fg-2"
+                data-testid="agreement-without-waiting-says"
+              >
+                Your Vault can be closed. The email holds the key, so anyone who
+                can read that email could read this, Flowsta's mail service
+                included.
+              </p>
+            )}
+            <div class="flex flex-wrap justify-end gap-2.5">
+              <Button
+                kind="quiet"
+                disabled={busy.value}
+                onClick$={deleteDraft}
+                data-testid="agreement-delete-draft"
+              >
+                Delete draft
+              </Button>
+              <Button
+                disabled={busy.value}
+                onClick$={() => onEdit$(3)}
+                data-testid="agreement-edit-draft"
+              >
+                Back
+              </Button>
+              <Button
+                kind="primary"
+                disabled={busy.value || !checked.ok}
+                onClick$={() => emailWork("agreement_email_send")}
+                data-testid="agreement-send-invite"
+              >
+                Send invite
+              </Button>
+            </div>
+          </Card>
+        )}
 
-      {row.state === "in_force" && me && (
-        <div class="flex justify-end">
-          <Button
-            kind="quiet"
-            disabled={busy.value}
-            onClick$={() => act("end")}
-            data-testid="agreement-end"
-          >
-            End this agreement
-          </Button>
-        </div>
-      )}
-    </div>
+        {row.state === "draft" &&
+          invited.length === 0 &&
+          noted.length === 0 && (
+            <Card data-testid="agreement-draft-actions">
+              {canCover.value && (
+                <label class="flex flex-col gap-1.5">
+                  <span class="text-[13px] font-bold text-fg-2">
+                    Who pays for the signatures
+                  </span>
+                  <select
+                    class="v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg"
+                    value={coverAll.value ? "me" : "each"}
+                    disabled={busy.value}
+                    onChange$={(_, el) => setCover(el.value === "me")}
+                    data-testid="agreement-cover"
+                  >
+                    <option value="each" selected={!coverAll.value}>
+                      Each person their own; yours covers anyone who has run out
+                    </option>
+                    <option value="me" selected={coverAll.value}>
+                      I cover everyone's signatures on this agreement
+                    </option>
+                  </select>
+                </label>
+              )}
+              {heldOpen && (
+                <p class="text-sm text-fg-2">
+                  A party is not named yet. You can send it now; nobody's
+                  signature counts until they are named and you have approved
+                  that version.
+                </p>
+              )}
+              {out && (
+                <Alert
+                  tone="warn"
+                  title={out.title}
+                  data-testid="agreement-out"
+                >
+                  You can send it without signing yet. {out.says}{" "}
+                  <a
+                    href="https://flowsta.com/dashboard/premium"
+                    target="_blank"
+                    rel="noopener"
+                    class="font-bold text-link underline hover:text-link-hover"
+                  >
+                    Upgrade
+                  </a>
+                  {holding.length > 0 && (
+                    <p class="mt-2" data-testid="agreement-held-for">
+                      Held for:{" "}
+                      {holding.map((held, i) => (
+                        <span key={held.key}>
+                          {i > 0 && ", "}
+                          <button
+                            type="button"
+                            class="v-focus font-bold text-link underline hover:text-link-hover"
+                            onClick$={() => onChanged$(held.key)}
+                          >
+                            {held.title}
+                          </button>
+                        </span>
+                      ))}
+                    </p>
+                  )}
+                </Alert>
+              )}
+              {cost && !heldOpen && (
+                <p
+                  class="text-right text-[13px] text-fg-2"
+                  data-testid="agreement-cost"
+                >
+                  {cost}
+                </p>
+              )}
+              <div class="flex flex-wrap justify-end gap-2.5">
+                <Button
+                  kind="quiet"
+                  disabled={busy.value}
+                  onClick$={() => (moreSending.value = !moreSending.value)}
+                  data-testid="agreement-send-more"
+                >
+                  More
+                </Button>
+                <Button
+                  disabled={busy.value}
+                  onClick$={() => onEdit$(3)}
+                  data-testid="agreement-edit-draft"
+                >
+                  Back
+                </Button>
+                {heldOpen || out ? (
+                  <Button
+                    kind="primary"
+                    disabled={busy.value || !checked.ok}
+                    onClick$={() => makeFinal(false)}
+                    data-testid="agreement-send-unsigned"
+                  >
+                    Send without signing yet
+                  </Button>
+                ) : (
+                  <Button
+                    kind="primary"
+                    disabled={busy.value || !checked.ok}
+                    onClick$={() => makeFinal(true)}
+                    data-testid="agreement-sign-and-send"
+                  >
+                    Sign and send
+                  </Button>
+                )}
+              </div>
+              {moreSending.value && (
+                <Inset>
+                  <div
+                    class="flex flex-col gap-2.5"
+                    data-testid="agreement-send-more-open"
+                  >
+                    {checked.ok && !heldOpen && !out && (
+                      <Field
+                        label="Your name as you state it (optional)"
+                        value={statedName.value}
+                        onInput$={(v) => (statedName.value = v)}
+                        autocomplete="name"
+                        data-testid="agreement-stated-name"
+                      />
+                    )}
+                    <div class="flex flex-wrap justify-end gap-2.5">
+                      <Button
+                        kind="quiet"
+                        onClick$={() =>
+                          invoke("agreement_print").catch(
+                            (e) => (failed.value = String(e)),
+                          )
+                        }
+                        data-testid="agreement-print-draft"
+                      >
+                        Print or save as PDF
+                      </Button>
+                      <Button
+                        kind="quiet"
+                        disabled={busy.value}
+                        onClick$={deleteDraft}
+                        data-testid="agreement-delete-draft"
+                      >
+                        Delete draft
+                      </Button>
+                      {!heldOpen && !out && (
+                        <Button
+                          disabled={busy.value || !checked.ok}
+                          onClick$={() => makeFinal(false)}
+                          data-testid="agreement-send-unsigned"
+                        >
+                          Send without signing yet
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </Inset>
+              )}
+            </Card>
+          )}
+
+        {open && me?.state === "waiting" && (
+          <Card data-testid="agreement-sign-actions">
+            <Field
+              label="Your name as you state it (optional)"
+              value={statedName.value}
+              onInput$={(v) => (statedName.value = v)}
+              autocomplete="name"
+              data-testid="agreement-stated-name"
+            />
+            {out && (
+              <Alert tone="warn" title={out.title} data-testid="agreement-out">
+                {out.says}{" "}
+                <a
+                  href="https://flowsta.com/dashboard/premium"
+                  target="_blank"
+                  rel="noopener"
+                  class="font-bold text-link underline hover:text-link-hover"
+                >
+                  Upgrade
+                </a>
+                {holding.length > 0 && (
+                  <p class="mt-2" data-testid="agreement-held-for">
+                    Held for:{" "}
+                    {holding.map((held, i) => (
+                      <span key={held.key}>
+                        {i > 0 && ", "}
+                        <button
+                          type="button"
+                          class="v-focus font-bold text-link underline hover:text-link-hover"
+                          onClick$={() => onChanged$(held.key)}
+                        >
+                          {held.title}
+                        </button>
+                      </span>
+                    ))}
+                  </p>
+                )}
+              </Alert>
+            )}
+            {toCheck.length > 0 && (
+              <p
+                class="text-right text-[13px] text-fg-2"
+                data-testid="agreement-attachments-left"
+              >
+                Check your copy of each attached file before you sign.
+              </p>
+            )}
+            {cost && (
+              <p
+                class="text-right text-[13px] text-fg-2"
+                data-testid="agreement-cost"
+              >
+                {cost}
+              </p>
+            )}
+            <div class="flex flex-wrap justify-end gap-2.5">
+              <Button
+                disabled={busy.value}
+                onClick$={() => act("decline")}
+                data-testid="agreement-decline"
+              >
+                Decline
+              </Button>
+              <Button
+                kind="primary"
+                disabled={busy.value || heldOpen || !!out || toCheck.length > 0}
+                onClick$={() => act("sign")}
+                data-testid="agreement-sign"
+              >
+                Sign
+              </Button>
+            </div>
+          </Card>
+        )}
+
+        {open && row.made_by_me && (
+          <div class="flex justify-end">
+            <Button
+              kind="quiet"
+              disabled={busy.value}
+              onClick$={() => act("withdraw")}
+              data-testid="agreement-withdraw"
+            >
+              Withdraw this agreement
+            </Button>
+          </div>
+        )}
+
+        {row.state !== "draft" && !row.request && (
+          <div class="flex flex-col items-end gap-2.5">
+            <div class="flex flex-wrap justify-end gap-2.5">
+              {SUGGEST_IN.includes(row.state) && !row.newer && (
+                <Button
+                  kind="quiet"
+                  disabled={busy.value}
+                  onClick$={suggest}
+                  data-testid="agreement-suggest"
+                >
+                  Suggest a change
+                </Button>
+              )}
+              {PROVE_IN.includes(row.state) && (
+                <Button
+                  kind="quiet"
+                  onClick$={saveProof}
+                  data-testid="agreement-prove"
+                >
+                  Prove this agreement
+                </Button>
+              )}
+              <Button
+                kind="quiet"
+                onClick$={() =>
+                  invoke("agreement_print").catch(
+                    (e) => (failed.value = String(e)),
+                  )
+                }
+                data-testid="agreement-print"
+              >
+                Print or save as PDF
+              </Button>
+              <Button
+                kind="quiet"
+                onClick$={() => (otherWays.value = !otherWays.value)}
+                data-testid="agreement-other-ways"
+              >
+                Send another way
+              </Button>
+            </div>
+            {proved.value && (
+              <span
+                class="text-[13px] text-fg-2"
+                data-testid="agreement-proved"
+              >
+                Saved. Whoever you hand it to can check it with no account. It
+                holds the whole agreement, so hand it only to someone who may
+                read it.
+              </span>
+            )}
+            {otherWays.value && (
+              <Card data-testid="agreement-other-ways-open">
+                <Inset>
+                  <div class="flex flex-wrap items-center justify-between gap-4">
+                    <span class="min-w-0 flex-1 text-[13px] text-fg-2">
+                      A link, for someone without Flowsta Vault. Anyone who
+                      holds the link can read this agreement. It works for 30
+                      days.
+                    </span>
+                    {link.value ? (
+                      <CopyButton text={link.value} label="Copy the link" />
+                    ) : (
+                      <Button
+                        disabled={busy.value}
+                        onClick$={makeLink}
+                        data-testid="agreement-make-link"
+                      >
+                        Make a link
+                      </Button>
+                    )}
+                  </div>
+                </Inset>
+                <Inset>
+                  <div class="flex flex-wrap items-center justify-between gap-4">
+                    <span class="min-w-0 flex-1 text-[13px] text-fg-2">
+                      {saved.value
+                        ? "Saved. Send the file yourself; the other person opens it in their Vault."
+                        : "A file you send yourself. No server takes part."}
+                    </span>
+                    <Button
+                      onClick$={saveFile}
+                      data-testid="agreement-save-file"
+                    >
+                      Save as a file
+                    </Button>
+                  </div>
+                </Inset>
+              </Card>
+            )}
+          </div>
+        )}
+
+        {detail.review &&
+          (detail.review.waits_for_me ? (
+            <Alert
+              tone="info"
+              title="Time to look at this again"
+              data-testid="agreement-review-due"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2.5">
+                <span class="min-w-0 flex-1">
+                  {reviewLine(detail.review)} It stays in force either way.
+                </span>
+                <Button
+                  disabled={busy.value}
+                  onClick$={() => act("review")}
+                  data-testid="agreement-review"
+                >
+                  I have looked at it again
+                </Button>
+              </div>
+            </Alert>
+          ) : (
+            <p
+              class="text-[13px] text-fg-2"
+              data-testid="agreement-review-line"
+            >
+              {reviewLine(detail.review)}
+            </p>
+          ))}
+
+        {row.state === "in_force" && me && (
+          <div class="flex justify-end">
+            <Button
+              kind="quiet"
+              disabled={busy.value}
+              onClick$={() => act("end")}
+              data-testid="agreement-end"
+            >
+              End this agreement
+            </Button>
+          </div>
+        )}
+      </div>
+    </>
   );
 });

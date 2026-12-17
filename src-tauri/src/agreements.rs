@@ -1826,6 +1826,62 @@ mod tests {
         assert!(signed_record(&agreement, format::Act::Sign, &stranger, NOW, None, None, None, false, &device([9; 32]), None).unwrap_err().contains("not a party"));
     }
 
+    /// Every set of blocks the page's builder can write (the page's own
+    /// tests keep the file in step with the builder), made final here as a
+    /// sent agreement is: each must pass the check, lack nothing before
+    /// signing unless somebody is still to be named, and say every block
+    /// it holds in its summary.
+    #[test]
+    fn every_combination_the_builder_writes_passes_the_check() {
+        let me = did(&ME);
+        let text = include_str!("fixtures/builder_combinations.json")
+            .replace("did:flowsta:ME", &me)
+            .replace("did:flowsta:DANA", &did(&DANA))
+            .replace("did:flowsta:THIRD", &did(&[3; 32]))
+            .replace("did:flowsta:HELPER", &did(&[4; 32]));
+        let cases: Vec<Value> = serde_json::from_str(&text).unwrap();
+        assert!(cases.len() >= 300, "only {} combinations", cases.len());
+        let mut wrong = Vec::new();
+        for case in &cases {
+            let name = case["name"].as_str().unwrap();
+            let holds = |block: &str| case["holds"][block].as_u64().unwrap_or(0) as usize;
+            let agreement = match final_document(&case["document"], &me, NOW) {
+                Ok((_, agreement)) => agreement,
+                Err(problems) => {
+                    wrong.push(format!("{name}: {problems:?}"));
+                    continue;
+                }
+            };
+            let before = agreement.before_signing();
+            if case["open"].as_bool().unwrap() {
+                if !before.iter().all(|p| p.says.contains("held open")) || before.is_empty() {
+                    wrong.push(format!("{name}: before signing: {before:?}"));
+                }
+            } else if !before.is_empty() {
+                wrong.push(format!("{name}: before signing: {before:?}"));
+            }
+            let summary = summary_json(&agreement);
+            let said = |part: &str| summary[part].as_array().map_or(0, Vec::len);
+            if said("promised") != holds("promise") {
+                wrong.push(format!("{name}: {} promise(s), the summary says {:?}", holds("promise"), summary["promised"]));
+            }
+            if said("written") != holds("clause") {
+                wrong.push(format!("{name}: {} part(s) in words, the summary has {}", holds("clause"), said("written")));
+            }
+            if (holds("ais") > 0) != (said("ais") > 0) {
+                wrong.push(format!("{name}: AIs: the summary says {:?}", summary["ais"]));
+            }
+            let rules = ["dates", "review", "ending", "changing", "witnesses"].iter().filter(|b| holds(b) > 0).count();
+            if said("enforced") < rules {
+                wrong.push(format!("{name}: {rules} rule block(s), the summary enforces {:?}", summary["enforced"]));
+            }
+            if (said("which_wins") > 0) != case["document"].get("if_words_and_rules_disagree").is_some() {
+                wrong.push(format!("{name}: which wins: {:?}", summary["which_wins"]));
+            }
+        }
+        assert!(wrong.is_empty(), "{} problem(s) in {} combinations:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+    }
+
     #[test]
     fn every_template_makes_a_draft_that_passes_the_check() {
         let me = did(&ME);
