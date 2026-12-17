@@ -106,6 +106,28 @@ export interface Summary {
   in_order?: Section[];
   /** Each reference one clause makes to another, as it resolves. */
   references?: Referred[];
+  /** Each defined term: where it is defined and how that begins. */
+  terms?: TermShown[];
+}
+
+/** A defined term as a reader is shown it. */
+export interface TermShown {
+  term: string;
+  defined_at: string;
+  heading: string | null;
+  text: string;
+  uses: number;
+}
+
+/** A run of an author's line: its words and how they are shown. */
+export interface Piece {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  /** The clause number this run points at, when it is a reference. */
+  refers_to: string | null;
+  /** The defined term this run is a use of. */
+  term: string | null;
 }
 
 /** A reference in the written words: where it is and what it points at. */
@@ -130,6 +152,8 @@ export interface Section {
   /** The author's own words, or the Vault's sentence for a rule. */
   written: boolean;
   lines: ClauseLine[];
+  /** A table of the author's own: rows of plain cells. */
+  table?: { header: boolean; rows: string[][] } | null;
 }
 
 export interface ClauseLine {
@@ -138,6 +162,8 @@ export interface ClauseLine {
   number: string;
   reference: string;
   text: string;
+  /** The line in runs; joined, they are `text`. */
+  pieces?: Piece[];
 }
 
 /**

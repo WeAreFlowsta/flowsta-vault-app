@@ -530,6 +530,7 @@ fn summary_json(agreement: &format::Agreement, names: &std::collections::HashMap
         "written": s.written.iter().map(|w| json!({ "heading": w.heading, "text": w.text })).collect::<Vec<_>>(),
         "in_order": s.in_order.iter().map(|section| section.to_value()).collect::<Vec<_>>(),
         "references": s.references.iter().map(|referred| referred.to_value()).collect::<Vec<_>>(),
+        "terms": s.terms.iter().map(|term| term.to_value()).collect::<Vec<_>>(),
         "attachments": s.attachments.iter().map(|(name, sha256)| json!({ "name": name, "sha256": sha256 })).collect::<Vec<_>>(),
         "notes": s.notes,
     })
@@ -1988,6 +1989,17 @@ mod tests {
         assert_eq!(summary["in_order"][2]["lines"][0]["text"], "Late delivery under clause 1.2(a) costs nothing.");
         assert_eq!(summary["references"], json!([{ "from": "3", "to": "1.2(a)", "heading": null, "text": "the files arrive" }]));
         // One that points at nothing is a problem a draft is told about.
+        // Bold, a defined term and a table reach the page as they are to be shown.
+        doc["blocks"][3] = json!({ "block": "clause", "name": "late", "text": "\"**Late**\" means after [[rates]]. Late work is free." });
+        doc["blocks"].as_array_mut().unwrap().push(json!({ "block": "table", "name": "rates", "header": true, "rows": [["Role", "Rate"], ["Designer", "600"]] }));
+        doc["terms"] = json!([{ "term": "Late", "defined_in": "late" }]);
+        let summary = summary_json(&format::check(&doc).expect("a term and a table"), &Default::default());
+        let pieces = summary["in_order"][2]["lines"][0]["pieces"].as_array().unwrap();
+        assert_eq!(pieces[1], json!({ "text": "Late", "bold": true, "italic": false, "refers_to": null, "term": "Late" }));
+        assert!(pieces.iter().any(|piece| piece["refers_to"] == "4" && piece["text"] == "clause 4"));
+        assert_eq!(summary["in_order"][3]["table"], json!({ "header": true, "rows": [["Role", "Rate"], ["Designer", "600"]] }));
+        assert_eq!(summary["terms"][0]["term"], "Late");
+        assert_eq!(summary["terms"][0]["defined_at"], "3");
         doc["blocks"][3]["text"] = json!("See [[gone]].");
         assert!(format::check(&doc).unwrap_err()[0].says.contains("nothing in this agreement is named"));
     }

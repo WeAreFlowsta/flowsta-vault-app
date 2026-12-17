@@ -352,6 +352,8 @@ test("a reference to another clause is written by its name and reads as its numb
   assert.equal((toDocument(named, doc).blocks as { name?: string }[])[1].name, "fee");
   assert.equal(clauseName("The Fee!", ["the_fee"]), "the_fee_2");
   assert.equal(clauseName("", []), "clause_2");
+  // A kind of block is never a clause's name: a table is one now.
+  assert.equal(clauseName("Table", []), "table_2");
 });
 
 test("a file is attached by its fingerprint, once, and calls for which wins beside a rule", async () => {

@@ -11,6 +11,7 @@ import {
   type Detail,
   type PartyRow,
 } from "~/lib/agreements";
+import { LineWords } from "./ClauseList";
 
 const SIGNED: Record<PartyRow["state"], string> = {
   waiting: "Not signed yet",
@@ -71,6 +72,13 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
           (a) => `${a.name} (SHA-256 ${a.sha256})`,
         ),
       },
+      {
+        title: "Definitions",
+        lines: (summary?.terms ?? []).map(
+          (t) =>
+            `"${t.term}" is defined in clause ${t.defined_at}${t.heading ? ` (${t.heading})` : ""}.`,
+        ),
+      },
     ].filter((c) => c.lines.length > 0);
     return (
       <div
@@ -119,9 +127,28 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
                 class={`v-print-clause v-print-level-${line.level}`}
               >
                 <span class="v-print-number">{line.number}</span>
-                <div class="whitespace-pre-wrap break-words">{line.text}</div>
+                <div class="whitespace-pre-wrap break-words">
+                  <LineWords line={line} paper />
+                </div>
               </div>
             ))}
+            {section.table && (
+              <table class="v-print-table">
+                <tbody>
+                  {section.table.rows.map((row, r) => (
+                    <tr key={r}>
+                      {row.map((cell, c) =>
+                        section.table!.header && r === 0 ? (
+                          <th key={c}>{cell}</th>
+                        ) : (
+                          <td key={c}>{cell}</td>
+                        ),
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         ))}
 

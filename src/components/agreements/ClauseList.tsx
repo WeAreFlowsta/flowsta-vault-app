@@ -4,17 +4,94 @@
  * the agreement.
  */
 import { component$ } from "@builder.io/qwik";
-import type { Section } from "~/lib/agreements";
+import type { ClauseLine, Section, TermShown } from "~/lib/agreements";
 
 const INDENT = { 1: "", 2: "pl-6", 3: "pl-12" } as const;
 
-export const ClauseList = component$<{ sections: Section[] }>(
-  ({ sections }) => (
+/**
+ * A line of the author's words: bold and italic, a reference as the number
+ * it points at, and a defined term with what it means. On paper a reference
+ * and a term are words like the rest.
+ */
+export const LineWords = component$<{
+  line: ClauseLine;
+  /** What each defined term means, by the term. */
+  meanings?: Record<string, string>;
+  paper?: boolean;
+}>(({ line, meanings, paper }) => {
+  if (!line.pieces?.length) return <>{line.text}</>;
+  return (
+    <>
+      {line.pieces.map((piece, i) => {
+        const shape = `${piece.bold ? "font-bold" : ""} ${piece.italic ? "italic" : ""}`;
+        if (paper) {
+          return (
+            <span key={i} class={shape}>
+              {piece.text}
+            </span>
+          );
+        }
+        if (piece.refers_to) {
+          const clause = piece.refers_to.match(/^\d+/)?.[0] ?? "";
+          return (
+            <button
+              key={i}
+              type="button"
+              class={`cursor-pointer text-link underline hover:text-link-hover ${shape}`}
+              data-testid="agreement-clause-link"
+              onClick$={() =>
+                document
+                  .getElementById(`agreement-clause-${clause}`)
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" })
+              }
+            >
+              {piece.text}
+            </button>
+          );
+        }
+        if (piece.term) {
+          return (
+            <span
+              key={i}
+              class={`cursor-help underline decoration-fg-2 decoration-dotted underline-offset-4 ${shape}`}
+              title={meanings?.[piece.term]}
+              data-testid="agreement-term"
+            >
+              {piece.text}
+            </span>
+          );
+        }
+        return (
+          <span key={i} class={shape}>
+            {piece.text}
+          </span>
+        );
+      })}
+    </>
+  );
+});
+
+/** What each defined term means, for showing where it is used. */
+export function meaningsOf(
+  terms: TermShown[] | undefined,
+): Record<string, string> {
+  return Object.fromEntries(
+    (terms ?? []).map((t) => [t.term, `Clause ${t.defined_at}: ${t.text}`]),
+  );
+}
+
+export const ClauseList = component$<{
+  sections: Section[];
+  terms?: TermShown[];
+}>(({ sections, terms }) => {
+  const meanings = meaningsOf(terms);
+  return (
     <div class="flex flex-col gap-4" data-testid="agreement-clauses">
       {sections.map((section) => (
         <div
           key={section.number}
-          class="flex flex-col gap-1.5"
+          id={`agreement-clause-${section.number}`}
+          class="flex scroll-mt-4 flex-col gap-1.5"
           data-testid="agreement-clause"
         >
           <span class="text-[15px] font-bold text-fg">
@@ -31,11 +108,45 @@ export const ClauseList = component$<{ sections: Section[] }>(
                   {line.number}
                 </span>
               )}
-              <p class="min-w-0 whitespace-pre-wrap break-words">{line.text}</p>
+              <p class="min-w-0 whitespace-pre-wrap break-words">
+                <LineWords line={line} meanings={meanings} />
+              </p>
             </div>
           ))}
+          {section.table && (
+            <div class="overflow-x-auto">
+              <table
+                class="w-full border-collapse text-left text-[15px] text-fg"
+                data-testid="agreement-table"
+              >
+                <tbody>
+                  {section.table.rows.map((row, r) => (
+                    <tr key={r}>
+                      {row.map((cell, c) =>
+                        section.table!.header && r === 0 ? (
+                          <th
+                            key={c}
+                            class="border border-line px-3 py-2 align-top font-bold break-words"
+                          >
+                            {cell}
+                          </th>
+                        ) : (
+                          <td
+                            key={c}
+                            class="border border-line px-3 py-2 align-top break-words"
+                          >
+                            {cell}
+                          </td>
+                        ),
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       ))}
     </div>
-  ),
-);
+  );
+});

@@ -795,6 +795,7 @@ export const Reading = component$<{
               {summary.in_order ? (
                 <ClauseList
                   sections={summary.in_order.filter((s) => s.written)}
+                  terms={summary.terms}
                 />
               ) : (
                 summary.written.map((w, i) => (

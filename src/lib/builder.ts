@@ -519,7 +519,7 @@ export const SECTION_NAMES: Record<Section["kind"], string> = {
 
 /** The names a clause cannot take: each is a kind of block. */
 const KIND_NAMES = [
-  "parties", "dates", "ending", "changing", "review", "witnesses", "ais", "promise", "clause",
+  "parties", "dates", "ending", "changing", "review", "witnesses", "ais", "promise", "clause", "table",
   "roles", "who_may", "keeping", "payment", "shares",
 ];
 
