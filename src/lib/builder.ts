@@ -220,7 +220,7 @@ export function fromDocument(document: unknown): Draft {
   return {
     title: text(doc.title),
     public: doc.public === "none" || doc.public === "open" ? doc.public : "sealed",
-    wins: doc.if_words_and_rules_disagree === "rules" ? "rules" : "words",
+    wins: doc.if_words_and_rules_disagree === "words" ? "words" : "rules",
     coverEveryone: isObject(doc.cover) && doc.cover.when === "always",
     people,
     sections,

@@ -83,9 +83,11 @@ test("a draft with words and rules says which wins", () => {
   assert.equal(needsWins(draft), false);
   draft.sections.push({ kind: "review", everyDays: "30" });
   assert.equal(needsWins(draft), true);
-  assert.equal((toDocument(draft, {}) as any).if_words_and_rules_disagree, "words");
-  draft.wins = "rules";
-  assert.equal((toDocument(draft, {}) as any).if_words_and_rules_disagree, "rules");
+  assert.equal((toDocument(draft, {}) as any).if_words_and_rules_disagree, "rules", "the rules win unless it is changed");
+  draft.wins = "words";
+  const said = toDocument(draft, {});
+  assert.equal((said as any).if_words_and_rules_disagree, "words");
+  assert.equal(fromDocument(said).wins, "words", "a document that says the words win keeps saying so");
 });
 
 test("a role's name is put in the format's form", () => {

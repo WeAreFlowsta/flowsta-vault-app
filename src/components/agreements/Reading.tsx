@@ -70,6 +70,8 @@ export const Reading = component$<{
   const missing = useSignal<Problem[]>([]);
   const statedName = useSignal("");
   const otherWays = useSignal(false);
+  // The last step of making one: what few people need, shown when asked for.
+  const moreSending = useSignal(false);
   const link = useSignal<string | null>(null);
   const saved = useSignal(false);
   const proved = useSignal(false);
@@ -869,15 +871,6 @@ export const Reading = component$<{
               </select>
             </label>
           )}
-          {checked.ok && !heldOpen && (
-            <Field
-              label="Your name as you state it (optional)"
-              value={statedName.value}
-              onInput$={(v) => (statedName.value = v)}
-              autocomplete="name"
-              data-testid="agreement-stated-name"
-            />
-          )}
           {heldOpen && (
             <p class="text-sm text-fg-2">
               A party is not named yet. You can send it now; nobody's signature
@@ -926,10 +919,10 @@ export const Reading = component$<{
             <Button
               kind="quiet"
               disabled={busy.value}
-              onClick$={deleteDraft}
-              data-testid="agreement-delete-draft"
+              onClick$={() => (moreSending.value = !moreSending.value)}
+              data-testid="agreement-send-more"
             >
-              Delete draft
+              More
             </Button>
             <Button
               disabled={busy.value}
@@ -938,22 +931,63 @@ export const Reading = component$<{
             >
               Back
             </Button>
-            <Button
-              disabled={busy.value || !checked.ok}
-              onClick$={() => makeFinal(false)}
-              data-testid="agreement-send-unsigned"
-            >
-              Send without signing yet
-            </Button>
-            <Button
-              kind="primary"
-              disabled={busy.value || !checked.ok || heldOpen || !!out}
-              onClick$={() => makeFinal(true)}
-              data-testid="agreement-sign-and-send"
-            >
-              Sign and send
-            </Button>
+            {heldOpen || out ? (
+              <Button
+                kind="primary"
+                disabled={busy.value || !checked.ok}
+                onClick$={() => makeFinal(false)}
+                data-testid="agreement-send-unsigned"
+              >
+                Send without signing yet
+              </Button>
+            ) : (
+              <Button
+                kind="primary"
+                disabled={busy.value || !checked.ok}
+                onClick$={() => makeFinal(true)}
+                data-testid="agreement-sign-and-send"
+              >
+                Sign and send
+              </Button>
+            )}
           </div>
+          {moreSending.value && (
+            <Inset>
+              <div
+                class="flex flex-col gap-2.5"
+                data-testid="agreement-send-more-open"
+              >
+                {checked.ok && !heldOpen && !out && (
+                  <Field
+                    label="Your name as you state it (optional)"
+                    value={statedName.value}
+                    onInput$={(v) => (statedName.value = v)}
+                    autocomplete="name"
+                    data-testid="agreement-stated-name"
+                  />
+                )}
+                <div class="flex flex-wrap justify-end gap-2.5">
+                  <Button
+                    kind="quiet"
+                    disabled={busy.value}
+                    onClick$={deleteDraft}
+                    data-testid="agreement-delete-draft"
+                  >
+                    Delete draft
+                  </Button>
+                  {!heldOpen && !out && (
+                    <Button
+                      disabled={busy.value || !checked.ok}
+                      onClick$={() => makeFinal(false)}
+                      data-testid="agreement-send-unsigned"
+                    >
+                      Send without signing yet
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </Inset>
+          )}
         </Card>
       )}
 

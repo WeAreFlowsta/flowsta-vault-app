@@ -169,6 +169,10 @@ export const Builder = component$<{
   const checked = useSignal<CheckedText>(detail.checked);
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
+  // The choices few people need, shown when asked for.
+  const more = useSignal(false);
+  // Which of the people is the one making it.
+  const mine = detail.row.parties.find((p) => p.is_me)?.who ?? null;
 
   useTask$(({ track, cleanup }) => {
     const text = track(() =>
@@ -411,8 +415,31 @@ export const Builder = component$<{
           );
         }
       };
+      // With the keyboard: the arrows, on a block's name, move it.
+      const key = (event: KeyboardEvent) => {
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        const handle = (event.target as HTMLElement | null)?.closest?.(
+          "[data-move-block]",
+        );
+        if (!handle) return;
+        event.preventDefault();
+        const from = Number(handle.getAttribute("data-move-block"));
+        const by = event.key === "ArrowUp" ? -1 : 1;
+        const to = from + by;
+        if (to < 0 || to >= draft.sections.length) return;
+        draft.sections = moved(draft.sections, from, by);
+        setTimeout(() => {
+          document
+            .querySelector<HTMLElement>(`[data-move-block="${to}"]`)
+            ?.focus();
+        }, 60);
+      };
       document.addEventListener("pointerdown", down);
-      cleanup(() => document.removeEventListener("pointerdown", down));
+      document.addEventListener("keydown", key);
+      cleanup(() => {
+        document.removeEventListener("pointerdown", down);
+        document.removeEventListener("keydown", key);
+      });
     },
     { strategy: "document-ready" },
   );
@@ -471,11 +498,32 @@ export const Builder = component$<{
                     <span class="text-[15px] text-fg">
                       A team, as {row.role.replace(/_/g, " ")} (kept as written)
                     </span>
+                  ) : mine && row.kind === "person" && row.who === mine ? (
+                    <div
+                      class="flex flex-wrap items-end gap-2.5"
+                      data-testid="builder-person-me"
+                    >
+                      <div class="w-56">
+                        <Field
+                          label="Called in this agreement"
+                          value={row.role.replace(/_/g, " ")}
+                          placeholder="client"
+                          onInput$={(v) => (draft.people[i].role = roleName(v))}
+                          data-testid="builder-person-role"
+                        />
+                      </div>
+                      <div class="flex min-h-12 min-w-0 flex-1 flex-col justify-center px-[18px]">
+                        <span class="text-base font-bold text-fg">You</span>
+                        <span class="truncate text-[13px] text-fg-2">
+                          {detail.maker_name || shortDid(mine)}
+                        </span>
+                      </div>
+                    </div>
                   ) : (
                     <div class="flex flex-wrap items-end gap-2.5">
-                      <div class="w-44">
+                      <div class="w-56">
                         <Field
-                          label="As"
+                          label="Called in this agreement"
                           value={row.role.replace(/_/g, " ")}
                           placeholder="client"
                           onInput$={(v) => (draft.people[i].role = roleName(v))}
@@ -580,6 +628,9 @@ export const Builder = component$<{
                             <span
                               class="flex min-h-11 flex-1 cursor-grab touch-none select-none items-center gap-2 text-xs font-bold uppercase tracking-[0.12em] text-label"
                               title="Drag to move it"
+                              tabIndex={0}
+                              role="button"
+                              aria-label={`Move this block: ${section.kind === "other" ? SECTION_NAMES.other : SECTION_NAMES[section.kind]}. Arrow up or arrow down.`}
                               data-testid="builder-section-handle"
                               data-move-block={i}
                             >
@@ -603,26 +654,6 @@ export const Builder = component$<{
                                 : SECTION_NAMES[section.kind]}
                             </span>
                             <div class="flex gap-1.5">
-                              <Button
-                                kind="quiet"
-                                disabled={i === 0}
-                                onClick$={() => {
-                                  draft.sections = moved(draft.sections, i, -1);
-                                }}
-                                data-testid="builder-section-up"
-                              >
-                                Up
-                              </Button>
-                              <Button
-                                kind="quiet"
-                                disabled={i === draft.sections.length - 1}
-                                onClick$={() => {
-                                  draft.sections = moved(draft.sections, i, 1);
-                                }}
-                                data-testid="builder-section-down"
-                              >
-                                Down
-                              </Button>
                               <Button
                                 kind="quiet"
                                 onClick$={() => {
@@ -669,26 +700,45 @@ export const Builder = component$<{
                   </div>
                 </div>
                 {needsWins(draft) && (
-                  <label class="flex flex-col gap-1.5">
-                    <span class="text-[13px] font-bold text-fg-2">
-                      If the words and the rules disagree
-                    </span>
-                    <select
-                      class={PICK}
-                      value={draft.wins}
-                      onChange$={(_, el) =>
-                        (draft.wins = el.value as Draft["wins"])
-                      }
-                      data-testid="builder-wins"
-                    >
-                      <option value="words" selected={draft.wins === "words"}>
-                        The words win
-                      </option>
-                      <option value="rules" selected={draft.wins === "rules"}>
-                        The rules win
-                      </option>
-                    </select>
-                  </label>
+                  <div class="flex flex-col gap-2.5">
+                    <div class="flex justify-end">
+                      <Button
+                        kind="quiet"
+                        onClick$={() => (more.value = !more.value)}
+                        data-testid="builder-more"
+                      >
+                        More
+                      </Button>
+                    </div>
+                    {more.value && (
+                      <label class="flex flex-col gap-1.5">
+                        <span class="text-[13px] font-bold text-fg-2">
+                          If the words and the rules disagree
+                        </span>
+                        <select
+                          class={PICK}
+                          value={draft.wins}
+                          onChange$={(_, el) =>
+                            (draft.wins = el.value as Draft["wins"])
+                          }
+                          data-testid="builder-wins"
+                        >
+                          <option
+                            value="rules"
+                            selected={draft.wins === "rules"}
+                          >
+                            The rules win
+                          </option>
+                          <option
+                            value="words"
+                            selected={draft.wins === "words"}
+                          >
+                            The words win
+                          </option>
+                        </select>
+                      </label>
+                    )}
+                  </div>
                 )}
               </Card>
             </div>

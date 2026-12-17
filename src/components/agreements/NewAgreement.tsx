@@ -13,6 +13,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
+import { Field } from "~/components/ui/Field";
 import { Steps } from "./Steps";
 import { type Template } from "~/lib/agreements";
 
@@ -33,6 +34,7 @@ export const NewAgreement = component$<{
 }>(({ onCancel$, onMade$, onFile$ }) => {
   const templates = useSignal<Template[]>([]);
   const picked = useSignal("blank");
+  const title = useSignal("");
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
 
@@ -55,7 +57,7 @@ export const NewAgreement = component$<{
       await onMade$(
         await invoke<string>("agreement_new", {
           template: picked.value,
-          title: "",
+          title: title.value.trim(),
           other: "",
           text: "",
         }),
@@ -90,15 +92,25 @@ export const NewAgreement = component$<{
           New agreement
         </h1>
         <Steps at={1} />
-        <p class="text-[15px] text-fg-2" data-testid="agreement-new-step">
-          How do you want to start?
-        </p>
       </div>
       {failed.value && (
         <Alert tone="warn" title="Not yet" data-testid="agreement-new-failed">
           {failed.value}
         </Alert>
       )}
+      <Field
+        label="What is this agreement called?"
+        value={title.value}
+        placeholder="An agreement"
+        onInput$={(v) => (title.value = v)}
+        data-testid="agreement-new-title"
+      />
+      <p
+        class="text-[13px] font-bold text-fg-2"
+        data-testid="agreement-new-step"
+      >
+        How do you want to start?
+      </p>
       <div class="grid gap-3 sm:grid-cols-2" role="radiogroup">
         {choices.map((choice) => (
           <button
