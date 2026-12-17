@@ -74,12 +74,22 @@ export function linesOf(text: string): { level: 1 | 2 | 3; text: string }[] {
   return parts;
 }
 
-/** Where stars open and close bold and italic in a line: [place, length]. */
+/**
+ * Where stars open and close bold and italic in a line: [place, length].
+ * A backslash straight before a star makes it a plain star: the backslash
+ * is given back as a mark of length 0 and is not shown.
+ */
 function marksOf(raw: string, refs: [number, number][]): [number, number][] {
   const marks: { at: number; run: number; opens: boolean; closes: boolean }[] = [];
+  const plain: [number, number][] = [];
   let at = 0;
   while (at < raw.length) {
     if (raw[at] !== "*" || refs.some(([from, to]) => at >= from && at < to)) {
+      at += 1;
+      continue;
+    }
+    if (at > 0 && raw[at - 1] === "\\") {
+      plain.push([at - 1, 0]);
       at += 1;
       continue;
     }
@@ -105,7 +115,7 @@ function marksOf(raw: string, refs: [number, number][]): [number, number][] {
       } else if (mark.opens) open = mark.at;
     }
   }
-  return paired.sort((x, y) => x[0] - y[0]);
+  return [...paired, ...plain].sort((x, y) => x[0] - y[0]);
 }
 
 /** One line's words as runs: what is bold, italic, or a reference. */
@@ -139,8 +149,9 @@ export function runsOf(raw: string): Run[] {
     } else if (mark) {
       words(mark[0]);
       if (mark[1] >= 2) bold = !bold;
-      if (mark[1] !== 2) italic = !italic;
-      at = mark[0] + mark[1];
+      if (mark[1] !== 2 && mark[1] !== 0) italic = !italic;
+      // Of a plain star only the backslash before it is passed over.
+      at = mark[0] + (mark[1] || 1);
       m += 1;
     } else {
       words(raw.length);
@@ -185,7 +196,7 @@ function edged(runs: Run[]): Run[] {
   return tidy(out);
 }
 
-function written(runs: Run[], keepBold: boolean, keepItalic: boolean): string {
+function written(runs: Run[], keepBold: boolean, keepItalic: boolean, plainStars = false): string {
   let out = "";
   let bold = false;
   let italic = false;
@@ -208,7 +219,7 @@ function written(runs: Run[], keepBold: boolean, keepItalic: boolean): string {
       return;
     }
     turn(run.bold && keepBold, run.italic && keepItalic);
-    out += run.text;
+    out += plainStars ? run.text.replace(/\*/g, "\\*") : run.text;
   });
   turn(false, false);
   return out;
@@ -225,16 +236,22 @@ const same = (a: Run[], b: Run[]): boolean =>
  */
 export function lineText(runs: Run[]): string {
   const wanted = edged(runs);
-  for (const [keepBold, keepItalic] of [
-    [true, true],
-    [true, false],
-    [false, true],
-  ] as const) {
-    const text = written(wanted, keepBold, keepItalic);
-    const meant = tidy(wanted.map((run) => ({ ...run, bold: run.bold && keepBold && !run.ref, italic: run.italic && keepItalic && !run.ref })));
-    if (same(tidy(runsOf(text)), meant)) return text;
-  }
-  return written(wanted, false, false);
+  // A star in the words is a star: where it would read as a mark, or a
+  // backslash before one would be lost, every star is written as a plain one.
+  for (const plainStars of [false, true])
+    for (const [keepBold, keepItalic] of [
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ] as const) {
+      const text = written(wanted, keepBold, keepItalic, plainStars);
+      const meant = tidy(
+        wanted.map((run) => ({ ...run, bold: run.bold && keepBold && !run.ref, italic: run.italic && keepItalic && !run.ref })),
+      );
+      if (same(tidy(runsOf(text)), meant)) return text;
+    }
+  return written(wanted, false, false, true);
 }
 
 /** The editor's lines as a clause's text. A line with nothing on it is left out. */

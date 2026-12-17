@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { definedAt, holdsAt, tailOf, letters, lineText, linesOf, numbersOf, parse, quotedTerms, roman, runsOf, termOk, usesOf, write } from "./clause-text";
+import { definedAt, holdsAt, tailOf, letters, lineText, linesOf, numbersOf, parse, quotedTerms, roman, runsOf, termOk, tidy, usesOf, write } from "./clause-text";
 
 const shown = (raw: string) => runsOf(raw).map((r) => (r.ref ? `<${r.ref}>` : `${r.bold ? "B" : ""}${r.italic ? "I" : ""}[${r.text}]`)).join("");
 
@@ -55,6 +55,23 @@ test("what the editor holds is written so that it reads back the same", () => {
   // Levels never skip, and an empty line is left out.
   assert.equal(write([{ level: 3, runs: [plain("a")] }, { level: 2, runs: [] }, { level: 3, runs: [plain("b")] }]), "a\n- b");
   assert.equal(write([{ level: 1, runs: [plain("a\n- b")] }]), "a\nb");
+});
+
+test("a star that is typed stays a star", () => {
+  const plain = (text: string) => ({ text, bold: false, italic: false });
+  const bold = (text: string) => ({ text, bold: true, italic: false });
+  // Read: a backslash before a star makes it plain and is not shown.
+  assert.deepEqual(tidy(runsOf("Due in \\*2026\\* and \\*\\*paid\\*\\*.")), [plain("Due in *2026* and **paid**.")]);
+  assert.deepEqual(tidy(runsOf("C:\\temp and a\\\\*b")), [plain("C:\\temp and a\\*b")]);
+  // Written: stars that would read as marks are written plain, and only then.
+  assert.equal(lineText([plain("Due in *2026* now")]), "Due in \\*2026\\* now");
+  assert.equal(lineText([plain("2*3*4 and *.* stay")]), "2*3*4 and *.* stay");
+  assert.equal(lineText([plain("The "), bold("Fee"), plain(" is *due*")]), "The **Fee** is \\*due\\*");
+  // A backslash typed before a star is kept.
+  assert.equal(lineText([plain("a\\*b")]), "a\\\\*b");
+  // Whatever is typed reads back as typed.
+  for (const typed of ["*2026*", "**x**", "***a***", "*a", "a*", "\\*", "\\\\*x*", "(*)", "* *", "*a* **b** *c", "x\\", "\\**a**"])
+    assert.deepEqual(tidy(runsOf(lineText([plain(typed)]))), [plain(typed)], typed);
 });
 
 test("a defined term is found where the clause sets it", () => {

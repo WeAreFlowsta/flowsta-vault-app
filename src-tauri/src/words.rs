@@ -282,7 +282,8 @@ fn marked(runs: &[(String, bool, bool)]) -> String {
             let trail = &text[text.trim_end().len()..];
             out.push_str(&format!("{lead}{mark}{core}{mark}{trail}"));
         } else {
-            out.push_str(text);
+            // A star in a Word file is a star: it is written as a plain one, never read as a mark.
+            out.push_str(&text.replace('*', "\\*"));
         }
     }
     out
@@ -547,7 +548,7 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
                         });
                     }
                     for said in marked_notes.drain(..) {
-                        paras.push(Para::Item(listed, said));
+                        paras.push(Para::Item(listed, said.replace('*', "\\*")));
                     }
                 }
                 _ => {}
@@ -753,6 +754,13 @@ mod tests {
         assert!(problems.iter().all(|p| p.says.contains("parties") || p.at.contains("parties") || p.at == "blocks"), "{problems:?}");
         let lines: Vec<(u8, String)> = format::clause_lines(1, &words.sections[0].1).into_iter().map(|l| (l.level, l.text)).collect();
         assert_eq!(lines.iter().map(|(level, text)| (*level, text.as_str())).collect::<Vec<_>>(), [(1, "The **Fee** is *due* when:"), (2, "Net of tax."), (2, "the files are delivered"), (3, "in writing"), (1, "unbelievable, 2(net)")]);
+    }
+
+    #[test]
+    fn a_star_in_a_word_file_is_a_plain_star() {
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="x"><w:body><w:p><w:r><w:t xml:space="preserve">Due in *2026* and </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>paid</w:t></w:r><w:r><w:t>.</w:t></w:r></w:p></w:body></w:document>"#;
+        let words = from_docx(&docx(document)).unwrap();
+        assert_eq!(words.sections[0].1, r"Due in \*2026\* and **paid**.");
     }
 
     #[test]
