@@ -612,7 +612,7 @@ pub async fn agreements_news_count(state: State<'_, Arc<AppState>>) -> Result<us
     }
     // News of an agreement that is gone (a blocked request, a deleted one) is not counted.
     let held: Vec<String> = all(&state).await?.into_iter().map(|(kept, _, _)| kept.key).collect();
-    Ok(crate::news::keep_only(&state.identity_root(), &|key| held.iter().any(|have| have == key)).len())
+    Ok(crate::news::place(&state).map(|place| crate::news::keep_only(&place, &|key| held.iter().any(|have| have == key)).len()).unwrap_or(0))
 }
 
 /// The comments among the records as the page shows them: each party's
@@ -1309,7 +1309,7 @@ pub async fn agreements_list(state: State<'_, Arc<AppState>>) -> Result<Vec<Row>
     let labels = people_labels(&state);
     name_parties(&mut rows, &labels);
     // What is new since each was last opened; news of one no longer held is forgotten.
-    let news = crate::news::keep_only(&state.identity_root(), &|key| rows.iter().any(|row| row.key == key));
+    let news = crate::news::place(&state).map(|place| crate::news::keep_only(&place, &|key| rows.iter().any(|row| row.key == key))).unwrap_or_default();
     for row in rows.iter_mut() {
         if let Some(items) = news.get(&row.key) {
             row.news = crate::news::named(items.clone(), &labels);
@@ -1621,18 +1621,20 @@ pub async fn open_detail(key: String, state: State<'_, Arc<AppState>>, seen_by_p
     // Opened is seen: what was new, in it and in the version it replaced,
     // is shown this once and no longer counted.
     let mut seen_now = Vec::new();
-    match seen_by_person {
-        Some(app) => {
+    let place = crate::news::place(&state);
+    match (seen_by_person, place) {
+        (_, None) => {}
+        (Some(app), Some(place)) => {
             for key in std::iter::once(&kept.key).chain(&versions_before) {
-                seen_now.extend(crate::news::take(&state.identity_root(), key));
+                seen_now.extend(crate::news::take(&place, key));
             }
             if !seen_now.is_empty() {
                 use tauri::Emitter;
                 let _ = app.emit("agreements-news", json!({}));
             }
         }
-        None => {
-            let news = crate::news::read(&state.identity_root());
+        (None, Some(place)) => {
+            let news = crate::news::read(&place);
             for key in std::iter::once(&kept.key).chain(&versions_before) {
                 seen_now.extend(news.get(key).cloned().unwrap_or_default());
             }

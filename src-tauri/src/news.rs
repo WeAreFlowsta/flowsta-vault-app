@@ -3,12 +3,14 @@
 //! commented. The window marks it, the tray counts it, and a system
 //! notification says it once. Opening the agreement clears it.
 //!
-//! Kept in a small file beside the identity's other local notes: which
-//! agreement, what kind of thing, who, when. Never a title and never
-//! anyone's words. It is per device: news seen on one device is still
-//! marked on another.
+//! Kept in a small file in the identity's folder, sealed with the
+//! identity's data key like the other records this device keeps of it, so
+//! it reads only while the Vault is unlocked: which agreement, what kind
+//! of thing, who, when. Never a title and never anyone's words. It is per
+//! device: news seen on one device is still marked on another.
 
 use crate::agreements::{self, Kept};
+use lair_keystore_api::dependencies::sodoken;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -42,8 +44,58 @@ const AGREEMENTS: usize = 300;
 /// How many agreements have something new: what the tray shows.
 pub static NEW: AtomicUsize = AtomicUsize::new(0);
 
+/// Where one identity's news is kept and the key it is sealed with.
+#[derive(Clone)]
+pub struct Place {
+    pub root: std::path::PathBuf,
+    key: [u8; 32],
+}
+
+impl Place {
+    pub fn new(root: &Path, key: [u8; 32]) -> Place {
+        Place { root: root.to_path_buf(), key }
+    }
+}
+
+/// The open identity's news, or `None` while the Vault is locked.
+pub fn place(state: &crate::commands::AppState) -> Option<Place> {
+    // The folder is read before and after the key: if another identity
+    // was opened in between, the two do not belong together.
+    let root = state.identity_root();
+    let key = crate::sealed::vault_data_key(state).ok()?;
+    (state.identity_root() == root).then(|| Place::new(&root, key))
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.key = [0; 32];
+    }
+}
+
 fn path(root: &Path) -> std::path::PathBuf {
-    root.join("agreements_news.json")
+    root.join("agreements_news.bin")
+}
+
+fn sealed(plain: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
+    let mut nonce = [0u8; crate::sealed::NONCE_BYTES];
+    sodoken::random::randombytes_buf(&mut nonce).ok()?;
+    let mut cipher = vec![0u8; plain.len() + crate::sealed::MAC_BYTES];
+    sodoken::secretbox::xsalsa_easy(&mut cipher, &nonce, plain, key).ok()?;
+    let mut bytes = nonce.to_vec();
+    bytes.extend_from_slice(&cipher);
+    Some(bytes)
+}
+
+fn opened(bytes: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
+    if bytes.len() < crate::sealed::NONCE_BYTES + crate::sealed::MAC_BYTES {
+        return None;
+    }
+    let (nonce, cipher) = bytes.split_at(crate::sealed::NONCE_BYTES);
+    let mut nonce_arr = [0u8; crate::sealed::NONCE_BYTES];
+    nonce_arr.copy_from_slice(nonce);
+    let mut plain = vec![0u8; cipher.len() - crate::sealed::MAC_BYTES];
+    sodoken::secretbox::xsalsa_open_easy(&mut plain, cipher, &nonce_arr, key).ok()?;
+    Some(plain)
 }
 
 /// One change to the file at a time: delivery adds while the window takes.
@@ -53,23 +105,30 @@ fn one() -> std::sync::MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn read_file(root: &Path) -> BTreeMap<String, Vec<News>> {
-    let found: BTreeMap<String, Vec<News>> = std::fs::read_to_string(path(root)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+/// A file that does not open (another key, damage) reads as no news, and
+/// the next thing added writes over it: these are marks of what is unread
+/// on this device, never the only copy of anything.
+fn read_file(at: &Place) -> BTreeMap<String, Vec<News>> {
+    // What an earlier build kept unsealed is not carried over.
+    let _ = std::fs::remove_file(at.root.join("agreements_news.json"));
+    let _ = std::fs::remove_file(at.root.join("agreements_news.json.part"));
+    let found: BTreeMap<String, Vec<News>> = std::fs::read(path(&at.root)).ok().and_then(|bytes| opened(&bytes, &at.key)).and_then(|plain| serde_json::from_slice(&plain).ok()).unwrap_or_default();
     NEW.store(found.len(), Ordering::Relaxed);
     found
 }
 
-pub fn read(root: &Path) -> BTreeMap<String, Vec<News>> {
+pub fn read(at: &Place) -> BTreeMap<String, Vec<News>> {
     let _one = one();
-    read_file(root)
+    read_file(at)
 }
 
 /// Written whole beside the file and moved into place, so a reader never
 /// finds half of it; readable by this person's account only.
-fn write(root: &Path, news: &BTreeMap<String, Vec<News>>) {
-    if let Ok(text) = serde_json::to_string(news) {
-        let part = root.join("agreements_news.json.part");
-        if std::fs::write(&part, text).is_ok() {
+fn write(at: &Place, news: &BTreeMap<String, Vec<News>>) {
+    let root = &at.root;
+    if let Some(bytes) = serde_json::to_vec(news).ok().and_then(|plain| sealed(&plain, &at.key)) {
+        let part = root.join("agreements_news.bin.part");
+        if std::fs::write(&part, bytes).is_ok() {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -82,12 +141,12 @@ fn write(root: &Path, news: &BTreeMap<String, Vec<News>>) {
 }
 
 /// Adds what happened to the agreement `key`.
-pub fn add(root: &Path, key: &str, items: &[News]) {
+pub fn add(at: &Place, key: &str, items: &[News]) {
     if items.is_empty() {
         return;
     }
     let _one = one();
-    let mut news = read_file(root);
+    let mut news = read_file(at);
     if news.len() >= AGREEMENTS && !news.contains_key(key) {
         // Full: a stranger's request gives way before anything else is lost.
         let Some(request) = news.iter().find(|(_, held)| held.iter().all(|item| item.kind == "request")).map(|(key, _)| key.clone()) else { return };
@@ -99,28 +158,28 @@ pub fn add(root: &Path, key: &str, items: &[News]) {
             held.push(item.clone());
         }
     }
-    write(root, &news);
+    write(at, &news);
 }
 
 /// What is new for `key`, which is now seen: it is no longer kept.
-pub fn take(root: &Path, key: &str) -> Vec<News> {
+pub fn take(at: &Place, key: &str) -> Vec<News> {
     let _one = one();
-    let mut news = read_file(root);
+    let mut news = read_file(at);
     let taken = news.remove(key).unwrap_or_default();
     if !taken.is_empty() {
-        write(root, &news);
+        write(at, &news);
     }
     taken
 }
 
 /// Forgets news of agreements that are no longer held.
-pub fn keep_only(root: &Path, held: &dyn Fn(&str) -> bool) -> BTreeMap<String, Vec<News>> {
+pub fn keep_only(at: &Place, held: &dyn Fn(&str) -> bool) -> BTreeMap<String, Vec<News>> {
     let _one = one();
-    let mut news = read_file(root);
+    let mut news = read_file(at);
     let before = news.len();
     news.retain(|key, _| held(key));
     if news.len() != before {
-        write(root, &news);
+        write(at, &news);
     }
     news
 }
@@ -254,7 +313,7 @@ mod tests {
     #[test]
     fn news_is_kept_until_the_agreement_is_opened() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let root = &Place::new(dir.path(), [7; 32]);
         add(root, "a", &[item("signed", "did:x"), item("signed", "did:x"), item("commented", "did:x")]);
         add(root, "b", &[item("arrived", "did:y")]);
         add(root, "c", &[]);
@@ -267,6 +326,17 @@ mod tests {
         let many: Vec<News> = (0..PER_AGREEMENT as u64 + 9).map(|n| News { kind: "commented".into(), who: "did:x".into(), at: n }).collect();
         add(root, "d", &many);
         assert_eq!(read(root)["d"].len(), PER_AGREEMENT);
+
+        // On disk it is sealed: nothing of it reads without the identity's key.
+        let bytes = std::fs::read(path(dir.path())).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("did:x") && !text.contains("commented") && !text.contains("\"d\""));
+        assert!(read(&Place::new(dir.path(), [8; 32])).is_empty(), "another key opens nothing");
+        assert_eq!(read(root)["d"].len(), PER_AGREEMENT, "and a failed read loses nothing");
+        // A plain file from an earlier build is removed, not read.
+        std::fs::write(dir.path().join("agreements_news.json"), "{\"z\":[]}").unwrap();
+        assert!(!read(root).contains_key("z"));
+        assert!(!dir.path().join("agreements_news.json").exists());
     }
 
     #[test]

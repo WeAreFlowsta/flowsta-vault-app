@@ -331,13 +331,14 @@ async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected
                         let before = if new { None } else { held.iter().find(|have| have.key == kept.key && !have.draft) };
                         // Nothing a blocked person did is news, and nothing is written for an identity that is no longer the one open.
                         let news: Vec<crate::news::News> = crate::news::of_delivery(before, &kept, me, agreements::now_ms()).into_iter().filter(|item| !blocked.contains(&item.who)).collect();
-                        if !news.is_empty() && state.identity_root() == root {
+                        let place = crate::news::place(state).filter(|place| place.root == root);
+                        if let (false, Some(place)) = (news.is_empty(), place) {
                             // One notification for an agreement until it is opened, and
                             // none for a request, whatever is sent after it: a stranger
                             // interrupts nobody. A person is named only as this Vault
                             // itself found them, never by a name their own record claims.
-                            let already = crate::news::read(&root).contains_key(&kept.key);
-                            crate::news::add(&root, &kept.key, &news);
+                            let already = crate::news::read(&place).contains_key(&kept.key);
+                            crate::news::add(&place, &kept.key, &news);
                             if !already && !kept.request {
                                 if let Some(line) = crate::news::says(&news, &agreements::people_labels(state)) {
                                     if !collected.says.contains(&line) {

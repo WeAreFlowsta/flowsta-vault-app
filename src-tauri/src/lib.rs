@@ -498,11 +498,16 @@ pub fn run() {
                     loop {
                         // Something new in Agreements: a mark on the picture and a line that opens them.
                         // Read again whenever another identity is the one open; nothing is counted while locked.
-                        let now_open = crate::agreements::me(&state).map(|_| state.identity_root());
+                        // The key is held only for that one read, never across the wait.
+                        let mut now_open = crate::agreements::me(&state).map(|_| state.identity_root());
                         match &now_open {
-                            Some(root) if open.as_ref() != Some(root) => {
-                                crate::news::read(root);
-                            }
+                            Some(root) if open.as_ref() != Some(root) => match crate::news::place(&state).filter(|place| &place.root == root) {
+                                Some(place) => {
+                                    crate::news::read(&place);
+                                }
+                                // Not readable yet: tried again on the next pass.
+                                None => now_open = None,
+                            },
                             None => crate::news::closed(),
                             _ => {}
                         }
