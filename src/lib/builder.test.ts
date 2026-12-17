@@ -385,3 +385,43 @@ test("a file is attached by its fingerprint, once, and calls for which wins besi
   const bare = toDocument(draft, { ...out, if_document_and_attachment_disagree: "attachment" });
   assert.equal("attachments" in bare || "if_document_and_attachment_disagree" in bare, false);
 });
+
+test("a table, defined terms, typed clause numbers and an AI with no end date", async () => {
+  const { defineTerm, lostTerms, undefinedTerms, typedClauses, termsIn, tableRows, nameAt, refNumbers } = await import("./builder");
+  const draft = fromDocument({ blocks: [{ block: "parties", roles: { a: [ME], b: [DANA] } }] });
+  draft.sections = [
+    { kind: "words", heading: "Payment", text: 'In this agreement:\n- "Fee" means the 4,000.\n- "Work" means the logo.\n\nSee clause 2 and clause 9.' },
+    { kind: "table", heading: "Rates", header: true, rows: [["Role", "Day Rate", ""], [" Designer ", "600 | net", ""], ["", "", ""]] },
+  ];
+  assert.deepEqual(tableRows(draft.sections[1].kind === "table" ? draft.sections[1].rows : []), [["Role", "Day Rate"], ["Designer", "600 net"]]);
+  assert.deepEqual(typedClauses(draft, 0), ["9"]);
+  assert.deepEqual(undefinedTerms(draft), [{ at: 0, term: "Fee" }, { at: 0, term: "Work" }]);
+  assert.equal(defineTerm(draft, 0, ' "Fee" '), null);
+  assert.equal(defineTerm(draft, 0, "fee"), '"fee" is defined already.');
+  assert.match(defineTerm(draft, 0, "10") ?? "", /plain words/);
+  assert.match(defineTerm(draft, 0, "Deposit") ?? "", /do not hold/);
+  assert.equal(defineTerm(draft, 0, ""), "Select the words to define first.");
+  assert.equal(defineTerm(draft, 1, "Day Rate"), null);
+  assert.deepEqual(termsIn(draft, 0), ["Fee"]);
+  assert.deepEqual(undefinedTerms(draft), [{ at: 0, term: "Work" }]);
+  assert.equal(nameAt(draft, 1), "rates");
+  assert.deepEqual(refNumbers(draft), { payment_2: 1, rates: 2 });
+  const doc = toDocument(draft, {});
+  // The clause's name is written because a term is defined in it; the term points at the item that sets it.
+  assert.deepEqual(doc.terms, [{ term: "Fee", defined_in: "payment_2.1(a)" }, { term: "Day Rate", defined_in: "rates" }]);
+  assert.deepEqual((doc.blocks as { block: string; name?: string }[]).map((b) => [b.block, b.name]), [["parties", undefined], ["clause", "payment_2"], ["table", "rates"]]);
+  const back = fromDocument(doc);
+  assert.deepEqual(back.terms, [{ term: "Fee", in: "payment_2" }, { term: "Day Rate", in: "rates" }]);
+  assert.deepEqual(toDocument(back, doc), doc);
+  // The words change and no longer hold the term: it is said, and the term is not written.
+  if (draft.sections[0].kind === "words") draft.sections[0].text = "Nothing of it here.";
+  assert.deepEqual(lostTerms(draft), ["Fee"]);
+  // A block removed takes its terms out of the document.
+  draft.sections.pop();
+  assert.deepEqual(lostTerms(draft), ["Fee", "Day Rate"]);
+  assert.deepEqual((toDocument(draft, {}).terms as { term: string }[]).map((t) => t.term), ["Fee"]);
+
+  const ai = fromDocument({ blocks: [{ block: "parties", roles: { a: [ME] } }] });
+  ai.sections = [{ kind: "ais", named: [{ name: "Scribe", ai: "", answersTo: ME, may: "Draft notes.", until: { date: "", moment: null } }] }];
+  assert.match(emptyOnes(ai).join(" "), /always named until a date/);
+});

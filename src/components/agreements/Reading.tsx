@@ -32,6 +32,7 @@ import {
   costLine,
   reviewLine,
   outLine,
+  outsideClauses,
 } from "~/lib/agreements";
 import { whatChanged } from "~/lib/versions";
 import { Promises } from "./Promises";
@@ -747,15 +748,34 @@ export const Reading = component$<{
           </Card>
         )}
 
+        {summary?.in_order && summary.in_order.length > 0 && (
+          <Card data-testid="agreement-in-order">
+            <SectionLabel>What it says, clause by clause</SectionLabel>
+            <ClauseList
+              sections={summary.in_order}
+              terms={summary.terms}
+              tagged
+            />
+          </Card>
+        )}
+
         {summary && (
           <Card data-testid="agreement-enforced">
-            <SectionLabel>What the Vault enforces</SectionLabel>
-            <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
-              {summary.enforced.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-            {summary.ais.length > 0 && (
+            {(summary.in_order ? outsideClauses(summary) : summary.enforced)
+              .length > 0 && (
+              <>
+                <SectionLabel>What the Vault enforces</SectionLabel>
+                <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
+                  {(summary.in_order
+                    ? outsideClauses(summary)
+                    : summary.enforced
+                  ).map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {!summary.in_order && summary.ais.length > 0 && (
               <>
                 <SectionLabel>AIs named in it</SectionLabel>
                 <ul class="flex list-disc flex-col gap-1.5 pl-5 text-[15px] text-fg">
@@ -789,28 +809,28 @@ export const Reading = component$<{
         )}
 
         {summary &&
-          (summary.written.length > 0 || summary.attachments.length > 0) && (
+          (summary.in_order
+            ? summary.attachments.length > 0 ||
+              (row.state === "draft" && (summary.references?.length ?? 0) > 0)
+            : summary.written.length > 0 || summary.attachments.length > 0) && (
             <Card data-testid="agreement-written">
-              <SectionLabel>What the author wrote</SectionLabel>
-              {summary.in_order ? (
-                <ClauseList
-                  sections={summary.in_order.filter((s) => s.written)}
-                  terms={summary.terms}
-                />
-              ) : (
-                summary.written.map((w, i) => (
-                  <div key={i} class="flex flex-col gap-1">
-                    {w.heading && (
-                      <span class="text-[15px] font-bold text-fg">
-                        {w.heading}
-                      </span>
-                    )}
-                    <p class="whitespace-pre-wrap break-words text-[15px] text-fg">
-                      {w.text}
-                    </p>
-                  </div>
-                ))
+              {!summary.in_order && (
+                <SectionLabel>What the author wrote</SectionLabel>
               )}
+              {summary.in_order
+                ? null
+                : summary.written.map((w, i) => (
+                    <div key={i} class="flex flex-col gap-1">
+                      {w.heading && (
+                        <span class="text-[15px] font-bold text-fg">
+                          {w.heading}
+                        </span>
+                      )}
+                      <p class="whitespace-pre-wrap break-words text-[15px] text-fg">
+                        {w.text}
+                      </p>
+                    </div>
+                  ))}
               {row.state === "draft" &&
                 (summary.references?.length ?? 0) > 0 && (
                   <>

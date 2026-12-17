@@ -61,6 +61,7 @@ import {
   nameAt,
   refNumbers,
   termsIn,
+  typedClauses,
   undefinedTerms,
 } from "~/lib/builder";
 import { ClauseEditor } from "./ClauseEditor";
@@ -819,6 +820,7 @@ export const Builder = component$<{
                               refs={refNumbers(draft)}
                               terms={termsIn(draft, i)}
                               lost={lostTerms(draft)}
+                              typed={typedClauses(draft, i)}
                               quoted={undefinedTerms(draft)
                                 .filter((found) => found.at === i)
                                 .map((found) => found.term)}
@@ -1101,6 +1103,8 @@ const SectionFields = component$<{
   terms: string[];
   lost: string[];
   quoted: string[];
+  /** Clause numbers typed as words that the agreement does not have. */
+  typed: string[];
   onRefer$: QRL<(to: number) => string | null>;
   onDefine$: QRL<(words: string) => string | null>;
   onForget$: QRL<(term: string) => void>;
@@ -1116,6 +1120,7 @@ const SectionFields = component$<{
     terms,
     lost,
     quoted,
+    typed,
     onRefer$,
     onDefine$,
     onForget$,
@@ -1175,6 +1180,15 @@ const SectionFields = component$<{
                   {`${note.written} points at nothing in this agreement.`}
                 </span>
               ))}
+            {typed.map((n) => (
+              <span
+                key={n}
+                class="text-[13px] text-warn"
+                data-testid="builder-words-typed-clause"
+              >
+                {`"clause ${n}" is typed here, and this agreement has no clause ${n}. Use "Refer to a clause" so the number follows the clause.`}
+              </span>
+            ))}
             {termLines}
             {quoted.map((term) => (
               <span
@@ -1577,7 +1591,9 @@ const SectionFields = component$<{
                 />
                 <div class="flex flex-wrap gap-2.5">
                   <label class="flex flex-1 flex-col gap-1.5">
-                    <span class="text-[13px] font-bold text-fg-2">Until</span>
+                    <span class="text-[13px] font-bold text-fg-2">
+                      Until (needed)
+                    </span>
                     <input
                       type="date"
                       value={row.until.date}

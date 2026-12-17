@@ -83,7 +83,9 @@ export function meaningsOf(
 export const ClauseList = component$<{
   sections: Section[];
   terms?: TermShown[];
-}>(({ sections, terms }) => {
+  /** Says under each clause whether it is a rule or the author's words. */
+  tagged?: boolean;
+}>(({ sections, terms, tagged }) => {
   const meanings = meaningsOf(terms);
   return (
     <div class="flex flex-col gap-4" data-testid="agreement-clauses">
@@ -98,6 +100,18 @@ export const ClauseList = component$<{
             <span class="tabular-nums">{section.number}.</span>{" "}
             {section.heading ?? ""}
           </span>
+          {tagged && (
+            <span
+              class="text-[13px] text-fg-2"
+              data-testid="agreement-clause-kind"
+            >
+              {section.written
+                ? "In the author's words."
+                : section.kind === "promise"
+                  ? "A promise. The Vault keeps track of it."
+                  : "A rule. The Vault enforces it."}
+            </span>
+          )}
           {section.lines.map((line) => (
             <div
               key={line.reference + line.level}

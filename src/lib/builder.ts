@@ -705,6 +705,21 @@ export function undefinedTerms(draft: Draft): { at: number; term: string }[] {
   return out;
 }
 
+/**
+ * Clause numbers typed into block `at` as plain words ("clause 9") where
+ * the agreement has no such clause. A typed number does not follow its
+ * clause when blocks move; a reference does.
+ */
+export function typedClauses(draft: Draft, at: number): string[] {
+  const section = draft.sections[at];
+  if (!section || section.kind !== "words") return [];
+  const found: string[] = [];
+  for (const line of parse(section.text))
+    for (const hit of shownOf(line.runs).matchAll(/\b[Cc]lauses?\s+(\d{1,3})\b/g))
+      if ((Number(hit[1]) < 1 || Number(hit[1]) > draft.sections.length) && !found.includes(hit[1])) found.push(hit[1]);
+  return found;
+}
+
 /** The terms whose block is gone or no longer holds them. */
 export function lostTerms(draft: Draft): string[] {
   return draft.terms
@@ -1018,6 +1033,8 @@ export function emptyOnes(draft: Draft): string[] {
         break;
       case "ais":
         if (!s.named.some((row) => row.name.trim() || row.may.trim())) lines.push(`${SECTION_NAMES.ais}: give it a name and say what it may do.`);
+        else if (s.named.some((row) => (row.name.trim() || row.may.trim()) && !momentOf(row.until, true)))
+          lines.push(`${SECTION_NAMES.ais}: pick the day what the AI may do ends. An AI is always named until a date.`);
         break;
     }
   }
