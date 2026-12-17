@@ -22,6 +22,10 @@ enum Para {
     Title(String),
     Heading(String),
     Text(String),
+    /// An item of a list, and whether it sits under another item.
+    Item(bool, String),
+    /// A table: rows of cells.
+    Table(Vec<Vec<String>>),
 }
 
 /// What was read out of a document.
@@ -30,6 +34,8 @@ pub(crate) struct Words {
     pub title: Option<String>,
     /// Each section: its heading, if it has one, and its text.
     pub sections: Vec<(Option<String>, String)>,
+    /// Each table, and how many of the sections stand before it.
+    pub tables: Vec<(usize, Vec<Vec<String>>)>,
     /// What the document held that did not come across, by name.
     pub left_out: Vec<String>,
 }
@@ -52,6 +58,7 @@ fn clip(text: &str, chars: usize) -> String {
 fn sections(paras: Vec<Para>) -> Result<Words, String> {
     let mut title = None;
     let mut out: Vec<(Option<String>, String)> = Vec::new();
+    let mut tables: Vec<(usize, Vec<Vec<String>>)> = Vec::new();
     let mut open: Option<(Option<String>, String)> = None;
     let close = |open: &mut Option<(Option<String>, String)>, out: &mut Vec<(Option<String>, String)>| {
         if let Some((heading, text)) = open.take() {
@@ -71,7 +78,18 @@ fn sections(paras: Vec<Para>) -> Result<Words, String> {
                 close(&mut open, &mut out);
                 open = Some((Some(clip(text.trim(), format::MAX_TITLE)), String::new()));
             }
-            Para::Text(text) => {
+            Para::Table(rows) => {
+                close(&mut open, &mut out);
+                tables.push((out.len(), rows));
+            }
+            para @ (Para::Text(_) | Para::Item(..)) => {
+                // An item is a line of its own under the words before it:
+                // "- " for an item, "  - " for one under an item.
+                let (lead, text) = match para {
+                    Para::Item(under, text) => (if under { "\n  - " } else { "\n- " }, text.split_whitespace().collect::<Vec<_>>().join(" ")),
+                    Para::Text(text) => ("\n\n", text),
+                    _ => unreachable!(),
+                };
                 let text = text.trim_end();
                 if text.trim().is_empty() {
                     continue;
@@ -86,7 +104,9 @@ fn sections(paras: Vec<Para>) -> Result<Words, String> {
                 loop {
                     let (_, held) = open.get_or_insert((None, String::new()));
                     if !held.is_empty() {
-                        held.push_str("\n\n");
+                        held.push_str(lead);
+                    } else if lead != "\n\n" {
+                        held.push_str(lead.trim_start_matches('\n'));
                     }
                     let room = format::MAX_CLAUSE - held.chars().count();
                     if rest.len() <= room {
@@ -100,13 +120,13 @@ fn sections(paras: Vec<Para>) -> Result<Words, String> {
         }
     }
     close(&mut open, &mut out);
-    if out.is_empty() {
+    if out.is_empty() && tables.is_empty() {
         return Err("No words could be read from this document.".into());
     }
-    if out.len() > MAX_CLAUSES {
-        return Err(format!("This document is too long for an agreement: it has {} sections and an agreement holds {MAX_CLAUSES}. To sign the file exactly as it is, use Signatures.", out.len()));
+    if out.len() + tables.len() > MAX_CLAUSES {
+        return Err(format!("This document is too long for an agreement: it has {} sections and an agreement holds {MAX_CLAUSES}. To sign the file exactly as it is, use Signatures.", out.len() + tables.len()));
     }
-    Ok(Words { title: title.filter(|t| !t.is_empty()), sections: out, left_out: Vec::new() })
+    Ok(Words { title: title.filter(|t| !t.is_empty()), sections: out, tables, left_out: Vec::new() })
 }
 
 /// Plain text: paragraphs are parted by empty lines. No headings are guessed.
@@ -159,7 +179,18 @@ pub(crate) fn from_markdown(text: &str) -> Result<Words, String> {
                 if !para.is_empty() {
                     para.push('\n');
                 }
-                para.push_str(line.trim_end());
+                // "* item", "+ item" and "1. item" are items as "- item" is.
+                let start = line.trim_start();
+                let numbered = start.split_once(". ").filter(|(n, _)| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit())).map(|(_, rest)| rest);
+                let item = if fenced { None } else { start.strip_prefix("* ").or_else(|| start.strip_prefix("+ ")).or(numbered) };
+                match item {
+                    Some(item) if !item.trim().is_empty() => {
+                        let under = line.starts_with("  ") || line.starts_with('\t');
+                        para.push_str(if under { "  - " } else { "- " });
+                        para.push_str(item.trim());
+                    }
+                    _ => para.push_str(line.trim_end()),
+                }
             }
         }
     }
@@ -167,10 +198,108 @@ pub(crate) fn from_markdown(text: &str) -> Result<Words, String> {
     sections(paras)
 }
 
+/// The runs of a paragraph as the words an agreement stores: `**bold**`
+/// and `*italic*` where the mark stands at the edges of words. Where it
+/// cannot (bold inside a word), the words come across without it.
+fn marked(runs: &[(String, bool, bool)]) -> String {
+    // Neighbors of one look are one run.
+    let mut joined: Vec<(String, bool, bool)> = Vec::new();
+    for (text, bold, italic) in runs {
+        match joined.last_mut() {
+            Some((held, b, i)) if b == bold && i == italic => held.push_str(text),
+            _ => joined.push((text.clone(), *bold, *italic)),
+        }
+    }
+    let mut out = String::new();
+    for (n, (text, bold, italic)) in joined.iter().enumerate() {
+        let core = text.trim();
+        let mark = match (bold, italic) {
+            (true, true) => "***",
+            (true, false) => "**",
+            (false, true) => "*",
+            (false, false) => "",
+        };
+        let inside = |c: char, open: bool| c.is_alphanumeric() || matches!(c, '"' | '\'') || if open { matches!(c, '(' | '[') } else { matches!(c, ')' | ']' | '.') };
+        let after = text[text.trim_end().len()..].chars().next().or_else(|| joined.get(n + 1).and_then(|(next, ..)| next.chars().next()));
+        let before = text[..text.len() - text.trim_start().len()].chars().next_back().or_else(|| out.chars().next_back());
+        let fits = !mark.is_empty()
+            && !core.contains(['*', '\n'])
+            && core.chars().next().is_some_and(|c| inside(c, true))
+            && core.chars().next_back().is_some_and(|c| inside(c, false))
+            && !before.is_some_and(|c| c.is_alphanumeric() || c == '*')
+            && !after.is_some_and(|c| c.is_alphanumeric() || c == '*');
+        if fits {
+            let lead = &text[..text.len() - text.trim_start().len()];
+            let trail = &text[text.trim_end().len()..];
+            out.push_str(&format!("{lead}{mark}{core}{mark}{trail}"));
+        } else {
+            out.push_str(text);
+        }
+    }
+    out
+}
+
+/// The text of each footnote or endnote of a Word file, by its number.
+fn notes_of(xml: &str, element: &str) -> std::collections::HashMap<String, String> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut notes = std::collections::HashMap::new();
+    let mut open: Option<(String, String)> = None;
+    let mut in_text = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Start(e)) if e.name().as_ref() == element => {
+                let attribute = |key: &str| e.attributes().flatten().find(|a| a.key.as_ref() == key).map(|a| a.value.to_string());
+                // The separators Word keeps among the notes are not notes.
+                open = match (attribute("w:id"), attribute("w:type")) {
+                    (Some(id), None) => Some((id, String::new())),
+                    _ => None,
+                };
+            }
+            Ok(Event::Start(e)) if e.name().as_ref() == "w:t" => in_text = true,
+            Ok(Event::End(e)) if e.name().as_ref() == "w:t" => in_text = false,
+            Ok(Event::End(e)) if e.name().as_ref() == "w:p" => {
+                if let Some((_, text)) = open.as_mut() {
+                    text.push(' ');
+                }
+            }
+            Ok(Event::Text(t)) if in_text => {
+                if let Some((_, text)) = open.as_mut() {
+                    text.push_str(&t.xml_content(quick_xml::XmlVersion::Implicit1_0));
+                }
+            }
+            Ok(Event::GeneralRef(r)) if in_text => {
+                if let Some((_, text)) = open.as_mut() {
+                    match r.resolve_char_ref() {
+                        Ok(Some(ch)) => text.push(ch),
+                        _ => {
+                            let name: &str = &r;
+                            text.push_str(quick_xml::escape::resolve_predefined_entity(name).unwrap_or(""));
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(e)) if e.name().as_ref() == element => {
+                if let Some((id, text)) = open.take() {
+                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !text.is_empty() {
+                        notes.insert(id, text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    notes
+}
+
 /// A Word file: the paragraphs of its main text, with "Title" and
-/// "Heading" styles as the title and the headings. Tables, pictures,
-/// footnotes, comments and text boxes do not come across and are named;
-/// tracked changes come across as changed.
+/// "Heading" styles as the title and the headings. Lists come across as
+/// items, bold and italic as marks, a table as a table, and a footnote as
+/// an item under the paragraph it was marked on. Pictures, comments and
+/// text boxes do not come across and are named; tracked changes come
+/// across as changed.
 pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
     use quick_xml::events::Event;
     use std::io::Read;
@@ -178,6 +307,15 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| NOT_WORD.to_string())?;
     let mut xml = String::new();
     archive.by_name("word/document.xml").map_err(|_| NOT_WORD.to_string())?.take(64 * 1024 * 1024).read_to_string(&mut xml).map_err(|_| NOT_WORD.to_string())?;
+    let mut notes = std::collections::HashMap::new();
+    for (file, element, kind) in [("word/footnotes.xml", "w:footnote", "f"), ("word/endnotes.xml", "w:endnote", "e")] {
+        let mut held = String::new();
+        if let Ok(entry) = archive.by_name(file) {
+            if entry.take(16 * 1024 * 1024).read_to_string(&mut held).is_ok() {
+                notes.extend(notes_of(&held, element).into_iter().map(|(id, text)| (format!("{kind}{id}"), text)));
+            }
+        }
+    }
 
     let mut reader = quick_xml::Reader::from_str(&xml);
     let mut paras: Vec<Para> = Vec::new();
@@ -191,7 +329,22 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
     // document's own (a deleted run, a text box, a picture's description).
     let (mut in_table, mut skipping) = (0u32, 0u32);
     let (mut in_para, mut in_text) = (false, false);
-    let (mut text, mut style) = (String::new(), String::new());
+    let mut style = String::new();
+    // The paragraph's words in runs: (words, bold, italic).
+    let mut runs: Vec<(String, bool, bool)> = Vec::new();
+    // Inside a run, inside the paragraph's own settings, and the run's look.
+    let (mut in_run, mut in_para_settings, mut bold, mut italic) = (false, false, false, false);
+    // A list paragraph and whether it sits under another item; the notes marked in it.
+    let (mut listed, mut under) = (false, false);
+    let mut marked_notes: Vec<String> = Vec::new();
+    // The table being read: its rows of cells.
+    let mut table: Vec<Vec<String>> = Vec::new();
+    fn say(runs: &mut Vec<(String, bool, bool)>, words: &str, bold: bool, italic: bool) {
+        match runs.last_mut() {
+            Some((held, b, i)) if *b == bold && *i == italic => held.push_str(words),
+            _ => runs.push((words.to_string(), bold, italic)),
+        }
+    }
     loop {
         let event = reader.read_event().map_err(|_| NOT_WORD.to_string())?;
         let (start, empty) = (matches!(event, Event::Start(_)), matches!(event, Event::Empty(_)));
@@ -202,14 +355,37 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
                 match name.as_ref() {
                     "w:tbl" if start => {
                         in_table += 1;
-                        note("tables", &mut left_out);
+                        if in_table == 1 {
+                            table.clear();
+                        }
+                    }
+                    "w:tr" if start && in_table == 1 => table.push(Vec::new()),
+                    "w:tc" if start && in_table == 1 => {
+                        if let Some(row) = table.last_mut() {
+                            row.push(String::new());
+                        }
                     }
                     "w:del" | "w:moveFrom" if start => {
                         skipping += 1;
                         note("tracked changes (the text came across as changed)", &mut left_out);
                     }
-                    // Word writes the numbers of a numbered list itself: they are not in the text.
-                    "w:numPr" if in_para => note("the numbers and bullets of lists", &mut left_out),
+                    // Word writes the numbers of a list itself: the paragraph comes across as an item.
+                    "w:numPr" if in_para => listed = true,
+                    "w:ilvl" if in_para => under = e.attributes().flatten().any(|a| a.key.as_ref() == "w:val" && a.value.as_ref() != "0"),
+                    "w:pPr" if in_para && start => in_para_settings = true,
+                    "w:r" if in_para && start => {
+                        in_run = true;
+                        bold = false;
+                        italic = false;
+                    }
+                    "w:b" | "w:i" if in_run && !in_para_settings => {
+                        let off = e.attributes().flatten().any(|a| a.key.as_ref() == "w:val" && matches!(a.value.as_ref(), "0" | "false" | "off"));
+                        if name.as_ref() == "w:b" {
+                            bold = !off;
+                        } else {
+                            italic = !off;
+                        }
+                    }
                     "w:txbxContent" if start => {
                         skipping += 1;
                         note("text boxes", &mut left_out);
@@ -221,12 +397,24 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
                             skipping += 1;
                         }
                     }
-                    "w:footnoteReference" | "w:endnoteReference" => note("footnotes", &mut left_out),
+                    "w:footnoteReference" | "w:endnoteReference" => {
+                        let kind = if name.as_ref() == "w:footnoteReference" { "f" } else { "e" };
+                        let id = e.attributes().flatten().find(|a| a.key.as_ref() == "w:id").map(|a| format!("{kind}{}", a.value));
+                        match id.and_then(|id| notes.get(&id)) {
+                            // A footnote comes across as an item under the paragraph it was marked on.
+                            Some(said) if in_para && in_table == 0 => marked_notes.push(said.clone()),
+                            _ => note("footnotes", &mut left_out),
+                        }
+                    }
                     "w:commentReference" => note("comments", &mut left_out),
-                    "w:p" if start && in_table == 0 && skipping == 0 => {
+                    "w:p" if start && skipping == 0 => {
                         in_para = true;
-                        text.clear();
+                        runs.clear();
                         style.clear();
+                        listed = false;
+                        under = false;
+                        in_run = false;
+                        in_para_settings = false;
                     }
                     "w:pStyle" if in_para => {
                         if let Some(value) = e.attributes().flatten().find(|a| a.key.as_ref() == "w:val") {
@@ -234,37 +422,74 @@ pub(crate) fn from_docx(bytes: &[u8]) -> Result<Words, String> {
                         }
                     }
                     "w:t" if start && in_para && skipping == 0 => in_text = true,
-                    "w:tab" if in_para && skipping == 0 => text.push('\t'),
-                    "w:br" | "w:cr" if in_para && skipping == 0 => text.push('\n'),
+                    "w:tab" if in_para && skipping == 0 => say(&mut runs, "\t", false, false),
+                    "w:br" | "w:cr" if in_para && skipping == 0 => say(&mut runs, "\n", false, false),
                     _ => {}
                 }
                 let _ = empty;
             }
-            Event::Text(t) if in_text => text.push_str(&t.xml_content(quick_xml::XmlVersion::Implicit1_0)),
+            Event::Text(t) if in_text => say(&mut runs, &t.xml_content(quick_xml::XmlVersion::Implicit1_0), bold && in_run, italic && in_run),
             // "&amp;" and "&#233;" arrive as their own events.
             Event::GeneralRef(r) if in_text => match r.resolve_char_ref().map_err(|_| NOT_WORD.to_string())? {
-                Some(ch) => text.push(ch),
+                Some(ch) => say(&mut runs, &ch.to_string(), bold && in_run, italic && in_run),
                 None => {
                     let name: &str = r;
-                    text.push_str(quick_xml::escape::resolve_predefined_entity(name).unwrap_or(""));
+                    say(&mut runs, quick_xml::escape::resolve_predefined_entity(name).unwrap_or(""), bold && in_run, italic && in_run);
                 }
             },
             Event::End(e) => match e.name().as_ref() {
-                "w:tbl" => in_table = in_table.saturating_sub(1),
+                "w:pPr" => in_para_settings = false,
+                "w:r" => in_run = false,
+                "w:tbl" => {
+                    in_table = in_table.saturating_sub(1);
+                    if in_table == 0 {
+                        // Cells are plain words on one line; rows are as long as the longest.
+                        let mut rows: Vec<Vec<String>> = std::mem::take(&mut table)
+                            .into_iter()
+                            .map(|row| row.into_iter().map(|cell| cell.replace('|', "/").split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>())
+                            .filter(|row| row.iter().any(|cell| !cell.is_empty()))
+                            .collect();
+                        let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+                        rows.iter_mut().for_each(|row| row.resize(width, String::new()));
+                        let fits = rows.len() <= format::MAX_TABLE_ROWS && width <= format::MAX_TABLE_COLUMNS && rows.iter().flatten().all(|cell| cell.chars().count() <= format::MAX_CELL);
+                        if rows.is_empty() {
+                        } else if fits {
+                            paras.push(Para::Table(rows));
+                        } else {
+                            note("tables too large for an agreement (100 rows of 8 columns at most)", &mut left_out);
+                        }
+                    }
+                }
                 "w:del" | "w:moveFrom" | "w:txbxContent" | "w:drawing" | "w:pict" | "w:object" => skipping = skipping.saturating_sub(1),
                 "w:t" => in_text = false,
-                "w:p" if in_para && in_table == 0 && skipping == 0 => {
+                "w:p" if in_para && skipping == 0 && in_table > 0 => {
+                    in_para = false;
+                    let read: String = std::mem::take(&mut runs).into_iter().map(|(words, ..)| words).collect();
+                    if let Some(cell) = table.last_mut().and_then(|row| row.last_mut()) {
+                        if !cell.is_empty() {
+                            cell.push(' ');
+                        }
+                        cell.push_str(read.trim());
+                    }
+                }
+                "w:p" if in_para && skipping == 0 => {
                     in_para = false;
                     let lower = style.to_ascii_lowercase();
-                    let read = std::mem::take(&mut text);
-                    if !read.trim().is_empty() {
+                    let held = std::mem::take(&mut runs);
+                    let plain: String = held.iter().map(|(words, ..)| words.as_str()).collect();
+                    if !plain.trim().is_empty() {
                         paras.push(if lower == "title" {
-                            Para::Title(read)
+                            Para::Title(plain)
                         } else if lower.starts_with("heading") {
-                            Para::Heading(read)
+                            Para::Heading(plain)
+                        } else if listed {
+                            Para::Item(under, marked(&held))
                         } else {
-                            Para::Text(read)
+                            Para::Text(marked(&held))
                         });
+                    }
+                    for said in marked_notes.drain(..) {
+                        paras.push(Para::Item(listed, said));
                     }
                 }
                 _ => {}
@@ -321,14 +546,16 @@ pub(crate) fn read(name: &str, bytes: &[u8]) -> Result<Words, String> {
 pub(crate) fn draft(name: &str, words: &Words) -> Value {
     let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name).trim();
     let title = words.title.clone().unwrap_or_else(|| clip(stem, format::MAX_TITLE));
-    let blocks: Vec<Value> = words
-        .sections
-        .iter()
-        .map(|(heading, text)| match heading {
+    let table = |rows: &Vec<Vec<String>>| json!({ "block": "table", "rows": rows });
+    let mut blocks: Vec<Value> = Vec::new();
+    for (n, (heading, text)) in words.sections.iter().enumerate() {
+        blocks.extend(words.tables.iter().filter(|(before, _)| *before == n).map(|(_, rows)| table(rows)));
+        blocks.push(match heading {
             Some(heading) => json!({ "block": "clause", "heading": heading, "text": text }),
             None => json!({ "block": "clause", "text": text }),
-        })
-        .collect();
+        });
+    }
+    blocks.extend(words.tables.iter().filter(|(before, _)| *before >= words.sections.len()).map(|(_, rows)| table(rows)));
     json!({ "format": "flowsta.agreement.v1", "title": if title.is_empty() { "Untitled".to_string() } else { title }, "blocks": blocks })
 }
 
@@ -411,9 +638,62 @@ mod tests {
         </w:body></w:document>"#;
         let words = from_docx(&docx(document)).unwrap();
         assert_eq!(words.title.as_deref(), Some("Web design"));
-        assert_eq!(words.sections, [(None, "Between Acme & Dana.".to_string()), (Some("The work".to_string()), "Three\tstages\nin all. Agreed.\n\nLast words.".to_string())]);
-        assert_eq!(words.left_out, ["tracked changes (the text came across as changed)", "footnotes", "tables", "pictures", "the numbers and bullets of lists"]);
+        assert_eq!(words.sections[0], (None, "Between Acme & Dana.".to_string()));
+        assert_eq!(words.left_out, ["tracked changes (the text came across as changed)", "footnotes", "pictures"]);
+        assert_eq!(words.sections[1].1, "Three\tstages\nin all. Agreed.");
+        // The table stands where it stood: the list item after it opens the next words.
+        assert_eq!(words.sections[2], (None, "- Last words.".to_string()));
+        assert_eq!(words.tables, [(2, vec![vec!["A cell".to_string()]])]);
         assert!(from_docx(b"not a zip").is_err());
+    }
+
+    #[test]
+    fn a_word_file_keeps_its_lists_bold_tables_and_footnotes() {
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Payment</w:t></w:r></w:p>
+            <w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t xml:space="preserve">The </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Fee</w:t></w:r><w:r><w:t xml:space="preserve"> is </w:t></w:r><w:r><w:rPr><w:i/><w:b w:val="0"/></w:rPr><w:t xml:space="preserve">due </w:t></w:r><w:r><w:t>when:</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>the files are delivered</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>in</w:t><w:br/><w:t>writing</w:t></w:r></w:p>
+            <w:p><w:r><w:t>un</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>believ</w:t></w:r><w:r><w:t>able, 2</w:t></w:r><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>(net)</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Role</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Day</w:t></w:r></w:p><w:p><w:r><w:t>rate | net</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>Designer</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>After the table.</w:t></w:r></w:p>
+        </w:body></w:document>"#;
+        let footnotes = r#"<?xml version="1.0"?><w:footnotes xmlns:w="x"><w:footnote w:type="separator" w:id="0"><w:p><w:r><w:t>sep</w:t></w:r></w:p></w:footnote><w:footnote w:id="2"><w:p><w:r><w:t xml:space="preserve"> Net of </w:t></w:r><w:r><w:t>tax.</w:t></w:r></w:p></w:footnote></w:footnotes>"#;
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        {
+            use std::io::Write;
+            let mut archive = zip::ZipWriter::new(&mut bytes);
+            for (name, body) in [("word/document.xml", document), ("word/footnotes.xml", footnotes)] {
+                archive.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                archive.write_all(body.as_bytes()).unwrap();
+            }
+            archive.finish().unwrap();
+        }
+        let words = from_docx(&bytes.into_inner()).unwrap();
+        assert_eq!(
+            words.sections,
+            [
+                (Some("Payment".to_string()), "The **Fee** is *due* when:\n- Net of tax.\n- the files are delivered\n  - in writing\n\nunbelievable, 2(net)".to_string()),
+                (None, "After the table.".to_string()),
+            ]
+        );
+        assert_eq!(words.tables, [(1, vec![vec!["Role".to_string(), "Day rate / net".to_string()], vec!["Designer".to_string(), String::new()]])]);
+        assert!(words.left_out.is_empty());
+        // The draft holds the table between the clauses, and the check takes all of it.
+        let draft = draft("terms.docx", &words);
+        let kinds: Vec<&str> = draft["blocks"].as_array().unwrap().iter().map(|b| b["block"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["clause", "table", "clause"]);
+        // Nothing is wrong with it but the people it does not name yet.
+        let problems = format::check(&draft).unwrap_err();
+        assert!(problems.iter().all(|p| p.says.contains("parties") || p.at.contains("parties") || p.at == "blocks"), "{problems:?}");
+        let lines: Vec<(u8, String)> = format::clause_lines(1, &words.sections[0].1).into_iter().map(|l| (l.level, l.text)).collect();
+        assert_eq!(lines.iter().map(|(level, text)| (*level, text.as_str())).collect::<Vec<_>>(), [(1, "The **Fee** is *due* when:"), (2, "Net of tax."), (2, "the files are delivered"), (3, "in writing"), (1, "unbelievable, 2(net)")]);
+    }
+
+    #[test]
+    fn markdown_lists_of_every_marker_are_items() {
+        let words = from_markdown("# Terms\n\nDue when:\n* delivered\n+ approved\n  1. in writing\n\n```\n* not a list\n```\n2 * 3 stays").unwrap();
+        assert_eq!(words.sections[0].1, "Due when:\n- delivered\n- approved\n  - in writing\n\n```\n* not a list\n```\n2 * 3 stays");
     }
 
     #[test]
