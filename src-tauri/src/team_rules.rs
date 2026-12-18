@@ -472,10 +472,6 @@ fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether this Vault shows a change to the team first and places it
-/// when its days are over. Until it does, no page offers the rule.
-const SHOWN_FIRST_BUILT: bool = false;
-
 /// The answer each rule has now, for the rules a page can change: by the
 /// sentence's id, in the form a change gives it back in.
 pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
@@ -495,19 +491,14 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
         IfSomeoneCannotAct::Named { who, days } => json!({ "named": who, "after_days": days }),
         IfSomeoneCannotAct::NobodyYet => json!("nobody_yet"),
     });
-    // Not offered on a page until this Vault shows a change to the team
-    // and places it when its days are over: turned on before that, a
-    // change not signed by everyone would wait for good.
-    if SHOWN_FIRST_BUILT {
-        all.insert(
-            "objection".into(),
-            match rules.objection {
-                Objection::Said => json!("said"),
-                Objection::Holds { notice_days, holds_days } => json!({ "notice_days": notice_days, "holds_days": holds_days }),
-                Objection::Stops { notice_days } => json!({ "notice_days": notice_days, "stops": true }),
-            },
-        );
-    }
+    all.insert(
+        "objection".into(),
+        match rules.objection {
+            Objection::Said => json!("said"),
+            Objection::Holds { notice_days, holds_days } => json!({ "notice_days": notice_days, "holds_days": holds_days }),
+            Objection::Stops { notice_days } => json!({ "notice_days": notice_days, "stops": true }),
+        },
+    );
     all.insert("keeping.added".into(), json!(rules.added.as_str()));
     all.insert("keeping.received".into(), json!(rules.received.as_str()));
     all.insert("keeping.when_ended".into(), json!(rules.when_ended.as_str()));
@@ -634,7 +625,8 @@ mod tests {
         let says = |id: &str| sentences(&rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says).unwrap_or_default();
         assert_eq!(says("run"), "Everyone in the team runs it together.");
         assert_eq!(says("needed.add_member"), "Any one of the people in the team can invite someone.");
-        assert_eq!(says("objection"), "A change is made as soon as enough have signed it.");
+        assert_eq!(says("objection"), "A change that adds someone, gives a role, widens this agreement, ends the team or signs for it is shown to the team for 2 days before it is made. If someone in the team objects, it waits until it has been shown for 7 days. It is made at once when every person in the team has signed it.");
+        assert_eq!(answers(&rules)["objection"], json!({ "notice_days": 2, "holds_days": 7 }));
         assert_eq!(says("needed.remove_member"), "Removing someone takes two thirds of the people in the team, counted as they are that day.");
         assert_eq!(says("needed.change_agreement"), "Changing this agreement takes two thirds of the people in the team, counted as they are that day.");
         assert!(says("cannot_act").contains("the others can replace them after 30 days"));

@@ -6502,6 +6502,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "team-secret-uses" => out(crate::team_home::secret_uses(&app, &text("team")).await.map(|uses| json!(uses))),
         "team-apps" => out(crate::team_home::apps_offered(&app, &text("team")).await.map(|offered| to(&offered))),
         "team-clear" => out(crate::team_home::clear_change(&app, &text("team"), &text("proposal")).await.map(|_| json!({}))),
+        "team-change-object" => out(crate::team_home::say_at_once(&app, &text("team"), json!({ "act": if body.get("object").and_then(serde_json::Value::as_bool).unwrap_or(true) { "object" } else { "withdraw" }, "proposal": text("proposal") })).await.map(|_| json!({}))),
         "team-sign" => out(crate::team_home::sign_change(&app, &text("team"), &text("proposal")).await.map(|placed| json!({ "placed": placed }))),
         "blocked" => out(delivery::blocked_identities(held()).await.map(|list| to(&list))),
         "unblock" => out(delivery::unblock_identity(text("did"), held()).await.map(|_| json!({}))),

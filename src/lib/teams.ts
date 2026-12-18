@@ -102,6 +102,33 @@ export interface Change {
   changed: Changed | null;
   /** Made under an earlier version of the agreement: it can no longer be made. */
   stale: boolean;
+  /** Where the agreement says it is shown to the team before it is made: how that stands. */
+  shown: Shown | null;
+  /** Who it is about, when it adds or removes someone or changes their roles. */
+  about: string | null;
+  /** The role it gives or takes, or the roles someone joins with. */
+  role: string | null;
+}
+
+/** A change that is shown to the team before it is made. */
+export interface Shown {
+  state: "not_shown" | "shown" | "stopped";
+  /** How many days it is shown for, as things stand. */
+  days: number | null;
+  /** When it can be made, once that is known. */
+  from: number | null;
+  /** Who objects. */
+  objections: string[];
+}
+
+/** What a waiting change says about being shown to the team. `objected` are the names of those who object. */
+export function shownLine(shown: Shown, objected: string[]): string {
+  const who = objected.length > 0 ? `${listed(objected)} objected. ` : "";
+  if (shown.state === "not_shown") return "The team's agreement says this is shown to the team before it is made. That starts by itself.";
+  if (shown.state === "stopped") return `${who}The team's agreement says it is not made while someone objects.`;
+  const at_once = "at once if every person in the team signs";
+  if (shown.from !== null) return `${who}Shown to the team. It can be made from ${dayText(shown.from)}, or ${at_once}.`;
+  return `${who}It is shown to the team for ${shown.days} ${shown.days === 1 ? "day" : "days"} before it is made, counted from when someone else's Vault has seen it. It is made ${at_once}.`;
 }
 
 /** What a new version of an agreement says that the one before did not, and what it no longer says. */

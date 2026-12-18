@@ -12,6 +12,7 @@
   "who_may": {
     "needed": { "add_member": 1, "remove_member": "two_thirds", "give_role": "two_thirds", "change_agreement": "two_thirds", "end_team": "two_thirds", "sign": "two_thirds", "tighten": "two_thirds" },
     "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 },
+    "objection": { "notice_days": 2, "holds_days": 7 },
     "pause": { "ais": "every_person" }
   },
   "keeping": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" }

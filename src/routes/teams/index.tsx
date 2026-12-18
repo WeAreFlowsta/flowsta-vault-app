@@ -51,7 +51,9 @@ import {
   leavingSentences,
   endingSentences,
   appNewsLine,
+  shownLine,
   type Ai,
+  type Change,
   type AppNews,
   type Starting,
   type Team,
@@ -311,6 +313,15 @@ export default component$(() => {
         : { title: "Signed", line: "It waits for the others who must sign." };
     }),
   );
+  const object = $((team: string, proposal: string, yes: boolean) =>
+    act(`object:${proposal}`, async () => {
+      await invoke("team_change_object", { team, proposal, object: yes });
+      return {
+        title: yes ? "You objected" : "Objection withdrawn",
+        line: "",
+      };
+    }),
+  );
   const clear = $((team: string, proposal: string) =>
     act(`clear:${proposal}`, async () => {
       await invoke("team_change_clear", { team, proposal });
@@ -399,6 +410,56 @@ export default component$(() => {
       !team.ended &&
       team.i_may.includes("change_agreement") &&
       !team.changes.some((change) => change.act === "change_agreement");
+    // A change the agreement says is shown to the team first: where that
+    // stands, and the one thing this person can do about it.
+    const shownPart = (change: Change) => {
+      const shown = change.shown;
+      if (!shown || change.stale) return null;
+      const proposal = change.proposal;
+      const person = team.people.some(
+        (p) => p.did === me && !p.ai && !p.keeper,
+      );
+      const iObject = shown.objections.includes(me);
+      const open = shown.state === "shown" || shown.state === "stopped";
+      return (
+        <div class="mt-1 flex flex-col items-start gap-2">
+          <span class="text-[13px] text-fg-2" data-testid="team-change-shown">
+            {shownLine(shown, shown.objections.map(name))}
+          </span>
+          {person && open && iObject && (
+            <Button
+              disabled={busy.value !== null}
+              data-testid="team-change-withdraw"
+              onClick$={() => object(teamId, proposal, false)}
+            >
+              Withdraw your objection
+            </Button>
+          )}
+          {person && open && !iObject && change.by !== me && (
+            <Button
+              disabled={busy.value !== null}
+              data-testid="team-change-object"
+              onClick$={() => object(teamId, proposal, true)}
+            >
+              Object
+            </Button>
+          )}
+          {person &&
+            open &&
+            !mine.includes(change) &&
+            !change.signed_by.includes(me) &&
+            !change.changed?.unreadable && (
+              <Button
+                disabled={busy.value !== null}
+                data-testid="team-change-sign-too"
+                onClick$={() => sign(teamId, proposal)}
+              >
+                Sign
+              </Button>
+            )}
+        </div>
+      );
+    };
     return (
       <div class="flex flex-col gap-5" data-testid="team-page">
         <div class="flex flex-wrap items-start justify-between gap-4">
@@ -556,6 +617,12 @@ export default component$(() => {
                         <span class="text-[15px] font-bold text-fg">
                           {changeWord(change.act)}
                         </span>
+                        {change.about && (
+                          <span class="text-sm text-fg">
+                            {name(change.about)}
+                            {change.role ? ` · ${change.role}` : ""}
+                          </span>
+                        )}
                         {change.stage && (
                           <span class="text-sm text-fg">{change.stage}</span>
                         )}
@@ -574,6 +641,7 @@ export default component$(() => {
                           Proposed by {name(change.by)} · {change.have} of{" "}
                           {change.needed} signed
                         </span>
+                        {shownPart(change)}
                       </div>
                       {!change.changed?.unreadable && (
                         <Button
@@ -1235,6 +1303,12 @@ export default component$(() => {
                       <span class="text-[15px] font-bold text-fg">
                         {changeWord(change.act)}
                       </span>
+                      {change.about && (
+                        <span class="text-sm text-fg">
+                          {name(change.about)}
+                          {change.role ? ` · ${change.role}` : ""}
+                        </span>
+                      )}
                       {change.stage && (
                         <span class="text-sm text-fg">{change.stage}</span>
                       )}
@@ -1292,6 +1366,7 @@ export default component$(() => {
                           sign.
                         </span>
                       )}
+                      {shownPart(change)}
                     </div>
                   </Inset>
                 );

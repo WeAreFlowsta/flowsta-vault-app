@@ -10100,6 +10100,129 @@ async function runSoloLeg() {
     !stale.ok && /changed while this was open/.test(stale.why),
     stale.why,
   );
+  // A change shown to the team first: the rule is one more sentence to change.
+  const before = (await ag(a, { do: "team-rules", team })).data;
+  record(
+    "the rule is offered, and says a change is made as soon as enough have signed",
+    before?.answers?.objection === "said" &&
+      /as soon as enough have signed/.test(says(before, "objection")),
+    short(before?.answers),
+  );
+  const showFirst = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version: before?.version,
+    edits: [{ rule: "objection", value: { notice_days: 2, holds_days: 7 } }],
+  });
+  const stated = await until(async () => {
+    const [ra, rb] = [
+      (await ag(a, { do: "team-rules", team })).data,
+      (await ag(b, { do: "team-rules", team })).data,
+    ];
+    return /shown to the team for 2 days/.test(says(ra, "objection")) &&
+      /shown to the team for 2 days/.test(says(rb, "objection"))
+      ? ra
+      : null;
+  }, 600);
+  record(
+    "A changes it: both Vaults say a change is shown to the team for 2 days, 7 with an objection",
+    showFirst.ok &&
+      stated.ok &&
+      stated.got?.answers?.objection?.holds_days === 7,
+    `${showFirst.why} ${stated.secs} s ${short(stated.got?.answers)}`,
+  );
+  if (!stated.ok) return;
+  const give = await ag(a, {
+    do: "team-change",
+    team,
+    change: { act: "give_role", member: B.did, role: "organizer" },
+  });
+  record(
+    "A gives B a role, signed by enough: it is not made at once",
+    give.ok && give.data?.placed === false,
+    `${give.why} ${short(give.data)}`,
+  );
+  const proposal = give.data?.proposal;
+  const changeOn = async (port) =>
+    (await teamOn(port))?.changes?.find((c) => c.proposal === proposal);
+  const both = async (test) => {
+    const [ca, cb] = [await changeOn(a), await changeOn(b)];
+    return test(ca) && test(cb) ? ca : null;
+  };
+  const isShown = await until(
+    () => both((c) => c?.shown?.state === "shown" && c.shown.days === 2),
+    600,
+  );
+  record(
+    "A's Vault shows it to the team by itself, and both Vaults say it is shown for 2 days",
+    isShown.ok && isShown.got?.have === isShown.got?.needed,
+    `${isShown.secs} s ${short(await changeOn(a))} ${short(await changeOn(b))}`,
+  );
+  if (!isShown.ok) return;
+  const objects = await ag(b, {
+    do: "team-change-object",
+    team,
+    proposal,
+    object: true,
+  });
+  const objected = await until(
+    () =>
+      both((c) => c?.shown?.days === 7 && c.shown.objections?.includes(B.did)),
+    600,
+  );
+  record(
+    "B objects: both Vaults say so, and it is shown for 7 days",
+    objects.ok && objected.ok,
+    `${objects.why} ${objected.secs} s ${short((await changeOn(a))?.shown)}`,
+  );
+  const withdraws = await ag(b, {
+    do: "team-change-object",
+    team,
+    proposal,
+    object: false,
+  });
+  const withdrawn = await until(
+    () => both((c) => c?.shown?.days === 2 && c.shown.objections?.length === 0),
+    600,
+  );
+  record(
+    "B withdraws: 2 days again in both",
+    withdraws.ok && withdrawn.ok,
+    `${withdraws.why} ${withdrawn.secs} s ${short((await changeOn(a))?.shown)}`,
+  );
+  // Its days count from when B's Vault had seen it, by the nodes' time.
+  const timed = await until(
+    () => both((c) => typeof c?.shown?.from === "number"),
+    900,
+    10000,
+  );
+  const off = Math.abs(
+    (timed.got?.shown?.from || 0) - (Date.now() + 2 * 86400e3),
+  );
+  record(
+    "the nodes give its showing a start: both Vaults name the same day it can be made from, two days on",
+    timed.ok &&
+      off < 3600e3 &&
+      (await changeOn(b))?.shown?.from === timed.got?.shown?.from,
+    `${timed.secs} s off by ${Math.round(off / 1000)} s ${short((await changeOn(a))?.shown)}`,
+  );
+  // Signed by every person in the team, it is made at once.
+  const signs = await ag(b, { do: "team-sign", team, proposal });
+  const roleOf = async (port) =>
+    (await teamOn(port))?.people?.find((p) => p.did === B.did)?.roles || [];
+  const made = await until(
+    async () =>
+      (await roleOf(a)).includes("organizer") &&
+      (await roleOf(b)).includes("organizer") &&
+      !(await changeOn(a)) &&
+      !(await changeOn(b)),
+    600,
+  );
+  record(
+    "B signs too: every person has signed, so it is made at once in both Vaults",
+    signs.ok && made.ok,
+    `${signs.why} ${short(signs.data)} ${made.secs} s ${short(await roleOf(a))}`,
+  );
 }
 
 // ── Agreement blocks leg (--phase=blocks) ────────────────────────────────

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  shownLine,
   teamAccessWords,
   secretSetWords,
   keeperLine,
@@ -125,7 +126,7 @@ test("someone who cannot pause reads who can, by name", () => {
 });
 
 test("the list says what waits for the person first", () => {
-  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [], stage: null, changed: null, stale: false };
+  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [], stage: null, changed: null, stale: false, shown: null, about: null, role: null };
   assert.equal(teamLine(team({})), "3 members");
   assert.equal(teamLine(team({ members: [ME] })), "1 member");
   assert.equal(teamLine(team({ changes: [change] })), "1 change waits for you");
@@ -502,4 +503,15 @@ test("whether a change is shown first is read from its answer and written back a
   assert.equal(shownAnswer("holds", "0", "7"), null);
   assert.equal(shownAnswer("holds", "8", "7"), null);
   assert.equal(shownAnswer("stops", "91", ""), null);
+});
+
+test("a change shown to the team first says where it stands", () => {
+  const shown = { state: "shown" as const, days: 2, from: null, objections: [] };
+  assert.equal(shownLine(shown, []), "It is shown to the team for 2 days before it is made, counted from when someone else's Vault has seen it. It is made at once if every person in the team signs.");
+  assert.match(shownLine({ ...shown, days: 1 }, []), /for 1 day before/);
+  const at = Date.UTC(2027, 0, 9, 12);
+  const day = new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  assert.equal(shownLine({ ...shown, days: 7, from: at }, ["Dana"]), `Dana objected. Shown to the team. It can be made from ${day}, or at once if every person in the team signs.`);
+  assert.equal(shownLine({ ...shown, state: "stopped" }, ["You", "Dana"]), "You and Dana objected. The team's agreement says it is not made while someone objects.");
+  assert.match(shownLine({ ...shown, state: "not_shown" }, []), /starts by itself/);
 });
