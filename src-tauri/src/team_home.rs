@@ -1746,8 +1746,8 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
 /// now: its Vault shows each by itself, so proposing is one step for a
 /// person. One shown before the agreement changed is among them again.
 ///
-/// Not one already on its way to being shown (within a day), nor more
-/// than a person may have shown at once.
+/// Not one already on its way to being shown, nor more than a person may
+/// have shown at once.
 pub(crate) fn to_show(pieces: &Pieces, record: &teams::Record, cleared: &[String], me: &str, now: u64) -> Vec<teams::Proposal> {
     let state = &record.state;
     if state.ended || state.person(me).is_none() || state.rules.objection == teams::Objection::Said {
@@ -1756,7 +1756,7 @@ pub(crate) fn to_show(pieces: &Pieces, record: &teams::Record, cleared: &[String
     let waiting = pieces.waiting(record);
     // Only one this identity signed itself, dated no later than now: a
     // piece anyone wrote in its name holds nothing back.
-    let on_its_way: Vec<String> = waiting.iter().filter(|(proposal, _)| proposal.by == me && proposal.at <= now && proposal.at.saturating_add(DAY_MS) > now).filter_map(|(proposal, signatures)| match &proposal.act {
+    let on_its_way: Vec<String> = waiting.iter().filter(|(proposal, _)| proposal.by == me && proposal.at <= now && proposal.open_until.is_none_or(|until| now <= until)).filter_map(|(proposal, signatures)| match &proposal.act {
         teams::Act::Open { shows } if signatures_to_place(&state.team, proposal, signatures.clone(), now).iter().any(|signature| signature.signer == me) => Some(shows.hash()),
         _ => None,
     }).collect();
@@ -1764,7 +1764,9 @@ pub(crate) fn to_show(pieces: &Pieces, record: &teams::Record, cleared: &[String
     let mut show = Vec::new();
     for (proposal, signatures) in waiting {
         let hash = proposal.hash();
-        if show.len() >= room || proposal.by != me || proposal.team != state.team || proposal.open_until.is_some_and(|until| now > until) || made_under_another(&proposal.act, state) || cleared.contains(&hash) || on_its_way.contains(&hash) {
+        // One that keeps its place from before (an objection stands to it) takes no new room.
+        let has_place = state.shown.iter().any(|shown| shown.proposal == hash);
+        if (show.len() >= room && !has_place) || proposal.by != me || proposal.team != state.team || proposal.open_until.is_some_and(|until| now > until) || made_under_another(&proposal.act, state) || cleared.contains(&hash) || on_its_way.contains(&hash) {
             continue;
         }
         let taken_back = record.applied.iter().any(|applied| applied.entry.proposal.by == me && matches!(&applied.entry.proposal.act, teams::Act::TakeBack { proposal } if *proposal == hash));
@@ -1788,6 +1790,16 @@ pub(crate) async fn say_at_once(state: &Arc<AppState>, team: &str, change: Value
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let now = crate::agreements::now_ms();
     let value = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": change, "by": me, "at": now, "open_until": now + WORD_OPEN_MS });
+    // Nothing is written unless the history takes it as it stands now: a
+    // word that was refused is never left in the home for later.
+    {
+        let (_, _, _, _, record) = open_team(state, team).await?;
+        let proposal = teams::Proposal::from_value(&value)?;
+        let hash = proposal.hash();
+        let (at_state, number) = (&record.state, record.state.number + 1);
+        let entry = teams::Entry { signatures: vec![sign_as(state, &me, &teams::sign_text(team, &hash, &me, now), now)?], previous: at_state.head.clone(), number, placed: sign_as(state, &me, &teams::place_text(team, &hash, &at_state.head, number, &me, now), now)?, proposal };
+        teams::apply(at_state, &entry, &flowsta_certificates::NoRecords, &|_| None)?;
+    }
     match Box::pin(propose_as_written(state, team, &value)).await? {
         (_, true) => Ok(()),
         (_, false) => Err("That did not go through just now. Try again in a moment.".into()),
@@ -2328,7 +2340,7 @@ pub(crate) fn replacing_out(state: &teams::State, known: &BTreeMap<String, u64>,
                 owner: wait.who.clone(),
                 takes: wait.takes.clone(),
                 by: wait.by.clone(),
-                days: wait.days,
+                days: replace_days(state, wait),
                 began,
                 over_at: began.map(|began| began.saturating_add(u64::from(replace_days(state, wait)) * DAY_MS)),
                 i_may_finish: match &state.rules.if_someone_cannot_act {

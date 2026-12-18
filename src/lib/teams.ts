@@ -124,7 +124,7 @@ export interface Shown {
 /** What a waiting change says about being shown to the team. `objected` are the names of those who object. */
 export function shownLine(shown: Shown, objected: string[]): string {
   const who = objected.length > 0 ? `${listed(objected)} objected. ` : "";
-  if (shown.state === "not_shown") return "The team's agreement says this is shown to the team before it is made. That starts by itself.";
+  if (shown.state === "not_shown") return who + "The team's agreement says this is shown to the team before it is made. That starts by itself.";
   if (shown.state === "stopped") return `${who}The team's agreement says it is not made while someone objects.`;
   const at_once = "at once if every person in the team signs";
   if (shown.from !== null) return `${who}Shown to the team. It can be made from ${dayText(shown.from)}, or ${at_once}.`;

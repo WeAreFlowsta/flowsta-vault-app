@@ -426,7 +426,7 @@ export default component$(() => {
           <span class="text-[13px] text-fg-2" data-testid="team-change-shown">
             {shownLine(shown, shown.objections.map(name))}
           </span>
-          {person && open && iObject && (
+          {person && iObject && (
             <Button
               disabled={busy.value !== null}
               data-testid="team-change-withdraw"
