@@ -488,3 +488,18 @@ test("who takes over is read from its answer and written back as one", async () 
   assert.equal(takeoverAnswer("the_others", "", "0"), null);
   assert.equal(takeoverAnswer("the_others", "", "soon"), null);
 });
+
+test("whether a change is shown first is read from its answer and written back as one", async () => {
+  const { shownKind, shownAnswer } = await import("./teams");
+  assert.equal(shownKind("said"), "said");
+  assert.equal(shownKind({ notice_days: 2, holds_days: 7 }), "holds");
+  assert.equal(shownKind({ notice_days: 2, stops: true }), "stops");
+  assert.equal(shownAnswer("said", "", ""), "said");
+  assert.deepEqual(shownAnswer("holds", "2", "7"), { notice_days: 2, holds_days: 7 });
+  assert.deepEqual(shownAnswer("stops", "3", ""), { notice_days: 3, stops: true });
+  // No answer while a number is missing, none, too many, or the hold is the shorter of the two.
+  assert.equal(shownAnswer("holds", "2", ""), null);
+  assert.equal(shownAnswer("holds", "0", "7"), null);
+  assert.equal(shownAnswer("holds", "8", "7"), null);
+  assert.equal(shownAnswer("stops", "91", ""), null);
+});

@@ -484,10 +484,13 @@ export function changeWord(act: string): string {
     standing_yes: "A yes that stands for a while",
     end_standing_yes: "End a standing yes",
     renew_ai: "Keep an AI in the team for longer",
-    replace_start: "Replace an owner who cannot act",
-    replace_cancel: "Stop replacing an owner",
-    replace_finish: "Finish replacing an owner",
+    replace_start: "Replace someone who cannot act",
+    replace_cancel: "Stop replacing someone",
+    replace_finish: "Finish replacing someone",
     take_back: "Take a proposed change back",
+    open: "Show a change to the team",
+    object: "Object to a change",
+    withdraw: "Withdraw an objection",
     sign_for: "Sign an agreement for the team",
     happened: "Confirm that this has happened",
   };
@@ -511,10 +514,13 @@ export function pastWord(act: string): string {
     standing_yes: "A yes that stands for a while",
     end_standing_yes: "A standing yes ended",
     renew_ai: "AI kept in the team for longer",
-    replace_start: "Replacing an owner began",
-    replace_cancel: "Replacing an owner was stopped",
-    replace_finish: "An owner was replaced",
+    replace_start: "Replacing someone began",
+    replace_cancel: "Replacing someone was stopped",
+    replace_finish: "Someone was replaced",
     take_back: "A proposed change was taken back",
+    open: "A change was shown to the team",
+    object: "Someone objected to a change",
+    withdraw: "An objection was withdrawn",
     sign_for: "An agreement was signed for the team",
     happened: "A later part of the agreement came into force",
   };
@@ -1031,13 +1037,43 @@ export type RuleAnswer =
   | string
   | number
   | { named: string; after_days: number }
-  | { the_others: true; after_days: number };
+  | { the_others: true; after_days: number }
+  | { notice_days: number; holds_days: number }
+  | { notice_days: number; stops: true };
+
+/** Which answer "is a change shown to the team first" is: said, holds or stops. */
+export function shownKind(answer: RuleAnswer | undefined): string {
+  if (!answer || typeof answer !== "object" || !("notice_days" in answer))
+    return "said";
+  return "stops" in answer ? "stops" : "holds";
+}
+
+/** The answer the choice and its days make, or nothing while a number is not whole or the hold is the shorter. */
+export function shownAnswer(
+  kind: string,
+  notice: string,
+  holds: string,
+): RuleAnswer | null {
+  if (kind === "said") return kind;
+  const whole = (text: string) => {
+    const days = Number(text);
+    return Number.isInteger(days) && days >= 1 && days <= 90 ? days : null;
+  };
+  const notice_days = whole(notice);
+  if (notice_days === null) return null;
+  if (kind === "stops") return { notice_days, stops: true };
+  const holds_days = whole(holds);
+  return holds_days === null || holds_days < notice_days
+    ? null
+    : { notice_days, holds_days };
+}
 
 
 /** Which of the three answers "who takes over" is. */
 export function takeoverKind(answer: RuleAnswer | undefined): string {
   if (answer && typeof answer === "object") {
-    return "named" in answer ? "named" : "the_others";
+    if ("named" in answer) return "named";
+    if ("the_others" in answer) return "the_others";
   }
   return "nobody_yet";
 }

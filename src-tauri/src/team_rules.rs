@@ -11,7 +11,7 @@ use flowsta_agreements::{Needed, Share};
 use flowsta_teams as teams;
 use serde::Serialize;
 use serde_json::{json, Value};
-use teams::{Added, IfSomeoneCannotAct, May, Rights, Rules, WhoMayPause};
+use teams::{Added, IfSomeoneCannotAct, May, Objection, Rights, Rules, WhoMayPause};
 
 /// One rule of a team as a sentence, with the name the page and a change
 /// know it by.
@@ -162,6 +162,17 @@ pub(crate) fn sentences(rules: &Rules) -> Vec<Sentence> {
             IfSomeoneCannotAct::TheOthers { days } => format!("If someone who can change this agreement can no longer take part, the others can replace them after {days} days. It is counted as removing them is."),
             IfSomeoneCannotAct::Named { days, .. } => format!("If someone who can change this agreement can no longer take part, the person this agreement names for it takes over after {days} days."),
             IfSomeoneCannotAct::NobodyYet => "Nobody takes over yet if the one person who can change this agreement can no longer take part.".into(),
+        }),
+    );
+    let days = |days: u32| if days == 1 { "1 day".to_string() } else { format!("{days} days") };
+    const SHOWN: &str = "A change that adds someone, gives a role, widens this agreement, ends the team or signs for it is shown to the team";
+    const ALL_SIGNED: &str = "It is made at once when every person in the team has signed it.";
+    say(
+        "objection",
+        Some(match rules.objection {
+            Objection::Said => "A change is made as soon as enough have signed it.".to_string(),
+            Objection::Holds { notice_days, holds_days } => format!("{SHOWN} for {} before it is made. If someone in the team objects, it waits until it has been shown for {}. {ALL_SIGNED}", days(notice_days), days(holds_days)),
+            Objection::Stops { notice_days } => format!("{SHOWN} for {} before it is made. It is not made while someone in the team objects. {ALL_SIGNED}", days(notice_days)),
         }),
     );
     say("pause.ais", Some(who_pauses(rules, &rules.pause.ais, "an AI that is in the team")));
@@ -406,6 +417,21 @@ fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
             }
         }
         "everyone_signs" => rules.a_new_agreement_needs_everyone = value.as_bool().ok_or("Say yes or no.")?,
+        "objection" => {
+            let within = |key: &str| value.get(key).and_then(Value::as_u64).filter(|days| (1..=teams::MAX_SHOWN_DAYS).contains(days)).map(|days| days as u32).ok_or(format!("Days are a whole number, 1 to {}.", teams::MAX_SHOWN_DAYS));
+            rules.objection = match value {
+                Value::String(said) if said == "said" => Objection::Said,
+                Value::Object(choice) if choice.get("stops") == Some(&Value::Bool(true)) => Objection::Stops { notice_days: within("notice_days")? },
+                Value::Object(_) => {
+                    let (notice_days, holds_days) = (within("notice_days")?, within("holds_days")?);
+                    if holds_days < notice_days {
+                        return Err("With an objection a change waits at least as long as it is shown without one.".into());
+                    }
+                    Objection::Holds { notice_days, holds_days }
+                }
+                _ => return Err("Say whether a change is shown to the team first, and for how long.".into()),
+            }
+        }
         "is" => rules.is_a = value.as_str().map(str::trim).filter(|word| !word.is_empty()).map(String::from),
         "pause.ais" => {
             rules.pause.ais = match value {
@@ -446,6 +472,10 @@ fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether this Vault shows a change to the team first and places it
+/// when its days are over. Until it does, no page offers the rule.
+const SHOWN_FIRST_BUILT: bool = false;
+
 /// The answer each rule has now, for the rules a page can change: by the
 /// sentence's id, in the form a change gives it back in.
 pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
@@ -465,6 +495,19 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
         IfSomeoneCannotAct::Named { who, days } => json!({ "named": who, "after_days": days }),
         IfSomeoneCannotAct::NobodyYet => json!("nobody_yet"),
     });
+    // Not offered on a page until this Vault shows a change to the team
+    // and places it when its days are over: turned on before that, a
+    // change not signed by everyone would wait for good.
+    if SHOWN_FIRST_BUILT {
+        all.insert(
+            "objection".into(),
+            match rules.objection {
+                Objection::Said => json!("said"),
+                Objection::Holds { notice_days, holds_days } => json!({ "notice_days": notice_days, "holds_days": holds_days }),
+                Objection::Stops { notice_days } => json!({ "notice_days": notice_days, "stops": true }),
+            },
+        );
+    }
     all.insert("keeping.added".into(), json!(rules.added.as_str()));
     all.insert("keeping.received".into(), json!(rules.received.as_str()));
     all.insert("keeping.when_ended".into(), json!(rules.when_ended.as_str()));
@@ -578,6 +621,8 @@ mod tests {
         assert_eq!(says("role.member"), "Whoever holds the role member can read what the team shares and add to it.");
         assert_eq!(says("needed.add_member"), "Any one of those who hold the role organizer can invite someone.");
         assert_eq!(says("cannot_act"), "Nobody takes over yet if the one person who can change this agreement can no longer take part.");
+        // One person runs it: nothing waits, and the sentence says so.
+        assert_eq!(says("objection"), "A change is made as soon as enough have signed it.");
         assert_eq!(says("keeping.added"), "What someone added stays with the team when they leave or are removed, and they may keep and use a copy of it.");
         assert_eq!(rules.if_someone_cannot_act, IfSomeoneCannotAct::NobodyYet);
     }
@@ -589,6 +634,7 @@ mod tests {
         let says = |id: &str| sentences(&rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says).unwrap_or_default();
         assert_eq!(says("run"), "Everyone in the team runs it together.");
         assert_eq!(says("needed.add_member"), "Any one of the people in the team can invite someone.");
+        assert_eq!(says("objection"), "A change is made as soon as enough have signed it.");
         assert_eq!(says("needed.remove_member"), "Removing someone takes two thirds of the people in the team, counted as they are that day.");
         assert_eq!(says("needed.change_agreement"), "Changing this agreement takes two thirds of the people in the team, counted as they are that day.");
         assert!(says("cannot_act").contains("the others can replace them after 30 days"));
@@ -728,6 +774,15 @@ mod tests {
         for (id, value) in &stands {
             assert_eq!(next(&[edit(id, value.clone())]).unwrap_err(), "Nothing is changed yet.", "{id}");
         }
+
+        // Turning on "shown to the team first", then choosing that an objection stops a change. Start simple's organizer holds every power, so nobody is beyond removal.
+        let (shown, changed) = next(&[edit("objection", json!({ "notice_days": 2, "holds_days": 7 }))]).unwrap();
+        assert_eq!((changed.len(), changed[0].id.as_str()), (1, "objection"));
+        assert!(changed[0].now.as_deref().unwrap().contains("for 2 days before it is made") && says_what_it_states(&shown).is_some());
+        assert!(next(&[edit("objection", json!({ "notice_days": 8, "holds_days": 7 }))]).unwrap_err().contains("at least as long"));
+        assert!(next(&[edit("objection", json!({ "notice_days": 0, "holds_days": 7 }))]).unwrap_err().contains("1 to 90"));
+        let (_, changed) = next(&[edit("objection", json!({ "notice_days": 1, "stops": true }))]).unwrap();
+        assert!(changed[0].now.as_deref().unwrap().contains("not made while someone in the team objects"));
 
         // Several at once, each by its own id.
         let (_, changed) = next(&[edit("needed.remove_member", json!("all")), edit("keeping.added", json!("goes_with_them")), edit("keeping.removed", json!({ "added": "team_keeps", "received": "no_rights" }))]).unwrap();

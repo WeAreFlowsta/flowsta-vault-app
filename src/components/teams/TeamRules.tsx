@@ -12,6 +12,8 @@ import { Button } from "~/components/ui/Button";
 import { Field } from "~/components/ui/Field";
 import { Pick } from "~/components/teams/Pick";
 import {
+  shownAnswer,
+  shownKind,
   takeoverAnswer,
   takeoverKind,
   type RuleAnswer as Answer,
@@ -96,6 +98,7 @@ export const TeamRules = component$<{
   const kind = useSignal("nobody_yet");
   const who = useSignal("");
   const days = useSignal("30");
+  const holds = useSignal("7");
   const preview = useSignal<RuleChange[] | null>(null);
   const problem = useSignal<string | null>(null);
   const busy = useSignal(false);
@@ -137,7 +140,14 @@ export const TeamRules = component$<{
           ? stands.named
           : (people[0]?.did ?? "");
       days.value =
-        stands && typeof stands === "object" ? String(stands.after_days) : "30";
+        stands && typeof stands === "object" && "after_days" in stands
+          ? String(stands.after_days)
+          : "30";
+    } else if (id === "objection") {
+      const set = stands && typeof stands === "object" ? stands : null;
+      kind.value = shownKind(stands);
+      days.value = set && "notice_days" in set ? String(set.notice_days) : "2";
+      holds.value = set && "holds_days" in set ? String(set.holds_days) : "7";
     } else if (id === "keeping.keep_days") {
       days.value = typeof stands === "number" ? String(stands) : "";
     }
@@ -244,6 +254,53 @@ export const TeamRules = component$<{
                   );
                 }}
               />
+            )}
+            {sentence.id === "objection" && (
+              <>
+                <Pick
+                  label="Is a change shown to the team before it is made?"
+                  value={kind.value}
+                  choices={[
+                    ["said", "No, it is made as soon as enough have signed"],
+                    ["holds", "Yes, and an objection makes it wait longer"],
+                    ["stops", "Yes, and it is not made while someone objects"],
+                  ]}
+                  testid="team-rule-pick"
+                  onPick$={(value) => {
+                    kind.value = value;
+                    return look(shownAnswer(value, days.value, holds.value));
+                  }}
+                />
+                {kind.value !== "said" && (
+                  <Field
+                    label="Days it is shown for"
+                    value={days.value}
+                    data-testid="team-rule-days"
+                    onInput$={(value) => {
+                      days.value = value;
+                      return look(shownAnswer(kind.value, value, holds.value));
+                    }}
+                  />
+                )}
+                {kind.value === "holds" && (
+                  <Field
+                    label="Days it waits when someone objects"
+                    value={holds.value}
+                    data-testid="team-rule-holds"
+                    onInput$={(value) => {
+                      holds.value = value;
+                      return look(shownAnswer(kind.value, days.value, value));
+                    }}
+                  />
+                )}
+                {kind.value === "stops" && (
+                  <span class="text-[13px] text-fg-2">
+                    The way past an objection is the team's own: it is
+                    withdrawn, or the person is removed by those who remove
+                    people, which no objection slows.
+                  </span>
+                )}
+              </>
             )}
             {sentence.id === "cannot_act" && (
               <>
