@@ -10159,6 +10159,63 @@ async function runSoloLeg() {
     `${isShown.secs} s ${short(await changeOn(a))} ${short(await changeOn(b))}`,
   );
   if (!isShown.ok) return;
+  // What someone thinks of it, said beside it: in nobody's count.
+  const concern = await ag(b, {
+    do: "team-change-signal",
+    team,
+    proposal,
+    says: "concern",
+    words: "Can this wait a week?",
+  });
+  const heard = await until(
+    () =>
+      both(
+        (c) =>
+          c?.signals?.length === 1 &&
+          c.signals[0].by === B.did &&
+          c.signals[0].says === "concern" &&
+          c.signals[0].words === "Can this wait a week?",
+      ),
+    600,
+  );
+  record(
+    "B says a concern in words: both Vaults show it beside the change, and nothing about the change moves",
+    concern.ok &&
+      heard.ok &&
+      heard.got?.shown?.days === 2 &&
+      heard.got?.have === 1,
+    `${concern.why} ${heard.secs} s ${short((await changeOn(a))?.signals)}`,
+  );
+  const support = await ag(b, {
+    do: "team-change-signal",
+    team,
+    proposal,
+    says: "support",
+  });
+  const replaced = await until(
+    () =>
+      both(
+        (c) =>
+          c?.signals?.length === 1 &&
+          c.signals[0].says === "support" &&
+          !c.signals[0].words,
+      ),
+    600,
+  );
+  const junk = await ag(b, {
+    do: "team-change-signal",
+    team,
+    proposal,
+    says: "maybe",
+  });
+  record(
+    "said again, the later one stands; a word that is none of the three is refused",
+    support.ok &&
+      replaced.ok &&
+      !junk.ok &&
+      /support, concern or objection/.test(junk.why),
+    `${support.why} ${replaced.secs} s ${junk.why}`,
+  );
   const objects = await ag(b, {
     do: "team-change-object",
     team,

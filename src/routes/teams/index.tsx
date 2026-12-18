@@ -17,6 +17,7 @@ import { NewTeam } from "~/components/teams/NewTeam";
 import { AddApp } from "~/components/teams/AddApp";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { TeamRules } from "~/components/teams/TeamRules";
+import { Signals } from "~/components/teams/Signals";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
 import { KeptHere, TeamKeepers } from "~/components/teams/Keepers";
 import { TeamSecrets } from "~/components/teams/Secrets";
@@ -52,6 +53,7 @@ import {
   endingSentences,
   appNewsLine,
   shownLine,
+  saidLine,
   joinsWhen,
   joiningLine,
   type Ai,
@@ -418,6 +420,23 @@ export default component$(() => {
       !team.changes.some((change) => change.act === "change_agreement");
     // A change the agreement says is shown to the team first: where that
     // stands, and the one thing this person can do about it.
+    const iAmPerson = team.people.some(
+      (p) => p.did === me && !p.ai && !p.keeper,
+    );
+    // What people said they think of a waiting change, and the way to say it.
+    const saidPart = (change: Change) =>
+      change.stale ? null : (
+        <Signals
+          key={`${change.proposal}:${change.signals.length}`}
+          team={teamId}
+          proposal={change.proposal}
+          lines={change.signals.map((said) => saidLine(said, name(said.by)))}
+          mine={change.signals.find((said) => said.by === me)?.says ?? null}
+          maySay={iAmPerson && team.in_team && !team.ended}
+          offerObjection={change.shown === null}
+          onSaid$={load}
+        />
+      );
     const shownPart = (change: Change) => {
       const shown = change.shown;
       if (!shown || change.stale) return null;
@@ -648,6 +667,7 @@ export default component$(() => {
                           {change.needed} signed
                         </span>
                         {shownPart(change)}
+                        {saidPart(change)}
                       </div>
                       {!change.changed?.unreadable && (
                         <Button
@@ -1373,6 +1393,7 @@ export default component$(() => {
                         </span>
                       )}
                       {shownPart(change)}
+                      {saidPart(change)}
                     </div>
                   </Inset>
                 );

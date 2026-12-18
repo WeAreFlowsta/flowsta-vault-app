@@ -344,6 +344,9 @@ pub(crate) enum Piece {
     SecretShared(Value),
     /// The record of one use of a secret.
     SecretUsed(Value),
+    /// What a person says they think of a proposed change: beside the
+    /// history, in nobody's count.
+    Signal(teams::Signal),
 }
 
 /// What a note on where the history stands is called when its time is
@@ -414,6 +417,7 @@ impl Piece {
             Piece::Secret(secret) => ("secret", secret.clone()),
             Piece::SecretShared(shared) => ("secret-shared", shared.clone()),
             Piece::SecretUsed(used) => ("secret-used", used.clone()),
+            Piece::Signal(signal) => ("signal", signal.to_value()),
         };
         json!({ "home": PIECE_FORMAT, "generation": generation, "piece": kind, "body": body })
     }
@@ -440,6 +444,7 @@ impl Piece {
             "secret" => Piece::Secret(body.clone()),
             "secret-shared" => Piece::SecretShared(body.clone()),
             "secret-used" => Piece::SecretUsed(body.clone()),
+            "signal" => Piece::Signal(teams::Signal::from_value(body).ok()?),
             _ => return None,
         })
     }
@@ -487,6 +492,9 @@ pub(crate) struct Pieces {
     pub secrets: Vec<Value>,
     pub secrets_shared: Vec<Value>,
     pub secrets_used: Vec<Value>,
+    /// What people said they think of proposed changes, as written: the
+    /// library reads which of them stand ([`teams::signals`]).
+    pub signals: Vec<teams::Signal>,
     /// The nodes whose word on a time this Vault counts. Without it no
     /// time is read, and a change that needs one waits.
     pub holders: Option<crate::node_time::Holders>,
@@ -558,6 +566,11 @@ impl Pieces {
                 Piece::SecretUsed(used) => {
                     if !out.secrets_used.contains(&used) {
                         out.secrets_used.push(used);
+                    }
+                }
+                Piece::Signal(signal) => {
+                    if !out.signals.contains(&signal) {
+                        out.signals.push(signal);
                     }
                 }
             }
@@ -1786,6 +1799,41 @@ pub(crate) fn to_show(pieces: &Pieces, record: &teams::Record, cleared: &[String
     show
 }
 
+/// Says what this identity thinks of a change that waits: support, a
+/// concern or an objection, with words of their own or none. It is kept
+/// beside the change and counts toward nothing; said again, the later
+/// one stands.
+pub(crate) async fn say_signal(state: &Arc<AppState>, team: &str, proposal: &str, says: &str, words: Option<String>) -> Result<(), String> {
+    let (me, _, current, pieces, record) = open_team(state, team).await?;
+    let says = teams::Says::parse(says).ok_or("Say support, concern or objection.")?;
+    if !pieces.waiting(&record).iter().any(|(waiting, _)| waiting.hash() == proposal) {
+        return Err("That change is not waiting in this team: it was made already, or has not arrived here yet.".into());
+    }
+    let words = words.map(|words| words.trim().to_string()).filter(|words| !words.is_empty());
+    let now = crate::agreements::now_ms();
+    let signed = sign_as(state, &me, &teams::signal_text(team, proposal, says, words.as_deref(), &me, now), now)?;
+    // Read back as the library reads it, so words it would refuse are refused here.
+    let signal = teams::Signal::from_value(&teams::Signal { team: team.to_string(), proposal: proposal.to_string(), says, words, signed }.to_value())?;
+    write(state, &current, &Piece::Signal(signal)).await
+}
+
+/// What a person said they think of a waiting change, for a page.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct SignalOut {
+    pub by: String,
+    /// `support`, `concern` or `objection`.
+    pub says: &'static str,
+    pub words: Option<String>,
+    pub at: u64,
+}
+
+/// The signals that stand on one waiting change, oldest first.
+pub(crate) fn signals_out(pieces: &Pieces, state: &teams::State, proposal: &str, now: u64) -> Vec<SignalOut> {
+    let mut out: Vec<SignalOut> = teams::signals(state, &pieces.signals, now, &flowsta_certificates::NoRecords).into_iter().filter(|signal| signal.proposal == proposal).map(|signal| SignalOut { by: signal.signed.signer.clone(), says: signal.says.as_str(), words: signal.words.clone(), at: signal.signed.at }).collect();
+    out.sort_by(|a, b| (a.at, &a.by).cmp(&(b.at, &b.by)));
+    out
+}
+
 /// How long one person's own word about a shown change (showing it,
 /// objecting, withdrawing) can still be placed. It goes into the history
 /// at once or it is refused: nothing is left to be placed days later,
@@ -2573,6 +2621,8 @@ pub(crate) struct ChangeOut {
     pub about: Option<String>,
     /// The role it gives or takes, or the roles someone joins with.
     pub role: Option<String>,
+    /// What people in the team said they think of it. In nobody's count.
+    pub signals: Vec<SignalOut>,
 }
 
 /// How a change stands that is shown to the team before it is made.
@@ -2914,7 +2964,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                             teams::Act::Add { roles, .. } => Some(roles.join(", ")).filter(|roles| !roles.is_empty()),
                             teams::Act::GiveRole { role, .. } | teams::Act::TakeRole { role, .. } => Some(role.clone()),
                             _ => None,
-                        } }
+                        }, signals: signals_out(pieces, &record.state, &proposal.hash(), crate::agreements::now_ms()) }
                     })
                     .collect(),
                 _ => Vec::new(),
@@ -4949,6 +4999,12 @@ pub(crate) fn member_change(what: &str, member: Option<&str>, role: Option<&str>
 pub(crate) async fn team_member_change(team: String, what: String, member: Option<String>, role: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
     let change = member_change(&what, member.as_deref(), role.as_deref()).ok_or("That is not something that can be done to a team.")?;
     propose(state.inner(), &team, change, None).await.map(|(_, placed)| placed)
+}
+
+/// Says what one thinks of a waiting change: support, a concern or an objection, with words or none.
+#[tauri::command]
+pub(crate) async fn team_change_signal(team: String, proposal: String, says: String, words: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    say_signal(state.inner(), &team, &proposal, &says, words).await
 }
 
 /// Objects to a change shown to the team, or withdraws that objection.

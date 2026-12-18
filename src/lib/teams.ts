@@ -108,6 +108,22 @@ export interface Change {
   about: string | null;
   /** The role it gives or takes, or the roles someone joins with. */
   role: string | null;
+  /** What people in the team said they think of it. In nobody's count. */
+  signals: Said[];
+}
+
+/** What one person said they think of a waiting change. */
+export interface Said {
+  by: string;
+  says: "support" | "concern" | "objection";
+  words: string | null;
+  at: number;
+}
+
+/** One person's word on a waiting change, as a line. `name` is how the page names them. */
+export function saidLine(said: Said, name: string): string {
+  const word = { support: "Support", concern: "Concern", objection: "Objection" }[said.says];
+  return said.words ? `${name} · ${word}: “${said.words}”` : `${name} · ${word}`;
 }
 
 /** A change that is shown to the team before it is made. */

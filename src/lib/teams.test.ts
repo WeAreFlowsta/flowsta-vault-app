@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   shownLine,
+  saidLine,
   joinsWhen,
   joiningLine,
   teamAccessWords,
@@ -128,7 +129,7 @@ test("someone who cannot pause reads who can, by name", () => {
 });
 
 test("the list says what waits for the person first", () => {
-  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [], stage: null, changed: null, stale: false, shown: null, about: null, role: null };
+  const change = { proposal: "p1", act: "remove", by: SAM, signed_by: [SAM], have: 1, needed: 2, could_sign: [ME, DANA], must_sign: [], stage: null, changed: null, stale: false, shown: null, about: null, role: null, signals: [] };
   assert.equal(teamLine(team({})), "3 members");
   assert.equal(teamLine(team({ members: [ME] })), "1 member");
   assert.equal(teamLine(team({ changes: [change] })), "1 change waits for you");
@@ -524,4 +525,9 @@ test("an invited person reads when they would join", () => {
   assert.match(joinsWhen({ shown_days: 1 }), /for 1 day before/);
   assert.match(joiningLine({ shown_days: null }), /^You accepted\. The team shows up here/);
   assert.match(joiningLine({ shown_days: 2 }), /^You accepted\. This team shows a new member/);
+});
+
+test("what someone said of a waiting change reads as one line", () => {
+  assert.equal(saidLine({ by: SAM, says: "support", words: null, at: 1 }, "@sam"), "@sam · Support");
+  assert.equal(saidLine({ by: SAM, says: "concern", words: "Too soon", at: 1 }, "You"), "You · Concern: “Too soon”");
 });
