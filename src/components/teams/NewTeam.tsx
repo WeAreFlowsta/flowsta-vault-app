@@ -35,6 +35,8 @@ export const NewTeam = component$<{
   const failed = useSignal<string | null>(null);
   const templates = useSignal<Template[]>([]);
   const picked = useSignal(0);
+  /** The Vault is still starting: the team is made by itself once it can be. */
+  const starting = useSignal(false);
 
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async () => {
@@ -51,19 +53,35 @@ export const NewTeam = component$<{
     }
     busy.value = true;
     failed.value = null;
-    try {
-      const team = await invoke<string>("team_new", {
-        title: title.value,
-        people: [],
-        template: templates.value[picked.value]?.id ?? "simple",
-      });
-      // The round that gives the team its home: the page opens on it after.
-      await invoke("agreements_deliver_now").catch(() => {});
-      busy.value = false;
-      await onDone$(team);
-      return;
-    } catch (e) {
-      failed.value = String(e);
+    // Pressed before the Vault has finished starting: no error, the team
+    // is made by itself once the Vault can make it. Three minutes at
+    // most, then it says so.
+    for (let tries = 0; ; tries++) {
+      try {
+        const team = await invoke<string>("team_new", {
+          title: title.value,
+          people: [],
+          template: templates.value[picked.value]?.id ?? "simple",
+        });
+        // The round that gives the team its home: the page opens on it after.
+        await invoke("agreements_deliver_now").catch(() => {});
+        [starting.value, busy.value] = [false, false];
+        await onDone$(team);
+        return;
+      } catch (e) {
+        const ready = await invoke<boolean>("cells_ready").catch(() => true);
+        const notYet = !ready || /conductor not running/i.test(String(e));
+        if (notYet && tries < 90) {
+          starting.value = true;
+          await new Promise((done) => setTimeout(done, 2000));
+          continue;
+        }
+        starting.value = false;
+        failed.value = notYet
+          ? "Your Vault is taking longer than usual to start. Try again in a minute."
+          : String(e);
+        break;
+      }
     }
     busy.value = false;
   });
@@ -114,6 +132,14 @@ export const NewTeam = component$<{
             Each can be changed once the team exists.
           </span>
         </div>
+      )}
+      {starting.value && (
+        <p
+          class="text-right text-[14px] text-fg-2"
+          data-testid="team-new-starting"
+        >
+          Your Vault is still starting. This continues by itself in a moment.
+        </p>
       )}
       <div class="flex flex-wrap justify-end gap-2.5">
         <Button
