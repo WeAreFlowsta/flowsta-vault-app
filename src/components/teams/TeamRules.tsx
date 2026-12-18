@@ -128,6 +128,7 @@ export const TeamRules = component$<{
   const start = $((id: string) => {
     const stands = rules.value?.answers[id];
     open.value = id;
+    asked.value++;
     [answer.value, preview.value, problem.value] = [null, null, null];
     if (id === "cannot_act") {
       kind.value = takeoverKind(stands);
@@ -174,6 +175,13 @@ export const TeamRules = component$<{
     const stands = all.answers[sentence.id];
     const editing = open.value === sentence.id;
     const asks = sentence.id === "cannot_act" && all.ask_who_takes_over;
+    const picked = answer.value;
+    // Who the answer being looked at names, never who the field shows.
+    const chosen =
+      picked && typeof picked === "object" && "named" in picked
+        ? picked.named
+        : null;
+    const gone = (preview.value ?? []).filter((change) => !change.now);
     return (
       <div
         key={sentence.id}
@@ -300,12 +308,20 @@ export const TeamRules = component$<{
                     <span key={change.id} class="text-sm text-fg">
                       {change.now}
                       {change.id === "cannot_act" &&
-                        typeof answer.value === "object" &&
-                        answer.value &&
-                        "named" in answer.value &&
-                        ` That is ${people.find((person) => person.did === who.value)?.name ?? "the person chosen"}.`}
+                        chosen &&
+                        ` That is ${people.find((person) => person.did === chosen)?.name ?? "the person chosen"}.`}
                     </span>
                   ))}
+                {gone.length > 0 && (
+                  <span class="text-[13px] font-bold text-fg-2">
+                    It would no longer say
+                  </span>
+                )}
+                {gone.map((change) => (
+                  <span key={change.id} class="text-sm text-fg">
+                    {change.before}
+                  </span>
+                ))}
               </div>
             )}
             <div class="flex flex-wrap justify-end gap-2.5">
@@ -313,7 +329,10 @@ export const TeamRules = component$<{
                 kind="secondary"
                 disabled={busy.value}
                 data-testid="team-rule-cancel"
-                onClick$={() => (open.value = null)}
+                onClick$={() => {
+                  asked.value++;
+                  open.value = null;
+                }}
               >
                 Cancel
               </Button>

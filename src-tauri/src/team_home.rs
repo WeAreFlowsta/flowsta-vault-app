@@ -1931,6 +1931,12 @@ pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value:
             return Err("The wait is not over yet.".into());
         }
     }
+    // A new version nobody's Vault would show is not put before the team.
+    if let teams::Act::ChangeAgreement { document } = &proposal.act {
+        if current_agreement(&pieces, &record).is_none_or(|stands| shown_change(&stands, Some(&record.state), document).unreadable) {
+            return Err("This new version of the team's agreement was written another way, so Flowsta Vault cannot show what it changes and does not sign it.".into());
+        }
+    }
     let hash = proposal.hash();
     if !pieces.proposals.iter().any(|have| have.hash() == hash) {
         write(state, &current, &Piece::Proposal(proposal)).await?;
@@ -3623,7 +3629,9 @@ pub(crate) struct ChangedOut {
 /// not what the agreement opens with.
 fn stands_sentences(current: &Value, state: Option<&teams::State>) -> (Vec<String>, Option<String>) {
     let plain = || sentences_of(current["blocks"].as_array().map(Vec::as_slice).unwrap_or_default());
-    let Some(written) = read_document(current) else { return (plain(), None) };
+    // An agreement written another way is not taken at its words: nothing
+    // of it stands as said, so every sentence of a new version is shown.
+    let Some(written) = read_document(current) else { return (Vec::new(), None) };
     let at = state.and_then(|state| in_force(&written, state));
     let setup = answers_at(&written, at);
     let named = setup.successor.clone();
@@ -3638,6 +3646,11 @@ fn stands_sentences(current: &Value, state: Option<&teams::State>) -> (Vec<Strin
 /// What `proposed`, a new version of the agreement, changes: for whoever
 /// is about to sign it, and for the history.
 pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, proposed: &Value) -> ChangedOut {
+    // However it was written: it holds nothing beside what is shown, and
+    // leaves the team's name and the people it was started by alone.
+    if !crate::team_rules::only_known_members(proposed) || !crate::team_rules::keeps_the_rest(current, proposed) {
+        return ChangedOut { unreadable: true, ..Default::default() };
+    }
     let Some(next) = read_document(proposed) else {
         // Not written by the setup screen: it is shown when its words
         // are exactly what its rules say, sentence by sentence from the
@@ -4531,7 +4544,7 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
     let rules = &record.state.rules;
     let i_may_change = !record.state.ended && record.state.may_change(&me);
     // Changed from here only where the agreement in force is one a new version of it could be shown in full.
-    let here = i_may_change && record.state.happened.is_empty() && current_agreement(&pieces, &record).is_some_and(|current| crate::team_rules::could_change(&current));
+    let here = i_may_change && record.state.happened.is_empty() && current_agreement(&pieces, &record).is_some_and(|current| changed_by_sentence(&current));
     let people = record.state.members.iter().filter(|member| member.kind == teams::Kind::Person).count();
     Ok(RulesOut {
         sentences: crate::team_rules::sentences(rules),
@@ -4540,6 +4553,13 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
         answers: if here { crate::team_rules::answers(rules) } else { Default::default() },
         ask_who_takes_over: here && people > 1 && rules.if_someone_cannot_act == teams::IfSomeoneCannotAct::NobodyYet,
     })
+}
+
+/// Whether a rule of this agreement is changed by its sentence: its words
+/// are this Vault's own, now or as the setup screen wrote them, and
+/// written again from its rules it is one shown in full.
+fn changed_by_sentence(current: &Value) -> bool {
+    (crate::team_rules::says_what_it_states(current).is_some() || read_document(current).is_some()) && crate::team_rules::could_change(current)
 }
 
 /// The next version of the team's agreement with these rules changed,
@@ -4553,6 +4573,17 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
         return Err("The team's agreement changed while this was open. Look at it again before changing it.".into());
     }
     let current = current_agreement(&pieces, &record).ok_or("The team's agreement is not here yet.")?;
+    if !changed_by_sentence(&current) {
+        return Err("This team's agreement holds more than can be changed from here yet.".into());
+    }
+    // Whoever is named to take over is a person in the team.
+    for edit in edits.iter().filter(|edit| edit.rule == "cannot_act") {
+        if let Some(who) = edit.value.get("named").and_then(Value::as_str) {
+            if !record.state.members.iter().any(|member| member.did == who && member.kind == teams::Kind::Person) {
+                return Err("Whoever takes over is a person in the team.".into());
+            }
+        }
+    }
     crate::team_rules::next_version(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))
 }
 
@@ -6071,6 +6102,16 @@ mod tests {
         deep["blocks"][2]["custom"]["later"][0]["blocks"][1]["custom"]["needed"]["end_team"] = json!("more_than_half");
         assert!(shown_change(&document, Some(&state), &deep).unreadable, "a rule changed inside a step, with every sentence as it was");
         assert!(!shown_change(&document, Some(&state), &next).unreadable);
+        // However it was written, a new version that renames the team, moves who it was started by, or carries something beside its blocks is not shown as only its sentences.
+        let mut renamed = next.clone();
+        renamed["title"] = json!("Another name");
+        assert!(shown_change(&document, Some(&state), &renamed).unreadable);
+        let mut started = next.clone();
+        started["blocks"][0]["signing_order"] = json!("any");
+        assert!(shown_change(&document, Some(&state), &started).unreadable);
+        let mut carries = next.clone();
+        carries["terms"] = json!({ "Fee": "100 a month to whoever proposed this" });
+        assert!(shown_change(&document, Some(&state), &carries).unreadable);
         // An agreement with a section the screen does not write is not changed from it: it would be lost.
         let mut clause = document.clone();
         clause["blocks"].as_array_mut().unwrap().push(json!({ "block": "clause", "heading": "Money", "text": "Each pays a share." }));
