@@ -4792,7 +4792,9 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
         i_may_change,
         version: rules.hash.clone(),
         answers: if here { crate::team_rules::answers(rules) } else { Default::default() },
-        ask_who_takes_over: here && people > 1 && rules.if_someone_cannot_act == teams::IfSomeoneCannotAct::NobodyYet,
+        // Asked again once the person named can change the agreement
+        // themselves: until someone else is chosen, no change to it is made.
+        ask_who_takes_over: here && people > 1 && (rules.if_someone_cannot_act == teams::IfSomeoneCannotAct::NobodyYet || named_can_change(&record.state, rules)),
     })
 }
 
@@ -4825,7 +4827,25 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
             }
         }
     }
-    crate::team_rules::next_version(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))
+    let next = crate::team_rules::next_version(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))?;
+    // The team refuses a version that names, to take over, someone who
+    // can change the agreement themselves. Said here, before anything is
+    // signed: signed, it would wait and never be made.
+    if teams::rules(&next.0).is_ok_and(|(new, _)| named_can_change(&record.state, &new)) {
+        return Err(NAMED_CAN_CHANGE.into());
+    }
+    Ok(next)
+}
+
+const NAMED_CAN_CHANGE: &str = "The person this agreement names to take over can now change it themselves. Choose who takes over first.";
+
+/// Whether these rules name, to take over, a member who may change the
+/// agreement under them: a version of the agreement the team refuses.
+fn named_can_change(state: &teams::State, rules: &teams::Rules) -> bool {
+    match &rules.if_someone_cannot_act {
+        teams::IfSomeoneCannotAct::Named { who, .. } => state.members.iter().any(|member| member.did == *who && rules.may_of(&member.roles).contains(&teams::May::ChangeAgreement)),
+        _ => false,
+    }
 }
 
 /// What changing these rules would change, before anything is signed.

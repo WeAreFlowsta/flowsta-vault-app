@@ -10310,6 +10310,40 @@ async function runSoloLeg() {
       : { ok: false, why: "B never saw it" };
     return { asked, seen, signed };
   };
+  // B was named to take over and now runs the team too: the team would
+  // refuse any new version that still names B, so the Vault says so
+  // before anything is signed, and asks again who takes over.
+  const blocked = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version: naming?.version,
+    edits: [{ rule: "needed.name", value: 1 }],
+  });
+  record(
+    "with the person named to take over now running the team too, a change is refused in words and the page asks who takes over",
+    !blocked.ok &&
+      /Choose who takes over first/.test(blocked.why) &&
+      naming?.ask_who_takes_over === true &&
+      !(await waitingOn(b)),
+    `${blocked.why} ask=${naming?.ask_who_takes_over}`,
+  );
+  const others = await bothSign([
+    { rule: "cannot_act", value: { the_others: true, after_days: 30 } },
+  ]);
+  const othersDo = await until(async () => {
+    const [ra, rb] = [await rulesOn(a), await rulesOn(b)];
+    return /the others can replace them after 30 days/.test(says(ra, "cannot_act")) &&
+      says(rb, "cannot_act") === says(ra, "cannot_act") &&
+      ra.ask_who_takes_over === false
+      ? ra
+      : null;
+  }, 600);
+  record(
+    "A chooses that the others replace someone who cannot take part, B signs: both Vaults say so and nothing is asked",
+    others.asked.ok && others.signed.ok && othersDo.ok,
+    `${others.asked.why} ${others.signed.why} ${othersDo.secs} s ${says(await rulesOn(b), "cannot_act")}`,
+  );
+  if (!othersDo.ok) return;
   const count = await bothSign([{ rule: "needed.name", value: 1 }]);
   const counted = await until(async () => {
     const [ra, rb] = [await rulesOn(a), await rulesOn(b)];
