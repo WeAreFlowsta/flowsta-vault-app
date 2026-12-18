@@ -126,7 +126,7 @@ export const NewTeam = component$<{
       )}
       {chosen && (
         <div class="flex flex-col gap-3" data-testid="team-new-filled">
-          <FactRows facts={chosen.facts} />
+          <FactRows key={chosen.id} facts={chosen.facts} />
           <AllSentences key={chosen.id} sentences={chosen.sentences} />
           <span class="text-sm text-fg-2">
             Each can be changed once the team exists.

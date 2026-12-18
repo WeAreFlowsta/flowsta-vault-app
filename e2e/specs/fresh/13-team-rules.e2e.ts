@@ -67,7 +67,7 @@ describe("a team's rules, read and changed by sentence", () => {
     // The full sentences are one press away, closed until asked for.
     const whole = String((await (await byId("team-new-filled")).getProperty("textContent")) ?? "");
     expect(whole).toContain("Everyone in the team runs it together.");
-    expect(await (await byId("team-new-filled")).getText()).not.toContain("Everyone in the team runs it together.");
+    expect(await (await $('[data-testid="team-new-filled"] details')).getProperty("open")).toBe(false);
     await shot("team-new-cooperative");
     await note("new team, cooperative");
     await (await templates())[0].click();

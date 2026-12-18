@@ -1232,7 +1232,7 @@ export default component$(() => {
 
         {at === "agreement" && team.keeping && team.in_team && (
           <Card data-testid="team-leaving">
-            <details>
+            <details open>
               <summary class="v-focus cursor-pointer list-none rounded-xl">
                 <SectionLabel>If you leave or are removed</SectionLabel>
               </summary>
@@ -1285,7 +1285,7 @@ export default component$(() => {
 
         {at === "history" && team.history.length > 0 && (
           <Card data-testid="team-history">
-            <details>
+            <details open>
               <summary class="v-focus cursor-pointer list-none rounded-xl">
                 <SectionLabel>History</SectionLabel>
               </summary>
