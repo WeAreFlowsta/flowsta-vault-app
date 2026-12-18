@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   shownLine,
+  ruleGroups,
   saidLine,
   joinsWhen,
   joiningLine,
@@ -530,4 +531,16 @@ test("an invited person reads when they would join", () => {
 test("what someone said of a waiting change reads as one line", () => {
   assert.equal(saidLine({ by: SAM, says: "support", words: null, at: 1 }, "@sam"), "@sam · Support");
   assert.equal(saidLine({ by: SAM, says: "concern", words: "Too soon", at: 1 }, "You"), "You · Concern: “Too soon”");
+});
+
+test("the sentences of an agreement sit under a few headings, none of them empty", () => {
+  const ids = ["run", "role.member", "needed.add_member", "cannot_act", "objection", "pause.ais", "keeping.added", "keeping.when_ended"];
+  const groups = ruleGroups(ids.map((id) => ({ id })));
+  assert.deepEqual(groups.map((group) => [group.heading, group.sentences.map((s) => s.id)]), [
+    ["Who does what", ["run", "role.member"]],
+    ["Deciding", ["needed.add_member", "cannot_act", "objection"]],
+    ["Leaving and ending", ["keeping.added", "keeping.when_ended"]],
+    ["AIs and apps", ["pause.ais"]],
+  ]);
+  assert.equal(ruleGroups([{ id: "later.x" }])[0].heading, "What changes later");
 });

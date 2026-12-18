@@ -24,6 +24,12 @@ async function ensureIdentity() {
 }
 /** What a sentence of the team's rules says, whether or not the rest of the list is open. */
 const says = async (id: string) => String((await (await $(`[data-testid="team-rule-${id}"] span`)).getProperty("textContent")) ?? "");
+const part = async (label: string) => {
+  for (const tab of await $$('[data-testid="team-tabs"] button')) {
+    if ((await tab.getText()) === label) return tab.click();
+  }
+  throw new Error(`the team's page has no part named ${label}`);
+};
 const templates = async () => {
   const all: WebdriverIO.Element[] = [];
   for (const tab of await $$('[data-testid="team-new-templates"] button')) all.push(tab);
@@ -48,13 +54,20 @@ describe("a team's rules, read and changed by sentence", () => {
     for (const tab of await templates()) names.push(await tab.getText());
     expect(names).toEqual(["Start simple", "Cooperative"]);
     expect(await pressed(0)).toBe("true");
-    // Start simple shows no list of rules: a name is enough.
-    expect(await (await byId("team-new-filled")).isExisting()).toBe(false);
+    // Each choice shows a few rows, a label and a few words, never a wall of sentences.
+    await (await byId("team-new-filled")).waitForDisplayed({ timeout: 15_000, timeoutMsg: "Start simple showed no rows" });
+    expect(await (await byId("rule-fact-run")).getText()).toContain("organizer");
+    expect(await (await byId("rule-fact-objection")).getText()).toContain("Made as soon as enough have signed");
     await shot("team-new-simple");
     await note("new team, start simple");
     await (await templates())[1].click();
     await (await byId("team-new-filled")).waitForDisplayed({ timeout: 15_000, timeoutMsg: "picking the template listed nothing" });
-    expect(await (await byId("team-new-filled")).getText()).toContain("Everyone in the team runs it together.");
+    await browser.waitUntil(async () => (await (await byId("rule-fact-run")).getText()).includes("Everyone in the team"), { timeout: 15_000, timeoutMsg: "the rows did not change with the template" });
+    expect(await (await byId("rule-fact-objection")).getText()).toContain("Shown to the team for 2 days");
+    // The full sentences are one press away, closed until asked for.
+    const whole = String((await (await byId("team-new-filled")).getProperty("textContent")) ?? "");
+    expect(whole).toContain("Everyone in the team runs it together.");
+    expect(await (await byId("team-new-filled")).getText()).not.toContain("Everyone in the team runs it together.");
     await shot("team-new-cooperative");
     await note("new team, cooperative");
     await (await templates())[0].click();
@@ -66,11 +79,17 @@ describe("a team's rules, read and changed by sentence", () => {
     await click("team-new-start");
     await (await byId("team-page")).waitForDisplayed({ timeout: 600_000, timeoutMsg: "the team's page never opened after Create" });
     expect(await (await byId("team-new-failed")).isExisting()).toBe(false);
-    await (await byId("team-rules")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "the team's page shows no sentences" });
-    expect(await says("run")).toContain("organizer run the team");
+    // A team opens on its Team part, and there is no button back to the list: the menu does that.
+    await (await byId("team-tabs")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "the team's page has no parts" });
+    expect(await (await byId("team-rules")).isExisting()).toBe(false);
+    expect(await visibleText()).not.toMatch(/All teams|keeps copies/i);
+    await part("Agreement");
+    await (await byId("team-rules")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "the Agreement part shows no rows" });
+    expect(await says("run")).toContain("Who runs it");
+    expect(await says("run")).toContain("organizer");
     expect(await says("cannot_act")).toContain("Nobody takes over yet");
     // One person alone: the sentence is not pressed on them.
-    expect(await (await byId("team-rule-change-cannot_act")).getText()).toBe("Change");
+    expect(String((await (await byId("team-rule-change-cannot_act")).getProperty("textContent")) ?? "").trim()).toBe("Change");
     // The keeping rules are there and not on screen until asked for.
     expect(await says("keeping.added")).toContain("stays with the team");
     expect(await (await byId("team-rule-keeping.added")).isDisplayed()).toBe(false);

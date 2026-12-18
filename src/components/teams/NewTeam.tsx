@@ -11,6 +11,8 @@ import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
 import { Tabs } from "~/components/ui/Tabs";
+import { AllSentences, FactRows } from "~/components/teams/RuleRows";
+import type { RuleFact } from "~/lib/teams";
 
 /** What a team can start from: a name, one line, and the sentences it fills in. */
 interface Template {
@@ -18,6 +20,8 @@ interface Template {
   name: string;
   line: string;
   sentences: { id: string; says: string }[];
+  /** The few rules shown first, each in a few words. */
+  facts: RuleFact[];
 }
 
 /**
@@ -120,14 +124,10 @@ export const NewTeam = component$<{
           )}
         </div>
       )}
-      {chosen && picked.value > 0 && (
-        <div class="flex flex-col gap-2" data-testid="team-new-filled">
-          <SectionLabel>The template filled these in</SectionLabel>
-          <ul class="flex flex-col gap-1.5 text-sm text-fg">
-            {chosen.sentences.map((sentence) => (
-              <li key={sentence.id}>{sentence.says}</li>
-            ))}
-          </ul>
+      {chosen && (
+        <div class="flex flex-col gap-3" data-testid="team-new-filled">
+          <FactRows facts={chosen.facts} />
+          <AllSentences key={chosen.id} sentences={chosen.sentences} />
           <span class="text-sm text-fg-2">
             Each can be changed once the team exists.
           </span>

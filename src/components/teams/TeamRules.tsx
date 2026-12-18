@@ -12,11 +12,13 @@ import { Button } from "~/components/ui/Button";
 import { Field } from "~/components/ui/Field";
 import { Pick } from "~/components/teams/Pick";
 import {
+  ruleGroups,
   shownAnswer,
   shownKind,
   takeoverAnswer,
   takeoverKind,
   type RuleAnswer as Answer,
+  type RuleFact,
 } from "~/lib/teams";
 
 interface Sentence {
@@ -26,6 +28,8 @@ interface Sentence {
 
 interface Rules {
   sentences: Sentence[];
+  /** The few rules shown first, each in a few words. */
+  facts: RuleFact[];
   i_may_change: boolean;
   version: string;
   answers: Record<string, Answer>;
@@ -37,14 +41,6 @@ interface RuleChange {
   before: string | null;
   now: string | null;
 }
-
-/** The sentences a team's page opens with. The rest are one press away. */
-const FIRST = [
-  "run",
-  "needed.add_member",
-  "needed.change_agreement",
-  "cannot_act",
-];
 
 const HOW_MANY: [string, string][] = [
   ["1", "Any one of them"],
@@ -178,10 +174,17 @@ export const TeamRules = component$<{
 
   const all = rules.value;
   if (!all) return null;
-  const first = all.sentences.filter((s) => FIRST.includes(s.id));
-  const rest = all.sentences.filter((s) => !FIRST.includes(s.id));
+  // First the few rules in a few words; and, while it waits to be asked,
+  // who takes over.
+  const top = all.facts.map((fact) => fact.id);
+  if (all.ask_who_takes_over) top.push("cannot_act");
+  const first = top
+    .map((id) => all.sentences.find((s) => s.id === id))
+    .filter((s): s is Sentence => !!s);
+  const rest = all.sentences.filter((s) => !top.includes(s.id));
 
   const row = (sentence: Sentence) => {
+    const fact = all.facts.find((one) => one.id === sentence.id);
     const stands = all.answers[sentence.id];
     const editing = open.value === sentence.id;
     const asks = sentence.id === "cannot_act" && all.ask_who_takes_over;
@@ -199,7 +202,14 @@ export const TeamRules = component$<{
         data-testid={`team-rule-${sentence.id}`}
       >
         <div class="flex items-center justify-between gap-3">
-          <span class="text-sm text-fg">{sentence.says}</span>
+          {fact ? (
+            <span class="flex min-w-0 flex-col gap-0.5">
+              <span class="text-[13px] text-fg-2">{fact.label}</span>
+              <span class="text-sm font-bold text-fg">{fact.short}</span>
+            </span>
+          ) : (
+            <span class="text-sm text-fg">{sentence.says}</span>
+          )}
           {stands !== undefined && !editing && (
             <Button
               kind="quiet"
@@ -419,7 +429,16 @@ export const TeamRules = component$<{
           >
             Everything the agreement says
           </summary>
-          <div class="mt-2.5 flex flex-col gap-2.5">{rest.map(row)}</div>
+          <div class="mt-3 flex flex-col gap-4">
+            {ruleGroups(rest).map((group) => (
+              <div key={group.heading} class="flex flex-col gap-2.5">
+                <span class="text-[13px] font-bold text-fg-2">
+                  {group.heading}
+                </span>
+                {group.sentences.map(row)}
+              </div>
+            ))}
+          </div>
         </details>
       )}
       {/* An agreement that holds more than is changed sentence by sentence

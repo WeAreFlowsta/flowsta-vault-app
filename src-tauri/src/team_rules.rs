@@ -21,6 +21,53 @@ pub(crate) struct Sentence {
     pub says: String,
 }
 
+/// One rule of a team as a label and a few words: what a page shows
+/// first, before anyone opens the full sentences. `id` is its sentence's.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct Fact {
+    pub id: String,
+    pub label: &'static str,
+    pub short: String,
+}
+
+/// The few rules a page shows first: who runs the team, what inviting,
+/// removing and changing the agreement take, and whether a change is
+/// shown to the team before it is made. Each says in a few words what
+/// its sentence says in full.
+pub(crate) fn facts(rules: &Rules) -> Vec<Fact> {
+    let mut all = Vec::new();
+    let (run, everyone) = holders(rules, May::ChangeAgreement);
+    all.push(Fact { id: "run".into(), label: "Who runs it", short: if run.is_empty() { "Nobody".into() } else if everyone { "Everyone in the team".into() } else { format!("Whoever holds the role {}", list(&run)) } });
+    for (id, label, may) in [("needed.add_member", "Inviting someone", May::AddMember), ("needed.remove_member", "Removing someone", May::RemoveMember), ("needed.change_agreement", "Changing this agreement", May::ChangeAgreement)] {
+        let (held, everyone) = holders(rules, may);
+        let Some(needed) = rules.needed(may).filter(|_| !held.is_empty()) else { continue };
+        let role = list(&held);
+        let short = match (needed, everyone) {
+            (Needed::Count(1), true) => "Any one person".to_string(),
+            (Needed::Count(1), false) => format!("Anyone with the role {role}"),
+            (Needed::Count(count), true) => format!("{count} people in the team"),
+            (Needed::Count(count), false) => format!("{count} of those with the role {role}"),
+            (Needed::All, true) => "Everyone in the team".to_string(),
+            (Needed::All, false) => format!("Everyone with the role {role}"),
+            (Needed::Share(share), everyone) => {
+                let words = share_words(share);
+                let words = format!("{}{}", words[..1].to_uppercase(), &words[1..]);
+                if everyone { format!("{words} of the team") } else { format!("{words} of those with the role {role}") }
+            }
+        };
+        all.push(Fact { id: id.into(), label, short });
+    }
+    all.push(Fact {
+        id: "objection".into(),
+        label: "Before a change",
+        short: match rules.objection {
+            Objection::Said => "Made as soon as enough have signed".into(),
+            Objection::Holds { notice_days, .. } | Objection::Stops { notice_days } => format!("Shown to the team for {notice_days} {}", if notice_days == 1 { "day" } else { "days" }),
+        },
+    });
+    all
+}
+
 fn list(words: &[String]) -> String {
     match words {
         [] => String::new(),
@@ -227,6 +274,8 @@ pub(crate) struct TemplateOut {
     pub name: String,
     pub line: String,
     pub sentences: Vec<Sentence>,
+    /// The few rules shown first, each in a few words.
+    pub facts: Vec<Fact>,
 }
 
 const TEMPLATES: [&str; 2] = [include_str!("team_templates/simple.json"), include_str!("team_templates/cooperative.json")];
@@ -278,7 +327,7 @@ pub(crate) fn from_template(template: &Template, title: &str, me: &str) -> Resul
 
 /// The templates as a page lists them.
 pub(crate) fn templates_out(me: &str) -> Vec<TemplateOut> {
-    templates().into_iter().filter_map(|template| from_template(&template, "A team", me).ok().map(|(_, rules)| TemplateOut { id: template.id.clone(), name: template.name.clone(), line: template.line.clone(), sentences: sentences(&rules) })).collect()
+    templates().into_iter().filter_map(|template| from_template(&template, "A team", me).ok().map(|(_, rules)| TemplateOut { id: template.id.clone(), name: template.name.clone(), line: template.line.clone(), sentences: sentences(&rules), facts: facts(&rules) })).collect()
 }
 
 /// Whether every one of these rules is stated by one of [`sentences`],
@@ -627,6 +676,15 @@ mod tests {
         assert_eq!(says("needed.add_member"), "Any one of the people in the team can invite someone.");
         assert_eq!(says("objection"), "A change that adds someone, gives a role, widens this agreement, ends the team or signs for it is shown to the team for 2 days before it is made. If someone in the team objects, it waits until it has been shown for 7 days. It is made at once when every person in the team has signed it.");
         assert_eq!(answers(&rules)["objection"], json!({ "notice_days": 2, "holds_days": 7 }));
+        // What a page shows first: five rules, each in a few words.
+        let short: Vec<(String, String)> = facts(&rules).into_iter().map(|fact| (fact.label.to_string(), fact.short)).collect();
+        let pair = |label: &str, short: &str| (label.to_string(), short.to_string());
+        assert_eq!(short, vec![pair("Who runs it", "Everyone in the team"), pair("Inviting someone", "Any one person"), pair("Removing someone", "Two thirds of the team"), pair("Changing this agreement", "Two thirds of the team"), pair("Before a change", "Shown to the team for 2 days")]);
+        let (_, simple) = from_template(&templates()[0], "Garden Shed", &did(1)).unwrap();
+        let short: Vec<String> = facts(&simple).into_iter().map(|fact| fact.short).collect();
+        assert_eq!(short[0], "Whoever holds the role organizer");
+        assert_eq!(short[1], "Anyone with the role organizer");
+        assert_eq!(short.last().map(String::as_str), Some("Made as soon as enough have signed"));
         assert_eq!(says("needed.remove_member"), "Removing someone takes two thirds of the people in the team, counted as they are that day.");
         assert_eq!(says("needed.change_agreement"), "Changing this agreement takes two thirds of the people in the team, counted as they are that day.");
         assert!(says("cannot_act").contains("the others can replace them after 30 days"));

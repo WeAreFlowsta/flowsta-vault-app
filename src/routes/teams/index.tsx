@@ -13,13 +13,13 @@ import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
+import { Tabs } from "~/components/ui/Tabs";
 import { NewTeam } from "~/components/teams/NewTeam";
 import { AddApp } from "~/components/teams/AddApp";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { TeamRules } from "~/components/teams/TeamRules";
 import { Signals } from "~/components/teams/Signals";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
-import { KeptHere, TeamKeepers } from "~/components/teams/Keepers";
 import { TeamSecrets } from "~/components/teams/Secrets";
 import { AskPause, PauseButton, ToolRow } from "~/components/teams/ToolRow";
 import {
@@ -87,6 +87,8 @@ export default component$(() => {
   const open = useSignal<string | null>(null);
   const busy = useSignal<string | null>(null);
   const changing = useSignal(false);
+  // Which part of a team's page is open: team, agreement, apps or history.
+  const tab = useSignal("team");
   const adding = useSignal(false);
   // What the open team's apps have come to offer since they were added.
   const appNews = useSignal<AppNews[]>([]);
@@ -485,6 +487,12 @@ export default component$(() => {
         </div>
       );
     };
+    // The parts of the page. One with nothing on it is left out.
+    const parts: [string, string][] = [["team", "Team"]];
+    if (team.in_team) parts.push(["agreement", "Agreement"]);
+    if (team.in_team && !team.ended) parts.push(["apps", "Apps and secrets"]);
+    if (team.history.length > 0) parts.push(["history", "History"]);
+    const at = parts.some(([key]) => key === tab.value) ? tab.value : "team";
     return (
       <div class="flex flex-col gap-5" data-testid="team-page">
         <div class="flex flex-wrap items-start justify-between gap-4">
@@ -497,19 +505,18 @@ export default component$(() => {
                 [team.is_a, teamLine(team)].filter(Boolean).join(" · ")}
             </span>
           </div>
-          <Button
-            kind="secondary"
-            data-testid="team-back"
-            onClick$={() => (
-              (open.value = null),
-              (said.value = null),
-              (inviting.value = false),
-              (confirming.value = null)
-            )}
-          >
-            All teams
-          </Button>
         </div>
+
+        {parts.length > 1 && (
+          <Tabs
+            items={parts.map(([, label]) => label)}
+            active={parts.findIndex(([key]) => key === at)}
+            onPick$={(index) => {
+              tab.value = parts[index]?.[0] ?? "team";
+            }}
+            data-testid="team-tabs"
+          />
+        )}
 
         {said.value && (
           <Alert
@@ -629,7 +636,7 @@ export default component$(() => {
           );
         })}
 
-        {mine.length > 0 && (
+        {at === "team" && mine.length > 0 && (
           <Card data-testid="team-changes-mine">
             <SectionLabel>Waiting for you</SectionLabel>
             <div class="flex flex-col gap-2.5">
@@ -689,198 +696,147 @@ export default component$(() => {
           </Card>
         )}
 
-        <Card data-testid="team-members">
-          <div class="flex flex-wrap items-center justify-between gap-4">
-            <SectionLabel>Members</SectionLabel>
-            {team.can_invite_as.length > 0 && !inviting.value && (
-              <Button
-                kind="secondary"
-                data-testid="team-invite-open"
-                onClick$={() => ((inviting.value = true), (said.value = null))}
-              >
-                Invite someone
-              </Button>
+        <div class={at === "team" ? "contents" : "hidden"}>
+          <Card data-testid="team-members">
+            <div class="flex flex-wrap items-center justify-between gap-4">
+              <SectionLabel>Members</SectionLabel>
+              {team.can_invite_as.length > 0 && !inviting.value && (
+                <Button
+                  kind="secondary"
+                  data-testid="team-invite-open"
+                  onClick$={() => (
+                    (inviting.value = true),
+                    (said.value = null)
+                  )}
+                >
+                  Invite someone
+                </Button>
+              )}
+            </div>
+            {inviting.value && (
+              <InviteToTeam
+                team={teamId}
+                roles={team.can_invite_as}
+                onDone$={async (sentTo, byEmail) => {
+                  inviting.value = false;
+                  if (sentTo) {
+                    said.value = {
+                      tone: "ok",
+                      title: byEmail
+                        ? `Invite emailed to ${sentTo}`
+                        : `Invite sent to ${sentTo}`,
+                      line: "They join once they accept in their own Vault.",
+                    };
+                    await load();
+                  }
+                }}
+              />
             )}
-          </div>
-          {inviting.value && (
-            <InviteToTeam
-              team={teamId}
-              roles={team.can_invite_as}
-              onDone$={async (sentTo, byEmail) => {
-                inviting.value = false;
-                if (sentTo) {
-                  said.value = {
-                    tone: "ok",
-                    title: byEmail
-                      ? `Invite emailed to ${sentTo}`
-                      : `Invite sent to ${sentTo}`,
-                    line: "They join once they accept in their own Vault.",
-                  };
-                  await load();
-                }
-              }}
-            />
-          )}
-          <div class="flex flex-col gap-2.5">
-            {team.people
-              .filter((person) => !person.ai && !person.keeper)
-              .map((person) => {
-                const [did, who] = [person.did, name(person.did)];
-                const asking = confirming.value === `remove:${did}`;
-                const choices = roleChoices(team, did);
-                const choosing = confirming.value === `roles:${did}`;
-                const replacing = confirming.value === `replace:${did}`;
-                const takes = team.replace_takes;
-                return (
-                  <Inset key={person.did} data-testid="team-member">
-                    <div class="flex flex-col gap-3">
-                      <div class="flex flex-wrap items-center justify-between gap-4">
-                        <div class="flex min-w-0 flex-col gap-0.5">
-                          <span class="truncate text-[15px] font-bold text-fg">
-                            {who}
-                          </span>
-                          <span class="text-[13px] text-fg-2">
-                            {listed(person.roles)}
-                          </span>
-                        </div>
-                        <div class="flex flex-wrap items-center gap-2.5">
-                          {choices.length > 0 &&
-                            !asking &&
-                            !choosing &&
-                            !replacing && (
-                              <Button
-                                kind="quiet"
-                                disabled={busy.value !== null}
-                                data-testid="team-roles-open"
-                                onClick$={() =>
-                                  (confirming.value = `roles:${did}`)
-                                }
-                              >
-                                Roles
-                              </Button>
-                            )}
-                          {did !== me &&
-                            team.i_may.includes("remove_member") &&
-                            !asking &&
-                            !choosing &&
-                            !replacing && (
-                              <Button
-                                kind="quiet"
-                                disabled={busy.value !== null}
-                                data-testid="team-remove-open"
-                                onClick$={() =>
-                                  (confirming.value = `remove:${did}`)
-                                }
-                              >
-                                Remove
-                              </Button>
-                            )}
-                          {team.can_replace.includes(did) &&
-                            !asking &&
-                            !choosing &&
-                            !replacing && (
-                              <Button
-                                kind="quiet"
-                                disabled={busy.value !== null}
-                                data-testid="team-replace-open"
-                                onClick$={() =>
-                                  (confirming.value = `replace:${did}`)
-                                }
-                              >
-                                Cannot act
-                              </Button>
-                            )}
-                        </div>
-                      </div>
-                      {replacing && (
-                        <div
-                          class="flex flex-col gap-2"
-                          data-testid="team-replace-confirm"
-                        >
-                          <span class="text-[13px] text-fg-2">
-                            {`If ${who} cannot act, this starts a wait of ${team.replace_after_days ?? 30} days. ${who} is told, and can cancel it at any time by acting. If the wait ends without that, ${takes ? `${takes === me ? "you take" : `${name(takes)} takes`} over their roles and ` : ""}they leave the team.`}
-                          </span>
-                          <div class="flex flex-wrap justify-end gap-2.5">
-                            <Button
-                              kind="secondary"
-                              disabled={busy.value !== null}
-                              onClick$={() => (confirming.value = null)}
-                            >
-                              Cancel
-                            </Button>
-                            <Button
-                              kind="primary"
-                              disabled={busy.value !== null}
-                              data-testid="team-replace-start"
-                              onClick$={() =>
-                                replace(teamId, "start", did, null, who)
-                              }
-                            >
-                              Start the wait
-                            </Button>
+            <div class="flex flex-col gap-2.5">
+              {team.people
+                .filter((person) => !person.ai && !person.keeper)
+                .map((person) => {
+                  const [did, who] = [person.did, name(person.did)];
+                  const asking = confirming.value === `remove:${did}`;
+                  const choices = roleChoices(team, did);
+                  const choosing = confirming.value === `roles:${did}`;
+                  const replacing = confirming.value === `replace:${did}`;
+                  const takes = team.replace_takes;
+                  return (
+                    <Inset key={person.did} data-testid="team-member">
+                      <div class="flex flex-col gap-3">
+                        <div class="flex flex-wrap items-center justify-between gap-4">
+                          <div class="flex min-w-0 flex-col gap-0.5">
+                            <span class="truncate text-[15px] font-bold text-fg">
+                              {who}
+                            </span>
+                            <span class="text-[13px] text-fg-2">
+                              {listed(person.roles)}
+                            </span>
                           </div>
-                        </div>
-                      )}
-                      {choosing && (
-                        <div
-                          class="flex flex-wrap justify-end gap-2.5"
-                          data-testid="team-roles"
-                        >
-                          <Button
-                            kind="secondary"
-                            disabled={busy.value !== null}
-                            onClick$={() => (confirming.value = null)}
-                          >
-                            Cancel
-                          </Button>
-                          {choices.map((choice) => {
-                            const [role, has] = [choice.role, choice.has];
-                            return (
-                              <Button
-                                key={role}
-                                kind={has ? "secondary" : "primary"}
-                                disabled={busy.value !== null}
-                                data-testid={
-                                  has ? "team-role-take" : "team-role-give"
-                                }
-                                onClick$={() =>
-                                  change(
-                                    teamId,
-                                    has ? "take_role" : "give_role",
-                                    did,
-                                    who,
-                                    role,
-                                  )
-                                }
-                              >
-                                {has
-                                  ? `Take ${role} away`
-                                  : `Give the role ${role}`}
-                              </Button>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {asking && (
-                        <div
-                          class="flex flex-col gap-2"
-                          data-testid="team-remove-confirm"
-                        >
-                          {team.keeping &&
-                            leavingSentences(team.keeping, "they").map(
-                              (sentence) => (
-                                <span
-                                  key={sentence}
-                                  class="text-[13px] text-fg-2"
+                          <div class="flex flex-wrap items-center gap-2.5">
+                            {choices.length > 0 &&
+                              !asking &&
+                              !choosing &&
+                              !replacing && (
+                                <Button
+                                  kind="quiet"
+                                  disabled={busy.value !== null}
+                                  data-testid="team-roles-open"
+                                  onClick$={() =>
+                                    (confirming.value = `roles:${did}`)
+                                  }
                                 >
-                                  {sentence}
-                                </span>
-                              ),
-                            )}
-                          <span class="text-[13px] text-fg-2">
-                            They are told they were removed, and by whom.
-                          </span>
-                          <div class="flex flex-wrap justify-end gap-2.5">
+                                  Roles
+                                </Button>
+                              )}
+                            {did !== me &&
+                              team.i_may.includes("remove_member") &&
+                              !asking &&
+                              !choosing &&
+                              !replacing && (
+                                <Button
+                                  kind="quiet"
+                                  disabled={busy.value !== null}
+                                  data-testid="team-remove-open"
+                                  onClick$={() =>
+                                    (confirming.value = `remove:${did}`)
+                                  }
+                                >
+                                  Remove
+                                </Button>
+                              )}
+                            {team.can_replace.includes(did) &&
+                              !asking &&
+                              !choosing &&
+                              !replacing && (
+                                <Button
+                                  kind="quiet"
+                                  disabled={busy.value !== null}
+                                  data-testid="team-replace-open"
+                                  onClick$={() =>
+                                    (confirming.value = `replace:${did}`)
+                                  }
+                                >
+                                  Cannot act
+                                </Button>
+                              )}
+                          </div>
+                        </div>
+                        {replacing && (
+                          <div
+                            class="flex flex-col gap-2"
+                            data-testid="team-replace-confirm"
+                          >
+                            <span class="text-[13px] text-fg-2">
+                              {`If ${who} cannot act, this starts a wait of ${team.replace_after_days ?? 30} days. ${who} is told, and can cancel it at any time by acting. If the wait ends without that, ${takes ? `${takes === me ? "you take" : `${name(takes)} takes`} over their roles and ` : ""}they leave the team.`}
+                            </span>
+                            <div class="flex flex-wrap justify-end gap-2.5">
+                              <Button
+                                kind="secondary"
+                                disabled={busy.value !== null}
+                                onClick$={() => (confirming.value = null)}
+                              >
+                                Cancel
+                              </Button>
+                              <Button
+                                kind="primary"
+                                disabled={busy.value !== null}
+                                data-testid="team-replace-start"
+                                onClick$={() =>
+                                  replace(teamId, "start", did, null, who)
+                                }
+                              >
+                                Start the wait
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                        {choosing && (
+                          <div
+                            class="flex flex-wrap justify-end gap-2.5"
+                            data-testid="team-roles"
+                          >
                             <Button
                               kind="secondary"
                               disabled={busy.value !== null}
@@ -888,100 +844,147 @@ export default component$(() => {
                             >
                               Cancel
                             </Button>
-                            <Button
-                              kind="primary"
-                              disabled={busy.value !== null}
-                              data-testid="team-remove"
-                              onClick$={() =>
-                                change(teamId, "remove", did, who)
-                              }
-                            >
-                              Remove {who}
-                            </Button>
+                            {choices.map((choice) => {
+                              const [role, has] = [choice.role, choice.has];
+                              return (
+                                <Button
+                                  key={role}
+                                  kind={has ? "secondary" : "primary"}
+                                  disabled={busy.value !== null}
+                                  data-testid={
+                                    has ? "team-role-take" : "team-role-give"
+                                  }
+                                  onClick$={() =>
+                                    change(
+                                      teamId,
+                                      has ? "take_role" : "give_role",
+                                      did,
+                                      who,
+                                      role,
+                                    )
+                                  }
+                                >
+                                  {has
+                                    ? `Take ${role} away`
+                                    : `Give the role ${role}`}
+                                </Button>
+                              );
+                            })}
                           </div>
-                        </div>
-                      )}
-                    </div>
-                  </Inset>
+                        )}
+                        {asking && (
+                          <div
+                            class="flex flex-col gap-2"
+                            data-testid="team-remove-confirm"
+                          >
+                            {team.keeping &&
+                              leavingSentences(team.keeping, "they").map(
+                                (sentence) => (
+                                  <span
+                                    key={sentence}
+                                    class="text-[13px] text-fg-2"
+                                  >
+                                    {sentence}
+                                  </span>
+                                ),
+                              )}
+                            <span class="text-[13px] text-fg-2">
+                              They are told they were removed, and by whom.
+                            </span>
+                            <div class="flex flex-wrap justify-end gap-2.5">
+                              <Button
+                                kind="secondary"
+                                disabled={busy.value !== null}
+                                onClick$={() => (confirming.value = null)}
+                              >
+                                Cancel
+                              </Button>
+                              <Button
+                                kind="primary"
+                                disabled={busy.value !== null}
+                                data-testid="team-remove"
+                                onClick$={() =>
+                                  change(teamId, "remove", did, who)
+                                }
+                              >
+                                Remove {who}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </Inset>
+                  );
+                })}
+              {(team.works?.ais ?? []).map((ai) => {
+                const [aiId, aiName, aiUntil] = [
+                  ai.did,
+                  name(ai.did),
+                  ai.until,
+                ];
+                return (
+                  <div key={ai.did} class="flex flex-col gap-2.5">
+                    <AiRow
+                      ai={ai}
+                      name={aiName}
+                      answers={
+                        ai.answers_to
+                          ? name(ai.answers_to)
+                          : ai.answers_to_role
+                            ? `whoever holds the role ${ai.answers_to_role}`
+                            : ""
+                      }
+                      line={pauseLine(ai, me, known.value)}
+                      busy={busy.value}
+                      until={untilText(ai.until, Date.now())}
+                      onPause$={(resume) => pause(teamId, aiId, aiName, resume)}
+                      canAsk={canAskToPause(ai, me)}
+                      onAsk$={(why) => ask(teamId, aiId, aiName, why)}
+                      onRenew$={() => renew(teamId, aiId, aiName, aiUntil)}
+                      canRemove={
+                        team.i_may.includes("remove_member") &&
+                        confirming.value !== `remove:${aiId}`
+                      }
+                      onRemoveOpen$={() =>
+                        (confirming.value = `remove:${aiId}`)
+                      }
+                    />
+                    {confirming.value === `remove:${aiId}` && (
+                      <div
+                        class="flex flex-wrap items-center justify-end gap-2.5"
+                        data-testid="team-ai-remove-confirm"
+                      >
+                        <span class="text-[13px] text-fg-2">
+                          Anything it writes to the team from then on is
+                          ignored.
+                        </span>
+                        <Button
+                          kind="secondary"
+                          disabled={busy.value !== null}
+                          onClick$={() => (confirming.value = null)}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          kind="primary"
+                          disabled={busy.value !== null}
+                          data-testid="team-ai-remove"
+                          onClick$={() =>
+                            change(teamId, "remove", aiId, aiName)
+                          }
+                        >
+                          Remove {aiName}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
-            {(team.works?.ais ?? []).map((ai) => {
-              const [aiId, aiName, aiUntil] = [ai.did, name(ai.did), ai.until];
-              return (
-                <div key={ai.did} class="flex flex-col gap-2.5">
-                  <AiRow
-                    ai={ai}
-                    name={aiName}
-                    answers={
-                      ai.answers_to
-                        ? name(ai.answers_to)
-                        : ai.answers_to_role
-                          ? `whoever holds the role ${ai.answers_to_role}`
-                          : ""
-                    }
-                    line={pauseLine(ai, me, known.value)}
-                    busy={busy.value}
-                    until={untilText(ai.until, Date.now())}
-                    onPause$={(resume) => pause(teamId, aiId, aiName, resume)}
-                    canAsk={canAskToPause(ai, me)}
-                    onAsk$={(why) => ask(teamId, aiId, aiName, why)}
-                    onRenew$={() => renew(teamId, aiId, aiName, aiUntil)}
-                    canRemove={
-                      team.i_may.includes("remove_member") &&
-                      confirming.value !== `remove:${aiId}`
-                    }
-                    onRemoveOpen$={() => (confirming.value = `remove:${aiId}`)}
-                  />
-                  {confirming.value === `remove:${aiId}` && (
-                    <div
-                      class="flex flex-wrap items-center justify-end gap-2.5"
-                      data-testid="team-ai-remove-confirm"
-                    >
-                      <span class="text-[13px] text-fg-2">
-                        Anything it writes to the team from then on is ignored.
-                      </span>
-                      <Button
-                        kind="secondary"
-                        disabled={busy.value !== null}
-                        onClick$={() => (confirming.value = null)}
-                      >
-                        Cancel
-                      </Button>
-                      <Button
-                        kind="primary"
-                        disabled={busy.value !== null}
-                        data-testid="team-ai-remove"
-                        onClick$={() => change(teamId, "remove", aiId, aiName)}
-                      >
-                        Remove {aiName}
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          <TeamKeepers
-            team={teamId}
-            me={me}
-            known={known.value}
-            keepers={team.people
-              .filter((person) => person.keeper)
-              .map((person) => ({
-                did: person.did,
-                added_by: person.added_by ?? null,
-              }))}
-            canAdd={team.i_may.includes("add_member")}
-            canRemove={team.i_may.includes("remove_member")}
-            onChanged$={async (title, line) => {
-              said.value = { tone: "ok", title, line };
-              await load();
-            }}
-            onRemove$={(did, who) => change(teamId, "remove", did, who)}
-          />
-        </Card>
+            </div>
+          </Card>
+        </div>
 
-        {team.in_team && !team.ended && (
+        {at === "apps" && team.in_team && !team.ended && (
           <TeamSecrets
             team={teamId}
             me={me}
@@ -994,7 +997,105 @@ export default component$(() => {
           />
         )}
 
-        {team.in_team && !team.ended && (
+        {at === "apps" &&
+          team.in_team &&
+          !team.ended &&
+          (mayChange || (team.works?.tools.length ?? 0) > 0) && (
+            <Card data-testid="team-apps">
+              {adding.value ? (
+                <AddApp
+                  team={teamId}
+                  me={me}
+                  known={known.value}
+                  onDone$={async (signed, inForce) => {
+                    adding.value = false;
+                    if (!signed) return;
+                    said.value = {
+                      tone: "ok",
+                      title: inForce
+                        ? "The team's agreement changed"
+                        : "You signed the change",
+                      line: inForce
+                        ? "The new version holds from now. It is in the team's history."
+                        : "It holds once the others who must sign have signed.",
+                    };
+                    await load();
+                  }}
+                />
+              ) : (
+                <>
+                  <SectionLabel>Apps</SectionLabel>
+                  {team.works && team.works.tools.length > 0 && (
+                    <>
+                      <span class="text-[13px] text-fg-2">
+                        The tools the team's apps may use, as its agreement
+                        says.
+                      </span>
+                      <div class="flex flex-col gap-2.5">
+                        {team.works.tools.map((tool) => {
+                          const [toolId, name] = [
+                            tool.tool,
+                            toolName(tool.tool),
+                          ];
+                          return (
+                            <ToolRow
+                              key={tool.tool}
+                              tool={tool}
+                              line={pauseLine(tool, me, known.value)}
+                              who={
+                                tool.pause
+                                  ? whoText(tool.pause, me, known.value)
+                                  : ""
+                              }
+                              busy={busy.value}
+                              onPause$={(resume) =>
+                                pause(teamId, toolId, name, resume)
+                              }
+                              canAsk={canAskToPause(tool, me)}
+                              onAsk$={(why) => ask(teamId, toolId, name, why)}
+                            />
+                          );
+                        })}
+                      </div>
+                      {team.works.ais.length > 0 && (
+                        <span
+                          class="text-[13px] text-fg-2"
+                          data-testid="team-pause-ais"
+                        >
+                          {whoText(team.works.pause_ais, me, known.value)} can
+                          pause an AI, and so can whoever answers for it.
+                        </span>
+                      )}
+                    </>
+                  )}
+                  {mayChange &&
+                    appNews.value.map((news) => (
+                      <span
+                        key={news.name}
+                        class="text-[13px] text-fg-2"
+                        data-testid="team-app-news"
+                      >
+                        {appNewsLine(news)}
+                      </span>
+                    ))}
+                  {mayChange && (
+                    <div class="flex flex-wrap justify-end gap-2.5">
+                      <Button
+                        kind="secondary"
+                        disabled={busy.value !== null}
+                        data-testid="team-app-open"
+                        onClick$={() => (adding.value = true)}
+                      >
+                        Add an app
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </Card>
+          )}
+
+        {at === "agreement" && team.in_team && !team.ended && (
           <Card data-testid="team-works">
             {changing.value ? (
               <ChangeTeam
@@ -1003,26 +1104,6 @@ export default component$(() => {
                 known={known.value}
                 onDone$={async (signed, inForce) => {
                   changing.value = false;
-                  if (!signed) return;
-                  said.value = {
-                    tone: "ok",
-                    title: inForce
-                      ? "The team's agreement changed"
-                      : "You signed the change",
-                    line: inForce
-                      ? "The new version holds from now. It is in the team's history."
-                      : "It holds once the others who must sign have signed.",
-                  };
-                  await load();
-                }}
-              />
-            ) : adding.value ? (
-              <AddApp
-                team={teamId}
-                me={me}
-                known={known.value}
-                onDone$={async (signed, inForce) => {
-                  adding.value = false;
                   if (!signed) return;
                   said.value = {
                     tone: "ok",
@@ -1074,73 +1155,12 @@ export default component$(() => {
                     </div>
                   )}
                 </TeamRules>
-                {team.works && team.works.tools.length > 0 && (
-                  <>
-                    <span class="text-[13px] text-fg-2">
-                      The tools the team's apps may use, as its agreement says.
-                    </span>
-                    <div class="flex flex-col gap-2.5">
-                      {team.works.tools.map((tool) => {
-                        const [toolId, name] = [tool.tool, toolName(tool.tool)];
-                        return (
-                          <ToolRow
-                            key={tool.tool}
-                            tool={tool}
-                            line={pauseLine(tool, me, known.value)}
-                            who={
-                              tool.pause
-                                ? whoText(tool.pause, me, known.value)
-                                : ""
-                            }
-                            busy={busy.value}
-                            onPause$={(resume) =>
-                              pause(teamId, toolId, name, resume)
-                            }
-                            canAsk={canAskToPause(tool, me)}
-                            onAsk$={(why) => ask(teamId, toolId, name, why)}
-                          />
-                        );
-                      })}
-                    </div>
-                    {team.works.ais.length > 0 && (
-                      <span
-                        class="text-[13px] text-fg-2"
-                        data-testid="team-pause-ais"
-                      >
-                        {whoText(team.works.pause_ais, me, known.value)} can
-                        pause an AI, and so can whoever answers for it.
-                      </span>
-                    )}
-                  </>
-                )}
-                {mayChange &&
-                  appNews.value.map((news) => (
-                    <span
-                      key={news.name}
-                      class="text-[13px] text-fg-2"
-                      data-testid="team-app-news"
-                    >
-                      {appNewsLine(news)}
-                    </span>
-                  ))}
-                {mayChange && (
-                  <div class="flex flex-wrap justify-end gap-2.5">
-                    <Button
-                      kind="secondary"
-                      disabled={busy.value !== null}
-                      data-testid="team-app-open"
-                      onClick$={() => (adding.value = true)}
-                    >
-                      Add an app
-                    </Button>
-                  </div>
-                )}
               </>
             )}
           </Card>
         )}
 
-        {team.later.length > 0 && (
+        {at === "agreement" && team.later.length > 0 && (
           <Card data-testid="team-later">
             <details
               open={team.later.some(
@@ -1197,7 +1217,7 @@ export default component$(() => {
           </Card>
         )}
 
-        {team.keeping && pastTeamLine(team, known.value) && (
+        {at === "team" && team.keeping && pastTeamLine(team, known.value) && (
           <Card data-testid="team-kept">
             <SectionLabel>What you keep</SectionLabel>
             <div class="flex flex-col gap-2">
@@ -1210,7 +1230,7 @@ export default component$(() => {
           </Card>
         )}
 
-        {team.keeping && team.in_team && (
+        {at === "agreement" && team.keeping && team.in_team && (
           <Card data-testid="team-leaving">
             <details>
               <summary class="v-focus cursor-pointer list-none rounded-xl">
@@ -1263,7 +1283,7 @@ export default component$(() => {
           </Card>
         )}
 
-        {team.history.length > 0 && (
+        {at === "history" && team.history.length > 0 && (
           <Card data-testid="team-history">
             <details>
               <summary class="v-focus cursor-pointer list-none rounded-xl">
@@ -1317,7 +1337,7 @@ export default component$(() => {
           </Card>
         )}
 
-        {others.length > 0 && (
+        {at === "team" && others.length > 0 && (
           <Card data-testid="team-changes-others">
             <SectionLabel>Changes on their way</SectionLabel>
             <div class="flex flex-col gap-2.5">
@@ -1424,8 +1444,6 @@ export default component$(() => {
           </Button>
         )}
       </div>
-
-      <KeptHere me={me.value} known={known.value} />
 
       {making.value && (
         <NewTeam
@@ -1609,7 +1627,11 @@ export default component$(() => {
                   type="button"
                   class="v-focus rounded-[18px] text-left"
                   data-testid="team-row"
-                  onClick$={() => ((open.value = id), (said.value = null))}
+                  onClick$={() => (
+                    (open.value = id),
+                    (tab.value = "team"),
+                    (said.value = null)
+                  )}
                 >
                   <Inset>
                     <div class="flex items-center justify-between gap-4">

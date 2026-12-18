@@ -126,6 +126,22 @@ export function saidLine(said: Said, name: string): string {
   return said.words ? `${name} · ${word}: “${said.words}”` : `${name} · ${word}`;
 }
 
+/** One rule of a team as a label and a few words: what a page shows first. */
+export interface RuleFact {
+  id: string;
+  label: string;
+  short: string;
+}
+
+/** The sentences of a team's agreement under a few headings, in the order a person reads them. A heading with nothing under it is left out. */
+export function ruleGroups<S extends { id: string }>(sentences: S[]): { heading: string; sentences: S[] }[] {
+  const of = (id: string) =>
+    id === "run" || id === "is" || id.startsWith("role.") ? 0 : id.startsWith("keeping.") ? 2 : id.startsWith("pause.") ? 3 : id.startsWith("later.") ? 4 : 1;
+  return ["Who does what", "Deciding", "Leaving and ending", "AIs and apps", "What changes later"]
+    .map((heading, index) => ({ heading, sentences: sentences.filter((sentence) => of(sentence.id) === index) }))
+    .filter((group) => group.sentences.length > 0);
+}
+
 /** A change that is shown to the team before it is made. */
 export interface Shown {
   state: "not_shown" | "shown" | "stopped";

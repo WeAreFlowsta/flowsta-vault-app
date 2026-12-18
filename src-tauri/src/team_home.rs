@@ -4756,6 +4756,8 @@ pub(crate) async fn team_change_agreement(team: String, setup: Setup, keep: Vec<
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct RulesOut {
     pub sentences: Vec<crate::team_rules::Sentence>,
+    /// The few rules shown first, each in a few words.
+    pub facts: Vec<crate::team_rules::Fact>,
     pub i_may_change: bool,
     /// The agreement these are the rules of. A change names it, so that
     /// what was looked at is what is changed.
@@ -4777,6 +4779,7 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
     let people = record.state.members.iter().filter(|member| member.kind == teams::Kind::Person).count();
     Ok(RulesOut {
         sentences: crate::team_rules::sentences(rules),
+        facts: crate::team_rules::facts(rules),
         i_may_change,
         version: rules.hash.clone(),
         answers: if here { crate::team_rules::answers(rules) } else { Default::default() },
