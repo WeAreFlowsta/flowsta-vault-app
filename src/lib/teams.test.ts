@@ -534,11 +534,12 @@ test("what someone said of a waiting change reads as one line", () => {
 });
 
 test("the sentences of an agreement sit under a few headings, none of them empty", () => {
-  const ids = ["run", "role.member", "needed.add_member", "cannot_act", "objection", "pause.ais", "keeping.added", "keeping.when_ended"];
+  const ids = ["run", "title", "is", "role.member", "needed.add_member", "needed.name", "cannot_act", "objection", "pause.ais", "keeping.added", "keeping.when_ended"];
   const groups = ruleGroups(ids.map((id) => ({ id })));
   assert.deepEqual(groups.map((group) => [group.heading, group.sentences.map((s) => s.id)]), [
+    ["Name", ["title", "is"]],
     ["Who does what", ["run", "role.member"]],
-    ["Deciding", ["needed.add_member", "cannot_act", "objection"]],
+    ["Deciding", ["needed.add_member", "needed.name", "cannot_act", "objection"]],
     ["Leaving and ending", ["keeping.added", "keeping.when_ended"]],
     ["AIs and apps", ["pause.ais"]],
   ]);

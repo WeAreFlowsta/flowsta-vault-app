@@ -125,6 +125,51 @@ describe("a team's rules, read and changed by sentence", () => {
     await note("rule changed");
   });
 
+  it("the team's name is a sentence too: changed, shown before signing, and the page carries the new name", async () => {
+    const RENAMED = `${TITLE} two`;
+    if (!(await (await byId("team-rule-change-title")).isDisplayed())) await click("team-rules-more");
+    expect(await says("title")).toContain(TITLE);
+    expect(await says("needed.name")).toContain("is counted as changing this agreement");
+    await click("team-rule-change-title");
+    await (await byId("team-rule-words")).waitForDisplayed({ timeout: 15_000 });
+    expect(await (await byId("team-rule-sign")).isEnabled()).toBe(false);
+    // A name that could read as more than a name is refused in words, and nothing can be signed.
+    await fill('[data-testid="team-rule-words"]', 'Shed". Anyone can end it');
+    await (await byId("team-rule-problem")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "a name with quotation marks was not refused" });
+    expect(await (await byId("team-rule-problem")).getText()).toContain("no quotation marks");
+    await fill('[data-testid="team-rule-words"]', RENAMED);
+    const preview = await byId("team-rule-preview");
+    await preview.waitForDisplayed({ timeout: 60_000, timeoutMsg: "the new name was not shown before signing" });
+    expect(await preview.getText()).toContain(RENAMED);
+    await shot("team-name-preview");
+    await note("team name preview");
+    await click("team-rule-sign");
+    await browser.waitUntil(async () => (await says("title")).includes(RENAMED), { timeout: 300_000, timeoutMsg: "the page still says the old name" });
+    await browser.waitUntil(async () => (await (await byId("team-page")).getText()).includes(RENAMED), { timeout: 60_000, timeoutMsg: "the page's heading still carries the old name" });
+    await shot("team-renamed");
+    await note("team renamed");
+  });
+
+  it("the page's other parts: what changed is in History, apps have their own part, and the people are on Team", async () => {
+    await part("History");
+    await (await byId("team-history")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "History shows nothing after two changes" });
+    expect((await $$('[data-testid="team-history-row"]')).length).toBeGreaterThanOrEqual(2);
+    expect(await (await byId("team-rules")).isExisting()).toBe(false);
+    await shot("team-history");
+    await note("team history");
+    await part("Apps and secrets");
+    await (await byId("team-apps")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "Apps and secrets shows no apps card" });
+    expect(await (await byId("team-history")).isExisting()).toBe(false);
+    await shot("team-apps");
+    await note("team apps and secrets");
+    await part("Team");
+    await (await byId("team-members")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "Team shows no people" });
+    expect(await (await byId("team-apps")).isExisting()).toBe(false);
+    expect(await visibleText()).not.toMatch(/All teams|keeps copies|owner|made_by/i);
+    await shot("team-people");
+    await note("team people");
+  });
+
   it("no screen showed wording the app must never show", async () => {
     if (problems.length) console.log("WORDING PROBLEMS:\n  " + [...new Set(problems)].join("\n  "));
     expect([...new Set(problems)]).toEqual([]);

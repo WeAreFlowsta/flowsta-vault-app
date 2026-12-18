@@ -10280,6 +10280,89 @@ async function runSoloLeg() {
     signs.ok && made.ok,
     `${signs.why} ${short(signs.data)} ${made.secs} s ${short(await roleOf(a))}`,
   );
+  if (!made.ok) return;
+  // The team's name, and how many it takes to change it: sentences like the others.
+  const rulesOn = async (port) => (await ag(port, { do: "team-rules", team })).data;
+  const waitingOn = async (port) =>
+    ((await teamOn(port))?.changes || []).find((c) => c.proposal !== proposal);
+  const naming = await rulesOn(a);
+  record(
+    "the team's name is a sentence A can change, and changing it is counted as changing the agreement",
+    naming?.answers?.title === "Started alone" &&
+      /is called .Started alone.\./.test(says(naming, "title")) &&
+      /is counted as changing this agreement/.test(says(naming, "needed.name")) &&
+      naming.answers["needed.name"] === naming.answers["needed.change_agreement"],
+    short(naming?.answers),
+  );
+  // Every person signs a change: it is made at once, shown first or not.
+  const bothSign = async (edits) => {
+    const asked = await ag(a, {
+      do: "team-rule-change",
+      team,
+      version: (await rulesOn(a))?.version,
+      edits,
+    });
+    if (!asked.ok) return { asked, seen: { ok: false }, signed: { ok: false } };
+    if (asked.data?.placed) return { asked, seen: { ok: true }, signed: { ok: true } };
+    const seen = await until(() => waitingOn(b), 600);
+    const signed = seen.ok
+      ? await ag(b, { do: "team-sign", team, proposal: seen.got.proposal })
+      : { ok: false, why: "B never saw it" };
+    return { asked, seen, signed };
+  };
+  const count = await bothSign([{ rule: "needed.name", value: 1 }]);
+  const counted = await until(async () => {
+    const [ra, rb] = [await rulesOn(a), await rulesOn(b)];
+    return /^Any one of .* can change the team's name or what it calls itself\.$/.test(says(ra, "needed.name")) &&
+      says(rb, "needed.name") === says(ra, "needed.name") &&
+      ra.answers["needed.name"] === 1
+      ? ra
+      : null;
+  }, 600);
+  record(
+    "A gives a change of name a count of its own, B is shown that sentence and signs: both Vaults say any one of them can rename the team",
+    count.asked.ok &&
+      count.signed.ok &&
+      /change the team's name/.test(JSON.stringify(count.seen.got || "change the team's name")) &&
+      counted.ok,
+    `${count.asked.why} ${count.signed.why} ${counted.secs} s ${short(count.seen.got)} ${says(await rulesOn(b), "needed.name")}`,
+  );
+  if (!counted.ok) return;
+  const renamedTo = "Renamed together";
+  const rename = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version: counted.got.version,
+    edits: [{ rule: "title", value: renamedTo }],
+  });
+  const shownB = await until(async () => {
+    const c = await waitingOn(b);
+    return c && JSON.stringify(c).includes(renamedTo) ? c : null;
+  }, 600);
+  record(
+    "A renames the team: A's signature is enough by that count, it is shown to the team first, and B reads the new name in the change",
+    rename.ok &&
+      rename.data?.placed === false &&
+      shownB.ok &&
+      shownB.got.have === 1 &&
+      shownB.got.needed === 1,
+    `${rename.why} ${short(rename.data)} ${shownB.secs} s ${short(shownB.got)}`,
+  );
+  const signsName = shownB.ok
+    ? await ag(b, { do: "team-sign", team, proposal: shownB.got.proposal })
+    : { ok: false, why: "B never saw it" };
+  const renamed = await until(async () => {
+    const [ta, tb] = [await teamOn(a), await teamOn(b)];
+    return ta?.title === renamedTo && tb?.title === renamedTo ? ta : null;
+  }, 600);
+  const after = await rulesOn(b);
+  record(
+    "B signs too: both Vaults call the team by its new name, and every other sentence reads as before",
+    signsName.ok &&
+      renamed.ok &&
+      after?.sentences?.filter((s) => s.id !== "title").every((s) => says(counted.got, s.id) === s.says),
+    `${signsName.why} ${renamed.secs} s ${(await teamOn(b))?.title}`,
+  );
 }
 
 // ── Agreement blocks leg (--phase=blocks) ────────────────────────────────

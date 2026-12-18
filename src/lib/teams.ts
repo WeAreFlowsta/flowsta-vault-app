@@ -136,8 +136,8 @@ export interface RuleFact {
 /** The sentences of a team's agreement under a few headings, in the order a person reads them. A heading with nothing under it is left out. */
 export function ruleGroups<S extends { id: string }>(sentences: S[]): { heading: string; sentences: S[] }[] {
   const of = (id: string) =>
-    id === "run" || id === "is" || id.startsWith("role.") ? 0 : id.startsWith("keeping.") ? 2 : id.startsWith("pause.") ? 3 : id.startsWith("later.") ? 4 : 1;
-  return ["Who does what", "Deciding", "Leaving and ending", "AIs and apps", "What changes later"]
+    id === "title" || id === "is" ? 0 : id === "run" || id.startsWith("role.") ? 1 : id.startsWith("keeping.") ? 3 : id.startsWith("pause.") ? 4 : id.startsWith("later.") ? 5 : 2;
+  return ["Name", "Who does what", "Deciding", "Leaving and ending", "AIs and apps", "What changes later"]
     .map((heading, index) => ({ heading, sentences: sentences.filter((sentence) => of(sentence.id) === index) }))
     .filter((group) => group.sentences.length > 0);
 }

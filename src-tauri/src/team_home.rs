@@ -3876,17 +3876,21 @@ fn stands_sentences(current: &Value, state: Option<&teams::State>) -> (Vec<Strin
 /// is about to sign it, and for the history.
 pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, proposed: &Value) -> ChangedOut {
     // However it was written: it holds nothing beside what is shown, and
-    // leaves the team's name and the people it was started by alone.
-    if !crate::team_rules::only_known_members(proposed) || !crate::team_rules::keeps_the_rest(current, proposed) {
+    // leaves the people it was started by alone.
+    if !crate::team_rules::only_known_members(proposed) || !crate::team_rules::keeps_the_people(current, proposed) {
         return ChangedOut { unreadable: true, ..Default::default() };
     }
     let Some(next) = read_document(proposed) else {
         // Not written by the setup screen: it is shown when its words
         // are exactly what its rules say, sentence by sentence from the
         // rules themselves. Any other is not shown and not signed.
-        let Some(new) = crate::team_rules::says_what_it_states(proposed).filter(|_| crate::team_rules::keeps_the_rest(current, proposed)) else { return ChangedOut { unreadable: true, ..Default::default() } };
+        let Some(new) = crate::team_rules::says_what_it_states(proposed) else { return ChangedOut { unreadable: true, ..Default::default() } };
         let old = state.map(|state| state.rules.clone()).or_else(|| teams::rules(current).ok().map(|(rules, _)| rules));
         let Some(old) = old else { return ChangedOut { unreadable: true, ..Default::default() } };
+        // A new name that could read as more than a name is not shown.
+        if new.title != old.title && !crate::team_rules::plain_title(&new.title) {
+            return ChangedOut { unreadable: true, ..Default::default() };
+        }
         let changed = crate::team_rules::changes(&old, &new);
         let named = |rules: &teams::Rules| match &rules.if_someone_cannot_act {
             teams::IfSomeoneCannotAct::Named { who, .. } => Some(who.clone()),
@@ -3899,6 +3903,11 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         }
         return ChangedOut { now: changed.iter().filter_map(|change| change.now.clone()).collect(), before: changed.iter().filter_map(|change| change.before.clone()).collect(), takes_over, unreadable: false };
     };
+    // Written by the setup screen, its sentences do not say the team's
+    // name: a version that changes it is not shown from them.
+    if !crate::team_rules::keeps_the_rest(current, proposed) {
+        return ChangedOut { unreadable: true, ..Default::default() };
+    }
     let (old, named) = stands_sentences(current, state);
     let new = sentences_of(proposed["blocks"].as_array().map(Vec::as_slice).unwrap_or_default());
     ChangedOut {
@@ -4778,7 +4787,7 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
     let here = i_may_change && record.state.happened.is_empty() && current_agreement(&pieces, &record).is_some_and(|current| changed_by_sentence(&current));
     let people = record.state.members.iter().filter(|member| member.kind == teams::Kind::Person).count();
     Ok(RulesOut {
-        sentences: crate::team_rules::sentences(rules),
+        sentences: crate::team_rules::shown(rules),
         facts: crate::team_rules::facts(rules),
         i_may_change,
         version: rules.hash.clone(),

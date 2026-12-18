@@ -95,6 +95,7 @@ export const TeamRules = component$<{
   const who = useSignal("");
   const days = useSignal("30");
   const holds = useSignal("7");
+  const words = useSignal("");
   const preview = useSignal<RuleChange[] | null>(null);
   const problem = useSignal<string | null>(null);
   const busy = useSignal(false);
@@ -146,6 +147,8 @@ export const TeamRules = component$<{
       holds.value = set && "holds_days" in set ? String(set.holds_days) : "7";
     } else if (id === "keeping.keep_days") {
       days.value = typeof stands === "number" ? String(stands) : "";
+    } else if (id === "title" || id === "is") {
+      words.value = typeof stands === "string" ? stands : "";
     }
   });
 
@@ -245,6 +248,21 @@ export const TeamRules = component$<{
                 choices={WORDS[sentence.id].choices}
                 testid="team-rule-pick"
                 onPick$={(value) => look(value)}
+              />
+            )}
+            {(sentence.id === "title" || sentence.id === "is") && (
+              <Field
+                label={
+                  sentence.id === "title"
+                    ? "The team's name"
+                    : "What the team calls itself (empty for nothing)"
+                }
+                value={words.value}
+                data-testid="team-rule-words"
+                onInput$={(value) => {
+                  words.value = value;
+                  return look(value.trim());
+                }}
               />
             )}
             {sentence.id === "keeping.keep_days" && (

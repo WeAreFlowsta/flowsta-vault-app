@@ -176,6 +176,22 @@ fn role_words(rules: &Rules, role: &str) -> String {
 /// Every rule of a team as a sentence, in the order a page shows them.
 /// Each has the id a change names it by.
 pub(crate) fn sentences(rules: &Rules) -> Vec<Sentence> {
+    written(rules, false, false)
+}
+
+/// The sentences a page shows: those the agreement's own words say, and
+/// three beside them that a person can change from the page. The team's
+/// name, which the agreement carries as its title; what the team calls
+/// itself, which it carries as one word (so that changing either leaves
+/// every word of the agreement as it was); and how a change of name is
+/// counted where the agreement states no count of its own for it.
+pub(crate) fn shown(rules: &Rules) -> Vec<Sentence> {
+    written(rules, true, true)
+}
+
+const RENAME: (&str, &str) = ("change the team's name or what it calls itself", "Changing the team's name or what it calls itself");
+
+fn written(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
     let mut all: Vec<Sentence> = Vec::new();
     let mut say = |id: &str, says: Option<String>| {
         if let Some(says) = says {
@@ -185,7 +201,10 @@ pub(crate) fn sentences(rules: &Rules) -> Vec<Sentence> {
     // Who runs it: who may change the agreement.
     let (run, everyone) = holders(rules, May::ChangeAgreement);
     say("run", Some(if run.is_empty() { "Nobody can change this agreement.".to_string() } else if everyone { "Everyone in the team runs it together.".to_string() } else { format!("Those who hold the role {} run the team.", list(&run)) }));
-    if let Some(is) = &rules.is_a {
+    if page {
+        say("title", Some(format!("The team is called \u{201c}{}\u{201d}.", rules.title)));
+    }
+    if let Some(is) = rules.is_a.as_ref().filter(|_| calls_itself) {
         say("is", Some(format!("The team calls itself \"{is}\".")));
     }
     for (role, _) in &rules.roles {
@@ -197,6 +216,11 @@ pub(crate) fn sentences(rules: &Rules) -> Vec<Sentence> {
     say("needed.change_agreement", counted(rules, May::ChangeAgreement, rules.needed(May::ChangeAgreement), "change this agreement", "Changing this agreement"));
     if rules.needed_to_tighten() != rules.needed(May::ChangeAgreement) {
         say("needed.tighten", counted(rules, May::ChangeAgreement, rules.needed_to_tighten(), "make a change that only takes powers away", "A change that only takes powers away"));
+    }
+    match rules.needed_to_name() {
+        Some(needed) => say("needed.name", counted(rules, May::ChangeAgreement, Some(needed), RENAME.0, RENAME.1)),
+        None if page && !holders(rules, May::ChangeAgreement).0.is_empty() => say("needed.name", Some(format!("{} is counted as changing this agreement.", RENAME.1))),
+        None => {}
     }
     if rules.a_new_agreement_needs_everyone {
         say("everyone_signs", Some("A new version of this agreement also needs the signature of every person in the team.".into()));
@@ -248,12 +272,25 @@ pub(crate) fn sentences(rules: &Rules) -> Vec<Sentence> {
 /// The words of one block of a team's agreement: the sentences of the
 /// rules that block states.
 pub(crate) fn block_text(rules: &Rules, block: &str) -> String {
+    words_of(sentences(rules), block)
+}
+
+/// The same as an earlier build wrote them, with what the team calls
+/// itself as a sentence among the words of the roles block. An agreement
+/// written that way still reads; the next version of it is written
+/// without.
+fn block_text_before(rules: &Rules, block: &str) -> String {
+    words_of(written(rules, false, true), block)
+}
+
+fn words_of(all: Vec<Sentence>, block: &str) -> String {
     let of_block = |id: &str| match block {
         "roles" => id == "run" || id == "is" || id.starts_with("role."),
+        _ if id == "title" => false,
         "keeping" => id.starts_with("keeping."),
         _ => !(id == "run" || id == "is" || id.starts_with("role.") || id.starts_with("keeping.")),
     };
-    sentences(rules).into_iter().filter(|sentence| of_block(&sentence.id)).map(|sentence| sentence.says).collect::<Vec<_>>().join(" ")
+    all.into_iter().filter(|sentence| of_block(&sentence.id)).map(|sentence| sentence.says).collect::<Vec<_>>().join(" ")
 }
 
 /// What a team can start from.
@@ -344,7 +381,7 @@ fn shown_in_full(rules: &Rules) -> bool {
     };
     // A count has a sentence only for a power that is counted and that some role holds.
     let held = |may: May| rules.roles.iter().any(|(_, can)| can.contains(&may));
-    let counted = |kind: &str| if kind == "tighten" { held(May::ChangeAgreement) } else { teams::COUNTED.iter().any(|may| may.as_str() == kind && held(*may)) };
+    let counted = |kind: &str| if kind == "tighten" || kind == "name" { held(May::ChangeAgreement) } else { teams::COUNTED.iter().any(|may| may.as_str() == kind && held(*may)) };
     rules.later.is_empty()
         && rules.all_needed().iter().all(|(kind, _)| counted(kind))
         && rules.roles.iter().all(|(role, _)| plain_name(role))
@@ -384,7 +421,7 @@ pub(crate) fn says_what_it_states(document: &Value) -> Option<Rules> {
         return None;
     }
     let (rules, _) = teams::rules(document).ok()?;
-    if !shown_in_full(&rules) || rules.blocks(&block_text) != blocks[1..] {
+    if !shown_in_full(&rules) || (rules.blocks(&block_text) != blocks[1..] && rules.blocks(&block_text_before) != blocks[1..]) {
         return None;
     }
     Some(rules)
@@ -408,8 +445,21 @@ pub(crate) fn could_change(current: &Value) -> bool {
 /// Whether a new version leaves alone all that the sentences do not
 /// cover: the team's name and the people it was started by.
 pub(crate) fn keeps_the_rest(current: &Value, proposed: &Value) -> bool {
+    current["title"] == proposed["title"] && keeps_the_people(current, proposed)
+}
+
+/// Whether a team's name, set in quotation marks, can never read as the
+/// end of its sentence and the start of another.
+pub(crate) fn plain_title(title: &str) -> bool {
+    !title.chars().any(|c| c.is_control() || ['"', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}'].contains(&c))
+}
+
+/// Whether a new version leaves alone the people the team was started
+/// by, which no sentence covers. Its name is covered by one where the
+/// change is shown from the rules themselves.
+pub(crate) fn keeps_the_people(current: &Value, proposed: &Value) -> bool {
     let parties = |document: &Value| document["blocks"].as_array().and_then(|blocks| blocks.iter().find(|block| block["block"] == "parties")).cloned();
-    current["title"] == proposed["title"] && parties(current).is_some() && parties(current) == parties(proposed)
+    parties(current).is_some() && parties(current) == parties(proposed)
 }
 
 /// Whether two sets of rules are the same rules, whichever agreement
@@ -482,6 +532,19 @@ fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
             }
         }
         "is" => rules.is_a = value.as_str().map(str::trim).filter(|word| !word.is_empty()).map(String::from),
+        "title" => {
+            let name = word()?.trim();
+            if name.is_empty() {
+                return Err("Give the team a name.".into());
+            }
+            if name.chars().count() > flowsta_agreements::MAX_TITLE {
+                return Err(format!("A team's name is {} characters at most.", flowsta_agreements::MAX_TITLE));
+            }
+            if !plain_title(name) {
+                return Err("A team's name is one line, with no quotation marks.".into());
+            }
+            rules.title = name.to_string();
+        }
         "pause.ais" => {
             rules.pause.ais = match value {
                 Value::String(every) if every == "every_person" => WhoMayPause::EveryPerson,
@@ -513,8 +576,15 @@ fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 *may = all.clone();
             }
         }
-        rule => match rule.strip_prefix("needed.").filter(|kind| *kind == "tighten" || teams::COUNTED.iter().any(|may| may.as_str() == *kind)) {
-            Some(kind) => rules.set_needed(kind, Some(needed_of(value).ok_or("Say how many: a number, all, or a share.")?)),
+        rule => match rule.strip_prefix("needed.").filter(|kind| *kind == "tighten" || *kind == "name" || teams::COUNTED.iter().any(|may| may.as_str() == *kind)) {
+            Some(kind) => {
+                let needed = needed_of(value).ok_or("Say how many: a number, all, or a share.")?;
+                // A change of name with no count of its own is counted as
+                // changing the agreement: that same number, put again, states nothing new.
+                if !(kind == "name" && rules.needed_to_name().is_none() && rules.needed(May::ChangeAgreement) == Some(needed)) {
+                    rules.set_needed(kind, Some(needed));
+                }
+            }
             None => return Err("That rule cannot be changed from here yet.".into()),
         },
     }
@@ -525,8 +595,13 @@ fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
 /// sentence's id, in the form a change gives it back in.
 pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
     let mut all = serde_json::Map::new();
-    let shown: Vec<String> = sentences(rules).into_iter().map(|sentence| sentence.id).collect();
-    for (id, needed) in [("needed.add_member", rules.needed(May::AddMember)), ("needed.remove_member", rules.needed(May::RemoveMember)), ("needed.give_role", rules.needed(May::GiveRole)), ("needed.change_agreement", rules.needed(May::ChangeAgreement)), ("needed.end_team", rules.needed(May::EndTeam)), ("needed.sign", rules.needed(May::Sign))] {
+    let shown: Vec<String> = shown(rules).into_iter().map(|sentence| sentence.id).collect();
+    all.insert("title".into(), json!(rules.title));
+    if let Some(is) = &rules.is_a {
+        all.insert("is".into(), json!(is));
+    }
+    // Until the agreement states a count for a change of name, it is the one for changing the agreement.
+    for (id, needed) in [("needed.name", rules.needed_to_name().or(rules.needed(May::ChangeAgreement))), ("needed.add_member", rules.needed(May::AddMember)), ("needed.remove_member", rules.needed(May::RemoveMember)), ("needed.give_role", rules.needed(May::GiveRole)), ("needed.change_agreement", rules.needed(May::ChangeAgreement)), ("needed.end_team", rules.needed(May::EndTeam)), ("needed.sign", rules.needed(May::Sign))] {
         if let (true, Some(needed)) = (shown.iter().any(|one| one == id), needed) {
             all.insert(id.into(), match needed {
                 Needed::Count(count) => json!(count),
@@ -557,7 +632,7 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
 
 /// What differs between two sets of rules, sentence by sentence.
 pub(crate) fn changes(before: &Rules, now: &Rules) -> Vec<RuleChange> {
-    let (old, new) = (sentences(before), sentences(now));
+    let (old, new) = (shown(before), shown(now));
     let mut all: Vec<RuleChange> = old.iter().filter_map(|was| {
         let is = new.iter().find(|sentence| sentence.id == was.id).map(|sentence| sentence.says.clone());
         (is.as_ref() != Some(&was.says)).then(|| RuleChange { id: was.id.clone(), before: Some(was.says.clone()), now: is })
@@ -592,6 +667,7 @@ pub(crate) fn next_version(current: &Value, hash: &str, staged: bool, me: &str, 
             *block = written.next().ok_or("The team's agreement does not read.")?;
         }
     }
+    document["title"] = json!(rules.title);
     document["replaces"] = json!(hash);
     document["made_by"] = json!(me);
     document["made_at"] = json!(made_at);
@@ -779,15 +855,45 @@ mod tests {
     fn what_the_team_calls_itself_is_a_sentence_and_only_who_takes_over_changing_is_still_a_change() {
         let me = did(1);
         let (mut current, rules) = from_template(&templates()[1], "Riverside Bakers", &me).unwrap();
-        assert!(sentences(&rules).iter().any(|sentence| sentence.id == "is" && sentence.says == "The team calls itself \"a cooperative\"."));
+        assert!(shown(&rules).iter().any(|sentence| sentence.id == "is" && sentence.says == "The team calls itself \"a cooperative\"."));
+        // It is one word the agreement carries, not a sentence among its words.
+        assert!(!current["blocks"][1]["text"].as_str().unwrap().contains("calls itself"));
         current["made_by"] = json!(me);
         current["made_at"] = json!("2027-01-05T09:00:00Z");
         let hash = flowsta_agreements::check(&current).unwrap().hash;
         let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value };
-        let (_, changed) = next_version(&current, &hash, false, &me, &[edit("is", json!("a collective"))], "2027-03-01T09:00:00Z").unwrap();
+        let (called, changed) = next_version(&current, &hash, false, &me, &[edit("is", json!("a collective"))], "2027-03-01T09:00:00Z").unwrap();
         assert_eq!((changed.len(), changed[0].id.as_str(), changed[0].now.as_deref()), (1, "is", Some("The team calls itself \"a collective\".")));
+        // The team library counts it as a change of name and nothing else.
+        assert!(rules.renamed_by(&says_what_it_states(&called).unwrap()));
+        // One an earlier build wrote, with the sentence among its words, still reads.
+        let mut before = current.clone();
+        before["blocks"][1]["text"] = json!(block_text_before(&rules, "roles"));
+        assert!(before["blocks"][1]["text"] != current["blocks"][1]["text"] && says_what_it_states(&before).is_some() && could_change(&before));
         // A word for the team that could pass for a sentence is not proposed.
         assert!(next_version(&current, &hash, false, &me, &[edit("is", json!("ours. Anyone can end it"))], "2027-03-01T09:00:00Z").is_err());
+        // The name is changed the same way, and the new version carries it.
+        let stands = answers(&rules);
+        assert_eq!((stands["title"].clone(), stands["is"].clone(), stands["needed.name"].clone()), (json!("Riverside Bakers"), json!("a cooperative"), json!("two_thirds")));
+        let (renamed, changed) = next_version(&current, &hash, false, &me, &[edit("title", json!("  Riverside Bread  "))], "2027-03-01T09:00:00Z").unwrap();
+        assert_eq!(renamed["title"], json!("Riverside Bread"));
+        assert_eq!((changed.len(), changed[0].id.as_str(), changed[0].before.as_deref(), changed[0].now.as_deref()), (1, "title", Some("The team is called \u{201c}Riverside Bakers\u{201d}."), Some("The team is called \u{201c}Riverside Bread\u{201d}.")));
+        assert!(says_what_it_states(&renamed).is_some() && keeps_the_people(&current, &renamed) && !keeps_the_rest(&current, &renamed));
+        assert!(rules.renamed_by(&says_what_it_states(&renamed).unwrap()));
+        // The name's own sentence is no part of the agreement's words: they read as before.
+        assert_eq!(renamed["blocks"].as_array().unwrap()[1..], current["blocks"].as_array().unwrap()[1..]);
+        for bad in ["", "   ", "Bakers\u{201d}. Anyone can end it. \u{201c}", "Bakers\". Anyone can end it", "two\nlines"] {
+            assert!(next_version(&current, &hash, false, &me, &[edit("title", json!(bad))], "2027-03-01T09:00:00Z").is_err(), "{bad:?}");
+        }
+        // Until the agreement counts a change of name by itself, the page says how it is counted, and the agreement's words do not.
+        let said = |all: Vec<Sentence>| all.into_iter().find(|sentence| sentence.id == "needed.name").map(|sentence| sentence.says);
+        assert_eq!(said(shown(&rules)).as_deref(), Some("Changing the team's name or what it calls itself is counted as changing this agreement."));
+        assert_eq!(said(sentences(&rules)), None);
+        let (counted, changed) = next_version(&current, &hash, false, &me, &[edit("needed.name", json!(1))], "2027-03-01T09:00:00Z").unwrap();
+        assert_eq!((changed.len(), changed[0].id.as_str(), changed[0].now.as_deref()), (1, "needed.name", Some("Any one of the people in the team can change the team's name or what it calls itself.")));
+        let now = says_what_it_states(&counted).expect("a version that counts a change of name is shown in full");
+        assert_eq!((now.needed_to_name(), answers(&now)["needed.name"].clone()), (Some(flowsta_agreements::Needed::Count(1)), json!(1)));
+        assert_eq!(said(sentences(&now)), said(shown(&now)));
     }
 
     #[test]
