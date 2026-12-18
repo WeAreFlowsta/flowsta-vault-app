@@ -2155,7 +2155,7 @@ export default component$(() => {
           }
           from={
             relayFromLink.value
-              ? "A browser on this computer is waiting"
+              ? "A browser on this device is waiting"
               : "A sign-in is waiting for your approval"
           }
         >

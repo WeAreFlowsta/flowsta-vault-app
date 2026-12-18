@@ -415,7 +415,7 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
             changed |= collected.changed;
             if collected.keeps > 0 {
                 use tauri_plugin_notification::NotificationExt;
-                if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Someone asks this computer to keep copies for a team.").show() {
+                if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Someone asks this device to keep copies for a team.").show() {
                     log::info!("[mail] an ask to keep copies arrived (notification not shown: {})", e);
                 }
             }

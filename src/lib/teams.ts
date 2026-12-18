@@ -361,7 +361,7 @@ export function keeperLine(addedBy: string | null, me: string, known: KnownPerso
 export function keptLine(kept: Kept, me: string, known: KnownPerson[]): string {
   const who = nameOf(kept.by, me, known);
   if (!kept.agreed) {
-    return `${who} asks this computer to keep copies for a team. It would store that team's work and pass it on to the team's members. It is never given the team's key, so nothing of it can be read here.`;
+    return `${who} asks this device to keep copies for a team. It would store that team's work and pass it on to the team's members. It is never given the team's key, so nothing of it can be read here.`;
   }
   const records = kept.records === 1 ? "1 record" : `${kept.records} records`;
   return `Keeping copies for a team, asked by ${who}: ${records}. None of it can be read here.`;

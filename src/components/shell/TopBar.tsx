@@ -49,7 +49,7 @@ export const TopBar = component$<TopBarProps>(
             disabled={updateStage.value !== null && updateStage.value !== "failed"}
             title={
               updateReady.value.asks_password
-                ? `Installs Flowsta Vault ${updateReady.value.version}, then closes and opens the Vault again. Your computer asks for your password first.`
+                ? `Installs Flowsta Vault ${updateReady.value.version}, then closes and opens the Vault again. Your device asks for your password first.`
                 : `Installs Flowsta Vault ${updateReady.value.version}, then closes and opens the Vault again.`
             }
             class="v-focus flex min-h-11 items-center gap-2 rounded-full border border-transparent bg-accent px-[18px] text-[15px] font-bold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-80"

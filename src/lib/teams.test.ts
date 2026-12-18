@@ -415,7 +415,7 @@ test("a computer that keeps copies says what it does and who added it", () => {
 
 test("the computer asked to keep copies reads who asks, then what it keeps", () => {
   const ask = { team: "t", by: SAM, asked_at: 1, agreed: false, homes: 1, records: 0 };
-  assert.match(keptLine(ask, ME, known), /^@sam asks this computer to keep copies for a team\./);
+  assert.match(keptLine(ask, ME, known), /^@sam asks this device to keep copies for a team\./);
   assert.match(keptLine(ask, ME, known), /never given the team's key/);
   assert.equal(
     keptLine({ ...ask, agreed: true, records: 1 }, ME, known),

@@ -5,9 +5,7 @@
 import { byId, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
-// The team's page offers "Add a computer that keeps copies": whether that word stays is an open
-// wording question, so it is left out here and every other finding still fails the run.
-const note = async (where: string) => { problems.push(...(await copyProblems(where)).filter((problem) => !problem.includes('says "computer"'))); };
+const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
 const TITLE = `Garden shed ${Date.now()}`;
 
 /** Unlocked on an identity, whether this spec runs after the others or alone on a fresh Vault. */

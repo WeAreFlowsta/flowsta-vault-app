@@ -84,7 +84,7 @@ export const MessageStack = component$<MessageStackProps>(
               {updateStage.value === "password" ? (
                 <>
                   <p class={TITLE}>Installing Flowsta Vault {updateReady.value.version}</p>
-                  <p class={LINE}>Your computer asks for your password to install it. Then the Vault closes and opens again.</p>
+                  <p class={LINE}>Your device asks for your password to install it. Then the Vault closes and opens again.</p>
                 </>
               ) : updateStage.value === "installing" ? (
                 <>

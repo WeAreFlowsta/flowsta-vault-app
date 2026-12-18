@@ -216,12 +216,12 @@ pub(crate) async fn take(state: &Arc<AppState>, me: &str, mail: &Value) -> Resul
 /// on every device of this identity.
 pub(crate) async fn answer(state: &Arc<AppState>, team: &str, by: &str, yes: bool) -> Result<(), String> {
     let all = kept_all(state).await?;
-    let Some((kept, action_hash)) = all.iter().find(|(kept, _)| kept.team == team && kept.by == by) else { return Err("Nobody asked this computer to keep those copies.".into()) };
+    let Some((kept, action_hash)) = all.iter().find(|(kept, _)| kept.team == team && kept.by == by) else { return Err("Nobody asked this device to keep those copies.".into()) };
     if !yes {
         return crate::sealed::sealed_delete_inner(state, action_hash).await.map(|_| ());
     }
     if !kept.agreed && all.iter().filter(|(kept, _)| kept.agreed).count() >= MAX_KEPT {
-        return Err(format!("This computer keeps copies for {MAX_KEPT} teams, which is the most it keeps. Stop one first."));
+        return Err(format!("This device keeps copies for {MAX_KEPT} teams, which is the most it keeps. Stop one first."));
     }
     keep(state, &Kept { agreed: true, ..kept.clone() }, &all).await
 }
@@ -370,7 +370,7 @@ pub(crate) async fn send_again(state: &Arc<AppState>, team: &str, who: &str) -> 
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let (_, mut held, _, _, record) = crate::team_home::open_team(state, team).await?;
     if !looked_after(&record, &me).iter().any(|keeper| keeper == who) {
-        return Err("Whoever added that computer to the team sends it the team's home.".into());
+        return Err("Whoever added that device to the team sends it the team's home.".into());
     }
     held.handed.retain(|handed| handed.to != who);
     crate::team_home::keep_held(state, &held).await

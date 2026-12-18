@@ -49,7 +49,7 @@ export const TeamKeepers = component$<{
         },
       );
       if (found?.is_me)
-        throw "That is you. Your own computers already keep this team's work.";
+        throw "That is you. Your own devices already keep this team's work.";
       if (!found && !pasted)
         throw `Nobody has the username ${who.replace(/^@/, "")}.`;
       await invoke("team_add_keeper", { team, who: found?.did ?? who });
@@ -57,7 +57,7 @@ export const TeamKeepers = component$<{
       adding.value = false;
       typed.value = "";
       await onChanged$(
-        "Computer added",
+        "Device added",
         "It keeps copies once its own Vault says yes.",
       );
     } catch (e) {
@@ -130,7 +130,7 @@ export const TeamKeepers = component$<{
       {adding.value ? (
         <div class="flex flex-col gap-3.5" data-testid="team-keeper-add">
           <span class="text-[13px] text-fg-2">
-            A computer that is always on can keep this team's work, so members
+            A device that is always on can keep this team's work, so members
             find it when the others are offline. It is never given the team's
             key, so it reads none of it.
           </span>
@@ -138,7 +138,7 @@ export const TeamKeepers = component$<{
             label="The Flowsta username or DID its Vault runs as"
             value={typed.value}
             placeholder="@username"
-            mine="That is you. Your own computers already keep this team's work."
+            mine="That is you. Your own devices already keep this team's work."
             onInput$={(v) => (typed.value = v)}
             data-testid="team-keeper-who"
           />
@@ -157,7 +157,7 @@ export const TeamKeepers = component$<{
               data-testid="team-keeper-send"
               onClick$={add}
             >
-              {busy.value ? "Adding…" : "Add the computer"}
+              {busy.value ? "Adding…" : "Add the device"}
             </Button>
           </div>
         </div>
@@ -169,7 +169,7 @@ export const TeamKeepers = component$<{
               data-testid="team-keeper-open"
               onClick$={() => (adding.value = true)}
             >
-              Add a computer that keeps copies
+              Add a device that keeps copies
             </Button>
           </div>
         )
@@ -215,7 +215,7 @@ export const KeptHere = component$<{ me: string; known: KnownPerson[] }>(
       <div data-testid="kept-here-wrap" window:onFocus$={load}>
         {kept.value.length > 0 && (
           <Card data-testid="kept-here">
-            <SectionLabel>This computer keeps copies</SectionLabel>
+            <SectionLabel>This device keeps copies</SectionLabel>
             {failed.value && (
               <Alert tone="warn" title="Not done">
                 {failed.value}
