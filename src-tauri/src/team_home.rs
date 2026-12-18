@@ -1231,6 +1231,10 @@ pub(crate) struct InviteOut {
     pub is_a: Option<String>,
     /// What the agreement says changes later, and where each stands.
     pub later: Vec<LaterOut>,
+    /// Where the team's agreement says someone new is shown to the team
+    /// before they join, and there is more than one person to show it to:
+    /// for how many days.
+    pub shown_days: Option<u32>,
 }
 
 pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>, String> {
@@ -1257,6 +1261,10 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
                 works: read.as_ref().ok().map(|(_, team)| works(team, &me)),
                 is_a: read.as_ref().ok().and_then(|(_, team)| team.rules.is_a.clone()),
                 later: read.as_ref().map(|(_, team)| later_out(team, &me)).unwrap_or_default(),
+                shown_days: read.as_ref().ok().and_then(|(_, team)| match team.rules.objection {
+                    teams::Objection::Holds { notice_days, .. } | teams::Objection::Stops { notice_days } if team.members.iter().filter(|member| member.kind == teams::Kind::Person).count() > 1 => Some(notice_days),
+                    _ => None,
+                }),
                 problem: read.err(),
             }
         })

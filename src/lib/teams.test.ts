@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   shownLine,
+  joinsWhen,
+  joiningLine,
   teamAccessWords,
   secretSetWords,
   keeperLine,
@@ -514,4 +516,12 @@ test("a change shown to the team first says where it stands", () => {
   assert.equal(shownLine({ ...shown, days: 7, from: at }, ["Dana"]), `Dana objected. Shown to the team. It can be made from ${day}, or at once if every person in the team signs.`);
   assert.equal(shownLine({ ...shown, state: "stopped" }, ["You", "Dana"]), "You and Dana objected. The team's agreement says it is not made while someone objects.");
   assert.match(shownLine({ ...shown, state: "not_shown" }, []), /starts by itself/);
+});
+
+test("an invited person reads when they would join", () => {
+  assert.equal(joinsWhen({ shown_days: null }), "");
+  assert.equal(joinsWhen({ shown_days: 2 }), "This team shows a new member to everyone in it for 2 days before they join. It is sooner if everyone in the team signs.");
+  assert.match(joinsWhen({ shown_days: 1 }), /for 1 day before/);
+  assert.match(joiningLine({ shown_days: null }), /^You accepted\. The team shows up here/);
+  assert.match(joiningLine({ shown_days: 2 }), /^You accepted\. This team shows a new member/);
 });

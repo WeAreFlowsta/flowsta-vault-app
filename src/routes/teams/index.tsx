@@ -52,6 +52,8 @@ import {
   endingSentences,
   appNewsLine,
   shownLine,
+  joinsWhen,
+  joiningLine,
   type Ai,
   type Change,
   type AppNews,
@@ -385,10 +387,7 @@ export default component$(() => {
         proposal,
       });
       return accept
-        ? {
-            title: "You accepted",
-            line: "The team shows up here once the person who invited you is next online.",
-          }
+        ? { title: "You accepted", line: "" }
         : { title: "You declined", line: "" };
     }),
   );
@@ -396,6 +395,13 @@ export default component$(() => {
   const team = teams.value.find((t) => t.team === open.value) ?? null;
   const waitingInvites = invites.value.filter(
     (invite) => invite.state === "waiting" && !invite.problem,
+  );
+  // Accepted, and the team is not here yet: the person is told what it waits for.
+  const joining = invites.value.filter(
+    (invite) =>
+      invite.state === "accepted" &&
+      !invite.problem &&
+      !teams.value.some((t) => t.team === invite.team),
   );
 
   if (team) {
@@ -1448,6 +1454,26 @@ export default component$(() => {
         </Alert>
       )}
 
+      {joining.length > 0 && (
+        <Card data-testid="teams-joining">
+          <SectionLabel>Joining</SectionLabel>
+          <div class="flex flex-col gap-2.5">
+            {joining.map((invite) => (
+              <Inset key={invite.proposal}>
+                <div class="flex flex-col gap-0.5">
+                  <span class="truncate text-[15px] font-bold text-fg">
+                    {invite.title || "A team"}
+                  </span>
+                  <span class="text-[13px] text-fg-2">
+                    {joiningLine(invite)}
+                  </span>
+                </div>
+              </Inset>
+            ))}
+          </div>
+        </Card>
+      )}
+
       {waitingInvites.length > 0 && (
         <Card data-testid="teams-invites">
           <SectionLabel>Invites</SectionLabel>
@@ -1492,6 +1518,14 @@ export default component$(() => {
                         </Button>
                       </div>
                     </div>
+                    {joinsWhen(invite) && (
+                      <span
+                        class="text-[13px] text-fg-2"
+                        data-testid="team-invite-shown"
+                      >
+                        {joinsWhen(invite)}
+                      </span>
+                    )}
                     {invite.keeping && (
                       <details data-testid="team-invite-terms">
                         <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">

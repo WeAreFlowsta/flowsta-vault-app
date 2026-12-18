@@ -359,6 +359,19 @@ export interface TeamInvite {
   works: Works | null;
   is_a: string | null;
   later: Later[];
+  /** Where someone new is shown to the team before they join: for how many days. */
+  shown_days: number | null;
+}
+
+/** What an invited person reads about when they would join. Nothing where they join as soon as they accept. */
+export function joinsWhen(invite: Pick<TeamInvite, "shown_days">): string {
+  if (invite.shown_days === null) return "";
+  return `This team shows a new member to everyone in it for ${invite.shown_days} ${invite.shown_days === 1 ? "day" : "days"} before they join. It is sooner if everyone in the team signs.`;
+}
+
+/** What a person who accepted an invite reads while they are not in the team yet. */
+export function joiningLine(invite: Pick<TeamInvite, "shown_days">): string {
+  return invite.shown_days === null ? "You accepted. The team shows up here once the person who invited you is next online." : `You accepted. ${joinsWhen(invite)}`;
 }
 
 /** A person as the page names them: "You", their username, or their identity in short. */
