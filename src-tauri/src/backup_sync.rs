@@ -697,6 +697,10 @@ pub async fn locked_round(state: &Arc<crate::commands::AppState>, fetch_all: boo
         (kept.base.clone().ok_or("no identity key kept")?, crate::key_derivation::public_key_of_seed(&kept.seed))
     };
     let root = state.identity_root();
+    // The same while locked: nothing is dropped while a carry is owed.
+    if crate::own_key::carry_path(&root).exists() {
+        return Ok(RoundOutcome::default());
+    }
     if removed_while_locked(&root) {
         return Err("this device was removed from the identity".into());
     }
@@ -796,6 +800,12 @@ async fn say_here(reach: &[ReachRecord], root: &Path, me: &str, lane: &Arc<crate
 static QUIET_SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
 
 pub async fn round(state: &Arc<crate::commands::AppState>, fetch_all: bool) -> Result<RoundOutcome, String> {
+    // An install just given a key of its own first gets its records back:
+    // with only part of another device's list of backups written, the
+    // copies the rest names would read as no longer wanted and be dropped.
+    if crate::own_key::teams_wait(state) {
+        return Ok(RoundOutcome::default());
+    }
     let records = crate::sealed::sealed_list_inner(state).await?;
     let me = crate::paths::install_id(&state.data_dir).ok_or("no install id")?;
     let root = state.identity_root();
