@@ -5823,8 +5823,11 @@ async fn dev_devices_handler(
             Json(IpcError { error: "not_found".into(), description: None }),
         ));
     }
-    // A run that drives this Vault is a person at work in it.
-    crate::commands::person_acted();
+    // A run that drives this Vault is a person at work in it (reading
+    // its status is not).
+    if body.get("op").and_then(|v| v.as_str()) != Some("status") {
+        crate::commands::person_acted();
+    }
     let app = &state.app_state;
     let api_url = option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com").to_string();
     let text = |key: &str| body.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -6379,6 +6382,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
     use serde_json::json;
     use tauri::Manager;
     dev_only()?;
+    crate::commands::person_acted();
     let text = |key: &str| body.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
     let maybe = |key: &str| body.get(key).and_then(|v| v.as_str()).map(str::to_string);
     let app = state.app_state.clone();

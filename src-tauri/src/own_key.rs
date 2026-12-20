@@ -78,6 +78,9 @@ struct Carry {
     /// The private records and the homes are back: the teams go on.
     #[serde(default)]
     private_in: bool,
+    /// The Vault moved by itself: no word is left for another install.
+    #[serde(default)]
+    quietly: bool,
 }
 
 /// Whether the team round waits: a carry is owed and what the teams read
@@ -88,7 +91,8 @@ pub(crate) fn teams_wait(state: &Arc<AppState>) -> bool {
     if !carry_path(&root).exists() {
         return false;
     }
-    let Some(data_key) = state.vault_config.lock().unwrap().as_ref().and_then(|c| c.data_key.as_deref().and_then(|k| <[u8; 32]>::try_from(k).ok())) else { return false };
+    // A carry whose key was never saved changed nothing and holds nothing back.
+    let Some(data_key) = state.vault_config.lock().unwrap().as_ref().filter(|c| c.has_own_conductor_key()).and_then(|c| c.data_key.as_deref().and_then(|k| <[u8; 32]>::try_from(k).ok())) else { return false };
     matches!(load_carry(&root, &data_key), Some(Ok(carry)) if !carry.private_in)
 }
 
@@ -292,6 +296,128 @@ pub async fn give_this_computer_its_own_key(
 }
 
 pub(crate) async fn give_own_key_inner(api_url: &str, mnemonic: Option<String>, app_handle: &tauri::AppHandle, state: &Arc<AppState>) -> Result<usize, String> {
+    give_own_key(api_url, mnemonic, app_handle, state, false).await
+}
+
+/// How long a Vault has been open before it moves by itself, and how long
+/// it waits after a try that did not go through.
+const QUIETLY_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const QUIETLY_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+fn quietly_after() -> std::time::Duration {
+    #[cfg(debug_assertions)]
+    if let Some(secs) = std::env::var("VAULT_TEST_QUIET_MOVE_AFTER_SECS").ok().and_then(|v| v.parse().ok()) {
+        return std::time::Duration::from_secs(secs);
+    }
+    QUIETLY_AFTER
+}
+
+/// What decides whether an install is given its own key by itself now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct QuietFacts {
+    /// Device-hosted and still running as the identity's key.
+    pub runs_as_identity: bool,
+    /// A try found that the account would ask for the recovery phrase.
+    pub not_quietly: bool,
+    /// The move to 0.7 has settled.
+    pub settled: bool,
+    /// Nobody is waiting on the Vault.
+    pub quiet: bool,
+    pub open_for: std::time::Duration,
+    pub since_last_try: Option<std::time::Duration>,
+    /// A test run keeps this install as it is.
+    pub held_for_tests: bool,
+}
+
+pub(crate) fn quietly_due(f: &QuietFacts, after: std::time::Duration, again_after: std::time::Duration) -> bool {
+    f.runs_as_identity && !f.not_quietly && !f.held_for_tests && f.settled && f.quiet && f.open_for >= after && f.since_last_try.is_none_or(|ago| ago >= again_after)
+}
+
+/// Every device has a key of its own: an install that still runs as its
+/// identity's key is given one at a quiet moment, without a word to the
+/// person. Nothing is asked: an install whose account would want the
+/// recovery phrase for it stays as it is. True when it moved.
+pub(crate) async fn quietly_if_due(state: &Arc<AppState>, app_handle: &tauri::AppHandle) -> bool {
+    // Since when this identity has been seen open here, and its last try:
+    // another identity unlocked later starts its own wait.
+    static SEEN: std::sync::Mutex<Option<(PathBuf, std::time::Instant, Option<std::time::Instant>)>> = std::sync::Mutex::new(None);
+    let root = state.identity_root();
+    let (opened, last_try) = {
+        let mut seen = SEEN.lock().unwrap();
+        if seen.as_ref().is_none_or(|(of, _, _)| *of != root) {
+            *seen = Some((root.clone(), std::time::Instant::now(), None));
+        }
+        seen.as_ref().map(|(_, opened, last)| (*opened, *last)).unwrap()
+    };
+    let facts = QuietFacts {
+        runs_as_identity: state.vault_config.lock().unwrap().as_ref().is_some_and(|c| !c.has_own_conductor_key() && c.hosting_model.as_deref() == Some("device-hosted")),
+        not_quietly: root.join(crate::paths::OWN_KEY_NOT_QUIETLY).exists(),
+        settled: crate::move_07::settled(&root),
+        quiet: crate::commands::vault_quiet(state) && !window_in_use(app_handle),
+        open_for: opened.elapsed(),
+        since_last_try: last_try.map(|at| at.elapsed()),
+        held_for_tests: crate::commands::test_installs_stay_on_the_identity_key(),
+    };
+    if !quietly_due(&facts, quietly_after(), QUIETLY_AGAIN_AFTER) {
+        return false;
+    }
+    if let Some((_, _, last)) = SEEN.lock().unwrap().as_mut() {
+        *last = Some(std::time::Instant::now());
+    }
+    let api_url = option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com");
+    match give_own_key(api_url, None, app_handle, state, true).await {
+        Ok(carried) => {
+            log::info!("[own key] this install was given a key of its own by itself; {} record(s) carried", carried);
+            true
+        }
+        Err(e) if e == HAS_SIGNATURES => {
+            log::info!("[own key] this install holds signatures made as the identity: it stays as it is for now");
+            false
+        }
+        Err(e) if e == "needs_phrase" => {
+            log::info!("[own key] the account would ask for the recovery phrase: this install stays as it is");
+            let _ = std::fs::write(root.join(crate::paths::OWN_KEY_NOT_QUIETLY), b"");
+            false
+        }
+        Err(e) => {
+            log::info!("[own key] not given a key of its own this time ({}); tried again later", e.chars().take(160).collect::<String>());
+            false
+        }
+    }
+}
+
+/// The person has the Vault's window in front of them: the minute after a
+/// move, while the records are written back, is not for their eyes. (A
+/// test run that shortens the wait has no person at its windows.)
+fn window_in_use(app_handle: &tauri::AppHandle) -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("VAULT_TEST_QUIET_MOVE_AFTER_SECS").is_some() {
+        return false;
+    }
+    use tauri::Manager;
+    app_handle.webview_windows().values().any(|window| window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false))
+}
+
+/// A move by itself is not made for an install that holds signatures made
+/// as the identity: carrying them signs each again with the device's key
+/// on the public signing network, and nothing shows that key before the
+/// person's own next signature does.
+const HAS_SIGNATURES: &str = "has_signatures";
+
+/// The identity this move began for is still the one unlocked, and still
+/// runs as its identity's key.
+fn still_the_same(state: &Arc<AppState>, root: &Path, agent_pub_key: &str) -> Result<(), String> {
+    let config = state.vault_config.lock().unwrap();
+    let cfg = config.as_ref().ok_or("vault_locked")?;
+    if state.identity_root() != root || cfg.agent_pub_key != agent_pub_key || cfg.has_own_conductor_key() {
+        return Err("vault_locked".into());
+    }
+    Ok(())
+}
+
+/// `quietly`: by itself, with nothing said and nothing assumed about
+/// another install.
+async fn give_own_key(api_url: &str, mnemonic: Option<String>, app_handle: &tauri::AppHandle, state: &Arc<AppState>, quietly: bool) -> Result<usize, String> {
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("already_running".into());
     }
@@ -333,16 +459,31 @@ pub(crate) async fn give_own_key_inner(api_url: &str, mnemonic: Option<String>, 
     //    the line and its cells, where it used to answer "still starting,
     //    try again in a minute" (seen in the gate of 11-20).
     let not_ready = |e: String| format!("not_ready: {}", e.chars().take(160).collect::<String>());
-    let (records, signing, homes) = until_ok(LINE_WAIT, LINE_WAIT_PAUSE, || async {
+    let held_now = || async {
+        // Another identity unlocked meanwhile is never read for this one.
+        still_the_same(state, &root, &agent_pub_key)?;
         let records = crate::sealed::sealed_export_records(state).await?;
         let mut signing = crate::signing_v16::chain_of(state, &crate::signing_07::signing_app_id(crate::hc::Line::V07), "1.5").await?;
         signing.extend(crate::signing_v16::chain_of(state, &crate::signing_v16::app_id(), "1.6").await?);
         signing.extend(crate::signing_v16::chain_of(state, &crate::signing_v17::app_id(), "1.7").await?);
         let homes = crate::team_home::carry_out(state).await?;
+        still_the_same(state, &root, &agent_pub_key)?;
         Ok::<_, String>((records, signing, homes))
-    })
-    .await
-    .map_err(not_ready)?;
+    };
+    let (records, signing, homes) = {
+        let within = std::time::Instant::now();
+        loop {
+            match held_now().await {
+                Ok(held) => break held,
+                Err(e) if e == "vault_locked" => return Err(e),
+                Err(e) if within.elapsed() >= LINE_WAIT => return Err(not_ready(e)),
+                Err(_) => tokio::time::sleep(LINE_WAIT_PAUSE).await,
+            }
+        }
+    };
+    if quietly && !signing.is_empty() {
+        return Err(HAS_SIGNATURES.into());
+    }
 
     // 2. The account learns the new key first: refused or unreachable,
     //    nothing here has changed.
@@ -354,23 +495,51 @@ pub(crate) async fn give_own_key_inner(api_url: &str, mnemonic: Option<String>, 
 
     // 3. The records, where a Vault closed from here on finds them.
     let carried = records.len() + signing.len();
-    save_carry(&root, &Carry { v: 1, at_ms: crate::ipc_server::unix_now() as u64 * 1000, set_aside: false, records, signing, homes, private_in: false }, &data_key)?;
+    still_the_same(state, &root, &agent_pub_key)?;
+    save_carry(&root, &Carry { v: 1, at_ms: crate::ipc_server::unix_now() as u64 * 1000, set_aside: false, records, signing, homes, private_in: false, quietly }, &data_key)?;
 
     // 4. Stop both lines (the watchdog waits behind the same lock), keep
     //    the new key, set the old conductors aside.
     let changed: Result<(), String> = async {
         let _restart = state.conductor_restart_lock.lock().await;
-        let status = crate::conductor::ConductorStatus::Starting { message: "Setting this device up to sync...".into() };
-        *state.conductor_status.lock().unwrap() = status.clone();
-        let _ = tauri::Emitter::emit(app_handle, "conductor-status", status);
+        if !quietly {
+            let status = crate::conductor::ConductorStatus::Starting { message: "Setting this device up to sync...".into() };
+            *state.conductor_status.lock().unwrap() = status.clone();
+            let _ = tauri::Emitter::emit(app_handle, "conductor-status", status);
+        }
+        // What was written since the first read (the account was asked in
+        // between) goes too: read again, with nothing else restarting the
+        // lines. A read that fails here leaves the first one standing.
+        let unchanged = |e: String| {
+            let _ = std::fs::remove_file(carry_path(&root));
+            e
+        };
+        still_the_same(state, &root, &agent_pub_key).map_err(unchanged)?;
+        if quietly && !crate::commands::vault_quiet(state) {
+            return Err(unchanged("someone is at work".into()));
+        }
+        if let Ok((records, signing, homes)) = held_now().await {
+            if quietly && !signing.is_empty() {
+                return Err(unchanged(HAS_SIGNATURES.into()));
+            }
+            save_carry(&root, &Carry { v: 1, at_ms: crate::ipc_server::unix_now() as u64 * 1000, set_aside: false, records, signing, homes, private_in: false, quietly }, &data_key).map_err(unchanged)?;
+        }
+        still_the_same(state, &root, &agent_pub_key).map_err(unchanged)?;
         tokio::task::spawn_blocking(crate::conductor::stop_lines_and_starts).await.map_err(|e| e.to_string())?;
         {
             let mut config = state.vault_config.lock().unwrap();
             let cfg = config.as_mut().ok_or("vault_locked")?;
+            if cfg.agent_pub_key != agent_pub_key || cfg.has_own_conductor_key() {
+                let _ = std::fs::remove_file(carry_path(&root));
+                return Err("vault_locked".into());
+            }
             cfg.conductor_seed = Some(new_seed.to_vec());
             cfg.joined_existing = true;
-            // The other install running this key is why this step exists.
-            cfg.has_other_device = Some(true);
+            // The other install running this key is why the person was
+            // asked; a move the Vault makes by itself knows of none.
+            if !quietly {
+                cfg.has_other_device = Some(true);
+            }
         }
         // This install already holds the identity's records: it is not a
         // device being set up, and must not read as one to itself or the others.
@@ -402,7 +571,9 @@ pub(crate) async fn give_own_key_inner(api_url: &str, mnemonic: Option<String>, 
     changed?;
     started?;
     log::info!("[own key] this install runs as a key of its own now");
-    state.activity.record("device_own_key", "This device was set up to sync with your other devices", None, None, None);
+    if !quietly {
+        state.activity.record("device_own_key", "This device was set up to sync with your other devices", None, None, None);
+    }
     // The round after a start writes the records back (`carry_in_if_owed`).
     Ok(carried)
 }
@@ -505,13 +676,21 @@ pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>, resources: &Path) {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
+    let mut homes_owed = 0usize;
     let done = async {
         let private = carry_in(state, &carry.records).await?;
-        // The teams' homes, joined under the new key, hold what they held.
-        let (written, already) = crate::team_home::carry_in(state, resources, &carry.homes).await?;
-        if !carry.homes.is_empty() {
-            log::info!("[own key] team homes: {} joined again, {} record(s) written back, {} already there", carry.homes.len(), written, already);
+        // Only into the cells of the identity it was read from.
+        if state.identity_root() != root {
+            return Err("another identity is open".into());
         }
+        // The teams' homes, joined under the new key, hold what they held.
+        // A home that does not take its records now is tried again each
+        // round and holds no other team back.
+        let (written, already, not_yet) = crate::team_home::carry_in(state, resources, &carry.homes).await;
+        if !carry.homes.is_empty() {
+            log::info!("[own key] team homes: {} to join again, {} record(s) written back, {} already there, {} home(s) for the next round", carry.homes.len(), written, already, not_yet);
+        }
+        homes_owed = not_yet;
         if !carry.private_in {
             carry.private_in = true;
             save_carry(&root, &carry, &data_key)?;
@@ -527,13 +706,18 @@ pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>, resources: &Path) {
                 "[own key] private records: {} carried in, {} already here as new or newer; signing records: {} carried as copies, {} signed again by this device, {} already here, {} for the next round, {} failed, {} kept that this device may not write",
                 stored, skipped, signing.carried, signing.signed_again, signing.already, signing.waiting, signing.failed, signing.unplaceable
             );
-            // The other install learns of it from the first private records that cross.
-            if let Err(e) = leave_word(state).await {
-                log::info!("[own key] word for the other install not left yet: {}", e.chars().take(160).collect::<String>());
-                return;
+            // The other install learns of it from the first private records
+            // that cross. A move the Vault made by itself leaves no word:
+            // the other install makes its own, and is asked nothing.
+            if !carry.quietly {
+                if let Err(e) = leave_word(state).await {
+                    log::info!("[own key] word for the other install not left yet: {}", e.chars().take(160).collect::<String>());
+                    return;
+                }
             }
-            // The file (and the folders set aside) stay while a signing record is still owed.
-            if !signing.settled() {
+            // The file (and the folders set aside) stay while a signing
+            // record or a home's records are still owed.
+            if !signing.settled() || homes_owed > 0 {
                 return;
             }
             // Only for the identity it was read for.
@@ -588,6 +772,22 @@ async fn carry_in(state: &Arc<AppState>, records: &[serde_json::Value]) -> Resul
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_install_moves_by_itself_only_when_nothing_would_be_asked_and_nobody_waits() {
+        let secs = std::time::Duration::from_secs;
+        let due = QuietFacts { runs_as_identity: true, not_quietly: false, settled: true, quiet: true, open_for: secs(600), since_last_try: None, held_for_tests: false };
+        let is = |f: QuietFacts| quietly_due(&f, secs(300), secs(3600));
+        assert!(is(due));
+        assert!(!is(QuietFacts { runs_as_identity: false, ..due }), "already its own key, or not device-hosted");
+        assert!(!is(QuietFacts { not_quietly: true, ..due }), "the account would ask for the phrase");
+        assert!(!is(QuietFacts { settled: false, ..due }), "the move to 0.7 first");
+        assert!(!is(QuietFacts { quiet: false, ..due }), "someone is at work");
+        assert!(!is(QuietFacts { open_for: secs(60), ..due }), "just opened");
+        assert!(!is(QuietFacts { since_last_try: Some(secs(600)), ..due }), "tried ten minutes ago");
+        assert!(is(QuietFacts { since_last_try: Some(secs(2 * 3600)), ..due }));
+        assert!(!is(QuietFacts { held_for_tests: true, ..due }));
+    }
+
     #[tokio::test]
     async fn a_step_that_fails_at_first_is_tried_again_until_it_answers() {
         let tries = std::sync::atomic::AtomicUsize::new(0);
@@ -616,7 +816,7 @@ mod tests {
     fn the_carry_opens_only_with_the_identitys_data_key() {
         let root = temp("carry");
         assert!(load_carry(&root, &[1u8; 32]).is_none(), "no file, no carry");
-        let carry = Carry { v: 1, at_ms: 7, set_aside: false, records: vec![serde_json::json!({ "entry_type": "user_profile", "created_at": 1, "body": { "name": "A" } })], signing: vec![crate::signing_v16::ChainRecord { cell: "1.6".into(), hash: vec![1; 39], kind: 0, timestamp: 5, author: vec![2; 39], action: vec![3; 80], signature: vec![4; 64], entry: vec![0x80] }], homes: vec![crate::team_home::HomeCarried { app_id: "team_home_ab_g1".into(), seed: "s".into(), records: vec![(vec![1, 2], vec![3; 24])] }], private_in: false };
+        let carry = Carry { v: 1, at_ms: 7, set_aside: false, records: vec![serde_json::json!({ "entry_type": "user_profile", "created_at": 1, "body": { "name": "A" } })], signing: vec![crate::signing_v16::ChainRecord { cell: "1.6".into(), hash: vec![1; 39], kind: 0, timestamp: 5, author: vec![2; 39], action: vec![3; 80], signature: vec![4; 64], entry: vec![0x80] }], homes: vec![crate::team_home::HomeCarried { app_id: "team_home_ab_g1".into(), seed: "s".into(), records: vec![(vec![1, 2], vec![3; 24])] }], private_in: false, quietly: false };
         save_carry(&root, &carry, &[1u8; 32]).unwrap();
         assert_eq!(load_carry(&root, &[1u8; 32]).unwrap().unwrap(), carry);
         assert!(load_carry(&root, &[2u8; 32]).unwrap().is_err(), "another key: unread, and the file stays");
@@ -634,7 +834,7 @@ mod tests {
             std::fs::write(dir.join("databases").join("chain"), b"records").unwrap();
         }
         std::fs::write(crate::sealed::held_records_path(&root, crate::hc::Line::V07), b"kept").unwrap();
-        save_carry(&root, &Carry { v: 1, at_ms: 7, set_aside: false, records: Vec::new(), signing: Vec::new(), homes: Vec::new(), private_in: false }, &[1u8; 32]).unwrap();
+        save_carry(&root, &Carry { v: 1, at_ms: 7, set_aside: false, records: Vec::new(), signing: Vec::new(), homes: Vec::new(), private_in: false, quietly: false }, &[1u8; 32]).unwrap();
 
         finish_set_aside(&root, &[1u8; 32]).unwrap();
         assert!(!crate::paths::conductor_dir(&root).exists() && !crate::paths::conductor_dir_07(&root).exists(), "the new key starts on empty conductors");
@@ -672,7 +872,7 @@ mod tests {
         std::fs::write(root.join(CARRIED_AT_FILE), "1000").unwrap();
         assert_eq!(drop_set_aside_when_due(&root, 1000 + SET_ASIDE_KEPT_FOR - 1), 0, "a second short of 30 days");
         // A carry still owed holds them, whatever the clock says.
-        save_carry(&root, &Carry { v: 1, at_ms: 7, set_aside: true, records: Vec::new(), signing: Vec::new(), homes: Vec::new(), private_in: false }, &[1u8; 32]).unwrap();
+        save_carry(&root, &Carry { v: 1, at_ms: 7, set_aside: true, records: Vec::new(), signing: Vec::new(), homes: Vec::new(), private_in: false, quietly: false }, &[1u8; 32]).unwrap();
         assert_eq!(drop_set_aside_when_due(&root, u64::MAX), 0);
         std::fs::remove_file(carry_path(&root)).unwrap();
         assert!(aside.exists());

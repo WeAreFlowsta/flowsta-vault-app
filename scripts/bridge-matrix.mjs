@@ -10067,19 +10067,48 @@ async function runMovedLeg() {
     `${count} record(s) ${short(await teamOn(a))}`,
   );
   if (!before) return;
-  let own;
-  for (let i = 0; ; i++) {
-    own = await dev(a, { op: "own-key" });
-    if (i >= 15 || !/not_ready|already_running/.test(String(own.failed ?? "")))
-      break;
-    await sleep(20_000);
+  // By itself (VAULT_TEST_FIRST_AS_IDENTITY_KEY=moves): nothing is asked of
+  // either Vault while they are left alone, and each moves at a quiet moment.
+  const itself = process.env.VAULT_TEST_FIRST_AS_IDENTITY_KEY === "moves";
+  if (itself) {
+    const moved = async (port) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 15 * 60_000) {
+        if ((await dev(port, { op: "status" })).own_conductor_key === true)
+          return Math.round((Date.now() - t0) / 1000);
+        await sleep(20_000);
+      }
+      return null;
+    };
+    const [ma, mb] = [await moved(a), await moved(b)];
+    record(
+      "left alone, both Vaults are given a key of their own without being asked",
+      ma !== null && mb !== null,
+      `A after ${ma} s, B after ${mb} s`,
+    );
+    if (ma === null || mb === null) return;
+    record(
+      "B's conductor and cells are ready under its new key",
+      (await waitConductorReady(b, 300)) && (await waitCellsReady(b, 300)) >= 0,
+    );
+  } else {
+    let own;
+    for (let i = 0; ; i++) {
+      own = await dev(a, { op: "own-key" });
+      if (
+        i >= 15 ||
+        !/not_ready|already_running/.test(String(own.failed ?? ""))
+      )
+        break;
+      await sleep(20_000);
+    }
+    record(
+      "A is given a key of its own",
+      typeof own.carried === "number",
+      short(own),
+    );
+    if (typeof own.carried !== "number") return;
   }
-  record(
-    "A is given a key of its own",
-    typeof own.carried === "number",
-    short(own),
-  );
-  if (typeof own.carried !== "number") return;
   record(
     "conductor and cells ready under the new key",
     (await waitConductorReady(a, 300)) && (await waitCellsReady(a, 300)) >= 0,

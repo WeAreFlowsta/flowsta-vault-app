@@ -86,8 +86,13 @@ pub const DEVICE_CERTIFICATE: &str = "device-certificate.json";
 /// shows its own key (a seal, a public signature).
 pub const DEVICE_SHOWN: &str = "device-shown-publicly";
 
+/// There when this install could not be given a key of its own without
+/// asking the person for something: it stays as it is, and is not tried again.
+pub const OWN_KEY_NOT_QUIETLY: &str = "own-key-not-quietly";
+
 pub const IDENTITY_STORE_FILES: &[&str] = &[
     VAULT_FILE,
+    OWN_KEY_NOT_QUIETLY,
     LINKED_APPS,
     LINKED_APP_SCOPES,
     VERIFIED_APPS,

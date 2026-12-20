@@ -948,21 +948,31 @@ fn missing_here<'a>(carried: &'a [(Vec<u8>, Vec<u8>)], here: &[(Vec<u8>, [u8; cr
 
 /// Joins each carried home under this conductor's key and writes the
 /// records it does not hold, as they were sealed: a piece counts by the
-/// signature inside it, whoever writes it. (written, already here).
-pub(crate) async fn carry_in(state: &Arc<AppState>, resources: &std::path::Path, homes: &[HomeCarried]) -> Result<(usize, usize), String> {
-    let (mut written, mut already) = (0usize, 0usize);
+/// signature inside it, whoever writes it. Each home by itself: one that
+/// fails is counted and does not stop the others. (written, already
+/// here, homes not finished).
+pub(crate) async fn carry_in(state: &Arc<AppState>, resources: &std::path::Path, homes: &[HomeCarried]) -> (usize, usize, usize) {
+    let (mut written, mut already, mut not_yet) = (0usize, 0usize, 0usize);
     for home in homes {
-        join(state, resources, &home.app_id, &home.seed).await?;
-        let base = base_of_seed(&home.seed);
-        let here = crate::sealed::list_in_app(state, &home.app_id, base.clone(), HOME_TAG.to_vec()).await?;
-        let missing = missing_here(&home.records, &here);
-        already += home.records.len() - missing.len();
-        for (cipher, nonce) in missing {
-            crate::sealed::create_in_app(state, &home.app_id, base.clone(), cipher.clone(), nonce.clone(), HOME_TAG.to_vec()).await?;
-            written += 1;
+        let one = async {
+            join(state, resources, &home.app_id, &home.seed).await?;
+            let base = base_of_seed(&home.seed);
+            let here = crate::sealed::list_in_app(state, &home.app_id, base.clone(), HOME_TAG.to_vec()).await?;
+            let missing = missing_here(&home.records, &here);
+            already += home.records.len() - missing.len();
+            for (cipher, nonce) in missing {
+                crate::sealed::create_in_app(state, &home.app_id, base.clone(), cipher.clone(), nonce.clone(), HOME_TAG.to_vec()).await?;
+                written += 1;
+            }
+            Ok::<_, String>(())
+        }
+        .await;
+        if let Err(why) = one {
+            log::info!("[team home] {} did not take all its records back this round: {}", home.app_id, why.chars().take(160).collect::<String>());
+            not_yet += 1;
         }
     }
-    Ok((written, already))
+    (written, already, not_yet)
 }
 
 #[cfg(test)]

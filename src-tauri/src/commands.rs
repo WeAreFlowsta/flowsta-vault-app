@@ -972,6 +972,12 @@ fn first_device_as_identity_key() -> bool {
     cfg!(debug_assertions) && std::env::var_os("VAULT_TEST_FIRST_AS_IDENTITY_KEY").is_some()
 }
 
+/// Those runs keep such an install as it is, unless the switch says
+/// "moves": then it is given its own key by itself, as a person's is.
+pub(crate) fn test_installs_stay_on_the_identity_key() -> bool {
+    first_device_as_identity_key() && std::env::var("VAULT_TEST_FIRST_AS_IDENTITY_KEY").ok().as_deref() != Some("moves")
+}
+
 /// Vault creation shared by the wizard command and the account-migration
 /// flow (which creates the vault mid-migration, before importing data).
 #[allow(clippy::too_many_arguments)]
@@ -2142,6 +2148,8 @@ fn spawn_after_ready(devices_state: Arc<AppState>, devices_app: tauri::AppHandle
                         let (primary_07, has_06) = (sup.primary() == Some(crate::hc::Line::V07), sup.has(crate::hc::Line::V06));
                         if pending != flowsta_hc_lines::watch::WatchAction::Nothing {
                             recover_from_round(&devices_state, &devices_app).await;
+                        } else if crate::own_key::quietly_if_due(&devices_state, &devices_app).await {
+                            // This install runs as a key of its own from here on.
                         } else if let Some((line, bytes)) = memory_restart_due_now(&devices_state) {
                             // Holochain 0.7.1 keeps every reloaded module's
                             // machine code until a restart (holochain#6064).
@@ -2404,7 +2412,7 @@ pub(crate) fn is_persons_work(command: &str) -> bool {
 /// the person not at work on a team or an agreement in that time: a moment to
 /// restart a conductor without anyone waiting on it. (A team change sent in
 /// the seconds of such a restart was answered "Conductor not running".)
-fn vault_quiet(state: &AppState) -> bool {
+pub(crate) fn vault_quiet(state: &AppState) -> bool {
     let now = now_secs();
     now - LAST_ACTED.load(std::sync::atomic::Ordering::Relaxed) > 120 && state.connected_sites.lock().unwrap().values().all(|s| now - s.last_request > 120)
 }
