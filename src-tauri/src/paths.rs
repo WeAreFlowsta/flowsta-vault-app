@@ -80,6 +80,12 @@ pub const SHOW_AFTER_RESTART_FILE: &str = "show-after-restart";
 /// list a relocation moves and a full erase removes - one list, so the two
 /// can never disagree. Directories: `LAIR_DIR`, `CONDUCTOR_DIR`, `BACKUPS_DIR`.
 #[allow(dead_code)] // consumed by the Phase 2 relocation (step 5) and the widened erase (step 6)
+/// This device's certificate for the identity.
+pub const DEVICE_CERTIFICATE: &str = "device-certificate.json";
+/// There once this device has published something as the identity that
+/// shows its own key (a seal, a public signature).
+pub const DEVICE_SHOWN: &str = "device-shown-publicly";
+
 pub const IDENTITY_STORE_FILES: &[&str] = &[
     VAULT_FILE,
     LINKED_APPS,
@@ -96,6 +102,8 @@ pub const IDENTITY_STORE_FILES: &[&str] = &[
     KNOWN_DEVICES,
     SHARED_CONNECTIONS,
     ACTIVITY_SYNCED,
+    DEVICE_CERTIFICATE,
+    DEVICE_SHOWN,
 ];
 
 // ---- identity-root helpers -------------------------------------------------

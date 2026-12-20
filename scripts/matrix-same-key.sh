@@ -14,6 +14,8 @@
 set -u
 cd "$(dirname "$0")/.."
 LOGS="${1:-/tmp/vault-matrix-same-key-$$}"; mkdir -p "$LOGS"
+# Two installs as they were made before every device had a key of its own.
+export VAULT_TEST_FIRST_AS_IDENTITY_KEY=1
 export RUST_LOG="${RUST_LOG:-warn,kitsune2=info,kitsune2_gossip=info,holochain_p2p=info}"
 for s in k l; do rm -rf "$HOME/.local/share/flowsta-vault-hc-$s"; done
 answering() { for p in 27777 27778 27779; do curl -s -m 2 "http://127.0.0.1:$p/dev/status" | grep -q '"harness":true' && echo $p; done; }

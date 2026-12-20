@@ -5823,6 +5823,8 @@ async fn dev_devices_handler(
             Json(IpcError { error: "not_found".into(), description: None }),
         ));
     }
+    // A run that drives this Vault is a person at work in it.
+    crate::commands::person_acted();
     let app = &state.app_state;
     let api_url = option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com").to_string();
     let text = |key: &str| body.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();

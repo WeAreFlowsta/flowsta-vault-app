@@ -112,6 +112,11 @@ pub(crate) fn device_public() -> Option<[u8; 32]> {
 /// Never written to disk.
 static ENROLLMENT_SEED: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
+/// The enrollment seed, while it is held.
+pub(crate) fn enrollment_seed() -> Option<[u8; 32]> {
+    *ENROLLMENT_SEED.lock().unwrap()
+}
+
 fn set_enrollment_seed(seed: Option<[u8; 32]>) {
     let mut slot = ENROLLMENT_SEED.lock().unwrap();
     if let Some(old) = slot.as_mut() {
@@ -502,12 +507,16 @@ pub async fn register_this_device(state: &Arc<AppState>, api_url: &str) -> Resul
             if let Some(seed) = enrollment_seed.as_ref() {
                 let enrollment_public = public_key_of_seed(seed);
                 let created_at_ms = now_ms() as i64;
-                match crate::identity_07::publish_enrollment_key(state, &keys.identity_seed, &enrollment_public, created_at_ms).await {
+                if enrollment_waits(state) {
+                    hold_pending_enrollment(state, &enrollment_public, created_at_ms);
+                } else {
+                  match crate::identity_07::publish_enrollment_key(state, &keys.identity_seed, &enrollment_public, created_at_ms).await {
                     Ok(_) => {}
                     Err(e) => {
                         log::info!("[identity] enrollment key not published yet: {} - the devices round tries again", e.chars().take(140).collect::<String>());
                         hold_pending_enrollment(state, &enrollment_public, created_at_ms);
                     }
+                  }
                 }
             }
             forget_enrollment_seed();
@@ -547,9 +556,32 @@ pub(crate) fn hold_pending_enrollment(state: &AppState, enrollment_public: &[u8;
     }
 }
 
+/// This device has published something as the identity that shows its
+/// own key: from here what goes with that (the enrollment key on the
+/// identity network) is published too.
+pub(crate) fn shown_publicly(state: &AppState) {
+    let _ = std::fs::write(state.identity_root().join(crate::paths::DEVICE_SHOWN), b"");
+}
+
+/// Whether the enrollment key waits. On the identity network it is
+/// written by this device's key and names the identity: for a device with
+/// a key of its own that is the first public word that the two belong
+/// together. Nothing says so by default, so it waits until the device
+/// itself publishes something that shows its key (a reader only needs the
+/// enrollment key to check a certificate, and sees none before then). A
+/// device that runs as the identity's key shows nothing by writing it.
+pub(crate) fn enrollment_waits(state: &AppState) -> bool {
+    let own_key = state.vault_config.lock().unwrap().as_ref().is_some_and(|config| config.has_own_conductor_key());
+    own_key && !state.identity_root().join(crate::paths::DEVICE_SHOWN).exists()
+}
+
 /// Publish the enrollment key a registration could not (the 0.7 line was
-/// not up): once per devices round until it is on identity 1.5.
+/// not up, or it waits for this device's first public record): once per
+/// devices round until it is on the identity network.
 pub(crate) async fn publish_pending_enrollment(state: &Arc<AppState>) {
+    if enrollment_waits(state) {
+        return;
+    }
     let Some(keys) = keys(state) else { return };
     publish_pending_enrollment_with(state, &keys.identity_seed).await;
 }

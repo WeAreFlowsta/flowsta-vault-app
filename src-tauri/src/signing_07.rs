@@ -124,6 +124,7 @@ pub(crate) async fn create_signature(state: &Arc<AppState>, payload_mp: Vec<u8>)
     let result = committing("create_signature", || client.call(&role, "signing", "create_signature", payload_mp.clone())).await?;
     let hex = action_hash_hex(&result)?;
     log::info!("Signature committed on the 0.7 line, action_hash: {}", hex);
+    crate::device_registry::shown_publicly(state);
     Ok(hex)
 }
 

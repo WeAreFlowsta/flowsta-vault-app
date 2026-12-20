@@ -966,6 +966,12 @@ pub(crate) fn record_identity_setup(state: &Arc<AppState>, is_restore: bool) {
     }
 }
 
+/// The runs between test Vaults need installs as they were made before
+/// every device had a key of its own (debug builds only).
+fn first_device_as_identity_key() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("VAULT_TEST_FIRST_AS_IDENTITY_KEY").is_some()
+}
+
 /// Vault creation shared by the wizard command and the account-migration
 /// flow (which creates the vault mid-migration, before importing data).
 #[allow(clippy::too_many_arguments)]
@@ -990,6 +996,17 @@ pub(crate) fn setup_vault_inner(
         return Err("Invalid recovery phrase".into());
     }
     let keys = IdentityKeys::from_phrase(&mnemonic)?;
+    // Every device runs a conductor key of its own: one added to an
+    // identity, and the first device of an identity created here. The key
+    // is made on the device and is nothing a person keeps: the phrase
+    // alone sets up any device. (An account still on the web, or one
+    // carried from it, runs its phrase key as before.)
+    let first_of_its_own = born_here && !joining && hosting_model.as_deref() == Some("device-hosted") && !first_device_as_identity_key();
+    let own_conductor_seed = if joining {
+        Some(crate::device_registry::take_joining_seed().unwrap_or_else(crate::key_derivation::new_conductor_seed))
+    } else {
+        first_of_its_own.then(crate::key_derivation::new_conductor_seed)
+    };
     // The phrase was typed here: this device registers with its enrollment key.
     crate::device_registry::hold_enrollment_from_phrase(&mnemonic);
     let result = setup_vault_from_keys(
@@ -1004,7 +1021,8 @@ pub(crate) fn setup_vault_inner(
         hosting_model,
         pending_reconcile,
         pending_registration,
-        joining.then(|| crate::device_registry::take_joining_seed().unwrap_or_else(crate::key_derivation::new_conductor_seed)),
+        own_conductor_seed,
+        joining,
         born_here && !joining,
         false,
         app_handle,
@@ -1066,6 +1084,9 @@ pub(crate) fn setup_vault_from_keys(
     pending_reconcile: bool,
     pending_registration: bool,
     own_conductor_seed: Option<[u8; 32]>,
+    // The identity already exists on another device: this one takes the
+    // other devices' records over its own first ones.
+    joined: bool,
     // The identity is created here and now (not restored from a phrase,
     // not added from another device, not an account from the web): it is
     // born on the 0.7 line and never has a 0.6 one.
@@ -1114,7 +1135,7 @@ pub(crate) fn setup_vault_from_keys(
         // A device added to an identity runs a conductor key of its own;
         // an identity created here runs its own seed.
         conductor_seed: own_conductor_seed.map(|seed| seed.to_vec()),
-        joined_existing: own_conductor_seed.is_some(),
+        joined_existing: joined,
         // Asked of the person (a phrase restore) or set by the pairing (the
         // other device approved it): never guessed from the network.
         has_other_device: None,
@@ -2359,11 +2380,46 @@ fn spawn_health_watch(state: Arc<AppState>, app: tauri::AppHandle) {
     });
 }
 
-/// Nothing asked of the Vault by an app or site in the last two minutes:
-/// a moment to restart a conductor without anyone waiting on it.
+/// When the person last did something in the Vault's own window that works
+/// on a line (a team or an agreement), in seconds since 1970.
+static LAST_ACTED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// The person is working in the Vault now.
+pub(crate) fn person_acted() {
+    LAST_ACTED.store(now_secs(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a command of the page is the person working on a team or an
+/// agreement. The lists the page reads again by itself ("teams_...",
+/// "agreements_...") are not: they would keep the Vault from ever being quiet.
+pub(crate) fn is_persons_work(command: &str) -> bool {
+    command.starts_with("team_") || command.starts_with("agreement_")
+}
+
+/// Nothing asked of the Vault by an app or site in the last two minutes, and
+/// the person not at work on a team or an agreement in that time: a moment to
+/// restart a conductor without anyone waiting on it. (A team change sent in
+/// the seconds of such a restart was answered "Conductor not running".)
 fn vault_quiet(state: &AppState) -> bool {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    state.connected_sites.lock().unwrap().values().all(|s| now - s.last_request > 120)
+    let now = now_secs();
+    now - LAST_ACTED.load(std::sync::atomic::Ordering::Relaxed) > 120 && state.connected_sites.lock().unwrap().values().all(|s| now - s.last_request > 120)
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    #[test]
+    fn work_on_a_team_or_an_agreement_counts_and_the_pages_own_reads_do_not() {
+        for c in ["team_change_sign", "team_new", "agreement_act", "agreement_open"] {
+            assert!(super::is_persons_work(c), "{c}");
+        }
+        for c in ["teams_list", "teams_starting", "agreements_list", "agreements_news_count", "get_vault_status"] {
+            assert!(!super::is_persons_work(c), "{c}");
+        }
+    }
 }
 
 /// A line whose conductor is due a restart for its memory, and what it holds.
@@ -2595,20 +2651,25 @@ async fn devices_round(devices_state: &Arc<AppState>, devices_app: &tauri::AppHa
     }
     // A reattach of the account that failed earlier is tried again when
     // its wait is over (a no-op otherwise).
+    round_step("the account, when a reattach is owed");
     crate::device_identity::retry_reconcile_if_due(devices_state, option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com"), devices_app).await;
     // Agreements other people's Vaults have left for this identity, and
     // this identity's own that are still to be delivered.
+    round_step("agreements and teams");
     crate::delivery::round(devices_state, devices_app).await;
+    round_step("the username statement");
     // The signed statement that this identity holds its username, asked
     // for once and kept with the person's own data.
     crate::names::round(devices_state).await;
     // What has come into force is queued for the day's seal.
+    round_step("seals");
     match crate::seals::round(devices_state).await {
         Ok(true) => { let _ = devices_app.emit("agreements-changed", serde_json::json!({})); }
         Ok(false) => {}
         Err(e) => log::info!("[seals] nothing sealed this round: {}", e),
     }
     // A signature on an agreement counts once the agreement is in force.
+    round_step("the allowance");
     match crate::allowance::round(devices_state).await {
         Ok(true) => { let _ = devices_app.emit("agreements-changed", serde_json::json!({})); }
         Ok(false) => {}
@@ -2704,6 +2765,7 @@ async fn devices_round(devices_state: &Arc<AppState>, devices_app: &tauri::AppHa
 /// offline it is tried again at the next unlock).
 pub(crate) fn this_device_comes_online(conductor_seed: Option<[u8; 32]>, state: &Arc<AppState>) {
     crate::device_registry::set_device_signer(conductor_seed);
+    crate::certificate::write_for_first_device(state);
     {
         let registry_state = state.clone();
         tauri::async_runtime::spawn(async move {
@@ -7639,7 +7701,12 @@ pub(crate) async fn get_my_linked_signatures_inner(
         // it was asked only as some device's key, so an identity with no
         // device left on it listed none of those signatures.
         // (Only once the devices are read: "not read yet" below still asks again.)
-        if let (true, Some(identity), Some(own)) = (devices.is_ok(), identity_agent_key(state), own_conductor_key(state)) {
+        // (Never for an identity whose first device had a key of its own
+        // from the start, while that device is its only one: nothing ever
+        // ran as the identity's key, so there is nothing to ask a cold
+        // network for every few seconds.)
+        let first_with_own_key = keys.is_empty() && state.vault_config.lock().unwrap().as_ref().is_some_and(|c| c.conductor_seed.is_some() && !c.joined_existing);
+        if let (true, false, Some(identity), Some(own)) = (devices.is_ok(), first_with_own_key, identity_agent_key(state), own_conductor_key(state)) {
             if identity.get_raw_32() != own.get_raw_32() && !keys.iter().any(|k| k.get_raw_32() == identity.get_raw_32()) {
                 keys.push(identity);
             }

@@ -1068,8 +1068,9 @@ pub fn export_all_data_with_progress(
             "private_network_seed": config.private_network_seed,
             "_other_keys": concat!(
                 "conductor_seed_hex is the key THIS device runs on the network ",
-                "when it was added to an identity that already existed (absent ",
-                "on the identity's first device, which runs device_seed). ",
+                "(made on this device and never needed to restore: the ",
+                "recovery phrase alone sets up any device; absent on a device ",
+                "set up by an earlier Vault, which runs device_seed). ",
                 "data_key_hex encrypts your private records, backup_key_hex ",
                 "your app backups, and private_network_seed names the private ",
                 "network your own devices share.",

@@ -303,6 +303,9 @@ pub(crate) async fn publish(state: &Arc<AppState>, root: &[u8; 32], sealed_at: u
     let input = SealInput { root: root.to_vec(), identity: AgentPubKey::from_raw_32(identity.to_vec()), sealed_at: sealed_at as i64, certificate };
     let out = client.call(&role, "signing", "seal", rmp_serde::to_vec_named(&input).map_err(|e| e.to_string())?).await?;
     let hash: ActionHash = rmp_serde::from_slice(&out).map_err(|e| format!("seal decode: {e}"))?;
+    if identity != writer {
+        crate::device_registry::shown_publicly(state);
+    }
     Ok((hex::encode(hash.get_raw_39()), sealed_at))
 }
 

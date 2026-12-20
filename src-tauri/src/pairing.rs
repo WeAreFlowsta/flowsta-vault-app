@@ -683,6 +683,7 @@ fn join_identity(
         false,
         false,
         Some(conductor_seed),
+        true,
         false, // added to an identity that exists elsewhere
         handover.newest_only,
         app_handle,

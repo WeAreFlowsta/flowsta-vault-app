@@ -29,7 +29,7 @@ use flowsta_certificates::{Capability, DeviceCertificate};
 const VAULT_CAPABILITIES: [Capability; 4] = [Capability::Approve, Capability::Login, Capability::Read, Capability::Sign];
 
 fn path(state: &AppState) -> std::path::PathBuf {
-    state.identity_root().join("device-certificate.json")
+    state.identity_root().join(crate::paths::DEVICE_CERTIFICATE)
 }
 
 /// The certificate of a registration: the same identity, device, install id
@@ -82,6 +82,29 @@ fn replaces(old: &DeviceCertificate, new: &DeviceCertificate) -> bool {
         || old.capabilities != new.capabilities
         || (old.enrollment_signature.is_none() && new.enrollment_signature.is_some())
         || (old.enrollment_signature.is_none() && old.approval.is_none() && new.approval.is_some())
+}
+
+/// The first device of an identity writes its own certificate: it holds
+/// the identity's key (and, fresh from the phrase, the enrollment key), so
+/// it signs agreements, team changes and seals from its first minute,
+/// with Flowsta's service reached or not. The registration that follows
+/// keeps the account's copy. A device added to an identity never does
+/// this: its certificate comes with the approval or the phrase it was
+/// added by.
+pub(crate) fn write_for_first_device(state: &AppState) {
+    let seeds = {
+        let config = state.vault_config.lock().unwrap();
+        config.as_ref().filter(|cfg| !cfg.joined_existing).and_then(|cfg| Some((<[u8; 32]>::try_from(cfg.device_seed.as_deref()?).ok()?, cfg.conductor_seed.as_deref().and_then(|seed| <[u8; 32]>::try_from(seed).ok())?)))
+    };
+    let (Some((identity_seed, device_seed)), Some(install_id)) = (seeds, crate::paths::install_id(&state.data_dir)) else { return };
+    // One already held for this identity and this device's key stands;
+    // one left in the folder by anything else does not count.
+    let (identity, device) = (public_key_of_seed(&identity_seed), public_key_of_seed(&device_seed));
+    if held(state).is_some_and(|have| have.identity == identity && have.device_key == device) {
+        return;
+    }
+    let issued_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    keep(state, &issue(&identity_seed, &device_seed, &install_id, issued_at, crate::device_registry::enrollment_seed().as_ref()));
 }
 
 /// Keeps the certificate of a registration the account accepted.

@@ -5812,13 +5812,20 @@ async function signingV16Leg(stage) {
 }
 
 // ── The list of nodes, from the nodes (--phase=nodelist) ─────────────────
-// One FRESH instance on staging with a throwaway identity. A device that
-// runs as its identity's key never asks the nodes; given a key of its own
-// it does, and the list comes from them: with Flowsta's service asked as
-// well, and with it left out.
+// One FRESH instance on staging with a throwaway identity. Its first
+// device has a key of its own from the start, holds a certificate before
+// Flowsta's service has answered anything, and takes the list of nodes
+// from the nodes: with Flowsta's service left out, and again on the grant
+// it kept. Started with VAULT_TEST_FIRST_AS_IDENTITY_KEY=1 the install is
+// made as installs were before: it asks no node until it is given a key
+// of its own, and then does.
 async function runNodeListLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
-  if (!a) throw new Error("--phase=nodelist needs VAULT_MATRIX_PORT (a FRESH instance)");
+  if (!a)
+    throw new Error(
+      "--phase=nodelist needs VAULT_MATRIX_PORT (a FRESH instance)",
+    );
+  const old = !!process.env.VAULT_TEST_FIRST_AS_IDENTITY_KEY;
   const op = async (body) =>
     (await vaultFetch(a, "/dev/devices", { method: "POST", body })).data || {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -5831,25 +5838,56 @@ async function runNodeListLeg() {
       display_name: "Matrix Nodes",
     },
   });
-  record("A created on staging", made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ""}`);
+  record(
+    "A created on staging",
+    made.status === 200 && !!made.data?.agent_pub_key,
+    `${made.status} ${made.data?.error || ""}`,
+  );
   if (made.status !== 200) return;
   record("conductor ready", await waitConductorReady(a, 180));
   record("cells ready", (await waitCellsReady(a, 300)) >= 0);
-  const before = await op({ op: "node-list" });
-  record(
-    "as its identity's key the device asks no node, and has the list from Flowsta",
-    before.sequence >= 32 && before.nodes_agree === 0 && before.api_asked === true,
-    JSON.stringify(before).slice(0, 200),
-  );
-  let own;
-  for (let i = 0; ; i++) {
-    own = await op({ op: "own-key" });
-    if (i >= 15 || !/not_ready|already_running/.test(String(own.failed ?? ""))) break;
-    await sleep(20_000);
+  const st = await op({ op: "status" });
+  if (old) {
+    record(
+      "made as before: the first device runs as its identity's key",
+      st.own_conductor_key === false,
+      JSON.stringify(st).slice(0, 200),
+    );
+    const before = await op({ op: "node-list" });
+    record(
+      "as its identity's key the device asks no node, and has the list from Flowsta",
+      before.sequence >= 32 &&
+        before.nodes_agree === 0 &&
+        before.api_asked === true,
+      JSON.stringify(before).slice(0, 200),
+    );
+    let own;
+    for (let i = 0; ; i++) {
+      own = await op({ op: "own-key" });
+      if (
+        i >= 15 ||
+        !/not_ready|already_running/.test(String(own.failed ?? ""))
+      )
+        break;
+      await sleep(20_000);
+    }
+    record(
+      "A is given a key of its own",
+      typeof own.carried === "number",
+      JSON.stringify(own).slice(0, 240),
+    );
+    if (typeof own.carried !== "number") return;
+    record(
+      "conductor and cells ready under the new key",
+      (await waitConductorReady(a, 300)) && (await waitCellsReady(a, 300)) >= 0,
+    );
+  } else {
+    record(
+      "a new identity's first device has a key of its own, and is not a device added to another",
+      st.own_conductor_key === true && st.joined_existing === false,
+      JSON.stringify(st).slice(0, 200),
+    );
   }
-  record("A is given a key of its own", typeof own.carried === "number", JSON.stringify(own).slice(0, 240));
-  if (typeof own.carried !== "number") return;
-  record("conductor and cells ready under the new key", (await waitConductorReady(a, 300)) && (await waitCellsReady(a, 300)) >= 0);
   // A conductor that has just started finds the nodes within a few minutes.
   let alone = {};
   const t0 = Date.now();
@@ -10344,7 +10382,8 @@ async function runSoloLeg() {
   );
   if (!made.ok) return;
   // The team's name, and how many it takes to change it: sentences like the others.
-  const rulesOn = async (port) => (await ag(port, { do: "team-rules", team })).data;
+  const rulesOn = async (port) =>
+    (await ag(port, { do: "team-rules", team })).data;
   const waitingOn = async (port) =>
     ((await teamOn(port))?.changes || []).find((c) => c.proposal !== proposal);
   const naming = await rulesOn(a);
@@ -10352,8 +10391,11 @@ async function runSoloLeg() {
     "the team's name is a sentence A can change, and changing it is counted as changing the agreement",
     naming?.answers?.title === "Started alone" &&
       /is called .Started alone.\./.test(says(naming, "title")) &&
-      /is counted as changing this agreement/.test(says(naming, "needed.name")) &&
-      naming.answers["needed.name"] === naming.answers["needed.change_agreement"],
+      /is counted as changing this agreement/.test(
+        says(naming, "needed.name"),
+      ) &&
+      naming.answers["needed.name"] ===
+        naming.answers["needed.change_agreement"],
     short(naming?.answers),
   );
   // Every person signs a change: it is made at once, shown first or not.
@@ -10365,7 +10407,8 @@ async function runSoloLeg() {
       edits,
     });
     if (!asked.ok) return { asked, seen: { ok: false }, signed: { ok: false } };
-    if (asked.data?.placed) return { asked, seen: { ok: true }, signed: { ok: true } };
+    if (asked.data?.placed)
+      return { asked, seen: { ok: true }, signed: { ok: true } };
     const seen = await until(() => waitingOn(b), 600);
     const signed = seen.ok
       ? await ag(b, { do: "team-sign", team, proposal: seen.got.proposal })
@@ -10394,7 +10437,9 @@ async function runSoloLeg() {
   ]);
   const othersDo = await until(async () => {
     const [ra, rb] = [await rulesOn(a), await rulesOn(b)];
-    return /the others can replace them after 30 days/.test(says(ra, "cannot_act")) &&
+    return /the others can replace them after 30 days/.test(
+      says(ra, "cannot_act"),
+    ) &&
       says(rb, "cannot_act") === says(ra, "cannot_act") &&
       ra.ask_who_takes_over === false
       ? ra
@@ -10409,7 +10454,9 @@ async function runSoloLeg() {
   const count = await bothSign([{ rule: "needed.name", value: 1 }]);
   const counted = await until(async () => {
     const [ra, rb] = [await rulesOn(a), await rulesOn(b)];
-    return /^Any one of .* can change the team's name or what it calls itself\.$/.test(says(ra, "needed.name")) &&
+    return /^Any one of .* can change the team's name or what it calls itself\.$/.test(
+      says(ra, "needed.name"),
+    ) &&
       says(rb, "needed.name") === says(ra, "needed.name") &&
       ra.answers["needed.name"] === 1
       ? ra
@@ -10419,7 +10466,9 @@ async function runSoloLeg() {
     "A gives a change of name a count of its own, B is shown that sentence and signs: both Vaults say any one of them can rename the team",
     count.asked.ok &&
       count.signed.ok &&
-      /change the team's name/.test(JSON.stringify(count.seen.got || "change the team's name")) &&
+      /change the team's name/.test(
+        JSON.stringify(count.seen.got || "change the team's name"),
+      ) &&
       counted.ok,
     `${count.asked.why} ${count.signed.why} ${counted.secs} s ${short(count.seen.got)} ${says(await rulesOn(b), "needed.name")}`,
   );
@@ -10456,7 +10505,9 @@ async function runSoloLeg() {
     "B signs too: both Vaults call the team by its new name, and every other sentence reads as before",
     signsName.ok &&
       renamed.ok &&
-      after?.sentences?.filter((s) => s.id !== "title").every((s) => says(counted.got, s.id) === s.says),
+      after?.sentences
+        ?.filter((s) => s.id !== "title")
+        .every((s) => says(counted.got, s.id) === s.says),
     `${signsName.why} ${renamed.secs} s ${(await teamOn(b))?.title}`,
   );
 }
@@ -13614,6 +13665,8 @@ async function hardeningLeg() {
   }
   process.exit(failures ? 1 : 0);
 })().catch((e) => {
-  console.error(`\nABORTED: ${e.message}${e.cause ? ` (${e.cause.code || ""} ${e.cause.message || e.cause})` : ""}\n${e.stack || ""}`);
+  console.error(
+    `\nABORTED: ${e.message}${e.cause ? ` (${e.cause.code || ""} ${e.cause.message || e.cause})` : ""}\n${e.stack || ""}`,
+  );
   process.exit(2);
 });

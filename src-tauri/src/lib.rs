@@ -152,6 +152,14 @@ pub fn run() {
     // executable can be that helper, and a conductor is asked to shut down
     // before it is ended on Windows too.
     flowsta_hc_lines::process::interrupt_helper_or_continue();
+    // A test run that wants to read this process's stacks when it stops
+    // answering (debug builds only): a debugger that is not its parent may attach.
+    #[cfg(all(debug_assertions, target_os = "linux"))]
+    if std::env::var_os("VAULT_TEST_ALLOW_STACKS").is_some() {
+        unsafe {
+            libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0);
+        }
+    }
     // Started as a sidecar's watcher (`--watch-sidecar <app pid> <sidecar
     // pid>`, macOS): wait for either to end, stop the sidecar if the Vault
     // went first, and exit, before anything of the Vault starts. Otherwise
@@ -591,7 +599,8 @@ pub fn run() {
                 api.prevent_close();
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             commands::get_conductor_status,
             commands::get_vault_status,
             commands::update_local_profile,
@@ -825,7 +834,15 @@ pub fn run() {
             updater::set_update_prefs,
             updater::dismiss_updated,
             updater::restart_to_update,
-        ])
+            ]);
+            // Work on a team or an agreement holds off a restart for memory.
+            move |invoke| {
+                if commands::is_persons_work(invoke.message.command()) {
+                    commands::person_acted();
+                }
+                handler(invoke)
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
