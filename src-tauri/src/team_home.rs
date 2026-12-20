@@ -1371,7 +1371,7 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
     let Some(me) = crate::agreements::me(state) else { return Ok(false) };
     // The list of nodes a time is read by, for a Vault in no team too: an
     // invite carries a history that may rest on one.
-    crate::node_time::refresh(&state.data_dir).await;
+    crate::node_time::refresh(state).await;
     let _ = crate::node_time::holders(&state.data_dir);
     let founded = founded(state, &me).await?;
     let mut all: Vec<Held> = held_all(state).await?.into_iter().map(|(held, _)| held).collect();
@@ -1506,7 +1506,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         Err(why) => log::info!("[team home] a secret was not handed on this round: {}", why),
     }
     // A change a wait or a date rests on gets its time from the nodes.
-    crate::node_time::refresh(&state.data_dir).await;
+    crate::node_time::refresh(state).await;
     match time_round(state, me, &current, &pieces, &record, &known).await {
         Ok(true) => {
             pieces = read(state, held).await?;

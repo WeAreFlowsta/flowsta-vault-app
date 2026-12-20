@@ -1,0 +1,201 @@
+{
+  "v": 1,
+  "channel": "stable",
+  "issued_at": "2026-12-11T05:22:47.499Z",
+  "sequence": 10,
+  "generations": [
+    {
+      "id": "holochain-0.6",
+      "state": "serving",
+      "holochain": "0.6.1",
+      "adopts_legacy_conductor": true,
+      "conductor": {
+        "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-edgenode@sha256:900987b0daadd3fda65821c8855e06fac92398fe3872c53ac133bbfb1158d0f2",
+        "admin_port": 4444
+      },
+      "bootstrap": {
+        "url": "https://bootstrap.flowsta.com"
+      },
+      "dnas": [
+        {
+          "app_id": "flowsta_identity_v1_3",
+          "sha256": "1f0e3626dd10a11f6efbcf9748991c2b0f495166ee4cfdbe70038e5ceca007b0",
+          "url": "https://auth-api.flowsta.com/api/v1/vault/node/dna-bundle/identity/1.3"
+        },
+        {
+          "app_id": "flowsta_identity_v1_4",
+          "sha256": "09d3f3ea3a92c023fc5112734dc540bd7baeba8c069b0686afe3819b3b62fc64",
+          "url": "https://auth-api.flowsta.com/api/v1/vault/node/dna-bundle/identity/1.4"
+        },
+        {
+          "app_id": "flowsta_signing_v1_0",
+          "sha256": "4ddb024b1c12d78bb8749e8cc0f8abb18c95167ca2e81e4d373921aa83370838",
+          "url": "https://auth-api.flowsta.com/api/v1/vault/node/dna-bundle/signing/1.0"
+        },
+        {
+          "app_id": "flowsta_signing_v1_1",
+          "sha256": "6c910ed54dc3cbd832eb7e2cf196720f58ba956c1d15387833a03333e552fdc1",
+          "url": "https://auth-api.flowsta.com/api/v1/vault/node/dna-bundle/signing/1.1"
+        },
+        {
+          "app_id": "flowsta_signing_v1_2",
+          "sha256": "c44574f730027cc63a4c18b3be1aa95c366d96261cb403c742cd3460a8e832e5",
+          "url": "https://auth-api.flowsta.com/api/v1/vault/node/dna-bundle/signing/1.2"
+        },
+        {
+          "app_id": "flowsta_signing_v1_3",
+          "sha256": "36b786dddd3e467f67782bb385d2fb2ee5eba1633035d90d865c069c987b8516",
+          "url": "https://auth-api.flowsta.com/api/v1/vault/node/dna-bundle/signing/1.3"
+        },
+        {
+          "app_id": "flowsta_signing_v1_4",
+          "sha256": "163b94d071c57b48bb6436e125afb4948cbd4d9cc24ee7ab374b96d77341a0e3",
+          "url": "https://auth-api.flowsta.com/api/v1/vault/node/dna-bundle/signing/1.4"
+        }
+      ]
+    },
+    {
+      "id": "holochain-0.7",
+      "state": "serving",
+      "holochain": "0.7.1",
+      "conductor": {
+        "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-edgenode@sha256:1f0604bc2e26a6dd6f842c46334c0b9ebd26172a4e3b31dee6caeb6d49e4ad5b",
+        "build": "flowsta.4",
+        "admin_port": 4445
+      },
+      "bootstrap": {
+        "url": "https://bootstrap-7.flowsta.com"
+      },
+      "dnas": [
+        {
+          "app_id": "flowsta_identity_v1_5",
+          "type": "identity",
+          "version": "1.5",
+          "sha256": "abd9d2c6a7d54705fadfe4d4968b53381b821967d676d8e0a347ae5057f159fa",
+          "url": "https://auth-api.flowsta.com/api/v1/vault/node/dna-bundle/identity/1.5"
+        },
+        {
+          "app_id": "flowsta_signing_v1_5",
+          "type": "signing",
+          "version": "1.5",
+          "sha256": "0703e4dc066f7dee97abcae9e408bbd5dcd4e220ab03a1de58f1bd324abdf61a",
+          "url": "https://auth-api.flowsta.com/api/v1/vault/node/dna-bundle/signing/1.5"
+        },
+        {
+          "app_id": "flowsta_signing_v1_6",
+          "type": "signing",
+          "version": "1.6",
+          "sha256": "f4f3686679968fb9180d140266199dba95f09e6515f61e6cd37fe19964ba7eb5",
+          "url": "https://auth-api.flowsta.com/api/v1/vault/node/dna-bundle/signing/1.6"
+        }
+      ]
+    }
+  ],
+  "agent": {
+    "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-dht-node@sha256:de8206032fa51376a9c97b084fa18481609b1fdb8da82c87c1980f473026ce4c"
+  },
+  "advisories": [
+    {
+      "id": "2026-10-stable-agent",
+      "severity": "routine",
+      "action": "notice",
+      "text": "Your node is now kept current from a manifest signed by Team Flowsta. Nothing changes in what it stores; conductor updates now happen in your maintenance window with verification and rollback."
+    },
+    {
+      "id": "2026-10-25-0-7-generation",
+      "severity": "routine",
+      "action": "notice",
+      "text": "Your node now runs a second conductor on Holochain 0.7.1 beside the 0.6.1 one, carrying identity 1.5 and signing 1.5 on the new networks. The first install compiles their wasm, minutes on a small box; nothing changes in what the 0.6 conductor stores."
+    },
+    {
+      "id": "agent-2-0-10-gossip-cap",
+      "severity": "routine",
+      "action": "notice",
+      "text": "Agent 2.0.10: the Holochain 0.7 conductor's config now caps each gossip exchange at 1 MiB, so two peers with a large difference still converge. The 0.7 conductor restarts once in your maintenance window to take it; nothing changes in what it stores."
+    },
+    {
+      "id": "agent-2-0-11",
+      "severity": "routine",
+      "action": "notice",
+      "text": "Agent 2.0.11: a 0.7 conductor holding more than 45 % of the VM's memory is restarted cleanly in the node's slot, at most once a day; each report carries the host's memory, swap, disk and kernel and the conductor's own memory, restarts and refused registrations; old images of our repositories are removed once a day."
+    },
+    {
+      "id": "agent-2-0-12",
+      "severity": "routine",
+      "action": "notice",
+      "text": "Agent 2.0.12: a node whose manifest has a carrier block runs the ProofPoll carrier on a schedule (no other node runs it); a conductor's memory share counts its swap; an app installed under an older app id counts as installed; the status port waits for a hand-over to finish."
+    },
+    {
+      "id": "agent-2-0-13-conductor-flowsta-4",
+      "severity": "routine",
+      "action": "notice",
+      "generation": "holochain-0.7",
+      "text": "Agent 2.0.13 and a new 0.7 conductor image: Holochain 0.7.1 as built by WeAreFlowsta/holochain-build (flowsta.4, six patches; nothing another conductor can see changes). It answers a gossip offer of any size, so its config no longer caps an exchange at 1 MiB and long histories reach other conductors. The conductor restarts once in the node's window."
+    },
+    {
+      "id": "agent-2-0-14",
+      "severity": "routine",
+      "action": "notice",
+      "text": "Agent 2.0.14: each conductor container carries the memory ceiling this manifest names for its node and line, set without a restart and kept when a conductor is created again. A ceiling is never set at or under the point where the size restart acts, and never lowered onto a running conductor that is already near it. Nodes this manifest does not name are unchanged."
+    }
+  ],
+  "memory_restart": {
+    "generations": [
+      "holochain-0.7"
+    ],
+    "share": 0.45,
+    "urgent_share": 0.6,
+    "slots": {
+      "europe-dht": "05:20",
+      "singapore-dht": "05:50",
+      "europe-dht-2": "04:50"
+    }
+  },
+  "memory_limits": {
+    "europe-dht": {
+      "holochain-0.7": {
+        "memory_mb": 2600,
+        "memory_swap_mb": 3000
+      },
+      "holochain-0.6": {
+        "memory_mb": 1000,
+        "memory_swap_mb": 1400
+      }
+    },
+    "europe-dht-2": {
+      "holochain-0.7": {
+        "memory_mb": 2600,
+        "memory_swap_mb": 3000
+      },
+      "holochain-0.6": {
+        "memory_mb": 1000,
+        "memory_swap_mb": 1400
+      }
+    },
+    "singapore-dht": {
+      "holochain-0.7": {
+        "memory_mb": 2600,
+        "memory_swap_mb": 3000
+      },
+      "holochain-0.6": {
+        "memory_mb": 1000,
+        "memory_swap_mb": 1400
+      }
+    },
+    "node1": {
+      "holochain-0.7": {
+        "memory_mb": 5000,
+        "memory_swap_mb": 6000
+      },
+      "holochain-0.6": {
+        "memory_mb": 2000,
+        "memory_swap_mb": 3000
+      }
+    }
+  },
+  "signature": {
+    "signer": "did:flowsta:uhCAkWuA-Ehm9EVzcsPE2Wo_vpc9ImljHN8NMMEXpbtG5BdooOV9a",
+    "sig": "N0lvAiWZpxVYFUgNRMvXkppLQdW+/SaFAlsRwZZE0REJD88xzd8VPfO6MTl04CsKpntQz31y6SJaDNLUxjOSCw==",
+    "statement": "flowsta-node-manifest:v1:stable:10:74b8967a277ce739cc17b23373e73737256077576e8b29c29d4f1023bf754001"
+  }
+}

@@ -12,6 +12,13 @@
 //! (`holders`). It is signed by Team Flowsta, checked here, and kept on
 //! disk so a Vault that is offline still reads times.
 //!
+//! The list is asked of the nodes themselves, on the public network: each
+//! node hands over the signed manifest it runs by, and the signature is
+//! what counts, never the node's word. Flowsta's service is asked for it
+//! only where the nodes' answers are not enough (see [`api_wanted`]). A
+//! copy built into the Vault starts a new install off, and is the floor a
+//! kept list never falls below.
+//!
 //! One node alone is never believed where the list asks for more. With
 //! `need` nodes asked for, two times come out of the nodes' words:
 //!
@@ -56,6 +63,27 @@ const STAGING_SIGNERS: &[&str] = &["did:flowsta:uhCAkzvB6EaHdlZblEAVo8AcGb2PZqpd
 const NODES_MAX: usize = 32;
 /// The most records one ask names (the node program takes no more).
 pub(crate) const ASK_MAX: usize = 64;
+/// How long the nodes' answers are waited for.
+const NODES_ANSWER_WITHIN: Duration = Duration::from_secs(8);
+/// Flowsta's service is asked at least this often whatever the nodes say,
+/// so a node that holds back a newer list cannot keep a Vault on an old one.
+const API_AT_LEAST_EVERY_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// Beside the list: when Flowsta's service last gave one that checked out.
+const API_SEEN_FILE: &str = "node-holders.api-seen";
+/// Beside the list: the secret this device's grant asks of a node that answers.
+/// It sits in the identity's own folder: the grant is on that identity's cell.
+const SECRET_FILE: &str = "node-answers.secret";
+const GRANT_TAG: &str = "node answers";
+/// The most answers looked at from one node in one ask.
+const ANSWERS_FROM_ONE: usize = 4;
+/// The next read is put off by up to this much more, picked by chance, so
+/// Vaults that started together do not all ask the nodes in the same minute.
+const READ_AGAIN_SPREAD_SECS: u64 = 30 * 60;
+
+/// The lists built into this Vault, one per channel: where a new install
+/// starts, and the least a kept list is allowed to be.
+const BUILT_IN: [(&str, &str); 2] = [("staging", include_str!("node_manifests/staging.json")), ("stable", include_str!("node_manifests/stable.json"))];
+
 /// The list is read from the network again after this long.
 const READ_AGAIN: Duration = Duration::from_secs(6 * 60 * 60);
 /// After a read that failed, the next try waits this long.
@@ -244,10 +272,225 @@ pub(crate) fn kept(data_dir: &Path) -> Option<(u64, Holders)> {
 /// When the list may next be read from the network.
 static NEXT_READ: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Reads the signed list again when it is time to: one public file, asked
-/// for without saying anything about this Vault. A list that does not
-/// check out, or is older than the one kept, changes nothing.
-pub(crate) async fn refresh(data_dir: &Path) {
+/// A list that was offered: its sequence, its bytes as kept on disk, and
+/// how many nodes offered that same sequence.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Picked {
+    pub sequence: u64,
+    pub bytes: Vec<u8>,
+    pub nodes_agree: usize,
+}
+
+/// The list to go by, from what was offered: each offer is a manifest's
+/// bytes and the node it came from (`None` for Flowsta's service). An
+/// offer counts only if it is signed for this channel and is no older
+/// than the list kept (`have`); the highest sequence wins. A node counts
+/// once, however often it answered.
+pub(crate) fn pick(offers: &[(Option<[u8; 32]>, Vec<u8>)], have: Option<u64>, channel: &str, trusted: &[&str]) -> Option<Picked> {
+    let mut good: Vec<(Option<[u8; 32]>, u64, &Vec<u8>)> = Vec::new();
+    for (from, bytes) in offers {
+        if bytes.len() > LIST_BYTES_MAX {
+            continue;
+        }
+        let Ok(manifest) = serde_json::from_slice::<Value>(bytes) else { continue };
+        let Ok((sequence, _)) = holders_of(&manifest, channel, trusted) else { continue };
+        if have.is_none_or(|have| sequence >= have) {
+            good.push((*from, sequence, bytes));
+        }
+    }
+    let sequence = good.iter().map(|(_, sequence, _)| *sequence).max()?;
+    let mut nodes: Vec<[u8; 32]> = good.iter().filter(|(_, at, _)| *at == sequence).filter_map(|(from, _, _)| *from).collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    let bytes = good.iter().find(|(_, at, _)| *at == sequence).map(|(_, _, bytes)| (*bytes).clone())?;
+    Some(Picked { sequence, bytes, nodes_agree: nodes.len() })
+}
+
+/// Whether Flowsta's service is asked for the list as well. Not when as
+/// many nodes as the list in force asks for (`need`) handed over the same
+/// newest list. Always while the list kept is only the one built in, and
+/// once the service has not been heard from for a week: one node, or a
+/// few that were retired, must not be able to keep a Vault on an old list.
+pub(crate) fn api_wanted(picked: Option<&Picked>, need: usize, only_built_in: bool, api_seen: Option<u64>, now: u64) -> bool {
+    let enough = picked.is_some_and(|picked| need > 0 && picked.nodes_agree >= need);
+    let lately = api_seen.is_some_and(|seen| seen <= now && now - seen < API_AT_LEAST_EVERY_MS);
+    !enough || only_built_in || !lately
+}
+
+/// The list built into this Vault for a channel, where it names nodes
+/// and is signed as it must be.
+fn built_in(channel: &str, trusted: &[&str]) -> Option<(u64, &'static str)> {
+    let text = BUILT_IN.iter().find(|(name, _)| *name == channel)?.1;
+    let (sequence, _) = holders_of(&serde_json::from_str(text).ok()?, channel, trusted).ok()?;
+    Some((sequence, text))
+}
+
+fn keep(data_dir: &Path, bytes: &[u8]) -> Result<(), String> {
+    let path = list_path(data_dir);
+    let part = path.with_extension("json.part");
+    std::fs::write(&part, bytes).and_then(|_| std::fs::rename(&part, &path)).map_err(|e| e.to_string())
+}
+
+/// What a node's answer holds: the manifest it runs by, as bytes to keep.
+/// `None` for anything that is not an answer to the ask that carried
+/// `nonce`: an answer kept from an earlier ask is not one to this ask.
+pub(crate) fn answer_manifest(signal: &[u8], nonce: &[u8; 16]) -> Option<Vec<u8>> {
+    if signal.len() > LIST_BYTES_MAX + 128 {
+        return None;
+    }
+    let answer: Value = serde_json::from_slice(signal).ok()?;
+    if answer.get("kind").and_then(Value::as_str) != Some("manifest") || answer.get("nonce").and_then(Value::as_str) != Some(hex::encode(nonce).as_str()) {
+        return None;
+    }
+    let bytes = serde_json::to_vec(answer.get("manifest").filter(|manifest| manifest.is_object())?).ok()?;
+    (bytes.len() <= LIST_BYTES_MAX).then_some(bytes)
+}
+
+/// What a node is asked: the channel, a nonce new with this ask that its
+/// answer must give back, and the secret its answer must carry.
+pub(crate) fn list_ask_bytes(channel: &str, nonce: &[u8; 16], secret: &[u8; 64]) -> Vec<u8> {
+    format!(r#"{{"channel":{},"kind":"manifest","nonce":"{}","secret":"{}"}}"#, Value::from(channel), hex::encode(nonce), hex::encode(secret)).into_bytes()
+}
+
+fn grant_tag(secret: &[u8; 64]) -> String {
+    use sha2::Digest;
+    format!("{GRANT_TAG} {}", hex::encode(&sha2::Sha256::digest(secret)[..8]))
+}
+
+/// Whether this install's conductor runs under a key of its own. One that
+/// runs as the identity's key (the identity's first device, or an install
+/// from before devices had their own) may share that key with another
+/// install: it writes no grant, so it never asks the nodes, and takes the
+/// list from Flowsta's service.
+fn own_key(state: &Arc<AppState>) -> bool {
+    state.vault_config.lock().unwrap().as_ref().is_some_and(|config| config.has_own_conductor_key())
+}
+
+/// The secret a node's answer must carry, with the grant for it on this
+/// device's chain. The grant is looked for on the chain each time, never
+/// taken as made: a conductor whose data was made again has none. A new
+/// secret is made only when the one kept has no grant; earlier grants of
+/// this kind are then taken back, so a secret given out before stops working.
+async fn answer_secret(state: &Arc<AppState>, client: &AppClient, role: &str, ws: &holochain_client_07::AppWebsocket, cell: &holochain_types_07::prelude::CellId) -> Result<[u8; 64], String> {
+    use holochain_types_07::prelude::{CapSecret, Capability, GrantConstraint};
+    let (admin_port, _) = crate::hc::line_ports(state, Line::V07)?;
+    let admin = holochain_client_07::AdminWebsocket::connect(format!("localhost:{admin_port}"), Some(crate::conductor::node_origin())).await.map_err(|e| format!("the conductor did not answer: {e}"))?;
+    let grants = admin.list_capability_grants(crate::signing_v17::app_id(), false).await.map_err(|e| format!("the grants could not be read: {e:?}"))?;
+    let path = state.identity_root().join(SECRET_FILE);
+    let kept: Option<[u8; 64]> = std::fs::read_to_string(&path).ok().and_then(|text| hex::decode(text.trim()).ok()).and_then(|bytes| bytes.try_into().ok());
+    let ours = || grants.0.iter().filter(|(of, _)| of == cell).flat_map(|(_, infos)| infos.iter()).filter(|info| info.revoked_at.is_none() && info.cap_grant.capability == Capability::DirectSignal && info.cap_grant.tag.starts_with(GRANT_TAG));
+    if let Some(secret) = kept.filter(|secret| ours().any(|info| info.cap_grant.tag == grant_tag(secret))) {
+        // A grant beside the one in use (one made just before a Vault was
+        // stopped, say) is taken back when nothing else is being written.
+        let tag = grant_tag(&secret);
+        if ours().any(|info| info.cap_grant.tag != tag) {
+            if let Ok(_one_write_at_a_time) = state.commit_serial.try_lock() {
+                for other in ours().filter(|info| info.cap_grant.tag != tag) {
+                    let _ = admin.revoke_zome_call_capability(cell.clone(), other.action_hash.clone()).await;
+                }
+            }
+        }
+        return Ok(secret);
+    }
+    // One write to this device's chains at a time; when another is under
+    // way the nodes are simply not asked this time.
+    let _one_write_at_a_time = state.commit_serial.try_lock().map_err(|_| "this device is writing something else just now")?;
+    // A cell takes signals only once it has been called: a read of this
+    // device's own records there (its first call may itself write).
+    client.call(role, "signing", "get_my_seals", mp(&())?).await?;
+    let mut secret = [0u8; 64];
+    lair_keystore_api::dependencies::sodoken::random::randombytes_buf(&mut secret).map_err(|e| e.to_string())?;
+    // Kept before the grant is written, so a file that cannot be written
+    // never leaves one grant after another on the chain.
+    let part = path.with_extension("secret.part");
+    let _ = std::fs::remove_file(&part);
+    {
+        use std::io::Write as _;
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.mode(0o600);
+        }
+        open.open(&part).and_then(|mut file| file.write_all(hex::encode(secret).as_bytes())).map_err(|e| e.to_string())?;
+    }
+    ws.grant_direct_signal_capability(cell.clone(), grant_tag(&secret), GrantConstraint::Transferable { secret: CapSecret::from(secret) }).await.map_err(|e| format!("the grant could not be written: {e:?}"))?;
+    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+    for earlier in ours() {
+        if let Err(why) = admin.revoke_zome_call_capability(cell.clone(), earlier.action_hash.clone()).await {
+            log::info!("[node time] an earlier grant for the nodes' answers was not taken back: {why:?}");
+        }
+    }
+    Ok(secret)
+}
+
+/// Asks every node on the list for the manifest it runs by, and gives
+/// what came back within a few seconds: each answer with the node it came
+/// from. An answer from anyone not asked is not looked at.
+async fn from_nodes(state: &Arc<AppState>, holders: &Holders, channel: &str) -> Result<Vec<(Option<[u8; 32]>, Vec<u8>)>, String> {
+    use holochain_client_07::CellInfo;
+    use holochain_types_07::signal::Signal;
+    if !own_key(state) {
+        return Err("this device runs as the identity's key".into());
+    }
+    let (client, role) = crate::signing_v17::client(state).await?;
+    let AppClient::V07(ws) = &client else { return Err("the public signing network is on another line".into()) };
+    let cell = ws
+        .cached_app_info()
+        .cell_info
+        .get(&role)
+        .and_then(|cells| {
+            cells.iter().find_map(|cell| match cell {
+                CellInfo::Provisioned(cell) => Some(cell.cell_id.clone()),
+                _ => None,
+            })
+        })
+        .ok_or("the public signing network's cell is not there")?;
+    let secret = answer_secret(state, &client, &role, ws, &cell).await?;
+    let mut nonce = [0u8; 16];
+    lair_keystore_api::dependencies::sodoken::random::randombytes_buf(&mut nonce).map_err(|e| e.to_string())?;
+    let asked: Vec<[u8; 32]> = holders.nodes.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<([u8; 32], Vec<u8>)>(asked.len().max(1) * ANSWERS_FROM_ONE);
+    let (listening, on_cell) = (asked.clone(), cell.clone());
+    // Counted here, before anything is queued: one node cannot fill the
+    // queue and crowd the others' answers out.
+    let queued: Mutex<BTreeMap<[u8; 32], usize>> = Mutex::new(BTreeMap::new());
+    ws.on_signal(move |signal| {
+        if let Signal::AppDirect { cell_id, from_agent, signal } = signal {
+            if let Ok(from) = <[u8; 32]>::try_from(from_agent.get_raw_32()) {
+                if cell_id == on_cell && listening.contains(&from) && signal.len() <= LIST_BYTES_MAX + 128 {
+                    let mut queued = queued.lock().unwrap();
+                    let times = queued.entry(from).or_insert(0);
+                    if *times < ANSWERS_FROM_ONE {
+                        *times += 1;
+                        let _ = tx.try_send((from, signal));
+                    }
+                }
+            }
+        }
+    })
+    .await;
+    ws.send_direct_signal(cell.dna_hash().clone(), asked.iter().map(agent).collect(), list_ask_bytes(channel, &nonce, &secret), None).await.map_err(|e| format!("the nodes could not be asked: {e:?}"))?;
+    // Every answer to this ask is looked at, a few from each node at most:
+    // `pick` goes by the newest list and counts a node once.
+    let mut offers: Vec<(Option<[u8; 32]>, Vec<u8>)> = Vec::new();
+    let mut heard: std::collections::BTreeSet<[u8; 32]> = Default::default();
+    let until = Instant::now() + NODES_ANSWER_WITHIN;
+    while heard.len() < asked.len() {
+        let Ok(Some((from, signal))) = tokio::time::timeout_at(until.into(), rx.recv()).await else { break };
+        let Some(bytes) = answer_manifest(&signal, &nonce) else { continue };
+        heard.insert(from);
+        offers.push((Some(from), bytes));
+    }
+    Ok(offers)
+}
+
+/// Reads the signed list again when it is time to: from the nodes, and
+/// from Flowsta's service where their answers are not enough. A list that
+/// does not check out, or is older than the one kept, changes nothing.
+pub(crate) async fn refresh(state: &Arc<AppState>) {
+    let data_dir = state.data_dir.clone();
     {
         let mut next = NEXT_READ.lock().unwrap();
         if next.is_some_and(|at| Instant::now() < at) {
@@ -255,18 +498,20 @@ pub(crate) async fn refresh(data_dir: &Path) {
         }
         *next = Some(Instant::now() + TRY_AGAIN);
     }
-    match read(data_dir).await {
+    match read(state, &data_dir).await {
         Ok(sequence) => {
-            *NEXT_READ.lock().unwrap() = Some(Instant::now() + READ_AGAIN);
-            *IN_USE.lock().unwrap() = Some(kept(data_dir).map(|(_, holders)| holders));
+            let mut chance = [0u8; 2];
+            let _ = lair_keystore_api::dependencies::sodoken::random::randombytes_buf(&mut chance);
+            let spread = Duration::from_secs(u64::from(u16::from_le_bytes(chance)) % READ_AGAIN_SPREAD_SECS);
+            *NEXT_READ.lock().unwrap() = Some(Instant::now() + READ_AGAIN + spread);
+            *IN_USE.lock().unwrap() = Some(kept(&data_dir).map(|(_, holders)| holders));
             log::info!("[node time] the list of nodes is at #{sequence}");
         }
         Err(why) => log::info!("[node time] the list of nodes was not read: {why}"),
     }
 }
 
-async fn read(data_dir: &Path) -> Result<u64, String> {
-    let (channel, trusted) = channel();
+async fn from_api(channel: &str) -> Result<Vec<u8>, String> {
     let http = reqwest::Client::builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
     let url = format!("{}/api/v1/vault/node/manifest?channel={channel}", crate::delivery::api_url().trim_end_matches('/'));
     let answer = http.get(url).send().await.map_err(|e| e.to_string())?;
@@ -277,15 +522,59 @@ async fn read(data_dir: &Path) -> Result<u64, String> {
     if bytes.len() > LIST_BYTES_MAX {
         return Err("too long to be a node manifest".into());
     }
-    let manifest: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let (sequence, _) = holders_of(&manifest, channel, trusted)?;
-    if kept(data_dir).is_some_and(|(have, _)| sequence < have) {
-        return Err("older than the list this Vault keeps".into());
+    Ok(bytes.to_vec())
+}
+
+async fn read(state: &Arc<AppState>, data_dir: &Path) -> Result<u64, String> {
+    let (channel, trusted) = channel();
+    // The list built in is the floor: a newer one than the list kept replaces it.
+    // A kept list that is there but could not be read just now is left alone.
+    let built = built_in(channel, trusted);
+    if let Err(why) = std::fs::read(list_path(data_dir)) {
+        if why.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("the list kept could not be read: {why}"));
+        }
     }
-    let path = list_path(data_dir);
-    let part = path.with_extension("json.part");
-    std::fs::write(&part, &bytes).and_then(|_| std::fs::rename(&part, &path)).map_err(|e| e.to_string())?;
-    Ok(sequence)
+    if let Some((sequence, text)) = built {
+        if kept(data_dir).is_none_or(|(have, _)| sequence > have) {
+            keep(data_dir, text.as_bytes())?;
+            *IN_USE.lock().unwrap() = Some(kept(data_dir).map(|(_, holders)| holders));
+        }
+    }
+    let have = kept(data_dir);
+    let only_built_in = matches!((&have, built), (Some((have, _)), Some((sequence, _))) if *have == sequence);
+    let mut offers = match &have {
+        Some((_, holders)) => from_nodes(state, holders, channel).await.unwrap_or_else(|why| {
+            log::info!("[node time] the nodes were not asked for the list: {why}");
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    let at = |offers: &[(Option<[u8; 32]>, Vec<u8>)]| pick(offers, have.as_ref().map(|(sequence, _)| *sequence), channel, trusted);
+    let seen_path = data_dir.join(API_SEEN_FILE);
+    let api_seen = std::fs::read_to_string(&seen_path).ok().and_then(|text| text.trim().parse::<u64>().ok());
+    let now = crate::agreements::now_ms();
+    let mut api_said = None;
+    if api_wanted(at(&offers).as_ref(), have.as_ref().map_or(0, |(_, holders)| holders.need), only_built_in, api_seen, now) {
+        match from_api(channel).await {
+            Ok(bytes) => {
+                // Heard from only when what it gave is a list signed for this channel.
+                if pick(&[(None, bytes.clone())], None, channel, trusted).is_some() {
+                    let _ = std::fs::write(&seen_path, now.to_string());
+                }
+                offers.push((None, bytes));
+            }
+            Err(why) => api_said = Some(why),
+        }
+    }
+    let Some(picked) = at(&offers) else {
+        return Err(api_said.unwrap_or_else(|| "nothing offered was a list signed for this channel and no older than the one kept".into()));
+    };
+    if have.as_ref().is_none_or(|(have, _)| picked.sequence > *have) {
+        keep(data_dir, &picked.bytes)?;
+    }
+    log::info!("[node time] list #{} offered by {} of the nodes{}", picked.sequence, picked.nodes_agree, if api_said.is_some() { ", Flowsta's service not reached" } else { "" });
+    Ok(picked.sequence)
 }
 
 fn mp<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
@@ -667,7 +956,101 @@ pub(crate) mod tests {
     }
 
     fn list(need: u64, nodes: &[u8]) -> Value {
-        serde_json::json!({ "v": 1, "channel": "staging", "sequence": 28, "issued_at": "2026-12-13T03:00:00Z", "generations": [], "holders": { "need": need, "keys": nodes.iter().map(|n| written(&node(*n))).collect::<Vec<_>>() } })
+        list_at(28, need, nodes)
+    }
+
+    fn list_at(sequence: u64, need: u64, nodes: &[u8]) -> Value {
+        serde_json::json!({ "v": 1, "channel": "staging", "sequence": sequence, "issued_at": "2026-12-13T03:00:00Z", "generations": [], "holders": { "need": need, "keys": nodes.iter().map(|n| written(&node(*n))).collect::<Vec<_>>() } })
+    }
+
+    #[test]
+    fn the_list_is_taken_from_the_nodes_by_its_signature_and_the_service_is_asked_when_that_is_not_enough() {
+        let trusted_did = format!("did:flowsta:{}", written(&node(50)));
+        let trusted = [trusted_did.as_str()];
+        let bytes = |manifest: &Value| serde_json::to_vec(manifest).unwrap();
+        let from = |n: u8, manifest: &Value| (Some(node(n)), bytes(manifest));
+        let (old, now, new) = (signed(50, list_at(27, 2, &[1, 2, 3])), signed(50, list_at(28, 2, &[1, 2, 3])), signed(50, list_at(29, 2, &[1, 2, 4])));
+
+        // Two nodes hand over the list kept: it stands, and two agree.
+        let same = pick(&[from(1, &now), from(2, &now)], Some(28), "staging", &trusted).unwrap();
+        assert_eq!((same.sequence, same.nodes_agree), (28, 2));
+        // The highest sequence wins, whoever offered it; a node counts once however often it answered.
+        let newer = pick(&[from(1, &now), from(2, &new), from(2, &new), (None, bytes(&new))], Some(28), "staging", &trusted).unwrap();
+        assert_eq!((newer.sequence, newer.nodes_agree, newer.bytes == bytes(&new)), (29, 1, true));
+        // An older list than the one kept is no answer: nodes that were retired cannot bring it back.
+        assert_eq!(pick(&[from(1, &old), from(2, &old), from(3, &old)], Some(28), "staging", &trusted), None);
+        assert_eq!(pick(&[from(1, &old)], None, "staging", &trusted).unwrap().sequence, 27, "with none kept, any signed list is a start");
+        // Nothing unsigned, signed by someone else, changed after signing, for another channel, or too long.
+        let mut changed = now.clone();
+        changed["holders"]["need"] = serde_json::json!(3);
+        let mut long = bytes(&now);
+        long.extend(std::iter::repeat_n(b' ', LIST_BYTES_MAX));
+        for wrong in [bytes(&list_at(30, 2, &[1, 2, 3])), bytes(&signed(51, list_at(30, 2, &[1, 2, 3]))), bytes(&changed), b"not json".to_vec(), long] {
+            assert_eq!(pick(&[(Some(node(1)), wrong)], Some(28), "staging", &trusted), None);
+        }
+        assert_eq!(pick(&[from(1, &now)], Some(28), "stable", &trusted), None);
+        assert_eq!(pick(&[], Some(28), "staging", &trusted), None);
+
+        // Flowsta's service is not asked when as many nodes as the list asks for agree, and it was heard from within the week.
+        const NOW: u64 = 1_800_000_000_000;
+        let week = API_AT_LEAST_EVERY_MS;
+        assert!(!api_wanted(Some(&same), 2, false, Some(NOW - 1000), NOW));
+        // It is asked when too few agree, when no node answered, while only the built-in list is kept, and once a week whatever the nodes say.
+        assert!(api_wanted(Some(&newer), 2, false, Some(NOW - 1000), NOW), "one node alone offering a newer list is checked");
+        assert!(api_wanted(None, 2, false, Some(NOW - 1000), NOW));
+        assert!(api_wanted(Some(&same), 2, true, Some(NOW - 1000), NOW));
+        assert!(api_wanted(Some(&same), 2, false, Some(NOW - week), NOW) && !api_wanted(Some(&same), 2, false, Some(NOW - week + 1), NOW));
+        assert!(api_wanted(Some(&same), 2, false, None, NOW) && api_wanted(Some(&same), 2, false, Some(NOW + 5), NOW), "never heard from, or a time from ahead");
+        assert!(api_wanted(Some(&same), 0, false, Some(NOW - 1000), NOW), "with no list in force nothing says how many are enough");
+
+        // A node's answer is the manifest as it was signed, with the nonce of this ask, and nothing else reads as one.
+        let nonce: [u8; 16] = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+        let said = hex::encode(nonce);
+        let answer = serde_json::to_vec(&serde_json::json!({ "kind": "manifest", "nonce": said, "manifest": now })).unwrap();
+        assert_eq!(pick(&[(Some(node(1)), answer_manifest(&answer, &nonce).unwrap())], Some(28), "staging", &trusted).unwrap().sequence, 28);
+        // An answer to another ask, however well signed its list, is no answer to this one.
+        assert_eq!(answer_manifest(&answer, &[7; 16]), None);
+        assert_eq!(answer_manifest(&serde_json::to_vec(&serde_json::json!({ "kind": "manifest", "manifest": now })).unwrap(), &nonce), None);
+        for wrong in [
+            "not json".to_string(),
+            format!(r#"{{"kind":"hold","nonce":"{said}","manifest":{{}}}}"#),
+            format!(r#"{{"kind":"manifest","nonce":"{said}"}}"#),
+            format!(r#"{{"kind":"manifest","nonce":"{said}","manifest":"text"}}"#),
+            format!(r#"{{"nonce":"{said}","manifest":{{}}}}"#),
+            r#"{"kind":"manifest","nonce":5,"manifest":{}}"#.to_string(),
+        ] {
+            assert_eq!(answer_manifest(wrong.as_bytes(), &nonce), None, "{wrong}");
+        }
+        let padded = |pad: usize| format!(r#"{{"kind":"manifest","nonce":"{said}","manifest":{{}}}}{}"#, " ".repeat(pad));
+        assert!(answer_manifest(padded(10).as_bytes(), &nonce).is_some());
+        assert_eq!(answer_manifest(padded(LIST_BYTES_MAX + 129).as_bytes(), &nonce), None, "too long to be read at all");
+
+        // The list built in goes through an answer whole, numbers with fractions and all.
+        let (built_at, text) = built_in("staging", STAGING_SIGNERS).unwrap();
+        let handed = format!(r#"{{"kind":"manifest","nonce":"{said}","manifest":{text}}}"#);
+        assert_eq!(pick(&[(Some(node(1)), answer_manifest(handed.as_bytes(), &nonce).unwrap())], None, "staging", STAGING_SIGNERS).unwrap().sequence, built_at);
+
+        // Two lists signed under one number: neither is taken over the list kept at that number, and the first offered is the one kept.
+        let twin = signed(50, { let mut other = list_at(28, 2, &[1, 2, 4]); other["note"] = "another".into(); other });
+        let both = pick(&[(Some(node(1)), serde_json::to_vec(&now).unwrap()), (Some(node(2)), serde_json::to_vec(&twin).unwrap())], Some(28), "staging", &trusted).unwrap();
+        assert_eq!((both.sequence, both.bytes, both.nodes_agree), (28, serde_json::to_vec(&now).unwrap(), 2));
+
+        // The ask, byte for byte as the node program's own tests read it.
+        assert_eq!(String::from_utf8(list_ask_bytes("staging", &nonce, &[0xab; 64])).unwrap(), format!(r#"{{"channel":"staging","kind":"manifest","nonce":"{said}","secret":"{}"}}"#, "ab".repeat(64)));
+        assert_ne!(grant_tag(&[1; 64]), grant_tag(&[2; 64]));
+        assert!(!grant_tag(&[1; 64]).contains(&hex::encode([1u8; 64])), "the tag is on the chain; the secret is not in it");
+    }
+
+    #[test]
+    fn the_lists_built_in_are_signed_for_their_channels_by_who_this_build_trusts() {
+        // Staging's names nodes; where a channel's list names none yet, there is no built-in start and nothing breaks.
+        let (sequence, text) = built_in("staging", STAGING_SIGNERS).expect("the staging list built in checks out");
+        assert!(sequence >= 31 && holders_of(&serde_json::from_str(text).unwrap(), "staging", STAGING_SIGNERS).unwrap().1.need >= 2);
+        assert!(built_in("staging", crate::updater::SIGNERS).is_none(), "not as signed by anyone else");
+        let stable: Value = serde_json::from_str(BUILT_IN[1].1).unwrap();
+        flowsta_manifest::verify(flowsta_manifest::Kind::Node, &stable, crate::updater::SIGNERS, 1).expect("the stable manifest built in is signed by the release signers");
+        assert_eq!(built_in("stable", crate::updater::SIGNERS).is_some(), stable.get("holders").is_some());
+        assert!(built_in("elsewhere", STAGING_SIGNERS).is_none());
     }
 
     #[test]
