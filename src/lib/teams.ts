@@ -240,6 +240,8 @@ export interface Team {
   keeping: Keeping | null;
   /** Every role the agreement names. */
   roles: string[];
+  /** The roles the agreement says are held until a date: that moment, in milliseconds. */
+  held_until: { role: string; until: number }[];
   /** The roles this person may give or take away. */
   can_give: string[];
   /** What the team calls itself, in its own word, when its agreement says. */
@@ -547,6 +549,8 @@ export function changeWord(act: string): string {
     leave: "A member leaves",
     give_role: "Give a role",
     take_role: "Take a role away",
+    renew_role: "Renew a role",
+    end_term: "End a role whose time is up",
     change_agreement: "Change the team's agreement",
     end_team: "End the team",
     pause_ai: "Pause an AI",
@@ -577,6 +581,8 @@ export function pastWord(act: string): string {
     leave: "Left the team",
     give_role: "Role given",
     take_role: "Role taken away",
+    renew_role: "Role renewed",
+    end_term: "A role's time ended",
     change_agreement: "The team's agreement changed",
     end_team: "The team ended",
     pause_ai: "AI paused",
@@ -1109,9 +1115,20 @@ export type RuleAnswer =
   | string
   | number
   | { named: string; after_days: number }
+  | { until: string }
   | { the_others: true; after_days: number }
   | { notice_days: number; holds_days: number }
   | { notice_days: number; stops: true };
+
+/** The roles someone holds, as a line: one whose time has ended says so. */
+export function rolesLine(roles: string[], heldUntil: { role: string; until: number }[], now: number): string {
+  return listed(roles.map((role) => (heldUntil.some((held) => held.role === role && held.until <= now) ? `${role} (time ended)` : role)));
+}
+
+/** The last day a role is held, "2027-06-30", from its answer; "" where it has no end date. */
+export function heldUntilDay(answer: RuleAnswer | undefined): string {
+  return answer && typeof answer === "object" && "until" in answer ? answer.until : "";
+}
 
 /** Which answer "is a change shown to the team first" is: said, holds or stops. */
 export function shownKind(answer: RuleAnswer | undefined): string {

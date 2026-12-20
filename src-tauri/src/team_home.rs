@@ -377,7 +377,10 @@ pub(crate) fn proposal_about(proposal: &str) -> String {
 /// have): it is made once it has been shown for its days.
 fn needs_time(state: &teams::State, proposal: &teams::Proposal, agreed: &[String]) -> bool {
     match &proposal.act {
-        teams::Act::ReplaceFinish { .. } => true,
+        // The end of a role's time rests on the network's time too. This
+        // Vault writes none and looks for no time for one: no agreement it
+        // writes has a role end by itself.
+        teams::Act::ReplaceFinish { .. } | teams::Act::EndTerm { .. } => true,
         teams::Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, teams::When::From(_))),
         act => matches!(state.showing(act, &proposal.hash(), agreed), teams::Showing::Wait { .. }),
     }
@@ -1658,6 +1661,7 @@ fn due(state: &teams::State, known: &BTreeMap<String, u64>, proposal: &teams::Pr
     match &proposal.act {
         teams::Act::Happened { event, agreement } => *agreement == state.rules.hash && state.to_come().first().is_some_and(|stage| stage.id == *event && matches!(stage.when, teams::When::From(moment) if moment <= now)),
         teams::Act::ReplaceFinish { start } => state.replacing.iter().find(|wait| wait.start == *start).and_then(|wait| known.get(&wait.entry).map(|began| began.saturating_add(u64::from(replace_days(state, wait)) * DAY_MS) <= now)).unwrap_or(false),
+        teams::Act::EndTerm { .. } => false,
         // Shown to the team for its days.
         _ => shown_from(state, known, proposal, agreed).is_some_and(|ready| ready <= now),
     }
@@ -2227,6 +2231,9 @@ pub(crate) struct TeamOut {
     pub keeping: Option<KeepingOut>,
     /// Every role the agreement names.
     pub roles: Vec<String>,
+    /// The roles the agreement says are held until a date, each with
+    /// that moment in milliseconds since 1970.
+    pub held_until: Vec<HeldUntilOut>,
     /// What the team calls itself, in its own word, when its agreement says.
     pub is_a: Option<String>,
     /// The roles this identity may give or take away: none above its own.
@@ -2529,7 +2536,7 @@ pub(crate) fn history_out(record: &teams::Record, founding: Option<&Value>) -> V
             let (about, roles, tool) = match &proposal.act {
                 teams::Act::Add { member, roles, .. } => (Some(member.clone()), roles.clone(), None),
                 teams::Act::Remove { member } => (Some(member.clone()), Vec::new(), None),
-                teams::Act::GiveRole { member, role, .. } | teams::Act::TakeRole { member, role } => (Some(member.clone()), vec![role.clone()], None),
+                teams::Act::GiveRole { member, role, .. } | teams::Act::TakeRole { member, role } | teams::Act::RenewRole { member, role, .. } | teams::Act::EndTerm { member, role, .. } => (Some(member.clone()), vec![role.clone()], None),
                 teams::Act::PauseAi { ai } | teams::Act::ResumeAi { ai, .. } | teams::Act::RenewAi { ai, .. } => (Some(ai.clone()), Vec::new(), None),
                 teams::Act::PauseTool { tool } | teams::Act::ResumeTool { tool, .. } => (None, Vec::new(), Some(tool.clone())),
                 teams::Act::StandingYes { member, power, .. } | teams::Act::EndStandingYes { member, power } => (Some(member.clone()), Vec::new(), Some(power.clone())),
@@ -2573,6 +2580,21 @@ pub(crate) fn can_give(state: &teams::State, me: &str, now: u64) -> Vec<String> 
 
 pub(crate) fn keeping(rules: &teams::Rules) -> KeepingOut {
     KeepingOut { added: rules.added.as_str(), received: rules.received.as_str(), when_ended: rules.when_ended.as_str(), keep_days: rules.keep_days }
+}
+
+/// A role held until a date.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct HeldUntilOut {
+    pub role: String,
+    pub until: u64,
+}
+
+/// The roles these rules say are held until a date.
+pub(crate) fn held_until(rules: &teams::Rules) -> Vec<HeldUntilOut> {
+    rules.terms.iter().filter_map(|(role, term)| match term.length {
+        teams::TermLength::Until(until) => Some(HeldUntilOut { role: role.clone(), until }),
+        teams::TermLength::Days(_) => None,
+    }).collect()
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -2657,7 +2679,7 @@ pub(crate) fn shown_out(state: &teams::State, known: &BTreeMap<String, u64>, pro
 /// the team is under.
 pub(crate) fn made_under_another(act: &teams::Act, state: &teams::State) -> bool {
     match act {
-        teams::Act::Add { agreement, .. } | teams::Act::GiveRole { agreement, .. } | teams::Act::Happened { agreement, .. } | teams::Act::RenewAi { agreement, .. } | teams::Act::ReplaceStart { agreement, .. } => *agreement != state.rules.hash,
+        teams::Act::Add { agreement, .. } | teams::Act::GiveRole { agreement, .. } | teams::Act::Happened { agreement, .. } | teams::Act::RenewAi { agreement, .. } | teams::Act::ReplaceStart { agreement, .. } | teams::Act::RenewRole { agreement, .. } | teams::Act::EndTerm { agreement, .. } => *agreement != state.rules.hash,
         // A resume written before something later in the team: it lifts nothing now.
         teams::Act::ResumeAi { since, .. } | teams::Act::ResumeTool { since, .. } => *since != state.asks_from,
         _ => false,
@@ -2905,6 +2927,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
         out.push(TeamOut {
             is_a: record.as_ref().ok().and_then(|record| record.state.rules.is_a.clone()),
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
+            held_until: record.as_ref().map(|record| held_until(&record.state.rules)).unwrap_or_default(),
             can_give: record.as_ref().map(|record| can_give(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default(),
             history: record.as_ref().map(|record| history_out(record, pieces.as_ref().ok().and_then(|pieces| pieces.founding.as_ref()))).unwrap_or_default(),
             later: record.as_ref().map(|record| later_out(&record.state, &me)).unwrap_or_default(),
@@ -2958,11 +2981,11 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                             teams::Act::ChangeAgreement { document } => current_agreement(pieces, record).map(|current| shown_change(&current, Some(&record.state), document)),
                             _ => None,
                         }, stale: made_under_another(&proposal.act, &record.state), shown: shown_out(&record.state, &known, &proposal, &signatures_to_place(&record.state.team, &proposal, signatures.clone(), crate::agreements::now_ms()).into_iter().map(|signature| signature.signer).collect::<Vec<_>>()), about: match &proposal.act {
-                            teams::Act::Add { member, .. } | teams::Act::Remove { member } | teams::Act::GiveRole { member, .. } | teams::Act::TakeRole { member, .. } => Some(member.clone()),
+                            teams::Act::Add { member, .. } | teams::Act::Remove { member } | teams::Act::GiveRole { member, .. } | teams::Act::TakeRole { member, .. } | teams::Act::RenewRole { member, .. } | teams::Act::EndTerm { member, .. } => Some(member.clone()),
                             _ => None,
                         }, role: match &proposal.act {
                             teams::Act::Add { roles, .. } => Some(roles.join(", ")).filter(|roles| !roles.is_empty()),
-                            teams::Act::GiveRole { role, .. } | teams::Act::TakeRole { role, .. } => Some(role.clone()),
+                            teams::Act::GiveRole { role, .. } | teams::Act::TakeRole { role, .. } | teams::Act::RenewRole { role, .. } | teams::Act::EndTerm { role, .. } => Some(role.clone()),
                             _ => None,
                         }, signals: signals_out(pieces, &record.state, &proposal.hash(), crate::agreements::now_ms()) }
                     })

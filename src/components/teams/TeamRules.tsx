@@ -9,9 +9,11 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
+import { DateField } from "~/components/ui/DateField";
 import { Field } from "~/components/ui/Field";
 import { Pick } from "~/components/teams/Pick";
 import {
+  heldUntilDay,
   ruleGroups,
   shownAnswer,
   shownKind,
@@ -149,6 +151,8 @@ export const TeamRules = component$<{
       days.value = typeof stands === "number" ? String(stands) : "";
     } else if (id === "title" || id === "is") {
       words.value = typeof stands === "string" ? stands : "";
+    } else if (id.startsWith("role.")) {
+      words.value = heldUntilDay(stands);
     }
   });
 
@@ -264,6 +268,31 @@ export const TeamRules = component$<{
                   return look(value.trim());
                 }}
               />
+            )}
+            {sentence.id.startsWith("role.") && (
+              <>
+                <DateField
+                  label="The last day this role is held (UTC)"
+                  value={words.value}
+                  data-testid="team-rule-until"
+                  onPick$={(value) => {
+                    words.value = value;
+                    return look(value ? { until: value } : "no_end");
+                  }}
+                />
+                {words.value !== "" && (
+                  <Button
+                    kind="quiet"
+                    data-testid="team-rule-no-end"
+                    onClick$={() => {
+                      words.value = "";
+                      return look("no_end");
+                    }}
+                  >
+                    No end date
+                  </Button>
+                )}
+              </>
             )}
             {sentence.id === "keeping.keep_days" && (
               <Field

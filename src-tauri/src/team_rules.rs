@@ -11,7 +11,7 @@ use flowsta_agreements::{Needed, Share};
 use flowsta_teams as teams;
 use serde::Serialize;
 use serde_json::{json, Value};
-use teams::{Added, IfSomeoneCannotAct, May, Objection, Rights, Rules, WhoMayPause};
+use teams::{Added, IfSomeoneCannotAct, May, Objection, Rights, Rules, Term, TermLength, WhoMayPause};
 
 /// One rule of a team as a sentence, with the name the page and a change
 /// know it by.
@@ -152,7 +152,79 @@ fn received_words(rights: Rights, who: &str) -> String {
     }
 }
 
-/// What each role may do beside running the team, in words.
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// The year, month and day a count of days since 1970 falls on.
+fn day_of(days: u64) -> (u64, u64, u64) {
+    let z = days + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + u64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// The count of days since 1970 of a day written "2027-06-30": `None`
+/// for anything else, or a day no calendar has.
+fn days_to(date: &str) -> Option<u64> {
+    let mut parts = date.split('-');
+    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || year.len() != 4 || month.len() != 2 || day.len() != 2 || !date.bytes().all(|c| c.is_ascii_digit() || c == b'-') {
+        return None;
+    }
+    let (year, month, day): (u64, u64, u64) = (year.parse().ok()?, month.parse().ok()?, day.parse().ok()?);
+    if year < 1970 || !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let (era, yoe) = (y / 400, y % 400);
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let days = (era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy).checked_sub(719_468)?;
+    (day_of(days) == (year, month, day)).then_some(days)
+}
+
+/// The last whole day before a moment, as "2027-06-30", by the clock
+/// every Vault shares (UTC): the day a role held until that moment is
+/// last held on.
+fn last_day(until: u64) -> String {
+    let (year, month, day) = day_of(until.saturating_sub(1) / teams::DAY_MS);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Whether a role's time is one a page states in full and can change:
+/// held until the end of a day a calendar can show, and kept, marked as
+/// ended, after it.
+fn plain_term(term: &Term) -> bool {
+    !term.lapses && matches!(term.length, TermLength::Until(until) if until % teams::DAY_MS == 0 && days_to(&last_day(until)).is_some())
+}
+
+/// How long a role is held for, and what becomes of it then, in words.
+fn term_words(term: &Term) -> String {
+    let held = match term.length {
+        TermLength::Until(until) => {
+            let (year, month, day) = day_of(until.saturating_sub(1) / teams::DAY_MS);
+            let on = format!("{day} {} {year}", MONTHS[(month - 1) as usize]);
+            let into = until % teams::DAY_MS;
+            match (into, into % 60_000) {
+                (0, _) => format!("It is held until the end of {on}, UTC."),
+                (_, 0) => format!("It is held until {on} at {:02}:{:02} UTC.", into / 3_600_000, into / 60_000 % 60),
+                (_, rest) => format!("It is held until {on} at {:02}:{:02} and {rest} milliseconds UTC.", into / 3_600_000, into / 60_000 % 60),
+            }
+        }
+        TermLength::Days(1) => "It is held for 1 day from when it is given.".to_string(),
+        TermLength::Days(days) => format!("It is held for {days} days from when it is given."),
+    };
+    let after = match (term.lapses, term.length) {
+        (true, _) => "From then anyone in the team can have it end for whoever holds it, unless it is the only role they hold.",
+        (false, TermLength::Until(_)) => "After that, whoever holds it keeps it, marked as ended, until this agreement sets a new date.",
+        (false, TermLength::Days(_)) => "After that, whoever holds it keeps it, marked as ended, until it is renewed or given again.",
+    };
+    format!("{held} {after}")
+}
+
+/// What each role may do beside running the team, in words, and how
+/// long it is held for where the agreement says.
 fn role_words(rules: &Rules, role: &str) -> String {
     let may = rules.may(role);
     let mut can: Vec<&str> = Vec::new();
@@ -169,6 +241,10 @@ fn role_words(rules: &Rules, role: &str) -> String {
     };
     if apps > 0 {
         says.push_str(&format!(" They hold {apps} {} in the team's apps.", if apps == 1 { "power" } else { "powers" }));
+    }
+    if let Some(term) = rules.term(role) {
+        says.push(' ');
+        says.push_str(&term_words(&term));
     }
     says
 }
@@ -372,7 +448,8 @@ pub(crate) fn templates_out(me: &str) -> Vec<TemplateOut> {
 /// that hold more are not shown from here yet: steps that come later,
 /// powers of apps' own and all that goes with them, people named to
 /// pause, a role or a word for the team that could pass for part of a
-/// sentence.
+/// sentence, a role held for a number of days or one that ends by
+/// itself.
 fn shown_in_full(rules: &Rules) -> bool {
     let plain_name = |name: &str| !name.is_empty() && name.len() <= 40 && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
     let no_people = |who: &WhoMayPause| match who {
@@ -383,6 +460,7 @@ fn shown_in_full(rules: &Rules) -> bool {
     let held = |may: May| rules.roles.iter().any(|(_, can)| can.contains(&may));
     let counted = |kind: &str| if kind == "tighten" || kind == "name" { held(May::ChangeAgreement) } else { teams::COUNTED.iter().any(|may| may.as_str() == kind && held(*may)) };
     rules.later.is_empty()
+        && rules.terms.iter().all(|(_, term)| plain_term(term))
         && rules.all_needed().iter().all(|(kind, _)| counted(kind))
         && rules.roles.iter().all(|(role, _)| plain_name(role))
         && rules.app_powers.iter().all(|(_, powers)| powers.is_empty())
@@ -567,6 +645,25 @@ fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 _ => Some((value["added"].as_str().and_then(Added::parse).ok_or("Say what becomes of what someone removed had added.")?, value["received"].as_str().and_then(Rights::parse).ok_or("Say whether someone removed keeps what they had received.")?)),
             }
         }
+        // How long a role is held for: until the end of a day, or with no end.
+        rule if rule.strip_prefix("role.").is_some_and(|role| rules.roles.iter().any(|(name, _)| name == role)) => {
+            let role = rule["role.".len()..].to_string();
+            const SAY: &str = "Say the last day the role is held, or that it has no end date.";
+            if rules.term(&role).is_some_and(|term| !plain_term(&term)) {
+                return Err("How long that role is held for cannot be changed from here yet.".into());
+            }
+            rules.terms.retain(|(name, _)| *name != role);
+            match value {
+                Value::String(none) if none == "no_end" => {}
+                Value::Object(choice) if choice.len() == 1 => {
+                    let days = choice.get("until").and_then(Value::as_str).and_then(days_to).ok_or(SAY)?;
+                    let until = (days + 1).checked_mul(teams::DAY_MS).filter(|until| (teams::MIN_TERM_MOMENT..=teams::MAX_MOMENT).contains(until)).ok_or(SAY)?;
+                    rules.terms.push((role, Term { length: TermLength::Until(until), lapses: false }));
+                    rules.terms.sort_by(|one, other| one.0.cmp(&other.0));
+                }
+                _ => return Err(SAY.into()),
+            }
+        }
         // Everyone runs it: each role holds all that any role holds.
         "run" if value == "everyone" => {
             let mut all: Vec<May> = rules.roles.iter().flat_map(|(_, may)| may.iter().copied()).collect();
@@ -609,6 +706,13 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
                 Needed::Share(share) => json!(share.as_str()),
             });
         }
+    }
+    for (role, _) in &rules.roles {
+        match rules.term(role) {
+            None => all.insert(format!("role.{role}"), json!("no_end")),
+            Some(Term { length: TermLength::Until(until), .. }) if rules.term(role).as_ref().is_some_and(plain_term) => all.insert(format!("role.{role}"), json!({ "until": last_day(until) })),
+            Some(_) => None,
+        };
     }
     all.insert("cannot_act".into(), match &rules.if_someone_cannot_act {
         IfSomeoneCannotAct::TheOthers { days } => json!({ "the_others": true, "after_days": days }),
@@ -952,10 +1056,111 @@ mod tests {
         // The same answer again changes nothing; an answer that is none, or a rule that is none, is refused in words.
         assert_eq!(next(&[edit("keeping.added", json!("team_keeps_and_copy"))]).unwrap_err(), "Nothing is changed yet.");
         assert!(next(&[edit("needed.add_member", json!("most"))]).unwrap_err().contains("a number, all, or a share"));
-        assert!(next(&[edit("role.organizer", json!([]))]).unwrap_err().contains("cannot be changed from here yet"));
+        assert!(next(&[edit("role.treasurer", json!([]))]).unwrap_err().contains("cannot be changed from here yet"));
         assert!(next_version(&current, &hash, true, &me, &[edit("keeping.added", json!("team_keeps"))], "2027-03-01T09:00:00Z").unwrap_err().contains("later step"));
         // What the library refuses comes back as its own sentence: nobody would be left able to change the agreement's count.
         assert!(next(&[edit("cannot_act", json!({ "the_others": true, "after_days": 400 }))]).unwrap_err().contains("whole number of days"));
         let _ = rules;
+    }
+
+    #[test]
+    fn a_role_is_held_until_the_end_of_a_day_and_its_sentence_says_so() {
+        let me = did(1);
+        let simple = &templates()[0];
+        let (mut current, rules) = from_template(simple, "Garden Shed", &me).unwrap();
+        current["made_by"] = json!(me);
+        current["made_at"] = json!("2027-01-05T09:00:00Z");
+        current["open_until"] = json!("2027-02-04T09:00:00Z");
+        let hash = flowsta_agreements::check(&current).unwrap().hash;
+        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value };
+
+        // Days are read as a calendar has them, and written back the same.
+        assert_eq!((days_to("1970-01-01"), days_to("2027-06-30")), (Some(0), Some(20_999)));
+        for day in ["2027-06-30", "2028-02-29", "2027-12-31", "2100-03-01"] {
+            assert_eq!(last_day((days_to(day).unwrap() + 1) * teams::DAY_MS), day);
+        }
+        for wrong in ["2027-02-29", "2027-06-31", "2027-13-01", "2027-00-10", "2027-6-30", "27-06-30", "2027-06-30T00", "", "+027-06-30"] {
+            assert_eq!(days_to(wrong), None, "{wrong}");
+        }
+
+        // With no end date a role's sentence says nothing of time, and that is the answer a page starts from.
+        assert_eq!(answers(&rules)["role.organizer"], json!("no_end"));
+        assert!(!sentences(&rules).iter().any(|sentence| sentence.says.contains("held")));
+
+        // Held until a day: the role's own sentence says so, and nothing else changes.
+        let (document, changed) = next_version(&current, &hash, false, &me, &[edit("role.organizer", json!({ "until": "2027-06-30" }))], "2027-03-01T09:00:00Z").unwrap();
+        assert_eq!((changed.len(), changed[0].id.as_str()), (1, "role.organizer"));
+        let now = changed[0].now.clone().unwrap();
+        assert!(now.starts_with(changed[0].before.as_deref().unwrap()), "{now}");
+        assert!(now.ends_with("It is held until the end of 30 June 2027, UTC. After that, whoever holds it keeps it, marked as ended, until this agreement sets a new date."), "{now}");
+        let (read, _) = teams::rules(&document).unwrap();
+        assert_eq!(read.term("organizer"), Some(Term { length: TermLength::Until(21_000 * teams::DAY_MS), lapses: false }));
+        assert!(says_what_it_states(&document).is_some());
+        assert_eq!(answers(&read)["role.organizer"], json!({ "until": "2027-06-30" }));
+
+        // Another day, the same day again, and no end date again.
+        let next = flowsta_agreements::check(&document).unwrap().hash;
+        let then = |value: Value| next_version(&document, &next, false, &me, &[edit("role.organizer", value)], "2027-04-01T09:00:00Z");
+        assert!(then(json!({ "until": "2028-06-30" })).unwrap().1[0].now.as_deref().unwrap().contains("until the end of 30 June 2028"));
+        assert_eq!(then(json!({ "until": "2027-06-30" })).unwrap_err(), "Nothing is changed yet.");
+        let (plain, changed) = then(json!("no_end")).unwrap();
+        assert_eq!(changed[0].now.as_deref(), sentences(&rules).iter().find(|sentence| sentence.id == "role.organizer").map(|sentence| sentence.says.as_str()));
+        assert!(teams::rules(&plain).unwrap().0.terms.is_empty());
+
+        // Every day for some centuries reads back as itself, and the sentence names the day the answer gives.
+        for days in (0..250_000u64).step_by(1).filter(|days| days % 7 == 0 || days % 1461 < 3) {
+            let (year, month, day) = day_of(days);
+            assert_eq!(days_to(&format!("{year:04}-{month:02}-{day:02}")), Some(days));
+        }
+        assert!(days_to("2000-02-29").is_some() && days_to("2400-02-29").is_some() && days_to("2100-02-29").is_none() && days_to("9999-12-31").is_some());
+        for until in [teams::MIN_TERM_MOMENT, 21_000 * teams::DAY_MS, 21_000 * teams::DAY_MS + 1, teams::MAX_MOMENT] {
+            let term = Term { length: TermLength::Until(until), lapses: false };
+            let (year, month, day) = day_of((until - 1) / teams::DAY_MS);
+            assert!(term_words(&term).contains(&format!("{day} {} {year}", MONTHS[(month - 1) as usize])), "{until}");
+            assert_eq!(last_day(until), format!("{year:04}-{month:02}-{day:02}"));
+        }
+        // Two moments never read the same, down to the millisecond; a day too far off for a calendar is not one a page changes.
+        let said = |until: u64| term_words(&Term { length: TermLength::Until(until), lapses: false });
+        let base = 21_000 * teams::DAY_MS;
+        let moments = [base, base + 1, base + 1_000, base + 60_000, base + 61_001, base + 3_600_000, base + teams::DAY_MS];
+        for (at, one) in moments.iter().enumerate() {
+            for other in &moments[at + 1..] {
+                assert_ne!(said(*one), said(*other), "{one} {other}");
+            }
+        }
+        assert!(plain_term(&Term { length: TermLength::Until(base), lapses: false }));
+        assert!(!plain_term(&Term { length: TermLength::Until(4_000_000 * teams::DAY_MS), lapses: false }), "a year past 9999");
+
+        // Two roles, each with its own day, put in either order: each sentence says its own, and the version is one shown in full.
+        let both = [edit("role.organizer", json!({ "until": "2027-06-30" })), edit("role.member", json!({ "until": "2028-01-31" }))];
+        let (two, changed) = next_version(&current, &hash, false, &me, &both, "2027-03-01T09:00:00Z").unwrap();
+        assert_eq!(changed.len(), 2);
+        assert!(changed.iter().any(|change| change.id == "role.member" && change.now.as_deref().unwrap().contains("31 January 2028")) && changed.iter().any(|change| change.id == "role.organizer" && change.now.as_deref().unwrap().contains("30 June 2027")));
+        assert!(says_what_it_states(&two).is_some());
+        // The same day moved to the other role is two sentences changed.
+        let at = flowsta_agreements::check(&document).unwrap().hash;
+        let moved = next_version(&document, &at, false, &me, &[edit("role.organizer", json!("no_end")), edit("role.member", json!({ "until": "2027-06-30" }))], "2027-04-01T09:00:00Z").unwrap().1;
+        assert_eq!(moved.iter().map(|change| change.id.as_str()).collect::<Vec<_>>(), ["role.organizer", "role.member"]);
+
+        // What is no day is refused in words; so is a role the team does not have.
+        for wrong in [json!({ "until": "2027-02-30" }), json!({ "until": 5 }), json!({ "until": "1999-01-01" }), json!({ "until": "2027-06-30", "days": 3 }), json!({ "days": 30 }), json!("sometime"), json!([])] {
+            assert!(then(wrong.clone()).unwrap_err().contains("Say the last day"), "{wrong}");
+        }
+        assert!(then(json!({ "until": "2027-06-30" })).is_err() && next_version(&document, &next, false, &me, &[edit("role.treasurer", json!("no_end"))], "2027-04-01T09:00:00Z").unwrap_err().contains("cannot be changed from here yet"));
+
+        // A role held for a number of days, until a time of day, or one that ends by itself: each has its words, and none is changed from a page yet.
+        for (terms, words) in [(json!({ "member": { "days": 365 } }), "held for 365 days from when it is given"), (json!({ "member": { "until": 21_000 * teams::DAY_MS + 3_600_000 } }), "at 01:00 UTC"), (json!({ "member": { "until": 21_000 * teams::DAY_MS, "at_end": "lapses" } }), "can have it end for whoever holds it")] {
+            let mut other = document.clone();
+            other["blocks"][1]["custom"]["terms"] = terms.clone();
+            let (read, _) = teams::rules(&other).unwrap();
+            for (at, block) in read.blocks(&block_text).into_iter().enumerate() {
+                other["blocks"][at + 1] = block;
+            }
+            assert!(other["blocks"][1]["text"].as_str().unwrap().contains(words), "{terms}");
+            assert!(says_what_it_states(&other).is_none() && !could_change(&other), "{terms}");
+            assert!(!answers(&read).contains_key("role.member"), "{terms}");
+            let at = flowsta_agreements::check(&other).unwrap().hash;
+            assert!(next_version(&other, &at, false, &me, &[edit("role.member", json!("no_end"))], "2027-04-01T09:00:00Z").is_err(), "{terms}");
+        }
     }
 }

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   shownLine,
+  rolesLine,
+  heldUntilDay,
   ruleGroups,
   saidLine,
   joinsWhen,
@@ -69,7 +71,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, share: null, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], can_give: [], is_a: null, history: [], later: [], pause_asks: [], timing: [], replacing: [], can_replace: [], replace_after_days: 30, replace_takes: null, ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], held_until: [], can_give: [], is_a: null, history: [], later: [], pause_asks: [], timing: [], replacing: [], can_replace: [], replace_after_days: 30, replace_takes: null, ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");
@@ -544,4 +546,17 @@ test("the sentences of an agreement sit under a few headings, none of them empty
     ["AIs and apps", ["pause.ais"]],
   ]);
   assert.equal(ruleGroups([{ id: "later.x" }])[0].heading, "What changes later");
+});
+
+test("a role whose time has ended says so beside the person who holds it, and only then", () => {
+  const held = [{ role: "committee", until: 2000 }];
+  assert.equal(rolesLine(["member", "committee"], held, 1999), "member and committee");
+  assert.equal(rolesLine(["member", "committee"], held, 2000), "member and committee (time ended)");
+  assert.equal(rolesLine(["member"], held, 5000), "member");
+  assert.equal(rolesLine(["member"], [], 5000), "member");
+  assert.equal(heldUntilDay({ until: "2027-06-30" }), "2027-06-30");
+  assert.equal(heldUntilDay("no_end"), "");
+  assert.equal(heldUntilDay(undefined), "");
+  assert.equal(changeWord("renew_role"), "Renew a role");
+  assert.equal(pastWord("end_term"), "A role's time ended");
 });

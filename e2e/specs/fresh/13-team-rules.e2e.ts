@@ -150,6 +150,48 @@ describe("a team's rules, read and changed by sentence", () => {
     await note("team renamed");
   });
 
+  it("a role is held until a day: picked from a calendar, said in the role's own sentence, and marked on Team once the day has passed", async () => {
+    if (!(await (await $('[data-testid^="team-rule-change-role."]')).isDisplayed())) await click("team-rules-more");
+    const change = await $('[data-testid^="team-rule-change-role."]');
+    const id = String(await change.getAttribute("data-testid")).replace("team-rule-change-", "");
+    expect(await says(id)).not.toContain("held until");
+    await change.click();
+    const inWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+    // Opens the calendar, moves it by whole months, picks the first day shown; says which day that was.
+    const pickDay = async (months: number) => {
+      await click("team-rule-until");
+      const calendar = await byId("team-rule-until-calendar");
+      await calendar.waitForDisplayed({ timeout: 10_000, timeoutMsg: "the calendar did not open" });
+      for (let moved = 0; moved < Math.abs(months); moved++) await click(months > 0 ? "team-rule-until-after" : "team-rule-until-before");
+      const day = await calendar.$('[data-testid="team-rule-until-day"]');
+      const iso = String(await day.getAttribute("data-day"));
+      await day.click();
+      await calendar.waitForDisplayed({ reverse: true, timeout: 10_000, timeoutMsg: "the calendar stayed open after a day was picked" });
+      return iso;
+    };
+    // A day to come: shown before signing, in the role's own sentence.
+    const ahead = await pickDay(2);
+    const preview = await byId("team-rule-preview");
+    await preview.waitForDisplayed({ timeout: 60_000, timeoutMsg: "the day was not shown before signing" });
+    expect(await preview.getText()).toContain(`It is held until the end of ${inWords(ahead)}, UTC.`);
+    await shot("team-role-until-preview");
+    await note("role held until a day, preview");
+    // No end date again: nothing is left to sign.
+    await click("team-rule-no-end");
+    await browser.waitUntil(async () => !(await (await byId("team-rule-sign")).isEnabled()), { timeout: 30_000, timeoutMsg: "with no end date again there was still something to sign" });
+    // A day that has passed, signed: the sentence says it, and Team marks the role beside its holder.
+    const past = await pickDay(-2);
+    await browser.waitUntil(async () => (await (await byId("team-rule-preview")).isExisting()) && (await (await byId("team-rule-preview")).getText()).includes(inWords(past)), { timeout: 60_000, timeoutMsg: "the passed day was not shown before signing" });
+    await click("team-rule-sign");
+    await browser.waitUntil(async () => (await says(id)).includes(`It is held until the end of ${inWords(past)}, UTC.`), { timeout: 300_000, timeoutMsg: "the role's sentence does not say the day" });
+    await part("Team");
+    await (await byId("team-members")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "Team shows no people" });
+    await browser.waitUntil(async () => (await (await byId("team-members")).getText()).includes("(time ended)"), { timeout: 60_000, timeoutMsg: "a role whose day has passed is not marked beside its holder" });
+    await shot("team-role-time-ended");
+    await note("role time ended");
+    await part("Agreement");
+  });
+
   it("the page's other parts: what changed is in History, apps have their own part, and the people are on Team", async () => {
     await part("History");
     await (await byId("team-history")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "History shows nothing after two changes" });

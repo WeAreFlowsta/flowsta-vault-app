@@ -39,6 +39,7 @@ import {
   pastWord,
   roleChoices,
   listed,
+  rolesLine,
   nameOf,
   pauseLine,
   teamLine,
@@ -751,7 +752,11 @@ export default component$(() => {
                               {who}
                             </span>
                             <span class="text-[13px] text-fg-2">
-                              {listed(person.roles)}
+                              {rolesLine(
+                                person.roles,
+                                team.held_until,
+                                Date.now(),
+                              )}
                             </span>
                           </div>
                           <div class="flex flex-wrap items-center gap-2.5">
