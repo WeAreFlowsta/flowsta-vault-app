@@ -2471,7 +2471,7 @@ pub(crate) fn cancel_again(pieces: &Pieces, record: &teams::Record, me: &str) ->
 /// The change that begins, cancels or ends a wait to replace an owner.
 pub(crate) fn replace_change(what: &str, owner: Option<&str>, start: Option<&str>) -> Option<Value> {
     match (what, owner, start) {
-        ("start", Some(owner), None) => Some(json!({ "act": "replace_start", "owner": owner })),
+        ("start", Some(owner), None) => Some(json!({ "act": "replace_start", "who": owner })),
         ("cancel", None, Some(start)) => Some(json!({ "act": "replace_cancel", "start": start })),
         ("finish", None, Some(start)) => Some(json!({ "act": "replace_finish", "start": start })),
         _ => None,
@@ -5505,6 +5505,9 @@ mod tests {
         assert!(replacing_out(&record.state, &known, &did(3))[0].i_may_cancel && !replacing_out(&record.state, &known, &did(3))[0].i_may_finish);
         assert_eq!(can_replace(&record.state, &did(2)), (vec![did(1)], Some(days as u32)), "not the owner whose wait has begun");
         assert_eq!(replace_change("start", Some("x"), None).unwrap()["act"], "replace_start");
+        // The format names the person "who": a change that holds any other
+        // word for them is refused when it is read.
+        assert_eq!(replace_change("start", Some("x"), None).unwrap(), json!({ "act": "replace_start", "who": "x" }));
         assert!(replace_change("finish", None, None).is_none() && replace_change("cancel", None, Some("h")).is_some());
         assert!(times_wanted(&pieces, &record, &known, &did(2), now).is_empty(), "nobody else does, at first");
         assert_eq!(times_wanted(&pieces, &record, &known, &did(2), now + PLACE_BY_ANYONE_AFTER_MS), vec![start.hash()], "ten minutes on, anyone does");

@@ -5679,6 +5679,9 @@ async fn dev_status_handler(
             "holochain_lines": holochain_lines(&state.app_state),
             "move": crate::move_07::status(&state.app_state),
             "enrollment_07": enrollment_07,
+            // Whether the enrollment key waits for this device's first
+            // public record (a device with a key of its own).
+            "enrollment_waits": crate::device_registry::enrollment_waits(&state.app_state),
         }),
     )))
 }

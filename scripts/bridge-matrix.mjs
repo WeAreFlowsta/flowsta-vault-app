@@ -1646,6 +1646,20 @@ async function bornLineChecks(port) {
       line: dev.move?.line,
     }),
   );
+  // A first device with a key of its own publishes nothing that ties that
+  // key to the identity until it shows itself (the devices leg checks the
+  // publishing after a signature); one on the identity's key publishes in
+  // a devices round.
+  if ((await devOf(port)).enrollment_waits === true) {
+    await new Promise((r) => setTimeout(r, 90_000));
+    const d = await devOf(port);
+    record(
+      "enrollment key waits for this device's first public record: still held after a devices round",
+      d.enrollment_07 === "pending" && d.enrollment_waits === true,
+      `enrollment_07=${d.enrollment_07}`,
+    );
+    return;
+  }
   const published = await (async () => {
     const deadline = Date.now() + 150_000;
     while (Date.now() < deadline) {
@@ -2762,8 +2776,9 @@ async function devicesLeg() {
   );
   const stA = await op(a, { op: "status" });
   record(
-    "A: the first device runs the identity key",
-    stA.own_conductor_key === false && stA.joined_existing === false,
+    "A: the first device has a key of its own, unless the run makes it the old way",
+    stA.own_conductor_key === !process.env.VAULT_TEST_FIRST_AS_IDENTITY_KEY && stA.joined_existing === false,
+    JSON.stringify({ own: stA.own_conductor_key, joined: stA.joined_existing }),
   );
   await op(a, { op: "write", text: "from A, before B" });
   await op(a, {
@@ -6299,7 +6314,7 @@ async function runTimeLeg() {
   const begun = await ag(b, {
     do: "team-change",
     team,
-    change: { act: "replace_start", owner: A.did },
+    change: { act: "replace_start", who: A.did },
   });
   const begunB = await teamOn(b);
   record(
