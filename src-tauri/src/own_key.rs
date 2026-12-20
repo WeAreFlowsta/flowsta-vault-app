@@ -312,6 +312,17 @@ fn quietly_after() -> std::time::Duration {
     QUIETLY_AFTER
 }
 
+/// A test run decides when an install may move by itself: held from the
+/// start with VAULT_TEST_QUIET_MOVE_HELD, let go through the dev harness
+/// (debug builds only; a release build never holds).
+static HELD_BY_RUN: std::sync::OnceLock<AtomicBool> = std::sync::OnceLock::new();
+fn held_by_run() -> &'static AtomicBool {
+    HELD_BY_RUN.get_or_init(|| AtomicBool::new(cfg!(debug_assertions) && std::env::var_os("VAULT_TEST_QUIET_MOVE_HELD").is_some()))
+}
+pub(crate) fn hold_quiet_move_for_test(hold: bool) {
+    held_by_run().store(hold, Ordering::SeqCst);
+}
+
 /// What decides whether an install is given its own key by itself now.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct QuietFacts {
@@ -356,7 +367,7 @@ pub(crate) async fn quietly_if_due(state: &Arc<AppState>, app_handle: &tauri::Ap
         quiet: crate::commands::vault_quiet(state) && !window_in_use(app_handle),
         open_for: opened.elapsed(),
         since_last_try: last_try.map(|at| at.elapsed()),
-        held_for_tests: crate::commands::test_installs_stay_on_the_identity_key(),
+        held_for_tests: crate::commands::test_installs_stay_on_the_identity_key() || held_by_run().load(Ordering::SeqCst),
     };
     if !quietly_due(&facts, quietly_after(), QUIETLY_AGAIN_AFTER) {
         return false;

@@ -5823,9 +5823,10 @@ async fn dev_devices_handler(
             Json(IpcError { error: "not_found".into(), description: None }),
         ));
     }
-    // A run that drives this Vault is a person at work in it (reading
-    // its status is not).
-    if body.get("op").and_then(|v| v.as_str()) != Some("status") {
+    // Only what moves this install to a key of its own by the run's hand
+    // counts as a person at work: the runs that drive a Vault's devices
+    // rely on its restarts for memory, which wait for a quiet moment.
+    if body.get("op").and_then(|v| v.as_str()) == Some("own-key") {
         crate::commands::person_acted();
     }
     let app = &state.app_state;
@@ -6011,6 +6012,11 @@ async fn dev_devices_handler(
         }
         // The list of nodes read now; `api: false` leaves Flowsta's service out.
         "node-list" => crate::node_time::read_now(app, body.get("api").and_then(|v| v.as_bool()).unwrap_or(true)).await.map(|read| serde_json::json!(read)),
+        // A run lets an install it held move by itself from here on (or holds it).
+        "quiet-move" => {
+            crate::own_key::hold_quiet_move_for_test(body.get("hold").and_then(|v| v.as_bool()).unwrap_or(false));
+            Ok(serde_json::json!({ "ok": true }))
+        }
         "own-key" => crate::own_key::give_own_key_inner(&api_url, body.get("phrase").and_then(|v| v.as_str()).map(String::from), &state.app_handle, app)
             .await
             .map(|carried| serde_json::json!({ "carried": carried })),
