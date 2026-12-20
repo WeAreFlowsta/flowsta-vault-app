@@ -5811,6 +5811,68 @@ async function signingV16Leg(stage) {
   );
 }
 
+// ── The list of nodes, from the nodes (--phase=nodelist) ─────────────────
+// One FRESH instance on staging with a throwaway identity. A device that
+// runs as its identity's key never asks the nodes; given a key of its own
+// it does, and the list comes from them: with Flowsta's service asked as
+// well, and with it left out.
+async function runNodeListLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  if (!a) throw new Error("--phase=nodelist needs VAULT_MATRIX_PORT (a FRESH instance)");
+  const op = async (body) =>
+    (await vaultFetch(a, "/dev/devices", { method: "POST", body })).data || {};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const made = await vaultFetch(a, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: `Matrix-nodes-${randomHash().slice(0, 12)}!`,
+      email: `matrix-nodes-${Date.now()}@example.com`,
+      display_name: "Matrix Nodes",
+    },
+  });
+  record("A created on staging", made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ""}`);
+  if (made.status !== 200) return;
+  record("conductor ready", await waitConductorReady(a, 180));
+  record("cells ready", (await waitCellsReady(a, 300)) >= 0);
+  const before = await op({ op: "node-list" });
+  record(
+    "as its identity's key the device asks no node, and has the list from Flowsta",
+    before.sequence >= 32 && before.nodes_agree === 0 && before.api_asked === true,
+    JSON.stringify(before).slice(0, 200),
+  );
+  let own;
+  for (let i = 0; ; i++) {
+    own = await op({ op: "own-key" });
+    if (i >= 15 || !/not_ready|already_running/.test(String(own.failed ?? ""))) break;
+    await sleep(20_000);
+  }
+  record("A is given a key of its own", typeof own.carried === "number", JSON.stringify(own).slice(0, 240));
+  if (typeof own.carried !== "number") return;
+  record("conductor and cells ready under the new key", (await waitConductorReady(a, 300)) && (await waitCellsReady(a, 300)) >= 0);
+  // A conductor that has just started finds the nodes within a few minutes.
+  let alone = {};
+  const t0 = Date.now();
+  while (Date.now() - t0 < 12 * 60_000) {
+    alone = await op({ op: "node-list", api: false });
+    if (alone.nodes_agree >= 2) break;
+    // A node answers one asker once a minute at most.
+    await sleep(65_000);
+  }
+  record(
+    "with Flowsta's service left out, both staging nodes hand over the list",
+    alone.sequence >= 32 && alone.nodes_agree >= 2 && alone.api_asked === false,
+    `${Math.round((Date.now() - t0) / 1000)} s ${JSON.stringify(alone).slice(0, 200)}`,
+  );
+  await sleep(65_000);
+  const again = await op({ op: "node-list" });
+  record(
+    "asked again, the nodes answer again (the grant is kept, not made anew)",
+    again.sequence === alone.sequence && again.nodes_agree >= 2,
+    JSON.stringify(again).slice(0, 200),
+  );
+}
+
 // ── Username leg (--phase=username) ──────────────────────────────────────
 // Two FRESH instances on staging, each a throwaway identity. A's email is
 // marked verified through the staging test door (no real address), A takes
@@ -13359,6 +13421,18 @@ async function hardeningLeg() {
   if (PHASE === "stage") {
     await askForRateLimitExemption();
     await runStageLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "nodelist") {
+    await askForRateLimitExemption();
+    await runNodeListLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,

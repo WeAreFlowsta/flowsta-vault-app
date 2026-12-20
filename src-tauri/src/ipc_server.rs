@@ -6004,6 +6004,8 @@ async fn dev_devices_handler(
             let (v16, v17) = (crate::signing_v16::switched(&root), crate::signing_v17::switched(&root));
             Ok(serde_json::json!({ "v16": v16, "v17": v17, "writes_on": if v17 { "1.7" } else if v16 { "1.6" } else { "1.5" } }))
         }
+        // The list of nodes read now; `api: false` leaves Flowsta's service out.
+        "node-list" => crate::node_time::read_now(app, body.get("api").and_then(|v| v.as_bool()).unwrap_or(true)).await.map(|read| serde_json::json!(read)),
         "own-key" => crate::own_key::give_own_key_inner(&api_url, body.get("phrase").and_then(|v| v.as_str()).map(String::from), &state.app_handle, app)
             .await
             .map(|carried| serde_json::json!({ "carried": carried })),

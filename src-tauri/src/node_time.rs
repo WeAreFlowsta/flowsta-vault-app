@@ -501,7 +501,7 @@ pub(crate) async fn refresh(state: &Arc<AppState>) {
     // Boxed, here and below: these futures are large, and this runs deep
     // inside the round that called it.
     match Box::pin(read(state, &data_dir)).await {
-        Ok(sequence) => {
+        Ok(Read { sequence, .. }) => {
             let mut chance = [0u8; 2];
             let _ = lair_keystore_api::dependencies::sodoken::random::randombytes_buf(&mut chance);
             let spread = Duration::from_secs(u64::from(u16::from_le_bytes(chance)) % READ_AGAIN_SPREAD_SECS);
@@ -527,7 +527,31 @@ async fn from_api(channel: &str) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 
-async fn read(state: &Arc<AppState>, data_dir: &Path) -> Result<u64, String> {
+/// What a read of the list came to.
+#[derive(Serialize, Debug)]
+pub(crate) struct Read {
+    pub sequence: u64,
+    /// How many nodes handed over the list at that sequence.
+    pub nodes_agree: usize,
+    /// Whether Flowsta's service was asked as well.
+    pub api_asked: bool,
+}
+
+async fn read(state: &Arc<AppState>, data_dir: &Path) -> Result<Read, String> {
+    read_from(state, data_dir, true).await
+}
+
+/// A read now, whatever the time of the last one, for the runs between
+/// test Vaults: with `api` false Flowsta's service is left out, as if it
+/// could not be reached.
+pub(crate) async fn read_now(state: &Arc<AppState>, api: bool) -> Result<Read, String> {
+    let data_dir = state.data_dir.clone();
+    let read = Box::pin(read_from(state, &data_dir, api)).await?;
+    *IN_USE.lock().unwrap() = Some(kept(&data_dir).map(|(_, holders)| holders));
+    Ok(read)
+}
+
+async fn read_from(state: &Arc<AppState>, data_dir: &Path, api: bool) -> Result<Read, String> {
     let (channel, trusted) = channel();
     // The list built in is the floor: a newer one than the list kept replaces it.
     // A kept list that is there but could not be read just now is left alone.
@@ -557,7 +581,9 @@ async fn read(state: &Arc<AppState>, data_dir: &Path) -> Result<u64, String> {
     let api_seen = std::fs::read_to_string(&seen_path).ok().and_then(|text| text.trim().parse::<u64>().ok());
     let now = crate::agreements::now_ms();
     let mut api_said = None;
-    if api_wanted(at(&offers).as_ref(), have.as_ref().map_or(0, |(_, holders)| holders.need), only_built_in, api_seen, now) {
+    let mut api_asked = false;
+    if api && api_wanted(at(&offers).as_ref(), have.as_ref().map_or(0, |(_, holders)| holders.need), only_built_in, api_seen, now) {
+        api_asked = true;
         match from_api(channel).await {
             Ok(bytes) => {
                 // Heard from only when what it gave is a list signed for this channel.
@@ -576,7 +602,7 @@ async fn read(state: &Arc<AppState>, data_dir: &Path) -> Result<u64, String> {
         keep(data_dir, &picked.bytes)?;
     }
     log::info!("[node time] list #{} offered by {} of the nodes{}", picked.sequence, picked.nodes_agree, if api_said.is_some() { ", Flowsta's service not reached" } else { "" });
-    Ok(picked.sequence)
+    Ok(Read { sequence: picked.sequence, nodes_agree: picked.nodes_agree, api_asked })
 }
 
 fn mp<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
