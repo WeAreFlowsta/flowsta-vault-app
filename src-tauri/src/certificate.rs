@@ -92,9 +92,21 @@ fn replaces(old: &DeviceCertificate, new: &DeviceCertificate) -> bool {
 /// this: its certificate comes with the approval or the phrase it was
 /// added by.
 pub(crate) fn write_for_first_device(state: &AppState) {
+    write_own(state, true, None);
+}
+
+/// An install that ran as the identity's key and was just given a key of
+/// its own: it holds the identity's key too, and writes its certificate
+/// the same way (with the enrollment key when the phrase was typed for
+/// the move, or this session holds it).
+pub(crate) fn write_for_moved_device(state: &AppState, enrollment_seed: Option<&[u8; 32]>) {
+    write_own(state, false, enrollment_seed);
+}
+
+fn write_own(state: &AppState, first_only: bool, enrollment_seed: Option<&[u8; 32]>) {
     let seeds = {
         let config = state.vault_config.lock().unwrap();
-        config.as_ref().filter(|cfg| !cfg.joined_existing).and_then(|cfg| Some((<[u8; 32]>::try_from(cfg.device_seed.as_deref()?).ok()?, cfg.conductor_seed.as_deref().and_then(|seed| <[u8; 32]>::try_from(seed).ok())?)))
+        config.as_ref().filter(|cfg| !(first_only && cfg.joined_existing)).and_then(|cfg| Some((<[u8; 32]>::try_from(cfg.device_seed.as_deref()?).ok()?, cfg.conductor_seed.as_deref().and_then(|seed| <[u8; 32]>::try_from(seed).ok())?)))
     };
     let (Some((identity_seed, device_seed)), Some(install_id)) = (seeds, crate::paths::install_id(&state.data_dir)) else { return };
     // One already held for this identity and this device's key stands;
@@ -104,7 +116,8 @@ pub(crate) fn write_for_first_device(state: &AppState) {
         return;
     }
     let issued_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    keep(state, &issue(&identity_seed, &device_seed, &install_id, issued_at, crate::device_registry::enrollment_seed().as_ref()));
+    let enrollment = enrollment_seed.copied().or_else(crate::device_registry::enrollment_seed);
+    keep(state, &issue(&identity_seed, &device_seed, &install_id, issued_at, enrollment.as_ref()));
 }
 
 /// Keeps the certificate of a registration the account accepted.

@@ -72,6 +72,24 @@ struct Carry {
     /// other peer (seen 11-13: neither install's reached the other).
     #[serde(default)]
     signing: Vec<crate::signing_v16::ChainRecord>,
+    /// The homes of the person's teams, as this install held them.
+    #[serde(default)]
+    homes: Vec<crate::team_home::HomeCarried>,
+    /// The private records and the homes are back: the teams go on.
+    #[serde(default)]
+    private_in: bool,
+}
+
+/// Whether the team round waits: a carry is owed and what the teams read
+/// (their secrets, their homes' records) is not back yet. A carry that
+/// does not open holds nothing back.
+pub(crate) fn teams_wait(state: &Arc<AppState>) -> bool {
+    let root = state.identity_root();
+    if !carry_path(&root).exists() {
+        return false;
+    }
+    let Some(data_key) = state.vault_config.lock().unwrap().as_ref().and_then(|c| c.data_key.as_deref().and_then(|k| <[u8; 32]>::try_from(k).ok())) else { return false };
+    matches!(load_carry(&root, &data_key), Some(Ok(carry)) if !carry.private_in)
 }
 
 pub(crate) fn carry_path(root: &Path) -> PathBuf {
@@ -315,12 +333,13 @@ pub(crate) async fn give_own_key_inner(api_url: &str, mnemonic: Option<String>, 
     //    the line and its cells, where it used to answer "still starting,
     //    try again in a minute" (seen in the gate of 11-20).
     let not_ready = |e: String| format!("not_ready: {}", e.chars().take(160).collect::<String>());
-    let (records, signing) = until_ok(LINE_WAIT, LINE_WAIT_PAUSE, || async {
+    let (records, signing, homes) = until_ok(LINE_WAIT, LINE_WAIT_PAUSE, || async {
         let records = crate::sealed::sealed_export_records(state).await?;
         let mut signing = crate::signing_v16::chain_of(state, &crate::signing_07::signing_app_id(crate::hc::Line::V07), "1.5").await?;
         signing.extend(crate::signing_v16::chain_of(state, &crate::signing_v16::app_id(), "1.6").await?);
         signing.extend(crate::signing_v16::chain_of(state, &crate::signing_v17::app_id(), "1.7").await?);
-        Ok::<_, String>((records, signing))
+        let homes = crate::team_home::carry_out(state).await?;
+        Ok::<_, String>((records, signing, homes))
     })
     .await
     .map_err(not_ready)?;
@@ -331,11 +350,11 @@ pub(crate) async fn give_own_key_inner(api_url: &str, mnemonic: Option<String>, 
     crate::device_registry::register_own_new_key(api_url, &identity_agent_b64, &identity_seed, &new_seed, &install_id, enrollment_seed.as_ref())
         .await
         .map_err(|e| if e.contains("approval_required") { "needs_phrase".to_string() } else { e })?;
-    log::info!("[own key] the account knows this install's new key; {} private record(s) and {} signing record(s) to carry", records.len(), signing.len());
+    log::info!("[own key] the account knows this install's new key; {} private record(s), {} signing record(s) and {} team home(s) to carry", records.len(), signing.len(), homes.len());
 
     // 3. The records, where a Vault closed from here on finds them.
     let carried = records.len() + signing.len();
-    save_carry(&root, &Carry { v: 1, at_ms: crate::ipc_server::unix_now() as u64 * 1000, set_aside: false, records, signing }, &data_key)?;
+    save_carry(&root, &Carry { v: 1, at_ms: crate::ipc_server::unix_now() as u64 * 1000, set_aside: false, records, signing, homes, private_in: false }, &data_key)?;
 
     // 4. Stop both lines (the watchdog waits behind the same lock), keep
     //    the new key, set the old conductors aside.
@@ -365,6 +384,9 @@ pub(crate) async fn give_own_key_inner(api_url: &str, mnemonic: Option<String>, 
             let _ = std::fs::remove_file(carry_path(&root));
             return Err(format!("the new key was not saved: {}", e));
         }
+        // The device signs team changes and agreements under its new key
+        // from here on, with the account reached again or not.
+        crate::certificate::write_for_moved_device(state, enrollment_seed.as_ref());
         finish_set_aside(&root, &data_key)?;
         crate::move_07::mark_own_key(&root)?;
         forget_what_the_old_conductors_gave(state);
@@ -373,7 +395,9 @@ pub(crate) async fn give_own_key_inner(api_url: &str, mnemonic: Option<String>, 
     .await;
 
     // 5. Start again, whatever happened: under the new key, or as before.
-    crate::commands::this_device_comes_online(state.vault_config.lock().unwrap().as_ref().and_then(|c| c.conductor_seed_bytes()), state);
+    // Read first: the step locks the config itself.
+    let seed_now = state.vault_config.lock().unwrap().as_ref().and_then(|c| c.conductor_seed_bytes());
+    crate::commands::this_device_comes_online(seed_now, state);
     let started = crate::commands::start_after_own_stop(state, app_handle).await;
     changed?;
     started?;
@@ -390,6 +414,7 @@ fn forget_what_the_old_conductors_gave(state: &Arc<AppState>) {
     crate::devices::forget_network_asked();
     crate::commands::forget_cells_06(&state);
     crate::commands::forget_cells_07(&state);
+    crate::team_home::forget_conductor();
 }
 
 /// Set the old conductor folders aside when a carry says it is still owed.
@@ -462,10 +487,10 @@ fn drop_set_aside_when_due(root: &Path, now: u64) -> usize {
 /// After a conductor is ready: write the records this install held, each
 /// only where the new cell holds no version as new (what Import does).
 /// The file goes once every record is in.
-pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>) {
+pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>, resources: &Path) {
     let root = state.identity_root();
     let Some(data_key) = state.vault_config.lock().unwrap().as_ref().and_then(|c| c.data_key.as_deref().and_then(|k| <[u8; 32]>::try_from(k).ok())) else { return };
-    let carry = match load_carry(&root, &data_key) {
+    let mut carry = match load_carry(&root, &data_key) {
         None => return,
         Some(Err(e)) => {
             log::warn!("[own key] the carry file did not read ({}); kept as it is", e);
@@ -482,6 +507,15 @@ pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>) {
     }
     let done = async {
         let private = carry_in(state, &carry.records).await?;
+        // The teams' homes, joined under the new key, hold what they held.
+        let (written, already) = crate::team_home::carry_in(state, resources, &carry.homes).await?;
+        if !carry.homes.is_empty() {
+            log::info!("[own key] team homes: {} joined again, {} record(s) written back, {} already there", carry.homes.len(), written, already);
+        }
+        if !carry.private_in {
+            carry.private_in = true;
+            save_carry(&root, &carry, &data_key)?;
+        }
         let signing = if carry.signing.is_empty() { Default::default() } else { crate::signing_v17::carry_kept(state, &carry.signing).await? };
         Ok::<_, String>((private, signing))
     }
@@ -582,7 +616,7 @@ mod tests {
     fn the_carry_opens_only_with_the_identitys_data_key() {
         let root = temp("carry");
         assert!(load_carry(&root, &[1u8; 32]).is_none(), "no file, no carry");
-        let carry = Carry { v: 1, at_ms: 7, set_aside: false, records: vec![serde_json::json!({ "entry_type": "user_profile", "created_at": 1, "body": { "name": "A" } })], signing: vec![crate::signing_v16::ChainRecord { cell: "1.6".into(), hash: vec![1; 39], kind: 0, timestamp: 5, author: vec![2; 39], action: vec![3; 80], signature: vec![4; 64], entry: vec![0x80] }] };
+        let carry = Carry { v: 1, at_ms: 7, set_aside: false, records: vec![serde_json::json!({ "entry_type": "user_profile", "created_at": 1, "body": { "name": "A" } })], signing: vec![crate::signing_v16::ChainRecord { cell: "1.6".into(), hash: vec![1; 39], kind: 0, timestamp: 5, author: vec![2; 39], action: vec![3; 80], signature: vec![4; 64], entry: vec![0x80] }], homes: vec![crate::team_home::HomeCarried { app_id: "team_home_ab_g1".into(), seed: "s".into(), records: vec![(vec![1, 2], vec![3; 24])] }], private_in: false };
         save_carry(&root, &carry, &[1u8; 32]).unwrap();
         assert_eq!(load_carry(&root, &[1u8; 32]).unwrap().unwrap(), carry);
         assert!(load_carry(&root, &[2u8; 32]).unwrap().is_err(), "another key: unread, and the file stays");
@@ -600,7 +634,7 @@ mod tests {
             std::fs::write(dir.join("databases").join("chain"), b"records").unwrap();
         }
         std::fs::write(crate::sealed::held_records_path(&root, crate::hc::Line::V07), b"kept").unwrap();
-        save_carry(&root, &Carry { v: 1, at_ms: 7, set_aside: false, records: Vec::new(), signing: Vec::new() }, &[1u8; 32]).unwrap();
+        save_carry(&root, &Carry { v: 1, at_ms: 7, set_aside: false, records: Vec::new(), signing: Vec::new(), homes: Vec::new(), private_in: false }, &[1u8; 32]).unwrap();
 
         finish_set_aside(&root, &[1u8; 32]).unwrap();
         assert!(!crate::paths::conductor_dir(&root).exists() && !crate::paths::conductor_dir_07(&root).exists(), "the new key starts on empty conductors");
@@ -638,7 +672,7 @@ mod tests {
         std::fs::write(root.join(CARRIED_AT_FILE), "1000").unwrap();
         assert_eq!(drop_set_aside_when_due(&root, 1000 + SET_ASIDE_KEPT_FOR - 1), 0, "a second short of 30 days");
         // A carry still owed holds them, whatever the clock says.
-        save_carry(&root, &Carry { v: 1, at_ms: 7, set_aside: true, records: Vec::new(), signing: Vec::new() }, &[1u8; 32]).unwrap();
+        save_carry(&root, &Carry { v: 1, at_ms: 7, set_aside: true, records: Vec::new(), signing: Vec::new(), homes: Vec::new(), private_in: false }, &[1u8; 32]).unwrap();
         assert_eq!(drop_set_aside_when_due(&root, u64::MAX), 0);
         std::fs::remove_file(carry_path(&root)).unwrap();
         assert!(aside.exists());

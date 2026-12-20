@@ -2119,7 +2119,7 @@ fn spawn_after_ready(devices_state: Arc<AppState>, devices_app: tauri::AppHandle
             // no longer answers would otherwise show as nothing at all.
             watch_round_steps();
             round_step("the records carried from before an own key");
-            crate::own_key::carry_in_if_owed(&devices_state).await;
+            crate::own_key::carry_in_if_owed(&devices_state, &resolve_resource_dir(&devices_app, &devices_state.data_dir)).await;
             round_step("word from another install");
             crate::own_key::hear_from_the_other(&devices_state).await;
             round_step("the start of the round");

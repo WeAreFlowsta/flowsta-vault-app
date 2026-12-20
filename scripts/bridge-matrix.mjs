@@ -9937,6 +9937,212 @@ async function runAgreementLeg() {
 // A name is all a new team takes: it exists at once, run by its maker.
 // The maker invites someone from the team's page; they accept in their
 // own Vault. Two FRESH instances, as for the other team legs.
+// An install that ran as its identity's key, in a team nobody else holds a
+// copy of, is given a key of its own: the team reads as it did before, the
+// device goes on changing it, and a person invited afterward reads the same.
+// Needs installs made the earlier way (VAULT_TEST_FIRST_AS_IDENTITY_KEY=1).
+async function runMovedLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b || !process.env.VAULT_TEST_FIRST_AS_IDENTITY_KEY)
+    throw new Error(
+      "--phase=moved needs VAULT_MATRIX_PORT, VAULT_MATRIX_RESTORE_PORT (two FRESH instances) and VAULT_TEST_FIRST_AS_IDENTITY_KEY=1",
+    );
+  const stamp = Date.now();
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 300);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-moved-${randomHash().slice(0, 12)}!`,
+        email: `matrix-moved-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Moved ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
+    if (made.status !== 200) return null;
+    record(
+      `conductor ready after ${tag.toUpperCase()}`,
+      await waitConductorReady(port, 180),
+    );
+    return made.data;
+  };
+  const A = await make(a, "a");
+  const B = await make(b, "b");
+  if (!A || !B) return;
+  const dev = async (port, body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, "/dev/agreement", {
+      method: "POST",
+      body,
+    });
+    return {
+      ok: r.status === 200,
+      data: r.data?.data,
+      why: r.data?.description || "",
+    };
+  };
+  const until = async (test, secs = 120, every = 3000) => {
+    const t0 = Date.now();
+    for (;;) {
+      await ag(a, { do: "round" });
+      await ag(b, { do: "round" });
+      const got = await test();
+      if (got)
+        return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await sleep(every);
+    }
+  };
+  const st = await dev(a, { op: "status" });
+  record(
+    "A was made the earlier way: it runs as its identity's key",
+    st.own_conductor_key === false,
+    short(st),
+  );
+  const started = await ag(a, {
+    do: "team-new",
+    title: "Moved alone",
+    people: [],
+    template: "simple",
+  });
+  const team = started.data?.key;
+  record(
+    "A starts a team with nobody else in it",
+    started.ok && /^[0-9a-f]{64}$/.test(team || ""),
+    `${started.why} ${short(started.data)}`,
+  );
+  if (!started.ok) return;
+  const teamOn = async (port) =>
+    ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === team);
+  const rulesOn = async (port) =>
+    (await ag(port, { do: "team-rules", team })).data;
+  const sentences = (rules) =>
+    JSON.stringify((rules?.sentences || []).map((x) => [x.id, x.says]));
+  const home = await until(
+    async () => (await teamOn(a))?.members?.length === 1,
+  );
+  record("the team has its home on A", home.ok, `${home.secs} s`);
+  const founded = await rulesOn(a);
+  // Two changes A makes alone: the history is more than the founding.
+  const change = async (edits, label) => {
+    const before = await rulesOn(a);
+    const did = await ag(a, {
+      do: "team-rule-change",
+      team,
+      version: before?.version,
+      edits,
+    });
+    const now = await until(async () => {
+      const rules = await rulesOn(a);
+      return rules?.version && rules.version !== before?.version ? rules : null;
+    }, 300);
+    record(label, did.ok && now.ok, `${did.why} ${now.secs} s`);
+    return now.got;
+  };
+  await change(
+    [{ rule: "needed.name", value: 1 }],
+    "alone, A gives a change of name a count of its own",
+  );
+  const renamed = `Moved, renamed ${stamp}`;
+  const before = await change(
+    [{ rule: "title", value: renamed }],
+    "alone, A renames the team",
+  );
+  const count = (await ag(a, { do: "team-home-count", team })).data?.records;
+  record(
+    "before the move the team reads by its new name, on a history longer than its founding",
+    !!before &&
+      before.version !== founded?.version &&
+      (await teamOn(a))?.title === renamed &&
+      count > 2,
+    `${count} record(s) ${short(await teamOn(a))}`,
+  );
+  if (!before) return;
+  let own;
+  for (let i = 0; ; i++) {
+    own = await dev(a, { op: "own-key" });
+    if (i >= 15 || !/not_ready|already_running/.test(String(own.failed ?? "")))
+      break;
+    await sleep(20_000);
+  }
+  record(
+    "A is given a key of its own",
+    typeof own.carried === "number",
+    short(own),
+  );
+  if (typeof own.carried !== "number") return;
+  record(
+    "conductor and cells ready under the new key",
+    (await waitConductorReady(a, 300)) && (await waitCellsReady(a, 300)) >= 0,
+  );
+  const after = await until(async () => {
+    const rules = await rulesOn(a);
+    return rules?.version === before.version ? rules : null;
+  }, 600);
+  const countAfter = (await ag(a, { do: "team-home-count", team })).data
+    ?.records;
+  record(
+    "under its new key, with nobody else holding the team, A reads the same version, the same sentences and every record",
+    after.ok &&
+      sentences(after.got) === sentences(before) &&
+      (await teamOn(a))?.title === renamed &&
+      countAfter >= count,
+    `${after.secs} s ${countAfter} of ${count} record(s) ${short(await rulesOn(a))}`,
+  );
+  const stNow = await dev(a, { op: "status" });
+  record(
+    "A runs as a key of its own",
+    stNow.own_conductor_key === true,
+    short(stNow),
+  );
+  if (!after.ok) return;
+  // The device goes on changing the team under its own key.
+  const later = await change(
+    [{ rule: "objection", value: { notice_days: 2, holds_days: 7 } }],
+    "after the move A changes a rule, signed by the device's own key",
+  );
+  // Someone invited afterward reads the team as A does.
+  const invite = await ag(a, {
+    do: "team-change",
+    team,
+    change: { act: "add", member: B.did, kind: "person", roles: ["member"] },
+  });
+  record("A invites B", invite.ok, `${invite.why} ${short(invite.data)}`);
+  const inviteOnB = async () =>
+    ((await ag(b, { do: "team-invites" })).data || []).find(
+      (i) => i.proposal === invite.data?.proposal,
+    );
+  const gotInvite = invite.ok ? await until(inviteOnB, 300) : { ok: false };
+  record("the invite reaches B", gotInvite.ok, `${gotInvite.secs} s`);
+  const accepted = gotInvite.ok
+    ? await ag(b, { do: "team-accept", proposal: invite.data.proposal })
+    : { ok: false, why: "never arrived" };
+  record("B accepts", accepted.ok, accepted.why);
+  const same = await until(async () => {
+    const [ra, rb] = [await rulesOn(a), await rulesOn(b)];
+    return (await teamOn(a))?.members?.length === 2 &&
+      rb?.version &&
+      rb.version === ra?.version &&
+      sentences(rb) === sentences(ra)
+      ? rb
+      : null;
+  }, 600);
+  record(
+    "B is in the team and reads the sentences A reads, the changes from before the move and after it",
+    same.ok && !!later && sentences(same.got).includes("2 days"),
+    `${same.secs} s ${short(same.got)}`,
+  );
+}
+
 async function runSoloLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
@@ -13472,6 +13678,18 @@ async function hardeningLeg() {
   if (PHASE === "stage") {
     await askForRateLimitExemption();
     await runStageLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "moved") {
+    await askForRateLimitExemption();
+    await runMovedLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,

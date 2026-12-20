@@ -906,6 +906,88 @@ pub(crate) async fn join(state: &Arc<AppState>, resources: &std::path::Path, app
     Ok(true)
 }
 
+/// One home's records as this conductor holds them, still sealed: what an
+/// install takes with it when it is given a key of its own. The new key
+/// starts with an empty home, and a team nobody else holds a copy of (a
+/// team of one, or everyone else away) would otherwise read as it was founded.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub(crate) struct HomeCarried {
+    pub app_id: String,
+    pub seed: String,
+    /// (cipher, nonce) of every record.
+    pub records: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+// Never printed: the seed opens the home's network.
+impl std::fmt::Debug for HomeCarried {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HomeCarried {{ app_id: {}, records: {} }}", self.app_id, self.records.len())
+    }
+}
+
+/// Every home of the person's teams that runs here, with what it holds.
+/// A generation whose home is not installed here holds nothing to take.
+pub(crate) async fn carry_out(state: &Arc<AppState>) -> Result<Vec<HomeCarried>, String> {
+    let mut out = Vec::new();
+    for (held, _) in held_all(state).await? {
+        for home in &held.generations {
+            match crate::sealed::list_in_app(state, &home.app_id(), base_of(home), HOME_TAG.to_vec()).await {
+                Ok(records) => out.push(HomeCarried { app_id: home.app_id(), seed: home.seed.clone(), records: records.into_iter().map(|(cipher, nonce)| (cipher, nonce.to_vec())).collect() }),
+                Err(e) if e.contains("is not installed") => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Which carried records a home does not hold yet.
+fn missing_here<'a>(carried: &'a [(Vec<u8>, Vec<u8>)], here: &[(Vec<u8>, [u8; crate::sealed::NONCE_BYTES])]) -> Vec<&'a (Vec<u8>, Vec<u8>)> {
+    carried.iter().filter(|(cipher, nonce)| !here.iter().any(|(c, n)| c == cipher && n.as_slice() == nonce.as_slice())).collect()
+}
+
+/// Joins each carried home under this conductor's key and writes the
+/// records it does not hold, as they were sealed: a piece counts by the
+/// signature inside it, whoever writes it. (written, already here).
+pub(crate) async fn carry_in(state: &Arc<AppState>, resources: &std::path::Path, homes: &[HomeCarried]) -> Result<(usize, usize), String> {
+    let (mut written, mut already) = (0usize, 0usize);
+    for home in homes {
+        join(state, resources, &home.app_id, &home.seed).await?;
+        let base = base_of_seed(&home.seed);
+        let here = crate::sealed::list_in_app(state, &home.app_id, base.clone(), HOME_TAG.to_vec()).await?;
+        let missing = missing_here(&home.records, &here);
+        already += home.records.len() - missing.len();
+        for (cipher, nonce) in missing {
+            crate::sealed::create_in_app(state, &home.app_id, base.clone(), cipher.clone(), nonce.clone(), HOME_TAG.to_vec()).await?;
+            written += 1;
+        }
+    }
+    Ok((written, already))
+}
+
+#[cfg(test)]
+mod carried_tests {
+    #[test]
+    fn only_the_records_a_home_does_not_hold_are_written_back() {
+        let nonce = |n: u8| [n; crate::sealed::NONCE_BYTES];
+        let carried = vec![(vec![1u8, 2], nonce(1).to_vec()), (vec![3u8], nonce(2).to_vec()), (vec![1u8, 2], nonce(3).to_vec())];
+        let here = vec![(vec![3u8], nonce(2)), (vec![9u8], nonce(9))];
+        let missing = super::missing_here(&carried, &here);
+        assert_eq!(missing.len(), 2);
+        assert!(missing.iter().all(|(cipher, _)| cipher == &vec![1u8, 2]));
+        assert!(super::missing_here(&carried, &[(vec![1u8, 2], nonce(1)), (vec![3u8], nonce(2)), (vec![1u8, 2], nonce(3))]).is_empty());
+    }
+}
+
+/// The conductors were replaced (this install was given a key of its
+/// own): no home runs yet, and the counts read from the old ones are not
+/// compared with what the new ones hold while the history arrives.
+pub(crate) fn forget_conductor() {
+    RUNNING.lock().unwrap().clear();
+    *STAGES.lock().unwrap() = (Vec::new(), false);
+    *VERSIONS.lock().unwrap() = (Vec::new(), false);
+}
+
 /// Writes one piece into a generation of the home, sealed with its key.
 pub(crate) async fn write(state: &Arc<AppState>, secrets: &Secrets, piece: &Piece) -> Result<(), String> {
     write_in(state, secrets, secrets, piece).await
@@ -1369,6 +1451,11 @@ pub(crate) fn take_stage_notice() -> bool {
 /// when anything changed.
 pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) -> Result<bool, String> {
     let Some(me) = crate::agreements::me(state) else { return Ok(false) };
+    // An install just given a key of its own first gets back what it held:
+    // a round before that would found its teams' homes anew over them.
+    if crate::own_key::teams_wait(state) {
+        return Ok(false);
+    }
     // The list of nodes a time is read by, for a Vault in no team too: an
     // invite carries a history that may rest on one.
     Box::pin(crate::node_time::refresh(state)).await;
