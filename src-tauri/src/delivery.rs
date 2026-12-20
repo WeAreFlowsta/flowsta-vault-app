@@ -596,6 +596,30 @@ fn person_from_network(name: String, did: String) -> Person {
     Person { did, username: Some(name), display_name: None, profile_picture: None, has_vault: true, known: false, is_me: false }
 }
 
+/// How long a person's card is waited for once the network has said who they are.
+const CARD_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Who a lookup found, from what Flowsta answered (`asked`) and who the
+/// identity network named for a username (`on_network`: the name and the
+/// identity). The network's word is the one that counts: Flowsta's card
+/// is taken only for that same identity, and the lookup stands without
+/// Flowsta. A pasted identity stands by itself too: it is a key, and
+/// nothing has to be asked of anyone to send to it.
+fn person_of(asked: Result<Option<Person>, String>, on_network: Option<(String, String)>, who: &str) -> Result<Option<Person>, String> {
+    Ok(Some(match (asked, on_network) {
+        (Ok(Some(person)), found) => match found {
+            // The card of the identity the network named, and no other.
+            Some((name, did)) if person.did != did => person_from_network(name, did),
+            _ => person,
+        },
+        // The network's answer stands when Flowsta has none or cannot be reached.
+        (_, Some((name, did))) => person_from_network(name, did),
+        (Ok(None), None) => return Ok(None),
+        (Err(_), None) if format::did_key(who).is_some() => Person { did: who.to_string(), username: None, display_name: None, profile_picture: None, has_vault: true, known: false, is_me: false },
+        (Err(why), None) => return Err(why),
+    }))
+}
+
 /// A person's public card from Flowsta, by username or identity. `None`
 /// when nobody answers to it there.
 async fn card_from_flowsta(who: &str) -> Result<Option<Person>, String> {
@@ -691,19 +715,15 @@ pub(crate) async fn find_person_inner(who: String, state: &Arc<AppState>) -> Res
         None => None,
     };
     // Flowsta is asked for the person's public card, and for who holds a
-    // name the network did not answer for.
-    let asked = card_from_flowsta(on_network.as_ref().map_or(who.as_str(), |(_, did)| did.as_str())).await;
-    let mut person = match (asked, on_network) {
-        (Ok(Some(person)), found) => match found {
-            // The card of the identity the network named, and no other.
-            Some((name, did)) if person.did != did => person_from_network(name, did),
-            _ => person,
-        },
-        // The network's answer stands when Flowsta has none or cannot be reached.
-        (_, Some((name, did))) => person_from_network(name, did),
-        (Ok(None), None) => return Ok(None),
-        (Err(why), None) => return Err(why),
+    // name the network did not answer for. Once the network has named the
+    // person the card is only decoration, and is not waited long for.
+    let asking = card_from_flowsta(on_network.as_ref().map_or(who.as_str(), |(_, did)| did.as_str()));
+    let asked = if on_network.is_some() {
+        tokio::time::timeout(CARD_WITHIN, asking).await.unwrap_or_else(|_| Err("Flowsta did not answer in time.".into()))
+    } else {
+        asking.await
     };
+    let Some(mut person) = person_of(asked, on_network, &who)? else { return Ok(None) };
     if let Some(username) = person.username.as_deref() {
         remember_found(&state.identity_root(), &person.did, username);
     }
@@ -785,6 +805,33 @@ pub async fn unblock_identity(did: String, state: State<'_, Arc<AppState>>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lookup_stands_on_the_network_and_on_a_pasted_identity_with_flowsta_unreachable() {
+        let did = |n: u8| format::did_of(&flowsta_certificates::public_key(&[n; 32]));
+        let card = |did: &str, name: &str| Person { did: did.to_string(), username: Some(name.into()), display_name: Some("Ana Ruiz".into()), profile_picture: None, has_vault: true, known: false, is_me: false };
+        let down = || Err::<Option<Person>, String>("Flowsta could not be reached to look them up.".to_string());
+        let named = |n: u8| Some(("ana".to_string(), did(n)));
+
+        // The network named her and Flowsta cannot be reached: she is found, with her username and no card.
+        let found = person_of(down(), named(1), "ana").unwrap().unwrap();
+        assert_eq!((found.did.as_str(), found.username.as_deref(), found.display_name.as_deref(), found.has_vault), (did(1).as_str(), Some("ana"), None, true));
+        // The same when Flowsta answers that it knows nobody by that.
+        assert_eq!(person_of(Ok(None), named(1), "ana").unwrap().unwrap().did, did(1));
+        // Flowsta's card is taken for the identity the network named, and for no other.
+        assert_eq!(person_of(Ok(Some(card(&did(1), "ana"))), named(1), "ana").unwrap().unwrap().display_name.as_deref(), Some("Ana Ruiz"));
+        let other = person_of(Ok(Some(card(&did(2), "ana"))), named(1), "ana").unwrap().unwrap();
+        assert_eq!((other.did.as_str(), other.display_name.as_deref()), (did(1).as_str(), None));
+
+        // A pasted identity is a key: it stands with Flowsta unreachable.
+        let pasted = person_of(down(), None, &did(3)).unwrap().unwrap();
+        assert_eq!((pasted.did.as_str(), pasted.username.as_deref(), pasted.has_vault), (did(3).as_str(), None, true));
+        // A name nobody published on the network is only Flowsta's to answer: unreachable is said, unknown is nobody.
+        assert!(person_of(down(), None, "ana").unwrap_err().contains("could not be reached"));
+        assert!(person_of(Ok(None), None, "ana").unwrap().is_none());
+        assert!(person_of(Ok(None), None, &did(3)).unwrap().is_none());
+        assert_eq!(person_of(Ok(Some(card(&did(4), "ana"))), None, "ana").unwrap().unwrap().did, did(4));
+    }
 
     #[test]
     fn what_is_sealed_to_an_identity_is_opened_with_its_seed_alone() {
