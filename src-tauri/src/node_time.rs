@@ -447,7 +447,7 @@ async fn from_nodes(state: &Arc<AppState>, holders: &Holders, channel: &str) -> 
             })
         })
         .ok_or("the public signing network's cell is not there")?;
-    let secret = answer_secret(state, &client, &role, ws, &cell).await?;
+    let secret = Box::pin(answer_secret(state, &client, &role, ws, &cell)).await?;
     let mut nonce = [0u8; 16];
     lair_keystore_api::dependencies::sodoken::random::randombytes_buf(&mut nonce).map_err(|e| e.to_string())?;
     let asked: Vec<[u8; 32]> = holders.nodes.clone();
@@ -498,7 +498,9 @@ pub(crate) async fn refresh(state: &Arc<AppState>) {
         }
         *next = Some(Instant::now() + TRY_AGAIN);
     }
-    match read(state, &data_dir).await {
+    // Boxed, here and below: these futures are large, and this runs deep
+    // inside the round that called it.
+    match Box::pin(read(state, &data_dir)).await {
         Ok(sequence) => {
             let mut chance = [0u8; 2];
             let _ = lair_keystore_api::dependencies::sodoken::random::randombytes_buf(&mut chance);
@@ -544,7 +546,7 @@ async fn read(state: &Arc<AppState>, data_dir: &Path) -> Result<u64, String> {
     let have = kept(data_dir);
     let only_built_in = matches!((&have, built), (Some((have, _)), Some((sequence, _))) if *have == sequence);
     let mut offers = match &have {
-        Some((_, holders)) => from_nodes(state, holders, channel).await.unwrap_or_else(|why| {
+        Some((_, holders)) => Box::pin(from_nodes(state, holders, channel)).await.unwrap_or_else(|why| {
             log::info!("[node time] the nodes were not asked for the list: {why}");
             Vec::new()
         }),

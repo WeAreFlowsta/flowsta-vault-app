@@ -13540,6 +13540,6 @@ async function hardeningLeg() {
   }
   process.exit(failures ? 1 : 0);
 })().catch((e) => {
-  console.error(`\nABORTED: ${e.message}`);
+  console.error(`\nABORTED: ${e.message}${e.cause ? ` (${e.cause.code || ""} ${e.cause.message || e.cause})` : ""}\n${e.stack || ""}`);
   process.exit(2);
 });
