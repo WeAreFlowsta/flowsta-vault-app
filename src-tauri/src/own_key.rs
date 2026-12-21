@@ -744,6 +744,27 @@ pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>, resources: &Path) {
     }
 }
 
+/// How many times a run has stopped the carry partway (debug builds, with
+/// `VAULT_TEST_CARRY_IN_FAILS=<times>`): after its first record is written,
+/// so what follows meets a carry half done.
+static STOPPED_BY_RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn stopped_by_run() -> usize {
+    STOPPED_BY_RUN.load(Ordering::SeqCst)
+}
+
+fn run_stops_this_carry() -> bool {
+    if !cfg!(debug_assertions) {
+        return false;
+    }
+    let times: usize = std::env::var("VAULT_TEST_CARRY_IN_FAILS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    if STOPPED_BY_RUN.load(Ordering::SeqCst) >= times {
+        return false;
+    }
+    STOPPED_BY_RUN.fetch_add(1, Ordering::SeqCst);
+    true
+}
+
 async fn carry_in(state: &Arc<AppState>, records: &[serde_json::Value]) -> Result<(usize, usize), String> {
     let mut held = crate::sealed::sealed_held(state).await?;
     let _guard = state.commit_serial.lock().await;
@@ -773,6 +794,9 @@ async fn carry_in(state: &Arc<AppState>, records: &[serde_json::Value]) -> Resul
                     },
                 );
                 stored += 1;
+                if run_stops_this_carry() {
+                    return Err("stopped partway by the run".into());
+                }
             }
         }
     }

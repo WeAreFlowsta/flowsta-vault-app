@@ -6038,6 +6038,10 @@ async fn dev_devices_handler(
                 "syncing_while_locked": config.is_none() && app.kept_conductor.lock().unwrap().is_some(),
                 "removed": crate::paths::removed_marker_path(&app.identity_root()).exists(),
                 "install_id": crate::paths::install_id(&app.data_dir),
+                // A move to a key of its own whose records are still owed,
+                // and how often a run has stopped that carry partway.
+                "carry_owed": crate::own_key::carry_path(&app.identity_root()).exists(),
+                "carry_stopped_by_run": crate::own_key::stopped_by_run(),
                 "conductor": app.conductor_status.lock().unwrap().clone(),
                 "earlier_web_key": app.linked_web_agent_key.lock().unwrap().clone(),
                 "profile_picture": config.as_ref().and_then(|c| c.profile_picture.clone()),

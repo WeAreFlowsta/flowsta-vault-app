@@ -12738,6 +12738,36 @@ async function movedOffLeg(phase) {
       stA.own_conductor_key === true && stA.install_id === installA,
       short(stA),
     );
+    // CARRY_FAILS=<n>: the carry of A's records is stopped partway n times
+    // (after its first record each time). The copy A holds for B, which is
+    // off and has no other holder, is there at every look, and the carry
+    // ends once it is left alone.
+    const fails = Number(process.env.VAULT_MATRIX_CARRY_FAILS || 0);
+    if (fails) {
+      let [stopped, fewest, looks] = [0, 1, 0];
+      const t0 = Date.now();
+      let owed = true;
+      while (owed && Date.now() - t0 < 900_000) {
+        await op(a, { op: "round" });
+        const st = await op(a, { op: "status" });
+        const held = await copies(a, installB, ["bone"], "B");
+        stopped = Math.max(stopped, st.carry_stopped_by_run ?? 0);
+        fewest = Math.min(fewest, held);
+        looks++;
+        owed = st.carry_owed !== false;
+        if (owed) await sleep(5000);
+      }
+      record(
+        `the carry was stopped partway ${fails} times, and then ended`,
+        stopped === fails && !owed,
+        `stopped ${stopped}, still owed ${owed}, ${Math.round((Date.now() - t0) / 1000)} s`,
+      );
+      record(
+        "at every look while it was half done, A held and opened the copy of B's backup",
+        fewest === 1 && looks > fails,
+        `${looks} looks, fewest ${fewest}`,
+      );
+    }
     record(
       "A: reads its own earlier record under the new key",
       await until(

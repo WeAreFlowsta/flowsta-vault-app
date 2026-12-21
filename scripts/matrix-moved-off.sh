@@ -4,6 +4,8 @@
 # identity's key; B (md-d) joins from the phrase. Both hold copies of each
 # other's app backups. B is stopped, A is given its own key and goes on
 # writing and backing up, B is started again on its own folder.
+# CARRY_FAILS=<n>: the carry of A's records under its new key is stopped
+# partway n times before it is let through.
 # Usage: scripts/matrix-moved-off.sh [log dir]   (SKIP_BUILD=1 skips the build)
 # Needs the installed Vault CLOSED (see matrix-devices.sh).
 set -uo pipefail
@@ -31,7 +33,7 @@ stop_instance() { # port, suffix
 }
 echo "== instances $(date -u +%H:%M:%S)"
 # A alone is made the earlier way, and moves only when the leg says so.
-VAULT_TEST_FIRST_AS_IDENTITY_KEY=1 dbus-run-session -- scripts/run-test-instance.sh md-c > "$1/md-c.log" 2>&1 &
+VAULT_TEST_CARRY_IN_FAILS="${CARRY_FAILS:-0}" VAULT_TEST_FIRST_AS_IDENTITY_KEY=1 dbus-run-session -- scripts/run-test-instance.sh md-c > "$1/md-c.log" 2>&1 &
 A=$(waitnew) || { echo "md-c never answered"; exit 1; }
 dbus-run-session -- scripts/run-test-instance.sh md-d > "$1/md-d.log" 2>&1 &
 B=$(waitnew "$A") || { echo "md-d never answered"; stop_instance "$A" md-c; exit 1; }
@@ -44,7 +46,7 @@ if [ $rc -eq 0 ] && [ -f "$STATE" ]; then
   echo "== B is stopped $(date -u +%H:%M:%S)"
   stop_instance "$B" md-d
   echo "== during: A=$A is given a key of its own $(date -u +%H:%M:%S)"
-  VAULT_MATRIX_STATE="$STATE" VAULT_MATRIX_PORT=$A node scripts/bridge-matrix.mjs --phase=moved-off-during > "$1/moved-off-during.log" 2>&1
+  VAULT_MATRIX_CARRY_FAILS="${CARRY_FAILS:-}" VAULT_MATRIX_STATE="$STATE" VAULT_MATRIX_PORT=$A node scripts/bridge-matrix.mjs --phase=moved-off-during > "$1/moved-off-during.log" 2>&1
   rc=$?
   grep -E 'RESULT|✗' "$1/moved-off-during.log" | head -20
   if [ $rc -eq 0 ]; then
