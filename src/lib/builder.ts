@@ -915,6 +915,16 @@ export function definitionProblem(draft: Draft, at: number, n: number): string |
 }
 
 /**
+ * The first Definitions block with a row that cannot be written as it is
+ * (a word with no meaning, a meaning with no word, a word said twice), or
+ * null. Next waits on it: a row left like that would be dropped unsaid.
+ */
+export function unfinishedDefinitions(draft: Draft): number | null {
+  const at = draft.sections.findIndex((section, i) => section.kind === "words" && !!section.rows && section.rows.some((_, n) => definitionProblem(draft, i, n) !== null));
+  return at < 0 ? null : at;
+}
+
+/**
  * Writes the Definitions block at `at` from its rows: its heading, its
  * words (a line for each whole row) and the terms it defines. Called after
  * any change to a row.

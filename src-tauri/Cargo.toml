@@ -41,6 +41,8 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 flowsta-certificates = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "be4e41071b18c3a2dd7d0dfd723aa8c943908329" }
 flowsta-names = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "be4e41071b18c3a2dd7d0dfd723aa8c943908329" }
 flowsta-agreements = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "be4e41071b18c3a2dd7d0dfd723aa8c943908329" }
+# The day a person is told, written in their own time zone.
+chrono = "0.4"
 flowsta-teams = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "be4e41071b18c3a2dd7d0dfd723aa8c943908329" }
 
 # Master password vault encryption

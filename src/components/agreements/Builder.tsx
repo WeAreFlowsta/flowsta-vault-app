@@ -36,6 +36,7 @@ import {
   BLOCKS,
   addDefinition,
   definitionProblem,
+  unfinishedDefinitions,
   definitionsAt,
   kindName,
   syncDefinitions,
@@ -392,7 +393,16 @@ export const Builder = component$<{
       busy.value = false;
     });
 
+    // The block whose fields are open; the rest read as their sentence.
+    const openAt = useSignal<number | null>(null);
     const save = $(async () => {
+      // A Definitions row that cannot be written as it is: its block is
+      // opened, where the line under the row says what it needs.
+      const unfinished = unfinishedDefinitions(draft);
+      if (unfinished !== null) {
+        openAt.value = unfinished;
+        return;
+      }
       busy.value = true;
       failed.value = null;
       try {
@@ -441,8 +451,6 @@ export const Builder = component$<{
       draft.people.splice(i, 1);
       typed.list.splice(i, 1);
     });
-    // The block whose fields are open; the rest read as their sentence.
-    const openAt = useSignal<number | null>(null);
     // A block put in at a place (before the one there now) or at the end,
     // and opened to be filled in.
     const add = $((kind: BlockKind, at: number | null = null) => {

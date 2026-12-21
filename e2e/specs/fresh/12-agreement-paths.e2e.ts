@@ -130,8 +130,14 @@ describe("the ways through making an agreement", () => {
     await note("definitions, unfinished row");
     await type("builder-definition-means", "what is paid for the work");
     await press("builder-save");
-    await (await byId("agreement-reading")).waitForDisplayed({ timeout: 300_000, timeoutMsg: "the last step never showed once the row was finished" });
-    expect(await visibleText()).toContain("what is paid for the work");
+    // The last step is long by now and opens scrolled: it is there once it exists and says the meaning.
+    const pressedAt = Date.now();
+    await browser.waitUntil(async () => (await (await byId("agreement-reading")).isExisting()) && (await visibleText()).includes("what is paid for the work"), {
+      timeout: 300_000,
+      interval: 1000,
+      timeoutMsg: "the last step never showed once the row was finished",
+    });
+    console.log(`e2e: the last step showed ${Math.round((Date.now() - pressedAt) / 1000)} s after Next; displayed by the driver's measure: ${await (await byId("agreement-reading")).isDisplayed()}`);
   });
 
   it("the menu's Agreements returns to the list from the last step, and the saved draft is in it", async () => {

@@ -148,7 +148,10 @@ export default component$(() => {
     // The menu's Agreements, pressed while in here: back to the list.
     const home = () => {
       if (fresh.value) {
-        void invoke("agreement_delete_draft", { key: fresh.value })
+        // Gone from the list at once: it is not shown and then taken away.
+        const unsaved = fresh.value;
+        rows.value = rows.value.filter((row) => row.key !== unsaved);
+        void invoke("agreement_delete_draft", { key: unsaved })
           .catch(() => {})
           .then(() => load());
         fresh.value = null;

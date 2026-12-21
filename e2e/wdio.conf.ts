@@ -205,7 +205,8 @@ export const config: WebdriverIO.Config = {
     if (holder) throw new SevereServiceError(`e2e: port 27777 is held by another Vault (${holder.replace(/\s+/g, " ").slice(0, 120)}). Quit the installed Vault and any dev run, then run again.`);
     // A probe run keeps what the last run left (VAULT_E2E_KEEP_PROFILE=1).
     if (!process.env.VAULT_E2E_KEEP_PROFILE) rmSync(PROFILE, { recursive: true, force: true });
-    rmSync(SHOTS, { recursive: true, force: true });
+    // A run in several parts (run.mjs) keeps the earlier parts' screenshots.
+    if (!process.env.VAULT_E2E_KEEP_SHOTS) rmSync(SHOTS, { recursive: true, force: true });
     mkdirSync(SHOTS, { recursive: true });
   },
   before: async function () {

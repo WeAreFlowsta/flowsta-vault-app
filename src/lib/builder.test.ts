@@ -511,7 +511,13 @@ test("the list of definitions: rows become a clause and its terms, and open agai
   syncDefinitions(draft, 0);
   assert.equal(list.text, "");
   assert.equal(definitionProblem(draft, 0, 0), null);
+  // Next waits on a block with a row that cannot be written, and on nothing else.
+  const { unfinishedDefinitions } = await import("./builder");
+  assert.equal(unfinishedDefinitions(draft), null);
+  list.rows[0] = { term: "Fee", means: "" };
+  assert.equal(unfinishedDefinitions(draft), 0);
   list.rows[0] = { term: "Fee", means: "  the amount   paid, 4,000 " };
+  assert.equal(unfinishedDefinitions(draft), null);
   list.rows.push({ term: "fee", means: "again" }, { term: "Bad*term", means: "x" }, { term: "Half", means: "" }, { term: "", means: "no word" });
   syncDefinitions(draft, 0);
   assert.equal(list.text, '"Fee" means the amount paid, 4,000');

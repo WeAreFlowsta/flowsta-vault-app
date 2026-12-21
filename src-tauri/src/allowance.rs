@@ -237,10 +237,20 @@ pub(crate) fn cover_to_write(for_everyone: bool, others: u32, own: u32, cache: O
     })
 }
 
+/// The day of a moment as a person in `zone` writes it ("January 20"),
+/// the way the pages write it: the day it falls on where they are.
+fn written_day<Tz: chrono::TimeZone>(moment: &str, zone: &Tz) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let at = chrono::DateTime::parse_from_rfc3339(moment).ok()?;
+    Some(at.with_timezone(zone).format("%B %-d").to_string())
+}
+
 /// What a person who cannot sign for want of signatures is told. `maker`
 /// is the maker's name as they gave it, or the short form of their identity.
 pub(crate) fn out_message(maker: &str, i_am_the_maker: bool, period_end: Option<&str>, held: u32) -> String {
-    let from = period_end.and_then(|end| end.get(..10)).map(|day| format!(", or sign from {day}")).unwrap_or_default();
+    let from = period_end.and_then(|end| written_day(end, &chrono::Local)).map(|day| format!(", or sign from {day}")).unwrap_or_default();
     // Not used: set aside for what this person has signed and is waiting on.
     if held > 0 {
         let which = if held == 1 { "The signature you have left this month is" } else { "The signatures you have left this month are" };
@@ -493,10 +503,16 @@ mod tests {
 
     #[test]
     fn what_someone_out_of_signatures_is_told() {
-        assert_eq!(out_message("@dana", false, Some("2027-02-01T00:00:00Z"), 0), "You have used this month's signatures, and @dana has none set aside for you. Upgrade to sign now, or sign from 2027-02-01.");
+        // The day is written as the person's own: the same moment is a day later east of UTC.
+        assert_eq!(written_day("2027-01-19T18:30:00Z", &chrono::Utc).as_deref(), Some("January 19"));
+        assert_eq!(written_day("2027-01-19T18:30:00Z", &chrono::FixedOffset::east_opt(11 * 3600).unwrap()).as_deref(), Some("January 20"));
+        assert_eq!(written_day("2027-02-01T00:00:00.000Z", &chrono::FixedOffset::west_opt(5 * 3600).unwrap()).as_deref(), Some("January 31"));
+        assert_eq!(written_day("soon", &chrono::Utc), None);
+        let day = written_day("2027-02-01T12:00:00Z", &chrono::Local).unwrap();
+        assert_eq!(out_message("@dana", false, Some("2027-02-01T12:00:00Z"), 0), format!("You have used this month's signatures, and @dana has none set aside for you. Upgrade to sign now, or sign from {day}."));
         assert_eq!(out_message("@dana", true, None, 0), "You have used this month's signatures. Upgrade to sign now.");
         assert_eq!(out_message("@dana", false, None, 2), "The signatures you have left this month are held for agreements still waiting on an answer. Sign when one of them is answered, or upgrade to sign now.");
-        assert_eq!(out_message("", true, Some("2027-02-01T00:00:00Z"), 1), "The signature you have left this month is held for agreements still waiting on an answer. Sign when one of them is answered, or upgrade to sign now, or sign from 2027-02-01.");
+        assert_eq!(out_message("", true, Some("2027-02-01T12:00:00Z"), 1), format!("The signature you have left this month is held for agreements still waiting on an answer. Sign when one of them is answered, or upgrade to sign now, or sign from {day}."));
         // Used up is not held; one signed and waiting holds the last one.
         let (plain, dana) = (format::check(&document(None)).unwrap(), did(&DANA));
         assert!(matches!(cost_to_sign(&plain, &dana, Some(&cache(2, 2, "free")), 0), Cost::Out { held: 0, .. }));
