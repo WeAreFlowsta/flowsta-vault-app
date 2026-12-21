@@ -54,6 +54,8 @@
  *       (MATRIX_PHASE=readd scripts/matrix-devices.sh runs it on two fresh instances)
  *   node scripts/bridge-matrix.mjs --phase=maker-off-before|maker-off-after  # a device joins while the
  *       device that made the app backups is off (scripts/matrix-maker-off.sh runs both and stops A between)
+ *   node scripts/bridge-matrix.mjs --phase=moved-off-before|-during|-after  # one device is given a key of
+ *       its own while the identity's other device is off (scripts/matrix-moved-off.sh runs the three)
  *       add with a code, sync, connections, backups, lock-and-sync, remove, stand down, the phrase
  *       door. Two FRESH instances: VAULT_MATRIX_PORT (A) and VAULT_MATRIX_RESTORE_PORT (B).
  *   node scripts/bridge-matrix.mjs --phase=bulk      # 1.7.0: an identity past one gossip batch - A holds
@@ -2777,7 +2779,8 @@ async function devicesLeg() {
   const stA = await op(a, { op: "status" });
   record(
     "A: the first device has a key of its own, unless the run makes it the old way",
-    stA.own_conductor_key === !process.env.VAULT_TEST_FIRST_AS_IDENTITY_KEY && stA.joined_existing === false,
+    stA.own_conductor_key === !process.env.VAULT_TEST_FIRST_AS_IDENTITY_KEY &&
+      stA.joined_existing === false,
     JSON.stringify({ own: stA.own_conductor_key, joined: stA.joined_existing }),
   );
   await op(a, { op: "write", text: "from A, before B" });
@@ -12543,6 +12546,302 @@ async function readdLeg() {
   console.log(`   TIMES ${JSON.stringify(times)}`);
 }
 
+// ── Moved-while-off leg (--phase=moved-off-before | -during | -after) ────
+// One identity on two devices. A was made the earlier way, on its identity's
+// key; B joined from the phrase. Each holds copies of the other's app backups.
+// before: both on, records and backup copies cross both ways. The script
+//   then stops B.
+// during: with B off, A is given a key of its own, then writes a record and
+//   makes a backup. It still opens the copy it holds of B's backup.
+// after:  B is started again. It reads what A wrote under its new key, gets
+//   and opens A's new backup, and what B writes and backs up reaches A.
+//   Neither lists the other twice.
+async function movedOffLeg(phase) {
+  console.log(`\n── Moved-while-off leg (${phase})`);
+  const fs = await import("node:fs");
+  const stateFile = process.env.VAULT_MATRIX_STATE;
+  if (!stateFile) {
+    record(
+      "moved-off leg skipped - run it through scripts/matrix-moved-off.sh",
+      true,
+    );
+    return;
+  }
+  const op = async (port, body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 260);
+  const until = async (fn, secs) => {
+    const deadline = Date.now() + secs * 1000;
+    while (Date.now() < deadline) {
+      if (await fn().catch(() => false)) return true;
+      await sleep(3000);
+    }
+    return false;
+  };
+  const setupOf = async (port) =>
+    (await vaultFetch(port, "/dev/status")).data?.setup || {};
+  const APP = "matrix_app";
+  // The copies `port` holds of the backups `install` made, among `labels`,
+  // that open as what was put in them.
+  const copies = async (port, install, labels, who) =>
+    ((await op(port, { op: "backups", client_id: APP })).held || []).filter(
+      (h) =>
+        h.from === install &&
+        labels.includes(h.label) &&
+        h.opens_as === `${who} backup ${h.label}`,
+    ).length;
+  const notesOn = async (port) =>
+    ((await op(port, { op: "notes" })).notes || []).map((n) => n.text);
+  const others = async (port, mine) =>
+    ((await op(port, { op: "list" })).devices || []).filter(
+      (d) => d.install_id !== mine && d.state !== "removed",
+    );
+  const EARLY = ["one", "two", "three"];
+
+  if (phase === "moved-off-before") {
+    const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+    const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+    const password = `Matrix-moff-${randomHash().slice(0, 10)}!`;
+    const created = await vaultFetch(a, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password,
+        email: `matrix-moved-off-${Date.now()}@example.com`,
+        display_name: "Matrix Moved Off",
+      },
+    });
+    record(
+      "A: identity created",
+      created.status === 200 && !!created.data?.phrase,
+      `${created.status} ${created.data?.description || ""}`,
+    );
+    if (created.status !== 200) return;
+    record(
+      "A: its records answer",
+      await until(
+        async () => Array.isArray((await op(a, { op: "list" })).devices),
+        240,
+      ),
+    );
+    const stA = await op(a, { op: "status" });
+    record(
+      "A was made the earlier way: it runs as its identity's key",
+      stA.own_conductor_key === false,
+      short(stA),
+    );
+    await op(a, { op: "write", text: "from A, before" });
+    await op(a, { op: "connect", client_id: APP, app_name: "Matrix App" });
+    for (const label of EARLY)
+      await op(a, {
+        op: "backup",
+        client_id: APP,
+        label,
+        text: `A backup ${label}`,
+      });
+    record(
+      "A: a round says what it holds",
+      (await op(a, { op: "round" })).round === "done",
+    );
+    const installA = stA.install_id;
+    const restored = await vaultFetch(b, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password,
+        phrase: created.data.phrase,
+        restore: true,
+      },
+    });
+    record(
+      "B: restores the identity from the phrase",
+      restored.status === 200 && restored.data?.restored === true,
+      `${restored.status} ${restored.data?.description || ""}`,
+    );
+    if (restored.status !== 200) return;
+    record(
+      "B: A's record arrives",
+      await until(
+        async () => (await notesOn(b)).includes("from A, before"),
+        600,
+      ),
+    );
+    record(
+      `B: holds and opens a copy of each of A's ${EARLY.length} backups`,
+      await until(
+        async () => (await copies(b, installA, EARLY, "A")) === EARLY.length,
+        600,
+      ),
+      `${await copies(b, installA, EARLY, "A")} of ${EARLY.length}`,
+    );
+    record(
+      "B: its setup closes beside A",
+      await until(async () => (await setupOf(b)).pending === false, 600),
+      short(await setupOf(b)),
+    );
+    const installB = (await op(b, { op: "status" })).install_id;
+    await op(b, { op: "connect", client_id: APP, app_name: "Matrix App" });
+    await op(b, {
+      op: "backup",
+      client_id: APP,
+      label: "bone",
+      text: "B backup bone",
+    });
+    await op(b, { op: "round" });
+    record(
+      "A: holds and opens a copy of B's backup",
+      await until(
+        async () => (await copies(a, installB, ["bone"], "B")) === 1,
+        720,
+      ),
+    );
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify({ password, installA, installB }),
+      { mode: 0o600 },
+    );
+    return;
+  }
+
+  const { password, installA, installB } = JSON.parse(
+    fs.readFileSync(stateFile, "utf8"),
+  );
+
+  if (phase === "moved-off-during") {
+    // B is stopped. A alone.
+    const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+    let own;
+    for (let i = 0; ; i++) {
+      own = await op(a, { op: "own-key" });
+      if (
+        i >= 15 ||
+        !/not_ready|already_running/.test(String(own.failed ?? ""))
+      )
+        break;
+      await sleep(20_000);
+    }
+    record(
+      "A is given a key of its own while B is off",
+      typeof own.carried === "number",
+      short(own),
+    );
+    if (typeof own.carried !== "number") return;
+    record(
+      "A: conductor and cells ready under the new key",
+      (await waitConductorReady(a, 300)) && (await waitCellsReady(a, 300)) >= 0,
+    );
+    const stA = await op(a, { op: "status" });
+    record(
+      "A runs as a key of its own, as the same install",
+      stA.own_conductor_key === true && stA.install_id === installA,
+      short(stA),
+    );
+    record(
+      "A: reads its own earlier record under the new key",
+      await until(
+        async () => (await notesOn(a)).includes("from A, before"),
+        600,
+      ),
+      short(await notesOn(a)),
+    );
+    record(
+      "A: still holds and opens the copy of B's backup",
+      await until(
+        async () => (await copies(a, installB, ["bone"], "B")) === 1,
+        300,
+      ),
+    );
+    await op(a, { op: "write", text: "from A, after the move" });
+    const backed = await op(a, {
+      op: "backup",
+      client_id: APP,
+      label: "after",
+      text: "A backup after",
+    });
+    record(
+      "A: an app backs up through it as before",
+      backed.saved === "after",
+      short(backed),
+    );
+    await op(a, { op: "round" });
+    return;
+  }
+
+  // after: B has been started again on its own folder.
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  fs.rmSync(stateFile, { force: true });
+  const t0 = Date.now();
+  const took = () => `${Math.round((Date.now() - t0) / 1000)} s`;
+  const unlocked = await vaultFetch(b, "/dev/unlock-with-password", {
+    method: "POST",
+    body: { password },
+  });
+  record(
+    "B: started again and unlocked",
+    unlocked.status === 200,
+    `${unlocked.status} ${short(unlocked.data)}`,
+  );
+  if (unlocked.status !== 200) return;
+  record(
+    "B: conductor and cells ready",
+    (await waitConductorReady(b, 300)) && (await waitCellsReady(b, 300)) >= 0,
+  );
+  record(
+    "B: reads what A wrote under its new key",
+    await until(
+      async () => (await notesOn(b)).includes("from A, after the move"),
+      900,
+    ),
+    `${took()} ${short(await notesOn(b))}`,
+  );
+  record(
+    "B: gets and opens the backup A made after the move",
+    await until(
+      async () => (await copies(b, installA, ["after"], "A")) === 1,
+      900,
+    ),
+    took(),
+  );
+  record(
+    `B: still opens the ${EARLY.length} backups A made before it`,
+    (await copies(b, installA, EARLY, "A")) === EARLY.length,
+    `${await copies(b, installA, EARLY, "A")} of ${EARLY.length}`,
+  );
+  await op(b, { op: "write", text: "from B, back" });
+  await op(b, {
+    op: "backup",
+    client_id: APP,
+    label: "btwo",
+    text: "B backup btwo",
+  });
+  await op(b, { op: "round" });
+  record(
+    "A: reads what B wrote after coming back",
+    await until(async () => (await notesOn(a)).includes("from B, back"), 900),
+    `${took()} ${short(await notesOn(a))}`,
+  );
+  record(
+    "A: gets and opens the backup B made after coming back",
+    await until(
+      async () => (await copies(a, installB, ["btwo"], "B")) === 1,
+      900,
+    ),
+    took(),
+  );
+  const [onA, onB] = [await others(a, installA), await others(b, installB)];
+  record(
+    "each lists the other once, not removed",
+    onA.length === 1 &&
+      onA[0].install_id === installB &&
+      onB.length === 1 &&
+      onB[0].install_id === installA,
+    `${short(onA.map((d) => d.install_id))} ${short(onB.map((d) => d.install_id))}`,
+  );
+}
+
 // ── Maker-off leg (--phase=maker-off-before | maker-off-after) ──────────
 // 11-19, a person's Mac: a device joins while one sibling is on and the
 // device that MADE the app backups is off. The new device asked the one that
@@ -13794,6 +14093,17 @@ async function hardeningLeg() {
     const passedR = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedR}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE.startsWith("moved-off-")) {
+    await movedOffLeg(PHASE);
+    const passedO = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedO}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
     );
     if (failures)
       for (const r of results.filter((x) => !x.ok))
