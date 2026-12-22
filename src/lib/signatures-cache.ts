@@ -67,6 +67,8 @@ export function dropCarriedOriginals<T extends { action_hash?: string; original_
  * `superseded_by` is recomputed over the result so an amendment and its
  * original never both read as current.
  */
+interface Revocable { revoked?: boolean; revoked_at?: number | null; revocation_reason?: string | null }
+
 export function oneCopyPerOriginal<T extends { action_hash?: string | null; original_action_hash?: string | null; supersedes?: string | null; superseded_by?: string | null }>(sigs: T[]): T[] {
   const keptFor = new Map<string, string>();
   const droppedToKept = new Map<string, string>();
@@ -76,7 +78,14 @@ export function oneCopyPerOriginal<T extends { action_hash?: string | null; orig
     const hash = s.action_hash;
     if (original && hash) {
       const kept = keptFor.get(original);
-      if (kept) { droppedToKept.set(hash, kept); continue; }
+      if (kept) {
+        droppedToKept.set(hash, kept);
+        // Revoked on any copy is revoked: the copy that stays says so.
+        const at = out.findIndex((have) => have.action_hash === kept);
+        const [gone, stays] = [s as Revocable, out[at] as Revocable | undefined];
+        if (gone.revoked === true && stays && stays.revoked !== true) out[at] = { ...out[at], revoked: true, revoked_at: gone.revoked_at ?? null, revocation_reason: gone.revocation_reason ?? null } as T;
+        continue;
+      }
       keptFor.set(original, hash);
     }
     out.push(s);

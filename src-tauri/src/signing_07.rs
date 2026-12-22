@@ -309,7 +309,23 @@ pub(crate) async fn own_signatures(state: &Arc<AppState>) -> Result<Vec<serde_js
         own_on(&client17, &role17, &crate::signing_v17::label()).await
     };
     all = merge_versions(later_version(v17.await, on_v17, "1.7")?, all);
+    mark_kept_revoked(&mut all, &crate::own_key::kept_revoked(state));
     Ok(all)
+}
+
+/// A signature this person revoked on this device before it had a key of
+/// its own, held here as a copy this device may not revoke again: its
+/// revocation is kept sealed on the device, and the row says so.
+fn mark_kept_revoked(rows: &mut [serde_json::Value], kept: &std::collections::HashMap<Vec<u8>, (Option<i64>, Option<String>)>) {
+    if kept.is_empty() {
+        return;
+    }
+    for row in rows.iter_mut().filter(|row| row["revoked"] != true) {
+        let Some((at, reason)) = row["original_action_hash"].as_str().and_then(|hash| hex::decode(hash).ok()).and_then(|hash| kept.get(&hash)) else { continue };
+        row["revoked"] = serde_json::json!(true);
+        row["revoked_at"] = serde_json::json!(at);
+        row["revocation_reason"] = serde_json::json!(reason);
+    }
 }
 
 /// What a read of v1.6 or v1.7 gives the list. Both are read always:
@@ -396,6 +412,8 @@ pub(crate) async fn linked_signatures(state: &Arc<AppState>, linked_keys: &[Agen
         linked_on(&client17, &role17, &crate::signing_v17::label(), linked_keys).await
     };
     all = merge_versions(later_version(v17.await, on_v17, "1.7")?, all);
+    // The same mark as on the person's own list: one signature, one state.
+    mark_kept_revoked(&mut all, &crate::own_key::kept_revoked(state));
     Ok(all)
 }
 
@@ -687,6 +705,24 @@ pub(crate) async fn own_records_06(client: &AppClient, role: &str) -> Result<Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_revocation_kept_on_the_device_marks_the_copy_it_names_and_no_other_row() {
+        let mut rows = vec![
+            serde_json::json!({ "file_hash": "a", "revoked": false, "revoked_at": null, "revocation_reason": null, "original_action_hash": "0102" }),
+            serde_json::json!({ "file_hash": "b", "revoked": false, "revoked_at": null, "revocation_reason": null, "original_action_hash": "0103" }),
+            serde_json::json!({ "file_hash": "c", "revoked": false, "revoked_at": null, "revocation_reason": null }),
+            serde_json::json!({ "file_hash": "d", "revoked": true, "revoked_at": 5, "revocation_reason": "first", "original_action_hash": "0102" }),
+        ];
+        let kept = std::collections::HashMap::from([(vec![1u8, 2], (Some(9i64), Some("mistake".to_string())))]);
+        super::mark_kept_revoked(&mut rows, &kept);
+        assert_eq!((rows[0]["revoked"].clone(), rows[0]["revoked_at"].clone(), rows[0]["revocation_reason"].clone()), (serde_json::json!(true), serde_json::json!(9), serde_json::json!("mistake")));
+        assert_eq!((rows[1]["revoked"].clone(), rows[2]["revoked"].clone()), (serde_json::json!(false), serde_json::json!(false)));
+        assert_eq!(rows[3]["revocation_reason"], "first", "a revocation that is written stands as read");
+        let before = rows.clone();
+        super::mark_kept_revoked(&mut rows, &Default::default());
+        assert_eq!(rows, before);
+    }
+
     #[test]
     fn a_later_signing_version_this_device_has_not_written_on_is_an_extra_read() {
         let rows = vec![serde_json::json!({ "file_hash": "a" })];

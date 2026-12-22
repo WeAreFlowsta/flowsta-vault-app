@@ -508,6 +508,9 @@ impl Pieces {
     /// wrote it, or it arrived twice) is one.
     pub(crate) fn gather(pieces: impl IntoIterator<Item = Piece>) -> Pieces {
         let mut out = Pieces::default();
+        // Signals have no bound on how many are written: seen by a set,
+        // never by a walk of the list for each one.
+        let mut signals_seen: std::collections::HashSet<(String, String, Vec<u8>)> = std::collections::HashSet::new();
         for piece in pieces {
             match piece {
                 // The team is the hash of its founding agreement: a second
@@ -572,7 +575,7 @@ impl Pieces {
                     }
                 }
                 Piece::Signal(signal) => {
-                    if !out.signals.contains(&signal) {
+                    if signals_seen.insert((signal.proposal.clone(), signal.signed.signer.clone(), signal.signed.signature.clone())) {
                         out.signals.push(signal);
                     }
                 }
@@ -1945,7 +1948,10 @@ pub(crate) struct SignalOut {
 
 /// The signals that stand on one waiting change, oldest first.
 pub(crate) fn signals_out(pieces: &Pieces, state: &teams::State, proposal: &str, now: u64) -> Vec<SignalOut> {
-    let mut out: Vec<SignalOut> = teams::signals(state, &pieces.signals, now, &flowsta_certificates::NoRecords).into_iter().filter(|signal| signal.proposal == proposal).map(|signal| SignalOut { by: signal.signed.signer.clone(), says: signal.says.as_str(), words: signal.words.clone(), at: signal.signed.at }).collect();
+    // Only the pieces about this change are checked: what is said of
+    // changes long made costs nothing here.
+    let about: Vec<teams::Signal> = pieces.signals.iter().filter(|signal| signal.proposal == proposal).cloned().collect();
+    let mut out: Vec<SignalOut> = teams::signals(state, &about, now, &flowsta_certificates::NoRecords).into_iter().filter(|signal| signal.proposal == proposal).map(|signal| SignalOut { by: signal.signed.signer.clone(), says: signal.says.as_str(), words: signal.words.clone(), at: signal.signed.at }).collect();
     out.sort_by(|a, b| (a.at, &a.by).cmp(&(b.at, &b.by)));
     out
 }

@@ -22,7 +22,10 @@ export const Signals = component$<{
   onSaid$: QRL<() => void>;
 }>(({ team, proposal, lines, mine, maySay, offerObjection, onSaid$ }) => {
   const open = useSignal(false);
-  const says = useSignal(mine ?? "support");
+  // What was said before is the start, unless it is no longer offered here.
+  const says = useSignal(
+    mine && (mine !== "objection" || offerObjection) ? mine : "support",
+  );
   const words = useSignal("");
   const busy = useSignal(false);
   const problem = useSignal("");
@@ -55,11 +58,25 @@ export const Signals = component$<{
       class="mt-1 flex flex-col items-start gap-2"
       data-testid="team-signals"
     >
-      {lines.map((line) => (
-        <span key={line} class="text-[13px] text-fg" data-testid="team-signal">
-          {line}
-        </span>
-      ))}
+      {lines.map((line) => {
+        // Who and what on a line of its own; their words apart, so words
+        // can never read as someone else's line.
+        const cut = line.indexOf(": \u201c");
+        const [head, words] =
+          cut < 0 ? [line, ""] : [line.slice(0, cut), line.slice(cut + 2)];
+        return (
+          <span
+            key={line}
+            class="flex flex-col text-[13px] text-fg"
+            data-testid="team-signal"
+          >
+            <span class="font-bold">{head}</span>
+            {words && (
+              <span class="border-l-2 border-line pl-2 text-fg-2">{words}</span>
+            )}
+          </span>
+        );
+      })}
       {maySay && !open.value && (
         <Button
           data-testid="team-signal-open"

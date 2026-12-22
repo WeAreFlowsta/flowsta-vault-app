@@ -534,6 +534,40 @@ pub(crate) fn names(entry: &[u8]) -> Option<Vec<u8>> {
     rmp_serde::from_slice::<Named>(entry).ok().map(|n| n.signature_action.get_raw_39().to_vec())
 }
 
+/// What kept records say was revoked: for each revocation among them, the
+/// hash a copy on this device names as its original, with when and why.
+/// The signature a revocation names may itself be a copy; its original is
+/// then what a copy here names.
+pub(crate) fn revoked_in(kept: &[ChainRecord]) -> std::collections::HashMap<Vec<u8>, (Option<i64>, Option<String>)> {
+    #[derive(serde::Deserialize)]
+    struct Revoked {
+        #[serde(default)]
+        revoked_at: Option<i64>,
+        #[serde(default)]
+        reason: Option<String>,
+    }
+    let mut all = std::collections::HashMap::new();
+    for r in kept.iter().filter(|r| r.kind == REVOCATION_ENTRY) {
+        let Some(named) = names(&r.entry) else { continue };
+        let original = kept
+            .iter()
+            .find(|s| s.kind == SIGNATURE_ENTRY && s.hash == named)
+            .and_then(|s| s.original_in_v16_copy().ok().flatten())
+            .map(|o| o.action_hash.get_raw_39().to_vec())
+            .unwrap_or(named);
+        let said = rmp_serde::from_slice::<Revoked>(&r.entry).ok();
+        // Of two that name one signature, the earlier stands, as a read of the cell gives it.
+        let at = said.as_ref().and_then(|v| v.revoked_at);
+        match all.get(&original) {
+            Some((Some(have), _)) if at.is_none_or(|at| *have <= at) => {}
+            _ => {
+                all.insert(original, (at, said.and_then(|v| v.reason)));
+            }
+        }
+    }
+    all
+}
+
 /// One pass: every record this device wrote on v1.5 carried to v1.6 with
 /// its true original (idempotent by the original's hash), signatures first.
 /// Writes switch to v1.6 once a pass leaves nothing, after the move to 0.7

@@ -49,7 +49,7 @@ describe("a team's rules, read and changed by sentence", () => {
     await link.click();
     await click("team-new-open", 120_000);
     await (await byId("team-new")).waitForDisplayed({ timeout: 30_000 });
-    await browser.waitUntil(async () => (await templates()).length === 2, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
+    await browser.waitUntil(async () => (await templates()).length === 3, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
     const names: string[] = [];
     for (const tab of await templates()) names.push(await tab.getText());
     expect(names).toEqual(["Start simple", "Club", "Cooperative"]);
@@ -60,7 +60,7 @@ describe("a team's rules, read and changed by sentence", () => {
     expect(await (await byId("rule-fact-objection")).getText()).toContain("Made as soon as enough have signed");
     await shot("team-new-simple");
     await note("new team, start simple");
-    await (await templates())[1].click();
+    await (await templates())[2].click();
     await (await byId("team-new-filled")).waitForDisplayed({ timeout: 15_000, timeoutMsg: "picking the template listed nothing" });
     await browser.waitUntil(async () => (await (await byId("rule-fact-run")).getText()).includes("Everyone in the team"), { timeout: 15_000, timeoutMsg: "the rows did not change with the template" });
     expect(await (await byId("rule-fact-objection")).getText()).toContain("Shown to the team for 2 days");

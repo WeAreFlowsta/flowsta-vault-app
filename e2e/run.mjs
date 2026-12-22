@@ -8,7 +8,7 @@
 // having spent them, does not.
 import { spawnSync } from "node:child_process";
 
-const ALONE = ["e2e/specs/fresh/12-agreement-paths.e2e.ts", "e2e/specs/fresh/13-team-rules.e2e.ts"];
+const ALONE = ["e2e/specs/fresh/12-agreement-paths.e2e.ts", "e2e/specs/fresh/13-team-rules.e2e.ts", "e2e/specs/fresh/14-club.e2e.ts"];
 const [mode = "fresh", ...rest] = process.argv.slice(2);
 const env = { ...process.env, VAULT_E2E_MODE: mode };
 const wdio = (args, keepShots = false) => spawnSync("npx", ["wdio", "run", "e2e/wdio.conf.ts", ...args], { stdio: "inherit", env: keepShots ? { ...env, VAULT_E2E_KEEP_SHOTS: "1" } : env, shell: process.platform === "win32" }).status ?? 1;

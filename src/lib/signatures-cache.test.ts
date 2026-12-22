@@ -23,6 +23,16 @@ describe("one copy per original", () => {
     assert.equal(out[0].superseded_by, "8429244288", "the original reads as amended, not current");
     assert.equal(out[1].superseded_by ?? null, null);
   });
+  it("a copy that is revoked makes the copy that stays revoked", () => {
+    const rows = [
+      { action_hash: "c1", original_action_hash: "o1", revoked: false },
+      { action_hash: "c2", original_action_hash: "o1", revoked: true, revoked_at: 9, revocation_reason: "mistake" },
+      { action_hash: "c3", original_action_hash: "o2", revoked: false },
+    ];
+    const out = oneCopyPerOriginal(rows) as typeof rows;
+    assert.deepEqual(out.map((s) => [s.action_hash, s.revoked]), [["c1", true], ["c3", false]]);
+    assert.deepEqual([out[0].revoked_at, out[0].revocation_reason], [9, "mistake"]);
+  });
   it("leaves native rows and a list without copies alone", () => {
     const native: Row[] = [{ action_hash: "n1", supersedes: null }, { action_hash: "n2", supersedes: "n1" }];
     assert.equal(oneCopyPerOriginal(native), native, "same array when nothing was dropped");

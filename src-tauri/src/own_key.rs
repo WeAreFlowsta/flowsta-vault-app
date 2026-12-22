@@ -183,6 +183,39 @@ pub(crate) fn kept_path(root: &Path) -> PathBuf {
     root.join(KEPT_FILE)
 }
 
+/// What the kept records say this person revoked: by the hash a copy on
+/// this device names as its original. Empty where nothing is kept or the
+/// file does not open.
+pub(crate) fn kept_revoked(state: &Arc<AppState>) -> std::collections::HashMap<Vec<u8>, (Option<i64>, Option<String>)> {
+    type Revoked = std::collections::HashMap<Vec<u8>, (Option<i64>, Option<String>)>;
+    type Read = (PathBuf, [Option<std::time::SystemTime>; 2], Revoked);
+    static LAST: std::sync::Mutex<Option<Read>> = std::sync::Mutex::new(None);
+    let root = state.identity_root();
+    // The kept file, and the carry while it is still going: a record that
+    // never goes in keeps the carry open, and what it revoked is revoked.
+    let files = [kept_path(&root), carry_path(&root)];
+    let written = files.clone().map(|path| std::fs::metadata(path).and_then(|meta| meta.modified()).ok());
+    if written.iter().all(Option::is_none) {
+        return Default::default();
+    }
+    // Read again only when a file changed: the list asks often.
+    if let Some((of, at, revoked)) = LAST.lock().unwrap().as_ref() {
+        if *of == root && *at == written {
+            return revoked.clone();
+        }
+    }
+    let Some(data_key) = state.vault_config.lock().unwrap().as_ref().and_then(|c| c.data_key.as_deref().and_then(|k| <[u8; 32]>::try_from(k).ok())) else { return Default::default() };
+    let mut records = Vec::new();
+    for path in &files {
+        if let Some(Ok(held)) = load_carry_at(path, &data_key) {
+            records.extend(held.signing);
+        }
+    }
+    let revoked = crate::signing_v16::revoked_in(&records);
+    *LAST.lock().unwrap() = Some((root, written, revoked.clone()));
+    revoked
+}
+
 /// Whether a carry has ended with only such records left.
 fn only_kept_left(signing: &crate::signing_v16::KeptReport, homes_owed: usize) -> bool {
     signing.unplaceable > 0 && signing.waiting == 0 && signing.failed == 0 && homes_owed == 0
@@ -206,7 +239,11 @@ fn save_carry_at(path: &Path, carry: &Carry, data_key: &[u8; 32]) -> Result<(), 
 /// None: no file. Some(Err): a file that does not open (kept, never
 /// removed: it may be the only copy of a record).
 fn load_carry(root: &Path, data_key: &[u8; 32]) -> Option<Result<Carry, String>> {
-    let bytes = std::fs::read(carry_path(root)).ok()?;
+    load_carry_at(&carry_path(root), data_key)
+}
+
+fn load_carry_at(path: &Path, data_key: &[u8; 32]) -> Option<Result<Carry, String>> {
+    let bytes = std::fs::read(path).ok()?;
     let open = || -> Result<Carry, String> {
         if bytes.len() < crate::sealed::NONCE_BYTES + crate::sealed::MAC_BYTES {
             return Err("too short".into());
