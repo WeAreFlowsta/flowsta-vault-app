@@ -97,16 +97,16 @@ holochain_types = "=0.6.1"
 # The Holochain 0.7.1 line, renamed so both lines live in one binary during
 # the 1.7.0 transition (a 0.7 conductor beside the 0.6 one per identity;
 # one lair per line). ProofPoll 0.5.0 is the pattern.
-holochain_client_07 = { package = "holochain_client", version = "=0.9.1", default-features = false, features = ["lair_signing"] }
-holochain_types_07 = { package = "holochain_types", version = "=0.7.1" }
-lair_keystore_api_07 = { package = "lair_keystore_api", version = "=0.7.1" }
+holochain_client_07 = { package = "holochain_client", version = "=0.9.3", default-features = false, features = ["lair_signing"] }
+holochain_types_07 = { package = "holochain_types", version = "=0.7.3" }
+lair_keystore_api_07 = { package = "lair_keystore_api", version = "=0.9.0" }
 # Building CoordinatorBundle for UpdateCoordinators hot-swaps (same version
 # holochain_types 0.6.1 uses).
 mr_bundle = "=0.6.1"
-mr_bundle_07 = { package = "mr_bundle", version = "=0.7.1" }
+mr_bundle_07 = { package = "mr_bundle", version = "=0.7.3" }
 # The two-line machinery, extracted into a library other apps share.
 async-trait = "0.1"
-flowsta-hc-lines = { git = "https://github.com/WeAreFlowsta/flowsta-hc-lines", rev = "0b977e9ba10d752778224121ad749cf2598c456b" }
+flowsta-hc-lines = { git = "https://github.com/WeAreFlowsta/flowsta-hc-lines", rev = "bd9cea5149e6f4fca94025ee215f8faab19d45c9" }
 
 # Save dialog
 tauri-plugin-dialog = "2"
