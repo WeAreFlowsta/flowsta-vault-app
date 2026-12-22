@@ -954,6 +954,9 @@ pub(crate) async fn sealed_versions(state: &Arc<AppState>) -> Result<Vec<StoredV
 /// side by side).
 pub(crate) async fn sealed_versions_on(state: &Arc<AppState>, line: Line) -> Result<Vec<StoredVersion>, String> {
     crate::hc::line_ports(state, line)?;
+    if crate::own_key::reads_wait(state) {
+        return Err(crate::own_key::READS_WAIT.into());
+    }
     let data_key = vault_data_key(state)?;
     let base = sealed_base(state)?;
     let root = state.identity_root();

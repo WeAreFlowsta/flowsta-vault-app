@@ -636,6 +636,10 @@ pub async fn start_holochain(
         let seed = cfg.as_ref().and_then(|c| if c.hosting_model.as_deref() == Some("device-hosted") { c.private_network_seed.clone() } else { None });
         (key, seed)
     };
+    // An install given a key of its own starts on empty conductors, never
+    // on the ones it ran as the identity's key.
+    let own_key = state.vault_config.lock().unwrap().as_ref().is_some_and(|c| c.has_own_conductor_key());
+    crate::own_key::old_folders_out_of_the_way(&data_dir, data_key.as_ref(), own_key)?;
     let (primary, secondary) = if crate::move_07::moved(&data_dir) {
         let own_install_id = crate::paths::install_id(&state.data_dir);
         let decision = line_06_decision(&data_dir, data_key.as_ref(), own_install_id.as_deref());
@@ -697,6 +701,13 @@ pub fn attach_line_from_state(state: Arc<AppState>, line: Line, resource_dir: Pa
         return Ok(());
     }
     let data_dir = state.identity_root();
+    let (key, own_key): (Option<[u8; 32]>, bool) = {
+        let cfg = state.vault_config.lock().unwrap();
+        (cfg.as_ref().and_then(|c| c.data_key.as_deref()).and_then(|k| k.try_into().ok()), cfg.as_ref().is_some_and(|c| c.has_own_conductor_key()))
+    };
+    if crate::own_key::old_folders_in_the_way(&data_dir, key.as_ref(), own_key) {
+        return Err(crate::own_key::OLD_FOLDERS_IN_THE_WAY.into());
+    }
     let _under_way = supervisor().start_under_way();
     if !start_wanted(since) {
         return Err(if closing() { "the Vault is closing" } else { "the Vault locked" }.into());

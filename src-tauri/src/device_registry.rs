@@ -401,7 +401,9 @@ pub(crate) async fn register_own_new_key(
 ) -> Result<(), String> {
     let base = api_url.trim_end_matches('/');
     let body = own_new_key_body(identity_agent_b64, identity_seed, new_seed, install_id, now_ms(), enrollment_seed);
-    send_registration(base, &body).await.map(|_| ())
+    // The answer is about the key asked for, not the one this install
+    // signs in with: "removed" here never marks this install as removed.
+    send_registration_about(base, &body, false).await.map(|_| ())
 }
 
 fn own_new_key_body(
@@ -424,6 +426,11 @@ fn own_new_key_body(
 /// Post a registration and read the answer. Ok(true) = the server knows the
 /// device now.
 async fn send_registration(base: &str, body: &serde_json::Value) -> Result<bool, String> {
+    send_registration_about(base, body, true).await
+}
+
+/// `this_device`: the registration is for the key this install runs as.
+async fn send_registration_about(base: &str, body: &serde_json::Value, this_device: bool) -> Result<bool, String> {
     let resp = client()?
         .post(format!("{}/auth/devices/register", base))
         .json(body)
@@ -439,7 +446,9 @@ async fn send_registration(base: &str, body: &serde_json::Value) -> Result<bool,
         return Ok(true);
     }
     let error = answer.get("error").and_then(|e| e.as_str()).unwrap_or_default();
-    note_answer(error);
+    if this_device {
+        note_answer(error);
+    }
     Err(format!("{} [{}]", error, status.as_u16()))
 }
 

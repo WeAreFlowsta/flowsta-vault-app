@@ -1141,6 +1141,7 @@ pub(crate) fn setup_vault_from_keys(
         // A device added to an identity runs a conductor key of its own;
         // an identity created here runs its own seed.
         conductor_seed: own_conductor_seed.map(|seed| seed.to_vec()),
+        pending_conductor_seed: None,
         joined_existing: joined,
         // Asked of the person (a phrase restore) or set by the pairing (the
         // other device approved it): never guessed from the network.
@@ -2223,6 +2224,12 @@ fn spawn_after_ready(devices_state: Arc<AppState>, devices_app: tauri::AppHandle
                     if sup.session().is_some() && pending != flowsta_hc_lines::watch::WatchAction::Nothing {
                         recover_from_round(&devices_state, &devices_app).await;
                     }
+                    // A start refused because this device's earlier folders
+                    // were still in the way is asked again from here.
+                    let refused = matches!(&*devices_state.conductor_status.lock().unwrap(), crate::conductor::ConductorStatus::Error { message } if message == crate::own_key::OLD_FOLDERS_IN_THE_WAY);
+                    if refused {
+                        let _ = start_after_own_stop(&devices_state, &devices_app).await;
+                    }
                     DEVICES_ROUND_RETRY
                 }
             };
@@ -3259,6 +3266,8 @@ fn remove_identity_files(root: &std::path::Path, device_root: &std::path::Path, 
     note("kept records", std::fs::remove_file(crate::sealed::held_records_path(root, crate::hc::Line::V06)));
     note("kept records (0.7)", std::fs::remove_file(crate::sealed::held_records_path(root, crate::hc::Line::V07)));
     note("records being carried", std::fs::remove_file(crate::own_key::carry_path(root)));
+    note("old folders owed", std::fs::remove_file(crate::own_key::folders_owed_path(root)));
+    note("records kept from a carry", std::fs::remove_file(crate::own_key::kept_path(root)));
     for dir in [
         crate::paths::lair_dir(root),
         crate::paths::conductor_dir(root),

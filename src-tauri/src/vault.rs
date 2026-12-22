@@ -45,6 +45,13 @@ pub struct VaultConfig {
     #[serde(default)]
     pub conductor_seed: Option<Vec<u8>>,
 
+    /// A key this install made for itself and told the account of, in a try
+    /// to move to it that did not go through: the next try uses it again,
+    /// so the account keeps one device for this install and never one per
+    /// try. Gone once it is `conductor_seed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_conductor_seed: Option<Vec<u8>>,
+
     /// True on a device that was ADDED to an identity that already existed
     /// (by recovery phrase or from another device). Such a device fills in
     /// a once-per-identity record only until the real one arrives from the
@@ -548,6 +555,7 @@ mod tests {
             created_at: 1708905600,
             device_seed: Some(vec![1u8; 32]),
             conductor_seed: None,
+            pending_conductor_seed: None,
             joined_existing: false,
             has_other_device: None,
             continued_without: false,
@@ -604,6 +612,7 @@ mod tests {
             created_at: 1708905600,
             device_seed: None,
             conductor_seed: None,
+            pending_conductor_seed: None,
             joined_existing: false,
             has_other_device: None,
             continued_without: false,

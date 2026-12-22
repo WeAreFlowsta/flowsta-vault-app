@@ -39,6 +39,9 @@ const SET_ASIDE_KEPT_FOR: u64 = 30 * 24 * 60 * 60;
 /// cells before it says the Vault is still starting.
 const LINE_WAIT: std::time::Duration = std::time::Duration::from_secs(150);
 const LINE_WAIT_PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long the move tries to set the old conductor folders aside.
+const SET_ASIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+const SET_ASIDE_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Try `step` until it answers Ok or `within` has passed, pausing between
 /// tries; the last error is the one returned.
@@ -96,11 +99,100 @@ pub(crate) fn teams_wait(state: &Arc<AppState>) -> bool {
     matches!(load_carry(&root, &data_key), Some(Ok(carry)) if !carry.private_in)
 }
 
+tokio::task_local! {
+    /// Set around the carry itself: it reads the cells it is filling.
+    static CARRY_READS: ();
+}
+/// How long reads wait on a carry before they are answered from what the
+/// cells hold so far: a carry that cannot finish never keeps the Vault shut.
+const READS_WAIT_FOR: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+
+/// Whether a read of this identity's private records is answered "not ready
+/// yet": the install was just given a key of its own and what it held is not
+/// back in its new cells. Read then, they would show as empty lists; a read
+/// is answered as it is while the conductor starts, and whoever asked asks
+/// again. Never for the carry's own reads, and for `READS_WAIT_FOR` at most.
+pub(crate) fn reads_wait(state: &Arc<AppState>) -> bool {
+    if CARRY_READS.try_with(|_| ()).is_ok() {
+        return false;
+    }
+    let root = state.identity_root();
+    // No carry: the usual case, answered without opening anything.
+    if !carry_path(&root).exists() {
+        return false;
+    }
+    // Per identity: since when its reads wait, or that they no longer do
+    // (the records are back, or the time is up). Neither turns back while
+    // the Vault runs, so the carry file is not opened again for a read.
+    static WAITS: std::sync::Mutex<Vec<(PathBuf, Option<std::time::Instant>)>> = std::sync::Mutex::new(Vec::new());
+    let known = WAITS.lock().unwrap().iter().find(|(of, _)| *of == root).map(|(_, since)| *since);
+    if known == Some(None) || known.flatten().is_some_and(|since| !reads_wait_at(since.elapsed())) {
+        return false;
+    }
+    let owed = carry_owed(state, &root);
+    let mut waits = WAITS.lock().unwrap();
+    let at = waits.iter().position(|(of, _)| *of == root);
+    match (owed, at) {
+        // The key is not saved yet, or the carry does not open: nothing waits, nothing is decided.
+        (None, _) => false,
+        (Some(true), Some(i)) => {
+            waits[i].1 = None;
+            false
+        }
+        (Some(true), None) => {
+            waits.push((root, None));
+            false
+        }
+        (Some(false), Some(i)) => waits[i].1.is_some_and(|since| reads_wait_at(since.elapsed())),
+        (Some(false), None) => {
+            waits.push((root, Some(std::time::Instant::now())));
+            true
+        }
+    }
+}
+
+/// None: no carry for an install that has its own key (or one that does
+/// not open). Some(private_in): whether what the teams and the lists read
+/// is back.
+fn carry_owed(state: &Arc<AppState>, root: &Path) -> Option<bool> {
+    let data_key = state.vault_config.lock().unwrap().as_ref().filter(|c| c.has_own_conductor_key()).and_then(|c| c.data_key.as_deref().and_then(|k| <[u8; 32]>::try_from(k).ok()))?;
+    match load_carry(root, &data_key) {
+        Some(Ok(carry)) => Some(carry.private_in),
+        _ => None,
+    }
+}
+
+fn reads_wait_at(waited: std::time::Duration) -> bool {
+    waited < READS_WAIT_FOR
+}
+
+pub(crate) const READS_WAIT: &str = "Not ready yet: this device's records are being written back";
+
 pub(crate) fn carry_path(root: &Path) -> PathBuf {
     root.join(CARRY_FILE)
 }
 
+/// Records of the carry that this device may never write (a revocation made
+/// under the shared key of a signature this device holds as a copy: only
+/// its signer may revoke it). Kept sealed in a file of their own once all
+/// else is in, so the carry ends: its file goes, the folders set aside go
+/// after their 30 days, and no round carries again.
+const KEPT_FILE: &str = "own-key-kept.bin";
+
+pub(crate) fn kept_path(root: &Path) -> PathBuf {
+    root.join(KEPT_FILE)
+}
+
+/// Whether a carry has ended with only such records left.
+fn only_kept_left(signing: &crate::signing_v16::KeptReport, homes_owed: usize) -> bool {
+    signing.unplaceable > 0 && signing.waiting == 0 && signing.failed == 0 && homes_owed == 0
+}
+
 fn save_carry(root: &Path, carry: &Carry, data_key: &[u8; 32]) -> Result<(), String> {
+    save_carry_at(&carry_path(root), carry, data_key)
+}
+
+fn save_carry_at(path: &Path, carry: &Carry, data_key: &[u8; 32]) -> Result<(), String> {
     let plain = rmp_serde::to_vec_named(carry).map_err(|e| e.to_string())?;
     let mut nonce = [0u8; crate::sealed::NONCE_BYTES];
     sodoken::random::randombytes_buf(&mut nonce).map_err(|e| e.to_string())?;
@@ -108,7 +200,7 @@ fn save_carry(root: &Path, carry: &Carry, data_key: &[u8; 32]) -> Result<(), Str
     sodoken::secretbox::xsalsa_easy(&mut cipher, &nonce, &plain, data_key).map_err(|e| e.to_string())?;
     let mut bytes = nonce.to_vec();
     bytes.extend_from_slice(&cipher);
-    crate::vault::write_atomic(&carry_path(root), &bytes).map_err(|e| e.to_string())
+    crate::vault::write_atomic(path, &bytes).map_err(|e| e.to_string())
 }
 
 /// None: no file. Some(Err): a file that does not open (kept, never
@@ -127,6 +219,47 @@ fn load_carry(root: &Path, data_key: &[u8; 32]) -> Option<Result<Carry, String>>
         rmp_serde::from_slice(&plain).map_err(|e| e.to_string())
     };
     Some(open())
+}
+
+/// There from just before an install's new key is saved until its old
+/// conductor folders are out of the way: a plain file, so a start with the
+/// Vault locked (a conductor kept syncing) reads it too.
+const FOLDERS_OWED_FILE: &str = "own-key-folders-owed";
+
+pub(crate) fn folders_owed_path(root: &Path) -> PathBuf {
+    root.join(FOLDERS_OWED_FILE)
+}
+
+/// Keep, or forget, the key this install made for itself and told (or is
+/// about to tell) the account of. Saved in the config, sealed as the
+/// device's own key is.
+fn keep_pending_key(state: &Arc<AppState>, agent_pub_key: &str, seed: Option<[u8; 32]>) -> Result<(), String> {
+    let earlier;
+    {
+        let mut config = state.vault_config.lock().unwrap();
+        let cfg = config.as_mut().ok_or("vault_locked")?;
+        if cfg.agent_pub_key != agent_pub_key || cfg.has_own_conductor_key() {
+            return Err("vault_locked".into());
+        }
+        earlier = cfg.pending_conductor_seed.take();
+        cfg.pending_conductor_seed = seed.map(|s| s.to_vec());
+    }
+    crate::commands::persist_config_now(state).map_err(|e| {
+        // Not saved: what the file holds is what this install goes by.
+        if let Some(cfg) = state.vault_config.lock().unwrap().as_mut() {
+            if cfg.agent_pub_key == agent_pub_key && !cfg.has_own_conductor_key() {
+                cfg.pending_conductor_seed = earlier;
+            }
+        }
+        format!("the new key was not kept: {}", e)
+    })
+}
+
+/// The account's answer says the key kept from an earlier try can never
+/// be this install's (its device was removed, or the key is another
+/// account's): a new one is made.
+fn pending_key_refused(error: &str) -> bool {
+    error.contains("device_removed") || error.contains("device_key_in_use")
 }
 
 /// Move a conductor folder out of the way, keeping it. Ok(None): there was
@@ -447,6 +580,7 @@ async fn give_own_key(api_url: &str, mnemonic: Option<String>, app_handle: &taur
         let key: [u8; 32] = cfg.data_key.as_deref().and_then(|k| k.try_into().ok()).ok_or("not_device_hosted")?;
         (seed, cfg.agent_pub_key_raw_b64.clone().ok_or("vault_locked")?, key, cfg.agent_pub_key.clone())
     };
+    let kept_seed: Option<[u8; 32]> = state.vault_config.lock().unwrap().as_ref().and_then(|c| c.pending_conductor_seed.as_deref().and_then(|s| s.try_into().ok()));
     // The move to 0.7 and the carry of an earlier web account's signatures
     // read this install's 0.6 chain: they finish first.
     if !crate::move_07::settled(&root) {
@@ -498,10 +632,27 @@ async fn give_own_key(api_url: &str, mnemonic: Option<String>, app_handle: &taur
 
     // 2. The account learns the new key first: refused or unreachable,
     //    nothing here has changed.
-    let new_seed = crate::key_derivation::new_conductor_seed();
-    crate::device_registry::register_own_new_key(api_url, &identity_agent_b64, &identity_seed, &new_seed, &install_id, enrollment_seed.as_ref())
-        .await
-        .map_err(|e| if e.contains("approval_required") { "needs_phrase".to_string() } else { e })?;
+    //    A key an earlier try told the account of is used again: the
+    //    account refreshes the device it has, and gains none. The key is
+    //    kept before the account is asked, so no answer is ever lost.
+    let needs_phrase = |e: String| if e.contains("approval_required") { "needs_phrase".to_string() } else { e };
+    let mut new_seed = match kept_seed {
+        Some(seed) => seed,
+        None => {
+            let seed = crate::key_derivation::new_conductor_seed();
+            keep_pending_key(state, &agent_pub_key, Some(seed))?;
+            seed
+        }
+    };
+    if let Err(e) = crate::device_registry::register_own_new_key(api_url, &identity_agent_b64, &identity_seed, &new_seed, &install_id, enrollment_seed.as_ref()).await {
+        if kept_seed.is_none() || !pending_key_refused(&e) {
+            return Err(needs_phrase(e));
+        }
+        log::info!("[own key] the account no longer takes the key kept from an earlier try: a new one is made");
+        new_seed = crate::key_derivation::new_conductor_seed();
+        keep_pending_key(state, &agent_pub_key, Some(new_seed))?;
+        crate::device_registry::register_own_new_key(api_url, &identity_agent_b64, &identity_seed, &new_seed, &install_id, enrollment_seed.as_ref()).await.map_err(needs_phrase)?;
+    }
     log::info!("[own key] the account knows this install's new key; {} private record(s), {} signing record(s) and {} team home(s) to carry", records.len(), signing.len(), homes.len());
 
     // 3. The records, where a Vault closed from here on finds them.
@@ -536,15 +687,36 @@ async fn give_own_key(api_url: &str, mnemonic: Option<String>, app_handle: &taur
             save_carry(&root, &Carry { v: 1, at_ms: crate::ipc_server::unix_now() as u64 * 1000, set_aside: false, records, signing, homes, private_in: false, quietly }, &data_key).map_err(unchanged)?;
         }
         still_the_same(state, &root, &agent_pub_key).map_err(unchanged)?;
+        // A lock and unlock while this waited for the lines removes a carry
+        // whose key is not saved yet: with no carry on disk nothing is
+        // stopped and nothing changes.
+        let carry_there = || matches!(load_carry(&root, &data_key), Some(Ok(_)));
+        if !carry_there() {
+            return Err(unchanged("the records to carry are no longer kept".into()));
+        }
         tokio::task::spawn_blocking(crate::conductor::stop_lines_and_starts).await.map_err(|e| e.to_string())?;
+        // The same once more: the stop itself can take a minute and a half.
+        if !carry_there() {
+            return Err(unchanged("the records to carry are no longer kept".into()));
+        }
+        // From here until the old folders are out of the way, no start
+        // runs a conductor on them, locked or not.
+        std::fs::write(folders_owed_path(&root), b"").map_err(|e| unchanged(format!("the move was not begun: {}", e)))?;
         {
             let mut config = state.vault_config.lock().unwrap();
-            let cfg = config.as_mut().ok_or("vault_locked")?;
+            let Some(cfg) = config.as_mut() else {
+                // Locked while the lines stopped: nothing changed.
+                let _ = std::fs::remove_file(folders_owed_path(&root));
+                let _ = std::fs::remove_file(carry_path(&root));
+                return Err("vault_locked".into());
+            };
             if cfg.agent_pub_key != agent_pub_key || cfg.has_own_conductor_key() {
+                let _ = std::fs::remove_file(folders_owed_path(&root));
                 let _ = std::fs::remove_file(carry_path(&root));
                 return Err("vault_locked".into());
             }
             cfg.conductor_seed = Some(new_seed.to_vec());
+            cfg.pending_conductor_seed = None;
             cfg.joined_existing = true;
             // The other install running this key is why the person was
             // asked; a move the Vault makes by itself knows of none.
@@ -559,17 +731,23 @@ async fn give_own_key(api_url: &str, mnemonic: Option<String>, app_handle: &taur
             // Not saved: this install is what it was.
             if let Some(cfg) = state.vault_config.lock().unwrap().as_mut() {
                 cfg.conductor_seed = None;
+                cfg.pending_conductor_seed = Some(new_seed.to_vec());
                 cfg.joined_existing = false;
             }
+            let _ = std::fs::remove_file(folders_owed_path(&root));
             let _ = std::fs::remove_file(carry_path(&root));
             return Err(format!("the new key was not saved: {}", e));
         }
         // The device signs team changes and agreements under its new key
         // from here on, with the account reached again or not.
         crate::certificate::write_for_moved_device(state, enrollment_seed.as_ref());
-        finish_set_aside(&root, &data_key)?;
-        crate::move_07::mark_own_key(&root)?;
+        // What the old conductors gave is forgotten whether or not their
+        // folders move at the first try: a folder still held for a moment
+        // (a process on its way out) is tried again, and the start below
+        // refuses to run the new key on it (`old_folders_out_of_the_way`).
         forget_what_the_old_conductors_gave(state);
+        until_ok(SET_ASIDE_WAIT, SET_ASIDE_PAUSE, || async { finish_set_aside(&root, &data_key) }).await?;
+        crate::move_07::mark_own_key(&root)?;
         Ok(())
     }
     .await;
@@ -585,7 +763,18 @@ async fn give_own_key(api_url: &str, mnemonic: Option<String>, app_handle: &taur
     if !quietly {
         state.activity.record("device_own_key", "This device was set up to sync with your other devices", None, None, None);
     }
-    // The round after a start writes the records back (`carry_in_if_owed`).
+    // The records go back at once, and again each round until all are in
+    // (`carry_in_if_owed`): until then a read answers "not ready yet".
+    let (state, resources) = (state.clone(), crate::commands::resolve_resource_dir(app_handle, &state.data_dir));
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..24 {
+            if state.identity_root() != root || !teams_wait(&state) {
+                break;
+            }
+            carry_in_if_owed(&state, &resources).await;
+            tokio::time::sleep(LINE_WAIT_PAUSE).await;
+        }
+    });
     Ok(carried)
 }
 
@@ -601,15 +790,59 @@ fn forget_what_the_old_conductors_gave(state: &Arc<AppState>) {
 
 /// Set the old conductor folders aside when a carry says it is still owed.
 fn finish_set_aside(root: &Path, data_key: &[u8; 32]) -> Result<(), String> {
-    let Some(carry) = load_carry(root, data_key) else { return Ok(()) };
+    let Some(carry) = load_carry(root, data_key) else {
+        let _ = std::fs::remove_file(folders_owed_path(root));
+        return Ok(());
+    };
     let mut carry = carry?;
     if carry.set_aside {
+        let _ = std::fs::remove_file(folders_owed_path(root));
         return Ok(());
     }
     set_conductors_aside(root)?;
     carry.set_aside = true;
-    save_carry(root, &carry, data_key)
+    save_carry(root, &carry, data_key)?;
+    let _ = std::fs::remove_file(folders_owed_path(root));
+    Ok(())
 }
+
+/// Before the lines start: an install whose new key is saved never starts
+/// on the folders it ran as the identity's key. Err: they could not be set
+/// aside this time; the start is refused, and the next one tries again.
+pub(crate) fn old_folders_out_of_the_way(root: &Path, data_key: Option<&[u8; 32]>, own_key: bool) -> Result<(), String> {
+    // Locked (a conductor kept syncing): nothing can be set aside without
+    // the data key, and nothing starts on folders still owed.
+    let Some(data_key) = data_key else { return if folders_owed_path(root).exists() { Err(OLD_FOLDERS_IN_THE_WAY.into()) } else { Ok(()) } };
+    if !own_key {
+        // The key was never saved: this install is what it was.
+        let _ = std::fs::remove_file(folders_owed_path(root));
+        return Ok(());
+    }
+    if !matches!(load_carry(root, data_key), Some(Ok(carry)) if !carry.set_aside) {
+        let _ = std::fs::remove_file(folders_owed_path(root));
+        return Ok(());
+    }
+    // The sidebar shows this error: the folder and the system's words go to the log.
+    finish_set_aside(root, data_key).map_err(|e| {
+        log::warn!("[own key] {}: {}", OLD_FOLDERS_IN_THE_WAY, e);
+        OLD_FOLDERS_IN_THE_WAY.to_string()
+    })?;
+    if let Err(e) = crate::move_07::mark_own_key(root) {
+        log::warn!("[own key] the move's marker was not updated: {}", e);
+    }
+    Ok(())
+}
+
+/// The same question for one line attached beside a running one: nothing
+/// is moved under a conductor that runs, the attach waits.
+pub(crate) fn old_folders_in_the_way(root: &Path, data_key: Option<&[u8; 32]>, own_key: bool) -> bool {
+    match data_key {
+        None => folders_owed_path(root).exists(),
+        Some(k) => own_key && matches!(load_carry(root, k), Some(Ok(carry)) if !carry.set_aside),
+    }
+}
+
+pub(crate) const OLD_FOLDERS_IN_THE_WAY: &str = "This device is finishing a change. The Vault tries again in a moment.";
 
 /// Before a conductor start: a Vault that closed between saving its new key
 /// and setting the old conductors aside does that now (an install's new key
@@ -627,6 +860,7 @@ pub(crate) fn before_start(root: &Path, config: &crate::vault::VaultConfig) {
     if !config.has_own_conductor_key() {
         log::info!("[own key] a carry was begun and the new key never saved: nothing changed, the carry file goes");
         let _ = std::fs::remove_file(carry_path(root));
+        let _ = std::fs::remove_file(folders_owed_path(root));
         return;
     }
     match finish_set_aside(root, &data_key).and_then(|_| crate::move_07::mark_own_key(root)) {
@@ -670,6 +904,23 @@ fn drop_set_aside_when_due(root: &Path, now: u64) -> usize {
 /// only where the new cell holds no version as new (what Import does).
 /// The file goes once every record is in.
 pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>, resources: &Path) {
+    CARRY_READS.scope((), carry_in_owed(state, resources)).await
+}
+
+async fn carry_in_owed(state: &Arc<AppState>, resources: &Path) {
+    // One at a time, and decided before the file is read: a second caller
+    // that read it earlier would write a finished carry's file back.
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _running = Running;
     let root = state.identity_root();
     let Some(data_key) = state.vault_config.lock().unwrap().as_ref().and_then(|c| c.data_key.as_deref().and_then(|k| <[u8; 32]>::try_from(k).ok())) else { return };
     let mut carry = match load_carry(&root, &data_key) {
@@ -681,10 +932,6 @@ pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>, resources: &Path) {
         Some(Ok(carry)) => carry,
     };
     if !carry.set_aside {
-        return;
-    }
-    static RUNNING: AtomicBool = AtomicBool::new(false);
-    if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
     let mut homes_owed = 0usize;
@@ -710,7 +957,6 @@ pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>, resources: &Path) {
         Ok::<_, String>((private, signing))
     }
     .await;
-    RUNNING.store(false, Ordering::SeqCst);
     match done {
         Ok(((stored, skipped), signing)) => {
             log::info!(
@@ -728,11 +974,20 @@ pub(crate) async fn carry_in_if_owed(state: &Arc<AppState>, resources: &Path) {
             }
             // The file (and the folders set aside) stay while a signing
             // record or a home's records are still owed.
-            if !signing.settled() || homes_owed > 0 {
+            let only_kept = only_kept_left(&signing, homes_owed);
+            if (!signing.settled() && !only_kept) || homes_owed > 0 {
                 return;
             }
             // Only for the identity it was read for.
             if state.identity_root() == root {
+                if only_kept {
+                    let kept = Carry { v: 1, at_ms: carry.at_ms, set_aside: true, records: Vec::new(), signing: std::mem::take(&mut carry.signing), homes: Vec::new(), private_in: true, quietly: carry.quietly };
+                    if let Err(e) = save_carry_at(&kept_path(&root), &kept, &data_key) {
+                        log::warn!("[own key] the records this device may not write were not kept apart ({}); the carry stays", e);
+                        return;
+                    }
+                    log::info!("[own key] everything this device may write is in; {} record(s) it may not write are kept, sealed, and the carry ends", signing.unplaceable);
+                }
                 // The clock for the folders set aside starts before the
                 // carry file goes: a Vault closed between the two carries
                 // again (nothing to write) and starts it then.
@@ -823,6 +1078,19 @@ mod tests {
         assert!(!is(QuietFacts { held_for_tests: true, ..due }));
     }
 
+    #[test]
+    fn reads_wait_on_a_carry_for_three_minutes_and_no_longer() {
+        assert!(reads_wait_at(std::time::Duration::from_secs(0)));
+        assert!(reads_wait_at(std::time::Duration::from_secs(179)));
+        assert!(!reads_wait_at(std::time::Duration::from_secs(180)), "a carry that cannot finish never keeps the lists shut");
+    }
+
+    #[tokio::test]
+    async fn the_carry_reads_the_cells_it_fills() {
+        assert!(CARRY_READS.try_with(|_| ()).is_err());
+        assert!(CARRY_READS.scope((), async { CARRY_READS.try_with(|_| ()).is_ok() }).await);
+    }
+
     #[tokio::test]
     async fn a_step_that_fails_at_first_is_tried_again_until_it_answers() {
         let tries = std::sync::atomic::AtomicUsize::new(0);
@@ -862,6 +1130,14 @@ mod tests {
     }
 
     #[test]
+    fn a_key_kept_from_an_earlier_try_is_given_up_only_when_the_account_refuses_it_for_good() {
+        assert!(pending_key_refused("device_removed [409]"));
+        assert!(pending_key_refused("device_key_in_use [409]"));
+        assert!(!pending_key_refused("approval_required [403]"), "the phrase would be asked: the key stays for a later try");
+        assert!(!pending_key_refused("api_unreachable: timed out"));
+    }
+
+    #[test]
     fn the_old_conductors_are_set_aside_once_and_kept() {
         let root = temp("aside");
         for dir in [crate::paths::conductor_dir(&root), crate::paths::conductor_dir_07(&root)] {
@@ -886,6 +1162,38 @@ mod tests {
         finish_set_aside(&root, &[1u8; 32]).unwrap();
         assert!(crate::paths::conductor_dir_07(&root).exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_key_never_starts_on_the_folders_of_the_identitys() {
+        let root = temp("in-the-way");
+        let key = [1u8; 32];
+        std::fs::create_dir_all(crate::paths::conductor_dir_07(&root).join("databases")).unwrap();
+        // No carry: nothing owed, whatever the key.
+        assert!(!old_folders_in_the_way(&root, Some(&key), true));
+        assert_eq!(old_folders_out_of_the_way(&root, Some(&key), true), Ok(()));
+        assert!(crate::paths::conductor_dir_07(&root).exists());
+        save_carry(&root, &Carry { v: 1, at_ms: 7, set_aside: false, records: Vec::new(), signing: Vec::new(), homes: Vec::new(), private_in: false, quietly: true }, &key).unwrap();
+        // The key not saved yet: the install is what it was, its folders stay.
+        assert!(!old_folders_in_the_way(&root, Some(&key), false));
+        assert_eq!(old_folders_out_of_the_way(&root, Some(&key), false), Ok(()));
+        assert!(crate::paths::conductor_dir_07(&root).exists());
+        // The key saved and the folders still there: owed, and done by the start.
+        assert!(old_folders_in_the_way(&root, Some(&key), true));
+        assert_eq!(old_folders_out_of_the_way(&root, Some(&key), true), Ok(()));
+        assert!(!crate::paths::conductor_dir_07(&root).exists(), "set aside before the new key starts");
+        assert!(!old_folders_in_the_way(&root, Some(&key), true));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_carry_ends_when_only_what_this_device_may_not_write_is_left() {
+        use crate::signing_v16::KeptReport;
+        assert!(only_kept_left(&KeptReport { unplaceable: 1, carried: 4, ..Default::default() }, 0));
+        assert!(!only_kept_left(&KeptReport { unplaceable: 1, waiting: 1, ..Default::default() }, 0), "a record still on its way");
+        assert!(!only_kept_left(&KeptReport { unplaceable: 1, failed: 1, ..Default::default() }, 0), "a record that failed is tried again");
+        assert!(!only_kept_left(&KeptReport { unplaceable: 1, ..Default::default() }, 1), "a team's home still owed");
+        assert!(!only_kept_left(&KeptReport::default(), 0), "nothing kept: the carry ends the usual way");
     }
 
     #[test]
