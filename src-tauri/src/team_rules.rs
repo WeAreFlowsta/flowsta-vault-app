@@ -11,7 +11,7 @@ use flowsta_agreements::{Needed, Share};
 use flowsta_teams as teams;
 use serde::Serialize;
 use serde_json::{json, Value};
-use teams::{Added, IfSomeoneCannotAct, May, Objection, Rights, Rules, Term, TermLength, WhoMayPause};
+use teams::{Added, Asking, End, IfSomeoneCannotAct, Life, Look, May, Objection, Rights, Rules, Term, TermLength, Then, WhoMayPause};
 
 /// One rule of a team as a sentence, with the name the page and a change
 /// know it by.
@@ -223,6 +223,54 @@ fn term_words(term: &Term) -> String {
     format!("{held} {after}")
 }
 
+/// A moment as a sentence says it: the end of a day, or a time on one.
+fn moment_words(at: u64) -> String {
+    let (year, month, day) = day_of(at.saturating_sub(1) / teams::DAY_MS);
+    let on = format!("{day} {} {year}", MONTHS[(month - 1) as usize]);
+    match at % teams::DAY_MS {
+        0 => format!("the end of {on}, UTC"),
+        into => format!("{on} at {:02}:{:02} UTC", into / 3_600_000, into / 60_000 % 60),
+    }
+}
+
+/// True for an end the page can show and change: on a day's end.
+fn plain_end(end: &End) -> bool {
+    end.at % teams::DAY_MS == 0 && days_to(&last_day(end.at)).is_some()
+}
+
+/// A rule that holds until a day, in words: the sentence that holds
+/// until then, and the one that holds after.
+fn end_words(rules: &Rules, rule: &str, end: &End) -> String {
+    match end_sides(rules, rule) {
+        Some((now, then)) => format!("Until {}, this holds: \u{201c}{now}\u{201d} After that: \u{201c}{then}\u{201d}", moment_words(end.at)),
+        None => format!("The rule {rule} changes after {}.", moment_words(end.at)),
+    }
+}
+
+/// The sentence of a rule that holds until a day, and the one that holds
+/// after. Nothing where either has no sentence of its own: such an end
+/// cannot be read, so it is not shown as readable and not signed.
+fn end_sides(rules: &Rules, rule: &str) -> Option<(String, String)> {
+    let of = |rules: &Rules| written_plain(rules).into_iter().find(|sentence| sentence.id == rule).map(|sentence| sentence.says);
+    Some((of(rules)?, rules.after_end(rule).as_ref().and_then(of)?))
+}
+
+/// How many asking has the agreement looked at again, in words.
+fn look_words(look: &Look) -> String {
+    let from = match &look.from {
+        None => "the people in the team".to_string(),
+        Some(role) => format!("those who hold the role {role}"),
+    };
+    let many = match look.needed {
+        Asking::OneIn(parts) => format!("one in {parts} of {from} ask"),
+        Asking::Needed(Needed::Count(1)) => format!("any one of {from} asks"),
+        Asking::Needed(Needed::Count(count)) => format!("{count} of {from} ask"),
+        Asking::Needed(Needed::All) => format!("all of {from} ask"),
+        Asking::Needed(Needed::Share(share)) => format!("{} of {from} ask", share_words(share)),
+    };
+    format!("If {many}, those who can change this agreement look at it again: they say they have, or they change it.")
+}
+
 /// What each role may do beside running the team, in words, and how
 /// long it is held for where the agreement says.
 fn role_words(rules: &Rules, role: &str) -> String {
@@ -268,6 +316,25 @@ pub(crate) fn shown(rules: &Rules) -> Vec<Sentence> {
 const RENAME: (&str, &str) = ("change the team's name or what it calls itself", "Changing the team's name or what it calls itself");
 
 fn written(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
+    let mut all = written_of(rules, page, calls_itself);
+    // The life rules have of their own, after the rules themselves.
+    for (rule, life) in &rules.life {
+        if let Some(end) = &life.ends {
+            all.push(Sentence { id: format!("ends.{rule}"), says: end_words(rules, rule, end) });
+        }
+        if let Some(look) = &life.another_look {
+            all.push(Sentence { id: "another_look".into(), says: look_words(look) });
+        }
+    }
+    all
+}
+
+/// The sentences of the rules as they stand, without what they become later.
+fn written_plain(rules: &Rules) -> Vec<Sentence> {
+    written_of(rules, false, false)
+}
+
+fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
     let mut all: Vec<Sentence> = Vec::new();
     let mut say = |id: &str, says: Option<String>| {
         if let Some(says) = says {
@@ -477,6 +544,7 @@ fn shown_in_full(rules: &Rules) -> bool {
     let held = |may: May| rules.roles.iter().any(|(_, can)| can.contains(&may));
     let counted = |kind: &str| if kind == "tighten" || kind == "name" { held(May::ChangeAgreement) } else { teams::COUNTED.iter().any(|may| may.as_str() == kind && held(*may)) };
     rules.later.is_empty()
+        && rules.life.iter().all(|(rule, life)| life.ends.as_ref().is_none_or(|end| plain_end(end) && end_sides(rules, rule).is_some()))
         && rules.terms.iter().all(|(_, term)| plain_term(term))
         && rules.all_needed().iter().all(|(kind, _)| counted(kind))
         && rules.roles.iter().all(|(role, _)| plain_name(role))
@@ -571,6 +639,10 @@ pub(crate) fn same_rules(one: &Rules, other: &Rules) -> bool {
 pub(crate) struct RuleEdit {
     pub rule: String,
     pub value: Value,
+    /// The last day the new answer holds, where it is only for a time:
+    /// after it the rule is what it was before this change.
+    #[serde(default)]
+    pub until: Option<String>,
 }
 
 /// A rule before and after a change, as sentences. One side is absent
@@ -599,6 +671,86 @@ fn days_of(value: &Value) -> Result<u32, String> {
 /// rules at all is for the library to say, when the new version is
 /// written and read.
 fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
+    // A rule's day taken out ("keep it"): the rule stays as it is now.
+    if let Some(rule) = edit.rule.strip_prefix("ends.") {
+        if edit.value != "keep" || rules.life_of(rule).is_none_or(|life| life.ends.is_none()) {
+            return Err("That rule has no day it holds until.".into());
+        }
+        set_end(rules, rule, None);
+        return Ok(());
+    }
+    if edit.rule == "another_look" {
+        let look = match &edit.value {
+            Value::Null => None,
+            Value::Object(asked) => {
+                let from = match asked.get("from").and_then(Value::as_str) {
+                    Some("every_person") => None,
+                    Some(role) if rules.roles.iter().any(|(name, _)| name == role) => Some(role.to_string()),
+                    _ => return Err("Say who can ask: every person in the team, or the holders of a role.".into()),
+                };
+                let needed = match (asked.get("one_in").and_then(Value::as_u64), asked.get("needed")) {
+                    (Some(parts), None) if (2..=100).contains(&parts) => Asking::OneIn(parts as u32),
+                    (None, Some(needed)) => Asking::Needed(needed_of(needed).ok_or("Say how many asking it takes.")?),
+                    _ => return Err("Say how many asking it takes.".into()),
+                };
+                Some(Look { from, needed })
+            }
+            _ => return Err("Say how many asking has the agreement looked at again, or that nobody asks.".into()),
+        };
+        let mut life = rules.life_of(teams::WHOLE).cloned().unwrap_or_default();
+        life.another_look = look;
+        set_life(rules, teams::WHOLE, life);
+        return Ok(());
+    }
+    let before = rules.clone();
+    edited_plain(rules, edit)?;
+    // A plain change of a rule takes out the day it held until; one that
+    // is only for a time goes back afterwards to what the rule was.
+    let ends = edit.rule == "objection" || edit.rule.strip_prefix("needed.").is_some_and(|kind| before.all_needed().iter().any(|(have, _)| have == kind));
+    match &edit.until {
+        None => {
+            if ends {
+                set_end(rules, &edit.rule, None);
+            }
+        }
+        Some(day) => {
+            const SAY: &str = "Say the last day it holds, a day that is still to come.";
+            if !ends {
+                return Err("That rule cannot be changed for a time only.".into());
+            }
+            let at = days_to(day).and_then(|days| (days + 1).checked_mul(teams::DAY_MS)).filter(|at| (teams::MIN_TERM_MOMENT..=teams::MAX_MOMENT).contains(at) && *at > crate::agreements::now_ms()).ok_or(SAY)?;
+            let then = match edit.rule.strip_prefix("needed.") {
+                Some(kind) => Then::Needed(before.all_needed().iter().find(|(have, _)| have == kind).map(|(_, needed)| *needed).ok_or(SAY)?),
+                None => Then::Objection(before.objection),
+            };
+            let same = match then {
+                Then::Needed(was) => edit.rule.strip_prefix("needed.").and_then(|kind| rules.all_needed().iter().find(|(have, _)| have == kind)).is_some_and(|(_, now)| *now == was),
+                Then::Objection(was) => rules.objection == was,
+            };
+            if same {
+                return Err("That is what the rule says now. Change it, and then say until when.".into());
+            }
+            set_end(rules, &edit.rule, Some(End { at, then }));
+        }
+    }
+    Ok(())
+}
+
+fn set_life(rules: &mut Rules, rule: &str, life: Life) {
+    rules.life.retain(|(name, _)| name != rule);
+    if life.ends.is_some() || life.another_look.is_some() {
+        rules.life.push((rule.to_string(), life));
+        rules.life.sort_by(|one, other| one.0.cmp(&other.0));
+    }
+}
+
+fn set_end(rules: &mut Rules, rule: &str, end: Option<End>) {
+    let mut life = rules.life_of(rule).cloned().unwrap_or_default();
+    life.ends = end;
+    set_life(rules, rule, life);
+}
+
+fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
     let value = &edit.value;
     let word = || value.as_str().ok_or("That answer is not one this rule takes.");
     match edit.rule.as_str() {
@@ -748,6 +900,24 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
     all.insert("keeping.received".into(), json!(rules.received.as_str()));
     all.insert("keeping.when_ended".into(), json!(rules.when_ended.as_str()));
     all.insert("keeping.keep_days".into(), rules.keep_days.map_or(json!("no_limit"), |days| json!(days)));
+    for (rule, life) in &rules.life {
+        // Only for a rule this page changes: that is where it is kept.
+        if let Some(end) = life.ends.as_ref().filter(|end| plain_end(end) && all.contains_key(rule)) {
+            all.insert(format!("ends.{rule}"), json!({ "until": last_day(end.at) }));
+        }
+        if let Some(look) = &life.another_look {
+            let from = look.from.as_deref().unwrap_or("every_person");
+            all.insert(
+                "another_look".into(),
+                match look.needed {
+                    Asking::OneIn(parts) => json!({ "from": from, "one_in": parts }),
+                    Asking::Needed(Needed::Count(count)) => json!({ "from": from, "needed": count }),
+                    Asking::Needed(Needed::All) => json!({ "from": from, "needed": "all" }),
+                    Asking::Needed(Needed::Share(share)) => json!({ "from": from, "needed": share.as_str() }),
+                },
+            );
+        }
+    }
     all
 }
 
@@ -767,6 +937,14 @@ pub(crate) fn changes(before: &Rules, now: &Rules) -> Vec<RuleChange> {
 /// in force, `hash` its hash, `staged` whether a later stage of it is in
 /// force.
 pub(crate) fn next_version(current: &Value, hash: &str, staged: bool, me: &str, edits: &[RuleEdit], made_at: &str) -> Result<(Value, Vec<RuleChange>), String> {
+    next_version_after(current, hash, staged, &[], me, edits, made_at)
+}
+
+/// The same, for a team where the day of some rules has come since the
+/// version in force was signed (`ended`): the new version starts from
+/// the rules as they are now, each of those at what the agreement said
+/// it would be afterwards.
+pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ended: &[String], me: &str, edits: &[RuleEdit], made_at: &str) -> Result<(Value, Vec<RuleChange>), String> {
     let reads = |document: &Value| teams::rules(document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "));
     if staged {
         return Err("A later step of this agreement is in force, and changing a rule from here does not cover that yet.".into());
@@ -774,7 +952,12 @@ pub(crate) fn next_version(current: &Value, hash: &str, staged: bool, me: &str, 
     if edits.is_empty() {
         return Err("Nothing is changed yet.".into());
     }
-    let before = reads(current)?;
+    let mut before = reads(current)?;
+    for rule in ended {
+        if let Some(after) = before.after_end(rule) {
+            before = after;
+        }
+    }
     let mut rules = before.clone();
     for edit in edits {
         edited(&mut rules, edit)?;
@@ -876,6 +1059,64 @@ mod tests {
         // It reads as it states, and the page can change it.
         assert!(says_what_it_states(&document).is_some() || document.get("format").is_some());
         assert_eq!(answers(&rules)["role.committee"], json!({ "until": "2028-02-29" }));
+    }
+
+    #[test]
+    fn a_rule_changed_for_a_time_goes_back_afterwards_and_the_club_takes_asks_for_another_look() {
+        let me = did(1);
+        let club = &templates()[1];
+        let (mut current, rules) = from_template_at(club, "Riverside Club", &me, 20_878 * teams::DAY_MS).unwrap();
+        // The Club says how many asking has it looked at again.
+        let says = |rules: &Rules, id: &str| shown(rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says).unwrap_or_default();
+        assert_eq!(says(&rules, "another_look"), "If one in 10 of the people in the team ask, those who can change this agreement look at it again: they say they have, or they change it.");
+        assert_eq!(answers(&rules)["another_look"], json!({ "from": "every_person", "one_in": 10 }));
+        assert!(says_what_it_states(&{
+            let mut whole = current.clone();
+            whole["made_by"] = json!(me);
+            whole["made_at"] = json!("2027-03-01T09:00:00Z");
+            whole["open_until"] = json!("2027-03-31T09:00:00Z");
+            whole
+        })
+        .is_some());
+        current["made_by"] = json!(me);
+        current["made_at"] = json!("2027-03-01T09:00:00Z");
+        current["open_until"] = json!("2027-03-31T09:00:00Z");
+        let hash = flowsta_agreements::check(&current).unwrap().hash;
+        let timed = |rule: &str, value: Value, until: Option<&str>| RuleEdit { rule: rule.into(), value, until: until.map(str::to_string) };
+        // Removing someone takes all of the committee until the end of June, and then what it took before.
+        let (trial, changed) = next_version(&current, &hash, false, &me, &[timed("needed.remove_member", json!("all"), Some("2027-06-30"))], "2027-03-02T09:00:00Z").unwrap();
+        let read = teams::rules(&trial).unwrap().0;
+        assert_eq!(read.needed(May::RemoveMember), Some(Needed::All));
+        assert_eq!(read.life_of("needed.remove_member").and_then(|life| life.ends), Some(End { at: 21_000 * teams::DAY_MS, then: Then::Needed(Needed::Share(Share::parse("more_than_half").unwrap())) }));
+        let said = says(&read, "ends.needed.remove_member");
+        assert!(said.starts_with("Until the end of 30 June 2027, UTC, this holds: \u{201c}Removing someone takes all of") && said.contains("After that: \u{201c}Removing someone takes more than half of"), "{said}");
+        assert!(changed.iter().any(|change| change.id == "ends.needed.remove_member" && change.before.is_none()));
+        assert_eq!(answers(&read)["ends.needed.remove_member"], json!({ "until": "2027-06-30" }));
+        assert!(says_what_it_states(&trial).is_some() && could_change(&trial));
+        // After the day the rules read as the agreement said they would, with no day left.
+        let after = read.after_end("needed.remove_member").unwrap();
+        assert_eq!(after.needed(May::RemoveMember), Some(Needed::Share(Share::parse("more_than_half").unwrap())));
+        assert!(says(&after, "ends.needed.remove_member").is_empty());
+        // "Keep it" takes the day out and leaves the rule as it is; a plain change of the rule does too.
+        let at = flowsta_agreements::check(&trial).unwrap().hash;
+        let (kept, _) = next_version(&trial, &at, false, &me, &[timed("ends.needed.remove_member", json!("keep"), None)], "2027-04-01T09:00:00Z").unwrap();
+        let kept = teams::rules(&kept).unwrap().0;
+        assert_eq!((kept.needed(May::RemoveMember), kept.life_of("needed.remove_member")), (Some(Needed::All), None));
+        let (plain, _) = next_version(&trial, &at, false, &me, &[timed("needed.remove_member", json!(1), None)], "2027-04-01T09:00:00Z").unwrap();
+        assert!(teams::rules(&plain).unwrap().0.life_of("needed.remove_member").is_none());
+        // Whether a change is shown first can be for a time too.
+        let (shown_less, _) = next_version(&current, &hash, false, &me, &[timed("objection", json!("said"), Some("2027-06-30"))], "2027-03-02T09:00:00Z").unwrap();
+        let shown_less = teams::rules(&shown_less).unwrap().0;
+        assert_eq!((shown_less.objection, shown_less.life_of("objection").and_then(|life| life.ends).map(|end| end.then)), (Objection::Said, Some(Then::Objection(Objection::Holds { notice_days: 2, holds_days: 7 }))));
+        // Not for a time: the same answer as now, a day that is not one, a rule that has no such thing, a day to keep that is not there.
+        let refuse = |edit: RuleEdit| next_version(&current, &hash, false, &me, &[edit], "2027-03-02T09:00:00Z").unwrap_err();
+        assert!(refuse(timed("needed.remove_member", json!("more_than_half"), Some("2027-06-30"))).contains("what the rule says now"));
+        assert!(refuse(timed("needed.remove_member", json!("all"), Some("2027-02-30"))).contains("last day"));
+        assert!(refuse(timed("keeping.added", json!("team_keeps"), Some("2027-06-30"))).contains("for a time only"));
+        assert!(refuse(timed("ends.objection", json!("keep"), None)).contains("no day"));
+        // Nobody asks: the sentence goes.
+        let (quiet, _) = next_version(&current, &hash, false, &me, &[timed("another_look", Value::Null, None)], "2027-03-02T09:00:00Z").unwrap();
+        assert!(teams::rules(&quiet).unwrap().0.another_look().is_none());
     }
 
     #[test]
@@ -1011,7 +1252,7 @@ mod tests {
         current["made_by"] = json!(me);
         current["made_at"] = json!("2027-01-05T09:00:00Z");
         let hash = flowsta_agreements::check(&current).unwrap().hash;
-        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value };
+        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value, until: None };
         let (called, changed) = next_version(&current, &hash, false, &me, &[edit("is", json!("a collective"))], "2027-03-01T09:00:00Z").unwrap();
         assert_eq!((changed.len(), changed[0].id.as_str(), changed[0].now.as_deref()), (1, "is", Some("The team calls itself \"a collective\".")));
         // The team library counts it as a change of name and nothing else.
@@ -1055,7 +1296,7 @@ mod tests {
         current["made_at"] = json!("2027-01-05T09:00:00Z");
         current["open_until"] = json!("2027-02-04T09:00:00Z");
         let hash = flowsta_agreements::check(&current).unwrap().hash;
-        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value };
+        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value, until: None };
         let next = |edits: &[RuleEdit]| next_version(&current, &hash, false, &me, edits, "2027-03-01T09:00:00Z");
 
         // Naming who takes over: one sentence changes, and the new version replaces this one.
@@ -1118,7 +1359,7 @@ mod tests {
         current["made_at"] = json!("2027-01-05T09:00:00Z");
         current["open_until"] = json!("2027-02-04T09:00:00Z");
         let hash = flowsta_agreements::check(&current).unwrap().hash;
-        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value };
+        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value, until: None };
 
         // Days are read as a calendar has them, and written back the same.
         assert_eq!((days_to("1970-01-01"), days_to("2027-06-30")), (Some(0), Some(20_999)));

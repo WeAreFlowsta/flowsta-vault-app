@@ -52,6 +52,14 @@ const HOW_MANY: [string, string][] = [
   ["all", "All of them"],
 ];
 
+/** One answer as it is sent: with the day it holds until, where one is given. */
+const edit = (rule: string, value: Answer, until: string) =>
+  until && timed(rule) ? { rule, value, until } : { rule, value };
+
+/** The rules that can be changed until a day and then go back. */
+const timed = (rule: string) =>
+  rule.startsWith("needed.") || rule === "objection";
+
 /** The choices of a rule that is one word. */
 const WORDS: Record<string, { label: string; choices: [string, string][] }> = {
   "keeping.added": {
@@ -98,6 +106,7 @@ export const TeamRules = component$<{
   const days = useSignal("30");
   const holds = useSignal("7");
   const words = useSignal("");
+  const until = useSignal("");
   const preview = useSignal<RuleChange[] | null>(null);
   const problem = useSignal<string | null>(null);
   const busy = useSignal(false);
@@ -117,7 +126,7 @@ export const TeamRules = component$<{
       const changed = await invoke<RuleChange[]>("team_rule_preview", {
         team,
         version: rules.value.version,
-        edits: [{ rule: open.value, value: next }],
+        edits: [edit(open.value, next, until.value)],
       });
       if (mine === asked.value) preview.value = changed;
     } catch (e) {
@@ -131,7 +140,10 @@ export const TeamRules = component$<{
     const stands = rules.value?.answers[id];
     open.value = id;
     asked.value++;
+    until.value = "";
     [answer.value, preview.value, problem.value] = [null, null, null];
+    // A rule that holds until a day has one change here: to keep it.
+    if (id.startsWith("ends.")) return look("keep");
     if (id === "cannot_act") {
       kind.value = takeoverKind(stands);
       who.value =
@@ -164,7 +176,7 @@ export const TeamRules = component$<{
       const inForce = await invoke<boolean>("team_rule_change", {
         team,
         version: rules.value.version,
-        edits: [{ rule: open.value, value: answer.value }],
+        edits: [edit(open.value, answer.value, until.value)],
       });
       busy.value = false;
       open.value = null;
@@ -217,14 +229,18 @@ export const TeamRules = component$<{
           ) : (
             <span class="text-sm text-fg">{sentence.says}</span>
           )}
-          {stands !== undefined && !editing && (
+          {stands !== undefined && !editing && sentence.id !== "another_look" && (
             <Button
               kind="quiet"
               disabled={busy.value}
               data-testid={`team-rule-change-${sentence.id}`}
               onClick$={() => start(sentence.id)}
             >
-              {asks ? "Choose who" : "Change"}
+              {asks
+                ? "Choose who"
+                : sentence.id.startsWith("ends.")
+                  ? "Keep it"
+                  : "Change"}
             </Button>
           )}
         </div>
@@ -401,6 +417,17 @@ export const TeamRules = component$<{
                   />
                 )}
               </>
+            )}
+            {timed(sentence.id) && answer.value !== null && (
+              <DateField
+                label="Only until the end of a day (UTC), then as it is now. Empty for no end."
+                value={until.value}
+                data-testid="team-rule-ends"
+                onPick$={(value) => {
+                  until.value = value;
+                  return look(answer.value);
+                }}
+              />
             )}
             {problem.value && (
               <Alert

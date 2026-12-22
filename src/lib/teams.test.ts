@@ -4,6 +4,9 @@ import {
   shownLine,
   rolesLine,
   heldUntilDay,
+  endsSoon,
+  lookLine,
+  rolesEndingSoon,
   ruleGroups,
   saidLine,
   joinsWhen,
@@ -73,7 +76,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, share: null, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], held_until: [], can_give: [], is_a: null, history: [], later: [], pause_asks: [], timing: [], replacing: [], can_replace: [], replace_after_days: 30, replace_takes: null, ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], held_until: [], ends: [], look: null, can_give: [], is_a: null, history: [], later: [], pause_asks: [], timing: [], replacing: [], can_replace: [], replace_after_days: 30, replace_takes: null, ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");
@@ -568,4 +571,25 @@ test("joining by link: what the Teams list says about an ask, and until when a l
   assert.equal(askedLine({ title: "", state: "declined" }), "The team did not let you in");
   assert.match(askedLine({ title: "Riverside Club", state: "asked" }), /^You asked to join\./);
   assert.match(linkEndsLine(Date.UTC(2027, 2, 15, 12)), /^Works until .*2027/);
+});
+
+test("asking for another look is a count, and a day that comes soon is said to those who can change the agreement", () => {
+  const look = { asked: [SAM], needed: 2, of: 20, marked: false, i_may_ask: true, i_may_answer: false };
+  assert.equal(lookLine(look), "1 of 20 ask for another look at the agreement. At 2, those who can change it look at it again.");
+  assert.equal(lookLine({ ...look, asked: [SAM, DANA], marked: true }), "2 of 20 ask for another look at the agreement. Those who can change it are asked to look at it again.");
+  assert.equal(changeWord("looked"), "Say the agreement was looked at again");
+
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2027, 5, 20);
+  const ends = [{ rule: "needed.remove_member", at: Date.UTC(2027, 6, 1), says: "s" }, { rule: "objection", at: Date.UTC(2027, 8, 1), says: "t" }];
+  assert.deepEqual(endsSoon(team({ ends, i_may: ["change_agreement"] }), now).map((end) => end.rule), ["needed.remove_member"]);
+  assert.deepEqual(endsSoon(team({ ends, i_may: [] }), now), []);
+  assert.deepEqual(endsSoon(team({ ends, i_may: ["change_agreement"] }), Date.UTC(2027, 6, 1)), []);
+
+  const people = [{ did: SAM, ai: false, keeper: false, added_by: null, roles: ["committee"] }];
+  const held_until = [{ role: "committee", until: Date.UTC(2027, 6, 1) }, { role: "treasurer", until: Date.UTC(2027, 6, 1) }];
+  assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: ["change_agreement"] }), now).map((role) => role.line), ["The time for the role committee ends on 30 June 2027."]);
+  assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: ["change_agreement"] }), now + 12 * day).map((role) => role.line), ["The time for the role committee ended on 30 June 2027."]);
+  assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: ["change_agreement"] }), now - 30 * day), []);
+  assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: [] }), now), []);
 });

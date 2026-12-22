@@ -17,6 +17,7 @@ import { Tabs } from "~/components/ui/Tabs";
 import { NewTeam } from "~/components/teams/NewTeam";
 import { AddApp } from "~/components/teams/AddApp";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
+import { TeamLife } from "~/components/teams/Life";
 import { TeamRules } from "~/components/teams/TeamRules";
 import { Signals } from "~/components/teams/Signals";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
@@ -716,6 +717,43 @@ export default component$(() => {
               })}
             </div>
           </Card>
+        )}
+
+        {at === "team" && team.in_team && !team.ended && (
+          <TeamLife
+            team={team}
+            names={(team.look?.asked ?? []).map(name)}
+            onRules$={() => (tab.value = "agreement")}
+            onChanged$={async (what, placed) => {
+              said.value =
+                what === "asked"
+                  ? {
+                      tone: "ok",
+                      title: "You asked for another look",
+                      line: "Your name is with the others who ask.",
+                    }
+                  : what === "looked"
+                    ? {
+                        tone: "ok",
+                        title: placed
+                          ? "The agreement was looked at again"
+                          : "You signed",
+                        line: placed
+                          ? "It stays as it is. That is in the team's history."
+                          : "It is said once the others who must sign have signed.",
+                      }
+                    : {
+                        tone: "ok",
+                        title: placed
+                          ? "The rule stays as it is"
+                          : "You signed the change",
+                        line: placed
+                          ? "The new version holds from now. It is in the team's history."
+                          : "It holds once the others who must sign have signed.",
+                      };
+              await load();
+            }}
+          />
         )}
 
         {at === "team" &&

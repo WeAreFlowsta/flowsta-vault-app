@@ -10798,6 +10798,102 @@ async function runJoinLeg() {
     clubAsk.ok && clubIn.ok && clubB.ok && !clubB.got?.i_may?.includes("change_agreement") && !clubB.got?.i_may?.includes("add_member"),
     `${clubIn.why} ${clubB.secs} s ${short(clubB.got || (await clubOn(b)) || (await clubOn(a))?.changes)}`,
   );
+  if (!clubB.ok) return;
+  // Another look: a member asks, the committee answers.
+  const lookA0 = (await clubOn(a))?.look;
+  record(
+    "the club's agreement says when it is looked at again, and both Vaults show nobody asking: 0 of 2, it takes 1",
+    /those who can change this agreement look at it again/.test(clubSays("another_look")) &&
+      lookA0?.asked?.length === 0 && lookA0?.needed === 1 && lookA0?.of === 2 && lookA0?.marked === false &&
+      lookA0?.i_may_answer === true &&
+      clubB.got?.look?.i_may_ask === true && clubB.got?.look?.i_may_answer === false,
+    short([clubSays("another_look"), lookA0, clubB.got?.look]),
+  );
+  const early = await ag(a, { do: "team-looked", team: clubTeam });
+  record("saying it was looked at before anyone asked is refused, in words", !early.ok && early.why.length > 0, early.why);
+  const askLook = await ag(b, { do: "team-look-ask", team: clubTeam });
+  record("B asks for another look with one press: it counts at once", askLook.ok && askLook.data?.placed === true, `${askLook.why} ${short(askLook.data)}`);
+  const twice = await ag(b, { do: "team-look-ask", team: clubTeam });
+  record("B cannot ask twice, in words", !twice.ok && twice.why.length > 0, twice.why);
+  const notB = await ag(b, { do: "team-looked", team: clubTeam });
+  record("B, who cannot change the agreement, cannot answer, in words", !notB.ok && notB.why.length > 0, notB.why);
+  const markedA = await until(async () => {
+    const t = await clubOn(a);
+    return t?.look?.marked && t.look.asked.includes(B.did) ? t.look : null;
+  }, 600);
+  record(
+    "A's Vault shows B asking by name, 1 of 2, and that the committee is asked to look",
+    markedA.ok && markedA.got?.asked?.length === 1 && markedA.got?.i_may_answer === true,
+    `${markedA.secs} s ${short(markedA.got || (await clubOn(a))?.look)}`,
+  );
+  if (!markedA.ok) return;
+  const answered = await ag(a, { do: "team-looked", team: clubTeam });
+  record("A answers that the committee looked at it", answered.ok && answered.data?.placed === true, `${answered.why} ${short(answered.data)}`);
+  const clearB = await until(async () => {
+    const t = await clubOn(b);
+    return t?.look && !t.look.marked && t.look.asked.length === 0 && t.look.i_may_ask ? t : null;
+  }, 600);
+  record(
+    "on B's Vault the asks are cleared, B may ask again, and the history holds both",
+    clearB.ok && ["ask_again", "looked"].every((act) => clearB.got?.history?.some((past) => past.act === act)),
+    `${clearB.secs} s ${short(clearB.got?.history?.map((past) => past.act) || (await clubOn(b))?.look)}`,
+  );
+  // A rule changed until a day, then kept, in the first team (no change is shown first there).
+  const simple = (await ag(a, { do: "team-rules", team })).data;
+  const inTen = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+  const timed = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version: simple?.version,
+    edits: [{ rule: "needed.remove_member", value: "all", until: inTen }],
+  });
+  record("A changes how many it takes to remove someone, until a day", timed.ok, `${timed.why} ${short(timed.data)}`);
+  if (!timed.ok) return;
+  if (timed.data?.placed === false) {
+    const waits = await until(async () => (await teamOn(b))?.changes?.find((c) => c.act === "change_agreement"), 600);
+    const signs = waits.ok ? await ag(b, { do: "team-sign", team, proposal: waits.got.proposal }) : { ok: false, why: "never seen" };
+    record("B, who must sign a new version, signs it", signs.ok, signs.why);
+  }
+  const endOn = async (port) => {
+    const t = await teamOn(port);
+    const says = ((await ag(port, { do: "team-rules", team })).data?.sentences || []).find((s) => s.id === "ends.needed.remove_member")?.says;
+    return t?.ends?.length === 1 && says ? { end: t.ends[0], says } : null;
+  };
+  const endA = await until(() => endOn(a), 600);
+  const endB = await until(() => endOn(b), 600);
+  const endDay = Date.parse(`${inTen}T00:00:00Z`) + 86400000;
+  record(
+    "both Vaults read the same sentence: until the end of that day, and what it goes back to",
+    endA.ok && endB.ok &&
+      endA.got.says === endB.got.says &&
+      /^Until the end of /.test(endA.got.says) && /After that/.test(endA.got.says) &&
+      endA.got.end.rule === "needed.remove_member" && endA.got.end.at === endDay && endA.got.end.says === endA.got.says,
+    `${endA.secs} s ${endB.secs} s ${short([endA.got, endB.got, endDay])}`,
+  );
+  if (!endA.ok) return;
+  const stale = await ag(a, { do: "team-rule-keep", team, rule: "needed.remove_member", says: "Something it never said." });
+  record("keeping a sentence other than the one in force is refused, in words", !stale.ok && /changed since/.test(stale.why), stale.why);
+  const kept = await ag(a, { do: "team-rule-keep", team, rule: "needed.remove_member", says: endA.got.says });
+  record("A keeps the rule as it is", kept.ok, `${kept.why} ${short(kept.data)}`);
+  if (kept.ok && kept.data?.placed === false) {
+    const waits = await until(async () => (await teamOn(b))?.changes?.find((c) => c.act === "change_agreement"), 600);
+    const signs = waits.ok ? await ag(b, { do: "team-sign", team, proposal: waits.got.proposal }) : { ok: false, why: "never seen" };
+    record("B signs that too", signs.ok, signs.why);
+  }
+  const plain = async (port) => {
+    const t = await teamOn(port);
+    const rules = (await ag(port, { do: "team-rules", team })).data;
+    const says = rules?.sentences?.find((s) => s.id === "needed.remove_member")?.says;
+    return t?.ends?.length === 0 && says && !rules.sentences.some((s) => s.id.startsWith("ends.")) ? says : null;
+  };
+  const plainA = await until(() => plain(a), 600);
+  const plainB = await until(() => plain(b), 600);
+  record(
+    "on both Vaults the day is gone and the rule stays as changed",
+    plainA.ok && plainB.ok && plainA.got === plainB.got && /all/i.test(plainA.got) &&
+      (await ag(a, { do: "team-rules", team })).data?.answers?.["needed.remove_member"] === "all",
+    `${plainA.secs} s ${plainB.secs} s ${short([plainA.got, plainB.got])} ${short([(await teamOn(a))?.ends, (await teamOn(b))?.ends])}`,
+  );
 }
 
 async function runSoloLeg() {

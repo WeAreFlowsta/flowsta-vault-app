@@ -380,7 +380,7 @@ fn needs_time(state: &teams::State, proposal: &teams::Proposal, agreed: &[String
         // The end of a role's time rests on the network's time too. This
         // Vault writes none and looks for no time for one: no agreement it
         // writes has a role end by itself.
-        teams::Act::ReplaceFinish { .. } | teams::Act::EndTerm { .. } => true,
+        teams::Act::ReplaceFinish { .. } | teams::Act::EndTerm { .. } | teams::Act::Ended { .. } => true,
         teams::Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, teams::When::From(_))),
         act => matches!(state.showing(act, &proposal.hash(), agreed), teams::Showing::Wait { .. }),
     }
@@ -1599,6 +1599,17 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             Err(why) => log::info!("[team home] a date that has come was not said this round: {}", why),
         }
     }
+    // The day a rule holds until, the same way.
+    if let Some(rule) = end_to_say(&pieces, &record, &known, me, crate::agreements::now_ms()) {
+        match propose(state, &held.team, json!({ "act": "ended", "rule": rule }), None).await {
+            Ok(_) => {
+                pieces = read(state, held).await?;
+                (record, known) = pieces.read_timed(&held.team, &records)?;
+                changed = true;
+            }
+            Err(why) => log::info!("[team home] a rule's day that has come was not said this round: {}", why),
+        }
+    }
     // A secret this identity holds goes on to whoever may use it now.
     match hand_secrets_on(state, me, &current, &pieces, &record.state).await {
         Ok(wrote) => changed |= wrote,
@@ -1761,6 +1772,8 @@ fn due(state: &teams::State, known: &BTreeMap<String, u64>, proposal: &teams::Pr
         teams::Act::Happened { event, agreement } => *agreement == state.rules.hash && state.to_come().first().is_some_and(|stage| stage.id == *event && matches!(stage.when, teams::When::From(moment) if moment <= now)),
         teams::Act::ReplaceFinish { start } => state.replacing.iter().find(|wait| wait.start == *start).and_then(|wait| known.get(&wait.entry).map(|began| began.saturating_add(u64::from(replace_days(state, wait)) * DAY_MS) <= now)).unwrap_or(false),
         teams::Act::EndTerm { .. } => false,
+        // The day a rule holds until.
+        teams::Act::Ended { rule, agreement } => *agreement == state.rules.hash && state.rules.life_of(rule).and_then(|life| life.ends).is_some_and(|end| end.at <= now),
         // Shown to the team for its days.
         _ => shown_from(state, known, proposal, agreed).is_some_and(|ready| ready <= now),
     }
@@ -1974,7 +1987,6 @@ pub(crate) async fn say_at_once(state: &Arc<AppState>, team: &str, change: Value
 /// from its identity and the stage), so the Vaults of a team do not all
 /// say it at once. Not said again within a day of a change that said it.
 pub(crate) fn date_to_say(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, me: &str, now: u64) -> Option<String> {
-    use sha2::{Digest, Sha256};
     let state = &record.state;
     if state.ended || state.person(me).is_none() || pieces.holders.is_none() {
         return None;
@@ -1983,12 +1995,35 @@ pub(crate) fn date_to_say(pieces: &Pieces, record: &teams::Record, known: &BTree
     // only one a date can bring now.
     let stage = state.to_come().into_iter().next()?;
     let teams::When::From(moment) = stage.when else { return None };
-    let own = Sha256::digest(format!("{me}:{}", stage.id).as_bytes());
-    let later = u64::from(u16::from_be_bytes([own[0], own[1]])) % (30 * 60) * 1000;
-    if now < moment.saturating_add(PLACE_TIMED_AFTER_MS).saturating_add(later) {
+    let says_it = |act: &teams::Act| matches!(act, teams::Act::Happened { event, agreement } if *event == stage.id && *agreement == state.rules.hash);
+    worth_saying(pieces, record, known, me, now, moment, &stage.id, &says_it).then(|| stage.id.clone())
+}
+
+/// The rule whose day has come and that this Vault should say so of
+/// now: the earliest the agreement gives a day that has passed by this
+/// device's clock, as [`date_to_say`] does for a stage.
+pub(crate) fn end_to_say(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, me: &str, now: u64) -> Option<String> {
+    let state = &record.state;
+    if state.ended || state.person(me).is_none() || pieces.holders.is_none() {
         return None;
     }
-    let says_it = |act: &teams::Act| matches!(act, teams::Act::Happened { event, agreement } if *event == stage.id && *agreement == state.rules.hash);
+    let (rule, at) = state.rules.life.iter().filter_map(|(rule, life)| life.ends.map(|end| (rule, end.at))).min_by_key(|(_, at)| *at)?;
+    let says_it = |act: &teams::Act| matches!(act, teams::Act::Ended { rule: of, agreement } if of == rule && *agreement == state.rules.hash);
+    worth_saying(pieces, record, known, me, now, at, &format!("ends:{rule}"), &says_it).then(|| rule.clone())
+}
+
+/// Whether this Vault says now that a moment the agreement sets has
+/// come: well past it by this device's clock, at a time of its own so
+/// that not every Vault speaks at once, and not said already.
+#[allow(clippy::too_many_arguments)]
+fn worth_saying(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, me: &str, now: u64, moment: u64, key: &str, says_it: &dyn Fn(&teams::Act) -> bool) -> bool {
+    use sha2::{Digest, Sha256};
+    let state = &record.state;
+    let own = Sha256::digest(format!("{me}:{key}").as_bytes());
+    let later = u64::from(u16::from_be_bytes([own[0], own[1]])) % (30 * 60) * 1000;
+    if now < moment.saturating_add(PLACE_TIMED_AFTER_MS).saturating_add(later) {
+        return false;
+    }
     // Said already and on its way: by someone in the team within the
     // hour, signed and waiting for its time (every Vault looks for that
     // time and places the change). Or said by this identity itself under
@@ -2004,10 +2039,7 @@ pub(crate) fn date_to_say(pieces: &Pieces, record: &teams::Record, known: &BTree
         loose.chain(placed).any(|signature| signature.signer == me && signature.holds(&teams::sign_text(&state.team, &hash, me, signature.at), &flowsta_certificates::NoRecords).is_ok())
     };
     let mine = pieces.proposals.iter().chain(pieces.entries.iter().map(|entry| &entry.proposal)).any(|proposal| proposal.by == me && says_it(&proposal.act) && proposal.team == state.team && recent(proposal.at, DAY_MS) && signed_by_me(proposal));
-    if on_its_way || mine {
-        return None;
-    }
-    Some(stage.id.clone())
+    !(on_its_way || mine)
 }
 
 /// The nodes are asked, and their words looked for, this often for one thing.
@@ -2181,6 +2213,9 @@ fn names(change: &Value) -> Option<(&'static str, &'static str)> {
         "give_role" => ("agreement", "give_role"),
         "renew_ai" => ("agreement", "renew_ai"),
         "replace_start" => ("agreement", "replace_start"),
+        "ended" => ("agreement", "ended"),
+        "ask_again" => ("agreement", "ask_again"),
+        "looked" => ("agreement", "looked"),
         "resume_ai" => ("since", "resume_ai"),
         "resume_tool" => ("since", "resume_tool"),
         _ => return None,
@@ -2333,6 +2368,10 @@ pub(crate) struct TeamOut {
     /// The roles the agreement says are held until a date, each with
     /// that moment in milliseconds since 1970.
     pub held_until: Vec<HeldUntilOut>,
+    /// The rules the agreement gives a day they hold until, soonest first.
+    pub ends: Vec<EndOut>,
+    /// Asking for the agreement to be looked at again, where it takes asks.
+    pub look: Option<LookOut>,
     /// What the team calls itself, in its own word, when its agreement says.
     pub is_a: Option<String>,
     /// The roles this identity may give or take away: none above its own.
@@ -2688,6 +2727,62 @@ pub(crate) struct HeldUntilOut {
     pub until: u64,
 }
 
+/// A rule that holds until a day.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct EndOut {
+    /// The rule's name: its sentence's id.
+    pub rule: String,
+    /// The moment it holds until, in milliseconds since 1970.
+    pub at: u64,
+    /// The sentence that says so.
+    pub says: String,
+}
+
+/// The rules these rules give a day they hold until, soonest first.
+pub(crate) fn ends_out(rules: &teams::Rules) -> Vec<EndOut> {
+    let said = crate::team_rules::shown(rules);
+    // Only the ends the page can change: those are the ones it can keep.
+    let kept = crate::team_rules::answers(rules);
+    let mut all: Vec<EndOut> = rules
+        .life
+        .iter()
+        .filter(|(rule, _)| kept.contains_key(&format!("ends.{rule}")))
+        .filter_map(|(rule, life)| life.ends.map(|end| EndOut { rule: rule.clone(), at: end.at, says: said.iter().find(|sentence| sentence.id == format!("ends.{rule}")).map(|sentence| sentence.says.clone()).unwrap_or_default() }))
+        .collect();
+    all.sort_by_key(|end| end.at);
+    all
+}
+
+/// Where asking for another look stands in a team.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct LookOut {
+    /// The people who ask now, in the order they asked.
+    pub asked: Vec<String>,
+    /// How many asking it takes, and of how many who may ask.
+    pub needed: usize,
+    pub of: usize,
+    /// Enough have asked, and it is not answered yet.
+    pub marked: bool,
+    /// This identity may ask, and has not.
+    pub i_may_ask: bool,
+    /// This identity is among those who answer: it may change the agreement.
+    pub i_may_answer: bool,
+}
+
+pub(crate) fn look_out(state: &teams::State, me: &str) -> Option<LookOut> {
+    state.rules.another_look()?;
+    let may = state.may_ask_again();
+    let (asked, needed) = state.asking_again(teams::WHOLE);
+    Some(LookOut {
+        i_may_ask: !state.ended && may.iter().any(|member| member.did == me) && !asked.contains(&me),
+        asked: asked.iter().map(|did| did.to_string()).collect(),
+        needed,
+        of: may.len(),
+        marked: state.to_look.iter().any(|(about, _)| about == teams::WHOLE),
+        i_may_answer: !state.ended && state.may_change(me),
+    })
+}
+
 /// The roles these rules say are held until a date.
 pub(crate) fn held_until(rules: &teams::Rules) -> Vec<HeldUntilOut> {
     rules.terms.iter().filter_map(|(role, term)| match term.length {
@@ -3027,6 +3122,8 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             is_a: record.as_ref().ok().and_then(|record| record.state.rules.is_a.clone()),
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
             held_until: record.as_ref().map(|record| held_until(&record.state.rules)).unwrap_or_default(),
+            ends: record.as_ref().map(|record| ends_out(&record.state.rules)).unwrap_or_default(),
+            look: record.as_ref().ok().and_then(|record| look_out(&record.state, &me)),
             can_give: record.as_ref().map(|record| can_give(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default(),
             history: record.as_ref().map(|record| history_out(record, pieces.as_ref().ok().and_then(|pieces| pieces.founding.as_ref()))).unwrap_or_default(),
             later: record.as_ref().map(|record| later_out(&record.state, &me)).unwrap_or_default(),
@@ -4954,7 +5051,8 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
             }
         }
     }
-    let next = crate::team_rules::next_version(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))?;
+    let ended: Vec<String> = record.state.rules_ended.iter().map(|(rule, _)| rule.clone()).collect();
+    let next = crate::team_rules::next_version_after(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &ended, &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))?;
     // The team refuses a version that names, to take over, someone who
     // can change the agreement themselves. Said here, before anything is
     // signed: signed, it would wait and never be made.
@@ -5158,6 +5256,66 @@ pub(crate) fn member_change(what: &str, member: Option<&str>, role: Option<&str>
 pub(crate) async fn team_member_change(team: String, what: String, member: Option<String>, role: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
     let change = member_change(&what, member.as_deref(), role.as_deref()).ok_or("That is not something that can be done to a team.")?;
     propose(state.inner(), &team, change, None).await.map(|(_, placed)| placed)
+}
+
+/// Asks that the team's agreement be looked at again: one person's ask, placed at once.
+#[tauri::command]
+pub(crate) async fn team_look_ask(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    look_ask(state.inner(), &team).await.map(|(_, placed)| placed)
+}
+
+/// Where asking for another look stands for this person, read now.
+async fn look_now(state: &Arc<AppState>, team: &str) -> Result<LookOut, String> {
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let (_, _, _, _, record) = open_team(state, team).await?;
+    look_out(&record.state, &me).ok_or_else(|| "This team's agreement does not say it can be asked to be looked at again.".to_string())
+}
+
+pub(crate) async fn look_ask(state: &Arc<AppState>, team: &str) -> Result<(String, bool), String> {
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let look = look_now(state, team).await?;
+    if look.asked.contains(&me) {
+        return Err("You have asked already. Your name is with the others who ask.".into());
+    }
+    if !look.i_may_ask {
+        return Err("This team's agreement does not count you among those who ask.".into());
+    }
+    propose(state, team, json!({ "act": "ask_again", "rule": teams::WHOLE }), None).await
+}
+
+pub(crate) async fn looked(state: &Arc<AppState>, team: &str) -> Result<(String, bool), String> {
+    let look = look_now(state, team).await?;
+    if !look.i_may_answer {
+        return Err("Only those who can change the team's agreement say that it was looked at.".into());
+    }
+    if !look.marked {
+        return Err("Not enough people have asked for the agreement to be looked at again.".into());
+    }
+    propose(state, team, json!({ "act": "looked", "rule": teams::WHOLE }), None).await
+}
+
+/// Says the agreement was looked at again and stays as it is. Gives
+/// whether that is so already, or waits for others who run the team to sign.
+#[tauri::command]
+pub(crate) async fn team_looked(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    looked(state.inner(), &team).await.map(|(_, placed)| placed)
+}
+
+/// Keeps a rule as it is past the day it held until: a new version of
+/// the agreement without that day.
+#[tauri::command]
+pub(crate) async fn team_rule_keep(team: String, rule: String, says: String, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    rule_keep(state.inner(), &team, &rule, &says).await
+}
+
+/// `says` is the sentence the person read: what is kept is that, or nothing.
+pub(crate) async fn rule_keep(state: &Arc<AppState>, team: &str, rule: &str, says: &str) -> Result<bool, String> {
+    let (_, _, _, _, record) = open_team(state, team).await?;
+    if !ends_out(&record.state.rules).iter().any(|end| end.rule == rule && end.says == says) {
+        return Err("The team's agreement has changed since this was shown. Read it again.".into());
+    }
+    let version = record.state.rules.hash.clone();
+    rule_change(state, team, &version, &[crate::team_rules::RuleEdit { rule: format!("ends.{rule}"), value: json!("keep"), until: None }]).await
 }
 
 /// Says what one thinks of a waiting change: support, a concern or an objection, with words or none.

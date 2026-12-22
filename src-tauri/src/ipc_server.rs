@@ -6487,6 +6487,9 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
                 Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
             }
         }
+        "team-rule-keep" => out(crate::team_home::rule_keep(&app, &text("team"), &text("rule"), &text("says")).await.map(|placed| json!({ "placed": placed }))),
+        "team-look-ask" => out(crate::team_home::look_ask(&app, &text("team")).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
+        "team-looked" => out(crate::team_home::looked(&app, &text("team")).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
         // Joining by a team's link.
         "team-link-make" => out(crate::team_join::make(&app, &text("team")).await.map(|link| to(&link))),
         "team-link-end" => out(crate::team_join::end(&app, &text("team")).await.map(|_| json!({}))),

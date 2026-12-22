@@ -242,6 +242,10 @@ export interface Team {
   roles: string[];
   /** The roles the agreement says are held until a date: that moment, in milliseconds. */
   held_until: { role: string; until: number }[];
+  /** The rules that hold until a day, soonest first: that moment, and the sentence that says so. */
+  ends: RuleEnd[];
+  /** Where asking for another look at the agreement stands; null where the agreement has no such sentence. */
+  look: AnotherLook | null;
   /** The roles this person may give or take away. */
   can_give: string[];
   /** What the team calls itself, in its own word, when its agreement says. */
@@ -569,6 +573,9 @@ export function changeWord(act: string): string {
     withdraw: "Withdraw an objection",
     sign_for: "Sign an agreement for the team",
     happened: "Confirm that this has happened",
+    ended: "A rule's day has come",
+    ask_again: "Ask for another look at the agreement",
+    looked: "Say the agreement was looked at again",
   };
   return words[act] ?? "A change to the team";
 }
@@ -601,6 +608,9 @@ export function pastWord(act: string): string {
     withdraw: "An objection was withdrawn",
     sign_for: "An agreement was signed for the team",
     happened: "A later part of the agreement came into force",
+    ended: "A rule's day came",
+    ask_again: "Asked for another look at the agreement",
+    looked: "The agreement was looked at again",
   };
   return words[act] ?? "A change to the team";
 }
@@ -1119,6 +1129,51 @@ export type RuleAnswer =
   | { the_others: true; after_days: number }
   | { notice_days: number; holds_days: number }
   | { notice_days: number; stops: true };
+
+/** A rule that holds until a day. */
+export interface RuleEnd {
+  rule: string;
+  at: number;
+  says: string;
+}
+
+/** Where asking for another look at a team's agreement stands. */
+export interface AnotherLook {
+  /** Who asks now, in the order they asked. */
+  asked: string[];
+  /** How many asking it takes, of how many who may ask. */
+  needed: number;
+  of: number;
+  /** Enough have asked, and nobody has answered yet. */
+  marked: boolean;
+  i_may_ask: boolean;
+  i_may_answer: boolean;
+}
+
+/** How long before a day those who can act on it are reminded. */
+export const REMIND_DAYS = 14;
+const REMIND_MS = REMIND_DAYS * 24 * 60 * 60 * 1000;
+
+/** How many ask for another look, and what that means so far. */
+export function lookLine(look: AnotherLook): string {
+  const count = `${look.asked.length} of ${look.of} ask for another look at the agreement.`;
+  if (look.marked) return `${count} Those who can change it are asked to look at it again.`;
+  return `${count} At ${look.needed}, those who can change it look at it again.`;
+}
+
+/** The rules whose day comes within the reminder time, for someone who can change the agreement. */
+export function endsSoon(team: Pick<Team, "ends" | "i_may" | "ended">, now: number): RuleEnd[] {
+  if (team.ended || !team.i_may.includes("change_agreement")) return [];
+  return team.ends.filter((end) => end.at > now && end.at - now <= REMIND_MS);
+}
+
+/** The roles someone holds whose day comes within the reminder time or has come, for someone who can change the agreement. */
+export function rolesEndingSoon(team: Pick<Team, "held_until" | "people" | "i_may" | "ended">, now: number): { role: string; until: number; line: string }[] {
+  if (team.ended || !team.i_may.includes("change_agreement")) return [];
+  return team.held_until
+    .filter((held) => held.until - now <= REMIND_MS && team.people.some((person) => person.roles.includes(held.role)))
+    .map((held) => ({ ...held, line: `The time for the role ${held.role} ${held.until <= now ? "ended" : "ends"} on ${dayWords(held.until - 1)}.` }));
+}
 
 /** The roles someone holds, as a line: one whose time has ended says so. */
 export function rolesLine(roles: string[], heldUntil: { role: string; until: number }[], now: number): string {
