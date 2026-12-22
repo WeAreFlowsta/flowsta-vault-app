@@ -1442,6 +1442,7 @@ mod tests {
             removed_at,
             removed_by: None,
             setting_up: false,
+            newest_bundles: false,
         };
         for (removed_at, version) in [(None, 2_000), (Some(3_000), 3_000)] {
             crate::sealed::sealed_store_spec_as(
@@ -1781,10 +1782,10 @@ mod tests {
         assert!(!id::removal_published(state, &older).await, "1.6 does not hold it yet");
 
         // The copy: the key and both removals, as they were signed.
-        assert_eq!(id::carry_to_v16(state).await.expect("copied to 1.6"), 3, "the enrollment key and two removals");
+        assert_eq!(id::carry_to_v16(state).await.expect("copied to 1.6"), (3, 0), "the enrollment key and two removals");
         assert_eq!(id::enrollment_keys_on_v16(state).await, Some(1));
         eventually("1.6 holds the older Vault's removal", 360, || async { id::removal_published(state, &older).await }).await;
-        assert_eq!(id::carry_to_v16(state).await.expect("copied again"), 3);
+        assert_eq!(id::carry_to_v16(state).await.expect("copied again"), (3, 0));
         assert_eq!(id::enrollment_keys_on_v16(state).await, Some(1), "a second copy writes nothing");
         // Somebody else's device is not removed by any of it.
         assert_eq!(id::removed_on_07(state, &enrollment_public).await, Some(false));
@@ -2152,6 +2153,7 @@ mod tests {
             removed_at: None,
             removed_by: None,
             setting_up: false,
+            newest_bundles: false,
         };
         crate::sealed::sealed_store_spec_as(
             &a.state,

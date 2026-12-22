@@ -2202,6 +2202,10 @@ fn spawn_after_ready(devices_state: Arc<AppState>, devices_app: tauri::AppHandle
                     // The identity's device statements on identity 1.5,
                     // copied to 1.6 as they were signed.
                     crate::identity_07::schedule_carry(devices_state.clone());
+                    // A device set up from the recovery phrase loads every
+                    // bundle until the identity's other devices say there
+                    // is nothing on the older ones.
+                    crate::bundles::schedule_learn(devices_state.clone());
                     // The enrollment key a registration could not publish
                     // on identity 1.5 (the 0.7 line was not up yet).
                     crate::device_registry::publish_pending_enrollment(&devices_state).await;

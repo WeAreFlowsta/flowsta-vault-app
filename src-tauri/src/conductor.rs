@@ -922,6 +922,25 @@ impl VaultLines {
             self.restart_asked.store(true, std::sync::atomic::Ordering::SeqCst);
             return Ok(Setup { app_port, restart: true });
         }
+        // Once per identity in a Vault start: an app that read as running
+        // again after it was set aside must not restart the line over and
+        // over.
+        static SET_ASIDE_RESTART: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+        let first_time = || {
+            let mut asked = SET_ASIDE_RESTART.lock().unwrap();
+            let first = !asked.contains(&self.data_dir);
+            if first {
+                asked.push(self.data_dir.clone());
+            }
+            first
+        };
+        if apps.set_aside > 0 && first_time() {
+            // The conductor loaded them at this start: the memory they hold
+            // comes back with the restart.
+            log::info!("[0.7] {} older app(s) set aside: the line restarts once to give back the memory they held", apps.set_aside);
+            self.restart_asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            return Ok(Setup { app_port, restart: true });
+        }
         // Either role, before the line joins (see `setup_06`).
         if !self.wanted() {
             return Err(NOT_WANTED.into());

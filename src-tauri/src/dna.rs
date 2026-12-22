@@ -933,6 +933,13 @@ fn bundles_07(newest_only: bool) -> Vec<(String, &'static str)> {
     all.into_iter().map(|(id, file, _)| (id, file)).collect()
 }
 
+/// The identity and signing apps an identity on the newest bundles alone
+/// does not run.
+fn older_apps_07() -> Vec<String> {
+    let newest: Vec<String> = bundles_07(true).into_iter().map(|(id, _)| id).collect();
+    bundles_07(false).into_iter().map(|(id, _)| id).filter(|id| !newest.contains(id)).collect()
+}
+
 /// The signing app a 0.7 start waits for before it says the line is up:
 /// the one every identity that loads the older bundles has, else the
 /// newest.
@@ -950,6 +957,9 @@ fn signing_app_waited_for(apps: &[String]) -> String {
 pub struct Apps07 {
     pub ids: Vec<String>,
     pub new: usize,
+    /// Older apps that were running and were set aside by this call (an
+    /// identity that learned it is on the newest bundles alone).
+    pub set_aside: usize,
 }
 
 /// `join_new`: an app installed by this call is enabled, so its cell joins
@@ -981,6 +991,28 @@ pub async fn install_dnas_07(
     let agent_key = AgentPubKey::from_raw_32(agent_key_raw32.to_vec());
     let mut installed = Vec::new();
     let mut new = 0;
+    // A device that set this identity up from its recovery phrase loaded
+    // the older bundles until it learned the identity has nothing on them
+    // (`bundles::learn`). They are set aside here, before anything waits
+    // for a cell: disabled, with every record they hold left where it is.
+    let mut set_aside = 0;
+    if newest_only {
+        for app_id in older_apps_07() {
+            if existing.iter().any(|a| a.app_id == app_id && a.enabled) {
+                // One that cannot be set aside runs on, unread: the next
+                // start tries again.
+                match admin.disable(&app_id).await {
+                    Ok(()) => {
+                        log::info!("[0.7] {} set aside: this identity has no records on it", app_id);
+                        set_aside += 1;
+                    }
+                    Err(e) => log::warn!("[0.7] {} was not set aside: {}", app_id, e),
+                }
+            }
+        }
+        // Nothing is left to copy from identity 1.5 on this conductor.
+        crate::bundles::copied_after_learning();
+    }
     for (app_id, file) in bundles_07(newest_only) {
         if existing.iter().any(|a| a.app_id == app_id) {
             admin
@@ -1053,7 +1085,7 @@ pub async fn install_dnas_07(
             installed.push(app_id);
         }
     }
-    Ok(Apps07 { ids: installed, new })
+    Ok(Apps07 { ids: installed, new, set_aside })
 }
 
 /// The signing v1.7 cell's coordinator revision (the 0.7 line). Rev 2: a
@@ -1079,7 +1111,8 @@ pub async fn ensure_signing_coordinators_07(admin_port: u16, resource_dir: &Path
         (BUNDLED_SIGNING_VERSION_V17, SIGNING_COORDINATOR_WASM_V17, SIGNING_COORDINATOR_REV_V17),
     ] {
         let signing_app_id = make_app_id("signing", version);
-        let Some(app) = apps.iter().find(|a| a.app_id == signing_app_id) else { continue };
+        // An app that was set aside is left as it is.
+        let Some(app) = apps.iter().find(|a| a.app_id == signing_app_id && a.enabled) else { continue };
         let swapped = async {
             let wasm = std::fs::read(resource_dir.join(file)).map_err(|e| format!("read {}: {}", file, e))?;
             let cell = app.first_cell().ok_or("no provisioned signing cell (0.7)")?;
@@ -1496,6 +1529,9 @@ mod cell_wait_tests {
         // The start waits for the signing app the identity has.
         assert_eq!(signing_app_waited_for(&ids(false)), "flowsta_signing_v1_5");
         assert_eq!(signing_app_waited_for(&ids(true)), "flowsta_signing_v1_7");
+        // What a device that learns the fact later sets aside: the rest,
+        // never the private cell.
+        assert_eq!(older_apps_07(), ["flowsta_identity_v1_5", "flowsta_signing_v1_5", "flowsta_signing_v1_6"]);
     }
 
     #[test]

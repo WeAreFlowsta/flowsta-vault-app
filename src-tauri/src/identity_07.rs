@@ -316,10 +316,17 @@ static CARRYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// other devices may still write on 1.5.
 const CARRY_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 
+/// The next round copies again, whenever the last copy was.
+pub(crate) fn carry_again() {
+    *CARRIED_AT.lock().unwrap() = None;
+}
+
 /// Copy in the background, unless one is running or one went through lately.
 pub(crate) fn schedule_carry(state: Arc<AppState>) {
-    // An identity that loads 1.6 alone has nothing on 1.5.
-    if crate::bundles::newest_only(&state.identity_root()) {
+    // An identity that loads 1.6 alone has nothing on 1.5. A device that
+    // just learned so (`bundles::learn`) and could not copy once more then
+    // does it here, while its conductor still runs 1.5.
+    if crate::bundles::newest_only(&state.identity_root()) && !crate::bundles::copy_owed(&state.identity_root()) {
         return;
     }
     if CARRIED_AT.lock().unwrap().is_some_and(|at| at.elapsed() < CARRY_EVERY) {
@@ -330,7 +337,8 @@ pub(crate) fn schedule_carry(state: Arc<AppState>) {
     }
     tauri::async_runtime::spawn(async move {
         match carry_to_v16(&state).await {
-            Ok(n) => {
+            Ok((n, _)) => {
+                crate::bundles::copied_after_learning();
                 // Said once per start when there is nothing, so a pass that
                 // went through can be told from one that never ran.
                 static SAID_NOTHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -418,9 +426,11 @@ fn signer_on_v16(signer: &SignerRecord, copy_of: &std::collections::HashMap<Vec<
 /// again). The two fields that name another record by its address are
 /// pointed at that record's copy. 1.6 answers a statement it already holds
 /// with the record it has, so a copy made twice writes nothing the second
-/// time. Returns how many statements 1.5 held; an error when one could not
-/// be read or written, and the next round copies again.
-pub(crate) async fn carry_to_v16(state: &Arc<AppState>) -> Result<usize, String> {
+/// time. Returns how many statements it copied, and how many 1.5 holds
+/// that it left there (one that names a record 1.5 did not give, or that
+/// does not read); an error when one could not be read or written, and the
+/// next round copies again.
+pub(crate) async fn carry_to_v16(state: &Arc<AppState>) -> Result<(usize, usize), String> {
     let identity = my_identity(state).ok_or("no identity known")?;
     let identity = AgentPubKey::from_raw_39(construct_agent_pub_key_bytes(&identity).to_vec());
     let (from, from_role) = identity_client(state).await?;
@@ -450,9 +460,11 @@ pub(crate) async fn carry_to_v16(state: &Arc<AppState>) -> Result<usize, String>
         identity_signature: Vec<u8>,
     }
     let keys = read("get_enrollment_keys").await?;
+    let held = keys.len();
     let keys = oldest_first(keys.into_iter().filter_map(|r| r.entry_as::<EnrollmentKeyRecord>().ok().map(|k| (r.action_hash.clone(), k))).collect());
     let mut copy_of: std::collections::HashMap<Vec<u8>, ActionHash> = Default::default();
     let mut carried = 0;
+    let mut left = held - keys.len();
     for (hash, key) in keys {
         let previous = match &key.previous {
             None => None,
@@ -460,7 +472,10 @@ pub(crate) async fn carry_to_v16(state: &Arc<AppState>) -> Result<usize, String>
             // would refuse it, and 1.5 still holds it.
             Some(p) => match copy_of.get(p.get_raw_39()) {
                 Some(copy) => Some(copy.clone()),
-                None => continue,
+                None => {
+                    left += 1;
+                    continue;
+                }
             },
         };
         let copy = write(
@@ -481,8 +496,14 @@ pub(crate) async fn carry_to_v16(state: &Arc<AppState>) -> Result<usize, String>
         identity_signature: Vec<u8>,
     }
     for record in read("get_enrollment_cancellations").await? {
-        let Ok(c) = record.entry_as::<CancelledRecord>() else { continue };
-        let Some(enrollment_record) = copy_of.get(c.enrollment_record.get_raw_39()).cloned() else { continue };
+        let Some(c) = record.entry_as::<CancelledRecord>().ok() else {
+            left += 1;
+            continue;
+        };
+        let Some(enrollment_record) = copy_of.get(c.enrollment_record.get_raw_39()).cloned() else {
+            left += 1;
+            continue;
+        };
         write("cancel_enrollment_key", mp(&CancelEnrollmentKeyInput { identity: c.identity, enrollment_record, enrollment_key: c.enrollment_key, at: c.at, identity_signature: c.identity_signature })?).await?;
         carried += 1;
     }
@@ -496,12 +517,18 @@ pub(crate) async fn carry_to_v16(state: &Arc<AppState>) -> Result<usize, String>
         signature: Vec<u8>,
     }
     for record in read("get_removals").await? {
-        let Ok(r) = record.entry_as::<RemovedRecord>() else { continue };
-        let Some(signer) = signer_on_v16(&r.signer, &copy_of) else { continue };
+        let Some(r) = record.entry_as::<RemovedRecord>().ok() else {
+            left += 1;
+            continue;
+        };
+        let Some(signer) = signer_on_v16(&r.signer, &copy_of) else {
+            left += 1;
+            continue;
+        };
         write("carry_removal", mp(&CarryRemovalInput { identity: r.identity, device_hash: r.device_hash, at: r.at, signer, signature: r.signature })?).await?;
         carried += 1;
     }
-    Ok(carried)
+    Ok((carried, left))
 }
 
 /// How many enrollment keys identity 1.6 holds for this identity.

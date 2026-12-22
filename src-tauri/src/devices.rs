@@ -65,6 +65,12 @@ pub struct DeviceRecord {
     /// it as receiving instead of comparing times. Absent on older records.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub setting_up: bool,
+    /// This device loads the newest identity and signing bundles alone
+    /// (`bundles`): the identity has no records on the older ones. A device
+    /// that set the identity up from its recovery phrase learns it from
+    /// here. Absent on older records.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub newest_bundles: bool,
 }
 
 pub fn device_logical_id(install_id: &str) -> String {
@@ -168,6 +174,7 @@ pub fn needs_refresh(existing: Option<&DeviceRecord>, current: &DeviceRecord) ->
         || existing.vault_version != current.vault_version
         || existing.generation != current.generation
         || existing.setting_up != current.setting_up
+        || existing.newest_bundles != current.newest_bundles
         || current.seen_at.saturating_sub(existing.seen_at) >= REFRESH_AFTER_MS
         || (current.latest_change > existing.latest_change
             && current.seen_at.saturating_sub(existing.seen_at) >= REFRESH_AFTER_CHANGE_MS)
@@ -314,6 +321,7 @@ fn own_record(state: &AppState, existing: Option<&DeviceRecord>, latest_change: 
         removed_at: None,
         removed_by: None,
         setting_up: setting_up_here(state),
+        newest_bundles: crate::bundles::newest_only(&state.identity_root()),
     })
 }
 
@@ -475,6 +483,11 @@ struct OwedRemoval {
     /// Standard base64 of the removed device's 32-byte key.
     device_key: String,
     at_ms: i64,
+}
+
+/// Whether a removal made here still has its public record to publish.
+pub(crate) fn removal_owed(root: &std::path::Path) -> bool {
+    !owed_removals(root).is_empty()
 }
 
 fn owed_removals(root: &std::path::Path) -> Vec<OwedRemoval> {
@@ -1515,6 +1528,7 @@ mod tests {
             removed_at: None,
             removed_by: None,
             setting_up: false,
+            newest_bundles: false,
         }
     }
 
@@ -1535,6 +1549,10 @@ mod tests {
         assert!(needs_refresh(Some(&d), &done));
         done.setting_up = true;
         assert!(!needs_refresh(Some(&d), &done));
+        // So is learning that the identity is on the newest bundles alone:
+        // the other devices read it from this record.
+        done.newest_bundles = true;
+        assert!(needs_refresh(Some(&d), &done));
     }
 
     #[test]
