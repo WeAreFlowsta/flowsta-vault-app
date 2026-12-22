@@ -423,6 +423,73 @@ fn own_new_key_body(
     }
 }
 
+/// How many of the identity's other devices are kept from the account's answers.
+const ACCOUNT_DEVICES_MAX: usize = 64;
+
+/// The device a statement names, when the identity's own key signed it:
+/// the registration message of that device, read back exactly as it was
+/// signed. The server's word names no device; only this signature does.
+pub(crate) fn device_named_by_identity(identity_public: &[u8; 32], statement: &serde_json::Value) -> Option<[u8; 32]> {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let text = |k: &str| statement.get(k).and_then(|v| v.as_str()).filter(|t| t.len() <= 128);
+    let device_key = text("device_key")?;
+    let install_id = text("install_id")?;
+    let timestamp = text("timestamp")?;
+    let capabilities: Vec<&str> = statement.get("capabilities")?.as_array()?.iter().map(|c| c.as_str()).collect::<Option<_>>()?;
+    // The key sits at a fixed place in the message: 44 characters, 32 bytes.
+    if device_key.len() != 44 || capabilities.len() > 8 {
+        return None;
+    }
+    let device: [u8; 32] = crate::commands::base64_standard_decode(device_key).ok()?.try_into().ok()?;
+    if key32(&device) != device_key {
+        return None;
+    }
+    let message = format!("{}{}:{}:{}:{}:{}", REGISTER_PREFIX, key32(identity_public), device_key, install_id, capabilities.join(","), timestamp);
+    let signature = crate::commands::base64_standard_decode(text("identity_signature")?).ok()?;
+    let signature = Signature::from_slice(&signature).ok()?;
+    VerifyingKey::from_bytes(identity_public).ok()?.verify(message.as_bytes(), &signature).ok()?;
+    Some(device)
+}
+
+/// Keep the statements an answer carries for the identity's other devices,
+/// beside the ones kept before (a device once named stays named: what it
+/// signed is the identity's). Only statements the identity's key signed
+/// are kept. An answer without the list (an older server) changes nothing.
+pub(crate) fn keep_account_devices(identity_root: &std::path::Path, identity_public: &[u8; 32], answer: &serde_json::Value) {
+    let Some(listed) = answer.get("account_devices").and_then(|l| l.as_array()) else { return };
+    let path = crate::paths::account_devices_path(identity_root);
+    let mut kept: Vec<serde_json::Value> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    kept.retain(|s| device_named_by_identity(identity_public, s).is_some());
+    let before = kept.len();
+    for statement in listed.iter().take(ACCOUNT_DEVICES_MAX) {
+        let Some(device) = device_named_by_identity(identity_public, statement) else { continue };
+        if kept.len() < ACCOUNT_DEVICES_MAX && !kept.iter().any(|s| device_named_by_identity(identity_public, s) == Some(device)) {
+            kept.push(statement.clone());
+        }
+    }
+    if kept.len() != before {
+        if let Ok(bytes) = serde_json::to_vec(&kept) {
+            // Whole or not at all, and for this person's account only.
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, bytes).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+                }
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+}
+
+/// The keys of the identity's other devices as its account named them:
+/// each one checked against the identity's signature as it is read.
+pub(crate) fn account_device_keys(identity_root: &std::path::Path, identity_public: &[u8; 32]) -> Vec<[u8; 32]> {
+    let kept: Vec<serde_json::Value> = std::fs::read(crate::paths::account_devices_path(identity_root)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    kept.iter().take(ACCOUNT_DEVICES_MAX).filter_map(|s| device_named_by_identity(identity_public, s)).collect()
+}
+
 /// Post a registration and read the answer. Ok(true) = the server knows the
 /// device now.
 async fn send_registration(base: &str, body: &serde_json::Value) -> Result<bool, String> {
@@ -431,6 +498,11 @@ async fn send_registration(base: &str, body: &serde_json::Value) -> Result<bool,
 
 /// `this_device`: the registration is for the key this install runs as.
 async fn send_registration_about(base: &str, body: &serde_json::Value, this_device: bool) -> Result<bool, String> {
+    post_registration(base, body, this_device).await.map(|_| true)
+}
+
+/// The same, with the server's answer.
+async fn post_registration(base: &str, body: &serde_json::Value, this_device: bool) -> Result<serde_json::Value, String> {
     let resp = client()?
         .post(format!("{}/auth/devices/register", base))
         .json(body)
@@ -443,7 +515,7 @@ async fn send_registration_about(base: &str, body: &serde_json::Value, this_devi
         *STANDING.lock().unwrap() = standing;
     }
     if status.is_success() {
-        return Ok(true);
+        return Ok(answer);
     }
     let error = answer.get("error").and_then(|e| e.as_str()).unwrap_or_default();
     if this_device {
@@ -490,9 +562,12 @@ pub async fn register_this_device(state: &Arc<AppState>, api_url: &str) -> Resul
             enrollment_seed.as_ref(),
         ),
     };
-    let sent = send_registration(base, &body).await;
+    let sent = post_registration(base, &body, true).await;
     match sent {
-        Ok(known) => {
+        Ok(answer) => {
+            // The identity's other devices, as its own key named them.
+            keep_account_devices(&state.identity_root(), &public_key_of_seed(&keys.identity_seed), &answer);
+            let known = true;
             if known {
                 // The statement the account just accepted, kept with its
                 // signatures: this device's certificate.
@@ -725,6 +800,66 @@ mod tests {
         let bytes = crate::commands::base64_standard_decode(signature_b64).unwrap();
         let signature = Signature::from_slice(&bytes).unwrap();
         key.verify(message.as_bytes(), &signature).is_ok()
+    }
+
+    #[test]
+    fn a_device_the_account_names_counts_only_with_the_identitys_signature() {
+        let body = registration_body("agent", &IDENTITY, &DEVICE, INSTALL, 1_700_000_000_000, None);
+        let statement = serde_json::json!({
+            "device_key": key32(&public_key_of_seed(&DEVICE)),
+            "install_id": INSTALL,
+            "capabilities": VAULT_CAPABILITIES,
+            "timestamp": "1700000000000",
+            "identity_signature": body["identity_signature"],
+        });
+        let identity = public_key_of_seed(&IDENTITY);
+        assert_eq!(device_named_by_identity(&identity, &statement), Some(public_key_of_seed(&DEVICE)));
+        // Another identity's key did not sign it.
+        assert_eq!(device_named_by_identity(&public_key_of_seed(&ENROLLMENT), &statement), None);
+        // The same signature names no other device, install or time.
+        for (field, value) in [("device_key", key32(&public_key_of_seed(&ENROLLMENT))), ("install_id", "f".repeat(32)), ("timestamp", "1700000000001".to_string())] {
+            let mut other = statement.clone();
+            other[field] = serde_json::json!(value);
+            assert_eq!(device_named_by_identity(&identity, &other), None, "{}", field);
+        }
+        // The device's own signature is not the identity's.
+        let mut by_device = statement.clone();
+        by_device["identity_signature"] = body["device_signature"].clone();
+        assert_eq!(device_named_by_identity(&identity, &by_device), None);
+        // A part missing, or not text.
+        let mut partial = statement.clone();
+        partial.as_object_mut().unwrap().remove("capabilities");
+        assert_eq!(device_named_by_identity(&identity, &partial), None);
+        assert_eq!(device_named_by_identity(&identity, &serde_json::json!("x")), None);
+    }
+
+    #[test]
+    fn only_proved_devices_are_kept_and_they_stay_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = public_key_of_seed(&IDENTITY);
+        let statement_for = |seed: &[u8; 32]| {
+            let body = registration_body("agent", &IDENTITY, seed, INSTALL, 1_700_000_000_000, None);
+            serde_json::json!({ "device_key": key32(&public_key_of_seed(seed)), "install_id": INSTALL, "capabilities": VAULT_CAPABILITIES, "timestamp": "1700000000000", "identity_signature": body["identity_signature"] })
+        };
+        let mut forged = statement_for(&DEVICE);
+        forged["device_key"] = serde_json::json!(key32(&[9u8; 32]));
+        keep_account_devices(root.path(), &identity, &serde_json::json!({ "account_devices": [statement_for(&DEVICE), forged] }));
+        assert_eq!(account_device_keys(root.path(), &identity), vec![public_key_of_seed(&DEVICE)]);
+        // An answer that lists none, or carries no list, takes nothing away.
+        keep_account_devices(root.path(), &identity, &serde_json::json!({ "account_devices": [] }));
+        keep_account_devices(root.path(), &identity, &serde_json::json!({}));
+        assert_eq!(account_device_keys(root.path(), &identity).len(), 1);
+        // Another device named later is added once.
+        for _ in 0..2 {
+            keep_account_devices(root.path(), &identity, &serde_json::json!({ "account_devices": [statement_for(&ENROLLMENT)] }));
+        }
+        assert_eq!(account_device_keys(root.path(), &identity).len(), 2);
+        // A file someone else wrote into proves nothing.
+        std::fs::write(crate::paths::account_devices_path(root.path()), serde_json::to_vec(&serde_json::json!([{ "device_key": key32(&[9u8; 32]) }])).unwrap()).unwrap();
+        assert!(account_device_keys(root.path(), &identity).is_empty());
+        // Read as another identity, the kept statements name nobody.
+        keep_account_devices(root.path(), &identity, &serde_json::json!({ "account_devices": [statement_for(&DEVICE)] }));
+        assert!(account_device_keys(root.path(), &public_key_of_seed(&ENROLLMENT)).is_empty());
     }
 
     /// What registering a device tells the server, and nothing else. A

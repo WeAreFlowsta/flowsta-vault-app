@@ -5929,6 +5929,188 @@ async function runNodeListLeg() {
   );
 }
 
+// ── Lost-device leg (--phase=lost) ───────────────────────────────────────
+// Two FRESH instances on staging. A makes a throwaway identity (its first
+// device has a key of its own) and signs a file. Then A is gone for good:
+// locked, its conductors off, never back in this run. B is set up from the
+// recovery phrase alone. What a person who lost their only device needs:
+// the same identity, nothing asked beyond the phrase, what they signed
+// listed again, and a new signature made here listed beside it.
+async function runLostLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b)
+    throw new Error(
+      "--phase=lost needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const op = async (port, body) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body })).data ||
+    {};
+  const PNG =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const sign = async (port, label) => {
+    const hash = randomHash();
+    const sub = await vaultFetch(port, "/sign-document", {
+      method: "POST",
+      body: {
+        file_hash: hash,
+        label,
+        app_name: "Lost leg",
+        comment: "automated run",
+        thumbnail: PNG,
+        commit: true,
+      },
+    });
+    if (sub.status === 200 && sub.data?.success === true && !sub.data?.job_id)
+      return { hash, stage: "done" };
+    if (sub.status !== 200 || !sub.data?.job_id)
+      return {
+        hash,
+        stage: "failed",
+        error: `${sub.status} ${JSON.stringify(sub.data).slice(0, 200)}`,
+      };
+    const until = Date.now() + 300_000;
+    let last = {};
+    while (Date.now() < until) {
+      last =
+        (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {};
+      if (last.stage === "done" || last.stage === "failed") break;
+      await sleep(1000);
+    }
+    return { hash, ...last };
+  };
+  // The hashes listed on a device, asked until `want` are all there.
+  const listed = async (port, want, secs) => {
+    const until = Date.now() + secs * 1000;
+    let have = [];
+    for (;;) {
+      const r = await vaultFetch(port, "/signatures").catch(() => null);
+      if (r?.status === 200)
+        have = (r.data?.signatures || []).map((x) => x.file_hash);
+      if (want.every((h) => have.includes(h)) || Date.now() > until)
+        return have;
+      await sleep(10_000);
+    }
+  };
+
+  const password = `Matrix-lost-${randomHash().slice(0, 12)}!`;
+  const made = await vaultFetch(a, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password,
+      email: `matrix-lost-${Date.now()}@example.com`,
+      display_name: "Matrix Lost",
+    },
+  });
+  record(
+    "A created on staging, with its recovery phrase",
+    made.status === 200 && !!made.data?.agent_pub_key && !!made.data?.phrase,
+    `${made.status} ${made.data?.error || ""}`,
+  );
+  if (made.status !== 200 || !made.data?.phrase) return;
+  const { agent_pub_key: agent, did, phrase } = made.data;
+  record("A: conductor ready", await waitConductorReady(a, 180));
+  record("A: cells ready", (await waitCellsReady(a, 300)) >= 0);
+  const stA = await op(a, { op: "status" });
+  record(
+    "A, the identity's first device, has a key of its own",
+    stA.own_conductor_key === true,
+    JSON.stringify(stA).slice(0, 200),
+  );
+  const first = await sign(a, "lost-leg-first.txt");
+  record(
+    "A signs a file",
+    first.stage === "done",
+    `${first.stage} ${first.error || ""}`,
+  );
+  if (first.stage !== "done") return;
+  const onA = await listed(a, [first.hash], 300);
+  record("A lists it", onA.includes(first.hash), `${onA.length} listed`);
+  // What A published needs to be held by others before A goes: the nodes
+  // take a new record within a few minutes.
+  await sleep(5 * 60_000);
+
+  const locked = await vaultFetch(a, "/dev/lock", { method: "POST", body: {} });
+  let linesA = {};
+  for (let i = 0; i < 30; i++) {
+    linesA = await linesOf(a);
+    if (Object.values(linesA).every((state) => state === "off")) break;
+    await sleep(2000);
+  }
+  record(
+    "A is gone: locked, with no conductor running",
+    locked.status === 200 &&
+      Object.values(linesA).every((state) => state === "off"),
+    JSON.stringify(linesA),
+  );
+
+  // Asked of Flowsta's public record, which reads the signing network
+  // through its own conductor: does the network hold it with A gone?
+  const publicly = async (hash) => {
+    const r = await fetch(`${API}/api/v1/sign-it/verify?hash=${hash}`)
+      .then(async (x) => ({ status: x.status, data: await x.json() }))
+      .catch((e) => ({ status: 0, data: { error: String(e) } }));
+    return `${r.status} count=${r.data?.count ?? "?"}`;
+  };
+  console.log(
+    `  the first file ${first.hash}; the public record with A gone: ${await publicly(first.hash)}`,
+  );
+  const t0 = Date.now();
+  const restored = await vaultFetch(b, "/dev/setup-identity", {
+    method: "POST",
+    body: { api_url: API, password, phrase, restore: true },
+  });
+  record(
+    "B is set up from the recovery phrase alone",
+    restored.status === 200 && restored.data?.restored === true,
+    `${restored.status} ${restored.data?.error || ""} in ${Date.now() - t0} ms`,
+  );
+  if (restored.status !== 200) return;
+  record(
+    "B is the same identity (agent key and DID)",
+    restored.data?.agent_pub_key === agent && restored.data?.did === did,
+    `${String(restored.data?.agent_pub_key).slice(0, 16)} vs ${agent.slice(0, 16)}`,
+  );
+  record("B: conductor ready", await waitConductorReady(b, 300));
+  record("B: cells ready", (await waitCellsReady(b, 420)) >= 0);
+  const stB = await op(b, { op: "status" });
+  record(
+    "B has a key of its own too, and nothing waits on the person",
+    stB.own_conductor_key === true,
+    JSON.stringify(stB).slice(0, 300),
+  );
+  const t1 = Date.now();
+  const onB = await listed(b, [first.hash], 25 * 60);
+  record(
+    "B lists what was signed on the lost device",
+    onB.includes(first.hash),
+    `${onB.length} listed after ${Math.round((Date.now() - t1) / 1000)} s`,
+  );
+  console.log(
+    `  the public record after B's wait: ${await publicly(first.hash)}; B knows of: ${JSON.stringify(await op(b, { op: "status" })).slice(0, 600)}`,
+  );
+  const second = await sign(b, "lost-leg-second.txt");
+  record(
+    "B signs a new file as the same identity",
+    second.stage === "done",
+    `${second.stage} ${second.error || ""}`,
+  );
+  const both = await listed(b, [first.hash, second.hash], 300);
+  record(
+    "B lists both",
+    both.includes(first.hash) && both.includes(second.hash),
+    `${both.length} listed`,
+  );
+  const linesEnd = await linesOf(a);
+  record(
+    "A stayed gone through it all",
+    Object.values(linesEnd).every((state) => state === "off"),
+    JSON.stringify(linesEnd),
+  );
+}
+
 // ── Username leg (--phase=username) ──────────────────────────────────────
 // Two FRESH instances on staging, each a throwaway identity. A's email is
 // marked verified through the staging test door (no real address), A takes
@@ -14063,6 +14245,18 @@ async function hardeningLeg() {
   if (PHASE === "moved") {
     await askForRateLimitExemption();
     await runMovedLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "lost") {
+    await askForRateLimitExemption();
+    await runLostLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,

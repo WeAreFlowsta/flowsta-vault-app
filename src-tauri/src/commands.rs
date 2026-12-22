@@ -7270,6 +7270,11 @@ pub fn my_signing_keys(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, S
         keys.push(k);
     }
     keys.extend(crate::devices::known_device_keys(&state));
+    // And every device the account named with the identity's signature (a
+    // device lost before this one was set up).
+    if let Some(identity) = keys.first().copied() {
+        keys.extend(crate::device_registry::account_device_keys(&state.identity_root(), &identity));
+    }
     keys.sort();
     keys.dedup();
     Ok(keys.iter().map(crate::key_derivation::construct_agent_pub_key_string).collect())
@@ -7285,16 +7290,35 @@ pub fn my_signing_keys(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, S
 /// list here once read as "no other devices", and the signatures page stopped
 /// asking for the other devices' signatures (a line restarting after an install).
 async fn identity_device_keys(state: &Arc<AppState>) -> Result<Vec<holochain_types::prelude::AgentPubKey>, String> {
+    // The devices the identity's account named with the identity's own
+    // signature count too: a device that was lost before this one was set
+    // up left no record here, and what it signed is still this person's.
+    let named: Vec<[u8; 32]> = identity_agent_key(state)
+        .and_then(|k| <[u8; 32]>::try_from(k.get_raw_32()).ok())
+        .map(|identity| crate::device_registry::account_device_keys(&state.identity_root(), &identity))
+        .unwrap_or_default();
+    let with_named = |mut keys: Vec<[u8; 32]>| {
+        for key in &named {
+            if !keys.contains(key) {
+                keys.push(*key);
+            }
+        }
+        keys
+    };
     let raw32s: Vec<[u8; 32]> = match crate::sealed::sealed_list_inner(state).await {
-        Ok(records) => crate::devices::conductor_keys_ever(&records)
-            .iter()
-            .filter_map(|k| base64_standard_decode(k).ok())
-            .filter(|raw| raw.len() == 39)
-            .filter_map(|raw| <[u8; 32]>::try_from(&raw[3..35]).ok())
-            .collect(),
+        Ok(records) => with_named(
+            crate::devices::conductor_keys_ever(&records)
+                .iter()
+                .filter_map(|k| base64_standard_decode(k).ok())
+                .filter(|raw| raw.len() == 39)
+                .filter_map(|raw| <[u8; 32]>::try_from(&raw[3..35]).ok())
+                .collect(),
+        ),
         Err(e) => {
             let own = own_conductor_key(state).and_then(|k| <[u8; 32]>::try_from(k.get_raw_32()).ok());
-            device_keys_when_unread(crate::devices::known_device_keys(state), own).ok_or(e)?
+            // Named devices are added to a list that stands; by themselves
+            // they do not make an unread list a read one.
+            device_keys_when_unread(crate::devices::known_device_keys(state), own).map(with_named).ok_or(e)?
         }
     };
     Ok(raw32s.into_iter().map(|k| holochain_types::prelude::AgentPubKey::from_raw_32(k.to_vec())).collect())

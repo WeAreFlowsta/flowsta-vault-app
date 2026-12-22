@@ -90,7 +90,12 @@ pub const DEVICE_SHOWN: &str = "device-shown-publicly";
 /// asking the person for something: it stays as it is, and is not tried again.
 pub const OWN_KEY_NOT_QUIETLY: &str = "own-key-not-quietly";
 
+/// The identity's other devices as its account named them, each with the
+/// statement the identity's own key signed for it (so the file proves itself).
+pub const ACCOUNT_DEVICES: &str = "account-devices.json";
+
 pub const IDENTITY_STORE_FILES: &[&str] = &[
+    ACCOUNT_DEVICES,
     VAULT_FILE,
     OWN_KEY_NOT_QUIETLY,
     LINKED_APPS,
@@ -142,6 +147,7 @@ pub fn setup_done_path(root: &Path) -> PathBuf { root.join("setup-done") }
 /// writes go there (see `move_07`). Absent = everything on 0.6, as before.
 pub fn moved_07_path(root: &Path) -> PathBuf { root.join("moved-07") }
 pub fn known_devices_path(root: &Path) -> PathBuf { root.join(KNOWN_DEVICES) }
+pub fn account_devices_path(root: &Path) -> PathBuf { root.join(ACCOUNT_DEVICES) }
 pub fn shared_connections_path(root: &Path) -> PathBuf { root.join(SHARED_CONNECTIONS) }
 /// Device removals whose public record on identity 1.5 is still to be
 /// published (see `devices::publish_owed_removals`).
