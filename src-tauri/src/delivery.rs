@@ -184,6 +184,11 @@ impl Api {
 
     /// The answer, or the API's own word for why not (`unknown_identity`, ...).
     async fn post(&self, path: &str, body: Value) -> Result<Value, String> {
+        // A test run takes Flowsta's mailbox away while a file is there.
+        #[cfg(debug_assertions)]
+        if std::env::var("VAULT_TEST_MAILBOX_OFF_FILE").is_ok_and(|file| std::path::Path::new(&file).exists()) {
+            return Err("api_unreachable: taken away by a test".into());
+        }
         let resp = self.http.post(format!("{}/auth/mail/{}", self.base, path)).json(&body).send().await.map_err(|e| format!("api_unreachable: {e}"))?;
         let ok = resp.status().is_success();
         let value: Value = resp.json().await.unwrap_or_default();
@@ -230,7 +235,7 @@ pub(crate) async fn leave(to: &str, plain: &[u8]) -> Result<Option<String>, Stri
 
 /// Sends this identity's latest records of one agreement to everyone who
 /// has not had them. True when the record of what was sent changed.
-async fn send_due(api: &Api, kept: &mut Kept, me: &str) -> bool {
+async fn send_due(state: &Arc<AppState>, api: &Api, kept: &mut Kept, me: &str, by_hand: &mut Vec<ByHand>) -> bool {
     let due = agreements::sends_due(kept, me);
     if due.is_empty() {
         return false;
@@ -238,31 +243,101 @@ async fn send_due(api: &Api, kept: &mut Kept, me: &str) -> bool {
     let mail = agreement_mail(&agreements::file_text(kept));
     let mine = agreements::own_records(kept, me);
     let mut changed = false;
+    // Where this device can be reached is told only to a party this
+    // identity deals with and has not blocked, and only such a person's
+    // device is signalled. With the block list unread, nobody is.
+    let blocked: Option<Vec<String>> = blocked(state).await.ok().map(|list| list.into_iter().map(|(did, _)| did).collect());
+    let held: Vec<Kept> = match agreements::all(state).await {
+        Ok(all) => all.into_iter().map(|(kept, _, _)| kept).collect(),
+        Err(_) => Vec::new(),
+    };
     for to in due {
         let Some(key) = format::did_key(&to) else { continue };
-        let Ok(sealed) = seal_to(&key, &mail) else { continue };
-        let answer = api.post("send", json!({ "to": to, "body": B64.encode(sealed) })).await;
-        let at = kept.sent.iter().position(|sent| sent.to == to).unwrap_or_else(|| {
-            kept.sent.push(Sent { to: to.clone(), ..Sent::default() });
-            kept.sent.len() - 1
-        });
-        let entry = &mut kept.sent[at];
-        match answer {
-            Ok(value) => {
-                entry.receipt = value.get("receipt").and_then(Value::as_str).map(str::to_string);
-                entry.at = agreements::now_ms();
-                entry.records = mine;
-                entry.gone = false;
-                changed = true;
+        let direct = blocked.as_ref().is_some_and(|blocked| !blocked.contains(&to)) && agreements::dealt_with(&held, &to, me);
+        // Where this device can be reached rides along, for the one reader.
+        let plain = if direct { crate::direct_delivery::with_note(state, me, &key, &mail) } else { mail.clone() };
+        let Ok(sealed) = seal_to(&key, &plain) else { continue };
+        // A person whose device this one knows how to reach is tried
+        // directly first, once the round's lock is let go (`hand_over`).
+        if direct && crate::direct_delivery::listening(state) && crate::direct_delivery::notes_for(state, &to).await.is_ok_and(|notes| !notes.is_empty()) {
+            if in_hand(&kept.key, &to, true) {
+                by_hand.push(ByHand { key: kept.key.clone(), to, sealed, records: mine, kept: false });
             }
-            Err(why) if why == "unknown_identity" || why == "no_vault" => {
-                entry.no_vault = true;
-                changed = true;
-            }
-            Err(why) => log::info!("[mail] an agreement was not left in the mailbox (tried again next round): {}", why),
+            continue;
         }
+        changed |= leave_agreement(api, kept, &to, &sealed, mine).await;
     }
     changed
+}
+
+/// An agreement's records for one person, to be handed over directly.
+struct ByHand {
+    key: String,
+    to: String,
+    sealed: Vec<u8>,
+    records: usize,
+    /// Their device answered that it keeps them.
+    kept: bool,
+}
+
+/// The sends that are out of the round's lock just now: a second round
+/// (the page's own call) does not send the same records beside them.
+static IN_HAND: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Takes (`true`) or gives back a send; taking one that is taken says no.
+fn in_hand(key: &str, to: &str, take: bool) -> bool {
+    let mut held = IN_HAND.lock().unwrap();
+    let at = held.iter().position(|(k, t)| k == key && t == to);
+    match (take, at) {
+        (true, Some(_)) => false,
+        (true, None) => {
+            held.push((key.to_string(), to.to_string()));
+            true
+        }
+        (false, Some(at)) => {
+            held.remove(at);
+            true
+        }
+        (false, None) => false,
+    }
+}
+
+/// Leaves an agreement's sealed records in the mailbox for one person and
+/// writes down what the mailbox said. True when the record changed.
+async fn leave_agreement(api: &Api, kept: &mut Kept, to: &str, sealed: &[u8], mine: usize) -> bool {
+    let answer = api.post("send", json!({ "to": to, "body": B64.encode(sealed) })).await;
+    let at = kept.sent.iter().position(|sent| sent.to == to).unwrap_or_else(|| {
+        kept.sent.push(Sent { to: to.to_string(), ..Sent::default() });
+        kept.sent.len() - 1
+    });
+    let entry = &mut kept.sent[at];
+    match answer {
+        Ok(value) => {
+            entry.receipt = value.get("receipt").and_then(Value::as_str).map(str::to_string);
+            entry.at = agreements::now_ms();
+            entry.records = mine;
+            entry.gone = false;
+            crate::direct_delivery::count(false);
+            true
+        }
+        Err(why) if why == "unknown_identity" || why == "no_vault" => {
+            entry.no_vault = true;
+            true
+        }
+        Err(why) => {
+            log::info!("[mail] an agreement was not left in the mailbox (tried again next round): {}", why);
+            false
+        }
+    }
+}
+
+/// What a direct hand-over that was answered changes in the record of a send.
+pub(crate) fn apply_handed(sent: &mut Sent, records: usize, now: u64) {
+    sent.at = now;
+    sent.records = records;
+    sent.receipt = None;
+    sent.delivered_at = sent.delivered_at.or(Some(now));
+    sent.gone = false;
 }
 
 /// Asks after every receipt still out. True when an answer changed something.
@@ -296,6 +371,176 @@ struct Collected {
     keeps: usize,
 }
 
+/// What became of one opened mail.
+#[derive(Debug, PartialEq)]
+enum Handled {
+    /// It is done with: kept, taken, or never to be. `answered` when it
+    /// was written down here, which is what a sender is told.
+    Cleared { answered: bool },
+    /// Not usable yet, or of a kind a later Vault knows: left where it waits.
+    NotYet,
+}
+
+/// Handles one mail, whichever way it came (collected from the mailbox, or
+/// handed over by another Vault). `plain` is `None` for bytes that did not
+/// open. A reach note the mail carries is kept when this identity deals
+/// with its writer.
+async fn handle(state: &Arc<AppState>, me: &str, root: &std::path::Path, seed: &[u8; 32], plain: Option<&[u8]>, blocked: &[String], collected: &mut Collected) -> Result<Handled, String> {
+    let mail = plain.map(read_mail).unwrap_or(Mail::Junk);
+    let handled = match mail {
+        Mail::Agreement(file) => {
+            let held: Vec<Kept> = agreements::all(state).await?.into_iter().map(|(kept, _, _)| kept).collect();
+            let mut answered = false;
+            if let Some((kept, new)) = agreements::from_delivery(&file, me, &held, blocked) {
+                agreements::keep(state, &kept).await?;
+                answered = true;
+                collected.changed = true;
+                // What this changed for the person: marked in the window and the tray until they open it.
+                let before = if new { None } else { held.iter().find(|have| have.key == kept.key && !have.draft) };
+                // Nothing a blocked person did is news, and nothing is written for an identity that is no longer the one open.
+                let news: Vec<crate::news::News> = crate::news::of_delivery(before, &kept, me, agreements::now_ms()).into_iter().filter(|item| !blocked.contains(&item.who)).collect();
+                let place = crate::news::place(state).filter(|place| place.root == root);
+                if let (false, Some(place)) = (news.is_empty(), place) {
+                    // One notification for an agreement until it is opened, and
+                    // none for a request, whatever is sent after it: a stranger
+                    // interrupts nobody. A person is named only as this Vault
+                    // itself found them, never by a name their own record claims.
+                    let already = crate::news::read(&place).contains_key(&kept.key);
+                    crate::news::add(&place, &kept.key, &news);
+                    if !already && !kept.request {
+                        if let Some(line) = crate::news::says(&news, &agreements::people_labels(state)) {
+                            if !collected.says.contains(&line) {
+                                collected.says.push(line);
+                            }
+                        }
+                    }
+                }
+            }
+            Handled::Cleared { answered }
+        }
+        // Taken, or never to be taken: cleared. Not yet (the founding
+        // agreement it belongs to has not arrived) or not written
+        // down: left waiting for the next round.
+        Mail::TeamKey(mail) => match crate::team_home::take_mail(state, me, &mail).await {
+            Ok(crate::team_home::Taken::Yes) => {
+                collected.changed = true;
+                Handled::Cleared { answered: true }
+            }
+            Ok(crate::team_home::Taken::Asked) => {
+                collected.changed = true;
+                collected.asks += 1;
+                Handled::Cleared { answered: true }
+            }
+            Ok(crate::team_home::Taken::AskedToKeep) => {
+                collected.changed = true;
+                collected.keeps += 1;
+                Handled::Cleared { answered: true }
+            }
+            Ok(crate::team_home::Taken::No) => Handled::Cleared { answered: false },
+            Ok(crate::team_home::Taken::NotYet) => Handled::NotYet,
+            Err(why) => {
+                log::info!("[mail] a team's key could not be kept this round: {}", why);
+                Handled::NotYet
+            }
+        },
+        Mail::Junk => Handled::Cleared { answered: false },
+        Mail::Later => Handled::NotYet,
+    };
+    // Where the writer's device can be reached, for mail this identity
+    // sends them later: kept only for someone it deals with and has not
+    // blocked, and never a reason for the mail itself to fail.
+    let answered = matches!(handled, Handled::Cleared { answered: true });
+    if let Some((from, _, note)) = plain.filter(|_| answered).and_then(|plain| crate::direct_delivery::note_in(seed, plain)) {
+        if !blocked.contains(&from) {
+            let held: Vec<Kept> = agreements::all(state).await?.into_iter().map(|(kept, _, _)| kept).collect();
+            if agreements::dealt_with(&held, &from, me) {
+                if let Err(why) = crate::direct_delivery::keep_note(state, &from, &note).await {
+                    log::info!("[direct mail] a reach note was not kept: {}", why.chars().take(120).collect::<String>());
+                }
+            }
+        }
+    }
+    Ok(handled)
+}
+
+/// A whole mail another Vault handed to this device. Handled under the
+/// round's lock, as mail collected from the mailbox is; the sending
+/// device is told it is kept only when it was written down here, it came
+/// from someone this identity deals with and has not blocked, and the
+/// mail says how that device is reached. With no answer the sender leaves
+/// the same mail in the mailbox.
+pub(crate) async fn arrived_directly(state: &Arc<AppState>, app: &tauri::AppHandle, from_device: &str, sealed: Vec<u8>) {
+    let _one = ROUND.lock().await;
+    let (Some(me), Some(seed)) = (agreements::me(state), identity_seed(state)) else { return };
+    let root = state.identity_root();
+    let Some(identity) = format::did_key(&me) else { return };
+    if ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().to_bytes() != identity {
+        return;
+    }
+    let Some(plain) = open_sealed(&seed, &sealed) else {
+        log::info!("[direct mail] mail handed over did not open with this identity's key");
+        return;
+    };
+    let Ok(blocked) = blocked(state).await else { return };
+    let blocked: Vec<String> = blocked.into_iter().map(|(did, _)| did).collect();
+    let mut collected = Collected::default();
+    let handled = match Box::pin(handle(state, &me, &root, &seed, Some(&plain), &blocked, &mut collected)).await {
+        Ok(handled) => handled,
+        Err(why) => {
+            log::info!("[direct mail] mail handed over was not handled (its sender uses the mailbox): {}", why.chars().take(120).collect::<String>());
+            return;
+        }
+    };
+    if handled == (Handled::Cleared { answered: true }) {
+        if let Some((from, key, note)) = crate::direct_delivery::note_in(&seed, &plain) {
+            let dealt = match agreements::all(state).await {
+                Ok(held) => agreements::dealt_with(&held.into_iter().map(|(kept, _, _)| kept).collect::<Vec<_>>(), &from, &me),
+                Err(_) => false,
+            };
+            if dealt && !blocked.contains(&from) {
+                crate::direct_delivery::give_receipt(state, from_device, &key, &note, &sealed).await;
+            }
+        }
+    }
+    let changed = collected.changed;
+    announce(state, app, &me, collected);
+    if changed {
+        let _ = app.emit("agreements-changed", json!({}));
+    }
+}
+
+/// The round's lock: one round at a time, and mail handed over directly
+/// is handled under it too.
+static ROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Says what collecting brought, in system notifications.
+fn announce(state: &Arc<AppState>, app: &tauri::AppHandle, me: &str, collected: Collected) {
+    if collected.keeps > 0 {
+        use tauri_plugin_notification::NotificationExt;
+        if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Someone asks this device to keep copies for a team.").show() {
+            log::info!("[mail] an ask to keep copies arrived (notification not shown: {})", e);
+        }
+    }
+    if collected.asks > 0 {
+        use tauri_plugin_notification::NotificationExt;
+        // No name and nothing of the team: a notification is read by whoever sees the screen.
+        if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Someone in one of your teams asks you to pause something.").show() {
+            log::info!("[mail] an ask to pause arrived (notification not shown: {})", e);
+        }
+    }
+    // A few at most in one round: more than that is one line.
+    let lines = if collected.says.len() > 3 { vec![format!("{} things are new in your agreements.", collected.says.len())] } else { collected.says };
+    // Only while the same identity is still open, and a few in ten minutes at most.
+    let still = agreements::me(state).as_deref() == Some(me);
+    for body in lines.into_iter().filter(|_| still && crate::news::may_notify()) {
+        use tauri_plugin_notification::NotificationExt;
+        // Never the title, never anyone's words: a notification is read by whoever sees the screen.
+        if let Err(e) = app.notification().builder().title("Flowsta Vault").body(body).show() {
+            log::info!("[mail] an agreement arrived (notification not shown: {})", e);
+        }
+    }
+}
+
 /// Collects what waits for this identity.
 async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected, String> {
     let seed = identity_seed(state).ok_or("locked")?;
@@ -320,60 +565,10 @@ async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected
         let mut done: Vec<String> = Vec::new();
         for item in items {
             let (Some(id), Some(body)) = (item.get("id").and_then(Value::as_str), item.get("body").and_then(Value::as_str)) else { continue };
-            let mail = B64.decode(body).ok().and_then(|sealed| open_sealed(&seed, &sealed)).map(|plain| read_mail(&plain)).unwrap_or(Mail::Junk);
-            match mail {
-                Mail::Agreement(file) => {
-                    let held: Vec<Kept> = agreements::all(state).await?.into_iter().map(|(kept, _, _)| kept).collect();
-                    if let Some((kept, new)) = agreements::from_delivery(&file, me, &held, &blocked) {
-                        agreements::keep(state, &kept).await?;
-                        collected.changed = true;
-                        // What this changed for the person: marked in the window and the tray until they open it.
-                        let before = if new { None } else { held.iter().find(|have| have.key == kept.key && !have.draft) };
-                        // Nothing a blocked person did is news, and nothing is written for an identity that is no longer the one open.
-                        let news: Vec<crate::news::News> = crate::news::of_delivery(before, &kept, me, agreements::now_ms()).into_iter().filter(|item| !blocked.contains(&item.who)).collect();
-                        let place = crate::news::place(state).filter(|place| place.root == root);
-                        if let (false, Some(place)) = (news.is_empty(), place) {
-                            // One notification for an agreement until it is opened, and
-                            // none for a request, whatever is sent after it: a stranger
-                            // interrupts nobody. A person is named only as this Vault
-                            // itself found them, never by a name their own record claims.
-                            let already = crate::news::read(&place).contains_key(&kept.key);
-                            crate::news::add(&place, &kept.key, &news);
-                            if !already && !kept.request {
-                                if let Some(line) = crate::news::says(&news, &agreements::people_labels(state)) {
-                                    if !collected.says.contains(&line) {
-                                        collected.says.push(line);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    done.push(id.to_string());
-                }
-                // Taken, or never to be taken: cleared. Not yet (the founding
-                // agreement it belongs to has not arrived) or not written
-                // down: left waiting for the next round.
-                Mail::TeamKey(mail) => match crate::team_home::take_mail(state, me, &mail).await {
-                    Ok(crate::team_home::Taken::Yes) => {
-                        collected.changed = true;
-                        done.push(id.to_string());
-                    }
-                    Ok(crate::team_home::Taken::Asked) => {
-                        collected.changed = true;
-                        collected.asks += 1;
-                        done.push(id.to_string());
-                    }
-                    Ok(crate::team_home::Taken::AskedToKeep) => {
-                        collected.changed = true;
-                        collected.keeps += 1;
-                        done.push(id.to_string());
-                    }
-                    Ok(crate::team_home::Taken::No) => done.push(id.to_string()),
-                    Ok(crate::team_home::Taken::NotYet) => {}
-                    Err(why) => log::info!("[mail] a team's key could not be kept this round: {}", why),
-                },
-                Mail::Junk => done.push(id.to_string()),
-                Mail::Later => {}
+            let plain = B64.decode(body).ok().and_then(|sealed| open_sealed(&seed, &sealed));
+            match Box::pin(handle(state, me, &root, &seed, plain.as_deref(), &blocked, &mut collected)).await? {
+                Handled::Cleared { .. } => done.push(id.to_string()),
+                Handled::NotYet => {}
             }
         }
         if done.is_empty() {
@@ -405,38 +600,21 @@ fn maker_name(kept: &Kept) -> Option<String> {
 pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
     // One at a time: the minute's round and the page's own call do not
     // both send the same records.
-    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _one = ONE.lock().await;
-    let Some(me) = agreements::me(state) else { return };
+    let mut one = Some(ROUND.lock().await);
+    let Some(me) = agreements::me(state) else {
+        crate::direct_delivery::close();
+        return;
+    };
+    // This device listens for mail handed over directly, where it can.
+    // (The larger steps of a round are boxed: held in one frame they are
+    // more than a thread's stack takes in a debug build.)
+    let _ = Box::pin(crate::direct_delivery::open(state, app)).await;
     let Ok(api) = Api::new() else { return };
     let mut changed = false;
-    match collect(state, &api, &me).await {
+    match Box::pin(collect(state, &api, &me)).await {
         Ok(collected) => {
             changed |= collected.changed;
-            if collected.keeps > 0 {
-                use tauri_plugin_notification::NotificationExt;
-                if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Someone asks this device to keep copies for a team.").show() {
-                    log::info!("[mail] an ask to keep copies arrived (notification not shown: {})", e);
-                }
-            }
-            if collected.asks > 0 {
-                use tauri_plugin_notification::NotificationExt;
-                // No name and nothing of the team: a notification is read by whoever sees the screen.
-                if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Someone in one of your teams asks you to pause something.").show() {
-                    log::info!("[mail] an ask to pause arrived (notification not shown: {})", e);
-                }
-            }
-            // A few at most in one round: more than that is one line.
-            let lines = if collected.says.len() > 3 { vec![format!("{} things are new in your agreements.", collected.says.len())] } else { collected.says };
-            // Only while the same identity is still open, and a few in ten minutes at most.
-            let still = agreements::me(state).as_deref() == Some(me.as_str());
-            for body in lines.into_iter().filter(|_| still && crate::news::may_notify()) {
-                use tauri_plugin_notification::NotificationExt;
-                // Never the title, never anyone's words: a notification is read by whoever sees the screen.
-                if let Err(e) = app.notification().builder().title("Flowsta Vault").body(body).show() {
-                    log::info!("[mail] an agreement arrived (notification not shown: {})", e);
-                }
-            }
+            announce(state, app, &me, collected);
         }
         Err(why) if why == "locked" => return,
         Err(why) => log::info!("[mail] nothing collected this round: {}", why),
@@ -445,11 +623,12 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
         Ok(held) => held,
         Err(_) => return,
     };
+    let mut by_hand: Vec<ByHand> = Vec::new();
     for (mut kept, _, _) in held {
         if kept.draft {
             continue;
         }
-        let mut touched = send_due(&api, &mut kept, &me).await;
+        let mut touched = Box::pin(send_due(state, &api, &mut kept, &me, &mut by_hand)).await;
         touched |= read_receipts(&api, &mut kept).await;
         if touched {
             match agreements::keep(state, &kept).await {
@@ -458,13 +637,49 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
             }
         }
     }
+    // What can be handed to another Vault directly is tried with the
+    // round's lock let go: mail that arrives here meanwhile is handled,
+    // and two Vaults that send to each other at once do not both wait.
+    // Whatever was not answered goes to the mailbox, as before.
+    if !by_hand.is_empty() {
+        drop(one.take());
+        for send in by_hand.iter_mut() {
+            send.kept = Box::pin(crate::direct_delivery::hand_over(state, &send.to, &send.sealed)).await;
+        }
+        one = Some(ROUND.lock().await);
+        let still = agreements::me(state).as_deref() == Some(me.as_str());
+        for send in &by_hand {
+            in_hand(&send.key, &send.to, false);
+            if !still {
+                continue;
+            }
+            let Ok(Some((mut kept, _, _))) = agreements::find(state, &send.key).await else { continue };
+            let touched = if send.kept {
+                let at = kept.sent.iter().position(|sent| sent.to == send.to).unwrap_or_else(|| {
+                    kept.sent.push(Sent { to: send.to.clone(), ..Sent::default() });
+                    kept.sent.len() - 1
+                });
+                apply_handed(&mut kept.sent[at], send.records, agreements::now_ms());
+                crate::direct_delivery::count(true);
+                true
+            } else {
+                Box::pin(leave_agreement(&api, &mut kept, &send.to, &send.sealed, send.records)).await
+            };
+            if touched {
+                match agreements::keep(state, &kept).await {
+                    Ok(()) => changed = true,
+                    Err(e) => log::info!("[mail] what was sent could not be written down: {}", e),
+                }
+            }
+        }
+    }
     // Teams: a founded team gets its home, and its key goes to the others.
-    match crate::team_home::round(state, &crate::commands::resolve_resource_dir(app, &state.data_dir)).await {
+    match Box::pin(crate::team_home::round(state, &crate::commands::resolve_resource_dir(app, &state.data_dir))).await {
         Ok(moved) => changed |= moved,
         Err(why) => log::info!("[team home] not this round: {}", why),
     }
     // The homes this computer keeps copies of for teams it is not in.
-    match crate::team_keeper::round(state, &crate::commands::resolve_resource_dir(app, &state.data_dir)).await {
+    match Box::pin(crate::team_keeper::round(state, &crate::commands::resolve_resource_dir(app, &state.data_dir))).await {
         Ok(joined) => changed |= joined,
         Err(why) => log::info!("[team keeper] not this round: {}", why),
     }
@@ -485,6 +700,7 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
     if changed {
         let _ = app.emit("agreements-changed", json!({}));
     }
+    drop(one);
 }
 
 /// Send and collect now: the page calls it after the person sends or signs,
@@ -788,6 +1004,7 @@ pub async fn agreement_block_sender(key: String, state: State<'_, Arc<AppState>>
             None,
         )
         .await?;
+        crate::direct_delivery::new_secret_next(&state);
     }
     crate::sealed::sealed_delete_inner(&state, &action_hash).await
 }

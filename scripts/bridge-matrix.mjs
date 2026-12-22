@@ -6117,6 +6117,159 @@ async function runLostLeg() {
 // a username, and B finds A by it: from Flowsta at once, and from the
 // identity network alone once A's signed statement is there. Then A turns
 // "people can find me by my username" off and the network stops answering.
+// Mail handed from one Vault straight to another. Two people, each on a
+// first device with a key of its own. They meet through Flowsta's mailbox
+// (there is no other way to a person's device the first time); from then
+// on each knows where the other's device is reached. The mailbox is then
+// taken away from both, and an agreement still goes across and comes back
+// signed.
+async function runMailboxLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  const offFile = process.env.VAULT_TEST_MAILBOX_OFF_FILE || "";
+  if (!a || !b || !offFile)
+    throw new Error(
+      "--phase=mailbox needs VAULT_MATRIX_PORT, VAULT_MATRIX_RESTORE_PORT (two FRESH instances) and VAULT_TEST_MAILBOX_OFF_FILE, set for the instances too",
+    );
+  const fs = await import("node:fs");
+  fs.rmSync(offFile, { force: true });
+  const stamp = Date.now();
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-mail-${randomHash().slice(0, 12)}!`,
+        email: `matrix-mail-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Mail ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
+    if (made.status !== 200) return null;
+    record(
+      `${tag.toUpperCase()}: conductor ready`,
+      await waitConductorReady(port, 180),
+    );
+    return made.data;
+  };
+  const A = await make(a, "a");
+  const B = await make(b, "b");
+  if (!A || !B) return;
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 220);
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, "/dev/agreement", { method: "POST", body });
+    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || "" };
+  };
+  const round = (port) => ag(port, { do: "round" });
+  const open = async (port, key) => (await ag(port, { do: "open", key })).data;
+  const rowOf = async (port, key) =>
+    ((await ag(port, { do: "list" })).data || []).find((row) => row.key === key);
+  const status = async (port) =>
+    (await vaultFetch(port, "/dev/devices", { method: "POST", body: { op: "status" } })).data || {};
+  const counts = async (port) => {
+    const s = await status(port);
+    return { direct: s.mail_direct, mailbox: s.mail_mailbox, listening: s.mail_listening };
+  };
+  const send = async (port, other, title) => {
+    const draft = await ag(port, {
+      do: "new",
+      template: "blank",
+      title,
+      other: other.did,
+      text: `${title}: the two of us agree to try this out.`,
+    });
+    const final = await ag(port, { do: "final", key: draft.data?.key, sign: true });
+    return { key: final.data?.key, why: draft.why || final.why, problems: final.data?.problems };
+  };
+  const until = async (test, secs = 120) => {
+    const t0 = Date.now();
+    for (;;) {
+      await round(a);
+      await round(b);
+      const got = await test();
+      if (got) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  };
+
+  // 1. They meet through the mailbox.
+  const first = await send(a, B, "First of two");
+  record("A makes an agreement with B, signs it and sends it", !!first.key, short(first));
+  if (!first.key) return;
+  const arrived = await until(async () => rowOf(b, first.key));
+  record("B collects it from the mailbox", arrived.ok, `${arrived.secs} s`);
+  const signedB = await ag(b, { do: "act", key: first.key, act: "sign" });
+  record("B signs it", signedB.ok, signedB.why);
+  const both = await until(async () => {
+    const row = await rowOf(a, first.key);
+    return row?.state === "in_force" ? row : null;
+  });
+  record("A has it signed by both, through the mailbox", both.ok, `${both.secs} s ${short(both.got?.state)}`);
+  const listening = await until(async () => {
+    const [ca, cb] = [await counts(a), await counts(b)];
+    return ca.listening && cb.listening ? { a: ca, b: cb } : null;
+  }, 180);
+  record(
+    "both devices take mail directly from the people they deal with",
+    listening.ok,
+    `${listening.secs} s ${short(listening.got)}`,
+  );
+  const before = { a: await counts(a), b: await counts(b) };
+
+  // 2. The mailbox is taken away from both.
+  fs.writeFileSync(offFile, "off");
+  const second = await send(a, B, "Second of two");
+  record("with Flowsta's mailbox taken away, A makes a second agreement and sends it", !!second.key, short(second));
+  if (!second.key) {
+    fs.rmSync(offFile, { force: true });
+    return;
+  }
+  const across = await until(async () => rowOf(b, second.key), 240);
+  record(
+    "it reaches B all the same, handed over by A's Vault, and is not a request",
+    across.ok && across.got?.request === false,
+    `${across.secs} s ${short(across.got && { request: across.got.request, state: across.got.state })}`,
+  );
+  const told = await until(async () => {
+    const sent = (await open(a, second.key))?.kept?.sent?.[0];
+    return sent?.delivered_at ? sent : null;
+  }, 60);
+  const afterA = await counts(a);
+  record(
+    'A reads "Delivered" from B\'s own answer, and counts one mail handed over',
+    told.ok && told.got?.receipt == null && afterA.direct > before.a.direct && afterA.mailbox === before.a.mailbox,
+    `${told.secs} s ${short(told.got)} ${short({ before: before.a, after: afterA })}`,
+  );
+  const signedBack = await ag(b, { do: "act", key: second.key, act: "sign" });
+  record("B signs the second, the mailbox still away", signedBack.ok, signedBack.why);
+  const back = await until(async () => {
+    const row = await rowOf(a, second.key);
+    return row?.state === "in_force" ? row : null;
+  }, 240);
+  const afterB = await counts(b);
+  record(
+    "B's signature comes back to A the same way",
+    back.ok && afterB.direct > before.b.direct && afterB.mailbox === before.b.mailbox,
+    `${back.secs} s ${short({ before: before.b, after: afterB })}`,
+  );
+
+  // 3. The mailbox is back: nothing waits there twice, and nothing was lost.
+  fs.rmSync(offFile, { force: true });
+  await round(a);
+  await round(b);
+  const [rowA, rowB] = [await rowOf(a, second.key), await rowOf(b, second.key)];
+  record(
+    "with the mailbox back, both still hold the second agreement signed by both",
+    rowA?.state === "in_force" && rowB?.state === "in_force",
+    short({ a: rowA?.state, b: rowB?.state }),
+  );
+}
+
 async function runUsernameLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
@@ -14269,6 +14422,18 @@ async function hardeningLeg() {
   if (PHASE === "nodelist") {
     await askForRateLimitExemption();
     await runNodeListLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "mailbox") {
+    await askForRateLimitExemption();
+    await runMailboxLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,

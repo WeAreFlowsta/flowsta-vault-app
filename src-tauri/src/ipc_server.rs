@@ -6042,6 +6042,11 @@ async fn dev_devices_handler(
                 // and how often a run has stopped that carry partway.
                 "carry_owed": crate::own_key::carry_path(&app.identity_root()).exists(),
                 "carry_stopped_by_run": crate::own_key::stopped_by_run(),
+                // Mail this Vault sent since it started: handed to another
+                // Vault directly, and left in Flowsta's mailbox.
+                "mail_direct": crate::direct_delivery::counts().0,
+                "mail_mailbox": crate::direct_delivery::counts().1,
+                "mail_listening": crate::direct_delivery::listening(&app),
                 "conductor": app.conductor_status.lock().unwrap().clone(),
                 "earlier_web_key": app.linked_web_agent_key.lock().unwrap().clone(),
                 "profile_picture": config.as_ref().and_then(|c| c.profile_picture.clone()),
@@ -6433,7 +6438,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         }
         // What the Vault does every minute: collect and send, count, seal.
         "round" => {
-            delivery::round(&app, &state.app_handle).await;
+            Box::pin(delivery::round(&app, &state.app_handle)).await;
             let counted = crate::allowance::round(&app).await;
             out(Ok(json!({ "counted": counted.as_ref().ok(), "count_error": counted.err() })))
         }

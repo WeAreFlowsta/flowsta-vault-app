@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 const APP_ID: &str = "flowsta_identity_v1_5";
-const APP_ID_V16: &str = "flowsta_identity_v1_6";
+pub(crate) const APP_ID_V16: &str = "flowsta_identity_v1_6";
 const ENROLLMENT_PREFIX: &str = "flowsta-enrollment-register:v1:";
 const REMOVED_PREFIX: &str = "flowsta-device-removed:v1:";
 const WAIT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -282,6 +282,18 @@ async fn removed_on(state: &Arc<AppState>, network: Network, identity: &[u8; 32]
     let bytes = tokio::time::timeout(WAIT, client.call(&role, "devices", "get_removal_for_device", payload)).await.ok()?.ok()?;
     let record = crate::hc::record_opt(Line::V07, &bytes).ok()?;
     Some(record.and_then(|r| r.entry).is_some_and(|entry| removal_is_ours(&entry, identity, device_key_32)))
+}
+
+/// Whether another identity's public word is that it removed one of its
+/// devices: asked of identity 1.6 and 1.5, as for this identity's own.
+/// `None` when neither could be asked.
+pub(crate) async fn removed_by(state: &Arc<AppState>, identity: &[u8; 32], device_key_32: &[u8; 32]) -> Option<bool> {
+    // Identity 1.6 has to answer: a removal written there alone would be
+    // missed by a "no" from 1.5.
+    if removed_on(state, Network::V16, identity, device_key_32).await? {
+        return Some(true);
+    }
+    Some(removed_on(state, Network::V15, identity, device_key_32).await == Some(true))
 }
 
 /// What the two networks' answers come to: removed when either holds the

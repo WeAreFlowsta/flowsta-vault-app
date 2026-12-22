@@ -9,8 +9,7 @@ mod promises;
 mod allowance;
 mod words;
 mod delivery;
-// Used from `delivery` once mail is handed over directly; formats and bounds only for now.
-#[allow(dead_code)]
+mod direct_delivery;
 mod direct_mail;
 mod news;
 mod email_invites;

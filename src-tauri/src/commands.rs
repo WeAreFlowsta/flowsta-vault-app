@@ -2675,7 +2675,7 @@ async fn devices_round(devices_state: &Arc<AppState>, devices_app: &tauri::AppHa
     // Agreements other people's Vaults have left for this identity, and
     // this identity's own that are still to be delivered.
     round_step("agreements and teams");
-    crate::delivery::round(devices_state, devices_app).await;
+    Box::pin(crate::delivery::round(devices_state, devices_app)).await;
     round_step("the username statement");
     // The signed statement that this identity holds its username, asked
     // for once and kept with the person's own data.
