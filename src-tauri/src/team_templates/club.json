@@ -1,0 +1,22 @@
+{
+  "id": "club",
+  "name": "Club",
+  "line": "A committee looks after it, a year at a time. Anyone with the link can ask to join.",
+  "founder_role": "committee",
+  "founder_term_days": 365,
+  "roles": {
+    "is": "a club",
+    "roles": {
+      "committee": ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute"],
+      "member": ["read", "contribute"]
+    }
+  },
+  "who_may": {
+    "needed": { "add_member": 1, "remove_member": "more_than_half", "give_role": "more_than_half", "change_agreement": "more_than_half", "end_team": "all", "sign": "more_than_half", "tighten": "more_than_half" },
+    "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 },
+    "objection": { "notice_days": 2, "holds_days": 7 },
+    "pause": { "ais": "every_person" },
+    "join": { "by_link": true, "let_in": ["committee"] }
+  },
+  "keeping": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" }
+}

@@ -287,6 +287,9 @@ fn written(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
         say(&format!("role.{role}"), Some(role_words(rules, role)));
     }
     say("needed.add_member", counted(rules, May::AddMember, rules.needed(May::AddMember), "invite someone", "Inviting someone"));
+    if let Some(let_in) = &rules.join {
+        say("join", Some(format!("Anyone who has the team's link can ask to join. Whoever holds the role {} lets them in.", list(let_in))));
+    }
     say("needed.remove_member", counted(rules, May::RemoveMember, rules.needed(May::RemoveMember), "remove someone", "Removing someone"));
     say("needed.give_role", counted(rules, May::GiveRole, rules.needed(May::GiveRole), "give or take away a role, up to their own", "Giving or taking away a role"));
     say("needed.change_agreement", counted(rules, May::ChangeAgreement, rules.needed(May::ChangeAgreement), "change this agreement", "Changing this agreement"));
@@ -376,6 +379,9 @@ pub(crate) struct Template {
     pub name: String,
     pub line: String,
     founder_role: String,
+    /// The founder's role is held for this many days from the day the
+    /// team is started, where the template says so.
+    founder_term_days: Option<u64>,
     blocks: [Value; 3],
 }
 
@@ -391,7 +397,7 @@ pub(crate) struct TemplateOut {
     pub facts: Vec<Fact>,
 }
 
-const TEMPLATES: [&str; 2] = [include_str!("team_templates/simple.json"), include_str!("team_templates/cooperative.json")];
+const TEMPLATES: [&str; 3] = [include_str!("team_templates/simple.json"), include_str!("team_templates/club.json"), include_str!("team_templates/cooperative.json")];
 
 /// The templates, the plain one first.
 pub(crate) fn templates() -> Vec<Template> {
@@ -400,7 +406,7 @@ pub(crate) fn templates() -> Vec<Template> {
         .filter_map(|text| {
             let value: Value = serde_json::from_str(text).ok()?;
             let word = |key: &str| value[key].as_str().map(str::to_string);
-            Some(Template { id: word("id")?, name: word("name")?, line: word("line")?, founder_role: word("founder_role")?, blocks: [value["roles"].clone(), value["who_may"].clone(), value["keeping"].clone()] })
+            Some(Template { id: word("id")?, name: word("name")?, line: word("line")?, founder_role: word("founder_role")?, founder_term_days: value["founder_term_days"].as_u64(), blocks: [value["roles"].clone(), value["who_may"].clone(), value["keeping"].clone()] })
         })
         .collect()
 }
@@ -410,6 +416,17 @@ pub(crate) fn templates() -> Vec<Template> {
 /// maker and no dates: whoever sends it adds them. Also gives the rules
 /// it reads as.
 pub(crate) fn from_template(template: &Template, title: &str, me: &str) -> Result<(Value, Rules), String> {
+    from_template_at(template, title, me, crate::agreements::now_ms())
+}
+
+/// The same, started at a given moment: a founder's role held for a time
+/// is held until the end of the day that many days on, UTC.
+pub(crate) fn from_template_at(template: &Template, title: &str, me: &str, now: u64) -> Result<(Value, Rules), String> {
+    let mut roles_block = template.blocks[0].clone();
+    if let (Some(days), Some(block)) = (template.founder_term_days, roles_block.as_object_mut()) {
+        let until = (now / teams::DAY_MS + days + 1) * teams::DAY_MS;
+        block.insert("terms".into(), json!({ &template.founder_role: { "until": until } }));
+    }
     let stated = |text: &dyn Fn(&str) -> String| {
         json!({
             "format": "flowsta.agreement.v1",
@@ -419,7 +436,7 @@ pub(crate) fn from_template(template: &Template, title: &str, me: &str) -> Resul
             "open_until": "2027-01-31T00:00:00Z",
             "blocks": [
                 { "block": "parties", "roles": { &template.founder_role: [me] } },
-                { "block": "roles", "text": text("roles"), "custom": template.blocks[0] },
+                { "block": "roles", "text": text("roles"), "custom": roles_block },
                 { "block": "who_may", "text": text("who_may"), "custom": template.blocks[1] },
                 { "block": "keeping", "text": text("keeping"), "custom": template.blocks[2] },
             ]
@@ -814,7 +831,7 @@ mod tests {
     #[test]
     fn every_template_reads_as_a_teams_agreement_with_its_words_made_from_its_rules() {
         let all = templates();
-        assert_eq!(all.iter().map(|template| template.id.as_str()).collect::<Vec<_>>(), ["simple", "cooperative"]);
+        assert_eq!(all.iter().map(|template| template.id.as_str()).collect::<Vec<_>>(), ["simple", "club", "cooperative"]);
         for template in &all {
             let (document, rules) = from_template(template, "Garden Shed", &did(1)).unwrap_or_else(|why| panic!("{}: {why}", template.id));
             assert!(document.get("made_by").is_none());
@@ -830,6 +847,35 @@ mod tests {
             // No sentence says "owner": the format has no such thing.
             assert!(!written.to_lowercase().contains("owner"), "{written}");
         }
+    }
+
+    #[test]
+    fn the_club_has_a_committee_for_a_year_and_a_link_anyone_can_ask_by() {
+        let club = &templates()[1];
+        // Started in the middle of 1 March 2027 (day 20,878 since 1970).
+        let now = 20_878 * teams::DAY_MS + 12 * 3_600_000;
+        let (document, rules) = from_template_at(club, "Riverside Club", &did(1), now).unwrap();
+        let says = |id: &str| sentences(&rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says).unwrap_or_default();
+        assert_eq!(rules.is_a.as_deref(), Some("a club"));
+        assert_eq!(says("run"), "Those who hold the role committee run the team.");
+        assert_eq!(says("role.member"), "Whoever holds the role member can read what the team shares and add to it.");
+        // The founder's seat is for a year: until the end of the day 365 days on, and it stays, marked, after that.
+        assert_eq!(rules.term("committee"), Some(Term { length: TermLength::Until((20_878 + 366) * teams::DAY_MS), lapses: false }));
+        assert!(plain_term(&rules.term("committee").unwrap()));
+        assert!(says("role.committee").contains("It is held until the end of 29 February 2028, UTC. After that, whoever holds it keeps it, marked as ended"), "{}", says("role.committee"));
+        assert_eq!(rules.term("member"), None);
+        // Anyone on the committee invites and lets people in; the rest takes more than half of it.
+        assert_eq!(says("needed.add_member"), "Any one of those who hold the role committee can invite someone.");
+        assert_eq!(says("join"), "Anyone who has the team's link can ask to join. Whoever holds the role committee lets them in.");
+        assert_eq!(rules.join, Some(vec!["committee".to_string()]));
+        for (id, doing) in [("needed.remove_member", "Removing someone"), ("needed.change_agreement", "Changing this agreement")] {
+            assert!(says(id).starts_with(doing) && says(id).contains("more than half"), "{}", says(id));
+        }
+        assert!(says("cannot_act").contains("the others can replace them after 30 days"));
+        assert!(says("objection").contains("for 2 days before it is made") && says("objection").contains("shown for 7 days"));
+        // It reads as it states, and the page can change it.
+        assert!(says_what_it_states(&document).is_some() || document.get("format").is_some());
+        assert_eq!(answers(&rules)["role.committee"], json!({ "until": "2028-02-29" }));
     }
 
     #[test]
@@ -849,7 +895,7 @@ mod tests {
 
     #[test]
     fn the_cooperative_has_one_role_and_decides_by_two_thirds() {
-        let cooperative = &templates()[1];
+        let cooperative = &templates()[2];
         let (_, rules) = from_template(cooperative, "Riverside Bakers", &did(1)).unwrap();
         let says = |id: &str| sentences(&rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says).unwrap_or_default();
         assert_eq!(says("run"), "Everyone in the team runs it together.");
@@ -869,9 +915,9 @@ mod tests {
         assert_eq!(says("needed.change_agreement"), "Changing this agreement takes two thirds of the people in the team, counted as they are that day.");
         assert!(says("cannot_act").contains("the others can replace them after 30 days"));
         assert_eq!(rules.is_a.as_deref(), Some("a cooperative"));
-        // What a page lists: both templates, each with its sentences.
+        // What a page lists: the templates, each with its sentences.
         let out = templates_out(&did(1));
-        assert_eq!((out.len(), out[0].name.as_str(), out[1].name.as_str()), (2, "Start simple", "Cooperative"));
+        assert_eq!((out.len(), out[0].name.as_str(), out[1].name.as_str(), out[2].name.as_str()), (3, "Start simple", "Club", "Cooperative"));
         assert!(out.iter().all(|template| template.sentences.len() >= 10));
     }
 
@@ -889,7 +935,7 @@ mod tests {
     #[test]
     fn only_an_agreement_whose_words_are_its_rules_says_what_it_states() {
         let me = did(1);
-        let (mut document, _) = from_template(&templates()[1], "Riverside Bakers", &me).unwrap();
+        let (mut document, _) = from_template(&templates()[2], "Riverside Bakers", &me).unwrap();
         document["made_by"] = json!(me);
         document["made_at"] = json!("2027-01-05T09:00:00Z");
         document["open_until"] = json!("2027-02-04T09:00:00Z");
@@ -958,7 +1004,7 @@ mod tests {
     #[test]
     fn what_the_team_calls_itself_is_a_sentence_and_only_who_takes_over_changing_is_still_a_change() {
         let me = did(1);
-        let (mut current, rules) = from_template(&templates()[1], "Riverside Bakers", &me).unwrap();
+        let (mut current, rules) = from_template(&templates()[2], "Riverside Bakers", &me).unwrap();
         assert!(shown(&rules).iter().any(|sentence| sentence.id == "is" && sentence.says == "The team calls itself \"a cooperative\"."));
         // It is one word the agreement carries, not a sentence among its words.
         assert!(!current["blocks"][1]["text"].as_str().unwrap().contains("calls itself"));

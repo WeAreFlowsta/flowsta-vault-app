@@ -10740,6 +10740,64 @@ async function runJoinLeg() {
     ended.ok && !after.ok && /no longer open/.test(after.why) && (await joining(a))?.link === null,
     `${ended.why} ${after.why}`,
   );
+  // A club: started from a name alone, a committee for a year, a link anyone can ask by.
+  const club = await ag(a, { do: "team-new", title: "Hill Walkers", people: [], template: "club" });
+  const clubTeam = club.data?.key;
+  record("A starts a club from its name alone", club.ok && /^[0-9a-f]{64}$/.test(clubTeam || ""), `${club.why} ${short(club.data)}`);
+  if (!clubTeam) return;
+  const clubOn = async (port) =>
+    ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === clubTeam);
+  const clubHome = await until(async () => {
+    const t = await clubOn(a);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 300);
+  record(
+    "the club exists at once: it calls itself a club and A is its committee",
+    clubHome.ok && clubHome.got?.is_a === "a club" && clubHome.got?.members?.length === 1,
+    `${clubHome.secs} s ${short(clubHome.got)}`,
+  );
+  if (!clubHome.ok) return;
+  const clubRules = (await ag(a, { do: "team-rules", team: clubTeam })).data;
+  const clubSays = (id) => (clubRules?.sentences || []).find((s) => s.id === id)?.says || "";
+  const inAYear = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
+  record(
+    "its sentences: the committee runs it and holds the role for a year, anyone with the link can ask to join, changes take more than half of the committee and are shown for 2 days",
+    /committee run the team/.test(clubSays("run")) &&
+      /It is held until the end of/.test(clubSays("role.committee")) &&
+      clubRules?.answers?.["role.committee"]?.until === inAYear &&
+      /Anyone who has the team's link can ask to join\. Whoever holds the role committee lets them in\./.test(clubSays("join")) &&
+      /more than half/.test(clubSays("needed.change_agreement")) &&
+      /for 2 days/.test(clubSays("objection")),
+    short([clubSays("role.committee"), clubSays("join"), clubRules?.answers?.["role.committee"], inAYear]),
+  );
+  const clubLink = await ag(a, { do: "team-link-make", team: clubTeam });
+  const clubLook = clubLink.ok
+    ? await ag(b, { do: "team-join-look", code: clubLink.data.code })
+    : { ok: false, why: clubLink.why };
+  record(
+    "the club's link reads to B as a club people join as members, with the sentence about joining among how it works",
+    clubLook.ok &&
+      clubLook.data?.title === "Hill Walkers" &&
+      clubLook.data?.is_a === "a club" &&
+      clubLook.data?.roles?.join() === "member" &&
+      clubLook.data?.sentences?.some((s) => s.id === "join"),
+    `${clubLook.why} ${short(clubLook.data)}`,
+  );
+  const clubAsk = clubLook.ok ? await ag(b, { do: "team-join-ask", code: clubLink.data.code }) : { ok: false };
+  const clubSeen = await until(
+    async () => ((await ag(a, { do: "team-joining", team: clubTeam })).data?.asks || []).find((x) => x.by === B.did),
+    300,
+  );
+  const clubIn = clubSeen.ok ? await ag(a, { do: "team-join-let-in", team: clubTeam, asker: B.did }) : { ok: false, why: "never seen" };
+  const clubB = await until(async () => {
+    const t = await clubOn(b);
+    return t?.in_team && t.members?.length === 2 ? t : null;
+  }, 900);
+  record(
+    "B asks, the committee lets B in, and B is a member of the club who cannot change it or add people",
+    clubAsk.ok && clubIn.ok && clubB.ok && !clubB.got?.i_may?.includes("change_agreement") && !clubB.got?.i_may?.includes("add_member"),
+    `${clubIn.why} ${clubB.secs} s ${short(clubB.got || (await clubOn(b)) || (await clubOn(a))?.changes)}`,
+  );
 }
 
 async function runSoloLeg() {
