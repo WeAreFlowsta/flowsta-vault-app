@@ -35,10 +35,12 @@ fi
 lines="holochain-0.7"; [ "$EXPECT" = both ] && lines="holochain-0.6 holochain-0.7"
 for g in $lines; do
   v=${g#holochain-}; nf=9; [ "$v" = 0.6 ] && nf=7
+  # The 0.7 line's key store is lair 0.9; the 0.6 line's carries the line's own number.
+  lv=$v; [ "$v" = 0.7 ] && lv=0.9
   out=$(curl -s -m 120 -H 'content-type: application/json' -H 'origin: https://ourtest.flowsta.com' -X POST -d "{\"op\":\"kit-restore\",\"line\":\"$g\"}" "http://127.0.0.1:$PORT/dev/devices")
   got=$(python3 -c 'import sys,json; d=json.loads(sys.argv[1]); print(d.get("conductor",""), "|", d.get("lair",""), "|", d.get("files",""), "|", d.get("description",""))' "$out" 2>/dev/null)
   case "$got" in
-    "holochain $v."*" | lair_keystore $v."*" | $nf | "*) echo "  ✓ the $v kit restores and runs: $got" ;;
+    "holochain $v."*" | lair_keystore $lv."*" | $nf | "*) echo "  ✓ the $v kit restores and runs: $got" ;;
     *) fail "the $v kit restore: ${got:-$out}" ;;
   esac
 done
