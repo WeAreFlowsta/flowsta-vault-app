@@ -35,16 +35,16 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      - name: Holochain 0.6.1 and 0.7.1 (the release binaries, checked against the pinned hashes)
+      - name: Holochain 0.6.1 and 0.7.3 (the release binaries, checked against the pinned hashes)
         run: |
           mkdir -p src-tauri/binaries
           pinned() { awk -v k="$1" '$1 !~ /^#/ && $2 == k { print $1 }' .github/holochain-sidecars.sha256; }
-          for rel in holochain-0.6.1:"" holochain-0.7.1:-07; do
+          for rel in holochain-0.6.1:"" holochain-0.7.3:-07; do
             official="${rel%:*}"; suffix="${rel#*:}"
             for bin in holochain lair-keystore; do
               # The 0.7 conductor is the WeAreFlowsta/holochain-build release.
               release="$official"; repo="holochain/holochain"
-              if [ "$bin$suffix" = "holochain-07" ]; then release="holochain-0.7.1-flowsta.4"; repo="WeAreFlowsta/holochain-build"; fi
+              if [ "$bin$suffix" = "holochain-07" ]; then release="holochain-0.7.3-flowsta.1"; repo="WeAreFlowsta/holochain-build"; fi
               dest="src-tauri/binaries/vault-${bin}${suffix}-${TARGET}"
               curl -fsSL "https://github.com/${repo}/releases/download/${release}/${bin}-${TARGET}" -o "$dest"
               chmod +x "$dest"

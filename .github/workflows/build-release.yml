@@ -158,17 +158,17 @@ jobs:
             check "$dest" "${HC_RELEASE}/${bin}-${{ matrix.target }}"
           done
 
-      # The Holochain 0.7.1 line beside 0.6.1 (the 1.7.0 transition: a 0.7
+      # The Holochain 0.7.3 line beside 0.6.1 (the 1.7.0 transition: a 0.7
       # conductor and its own lair per identity; ProofPoll 0.5.0 ships the
       # same four-sidecar shape).
-      - name: Fetch Holochain 0.7.1 binaries (Unix)
+      - name: Fetch Holochain 0.7.3 binaries (Unix)
         if: runner.os != 'Windows'
         env:
-          HC_RELEASE_07: holochain-0.7.1
+          HC_RELEASE_07: holochain-0.7.3
           # The 0.7 conductor: the official source with the patches listed at
           # https://github.com/WeAreFlowsta/holochain-build (the key store is
           # the official release).
-          HC_BUILD_07: holochain-0.7.1-flowsta.4
+          HC_BUILD_07: holochain-0.7.3-flowsta.1
         run: |
           pinned() { awk -v k="$1" '$1 !~ /^#/ && $2 == k { print $1 }' .github/holochain-sidecars.sha256; }
           sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
@@ -209,15 +209,15 @@ jobs:
             Assert-Pinned $dest "$env:HC_RELEASE/$bin-$t.exe"
           }
 
-      - name: Fetch Holochain 0.7.1 binaries (Windows)
+      - name: Fetch Holochain 0.7.3 binaries (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          HC_RELEASE_07: holochain-0.7.1
+          HC_RELEASE_07: holochain-0.7.3
           # The 0.7 conductor: the official source with the patches listed at
           # https://github.com/WeAreFlowsta/holochain-build (the key store is
           # the official release).
-          HC_BUILD_07: holochain-0.7.1-flowsta.4
+          HC_BUILD_07: holochain-0.7.3-flowsta.1
         run: |
           function Assert-Pinned($file, $key) {
             $want = Get-Content .github/holochain-sidecars.sha256 | Where-Object { $_ -notmatch '^\s*#' } |

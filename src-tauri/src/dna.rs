@@ -94,8 +94,8 @@ pub const KIT_06: KitDescriptor = KitDescriptor {
 
 pub const KIT_07: KitDescriptor = KitDescriptor {
     line: Line::V07,
-    conductor: KitBinary { sidecar: "vault-holochain-07", version: "0.7.1", accepted: &[] },
-    lair: KitBinary { sidecar: "vault-lair-keystore-07", version: "0.7.1", accepted: &[] },
+    conductor: KitBinary { sidecar: "vault-holochain-07", version: "0.7.3", accepted: &[] },
+    lair: KitBinary { sidecar: "vault-lair-keystore-07", version: "0.9.0", accepted: &[] },
     files: &[
         KitFile { name: BUNDLED_IDENTITY_V1_5_HAPP_FILE, sha256: "abd9d2c6a7d54705fadfe4d4968b53381b821967d676d8e0a347ae5057f159fa" },
         KitFile { name: BUNDLED_IDENTITY_V1_6_HAPP_FILE, sha256: "a9c1937746210689e9931c8feae299fd52005399df1b3697216e24981938a938" },

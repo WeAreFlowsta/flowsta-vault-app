@@ -106,7 +106,7 @@ mr_bundle = "=0.6.1"
 mr_bundle_07 = { package = "mr_bundle", version = "=0.7.3" }
 # The two-line machinery, extracted into a library other apps share.
 async-trait = "0.1"
-flowsta-hc-lines = { git = "https://github.com/WeAreFlowsta/flowsta-hc-lines", rev = "bd9cea5149e6f4fca94025ee215f8faab19d45c9" }
+flowsta-hc-lines = { git = "https://github.com/WeAreFlowsta/flowsta-hc-lines", rev = "9dd49ad8f4ae4757ee2a2d71bfce9dd8b2196a23" }
 
 # Save dialog
 tauri-plugin-dialog = "2"
