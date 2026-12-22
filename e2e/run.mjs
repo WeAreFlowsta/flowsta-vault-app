@@ -14,6 +14,7 @@ const env = { ...process.env, VAULT_E2E_MODE: mode };
 const wdio = (args, keepShots = false) => spawnSync("npx", ["wdio", "run", "e2e/wdio.conf.ts", ...args], { stdio: "inherit", env: keepShots ? { ...env, VAULT_E2E_KEEP_SHOTS: "1" } : env, shell: process.platform === "win32" }).status ?? 1;
 
 if (rest.length || mode !== "fresh") process.exit(wdio(rest));
-let failed = wdio(ALONE.flatMap((spec) => ["--exclude", spec]));
+// Left out by name: wdio reads a path here against the config's folder.
+let failed = wdio(ALONE.flatMap((spec) => ["--exclude", spec.split("/").pop().replace(".e2e.ts", "")]));
 for (const spec of ALONE) failed = wdio(["--spec", spec], true) || failed;
 process.exit(failed);

@@ -81,6 +81,20 @@ function stopTestApps() {
   }
 }
 
+/** Whether the display has a window manager (it names itself on the root window). */
+let windowManager: boolean | undefined;
+function hasWindowManager(): boolean {
+  if (windowManager === undefined) {
+    try {
+      windowManager = /window id/.test(execFileSync("xprop", ["-root", "_NET_SUPPORTING_WM_CHECK"], { encoding: "utf8", timeout: 5_000 }));
+    } catch {
+      // Not known: behave as on a desktop.
+      windowManager = true;
+    }
+  }
+  return windowManager;
+}
+
 /**
  * The window must be ACTIVE on the desktop, or the compositor withholds
  * frame callbacks: the webview then produces no frames and Qwik's visible
@@ -89,6 +103,10 @@ function stopTestApps() {
  */
 function activateWindow() {
   if (process.platform !== "linux" || !process.env.DISPLAY) return;
+  // A display with no window manager (a virtual one, `xvfb-run`) has nothing
+  // that withholds frames and nothing to honor an activation: each try
+  // would wait out its full minute.
+  if (!hasWindowManager()) return;
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     try {

@@ -300,8 +300,11 @@ export default component$(() => {
   const leave = $(async () => {
     const unsaved = fresh.value;
     fresh.value = null;
-    if (unsaved)
+    if (unsaved) {
+      // Gone from the list at once, as from the menu.
+      rows.value = rows.value.filter((row) => row.key !== unsaved);
       await invoke("agreement_delete_draft", { key: unsaved }).catch(() => {});
+    }
     await open(null);
   });
 
