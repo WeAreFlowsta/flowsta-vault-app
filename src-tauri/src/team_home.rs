@@ -136,7 +136,7 @@ pub(crate) const INVITE_ENTRY: &str = "team_invite";
 
 /// True for the kinds of mail this module takes.
 pub(crate) fn is_team_mail(kind: &str) -> bool {
-    [MAIL_KIND, INVITE_KIND, ACCEPT_KIND, crate::email_invites::ANSWER_KIND, crate::pause_asks::KIND, crate::team_keeper::KIND].contains(&kind)
+    [MAIL_KIND, INVITE_KIND, ACCEPT_KIND, crate::email_invites::ANSWER_KIND, crate::pause_asks::KIND, crate::team_keeper::KIND, crate::team_join::KIND, crate::team_join::NO_KIND].contains(&kind)
 }
 
 /// A team's history as mail carries it to someone who cannot read the
@@ -1125,6 +1125,8 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         Some(crate::email_invites::ANSWER_KIND) => return crate::email_invites::take_answer(state, me, mail).await,
         Some(crate::pause_asks::KIND) => return crate::pause_asks::take(state, me, mail).await,
         Some(crate::team_keeper::KIND) => return crate::team_keeper::take(state, me, mail).await,
+        Some(crate::team_join::KIND) => return Box::pin(crate::team_join::take(state, me, mail)).await,
+        Some(crate::team_join::NO_KIND) => return Box::pin(crate::team_join::take_no(state, me, mail)).await,
         _ => {}
     }
     let Some((secrets, signed)) = read_key_mail(mail) else { return Ok(Taken::No) };
@@ -4799,6 +4801,8 @@ pub(crate) async fn space_for_app(state: &Arc<AppState>, team: &str, app: &str, 
 pub(crate) struct TeamLink {
     /// The team to open on "Add an app". `None`: New team.
     pub team: Option<String>,
+    /// A team's code, from a link to ask to join it.
+    pub join: Option<String>,
 }
 
 /// The link as the operating system hands it to the Vault:
@@ -4806,11 +4810,14 @@ pub(crate) struct TeamLink {
 pub(crate) fn link_from_url(url: &str) -> Option<TeamLink> {
     let rest = url.trim().strip_prefix("flowsta://teams/v1")?;
     if rest.is_empty() || rest == "?" {
-        return Some(TeamLink { team: None });
+        return Some(TeamLink { team: None, join: None });
+    }
+    if let Some(code) = rest.strip_prefix("?join=") {
+        return crate::team_join::plain_code(code.split('&').next()?).map(|code| TeamLink { team: None, join: Some(code) });
     }
     let team = rest.strip_prefix("?team=")?.split('&').next()?;
     let shaped = (1..=128).contains(&team.len()) && team.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    shaped.then(|| TeamLink { team: Some(team.to_string()) })
+    shaped.then(|| TeamLink { team: Some(team.to_string()), join: None })
 }
 
 /// The last such link handed over and not yet shown: the Vault may be
@@ -6362,8 +6369,8 @@ mod tests {
 
     #[test]
     fn a_link_from_an_app_opens_new_team_or_one_teams_add_an_app() {
-        assert_eq!(link_from_url("flowsta://teams/v1"), Some(TeamLink { team: None }));
-        assert_eq!(link_from_url(" flowsta://teams/v1?team=uhCkkTeam-1_2&x=1 "), Some(TeamLink { team: Some("uhCkkTeam-1_2".into()) }));
+        assert_eq!(link_from_url("flowsta://teams/v1"), Some(TeamLink { team: None, join: None }));
+        assert_eq!(link_from_url(" flowsta://teams/v1?team=uhCkkTeam-1_2&x=1 "), Some(TeamLink { team: Some("uhCkkTeam-1_2".into()), join: None }));
         for not_one in ["flowsta://teams/v2", "flowsta://teams/v1/x", "flowsta://teams/v1?team=", "flowsta://teams/v1?team=a/b", "flowsta://teams/v1?team=a%20b", "flowsta://teams/v1?other=1", "flowsta://relay/v1?code=ABCD-EFGH", "https://flowsta.com/teams/v1"] {
             assert_eq!(link_from_url(not_one), None, "{not_one}");
         }

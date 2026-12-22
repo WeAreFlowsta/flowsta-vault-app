@@ -10525,6 +10525,223 @@ async function runMovedLeg() {
   );
 }
 
+// Joining by a team's link: one person makes the link, another opens it
+// by its code and asks, and is declined, then let in. The Vault of the
+// person let in signs the invite that follows without asking again.
+async function runJoinLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b)
+    throw new Error(
+      "--phase=join needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
+  const stamp = Date.now();
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 300);
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-join-${randomHash().slice(0, 12)}!`,
+        email: `matrix-join-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Join ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
+    if (made.status !== 200) return null;
+    record(
+      `conductor ready after ${tag.toUpperCase()}`,
+      await waitConductorReady(port, 180),
+    );
+    return made.data;
+  };
+  const A = await make(a, "a");
+  const B = await make(b, "b");
+  if (!A || !B) return;
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, "/dev/agreement", { method: "POST", body });
+    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || "" };
+  };
+  const until = async (test, secs = 120, every = 3000) => {
+    const t0 = Date.now();
+    for (;;) {
+      await ag(a, { do: "round" });
+      await ag(b, { do: "round" });
+      const got = await test();
+      if (got) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, every));
+    }
+  };
+  const started = await ag(a, { do: "team-new", title: "Riverside Club", people: [], template: "simple" });
+  const team = started.data?.key;
+  record(
+    "A starts a team alone",
+    started.ok && /^[0-9a-f]{64}$/.test(team || ""),
+    `${started.why} ${short(started.data)}`,
+  );
+  if (!team) return;
+  const teamOn = async (port) =>
+    ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === team);
+  const homeA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 300);
+  record("the team has its home in A's Vault", homeA.ok, `${homeA.secs} s ${short(homeA.got)}`);
+  if (!homeA.ok) return;
+  const joining = async (port) => (await ag(port, { do: "team-joining", team })).data;
+  const none = await joining(a);
+  record(
+    "before a link is made, A may make one, and there is none and nobody asking",
+    none?.may === true && none?.link === null && none?.asks?.length === 0,
+    short(none),
+  );
+  const made = await ag(a, { do: "team-link-make", team });
+  const code = made.data?.code || "";
+  record(
+    "A makes the team's link: a code in four groups of five, a link that opens a Vault, about 90 days of life",
+    made.ok &&
+      /^[A-HJ-NP-Z2-9]{5}( [A-HJ-NP-Z2-9]{5}){3}$|^[A-HJ-NP-Z2-9]{5}(-[A-HJ-NP-Z2-9]{5}){3}$/.test(code) &&
+      /^flowsta:\/\/teams\/v1\?join=[A-HJ-NP-Z2-9]{20}$/.test(made.data?.url || "") &&
+      Math.abs(made.data?.ends - Date.now() - 90 * 86400000) < 3600000,
+    `${made.why} ${short({ ...made.data, code: code.replace(/[A-Z0-9]/g, "x"), url: "" })}`,
+  );
+  if (!made.ok) return;
+  const shownA = await joining(a);
+  record("A's team page shows the same link", shownA?.link?.code === code, short(shownA?.asks));
+  const own = await ag(a, { do: "team-join-ask", code });
+  record(
+    "A cannot ask by its own link, in words",
+    !own.ok && /already|your own/.test(own.why),
+    own.why,
+  );
+  const wrong = await ag(b, { do: "team-join-look", code: "AAAAA AAAAA AAAAA AAAAA" });
+  record(
+    "a code that is no team's opens nothing, in words",
+    !wrong.ok && /no longer open/.test(wrong.why),
+    wrong.why,
+  );
+  const notCode = await ag(b, { do: "team-join-look", code: "hello" });
+  record(
+    "something that is not a code is refused, in words",
+    !notCode.ok && /20 letters and numbers/.test(notCode.why),
+    notCode.why,
+  );
+  // Typed as people type: lower case, no spaces.
+  const looked = await ag(b, { do: "team-join-look", code: code.replace(/[^A-Z0-9]/g, "").toLowerCase() });
+  record(
+    "B opens the code: the team's name, how it works in sentences, what B could do, who made the link, and nothing asked yet",
+    looked.ok &&
+      looked.data?.team === team &&
+      looked.data?.title === "Riverside Club" &&
+      looked.data?.sentences?.length > 0 &&
+      looked.data?.sentences?.every((s) => s.id && s.says) &&
+      looked.data?.roles?.length >= 1 &&
+      looked.data?.by === A.did &&
+      looked.data?.state === "open",
+    `${looked.why} ${short(looked.data)}`,
+  );
+  const rulesA = (await ag(a, { do: "team-rules", team })).data;
+  record(
+    "the sentences B reads are the ones A's team page shows",
+    JSON.stringify((rulesA?.sentences || []).map((s) => [s.id, s.says])) ===
+      JSON.stringify((looked.data?.sentences || []).map((s) => [s.id, s.says])),
+    `${short(rulesA?.sentences)} vs ${short(looked.data?.sentences)}`,
+  );
+  const asked = await ag(b, { do: "team-join-ask", code });
+  record("B asks to join: one person is asked", asked.ok && asked.data?.left === 1, `${asked.why} ${short(asked.data)}`);
+  const mine = async () => ((await ag(b, { do: "team-joins-asked" })).data || []).find((x) => x.team === team);
+  const waiting = await mine();
+  record(
+    "B's Teams page holds the ask by the team's name, and the code now reads as asked",
+    waiting?.state === "asked" &&
+      waiting?.title === "Riverside Club" &&
+      (await ag(b, { do: "team-join-look", code })).data?.state === "asked",
+    short(waiting),
+  );
+  const askAt = async (did) => ((await joining(a))?.asks || []).find((x) => x.by === did);
+  const seen = await until(async () => askAt(B.did), 300);
+  record(
+    "the ask reaches A's Vault: who asks and what they would be",
+    seen.ok && seen.got?.roles?.join() === looked.data?.roles?.join(),
+    `${seen.secs} s ${short(seen.got || (await joining(a)))}`,
+  );
+  if (!seen.ok) return;
+  record(
+    "no invite and no change exists yet: asking adds nobody",
+    (await teamOn(a))?.members?.length === 1 && (await teamOn(a))?.changes?.length === 0,
+    short(await teamOn(a)),
+  );
+  const no = await ag(a, { do: "team-join-decline", team, asker: B.did });
+  record("A declines", no.ok && !(await askAt(B.did)), no.why);
+  const told = await until(async () => {
+    const x = await mine();
+    return x?.state === "declined" ? x : null;
+  }, 300);
+  record("B is told in one line that the team did not let them in", told.ok, `${told.secs} s ${short(told.got || (await mine()))}`);
+  const put = await ag(b, { do: "team-join-asked-dismiss", team });
+  record("B puts the line away", put.ok && !(await mine()), put.why);
+  // Asked again, and let in.
+  const again = await ag(b, { do: "team-join-ask", code });
+  record("B asks again", again.ok && again.data?.left === 1, `${again.why} ${short(again.data)}`);
+  const seen2 = await until(async () => askAt(B.did), 300);
+  record("the new ask reaches A", seen2.ok, `${seen2.secs} s ${short(await joining(a))}`);
+  if (!seen2.ok) return;
+  const nobody = await ag(a, { do: "team-join-let-in", team, asker: A.did });
+  record("letting in someone who did not ask is refused, in words", !nobody.ok && /asking to join/.test(nobody.why), nobody.why);
+  const letIn = await ag(a, { do: "team-join-let-in", team, asker: B.did });
+  record(
+    "A lets B in: an ordinary change that adds B, and the ask is gone from the page",
+    letIn.ok && /^[0-9a-f]{64}$/.test(letIn.data?.proposal || "") && !(await askAt(B.did)),
+    `${letIn.why} ${short(letIn.data)}`,
+  );
+  const inB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.in_team && t.members?.length === 2 ? t : null;
+  }, 600);
+  record(
+    "B's Vault signs the invite that follows by itself: B is in the team with nothing more to press",
+    inB.ok,
+    `${inB.secs} s ${short(inB.got || (await teamOn(b)) || (await ag(b, { do: "team-invites" })).data)}`,
+  );
+  const inA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.members?.length === 2 && t.members.includes(B.did) ? t : null;
+  }, 300);
+  record("A's Vault has two members", inA.ok && inA.got?.changes?.length === 0, `${inA.secs} s ${short(inA.got || (await teamOn(a)))}`);
+  record(
+    "B's ask is cleared from its Teams page, and the code reads as a team B is in",
+    !(await mine()) && (await ag(b, { do: "team-join-look", code })).data?.state === "member",
+    short(await mine()),
+  );
+  const bJoining = await joining(b);
+  record(
+    "B, who may not let people in, is shown no link and no asks",
+    bJoining?.may === false && bJoining?.link === null && bJoining?.asks?.length === 0,
+    short(bJoining),
+  );
+  const bMake = await ag(b, { do: "team-link-make", team });
+  record("B cannot make the team's link, in words", !bMake.ok && bMake.why.length > 0, bMake.why);
+  // A new link takes the place of the old one; an ended link opens nothing.
+  const made2 = await ag(a, { do: "team-link-make", team });
+  const code2 = made2.data?.code || "";
+  record("A makes a new link: a different code", made2.ok && code2 && code2 !== code, made2.why);
+  const old = await ag(b, { do: "team-join-look", code });
+  record("the old code no longer opens", !old.ok && /no longer open/.test(old.why), old.why);
+  record("the new one does", (await ag(b, { do: "team-join-look", code: code2 })).ok, "");
+  const ended = await ag(a, { do: "team-link-end", team });
+  const after = await ag(b, { do: "team-join-look", code: code2 });
+  record(
+    "A ends the link: it no longer opens, and A's page shows none",
+    ended.ok && !after.ok && /no longer open/.test(after.why) && (await joining(a))?.link === null,
+    `${ended.why} ${after.why}`,
+  );
+}
+
 async function runSoloLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
@@ -14422,6 +14639,18 @@ async function hardeningLeg() {
   if (PHASE === "nodelist") {
     await askForRateLimitExemption();
     await runNodeListLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "join") {
+    await askForRateLimitExemption();
+    await runJoinLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,

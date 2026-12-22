@@ -8,6 +8,8 @@ import {
   saidLine,
   joinsWhen,
   joiningLine,
+  askedLine,
+  linkEndsLine,
   teamAccessWords,
   secretSetWords,
   keeperLine,
@@ -559,4 +561,11 @@ test("a role whose time has ended says so beside the person who holds it, and on
   assert.equal(heldUntilDay(undefined), "");
   assert.equal(changeWord("renew_role"), "Renew a role");
   assert.equal(pastWord("end_term"), "A role's time ended");
+});
+
+test("joining by link: what the Teams list says about an ask, and until when a link works", () => {
+  assert.equal(askedLine({ title: "Riverside Club", state: "declined" }), "Riverside Club did not let you in");
+  assert.equal(askedLine({ title: "", state: "declined" }), "The team did not let you in");
+  assert.match(askedLine({ title: "Riverside Club", state: "asked" }), /^You asked to join\./);
+  assert.match(linkEndsLine(Date.UTC(2027, 2, 15, 12)), /^Works until .*2027/);
 });

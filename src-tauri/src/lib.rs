@@ -14,6 +14,7 @@ mod direct_mail;
 mod news;
 mod email_invites;
 mod pause_asks;
+mod team_join;
 mod team_keeper;
 mod team_home;
 mod team_rules;
@@ -354,6 +355,9 @@ pub fn run() {
                 .spawn(move || {
                     let rt = match tokio::runtime::Builder::new_multi_thread()
                         .worker_threads(4)
+                        // The calls served here reach deep (a team's whole
+                        // history is read inside one of them): room for it.
+                        .thread_stack_size(8 * 1024 * 1024)
                         .enable_all()
                         .build()
                     {
@@ -671,6 +675,15 @@ pub fn run() {
             team_home::team_ai_renew,
             team_home::team_stage_happened,
             pause_asks::team_ask_pause,
+            team_join::team_link_make,
+            team_join::team_link_end,
+            team_join::team_joining,
+            team_join::team_join_look,
+            team_join::team_join_ask,
+            team_join::team_join_let_in,
+            team_join::team_join_decline,
+            team_join::team_joins_asked,
+            team_join::team_join_asked_dismiss,
             pause_asks::team_pause_ask_dismiss,
             team_keeper::team_kept,
             team_keeper::team_keep_answer,

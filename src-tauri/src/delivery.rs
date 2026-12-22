@@ -205,6 +205,16 @@ pub(crate) async fn post_mail(path: &str, body: Value) -> Result<Value, String> 
     Api::new()?.post(path, body).await
 }
 
+/// Reads something the mailbox keeps for whoever knows its path.
+pub(crate) async fn get_mail(path: &str) -> Result<Value, String> {
+    let api = Api::new()?;
+    let resp = api.http.get(format!("{}/auth/mail/{}", api.base, path)).send().await.map_err(|e| format!("api_unreachable: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("refused: {}", resp.status().as_u16()));
+    }
+    resp.json::<Value>().await.map_err(|e| format!("api_unreachable: {e}"))
+}
+
 /// The page an emailed invite's link opens.
 pub(crate) fn invite_page_url() -> String {
     format!("{}/invite", LINK_PAGE.trim_end_matches("/agreement").trim_end_matches('/'))
@@ -677,6 +687,11 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
     match Box::pin(crate::team_home::round(state, &crate::commands::resolve_resource_dir(app, &state.data_dir))).await {
         Ok(moved) => changed |= moved,
         Err(why) => log::info!("[team home] not this round: {}", why),
+    }
+    // A team this identity asked to join: the invite that follows is signed.
+    match Box::pin(crate::team_join::round(state)).await {
+        Ok(moved) => changed |= moved,
+        Err(why) => log::info!("[team join] not this round: {}", why),
     }
     // The homes this computer keeps copies of for teams it is not in.
     match Box::pin(crate::team_keeper::round(state, &crate::commands::resolve_resource_dir(app, &state.data_dir))).await {

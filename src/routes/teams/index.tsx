@@ -20,6 +20,11 @@ import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { TeamRules } from "~/components/teams/TeamRules";
 import { Signals } from "~/components/teams/Signals";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
+import {
+  AskedToJoinList,
+  JoinTeam,
+  TeamJoin,
+} from "~/components/teams/Joining";
 import { TeamSecrets } from "~/components/teams/Secrets";
 import { AskPause, PauseButton, ToolRow } from "~/components/teams/ToolRow";
 import {
@@ -60,6 +65,7 @@ import {
   type Ai,
   type Change,
   type AppNews,
+  type AskedToJoin,
   type Starting,
   type Team,
   type TeamInvite,
@@ -76,6 +82,10 @@ export default component$(() => {
   const teams = useSignal<Team[]>([]);
   const invites = useSignal<TeamInvite[]>([]);
   const starting = useSignal<Starting[]>([]);
+  // Teams asked to join by a link, and the link or code being opened now.
+  const asked = useSignal<AskedToJoin[]>([]);
+  const joinWith = useSignal<{ code: string | null } | null>(null);
+  const reads = useSignal(0);
   const making = useSignal(false);
   const inviting = useSignal(false);
   // What is being confirmed: "leave", or "remove:<identity>".
@@ -109,6 +119,10 @@ export default component$(() => {
         () => [],
       );
       known.value = await invoke<KnownPerson[]>("people_known").catch(() => []);
+      asked.value = await invoke<AskedToJoin[]>("team_joins_asked").catch(
+        () => [],
+      );
+      reads.value += 1;
       me.value = teams.value[0]?.me ?? starting.value[0]?.me ?? "";
       failures.value = 0;
       failed.value = null;
@@ -135,9 +149,10 @@ export default component$(() => {
   // A link from an app: New team, or a team's "Add an app". A team this
   // identity does not run, or does not have, opens as the list.
   const followLink = $(async () => {
-    const link = await invoke<{ team: string | null } | null>(
-      "team_link_take",
-    ).catch(() => null);
+    const link = await invoke<{
+      team: string | null;
+      join: string | null;
+    } | null>("team_link_take").catch(() => null);
     // Something half written stays: a link never clears a screen in use.
     if (
       !link ||
@@ -149,6 +164,11 @@ export default component$(() => {
     )
       return;
     said.value = null;
+    // A team's link to join: its page, where the person reads and asks.
+    if (link.join) {
+      [open.value, joinWith.value] = [null, { code: link.join }];
+      return;
+    }
     if (!link.team) {
       [open.value, making.value] = [null, true];
       return;
@@ -172,6 +192,7 @@ export default component$(() => {
     const home = () => {
       [making.value, changing.value, adding.value] = [false, false, false];
       [inviting.value, confirming.value, open.value] = [false, null, null];
+      joinWith.value = null;
     };
     window.addEventListener("vault-menu-home", home);
     cleanup(() => window.removeEventListener("vault-menu-home", home));
@@ -696,6 +717,13 @@ export default component$(() => {
             </div>
           </Card>
         )}
+
+        {at === "team" &&
+          team.in_team &&
+          !team.ended &&
+          team.i_may.includes("add_member") && (
+            <TeamJoin team={teamId} seen={reads.value} onChanged$={load} />
+          )}
 
         <div class={at === "team" ? "contents" : "hidden"}>
           <Card data-testid="team-members">
@@ -1439,16 +1467,45 @@ export default component$(() => {
             The teams you are in, and what waits for you in each.
           </span>
         </div>
-        {!making.value && (
-          <Button
-            kind="primary"
-            data-testid="team-new-open"
-            onClick$={() => ((making.value = true), (said.value = null))}
-          >
-            New team
-          </Button>
+        {!making.value && !joinWith.value && (
+          <div class="flex flex-wrap gap-2.5">
+            <Button
+              kind="secondary"
+              data-testid="team-join-open"
+              onClick$={() => (
+                (joinWith.value = { code: null }),
+                (said.value = null)
+              )}
+            >
+              Join with a code
+            </Button>
+            <Button
+              kind="primary"
+              data-testid="team-new-open"
+              onClick$={() => ((making.value = true), (said.value = null))}
+            >
+              New team
+            </Button>
+          </div>
         )}
       </div>
+
+      {joinWith.value && (
+        <JoinTeam
+          key={joinWith.value.code ?? "typed"}
+          code={joinWith.value.code}
+          onDone$={async (askedTitle) => {
+            joinWith.value = null;
+            if (!askedTitle) return;
+            said.value = {
+              tone: "ok",
+              title: `You asked to join ${askedTitle}`,
+              line: "You are in once someone there lets you in.",
+            };
+            await load();
+          }}
+        />
+      )}
 
       {making.value && (
         <NewTeam
@@ -1497,6 +1554,8 @@ export default component$(() => {
           {said.value.line}
         </Alert>
       )}
+
+      <AskedToJoinList asked={asked.value} onChanged$={load} />
 
       {joining.length > 0 && (
         <Card data-testid="teams-joining">

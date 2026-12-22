@@ -1179,3 +1179,57 @@ export function takeoverAnswer(
   if (kind === "the_others") return { the_others: true, after_days: count };
   return who ? { named: who, after_days: count } : null;
 }
+
+/** A team's link to join, as someone who may let people in sees it. */
+export interface TeamJoinLink {
+  /** The code, in groups: read out or typed in. */
+  code: string;
+  /** The link that opens a Vault on it. */
+  url: string;
+  ends: number;
+}
+
+/** Someone asking to join a team by its link. */
+export interface JoinAsk {
+  by: string;
+  roles: string[];
+  at: number;
+}
+
+/** What a team's page shows about joining by link. */
+export interface TeamJoining {
+  may: boolean;
+  link: TeamJoinLink | null;
+  asks: JoinAsk[];
+}
+
+/** A team's link, opened by someone who may ask to join. */
+export interface JoinLook {
+  team: string;
+  title: string;
+  is_a: string | null;
+  sentences: { id: string; says: string }[];
+  roles: string[];
+  by: string;
+  ends: number;
+  state: "open" | "asked" | "joining" | "declined" | "member";
+}
+
+/** A team this person asked to join. */
+export interface AskedToJoin {
+  team: string;
+  title: string;
+  state: "asked" | "declined";
+  at: number;
+}
+
+/** Until when a team's link works. */
+export function linkEndsLine(ends: number): string {
+  const day = new Date(ends).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+  return `Works until ${day}`;
+}
+
+/** What the Teams list says about a team this person asked to join. */
+export function askedLine(asked: Pick<AskedToJoin, "title" | "state">): string {
+  return asked.state === "declined" ? `${asked.title || "The team"} did not let you in` : "You asked to join. You are in once someone there lets you in.";
+}

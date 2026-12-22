@@ -6487,6 +6487,16 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
                 Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
             }
         }
+        // Joining by a team's link.
+        "team-link-make" => out(crate::team_join::make(&app, &text("team")).await.map(|link| to(&link))),
+        "team-link-end" => out(crate::team_join::end(&app, &text("team")).await.map(|_| json!({}))),
+        "team-joining" => out(crate::team_join::joining(&app, &text("team")).await.map(|joining| to(&joining))),
+        "team-join-look" => out(crate::team_join::look(&app, &text("code")).await.map(|look| to(&look))),
+        "team-join-ask" => out(crate::team_join::ask(&app, &text("code")).await.map(|left| json!({ "left": left }))),
+        "team-join-let-in" => out(crate::team_join::let_in(&app, &text("team"), &text("asker")).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
+        "team-join-decline" => out(crate::team_join::decline(&app, &text("team"), &text("asker")).await.map(|_| json!({}))),
+        "team-joins-asked" => out(crate::team_join::asked_list(&app).await.map(|list| to(&list))),
+        "team-join-asked-dismiss" => out(crate::team_join::asked_dismiss(&app, &text("team")).await.map(|_| json!({}))),
         "team-ask-pause" => out(crate::pause_asks::send(&app, &text("team"), &text("what"), body.get("why").and_then(serde_json::Value::as_str).map(str::to_string)).await.map(|left| json!({ "left": left }))),
         "team-ask-dismiss" => out(crate::pause_asks::dismiss(&app, &text("team"), &text("what"), &text("by")).await.map(|_| json!({}))),
         "team-stage" => out(crate::team_home::stage_happened(&app, &text("team"), &text("event")).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
