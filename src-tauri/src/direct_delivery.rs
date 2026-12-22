@@ -393,8 +393,9 @@ pub(crate) async fn hand_over(state: &Arc<AppState>, to: &str, sealed: &[u8]) ->
     let Some(open) = OPEN.lock().unwrap().clone().filter(|open| open.root == state.identity_root()) else { return false };
     let AppClient::V07(ws) = &open.client else { return false };
     let (Some(to_key), Some(seed)) = (flowsta_agreements::did_key(to), crate::delivery::identity_seed(state)) else { return false };
-    // One signal carries one mail for now; a larger one goes to the mailbox.
-    let Some(frame) = direct_mail::frames_of(sealed).filter(|frames| frames.len() == 1).and_then(|mut frames| frames.pop()) else { return false };
+    // A mail larger than one signal goes in a few parts; one larger than
+    // the mailbox itself takes is not handed over at all.
+    let Some(frames) = direct_mail::frames_of(sealed).filter(|frames| !frames.is_empty() && frames.len() <= direct_mail::MAX_PARTS) else { return false };
     let Ok(notes) = notes_for(state, to).await else { return false };
     let mut tried = 0;
     for (note, record) in notes {
@@ -419,8 +420,14 @@ pub(crate) async fn hand_over(state: &Arc<AppState>, to: &str, sealed: &[u8]) ->
         RECEIPTS.lock().unwrap().get_or_insert_with(Default::default).insert(note.device.clone(), tx);
         let agent = agent_of(&device);
         #[cfg(debug_assertions)]
-        log::info!("[direct mail] signalling {} ({}), {} bytes, on {}", note.device, grant_tag(&secret), frame.len(), open.cell.dna_hash());
-        let sent = ws.send_direct_signal(open.cell.dna_hash().clone(), vec![agent], frame.clone(), Some(CapSecret::from(secret))).await;
+        log::info!("[direct mail] signalling {} ({}), {} part(s), on {}", note.device, grant_tag(&secret), frames.len(), open.cell.dna_hash());
+        let mut sent = Ok(());
+        for frame in &frames {
+            sent = ws.send_direct_signal(open.cell.dna_hash().clone(), vec![agent.clone()], frame.clone(), Some(CapSecret::from(secret))).await;
+            if sent.is_err() {
+                break;
+            }
+        }
         let mut kept = false;
         if let Err(why) = &sent {
             log::info!("[direct mail] a device could not be signalled (the mailbox is used): {}", format!("{why:?}").chars().take(160).collect::<String>());
