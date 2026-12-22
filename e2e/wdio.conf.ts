@@ -4,7 +4,7 @@
 // `npm run e2e` wipes the scratch data folder and runs the specs.
 // Screenshots land in e2e/shots.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { request } from "node:https";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -246,5 +246,26 @@ export const config: WebdriverIO.Config = {
     // One picture of where it ended, pass or fail.
     const name = `${test.parent} - ${test.title}`.replace(/[^a-z0-9]+/gi, "_").slice(0, 80);
     await browser.saveScreenshot(resolve(SHOTS, `${passed ? "ok" : "FAIL"}_${name}.png`));
+    // A failure keeps each test Vault's own log beside the picture: a
+    // later spec starts the app again and the log begins anew.
+    if (!passed) {
+      for (const device of existsSync(PROFILE) ? readdirSync(PROFILE) : []) {
+        try {
+          copyFileSync(resolve(PROFILE, device, "stderr.log"), resolve(SHOTS, `FAIL_${name}_${device}_stderr.log`));
+        } catch {
+          // Not a device's folder, or it wrote nothing.
+        }
+        for (const app of ["com.flowsta.vault", "com.flowsta.vault.staging"]) {
+          const logs = resolve(PROFILE, device, "xdg", app, "logs");
+          for (const file of existsSync(logs) ? readdirSync(logs) : []) {
+            try {
+              copyFileSync(resolve(logs, file), resolve(SHOTS, `FAIL_${name}_${device}_${file.replace(/[^a-z0-9.]+/gi, "_")}`));
+            } catch {
+              // The picture is kept either way.
+            }
+          }
+        }
+      }
+    }
   },
 };

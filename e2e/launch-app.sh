@@ -22,4 +22,6 @@ export FLOWSTA_VAULT_AUTO_APPROVE=1
 # screen recorders can see. VAULT_E2E_NATIVE_WAYLAND=1 keeps the native one.
 if [ "${XDG_SESSION_TYPE:-}" = "wayland" ] && [ -z "${VAULT_E2E_NATIVE_WAYLAND:-}" ]; then export GDK_BACKEND=x11; fi
 APP="$(cd "$HERE/../src-tauri/target/debug" && pwd)/flowsta-vault"
-exec dbus-run-session -- "$APP" "$@"
+# What the app writes to its error output (a panic, an abort) is kept in the
+# profile as well as passed on: a failed test copies it beside its picture.
+exec dbus-run-session -- "$APP" "$@" 2> >(tee -a "$FLOWSTA_VAULT_DATA_DIR/stderr.log" >&2)
