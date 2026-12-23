@@ -6617,9 +6617,15 @@ async function runTimeLeg() {
       waitingB.number === 0,
     `${said.why} ${short(said.data)} ${short(waitingB?.timing)}`,
   );
+  // B is read again each round: A's own change may reach B after the
+  // reading above, and then two wait on both.
   const seenA = await until(async () => {
     const t = await teamOn(a);
-    return t?.timing?.length === waitingB?.timing?.length ? t : null;
+    const u = await teamOn(b);
+    return t?.timing?.length >= 1 &&
+      t.timing.length === u?.timing?.length
+      ? t
+      : null;
   }, 300);
   record(
     "A reads the same waiting, and nothing is in force on A either",
