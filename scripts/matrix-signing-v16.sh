@@ -38,5 +38,10 @@ stop_instance
 start_instance after
 VAULT_MATRIX_PORT=$P node scripts/bridge-matrix.mjs --phase=v16-after > "$LOGS/matrix-v16-after.log" 2>&1; rc2=$?
 grep -E '✓|✗|RESULT' "$LOGS/matrix-v16-after.log" | cut -c1-240
+# The instance stays open this long after its last write (STAY_OPEN_SECS,
+# default 120), so what it wrote reaches the nodes before it goes: a
+# writer that vanishes seconds after writing leaves records on the nodes
+# that wait for the rest of its chain for good.
+sleep "${STAY_OPEN_SECS:-120}"
 stop_instance
 exit $rc2

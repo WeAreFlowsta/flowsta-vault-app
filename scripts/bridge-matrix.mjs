@@ -11324,7 +11324,9 @@ async function runSoloLeg() {
   // Its days count from when B's Vault had seen it, by the nodes' time.
   const timed = await until(
     () => both((c) => typeof c?.shown?.from === "number"),
-    900,
+    // Each node writes what it holds once in ten minutes, and a start
+    // needs both: two rounds and a restart of one node fit in this.
+    1800,
     10000,
   );
   const off = Math.abs(
