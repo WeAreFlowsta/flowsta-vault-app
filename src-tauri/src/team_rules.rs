@@ -718,7 +718,7 @@ fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
             if !ends {
                 return Err("That rule cannot be changed for a time only.".into());
             }
-            let at = days_to(day).and_then(|days| (days + 1).checked_mul(teams::DAY_MS)).filter(|at| (teams::MIN_TERM_MOMENT..=teams::MAX_MOMENT).contains(at) && *at > crate::agreements::now_ms()).ok_or(SAY)?;
+            let at = days_to(day).and_then(|days| (days + 1).checked_mul(teams::DAY_MS)).filter(|at| (teams::MIN_TERM_MOMENT..=teams::MAX_MOMENT).contains(at)).ok_or(SAY)?;
             let then = match edit.rule.strip_prefix("needed.") {
                 Some(kind) => Then::Needed(before.all_needed().iter().find(|(have, _)| have == kind).map(|(_, needed)| *needed).ok_or(SAY)?),
                 None => Then::Objection(before.objection),
@@ -962,6 +962,15 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
     for edit in edits {
         edited(&mut rules, edit)?;
     }
+    // A day a rule holds until is a day still to come when the version
+    // is written: one already past would read as history and hold on.
+    let written_on = made_at.get(..10).and_then(days_to).ok_or("This version has no day it was written.")?;
+    for (rule, life) in &rules.life {
+        let new = life.ends.filter(|end| before.life_of(rule).and_then(|had| had.ends) != Some(*end));
+        if new.is_some_and(|end| end.at < (written_on + 1) * teams::DAY_MS) {
+            return Err("Say the last day it holds, a day that is still to come.".into());
+        }
+    }
     let mut written = rules.blocks(&block_text).into_iter();
     let mut document = current.clone();
     // Each of the three rule blocks is written again in its place; every
@@ -1102,6 +1111,9 @@ mod tests {
         let (kept, _) = next_version(&trial, &at, false, &me, &[timed("ends.needed.remove_member", json!("keep"), None)], "2027-04-01T09:00:00Z").unwrap();
         let kept = teams::rules(&kept).unwrap().0;
         assert_eq!((kept.needed(May::RemoveMember), kept.life_of("needed.remove_member")), (Some(Needed::All), None));
+        // A day already past when the version is written is refused; the day it is written is not.
+        assert_eq!(next_version(&current, &hash, false, &me, &[timed("needed.remove_member", json!("all"), Some("2027-03-01"))], "2027-03-02T09:00:00Z").unwrap_err(), "Say the last day it holds, a day that is still to come.");
+        assert!(next_version(&current, &hash, false, &me, &[timed("needed.remove_member", json!("all"), Some("2027-03-02"))], "2027-03-02T09:00:00Z").is_ok());
         let (plain, _) = next_version(&trial, &at, false, &me, &[timed("needed.remove_member", json!(1), None)], "2027-04-01T09:00:00Z").unwrap();
         assert!(teams::rules(&plain).unwrap().0.life_of("needed.remove_member").is_none());
         // Whether a change is shown first can be for a time too.

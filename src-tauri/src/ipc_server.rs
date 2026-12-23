@@ -6046,6 +6046,7 @@ async fn dev_devices_handler(
                 // Vault directly, and left in Flowsta's mailbox.
                 "mail_direct": crate::direct_delivery::counts().0,
                 "mail_mailbox": crate::direct_delivery::counts().1,
+                "mail_in_parts": crate::direct_delivery::in_parts(),
                 "mail_listening": crate::direct_delivery::listening(&app),
                 "conductor": app.conductor_status.lock().unwrap().clone(),
                 "earlier_web_key": app.linked_web_agent_key.lock().unwrap().clone(),

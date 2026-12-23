@@ -79,6 +79,13 @@ static GIVEN: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
 /// the Vault started (read by the tests' status route).
 static COUNTS: Mutex<(u64, u64)> = Mutex::new((0, 0));
 
+/// How many of the mails handed over went in more than one part.
+static IN_PARTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn in_parts() -> u64 {
+    IN_PARTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn counts() -> (u64, u64) {
     *COUNTS.lock().unwrap()
 }
@@ -445,6 +452,9 @@ pub(crate) async fn hand_over(state: &Arc<AppState>, to: &str, sealed: &[u8]) ->
             waiting.remove(&note.device);
         }
         if kept {
+            if frames.len() > 1 {
+                IN_PARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             return true;
         }
         log::info!("[direct mail] a device did not answer in {} s (the mailbox is used)", RECEIPT_WAIT.as_secs());

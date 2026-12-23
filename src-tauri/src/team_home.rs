@@ -6381,11 +6381,33 @@ mod tests {
         assert!(!stage_came(&read, &read.applied[0].entry.proposal.by, Some(0)));
     }
 
+    #[test]
+    fn a_club_gives_the_page_its_committees_day_and_where_another_look_stands() {
+        let (_, _, club) = founded_from(template_draft("Riverside Club", &did(1), "club").unwrap(), &[]);
+        // The committee's year: one role, until the end of a day still to come.
+        let held = held_until(&club.rules);
+        assert_eq!(held.iter().map(|held| held.role.as_str()).collect::<Vec<_>>(), ["committee"]);
+        assert!(held[0].until % teams::DAY_MS == 0 && held[0].until > crate::agreements::now_ms() + 364 * teams::DAY_MS);
+        // No rule holds until a day, and nobody has asked for another look: one person, it takes one.
+        assert!(ends_out(&club.rules).is_empty());
+        let look = look_out(&club, &did(1)).expect("a club takes asks for another look");
+        assert_eq!((look.asked.len(), look.needed, look.of, look.marked, look.i_may_ask, look.i_may_answer), (0, 1, 1, false, true, true));
+        // Someone who is not in the club may neither ask nor answer.
+        assert!(look_out(&club, &did(9)).is_some_and(|look| !look.i_may_ask && !look.i_may_answer));
+        // A team started simple says nothing of either.
+        let (_, _, simple) = founded_from(template_draft("Garden", &did(1), "simple").unwrap(), &[]);
+        assert!(held_until(&simple.rules).is_empty() && ends_out(&simple.rules).is_empty() && look_out(&simple, &did(1)).is_none());
+    }
+
     /// A team started from these answers by seed 1, with the seeds in
     /// `others`, everyone having signed.
     fn started(setup: &Setup, others: &[u8]) -> (Value, Vec<Value>, teams::State) {
         let people: Vec<String> = others.iter().map(|seed| did(*seed)).collect();
-        let draft = new_team_draft("Acme", &did(1), &people, setup).unwrap();
+        founded_from(new_team_draft("Acme", &did(1), &people, setup).unwrap(), others)
+    }
+
+    /// The team a draft founds, made by seed 1 and signed by everyone.
+    fn founded_from(draft: Value, others: &[u8]) -> (Value, Vec<Value>, teams::State) {
         let (document, agreement) = crate::agreements::final_document(&draft, &did(1), T0).expect("it can be sent");
         let record = |seed: u8, act: flowsta_agreements::Act| {
             use ed25519_dalek::Signer;

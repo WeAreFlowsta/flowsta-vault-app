@@ -213,6 +213,18 @@ pub(crate) enum Frame {
     Receipt(Vec<u8>),
 }
 
+/// How large a part of a mail of this size is. A test run sends every
+/// mail in several parts (`VAULT_TEST_MAIL_PARTS`, 2 or 3), so the path
+/// a large mail takes is walked by small ones.
+fn part_bytes(whole: usize) -> usize {
+    #[cfg(debug_assertions)]
+    if let Some(parts) = std::env::var("VAULT_TEST_MAIL_PARTS").ok().and_then(|parts| parts.parse::<usize>().ok()).filter(|parts| (2..=MAX_PARTS).contains(parts)) {
+        return whole.div_ceil(parts).clamp(1, PART_BYTES);
+    }
+    let _ = whole;
+    PART_BYTES
+}
+
 /// The signals a sealed mail is sent as; `None` when it is too large to
 /// be handed over directly, or empty.
 pub(crate) fn frames_of(sealed: &[u8]) -> Option<Vec<Vec<u8>>> {
@@ -220,7 +232,7 @@ pub(crate) fn frames_of(sealed: &[u8]) -> Option<Vec<Vec<u8>>> {
         return None;
     }
     let whole = mail_hash(sealed);
-    let parts: Vec<&[u8]> = sealed.chunks(PART_BYTES).collect();
+    let parts: Vec<&[u8]> = sealed.chunks(part_bytes(sealed.len())).collect();
     let count = parts.len() as u8;
     Some(parts.iter().enumerate().map(|(index, part)| {
         let mut frame = Vec::with_capacity(FRAME.len() + 35 + part.len());

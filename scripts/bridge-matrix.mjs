@@ -6172,7 +6172,7 @@ async function runMailboxLeg() {
     (await vaultFetch(port, "/dev/devices", { method: "POST", body: { op: "status" } })).data || {};
   const counts = async (port) => {
     const s = await status(port);
-    return { direct: s.mail_direct, mailbox: s.mail_mailbox, listening: s.mail_listening };
+    return { direct: s.mail_direct, mailbox: s.mail_mailbox, listening: s.mail_listening, inParts: s.mail_in_parts };
   };
   const send = async (port, other, title) => {
     const draft = await ag(port, {
@@ -6257,6 +6257,15 @@ async function runMailboxLeg() {
     back.ok && afterB.direct > before.b.direct && afterB.mailbox === before.b.mailbox,
     `${back.secs} s ${short({ before: before.b, after: afterB })}`,
   );
+
+  // A run that sends every mail in parts: both directions went that way.
+  if (process.env.VAULT_TEST_MAIL_PARTS)
+    record(
+      "each mail handed over went in more than one part, and was put together by the other Vault",
+      afterA.inParts > 0 && afterB.inParts > 0,
+      short({ a: afterA.inParts, b: afterB.inParts }),
+    );
+  else record("a mail of ordinary size goes in one part", afterA.inParts === 0 && afterB.inParts === 0, short({ a: afterA.inParts, b: afterB.inParts }));
 
   // 3. The mailbox is back: nothing waits there twice, and nothing was lost.
   fs.rmSync(offFile, { force: true });
