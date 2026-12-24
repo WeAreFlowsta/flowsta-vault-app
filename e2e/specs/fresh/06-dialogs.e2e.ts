@@ -7,6 +7,8 @@
 //   3. A remembered desktop app signs silently only with its link key.
 //   4. The same sign-in sent twice at once (a page that started twice): one
 //      dialog, one answer, both requests get it (Windows, 2026-10-16).
+//      A sign-in that asks anything else gets a dialog of its own: an
+//      answer goes only to requests the dialog showed.
 //   5. A website's and a desktop app's connect dialogs; a signature asked
 //      for straight after connecting shows its own dialog.
 //   6. Publishing a release: the dialog lists every file, the Holochain
@@ -93,6 +95,26 @@ describe("approval dialogs", () => {
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
     expect(typeof a.data?.signature).toBe("string");
+    expect(typeof b.data?.signature).toBe("string");
+    await browser.pause(1_000);
+    expect(await shown("auth-dialog")).toBe(false);
+  });
+
+  it("a sign-in that asks something else gets a dialog of its own, never the open one's answer", async function () {
+    this.timeout(180_000);
+    const origin = "https://dialog-other.example";
+    const first = signIn(origin);
+    await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "the first sign-in showed no dialog" });
+    // The same site, another question: the open dialog is answered no and
+    // this request is shown by itself.
+    const other = signIn(origin, { reason: "Another question" });
+    const a = await first;
+    console.log(`e2e: another question while a dialog is open -> the first ${a.status} ${a.data?.error}`);
+    expect(a.status).toBe(403);
+    await browser.waitUntil(async () => (await (await byId("auth-dialog")).getText().catch(() => "")).includes("Another question"), { timeout: 15_000, timeoutMsg: "the dialog never showed the second question" });
+    await click("auth-allow");
+    const b = await other;
+    expect(b.status).toBe(200);
     expect(typeof b.data?.signature).toBe("string");
     await browser.pause(1_000);
     expect(await shown("auth-dialog")).toBe(false);
