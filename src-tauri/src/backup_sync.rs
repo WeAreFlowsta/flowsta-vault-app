@@ -869,10 +869,23 @@ pub async fn round(state: &Arc<crate::commands::AppState>, fetch_all: bool) -> R
 /// runs and the line it listens on.
 type Other = (String, holochain_types::prelude::AgentPubKey, String);
 
-/// Copies a device said it does not hold, and when it said so: it is not
-/// asked for them again for a while (it may come to hold them later).
-static NOT_HELD_BY: std::sync::Mutex<Option<std::collections::HashMap<(String, String), std::time::Instant>>> = std::sync::Mutex::new(None);
+/// Copies a device said it does not hold: when it last said so and how many
+/// times in a row. It is not asked for them again for a while (it may come
+/// to hold them later). The while starts short and doubles: a device also
+/// says "none" to an asker it does not know yet as one of the identity's
+/// (backup_lane, as it would to a stranger), and learns of a new device
+/// within a round or two. 12-24: a new device asked a holder 20 s before
+/// its record reached it, took that "none" as said of each copy and left
+/// the holder alone for half an hour, the maker of the backups off.
+static NOT_HELD_BY: std::sync::Mutex<Option<std::collections::HashMap<(String, String), (std::time::Instant, u32)>>> = std::sync::Mutex::new(None);
 const ASK_A_HOLDER_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const ASK_A_HOLDER_AGAIN_FIRST: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+
+/// How long a holder is left alone for a copy after saying "none" `times`
+/// in a row: two minutes, doubling, half an hour at most.
+fn holder_left_alone_for(times: u32) -> std::time::Duration {
+    ASK_A_HOLDER_AGAIN_FIRST.saturating_mul(1u32 << times.saturating_sub(1).min(8)).min(ASK_A_HOLDER_AGAIN_AFTER)
+}
 
 fn said_not_held(install_id: &str, sha256: &str) -> bool {
     NOT_HELD_BY
@@ -880,8 +893,15 @@ fn said_not_held(install_id: &str, sha256: &str) -> bool {
         .unwrap()
         .as_ref()
         .and_then(|m| m.get(&(install_id.to_string(), sha256.to_string())))
-        .map(|at| at.elapsed() < ASK_A_HOLDER_AGAIN_AFTER)
+        .map(|(at, times)| at.elapsed() < holder_left_alone_for(*times))
         .unwrap_or(false)
+}
+
+/// A holder said "none" for a copy, once more.
+fn note_not_held(install_id: &str, sha256: &str) {
+    let mut said = NOT_HELD_BY.lock().unwrap();
+    let entry = said.get_or_insert_with(Default::default).entry((install_id.to_string(), sha256.to_string())).or_insert((std::time::Instant::now(), 0));
+    *entry = (std::time::Instant::now(), entry.1.saturating_add(1));
 }
 
 /// The devices to ask for a copy its maker cannot give now: every other
@@ -1007,7 +1027,7 @@ async fn copy_from_others(
                                 break;
                             }
                             Err(e) if e == crate::backup_lane::NO_LONGER_HELD => {
-                                NOT_HELD_BY.lock().unwrap().get_or_insert_with(Default::default).insert((holder.clone(), slot.sha256.clone()), std::time::Instant::now());
+                                note_not_held(&holder, &slot.sha256);
                             }
                             Err(e) => {
                                 log::info!("[backups] {}/{} not fetched from {}… this time: {}", client_id, slot.label, holder.chars().take(8).collect::<String>(), e);
@@ -1096,6 +1116,36 @@ mod tests {
         assert!(!super::ask_again_this_round(&unanswered, "aa"));
         // Another device is still asked.
         assert!(super::ask_again_this_round(&unanswered, "bb"));
+    }
+
+    /// A holder's first "none" keeps it from being asked for two minutes,
+    /// each further one for twice as long, half an hour at most: a holder
+    /// that did not know a new device yet is asked again soon.
+    #[test]
+    fn a_holder_that_said_none_is_asked_again_soon_at_first() {
+        let mins = |n: u64| std::time::Duration::from_secs(n * 60);
+        assert_eq!((1..=7).map(super::holder_left_alone_for).collect::<Vec<_>>(), vec![mins(2), mins(4), mins(8), mins(16), mins(30), mins(30), mins(30)]);
+        assert_eq!(super::holder_left_alone_for(0), mins(2));
+        assert_eq!(super::holder_left_alone_for(u32::MAX), mins(30));
+
+        let (holder, copy) = ("a-holder-in-this-test", "f".repeat(64));
+        assert!(!super::said_not_held(holder, &copy));
+        super::note_not_held(holder, &copy);
+        assert!(super::said_not_held(holder, &copy), "just said: not asked again at once");
+        // Said three minutes ago, once: asked again. Said three minutes
+        // ago for the second time in a row: not yet.
+        let ago = std::time::Instant::now().checked_sub(mins(3)).unwrap();
+        let set = |times: u32| super::NOT_HELD_BY.lock().unwrap().as_mut().unwrap().insert((holder.to_string(), copy.clone()), (ago, times));
+        set(1);
+        assert!(!super::said_not_held(holder, &copy));
+        set(2);
+        assert!(super::said_not_held(holder, &copy));
+        // The next "none" counts on from there.
+        super::note_not_held(holder, &copy);
+        assert_eq!(super::NOT_HELD_BY.lock().unwrap().as_ref().unwrap().get(&(holder.to_string(), copy.clone())).map(|e| e.1), Some(3));
+        // Another copy, or another holder, is not touched.
+        assert!(!super::said_not_held(holder, &"e".repeat(64)));
+        assert!(!super::said_not_held("another-holder", &copy));
     }
 
     #[test]
