@@ -5,6 +5,23 @@ All notable changes to Flowsta Vault are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-25
+
+A security fix. The Vault updates itself; nothing else changes.
+
+### Security
+
+- **A sign-in dialog answers only the request it shows.** In 1.8.0 and
+  earlier, while a sign-in dialog was open, a second request from the same
+  site for the same app could take that dialog's answer even when it asked
+  for more. If you clicked Allow, the second request could receive your
+  verified email address although the dialog had not mentioned it. A
+  request now shares an open dialog's answer only when it asks exactly
+  what the dialog shows; anything else gets a dialog of its own. Nothing
+  else was exposed: no keys, no recovery phrase, no other data. Activity
+  shows every sign-in and whether your email was shared. Thanks to the
+  researcher who reported it.
+
 ## [1.8.0] - 2026-11-21
 
 **On 1.7.0 or earlier? Install this version yourself, once.** Download the
