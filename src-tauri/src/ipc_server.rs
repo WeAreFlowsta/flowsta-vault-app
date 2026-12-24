@@ -258,6 +258,117 @@ fn extract_origin(headers: &HeaderMap) -> Option<String> {
         .then(|| BROWSER_WITHOUT_ORIGIN.to_string())
 }
 
+/// The key under which a sign-in joins one already waiting: everything the
+/// dialog shows the person. Two requests share an answer only when every
+/// part is the same; the request's own id and its challenge are not shown
+/// and are left out.
+fn sign_in_join_key(info: &AuthRequestInfo) -> String {
+    serde_json::json!([
+        info.origin,
+        info.client_id,
+        info.app_name,
+        info.reason,
+        info.scopes,
+        info.share_email,
+        info.email_unverified,
+    ])
+    .to_string()
+}
+
+#[cfg(test)]
+mod sign_in_join_tests {
+    use super::*;
+    use crate::requests::{NewRequest, RequestQueue};
+
+    fn info() -> AuthRequestInfo {
+        AuthRequestInfo {
+            id: String::new(),
+            app_name: "An App".into(),
+            origin: Some("https://app.example".into()),
+            reason: Some("Sign in".into()),
+            client_id: Some("fsk_0000".into()),
+            scopes: vec![],
+            share_email: None,
+            email_unverified: false,
+        }
+    }
+
+    fn new(i: &AuthRequestInfo) -> NewRequest {
+        NewRequest {
+            kind: RequestKind::SignIn,
+            who: i.app_name.clone(),
+            origin: i.origin.clone(),
+            summary: serde_json::to_value(i).unwrap(),
+            join_key: Some(sign_in_join_key(i)),
+            keep: false,
+            keep_ms: 0,
+        }
+    }
+
+    /// The same sign-in sent twice shares a key, whatever its id.
+    #[test]
+    fn the_same_question_has_the_same_key() {
+        let mut again = info();
+        again.id = "another".into();
+        assert_eq!(sign_in_join_key(&info()), sign_in_join_key(&again));
+    }
+
+    /// Anything the dialog shows makes it another question.
+    #[test]
+    fn anything_shown_differently_is_another_key() {
+        let base = sign_in_join_key(&info());
+        let changes: [fn(&mut AuthRequestInfo); 8] = [
+            |i| i.scopes = vec!["email".into()],
+            |i| i.share_email = Some("person@example.invalid".into()),
+            |i| i.email_unverified = true,
+            |i| i.reason = Some("Something else".into()),
+            |i| i.reason = None,
+            |i| i.origin = Some("https://elsewhere.example".into()),
+            |i| i.client_id = None,
+            |i| i.app_name = "Another".into(),
+        ];
+        for change in changes {
+            let mut other = info();
+            change(&mut other);
+            assert_ne!(base, sign_in_join_key(&other));
+        }
+        // Parts cannot run into each other.
+        let mut a = info();
+        a.app_name = "A".into();
+        a.reason = Some("B\nC".into());
+        let mut b = info();
+        b.app_name = "A\nB".into();
+        b.reason = Some("C".into());
+        assert_ne!(sign_in_join_key(&a), sign_in_join_key(&b));
+    }
+
+    /// On the queue: the same sign-in joins; the same app asking for the
+    /// email address while that dialog waits gets a request of its own,
+    /// and Allow on the first does not answer it.
+    #[test]
+    fn a_sign_in_asking_for_more_never_takes_the_open_dialogs_answer() {
+        let q = RequestQueue::new();
+        let first = q.push(new(&info()), 1_000);
+        let again = q.push(new(&info()), 1_001);
+        assert!(again.joined && again.id == first.id);
+
+        let mut with_email = info();
+        with_email.scopes = vec!["email".into()];
+        with_email.share_email = Some("person@example.invalid".into());
+        let mut more = q.push(new(&with_email), 1_002);
+        assert!(!more.joined && more.id != first.id);
+        assert_eq!(q.head(1_003).unwrap().id, first.id, "the dialog on screen is still the first");
+
+        q.answer(&first.id, true, 1_004).unwrap();
+        let (mut a, mut b) = (first.answer, again.answer);
+        assert_eq!((a.try_recv(), b.try_recv()), (Ok(true), Ok(true)));
+        assert!(more.answer.try_recv().is_err(), "the request for the address is still unanswered");
+        let head = q.head(1_005).unwrap();
+        assert_eq!(head.id, more.id);
+        assert_eq!(head.summary["share_email"], "person@example.invalid", "its own dialog shows the address");
+    }
+}
+
 /// Puts a request in front of the person: on the queue (requests.rs), and
 /// on screen if it is the oldest of its kind. One behind another of its kind
 /// is shown when that one is answered or its asker stops waiting.
@@ -1301,11 +1412,12 @@ async fn authenticate_inner(
             share_email: share_email.clone(),
             email_unverified,
         };
-        // A sign-in already waiting for the same app from the same origin is
-        // the same question (a page that sent its sign-in twice): this
-        // request takes that answer. A sign-in for anything else waits its
-        // turn behind the one on screen; it used to answer that one "no" and
-        // take its place.
+        // A sign-in already waiting that asks exactly what this one asks
+        // (a page that sent its sign-in twice) is the same question: this
+        // request takes that answer. A sign-in for anything else, the same
+        // app asking for more included, waits its turn behind the one on
+        // screen and is shown by itself; it never takes an answer given to
+        // a dialog that did not show it.
         let prior = raise_window(&state.app_handle);
         let pushed = ask_person(
             &state,
@@ -1313,12 +1425,7 @@ async fn authenticate_inner(
             &req.app_name,
             &origin,
             serde_json::to_value(&info).unwrap_or(serde_json::json!({})),
-            Some(format!(
-                "{}\n{}\n{}",
-                origin.as_deref().unwrap_or(""),
-                req.client_id.as_deref().unwrap_or(""),
-                req.app_name
-            )),
+            Some(sign_in_join_key(&info)),
         );
         if pushed.joined {
             log::info!("[auth] the same sign-in again from {:?} - waiting on the dialog already open", origin);
