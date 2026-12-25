@@ -35,7 +35,13 @@ fn relay_http() -> reqwest::Client {
 /// A claimed relay session held between claim and approve/deny.
 #[derive(Debug, Clone, Serialize)]
 pub struct RelayClaim {
+    /// Names this claim to the window. The answer carries it back, so an
+    /// Approve goes only to the claim its dialog showed.
+    pub id: String,
+    /// Stays on this side: the window shows the claim and never needs these.
+    #[serde(skip_serializing)]
     pub claim_token: String,
+    #[serde(skip_serializing)]
     pub challenge: String,
     pub app_name: String,
     pub ua_family: Option<String>,
@@ -116,6 +122,7 @@ pub async fn relay_claim_core(api_url: &str, user_code: &str) -> Result<RelayCla
         return Err(api_err(status, body.error, body.message, "relay_claim_failed"));
     }
     Ok(RelayClaim {
+        id: String::new(),
         claim_token: body.claim_token.ok_or("Claim response missing claim_token")?,
         challenge: body.challenge.ok_or("Claim response missing challenge")?,
         app_name: body.app_name.unwrap_or_else(|| "Flowsta".to_string()),
@@ -195,12 +202,13 @@ pub async fn relay_claim(
     user_code: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<RelayClaim, String> {
-    {
+    let unlocked_as = {
         let config = state.vault_config.lock().unwrap();
-        if config.is_none() {
-            return Err("vault_locked".into());
+        match config.as_ref() {
+            Some(cfg) => cfg.agent_pub_key_raw_b64.clone(),
+            None => return Err("vault_locked".into()),
         }
-    }
+    };
     let mut claim = relay_claim_core(&api_url, &user_code).await.map_err(|e| {
         log::warn!("[relay] claim failed: {e}");
         e
@@ -219,24 +227,49 @@ pub async fn relay_claim(
             }
         }
     }
+    claim.id = new_claim_id();
     {
+        // The Vault may have been locked, or unlocked as someone else, while
+        // the code was being claimed: a claim is kept only for the identity
+        // that was unlocked when it was asked for. The config stays locked
+        // while the claim is stored, so a lock cannot fall between the two.
+        let config = state.vault_config.lock().unwrap();
+        if config.as_ref().map(|cfg| &cfg.agent_pub_key_raw_b64) != Some(&unlocked_as) {
+            return Err("vault_locked".into());
+        }
         let mut pending = state.pending_relay_claim.lock().unwrap();
         *pending = Some(claim.clone());
     }
     Ok(claim)
 }
 
-/// Approve the pending claim. Signs the RUST-HELD challenge - the frontend
-/// never passes it back.
+fn new_claim_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("relay-{}-{n}", crate::devices::now_ms())
+}
+
+/// The waiting claim, taken only when it is the one named. A dialog answers
+/// the claim it showed: when another code was claimed in the meantime, the
+/// answer finds nothing and the newer claim keeps waiting for its own.
+fn take_claim(slot: &std::sync::Mutex<Option<RelayClaim>>, id: &str) -> Option<RelayClaim> {
+    let mut pending = slot.lock().unwrap();
+    if pending.as_ref().is_some_and(|c| !c.id.is_empty() && c.id == id) {
+        pending.take()
+    } else {
+        None
+    }
+}
+
+/// Approve the claim the dialog showed (`id`). Signs the RUST-HELD challenge:
+/// the frontend never holds it.
 #[tauri::command]
 pub async fn relay_approve(
     api_url: String,
+    id: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let claim = {
-        let mut pending = state.pending_relay_claim.lock().unwrap();
-        pending.take().ok_or("no_pending_relay_claim")?
-    };
+    let claim = take_claim(&state.pending_relay_claim, &id).ok_or("no_pending_relay_claim")?;
     let (seed_vec, agent_b64) = {
         let config = state.vault_config.lock().unwrap();
         let cfg = config.as_ref().ok_or("vault_locked")?;
@@ -276,11 +309,8 @@ pub async fn relay_approve(
 
 /// Deny the pending claim (user clicked Deny, or the approval screen timed out).
 #[tauri::command]
-pub async fn relay_deny(api_url: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let claim = {
-        let mut pending = state.pending_relay_claim.lock().unwrap();
-        pending.take()
-    };
+pub async fn relay_deny(api_url: String, id: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let claim = take_claim(&state.pending_relay_claim, &id);
     if let Some(claim) = claim {
         relay_deny_core(&api_url, &claim.claim_token).await?;
     }
@@ -435,6 +465,38 @@ mod tests {
         assert_eq!(parse_claim_nonce("flowsta://claim/v2?nonce=0123456789abcdef"), None);
         assert_eq!(parse_claim_nonce("flowsta://relay/v1?nonce=0123456789abcdef"), None);
         assert_eq!(parse_relay_code("flowsta://claim/v1?nonce=0123456789abcdef"), None, "a claim is not a relay code");
+    }
+
+    #[test]
+    fn an_answer_takes_only_the_claim_its_dialog_showed() {
+        let claim = |id: &str| RelayClaim {
+            id: id.to_string(),
+            claim_token: "t".into(),
+            challenge: "c".into(),
+            app_name: "App".into(),
+            ua_family: None,
+            ip_prefix: None,
+            expires_in: 60,
+            app_client_id: None,
+            app_scopes: vec![],
+            share_email: None,
+            email_unverified: false,
+        };
+        let slot = std::sync::Mutex::new(Some(claim("relay-1-1")));
+        // Another code was claimed while the first dialog was up.
+        *slot.lock().unwrap() = Some(claim("relay-1-2"));
+        assert!(take_claim(&slot, "relay-1-1").is_none(), "an answer to the first claim must not take the second");
+        assert_eq!(slot.lock().unwrap().as_ref().map(|c| c.id.clone()).as_deref(), Some("relay-1-2"), "the second keeps waiting");
+        assert!(take_claim(&slot, "").is_none());
+        assert_eq!(take_claim(&slot, "relay-1-2").map(|c| c.id).as_deref(), Some("relay-1-2"));
+        assert!(take_claim(&slot, "relay-1-2").is_none(), "answered once");
+        // A claim with no name is never taken by an empty answer.
+        *slot.lock().unwrap() = Some(claim(""));
+        assert!(take_claim(&slot, "").is_none());
+        // What the window is sent names the claim and leaves the secrets out.
+        let sent = serde_json::to_value(claim("relay-1-3")).unwrap();
+        assert_eq!(sent["id"], "relay-1-3");
+        assert!(sent.get("claim_token").is_none() && sent.get("challenge").is_none(), "{sent}");
     }
 
     #[test]

@@ -560,6 +560,7 @@ export default component$(() => {
   // The approval screen is ALWAYS shown (no remember option): cross-device
   // approval is the phishing surface, the screen is the defense.
   const pendingRelayClaim = useSignal<{
+    id: string;
     app_name: string;
     ua_family: string | null;
     ip_prefix: string | null;
@@ -623,6 +624,7 @@ export default component$(() => {
     relayError.value = null;
     try {
       const claim = await invoke<{
+        id: string;
         app_name: string;
         ua_family: string | null;
         ip_prefix: string | null;
@@ -632,6 +634,9 @@ export default component$(() => {
         share_email: string | null;
         email_unverified: boolean;
       }>("relay_claim", { apiUrl: __API_URL__, userCode: rawCode });
+      // Locked while the code was being claimed: nothing is shown, and the
+      // Vault holds nothing for it either.
+      if (screen.value !== "dashboard") return;
       relayFromLink.value = fromLink;
       pendingRelayClaim.value = claim;
       relayCodeModal.value = false;
@@ -1717,7 +1722,7 @@ export default component$(() => {
         pendingReleaseSign,
       ]
         .map((d) => (d.value as { id?: string } | null)?.id ?? "")
-        .concat(activeRequest.value ?? ""),
+        .concat(activeRequest.value ?? "", pendingRelayClaim.value?.id ?? ""),
     );
     if (typeof performance === "undefined") return;
     const before = dialogIdsBefore.value;
@@ -1749,7 +1754,7 @@ export default component$(() => {
       pendingReleaseSign,
     ]
       .map((d) => (d.value as { id?: string } | null)?.id ?? "")
-      .concat(activeRequest.value ?? "");
+      .concat(activeRequest.value ?? "", pendingRelayClaim.value?.id ?? "");
     const drawn = dialogIdsBefore.value;
     if (held.some((id, i) => id !== (drawn[i] ?? ""))) return true;
     return performance.now() - dialogChangedAt.value < 700;
@@ -1933,6 +1938,11 @@ export default component$(() => {
   // Claim a relay code (typed or deep-linked) and open the approval screen.
 
   const handleRelayResponse = $(async (approved: boolean) => {
+    // The claim this dialog showed: the answer goes to it and no other.
+    const id = pendingRelayClaim.value?.id;
+    if (!id) return;
+    if (await yesTooSoon(approved)) return;
+    if (pendingRelayClaim.value?.id !== id) return;
     const wasApproving = approved;
     pendingRelayClaim.value = null;
     // Back to the browser that asked (when a flowsta:// link raised the Vault).
@@ -1944,15 +1954,15 @@ export default component$(() => {
     );
     try {
       if (approved) {
-        await invoke("relay_approve", { apiUrl: __API_URL__ });
+        await invoke("relay_approve", { apiUrl: __API_URL__, id });
         relayApprovedFlash.value = true;
         setTimeout(() => (relayApprovedFlash.value = false), 5000);
       } else {
-        await invoke("relay_deny", { apiUrl: __API_URL__ });
+        await invoke("relay_deny", { apiUrl: __API_URL__, id });
       }
     } catch (e) {
       console.error("Relay response failed:", e);
-      if (wasApproving) {
+      if (wasApproving && !pendingRelayClaim.value) {
         relayError.value =
           "Approval failed - the request may have expired. Get a fresh code on your other device.";
         relayCodeModal.value = true;

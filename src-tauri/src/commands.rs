@@ -1652,10 +1652,6 @@ fn lock_secrets(state: &Arc<AppState>, conductor_stays: bool) {
     // returns immediately instead of hanging (and can never be approved
     // against a now-locked vault). The calling app sees a clean denial.
     state.requests.decline_unkept(crate::devices::now_ms());
-    // A sign-in on another device that was claimed and not yet answered is
-    // dropped too: it was claimed as this identity, and whoever unlocks next
-    // may be another. It runs out by itself on the server.
-    *state.pending_relay_claim.lock().unwrap() = None;
 
     // Remembered sites deliberately survive a lock (and a restart): the user
     // chose "remember", and unlocking again is what proves it is still them.
@@ -1675,6 +1671,12 @@ fn lock_secrets(state: &Arc<AppState>, conductor_stays: bool) {
     *state.linked_web_agent_key.lock().unwrap() = None;
 
     *state.vault_config.lock().unwrap() = None;
+    // A sign-in on another device that was claimed and not yet answered is
+    // dropped too: it was claimed as this identity, and whoever unlocks next
+    // may be another. It runs out by itself on the server. After the line
+    // above, not before: a claim still on its way in is stored only while
+    // the identity it was asked under is unlocked (`relay_claim`).
+    *state.pending_relay_claim.lock().unwrap() = None;
     *state.grant_token_cache.lock().unwrap() = None;
 }
 
@@ -3224,6 +3226,8 @@ fn shutdown_for_erase(state: &Arc<AppState>) {
     // restored from its phrase in one session).
     *state.kept_conductor.lock().unwrap() = None;
     *state.vault_config.lock().unwrap() = None;
+    // A sign-in claimed as the identity being erased goes with it.
+    *state.pending_relay_claim.lock().unwrap() = None;
     *state.unlock_passphrase.lock().unwrap() = None;
     // A start still coming up (an unlock a moment ago) stops too, and is
     // waited for: it writes into the folders removed next.
@@ -5044,20 +5048,19 @@ pub fn get_requests(state: State<'_, Arc<AppState>>) -> Vec<crate::requests::Req
     state.requests.waiting(crate::devices::now_ms())
 }
 
-/// The person's answer to any request, by id. A sign-in answered here is not
-/// remembered; its dialog's own answer (`respond_auth_request`) carries that
-/// choice.
+/// The person's no to any waiting request, by id. A yes is given only in the
+/// request's own dialog, which shows what is asked: a list that names a
+/// request in one line is no place to agree to it.
 #[tauri::command]
 pub fn answer_request(id: String, approved: bool, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    if approved {
+        return Err("Answer this in the request's own window.".to_string());
+    }
     let kind = state
         .requests
         .status(&id, crate::devices::now_ms())
         .map(|v| v.kind)
         .ok_or_else(|| "This request is no longer waiting".to_string())?;
-    // A yes to this kind is a value typed in its own dialog, nothing less.
-    if approved && kind == crate::requests::RequestKind::SecretSet {
-        return Err("Supply the value in the request's own window.".to_string());
-    }
     answer_shown(&app, &state, kind, Some(id), approved)
         .map(|_| ())
         .ok_or_else(|| "This request is no longer waiting".to_string())
