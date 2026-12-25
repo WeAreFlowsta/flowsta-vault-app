@@ -102,10 +102,10 @@ export const PORT_A = 27777;
 export const PORT_B = 27778;
 const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-export async function vault(port: number, path: string, body?: unknown) {
+export async function vault(port: number, path: string, body?: unknown, more: Record<string, string> = {}) {
   const resp = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: body === undefined ? "GET" : "POST",
-    headers: { "content-type": "application/json", origin: ORIGIN },
+    headers: { "content-type": "application/json", origin: ORIGIN, ...more },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: resp.status, data: (await resp.json().catch(() => null)) as any };
@@ -114,9 +114,12 @@ export const devOp = async (port: number, body: Record<string, unknown>) => (awa
 
 export const randomHash = () => randomBytes(32).toString("hex");
 
-/** Sign a file the way a Flowsta page asks for it; returns the finished job. */
-export async function signOn(port: number, fileHash: string) {
-  const sub = await vault(port, "/sign-document", { file_hash: fileHash, label: "ui-test.txt", app_name: "UI tests", comment: "automated UI run", thumbnail: TINY_PNG, commit: true, job: true });
+/** Sign a file the way a Flowsta page asks for it; returns the finished job.
+ *  `dialog` asks the test build for its real approval dialog, which the
+ *  test then answers in the window; without it the request is approved
+ *  with no dialog. */
+export async function signOn(port: number, fileHash: string, dialog = false) {
+  const sub = await vault(port, "/sign-document", { file_hash: fileHash, label: "ui-test.txt", app_name: "UI tests", comment: "automated UI run", thumbnail: TINY_PNG, commit: true, job: true }, dialog ? { "x-flowsta-test-dialog": "1" } : {});
   if (sub.status !== 200 || !sub.data?.job_id) return { stage: "failed", error: `${sub.status} ${JSON.stringify(sub.data)}` };
   const deadline = Date.now() + 300_000;
   let last: any = {};

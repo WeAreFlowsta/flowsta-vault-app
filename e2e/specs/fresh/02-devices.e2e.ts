@@ -72,7 +72,7 @@ describe("a second device", () => {
   const hashThere = randomHash();
   it("a file signed on either device is counted and listed here, and nothing else is", async () => {
     // Signing here raises the real approval dialog in this window: approve it there.
-    const signing = signOn(PORT_A, hashHere);
+    const signing = signOn(PORT_A, hashHere, true);
     const approve = await byId("sign-approve");
     await approve.waitForDisplayed({ timeout: 60_000 });
     await shot("d-sign-dialog");

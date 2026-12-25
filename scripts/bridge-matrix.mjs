@@ -12017,7 +12017,7 @@ async function runBlocksLeg() {
     record(
       "B says the report is sent, naming the file: A's Vault shows it done with the file's name",
       doneB.ok && doneAtA.ok && doneAtA.got?.handed?.name === "report.txt",
-      `${doneB.why} ${doneAtA.secs} s ${short(doneAtA.got?.handed)}`,
+      `B's call ${doneB.ok ? "ok" : "refused"} ${doneB.why} ${doneAtA.secs} s ${short(doneAtA.got?.handed)}`,
     );
     const same = await ag(a, {
       do: "promise-check-file",
@@ -13470,15 +13470,18 @@ async function movedOffLeg(phase) {
       let [stopped, fewest, looks] = [0, 1, 0];
       const t0 = Date.now();
       let owed = true;
+      // The carry is tried again by the Vault's own rounds. A round asked
+      // for here also asks B, which is off, and that takes about a minute:
+      // waited for, it would leave one look, after the carry ended.
+      op(a, { op: "round" }).catch(() => {});
       while (owed && Date.now() - t0 < 900_000) {
-        await op(a, { op: "round" });
         const st = await op(a, { op: "status" });
         const held = await copies(a, installB, ["bone"], "B");
         stopped = Math.max(stopped, st.carry_stopped_by_run ?? 0);
         fewest = Math.min(fewest, held);
         looks++;
         owed = st.carry_owed !== false;
-        if (owed) await sleep(5000);
+        if (owed) await sleep(2000);
       }
       record(
         `the carry was stopped partway ${fails} times, and then ended`,
