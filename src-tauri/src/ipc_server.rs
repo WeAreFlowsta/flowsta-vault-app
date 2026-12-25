@@ -19,7 +19,7 @@
 //! - POST /backup/delete    → delete a specific app's backup
 
 use crate::commands::{
-    AppState, AuthRequestInfo, ConnectedSite, PendingAuthRequest, PendingDocumentSignRequest,
+    AppState, AuthRequestInfo, ConnectedSite, PendingDocumentSignRequest,
     PendingLinkIdentityRequest, PendingManifestSignRequest,
 };
 use crate::key_derivation::{
@@ -1182,36 +1182,16 @@ async fn authenticate_inner(
             share_email: share_email.clone(),
             email_unverified,
         };
-        // A dialog already open for the same app from the same origin is the
-        // same question (a page that sent its sign-in twice): this request
-        // takes that answer. Replacing it dropped the first request's channel
-        // and that page failed while the dialog stayed up (Windows,
-        // 2026-10-16). A dialog for anything else is answered no first.
+        // A dialog already open that shows exactly what this request asks is
+        // the same question (a page that sent its sign-in twice): this
+        // request takes that answer. Replacing it dropped the first
+        // request's channel and that page failed while the dialog stayed up
+        // (Windows, 2026-10-16). A request that asks for anything else never
+        // takes the answer of a dialog that did not show it: the open one is
+        // answered no and this request gets its own.
         let joined = {
             let mut pending_auth = state.app_state.pending_auth.lock().unwrap();
-            match pending_auth.as_mut() {
-                Some(open)
-                    if !open.abandoned()
-                        && open.info.origin == info.origin
-                        && open.info.client_id == info.client_id
-                        && open.info.app_name == info.app_name =>
-                {
-                    open.followers.push(tx);
-                    true
-                }
-                _ => {
-                    if let Some(previous) = pending_auth.take() {
-                        previous.answer(false);
-                    }
-                    *pending_auth = Some(PendingAuthRequest {
-                        info: info.clone(),
-                        challenge: req.challenge.clone(),
-                        responder: tx,
-                        followers: Vec::new(),
-                    });
-                    false
-                }
-            }
+            crate::commands::place_auth_request(&mut pending_auth, &info, req.challenge.clone(), tx)
         };
         if joined {
             log::info!("[auth] the same sign-in again from {:?} - waiting on the dialog already open", origin);

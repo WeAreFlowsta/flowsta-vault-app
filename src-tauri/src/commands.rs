@@ -86,6 +86,22 @@ pub struct AuthRequestInfo {
     pub email_unverified: bool,
 }
 
+impl AuthRequestInfo {
+    /// Whether two requests put the same question to the person: the same
+    /// app from the same origin, asking for the same things, so that the
+    /// dialog shown for one says everything the other would share. Only the
+    /// request's own id is left out.
+    pub fn asks_the_same_as(&self, other: &AuthRequestInfo) -> bool {
+        self.origin == other.origin
+            && self.client_id == other.client_id
+            && self.app_name == other.app_name
+            && self.reason == other.reason
+            && self.scopes == other.scopes
+            && self.share_email == other.share_email
+            && self.email_unverified == other.email_unverified
+    }
+}
+
 /// One app's email grant, filed when the user allowed `email` in a Vault
 /// dialog. Keyed by client_id in `email-grants.json`. The address itself is
 /// never stored here - it is read live from the vault config, so a change
@@ -124,6 +140,33 @@ impl PendingAuthRequest {
     /// Nobody is waiting for the answer any more (every request timed out).
     pub fn abandoned(&self) -> bool {
         self.responder.is_closed() && self.followers.iter().all(|f| f.is_closed())
+    }
+}
+
+/// Place a sign-in request against the dialog that may already be open.
+/// Returns true when it waits on that dialog. It does so only when the
+/// dialog shows exactly what the request asks (a page that sent its sign-in
+/// twice): an answer goes only to requests the dialog showed. Any other
+/// request gets a dialog of its own: the open one, if any, is answered no
+/// and replaced, as it always was for another app or another site.
+pub fn place_auth_request(
+    pending: &mut Option<PendingAuthRequest>,
+    info: &AuthRequestInfo,
+    challenge: Option<String>,
+    tx: tokio::sync::oneshot::Sender<bool>,
+) -> bool {
+    match pending.as_mut() {
+        Some(open) if !open.abandoned() && open.info.asks_the_same_as(info) => {
+            open.followers.push(tx);
+            true
+        }
+        _ => {
+            if let Some(previous) = pending.take() {
+                previous.answer(false);
+            }
+            *pending = Some(PendingAuthRequest { info: info.clone(), challenge, responder: tx, followers: Vec::new() });
+            false
+        }
     }
 }
 
@@ -9880,6 +9923,140 @@ mod pending_auth_tests {
             email_unverified: false,
         };
         (PendingAuthRequest { info, challenge: None, responder: tx, followers: Vec::new() }, rx)
+    }
+
+    #[test]
+    fn a_request_joins_an_open_dialog_only_when_it_asks_the_same() {
+        let (open, _first) = pending();
+        let mut again = open.info.clone();
+        again.id = "auth-2".into();
+        assert!(open.info.asks_the_same_as(&again), "the same sign-in sent twice");
+
+        let mut with_email = again.clone();
+        with_email.scopes = vec!["email".into()];
+        with_email.share_email = Some("person@example.invalid".into());
+        assert!(!open.info.asks_the_same_as(&with_email), "asking for the email is another question");
+        assert!(!with_email.asks_the_same_as(&open.info));
+
+        let mut scope_only = again.clone();
+        scope_only.scopes = vec!["email".into()];
+        assert!(!open.info.asks_the_same_as(&scope_only));
+
+        let mut unverified = again.clone();
+        unverified.email_unverified = true;
+        assert!(!open.info.asks_the_same_as(&unverified));
+
+        let mut another_address = with_email.clone();
+        another_address.share_email = Some("other@example.invalid".into());
+        assert!(!with_email.asks_the_same_as(&another_address));
+
+        let mut another_reason = again.clone();
+        another_reason.reason = Some("Something else".into());
+        assert!(!open.info.asks_the_same_as(&another_reason));
+
+        for change in [
+            |i: &mut AuthRequestInfo| i.origin = Some("https://elsewhere.example".into()),
+            |i: &mut AuthRequestInfo| i.client_id = None,
+            |i: &mut AuthRequestInfo| i.app_name = "Another".into(),
+        ] {
+            let mut other = again.clone();
+            change(&mut other);
+            assert!(!open.info.asks_the_same_as(&other));
+        }
+    }
+
+    /// The same sign-in again waits on the open dialog; the same site asking
+    /// for more does not: the open dialog is answered no, and the request
+    /// gets a dialog of its own that shows what it asks.
+    #[test]
+    fn a_request_joins_only_the_dialog_that_shows_what_it_asks() {
+        use super::place_auth_request;
+        let (open, mut first) = pending();
+        let shown = open.info.clone();
+        let mut slot = Some(open);
+
+        let mut again = shown.clone();
+        again.id = "auth-2".into();
+        let (tx, mut second) = tokio::sync::oneshot::channel();
+        assert!(place_auth_request(&mut slot, &again, None, tx), "the same sign-in sent twice joins");
+        let held = slot.as_ref().unwrap();
+        assert_eq!((held.info.id.as_str(), held.followers.len()), ("auth-1", 1), "the dialog on screen is unchanged");
+
+        let mut with_email = again.clone();
+        with_email.id = "auth-3".into();
+        with_email.scopes = vec!["email".into()];
+        with_email.share_email = Some("person@example.invalid".into());
+        let (tx, mut third) = tokio::sync::oneshot::channel();
+        assert!(!place_auth_request(&mut slot, &with_email, Some("c3".into()), tx), "asking for more is another question");
+        assert_eq!((first.try_recv(), second.try_recv()), (Ok(false), Ok(false)), "the two that waited on the first dialog are told no");
+        let held = slot.as_ref().unwrap();
+        assert_eq!(
+            (held.info.id.as_str(), held.info.share_email.as_deref(), held.challenge.as_deref(), held.followers.len()),
+            ("auth-3", Some("person@example.invalid"), Some("c3"), 0),
+            "the dialog now shows the address the request asks for"
+        );
+        assert_eq!(third.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty), "and waits for its own answer");
+
+        // Allow on that dialog reaches only the request it shows.
+        slot.take().unwrap().answer(true);
+        assert_eq!(third.try_recv(), Ok(true));
+    }
+
+    /// From another origin the open dialog is answered no and replaced.
+    #[test]
+    fn a_request_from_another_origin_replaces_the_open_dialog() {
+        use super::place_auth_request;
+        let (open, mut first) = pending();
+        let mut other = open.info.clone();
+        other.id = "auth-2".into();
+        other.origin = Some("https://elsewhere.example".into());
+        let mut slot = Some(open);
+        let (tx, mut second) = tokio::sync::oneshot::channel();
+        assert!(!place_auth_request(&mut slot, &other, Some("c2".into()), tx));
+        assert_eq!(first.try_recv(), Ok(false), "the replaced request is told no");
+        let held = slot.as_ref().unwrap();
+        assert_eq!((held.info.id.as_str(), held.challenge.as_deref(), held.followers.len()), ("auth-2", Some("c2"), 0));
+        assert_eq!(second.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty));
+    }
+
+    /// A dialog nobody waits on any more is replaced, never joined, even by
+    /// the same question; with nothing open, a request opens its dialog.
+    #[test]
+    fn an_abandoned_dialog_is_replaced_and_an_empty_slot_opens() {
+        use super::place_auth_request;
+        let (open, first) = pending();
+        let mut again = open.info.clone();
+        again.id = "auth-2".into();
+        drop(first);
+        let mut slot = Some(open);
+        let (tx, _second) = tokio::sync::oneshot::channel();
+        assert!(!place_auth_request(&mut slot, &again, None, tx));
+        assert_eq!(slot.as_ref().unwrap().info.id, "auth-2");
+
+        let mut empty = None;
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        assert!(!place_auth_request(&mut empty, &again, None, tx));
+        assert!(empty.is_some());
+    }
+
+    /// Requests that carry no origin (a local program) follow the same rule.
+    #[test]
+    fn requests_with_no_origin_follow_the_same_rule() {
+        use super::place_auth_request;
+        let (mut open, mut first) = pending();
+        open.info.origin = None;
+        let mut again = open.info.clone();
+        again.id = "auth-2".into();
+        let mut with_email = again.clone();
+        with_email.scopes = vec!["email".into()];
+        with_email.share_email = Some("person@example.invalid".into());
+        let mut slot = Some(open);
+        let (tx, _a) = tokio::sync::oneshot::channel();
+        assert!(place_auth_request(&mut slot, &again, None, tx));
+        let (tx, _b) = tokio::sync::oneshot::channel();
+        assert!(!place_auth_request(&mut slot, &with_email, None, tx));
+        assert_eq!(first.try_recv(), Ok(false));
+        assert_eq!(slot.as_ref().unwrap().info.share_email.as_deref(), Some("person@example.invalid"));
     }
 
     #[test]
