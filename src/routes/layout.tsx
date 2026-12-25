@@ -1,6 +1,7 @@
 import {
   component$,
   useSignal,
+  useTask$,
   useStore,
   useVisibleTask$,
   useContextProvider,
@@ -521,7 +522,9 @@ export default component$(() => {
   // start below the edge. "Sign and publish" waits for the end of the list.
   const releaseRead = useSignal(false);
   useVisibleTask$(({ track, cleanup }) => {
-    const pending = track(() => pendingReleaseSign.value);
+    // By the request, not the object: the same release said again keeps
+    // its place in the list.
+    const pending = track(() => pendingReleaseSign.value?.id);
     releaseRead.value = false;
     if (!pending) return;
     // A list short enough to show whole needs no scrolling.
@@ -914,6 +917,8 @@ export default component$(() => {
       share_email?: string | null;
       email_unverified?: boolean;
     }>("auth-request", (event) => {
+      // The request already on screen, said again: nothing changes.
+      if (pendingAuth.value?.id === event.payload.id) return;
       pendingAuth.value = event.payload;
       rememberApp.value = false;
       // The person may already use this app on another of their devices.
@@ -1112,6 +1117,48 @@ export default component$(() => {
         })
         .catch(() => {});
     });
+    // The same for every other dialog: one whose request is no longer
+    // waiting (its asker stopped, or its time ran out) closes by itself.
+    const closeGone = () => {
+      const shown = [
+        pendingAuth,
+        pendingLinkIdentity,
+        pendingDocumentSign,
+        pendingCellOp,
+        pendingTeamAccess,
+        pendingSealAccess,
+        pendingSecretUse,
+        pendingProfileUpdate,
+        pendingRawSign,
+        pendingManifestSign,
+        pendingReleaseSign,
+        pendingSecretSet,
+      ];
+      // Only a dialog already open when the list is asked for is judged
+      // by it: one that opens while the answer is on its way is newer than
+      // the list.
+      const before = shown.map((d) => (d.value as { id?: string } | null)?.id);
+      if (!before.some((id) => id)) return;
+      invoke<{ id: string }[]>("get_requests")
+        .then((waiting) => {
+          const ids = new Set(waiting.map((r) => r.id));
+          let closed = false;
+          shown.forEach((d, i) => {
+            const open = (d.value as { id?: string } | null)?.id;
+            if (open && open === before[i] && !ids.has(open)) {
+              d.value = null;
+              closed = true;
+            }
+          });
+          // What waited behind a dialog that went takes the screen.
+          if (closed) void invoke("show_requests_waiting").catch(() => {});
+        })
+        .catch(() => {});
+    };
+    const unlistenRequestGone = listen("requests-changed", closeGone);
+    // A program that simply goes away sends no word of it, so an open
+    // dialog is also checked every few seconds.
+    const requestGoneTimer = setInterval(closeGone, 3000);
     const unlistenSealAccess = listen<SealAccessRequestInfo>(
       "seal-access-request",
       (event) => {
@@ -1284,6 +1331,8 @@ export default component$(() => {
       unlistenSecretUse.then((unlisten) => unlisten());
       unlistenSecretSet.then((unlisten) => unlisten());
       unlistenSecretSetGone.then((unlisten) => unlisten());
+      unlistenRequestGone.then((unlisten) => unlisten());
+      clearInterval(requestGoneTimer);
       unlistenPublished.then((unlisten) => unlisten());
       unlistenDevicesChanged.then((unlisten) => unlisten());
       unlistenActivitySynced.then((unlisten) => unlisten());
@@ -1644,7 +1693,70 @@ export default component$(() => {
     });
   });
 
+  // What is on screen to answer: each dialog's request, and which kind has
+  // the middle of the window. When any of it gives way to something new,
+  // a yes is not taken in the moment after: a click meant for the request
+  // that was there must not land on the one that took its place. A dialog
+  // that appears with nothing before it is answered as soon as it is read.
+  const dialogChangedAt = useSignal(0);
+  const dialogGoneAt = useSignal(0);
+  const dialogIdsBefore = useSignal<string[]>([]);
+  useTask$(({ track }) => {
+    const now = track(() =>
+      [
+        pendingAuth,
+        pendingLinkIdentity,
+        pendingDocumentSign,
+        pendingCellOp,
+        pendingTeamAccess,
+        pendingSealAccess,
+        pendingSecretUse,
+        pendingProfileUpdate,
+        pendingRawSign,
+        pendingManifestSign,
+        pendingReleaseSign,
+      ]
+        .map((d) => (d.value as { id?: string } | null)?.id ?? "")
+        .concat(activeRequest.value ?? ""),
+    );
+    if (typeof performance === "undefined") return;
+    const before = dialogIdsBefore.value;
+    const at = performance.now();
+    if (before.some((id, i) => id && !now[i])) dialogGoneAt.value = at;
+    const somethingNew = now.some((id, i) => id && id !== (before[i] ?? ""));
+    // On screen before: the dialog in the middle of the window (the last
+    // slot), or one of the two that sit outside that order.
+    const somethingWasThere =
+      !!(before[11] || before[9] || before[10]) ||
+      at - dialogGoneAt.value < 700;
+    if (somethingNew && somethingWasThere) dialogChangedAt.value = at;
+    dialogIdsBefore.value = now;
+  });
+  const yesTooSoon = $((approved: boolean) => {
+    if (!approved) return false;
+    // What the signals hold and what was last drawn must be the same.
+    const held = [
+      pendingAuth,
+      pendingLinkIdentity,
+      pendingDocumentSign,
+      pendingCellOp,
+      pendingTeamAccess,
+      pendingSealAccess,
+      pendingSecretUse,
+      pendingProfileUpdate,
+      pendingRawSign,
+      pendingManifestSign,
+      pendingReleaseSign,
+    ]
+      .map((d) => (d.value as { id?: string } | null)?.id ?? "")
+      .concat(activeRequest.value ?? "");
+    const drawn = dialogIdsBefore.value;
+    if (held.some((id, i) => id !== (drawn[i] ?? ""))) return true;
+    return performance.now() - dialogChangedAt.value < 700;
+  });
+
   const handleAuthResponse = $(async (approved: boolean) => {
+    if (await yesTooSoon(approved)) return;
     // The request this dialog showed: the answer goes to it and no other.
     const id = pendingAuth.value?.id;
     const remember = approved && rememberApp.value;
@@ -1663,6 +1775,7 @@ export default component$(() => {
   });
 
   const handleLinkIdentityResponse = $(async (approved: boolean) => {
+    if (await yesTooSoon(approved)) return;
     // The request this dialog showed: the answer goes to it and no other,
     // and the next one waiting (its event may arrive first) is left alone.
     const id = pendingLinkIdentity.value?.id;
@@ -1677,6 +1790,7 @@ export default component$(() => {
   });
 
   const handleDocumentSignResponse = $(async (approved: boolean) => {
+    if (await yesTooSoon(approved)) return;
     // The request this dialog showed: the answer goes to it and no other,
     // and the next one waiting (its event may arrive first) is left alone.
     const id = pendingDocumentSign.value?.id;
@@ -1691,6 +1805,7 @@ export default component$(() => {
   });
 
   const handleTeamAccessResponse = $(async (approved: boolean) => {
+    if (await yesTooSoon(approved)) return;
     const id = pendingTeamAccess.value?.id;
     try {
       await invoke("respond_team_access_request", { approved, id });
@@ -1703,6 +1818,7 @@ export default component$(() => {
 
   const handleSecretUseResponse = $(
     async (approved: boolean, forAnHour?: boolean) => {
+      if (await yesTooSoon(approved)) return;
       const id = pendingSecretUse.value?.id;
       try {
         await invoke("respond_secret_use_request", {
@@ -1745,6 +1861,7 @@ export default component$(() => {
   );
 
   const handleSealAccessResponse = $(async (approved: boolean) => {
+    if (await yesTooSoon(approved)) return;
     const id = pendingSealAccess.value?.id;
     try {
       await invoke("respond_seal_access_request", { approved, id });
@@ -1756,6 +1873,7 @@ export default component$(() => {
   });
 
   const handleProfileUpdateResponse = $(async (approved: boolean) => {
+    if (await yesTooSoon(approved)) return;
     // The request this dialog showed: the answer goes to it and no other,
     // and the next one waiting (its event may arrive first) is left alone.
     const id = pendingProfileUpdate.value?.id;
@@ -1770,6 +1888,7 @@ export default component$(() => {
   });
 
   const handleCellOpResponse = $(async (approved: boolean) => {
+    if (await yesTooSoon(approved)) return;
     // The request this dialog showed: the answer goes to it and no other,
     // and the next one waiting (its event may arrive first) is left alone.
     const id = pendingCellOp.value?.id;
@@ -1783,6 +1902,7 @@ export default component$(() => {
   });
 
   const handleRawSignResponse = $(async (approved: boolean) => {
+    if (await yesTooSoon(approved)) return;
     // The request this dialog showed: the answer goes to it and no other,
     // and the next one waiting (its event may arrive first) is left alone.
     const id = pendingRawSign.value?.id;
@@ -1796,6 +1916,7 @@ export default component$(() => {
   });
 
   const handleManifestSignResponse = $(async (approved: boolean) => {
+    if (await yesTooSoon(approved)) return;
     // One dialog shows at a time; the answer goes to the request it showed.
     const id = pendingReleaseSign.value?.id ?? pendingManifestSign.value?.id;
     try {

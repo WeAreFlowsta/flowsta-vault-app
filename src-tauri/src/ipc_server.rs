@@ -3338,9 +3338,10 @@ async fn team_secret_set_handler(State(state): State<Arc<IpcState>>, headers: He
     let prior = raise_window(&state.app_handle);
     // The request itself says who was asked and for what: the dialog's
     // command reads it from there. One question per program, team and
-    // secret waits at a time; asking again joins it.
+    // secret waits at a time; asking again joins it when everything the
+    // dialog shows is the same.
     let payload = serde_json::json!({ "app_name": app_name, "origin": origin, "team": title, "secret": secret, "from": hint, "is_set": is_set, "identity": me, "team_id": team });
-    let pushed = ask_person(&state, RequestKind::SecretSet, &app_name, &origin, payload, Some(format!("secret-set {client_id} {team} {secret}")));
+    let pushed = ask_person(&state, RequestKind::SecretSet, &app_name, &origin, payload, Some(serde_json::json!(["secret-set", client_id, team, secret, origin, hint, is_set, me]).to_string()));
     let answered = tokio::time::timeout(std::time::Duration::from_secs(300), pushed.answer).await;
     restore_window(&state.app_handle, prior);
     match answered {

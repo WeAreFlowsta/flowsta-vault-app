@@ -227,6 +227,14 @@ impl RequestQueue {
         self.waiting(now_ms).into_iter().find(|v| v.kind == kind)
     }
 
+    /// The request an answer from a dialog is for: the one whose id the
+    /// dialog carried, if it is of the dialog's kind and still waiting. An
+    /// answer that names no request answers nothing, so a click can never
+    /// land on a request the dialog did not show.
+    pub fn shown(&self, kind: RequestKind, id: Option<&str>, now_ms: u64) -> Option<RequestView> {
+        self.status(id?, now_ms).filter(|v| v.kind == kind && v.state == RequestState::Waiting)
+    }
+
     /// One request by id, waiting or answered (a kept request's asker reads
     /// its answer here).
     pub fn status(&self, id: &str, now_ms: u64) -> Option<RequestView> {
@@ -512,6 +520,20 @@ mod tests {
         let waiting = q.waiting(1_003);
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].who, "tool");
+    }
+
+    #[test]
+    fn a_dialogs_answer_is_for_the_request_it_showed_and_no_other() {
+        let q = RequestQueue::new();
+        let first = q.push(ask(RequestKind::SignIn, "first"), 1_000);
+        let second = q.push(ask(RequestKind::SignIn, "second"), 1_001);
+        let link = q.push(ask(RequestKind::Link, "link"), 1_002);
+        assert_eq!(q.shown(RequestKind::SignIn, Some(&second.id), 1_003).unwrap().who, "second", "by id, not by place in line");
+        assert!(q.shown(RequestKind::SignIn, None, 1_003).is_none(), "no id: nothing is answered");
+        assert!(q.shown(RequestKind::SignIn, Some(&link.id), 1_003).is_none(), "another kind's dialog cannot answer it");
+        assert!(q.shown(RequestKind::SignIn, Some("req-0-0"), 1_003).is_none(), "an id that is not waiting");
+        q.answer(&first.id, true, 1_004).unwrap();
+        assert!(q.shown(RequestKind::SignIn, Some(&first.id), 1_005).is_none(), "answered once: gone");
     }
 
     #[test]

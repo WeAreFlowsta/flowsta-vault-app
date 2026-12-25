@@ -769,6 +769,7 @@ pub fn run() {
             commands::get_connected_sites,
             commands::revoke_site,
             commands::get_pending_auth,
+            commands::show_requests_waiting,
             commands::get_requests,
             commands::answer_request,
             commands::respond_auth_request,

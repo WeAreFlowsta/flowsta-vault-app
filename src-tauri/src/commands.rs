@@ -5009,8 +5009,8 @@ pub(crate) fn show_request_waiting(app: &tauri::AppHandle, state: &AppState, kin
 }
 
 /// The person's answer to the request a dialog showed. `id` names it, so the
-/// answer can never land on another request; without it the oldest waiting
-/// of the kind is answered. Returns what the dialog showed, or None when
+/// answer can never land on another request; without it nothing is
+/// answered. Returns what the dialog showed, or None when
 /// that request is no longer waiting. The next request of the kind, if any,
 /// goes on screen.
 fn answer_shown(
@@ -5021,11 +5021,9 @@ fn answer_shown(
     approved: bool,
 ) -> Option<serde_json::Value> {
     let now = crate::devices::now_ms();
-    let shown = match id {
-        Some(id) => state.requests.status(&id, now).filter(|v| v.kind == kind),
-        None => state.requests.head_of(kind, now),
-    };
-    let answered = shown
+    let answered = state
+        .requests
+        .shown(kind, id.as_deref(), now)
         .and_then(|v| state.requests.answer(&v.id, approved, now).ok())
         .map(|v| request_payload(&v));
     show_request_waiting(app, state, kind);
@@ -5063,6 +5061,17 @@ pub fn answer_request(id: String, approved: bool, app: tauri::AppHandle, state: 
     answer_shown(&app, &state, kind, Some(id), approved)
         .map(|_| ())
         .ok_or_else(|| "This request is no longer waiting".to_string())
+}
+
+/// Puts on screen whatever waits of every kind. The window asks for this
+/// after it has closed a dialog whose request had gone, so the next one
+/// behind it is not left without a dialog.
+#[tauri::command]
+pub fn show_requests_waiting(app: tauri::AppHandle, state: State<'_, Arc<AppState>>) {
+    use crate::requests::RequestKind::*;
+    for kind in [SignIn, Link, DocumentSign, ProfileUpdate, CellOp, RawSign, Manifest, TeamAccess, SealAccess, SecretUse, SecretSet] {
+        show_request_waiting(&app, &state, kind);
+    }
 }
 
 /// Get info about the current pending auth request (if any).
@@ -5153,9 +5162,9 @@ pub fn get_pending_secret_use(state: State<'_, Arc<AppState>>) -> Option<serde_j
 pub fn respond_secret_use_request(approved: bool, id: Option<String>, for_an_hour: Option<bool>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     // "Don't ask for an hour" is a yes, noted for the route that asked.
     if approved && for_an_hour == Some(true) {
-        let shown = id.clone().or_else(|| state.requests.head_of(crate::requests::RequestKind::SecretUse, crate::devices::now_ms()).map(|v| v.id));
-        if let Some(shown) = shown {
-            crate::team_secrets::standing_wish(&shown);
+        // Noted only for the request this dialog showed, while it waits.
+        if let Some(shown) = state.requests.shown(crate::requests::RequestKind::SecretUse, id.as_deref(), crate::devices::now_ms()) {
+            crate::team_secrets::standing_wish(&shown.id);
         }
     }
     answer_shown(&app, &state, crate::requests::RequestKind::SecretUse, id, approved)
@@ -5176,7 +5185,8 @@ pub fn get_pending_secret_set(state: State<'_, Arc<AppState>>) -> Option<serde_j
 pub async fn respond_secret_set_request(value: Option<String>, file: Option<String>, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let kind = crate::requests::RequestKind::SecretSet;
     let gone = || "That request is no longer waiting.".to_string();
-    let shown = id.or_else(|| state.requests.head_of(kind, crate::devices::now_ms()).map(|v| v.id)).ok_or_else(gone)?;
+    // The field names the request it was shown for; without that, nothing is kept.
+    let shown = id.ok_or_else(gone)?;
     // Neither typed nor picked is "not now".
     if value.is_none() && file.is_none() {
         return answer_shown(&app, &state, kind, Some(shown), false).map(|_| ()).ok_or_else(gone);

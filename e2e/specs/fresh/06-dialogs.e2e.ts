@@ -98,6 +98,54 @@ describe("approval dialogs", () => {
     expect(await shown("auth-dialog")).toBe(false);
   });
 
+  it("a sign-in that asks something else waits for a dialog of its own, and a second click on Allow does not answer it", async function () {
+    this.timeout(180_000);
+    const origin = "https://dialog-other.example";
+    const first = signIn(origin);
+    await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "the first sign-in showed no dialog" });
+    const second = signIn(origin, { reason: "Another question" });
+    let secondAnswered = false;
+    void second.then(() => (secondAnswered = true));
+    await browser.pause(2_000);
+    // Allow, clicked three times in half a second: the first click answers
+    // the first request; the others fall as the second takes its place.
+    await browser.executeAsync((done: () => void) => {
+      const hit = () => (document.querySelector('[data-testid="auth-allow"]') as HTMLElement | null)?.click();
+      hit();
+      setTimeout(hit, 150);
+      setTimeout(() => {
+        hit();
+        done();
+      }, 450);
+    });
+    const a = await first;
+    expect(a.status).toBe(200);
+    await browser.pause(2_000);
+    expect(secondAnswered).toBe(false);
+    expect(await shown("auth-dialog")).toBe(true);
+    expect(await (await byId("auth-dialog")).getText()).toContain("Another question");
+    await click("auth-deny");
+    const b = await second;
+    console.log(`e2e: something else asked -> ${a.status}, ${b.status}`);
+    expect(b.status).toBe(403);
+  });
+
+  it("a dialog closes by itself when the program that asked has gone", async function () {
+    this.timeout(180_000);
+    const gone = new AbortController();
+    const asked = fetch(`http://127.0.0.1:${PORT_A}/authenticate`, {
+      method: "POST",
+      signal: gone.signal,
+      headers: { "content-type": "application/json", origin: "https://dialog-gone.example", "x-flowsta-test-dialog": "1" },
+      body: JSON.stringify({ app_name: "Dialog test", challenge: Buffer.from("dialog-gone", "utf8").toString("base64"), reason: "Sign in, then leave" }),
+    }).catch(() => null);
+    await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "the sign-in showed no dialog" });
+    gone.abort();
+    await asked;
+    await browser.waitUntil(async () => !(await shown("auth-dialog")), { timeout: 20_000, timeoutMsg: "the dialog stayed up after its asker left" });
+    console.log("e2e: the dialog closed after its asker left");
+  });
+
   it("a sign-in sent while locked shows its dialog after unlock", async function () {
     this.timeout(400_000);
     await click("lock-vault");

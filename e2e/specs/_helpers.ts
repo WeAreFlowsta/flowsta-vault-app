@@ -31,6 +31,9 @@ export async function click(id: string, timeout = 30_000) {
   const el = await byId(id);
   await el.waitForDisplayed({ timeout });
   await el.waitForEnabled({ timeout });
+  // A yes is not taken in the moment after one request takes the screen
+  // from another: a person reads first, and so does the test.
+  if (/-(allow|approve)$/.test(id)) await browser.pause(800);
   await el.click();
 }
 
