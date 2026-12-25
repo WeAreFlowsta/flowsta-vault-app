@@ -16,10 +16,10 @@ c3312988eb14fcb0ee0d6cba01e8a41601f48c7a69e03135cbd737d0d9ad774d  holochain-0.6.
 5ec0c1a70b96ccc625efcee3e23f9d054cadccee379101e179eebb225d7b19d7  holochain-0.6.1/lair-keystore-x86_64-apple-darwin
 2bbb29415da515a3732cb8d3c51fcf933eb2c44605de2036b8671821b5a414a0  holochain-0.6.1/lair-keystore-x86_64-pc-windows-msvc.exe
 4d13042d70803d9556bad5f2bfcd01e7daf33ee51ced16cd8d2377a321cceed0  holochain-0.6.1/lair-keystore-x86_64-unknown-linux-gnu
-60f5a516f8456910eaff934768ac87e6ba52be9320565f2ff12cd88e7b4b504b  holochain-0.7.3-flowsta.1/holochain-aarch64-apple-darwin
-8c3385c4eb394a25a585d5e317cbb427a599ee41c8cd4dd1bd04f39fa94ca752  holochain-0.7.3-flowsta.1/holochain-x86_64-apple-darwin
-006f5d8896b40185c2ef8b44924d24f67efb347d853f5ca861bfe53494ef2e5b  holochain-0.7.3-flowsta.1/holochain-x86_64-pc-windows-msvc.exe
-650e2f386ae243f12cfa7dea84d369d7c870c046224f097a1b5558def525b520  holochain-0.7.3-flowsta.1/holochain-x86_64-unknown-linux-gnu
+cfa0dc2a033ef6e07c3be707dc53176bda86964a03b09c4d02716b39a5968e2a  holochain-0.7.3-flowsta.2/holochain-aarch64-apple-darwin
+c6656e12e39b71637de2cd1a0cf7a6fc50e790169976a90951ca6482c85bbb25  holochain-0.7.3-flowsta.2/holochain-x86_64-apple-darwin
+bd3a1fe3fa7dff0d69ff5cfaa7695ee3bee14e086a2943fade9a9f53c03eb00c  holochain-0.7.3-flowsta.2/holochain-x86_64-pc-windows-msvc.exe
+4be9f72377226d97d061be4ccc661d2037fa06c279d7863a4102a5cbc3528602  holochain-0.7.3-flowsta.2/holochain-x86_64-unknown-linux-gnu
 47cdf4ced9388ec877dfdf2df2eaf9dedd9e3fde7d4f703832f01f8bb256304c  holochain-0.7.3/lair-keystore-aarch64-apple-darwin
 2dc8352547fe9f1721751f6f66aae583c7fc454cee28fd7b8b3f2194fa2d3a15  holochain-0.7.3/lair-keystore-aarch64-unknown-linux-gnu
 90174d454c6d1ac33a0994983d9a5006b473c1d76400c6071eac5abc03842911  holochain-0.7.3/lair-keystore-x86_64-apple-darwin
