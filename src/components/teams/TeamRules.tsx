@@ -14,13 +14,17 @@ import { Field } from "~/components/ui/Field";
 import { Pick } from "~/components/teams/Pick";
 import {
   heldUntilDay,
+  MAX_RULE_STEPS,
   ruleGroups,
+  ruleSteps,
   shownAnswer,
   shownKind,
   takeoverAnswer,
   takeoverKind,
+  withStep,
   type RuleAnswer as Answer,
   type RuleFact,
+  type RuleStep,
 } from "~/lib/teams";
 
 interface Sentence {
@@ -36,6 +40,10 @@ interface Rules {
   version: string;
   answers: Record<string, Answer>;
   ask_who_takes_over: boolean;
+  /** The team's roles, for a step to be of. */
+  roles: string[];
+  /** For each count that can become steps: the role its first step would be of. */
+  step_starts: Record<string, string>;
 }
 
 interface RuleChange {
@@ -107,6 +115,7 @@ export const TeamRules = component$<{
   const holds = useSignal("7");
   const words = useSignal("");
   const until = useSignal("");
+  const steps = useSignal<RuleStep[]>([]);
   const preview = useSignal<RuleChange[] | null>(null);
   const problem = useSignal<string | null>(null);
   const busy = useSignal(false);
@@ -141,6 +150,7 @@ export const TeamRules = component$<{
     open.value = id;
     asked.value++;
     until.value = "";
+    steps.value = ruleSteps(stands);
     [answer.value, preview.value, problem.value] = [null, null, null];
     // A rule that holds until a day has one change here: to keep it.
     if (id.startsWith("ends.")) return look("keep");
@@ -246,7 +256,109 @@ export const TeamRules = component$<{
         </div>
         {editing && (
           <div class="flex flex-col gap-2.5 rounded-2xl border border-line p-4">
-            {sentence.id.startsWith("needed.") && (
+            {sentence.id.startsWith("needed.") && steps.value.length > 0 && (
+              <div class="flex flex-col gap-2.5" data-testid="team-rule-steps">
+                <span class="text-[13px] font-bold text-fg-2">
+                  How many it takes
+                </span>
+                {steps.value.map((step, index) => (
+                  <div
+                    key={step.of}
+                    class="flex flex-wrap items-end gap-2.5"
+                    data-testid={`team-rule-step-${index}`}
+                  >
+                    <div class="min-w-40 flex-1">
+                      <Pick
+                        label="How many"
+                        value={String(step.needed)}
+                        choices={
+                          HOW_MANY.some(([key]) => key === String(step.needed))
+                            ? HOW_MANY
+                            : [
+                                [String(step.needed), `${step.needed} of them`],
+                                ...HOW_MANY,
+                              ]
+                        }
+                        testid={`team-rule-step-many-${index}`}
+                        onPick$={(value) => {
+                          steps.value = steps.value.map((one, at) =>
+                            at === index
+                              ? {
+                                  ...one,
+                                  needed: /^\d+$/.test(value)
+                                    ? Number(value)
+                                    : value,
+                                }
+                              : one,
+                          );
+                          return look({ steps: steps.value });
+                        }}
+                      />
+                    </div>
+                    <div class="min-w-40 flex-1">
+                      <Pick
+                        label="Of the role"
+                        value={step.of}
+                        choices={all.roles
+                          .filter(
+                            (role) =>
+                              role === step.of ||
+                              !steps.value.some((one) => one.of === role),
+                          )
+                          .map((role) => [role, role])}
+                        testid={`team-rule-step-role-${index}`}
+                        onPick$={(value) => {
+                          steps.value = steps.value.map((one, at) =>
+                            at === index ? { ...one, of: value } : one,
+                          );
+                          return look({ steps: steps.value });
+                        }}
+                      />
+                    </div>
+                    {steps.value.length > 1 && (
+                      <Button
+                        kind="quiet"
+                        data-testid={`team-rule-step-remove-${index}`}
+                        onClick$={() => {
+                          steps.value = steps.value.filter(
+                            (_, at) => at !== index,
+                          );
+                          return look({ steps: steps.value });
+                        }}
+                      >
+                        Remove
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {sentence.id.startsWith("needed.") &&
+              (steps.value.length > 0 || all.step_starts[sentence.id]) &&
+              steps.value.length < MAX_RULE_STEPS &&
+              all.roles.length > Math.max(steps.value.length, 1) && (
+                <div>
+                  <Button
+                    kind="quiet"
+                    data-testid="team-rule-step-add"
+                    onClick$={() => {
+                      const more = withStep(
+                        steps.value,
+                        all.roles,
+                        all.step_starts[sentence.id],
+                        answer.value ?? stands,
+                      );
+                      if (more.length === steps.value.length) return;
+                      steps.value = more;
+                      until.value = "";
+                      return look({ steps: more });
+                    }}
+                  >
+                    Add a step
+                  </Button>
+                </div>
+              )}
+            {sentence.id.startsWith("needed.") && steps.value.length === 0 && (
               <Pick
                 label="How many it takes"
                 value={String(stands)}
@@ -418,7 +530,7 @@ export const TeamRules = component$<{
                 )}
               </>
             )}
-            {timed(sentence.id) && answer.value !== null && (
+            {timed(sentence.id) && answer.value !== null && steps.value.length === 0 && (
               <DateField
                 label="Only until the end of a day (UTC), then as it is now. Empty for no end."
                 value={until.value}

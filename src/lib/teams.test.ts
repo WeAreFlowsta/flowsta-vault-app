@@ -28,6 +28,8 @@ import {
   hoursText,
   listed,
   signedLine,
+  ruleSteps,
+  withStep,
   nameOf,
   pauseLine,
   teamLine,
@@ -605,4 +607,18 @@ test("a change counted by steps shows each step's own count", () => {
     { roles: ["auditor"], named: 0, confirms: "The audit was done.", have: 0, needed: 1, passed_over: false },
   ];
   assert.equal(signedLine({ have: 2, needed: 6, steps }), "1 of 2 with the role shareholder · 1 of 3 with the role director · 0 of 1 with the role auditor to confirm");
+});
+
+test("a rule's steps: read from its answer, and one more added", () => {
+  assert.deepEqual(ruleSteps("all"), []);
+  assert.deepEqual(ruleSteps({ steps: [{ of: "director", needed: 1 }] }), [{ of: "director", needed: 1 }]);
+  const roles = ["director", "shareholder"];
+  // A rule counted by one number starts from that number, of the role that holds the power.
+  assert.deepEqual(withStep([], roles, "director", "more_than_half"), [{ of: "director", needed: "more_than_half" }, { of: "shareholder", needed: 1 }]);
+  // Nothing to start from where the number is not one role's.
+  assert.deepEqual(withStep([], roles, undefined, 1), []);
+  // No role is in two steps: with every role in a step, nothing is added.
+  const both = [{ of: "director", needed: 1 }, { of: "shareholder", needed: "all" }];
+  assert.deepEqual(withStep(both, roles, undefined, undefined), both);
+  assert.deepEqual(withStep(both, [...roles, "observer"], undefined, undefined)[2], { of: "observer", needed: 1 });
 });

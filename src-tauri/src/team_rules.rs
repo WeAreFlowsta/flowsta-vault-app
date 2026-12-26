@@ -927,6 +927,37 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
         }
         rule => match rule.strip_prefix("needed.").filter(|kind| *kind == "tighten" || *kind == "name" || teams::COUNTED.iter().any(|may| may.as_str() == *kind)) {
             Some(kind) => {
+                // Steps, each a number of a role's holders.
+                if let Some(steps) = value.get("steps") {
+                    if edit.until.is_some() {
+                        return Err("A rule counted by steps holds until it is changed: it has no day it goes back.".into());
+                    }
+                    if !teams::PATH_KINDS.contains(&kind) {
+                        return Err("This is counted by one number.".into());
+                    }
+                    if rules.path(kind).is_some_and(|path| path.steps.iter().any(|step| matches!(step.of, StepOf::Confirmed(_)))) {
+                        return Err("One of its steps is people who confirm something. That is not changed from here yet.".into());
+                    }
+                    const SAY: &str = "Say each step: how many, and of which role.";
+                    let steps = steps.as_array().filter(|steps| !steps.is_empty()).ok_or(SAY)?;
+                    if steps.len() > teams::MAX_STEPS {
+                        return Err(format!("A rule has {} steps at most.", teams::MAX_STEPS));
+                    }
+                    let mut read: Vec<teams::Step> = Vec::new();
+                    for step in steps {
+                        let role = step.get("of").and_then(Value::as_str).filter(|role| rules.roles.iter().any(|(name, _)| name == role)).ok_or(SAY)?;
+                        if read.iter().any(|have| have.of == StepOf::Role(role.to_string())) {
+                            return Err(format!("The role {role} is in two steps. Each role has one."));
+                        }
+                        read.push(teams::Step { of: StepOf::Role(role.to_string()), needed: step.get("needed").and_then(needed_of).ok_or(SAY)?, says: None });
+                    }
+                    // One step of the only role that holds the power is one number again.
+                    match (read.as_slice(), only_holder(rules, kind)) {
+                        ([one], Some(holder)) if one.of == StepOf::Role(holder.clone()) => rules.set_needed(kind, Some(one.needed)),
+                        _ => rules.set_path(kind, Some(teams::Path { steps: read })),
+                    }
+                    return Ok(());
+                }
                 // Steps are not swapped for one number from a pick of how many.
                 if rules.path(kind).is_some() {
                     return Err("This is counted by steps, each with its own people. It is not changed to one number from here.".into());
@@ -944,6 +975,31 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
     Ok(())
 }
 
+/// The power a kind of count is of.
+fn power_of(kind: &str) -> Option<May> {
+    if kind == "tighten" || kind == "name" {
+        return Some(May::ChangeAgreement);
+    }
+    teams::COUNTED.iter().copied().find(|may| may.as_str() == kind)
+}
+
+/// The one role that holds the power a kind of count is of, where one
+/// role alone does: a count among its holders is then the same as one
+/// step of that role.
+fn only_holder(rules: &Rules, kind: &str) -> Option<String> {
+    match holders(rules, power_of(kind)?).0.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// For each count a page can turn into steps: the role its first step
+/// would be of, by the sentence's id. A count among the holders of
+/// several roles has none: it is not one step of any of them.
+pub(crate) fn step_starts(rules: &Rules) -> serde_json::Map<String, Value> {
+    teams::PATH_KINDS.iter().filter(|kind| rules.path(kind).is_none()).filter_map(|kind| Some((format!("needed.{kind}"), json!(only_holder(rules, kind)?)))).collect()
+}
+
 /// The answer each rule has now, for the rules a page can change: by the
 /// sentence's id, in the form a change gives it back in.
 pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
@@ -955,8 +1011,24 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
     }
     // Until the agreement states a count for a change of name, it is the one for changing the agreement.
     for (id, needed) in [("needed.name", rules.needed_to_name().or(rules.needed(May::ChangeAgreement))), ("needed.add_member", rules.needed(May::AddMember)), ("needed.remove_member", rules.needed(May::RemoveMember)), ("needed.give_role", rules.needed(May::GiveRole)), ("needed.change_agreement", rules.needed(May::ChangeAgreement)), ("needed.end_team", rules.needed(May::EndTeam)), ("needed.sign", rules.needed(May::Sign))] {
-        // A kind counted by steps has no one number to pick from the page.
-        if rules.path(id.trim_start_matches("needed.")).is_some() {
+        // A kind counted by steps: its steps, where each is a number of a
+        // role's holders. One with people who confirm is not changed from the page.
+        if let Some(path) = rules.path(id.trim_start_matches("needed.")) {
+            let steps: Option<Vec<Value>> = path
+                .steps
+                .iter()
+                .map(|step| match &step.of {
+                    StepOf::Role(role) => Some(json!({ "of": role, "needed": match step.needed {
+                        Needed::Count(count) => json!(count),
+                        Needed::All => json!("all"),
+                        Needed::Share(share) => json!(share.as_str()),
+                    } })),
+                    StepOf::Confirmed(_) => None,
+                })
+                .collect();
+            if let (true, Some(steps)) = (shown.iter().any(|one| one == id), steps) {
+                all.insert(id.into(), json!({ "steps": steps }));
+            }
             continue;
         }
         if let (true, Some(needed)) = (shown.iter().any(|one| one == id), needed) {
@@ -1237,9 +1309,13 @@ mod tests {
         assert_eq!(says("needed.end_team"), "Ending the team takes all of those who hold the role committee. It also takes one of those who hold the role member to confirm this: \u{201c}The members voted to close the club.\u{201d}");
         let short = facts(&rules).into_iter().find(|fact| fact.id == "needed.remove_member").map(|fact| fact.short);
         assert_eq!(short.as_deref(), Some("More than half with the role member and all with the role committee"));
-        // The page offers no one number to pick for them, and a pick of one is refused.
+        // The page gets the steps of a rule whose steps are all roles; one with people who confirm is not changed from it.
         let stands = answers(&rules);
-        assert!(!stands.contains_key("needed.remove_member") && !stands.contains_key("needed.end_team") && stands.contains_key("needed.add_member"));
+        assert_eq!(stands["needed.remove_member"], json!({ "steps": [{ "of": "member", "needed": "more_than_half" }, { "of": "committee", "needed": "all" }] }));
+        assert!(!stands.contains_key("needed.end_team") && stands.contains_key("needed.add_member"));
+        // A count among the holders of one role can become steps starting from that role.
+        assert_eq!(step_starts(&rules).get("needed.add_member"), Some(&json!("committee")));
+        assert!(!step_starts(&rules).contains_key("needed.remove_member"));
         // Written out and read back, the agreement says what it states, steps included.
         let mut written = document.clone();
         let mut blocks = vec![document["blocks"][0].clone()];
@@ -1248,8 +1324,25 @@ mod tests {
         let read = says_what_it_states(&written).expect("it is shown in full");
         assert_eq!(read.path("remove_member").map(|path| path.steps.len()), Some(2));
         let hash = flowsta_agreements::check(&written).unwrap().hash;
-        let why = next_version(&written, &hash, false, &did(1), &[RuleEdit { rule: "needed.remove_member".into(), value: json!(1), until: None }], "2027-03-02T09:00:00Z").unwrap_err();
+        let change = |value: Value| next_version(&written, &hash, false, &did(1), &[RuleEdit { rule: "needed.remove_member".into(), value, until: None }], "2027-03-02T09:00:00Z");
+        let why = change(json!(1)).unwrap_err();
         assert!(why.contains("counted by steps"), "{why}");
+        // Its steps are changed as steps: another number, and the sentence follows.
+        let (next, changed) = change(json!({ "steps": [{ "of": "member", "needed": "two_thirds" }, { "of": "committee", "needed": "all" }] })).unwrap();
+        assert_eq!(teams::rules(&next).unwrap().0.path("remove_member").map(|path| path.steps[0].needed), Some(Needed::Share(Share::parse("two_thirds").unwrap())));
+        assert!(changed.iter().any(|one| one.id == "needed.remove_member" && one.now.as_deref().is_some_and(|now| now.contains("two thirds of those who hold the role member"))), "{changed:?}");
+        // One step left, of the only role that may remove: it is one number again.
+        let (plain, _) = change(json!({ "steps": [{ "of": "committee", "needed": "all" }] })).unwrap();
+        let plain = teams::rules(&plain).unwrap().0;
+        assert_eq!((plain.path("remove_member").is_some(), plain.needed(May::RemoveMember)), (false, Some(Needed::All)));
+        // A count becomes steps by adding one.
+        let (grown, _) = next_version(&written, &hash, false, &did(1), &[RuleEdit { rule: "needed.add_member".into(), value: json!({ "steps": [{ "of": "committee", "needed": 1 }, { "of": "member", "needed": 1 }] }), until: None }], "2027-03-02T09:00:00Z").unwrap();
+        assert_eq!(teams::rules(&grown).unwrap().0.path("add_member").map(|path| path.steps.len()), Some(2));
+        // What does not read is refused in words: a role twice, no such role, a day to go back on, steps with people who confirm.
+        assert!(change(json!({ "steps": [{ "of": "member", "needed": 1 }, { "of": "member", "needed": 2 }] })).unwrap_err().contains("two steps"));
+        assert!(change(json!({ "steps": [{ "of": "treasurer", "needed": 1 }] })).unwrap_err().contains("Say each step"));
+        assert!(next_version(&written, &hash, false, &did(1), &[RuleEdit { rule: "needed.remove_member".into(), value: json!({ "steps": [{ "of": "committee", "needed": 1 }, { "of": "member", "needed": 1 }] }), until: Some("2027-06-30".into()) }], "2027-03-02T09:00:00Z").unwrap_err().contains("no day it goes back"));
+        assert!(next_version(&written, &hash, false, &did(1), &[RuleEdit { rule: "needed.end_team".into(), value: json!({ "steps": [{ "of": "committee", "needed": 1 }] }), until: None }], "2027-03-02T09:00:00Z").unwrap_err().contains("people who confirm"));
         // With a person named to confirm, it is not shown as this Vault's own words.
         rules.set_path("end_team", Some(teams::Path { steps: vec![step("committee", Needed::All), teams::Step { of: StepOf::Confirmed(WhoMayPause::Named { roles: Vec::new(), people: vec![did(2)] }), needed: Needed::Count(1), says: Some("The audit was done.".into()) }] }));
         assert!(!shown_in_full(&rules));

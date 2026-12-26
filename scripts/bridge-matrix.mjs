@@ -10993,9 +10993,12 @@ async function runCompanyLeg() {
     short([says("run"), says("needed.give_role"), says("needed.change_agreement"), says("needed.end_team")]),
   );
   record(
-    "a rule counted by steps offers no one number to pick, and a rule counted by one number does",
-    rules?.answers && !("needed.give_role" in rules.answers) && !("needed.remove_member" in rules.answers) && rules.answers["needed.add_member"] === "more_than_half",
-    short(rules?.answers),
+    "a rule counted by steps gives the page its steps, a rule counted by one number its number and the role a first step would be of",
+    rules?.answers?.["needed.remove_member"]?.steps?.map((x) => `${x.needed} ${x.of}`).join() === "two_thirds shareholder,1 director" &&
+      rules.answers["needed.add_member"] === "more_than_half" &&
+      rules.step_starts?.["needed.add_member"] === "director" &&
+      rules.roles?.join() === "director,shareholder",
+    short([rules?.answers, rules?.step_starts, rules?.roles]),
   );
   const pick = await ag(a, { do: "team-rule-change", team, version: rules?.version, edits: [{ rule: "needed.remove_member", value: 1 }] });
   record("picking one number for it is refused, in words", !pick.ok && /counted by steps/.test(pick.why), `${pick.why} ${short(pick.data)}`);
@@ -11059,6 +11062,41 @@ async function runCompanyLeg() {
     "with everyone signed it is made: on both Vaults B is a director and a shareholder, and may now invite",
     dirA.ok && dirB.ok && rolesOf(dirB.got, B.did).join() === "director,shareholder" && dirB.got?.i_may?.includes("add_member"),
     `${dirA.secs} s ${dirB.secs} s ${short(rolesOf((await teamOn(a)), B.did))} ${short((await teamOn(b))?.changes)}`,
+  );
+  if (!dirA.ok || !dirB.ok) return;
+  // A rule's steps are changed as steps: removing someone goes from two thirds of the shareholders to more than half.
+  const before = (await ag(a, { do: "team-rules", team })).data;
+  const stepped = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version: before?.version,
+    edits: [{ rule: "needed.remove_member", value: { steps: [{ of: "shareholder", needed: "more_than_half" }, { of: "director", needed: 1 }] } }],
+  });
+  record("A changes that rule's first step: a new version of the agreement, waiting for B", stepped.ok && stepped.data?.placed !== true, `${stepped.why} ${short(stepped.data)}`);
+  const version = await until(async () => {
+    const c = (await teamOn(b))?.changes?.find((x) => x.act === "change_agreement");
+    return c?.steps?.length === 2 ? c : null;
+  }, 600);
+  record(
+    "B's Vault shows it step by step: 1 of 2 shareholders and 1 of 2 directors, and what it would say",
+    version.ok &&
+      version.got.steps.map((x) => `${x.have}/${x.needed} ${x.roles.join()}`).join() === "1/2 shareholder,1/2 director" &&
+      JSON.stringify(version.got.changed || {}).includes("more than half of those who hold the role shareholder and one of those who hold the role director"),
+    `${version.secs} s ${short(version.got?.steps)} ${short(version.got?.changed)}`,
+  );
+  const agrees = version.ok ? await ag(b, { do: "team-sign", team, proposal: version.got.proposal }) : { ok: false, why: "never seen" };
+  record("B signs it", agrees.ok, agrees.why);
+  const newly = async (port) => {
+    const r = (await ag(port, { do: "team-rules", team })).data;
+    const says = r?.sentences?.find((x) => x.id === "needed.remove_member")?.says || "";
+    return /more than half of those who hold the role shareholder and one of those who hold the role director/.test(says) ? r : null;
+  };
+  const newA = await until(() => newly(a), 900);
+  const newB = await until(() => newly(b), 900);
+  record(
+    "both Vaults read the rule as changed, and its steps are the new ones",
+    newA.ok && newB.ok && newB.got.answers?.["needed.remove_member"]?.steps?.[0]?.needed === "more_than_half" && newA.got.version === newB.got.version && newA.got.version !== before?.version,
+    `${newA.secs} s ${newB.secs} s ${short(newB.got?.answers?.["needed.remove_member"])}`,
   );
 }
 

@@ -5039,6 +5039,10 @@ pub(crate) struct RulesOut {
     /// One person can change the agreement, others are in the team, and
     /// nobody is named to take over: the page asks, quietly.
     pub ask_who_takes_over: bool,
+    /// The team's roles, for a step to be of.
+    pub roles: Vec<String>,
+    /// For each count that can become steps: the role its first step would be of.
+    pub step_starts: serde_json::Map<String, Value>,
 }
 
 pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesOut, String> {
@@ -5054,6 +5058,8 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
         i_may_change,
         version: rules.hash.clone(),
         answers: if here { crate::team_rules::answers(rules) } else { Default::default() },
+        roles: rules.roles.iter().map(|(role, _)| role.clone()).collect(),
+        step_starts: if here { crate::team_rules::step_starts(rules) } else { Default::default() },
         // Asked again once the person named can change the agreement
         // themselves: until someone else is chosen, no change to it is made.
         ask_who_takes_over: here && people > 1 && (rules.if_someone_cannot_act == teams::IfSomeoneCannotAct::NobodyYet || named_can_change(&record.state, rules)),

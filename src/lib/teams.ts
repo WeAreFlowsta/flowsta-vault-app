@@ -1161,7 +1161,35 @@ export type RuleAnswer =
   | { until: string }
   | { the_others: true; after_days: number }
   | { notice_days: number; holds_days: number }
-  | { notice_days: number; stops: true };
+  | { notice_days: number; stops: true }
+  | { steps: RuleStep[] };
+
+/** One step of a rule counted by steps: how many of a role's holders. */
+export interface RuleStep {
+  of: string;
+  needed: string | number;
+}
+
+/** A rule's steps where it is counted by steps, or none. */
+export function ruleSteps(answer: RuleAnswer | undefined | null): RuleStep[] {
+  return answer && typeof answer === "object" && "steps" in answer ? answer.steps : [];
+}
+
+/** The most steps a rule has. */
+export const MAX_RULE_STEPS = 6;
+
+/**
+ * The steps with one more: of the first role no step has yet. A rule
+ * counted by one number starts from that number as its first step, of
+ * the role that holds the power (`start`). Unchanged where no role is
+ * left, at the most steps, or where one number is not one role's.
+ */
+export function withStep(steps: RuleStep[], roles: string[], start: string | undefined, stands: RuleAnswer | undefined): RuleStep[] {
+  const from = steps.length > 0 ? steps : start && (typeof stands === "number" || typeof stands === "string") ? [{ of: start, needed: stands }] : [];
+  const free = roles.find((role) => !from.some((step) => step.of === role));
+  if (from.length === 0 || !free || from.length >= MAX_RULE_STEPS) return steps;
+  return [...from, { of: free, needed: 1 }];
+}
 
 /** A rule that holds until a day. */
 export interface RuleEnd {
