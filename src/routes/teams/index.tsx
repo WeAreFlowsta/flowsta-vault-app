@@ -45,6 +45,7 @@ import {
   pastWord,
   roleChoices,
   listed,
+  signedLine,
   rolesLine,
   nameOf,
   pauseLine,
@@ -693,8 +694,7 @@ export default component$(() => {
                           />
                         )}
                         <span class="text-[13px] text-fg-2">
-                          Proposed by {name(change.by)} · {change.have} of{" "}
-                          {change.needed} signed
+                          Proposed by {name(change.by)} · {signedLine(change)}
                         </span>
                         {shownPart(change)}
                         {saidPart(change)}
@@ -1448,8 +1448,7 @@ export default component$(() => {
                         </details>
                       )}
                       <span class="text-[13px] text-fg-2">
-                        Proposed by {name(change.by)} · {change.have} of{" "}
-                        {change.needed} signed
+                        Proposed by {name(change.by)} · {signedLine(change)}
                         {change.signed_by.length > 0
                           ? ` (${listed(change.signed_by.map(name))})`
                           : ""}

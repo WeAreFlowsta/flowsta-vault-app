@@ -27,6 +27,7 @@ import {
   heldShort,
   hoursText,
   listed,
+  signedLine,
   nameOf,
   pauseLine,
   teamLine,
@@ -592,4 +593,16 @@ test("asking for another look is a count, and a day that comes soon is said to t
   assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: ["change_agreement"] }), now + 12 * day).map((role) => role.line), ["The time for the role committee ended on 30 June 2027."]);
   assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: ["change_agreement"] }), now - 30 * day), []);
   assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: [] }), now), []);
+});
+
+test("a change counted by steps shows each step's own count", () => {
+  assert.equal(signedLine({ have: 1, needed: 2 }), "1 of 2 signed");
+  assert.equal(signedLine({ have: 1, needed: 2, steps: [] }), "1 of 2 signed");
+  const steps = [
+    { roles: ["shareholder"], named: 0, confirms: null, have: 1, needed: 2, passed_over: false },
+    { roles: ["director"], named: 0, confirms: null, have: 1, needed: 3, passed_over: false },
+    { roles: ["observer"], named: 0, confirms: null, have: 0, needed: 0, passed_over: true },
+    { roles: ["auditor"], named: 0, confirms: "The audit was done.", have: 0, needed: 1, passed_over: false },
+  ];
+  assert.equal(signedLine({ have: 2, needed: 6, steps }), "1 of 2 with the role shareholder · 1 of 3 with the role director · 0 of 1 with the role auditor to confirm");
 });

@@ -2828,6 +2828,9 @@ pub(crate) struct ChangeOut {
     pub needed: usize,
     pub could_sign: Vec<String>,
     pub must_sign: Vec<String>,
+    /// For a change the agreement counts by steps: how each step stands.
+    /// Empty for one counted by one number.
+    pub steps: Vec<CountStepOut>,
     /// For "happened": what the stage it confirms says.
     pub stage: Option<String>,
     /// For a new version of the agreement: what it would say that the
@@ -2845,6 +2848,35 @@ pub(crate) struct ChangeOut {
     pub role: Option<String>,
     /// What people in the team said they think of it. In nobody's count.
     pub signals: Vec<SignalOut>,
+}
+
+/// One step of a change counted by steps, as it stands.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct CountStepOut {
+    /// The roles whose holders the step counts.
+    pub roles: Vec<String>,
+    /// How many people the agreement names in the step, beside the roles.
+    pub named: usize,
+    /// What they confirm, for a step of people who confirm.
+    pub confirms: Option<String>,
+    pub have: usize,
+    pub needed: usize,
+    /// Its only person is the one the change is about: it is not counted.
+    pub passed_over: bool,
+}
+
+pub(crate) fn steps_out(steps: Vec<teams::StepProgress>) -> Vec<CountStepOut> {
+    steps
+        .into_iter()
+        .map(|step| {
+            let (roles, named) = match step.of {
+                teams::StepOf::Role(role) => (vec![role], 0),
+                teams::StepOf::Confirmed(teams::WhoMayPause::Named { roles, people }) => (roles, people.len()),
+                teams::StepOf::Confirmed(teams::WhoMayPause::EveryPerson) => (Vec::new(), 0),
+            };
+            CountStepOut { roles, named, confirms: step.says, have: step.have.min(step.needed), needed: step.needed, passed_over: step.passed_over }
+        })
+        .collect()
 }
 
 /// How a change stands that is shown to the team before it is made.
@@ -3176,7 +3208,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                     .map(|(proposal, signatures)| {
                         let signed_by: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
                         let progress = record.state.progress(&proposal.act, &signed_by);
-                        ChangeOut { proposal: proposal.hash(), act: proposal.act.name(), by: proposal.by.clone(), signed_by, have: progress.have, needed: progress.needed, could_sign: progress.could_sign, must_sign: progress.must_sign, stage: match &proposal.act {
+                        ChangeOut { proposal: proposal.hash(), act: proposal.act.name(), by: proposal.by.clone(), signed_by, have: progress.have, needed: progress.needed, could_sign: progress.could_sign, must_sign: progress.must_sign, steps: steps_out(progress.steps), stage: match &proposal.act {
                             teams::Act::Happened { event, .. } => record.state.rules.later.iter().find(|stage| stage.id == *event).map(|stage| stage.says.clone()),
                             _ => None,
                         }, changed: match &proposal.act {

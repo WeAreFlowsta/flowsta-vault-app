@@ -87,6 +87,19 @@ export interface Works {
   pause_ais: Who;
 }
 
+/** One step of a change the agreement counts by steps. */
+export interface CountStep {
+  roles: string[];
+  /** People the agreement names in the step, beside the roles. */
+  named: number;
+  /** What the step's people confirm, when they confirm something. */
+  confirms: string | null;
+  have: number;
+  needed: number;
+  /** Its only person is the one the change is about: it is not counted. */
+  passed_over: boolean;
+}
+
 export interface Change {
   proposal: string;
   act: string;
@@ -96,6 +109,8 @@ export interface Change {
   needed: number;
   could_sign: string[];
   must_sign: string[];
+  /** For a change the agreement counts by steps: how each step stands. */
+  steps?: CountStep[];
   /** When it confirms a later part of the agreement: what that part says. */
   stage: string | null;
   /** For a new version of the agreement: what it would change. */
@@ -449,6 +464,24 @@ export function keptLine(kept: Kept, me: string, known: KnownPerson[]): string {
 export function listed(items: string[]): string {
   if (items.length <= 1) return items.join("");
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * How many have signed a change: "1 of 2 signed", or for one counted by
+ * steps, each step's own count.
+ */
+export function signedLine(change: Pick<Change, "have" | "needed" | "steps">): string {
+  const steps = (change.steps ?? []).filter((step) => !step.passed_over);
+  if (steps.length === 0) return `${change.have} of ${change.needed} signed`;
+  return steps
+    .map((step) => {
+      const who = [
+        step.roles.length > 0 ? `with the role ${step.roles.join(" or ")}` : "",
+        step.named > 0 ? `named in the agreement` : "",
+      ].filter(Boolean).join(" or ");
+      return `${step.have} of ${step.needed} ${who}${step.confirms === null ? "" : " to confirm"}`;
+    })
+    .join(" · ");
 }
 
 /** A tool's own name, from how its app names it: the last word of `app:<app>:<tool>`. */
