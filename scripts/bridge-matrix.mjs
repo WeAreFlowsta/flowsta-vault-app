@@ -10911,6 +10911,157 @@ async function runJoinLeg() {
   );
 }
 
+// A company: started from the Company template, where a change is counted
+// by steps (a share of the shareholders and a number of the directors).
+async function runCompanyLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b)
+    throw new Error(
+      "--phase=company needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
+  const stamp = Date.now();
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 400);
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-company-${randomHash().slice(0, 12)}!`,
+        email: `matrix-company-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Company ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
+    if (made.status !== 200) return null;
+    record(`conductor ready after ${tag.toUpperCase()}`, await waitConductorReady(port, 180));
+    return made.data;
+  };
+  const A = await make(a, "a");
+  const B = await make(b, "b");
+  if (!A || !B) return;
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, "/dev/agreement", { method: "POST", body });
+    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || "" };
+  };
+  const until = async (test, secs = 120, every = 3000) => {
+    const t0 = Date.now();
+    for (;;) {
+      await ag(a, { do: "round" });
+      await ag(b, { do: "round" });
+      const got = await test();
+      if (got) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, every));
+    }
+  };
+  const offered = (await ag(a, { do: "team-templates" })).data || [];
+  record(
+    "the Company template is offered, after the others",
+    offered.map((t) => t.name).join() === "Start simple,Club,Cooperative,Company",
+    short(offered.map((t) => t.name)),
+  );
+  const started = await ag(a, { do: "team-new", title: "Riverside Ltd", people: [], template: "company" });
+  const team = started.data?.key;
+  record("A starts a company from its name alone", started.ok && /^[0-9a-f]{64}$/.test(team || ""), `${started.why} ${short(started.data)}`);
+  if (!team) return;
+  const teamOn = async (port) => ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === team);
+  const rolesOf = (t, did) => (t?.people || []).find((p) => p.did === did)?.roles || [];
+  const home = await until(async () => {
+    const t = await teamOn(a);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 300);
+  record(
+    "the company exists at once: it calls itself a company, and A is its first director and first shareholder",
+    home.ok && home.got?.is_a === "a company" && home.got?.members?.length === 1 && rolesOf(home.got, A.did).join() === "director,shareholder",
+    `${home.secs} s ${short(home.got)}`,
+  );
+  if (!home.ok) return;
+  const rules = (await ag(a, { do: "team-rules", team })).data;
+  const says = (id) => (rules?.sentences || []).find((x) => x.id === id)?.says || "";
+  record(
+    "its sentences say each step: a share of the shareholders and a number of the directors",
+    /directors? run the team/.test(says("run")) &&
+      says("needed.give_role") === "Giving or taking away a role takes more than half of those who hold the role shareholder and one of those who hold the role director, counted as they are that day." &&
+      /two thirds of those who hold the role shareholder and more than half of those who hold the role director/.test(says("needed.change_agreement")) &&
+      /three quarters of those who hold the role shareholder and all of those who hold the role director/.test(says("needed.end_team")) &&
+      /for 2 days/.test(says("objection")),
+    short([says("run"), says("needed.give_role"), says("needed.change_agreement"), says("needed.end_team")]),
+  );
+  record(
+    "a rule counted by steps offers no one number to pick, and a rule counted by one number does",
+    rules?.answers && !("needed.give_role" in rules.answers) && !("needed.remove_member" in rules.answers) && rules.answers["needed.add_member"] === "more_than_half",
+    short(rules?.answers),
+  );
+  const pick = await ag(a, { do: "team-rule-change", team, version: rules?.version, edits: [{ rule: "needed.remove_member", value: 1 }] });
+  record("picking one number for it is refused, in words", !pick.ok && /counted by steps/.test(pick.why), `${pick.why} ${short(pick.data)}`);
+  // A invites B as a shareholder.
+  const invite = await ag(a, { do: "team-change", team, change: { act: "add", member: B.did, kind: "person", roles: ["shareholder"] } });
+  record(
+    "A invites B as a shareholder: the change waits for B's own signature",
+    invite.ok && (await teamOn(a))?.changes?.some((c) => c.proposal === invite.data?.proposal && c.must_sign?.includes(B.did)),
+    `${invite.why} ${short((await teamOn(a))?.changes)}`,
+  );
+  const invitesOn = async (port) => ((await ag(port, { do: "team-invites" })).data || []).find((i) => i.proposal === invite.data?.proposal);
+  const gotInvite = await until(async () => invitesOn(b), 300);
+  record(
+    "the invite reaches B's Vault as a shareholder of Riverside Ltd",
+    gotInvite.ok && gotInvite.got?.title === "Riverside Ltd" && gotInvite.got?.roles?.join() === "shareholder" && !gotInvite.got?.problem,
+    `${gotInvite.secs} s ${short(gotInvite.got)}`,
+  );
+  const accepted = gotInvite.ok ? await ag(b, { do: "team-accept", proposal: invite.data.proposal }) : { ok: false, why: "never arrived" };
+  record("B accepts", accepted.ok, accepted.why);
+  const two = async (port) => {
+    const t = await teamOn(port);
+    return t?.in_team && t.members?.length === 2 ? t : null;
+  };
+  const inA = await until(() => two(a), 300);
+  const inB = await until(() => two(b), 900);
+  record(
+    "both Vaults hold a company of two; B is a shareholder who cannot add people or change the agreement",
+    inA.ok && inB.ok && rolesOf(inB.got, B.did).join() === "shareholder" && !inB.got?.i_may?.includes("add_member") && !inB.got?.i_may?.includes("change_agreement"),
+    `${inA.secs} s ${inB.secs} s ${short(inB.got || (await teamOn(b)))}`,
+  );
+  if (!inA.ok || !inB.ok) return;
+  // A change counted by steps: B is made a director.
+  const give = await ag(a, { do: "team-change", team, change: { act: "give_role", member: B.did, role: "director" } });
+  record("A proposes B as a director: every step has its number, and it is shown to the team first", give.ok && give.data?.placed === false, `${give.why} ${short(give.data)}`);
+  const proposal = give.data?.proposal;
+  const changeOn = async (port) => (await teamOn(port))?.changes?.find((c) => c.proposal === proposal);
+  const stepsOk = (c) =>
+    c?.steps?.length === 2 &&
+    c.steps[0].roles.join() === "shareholder" && c.steps[0].have === 1 && c.steps[0].needed === 1 && !c.steps[0].passed_over &&
+    c.steps[1].roles.join() === "director" && c.steps[1].have === 1 && c.steps[1].needed === 1;
+  const seen = await until(async () => {
+    const [ca, cb] = [await changeOn(a), await changeOn(b)];
+    return stepsOk(ca) && stepsOk(cb) ? ca : null;
+  }, 600);
+  record(
+    "both Vaults show the change step by step: 1 of 1 shareholders (B, who it is about, is not counted) and 1 of 1 directors",
+    seen.ok,
+    `${seen.secs} s ${short((await changeOn(a))?.steps)} ${short((await changeOn(b))?.steps)}`,
+  );
+  if (!seen.ok) return;
+  // B's own signature fills no step for B's seat. With everyone signed it is not held to be shown.
+  const signs = await ag(b, { do: "team-sign", team, proposal });
+  record("B signs it too", signs.ok, signs.why);
+  const director = async (port) => {
+    const t = await teamOn(port);
+    return rolesOf(t, B.did).includes("director") && !t.changes?.some((c) => c.proposal === proposal) ? t : null;
+  };
+  const dirA = await until(() => director(a), 900);
+  const dirB = await until(() => director(b), 900);
+  record(
+    "with everyone signed it is made: on both Vaults B is a director and a shareholder, and may now invite",
+    dirA.ok && dirB.ok && rolesOf(dirB.got, B.did).join() === "director,shareholder" && dirB.got?.i_may?.includes("add_member"),
+    `${dirA.secs} s ${dirB.secs} s ${short(rolesOf((await teamOn(a)), B.did))} ${short((await teamOn(b))?.changes)}`,
+  );
+}
+
 async function runSoloLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
@@ -14813,6 +14964,18 @@ async function hardeningLeg() {
   if (PHASE === "nodelist") {
     await askForRateLimitExemption();
     await runNodeListLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "company") {
+    await askForRateLimitExemption();
+    await runCompanyLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
