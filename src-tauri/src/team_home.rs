@@ -6999,6 +6999,42 @@ mod tests {
     }
 
     #[test]
+    fn a_companys_board_does_not_admit_a_shareholder_without_the_shareholders() {
+        let (ana, ben, cal) = (did(1), did(2), did(3));
+        let draft = template_draft("Riverside Ltd", &ana, "company").unwrap();
+        let (document, agreement) = crate::agreements::final_document(&draft, &ana, T0).expect("it can be sent");
+        let record = |act: flowsta_agreements::Act| {
+            use ed25519_dalek::Signer;
+            let mut record = flowsta_agreements::Signed { act, party: ana.clone(), signer: ana.clone(), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
+            record.signature = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+            record.to_value()
+        };
+        let signed = vec![record(flowsta_agreements::Act::Made), record(flowsta_agreements::Act::Sign)];
+        let state = teams::found(&document, &signed, &flowsta_certificates::NoRecords).expect("the company is founded");
+        let add = |state: &teams::State, who: &str| teams::Act::Add { member: who.to_string(), kind: teams::Kind::Person, roles: vec!["shareholder".into()], answers_to: None, answers_to_role: None, until: None, agreement: state.rules.hash.clone() };
+        // Ana alone is all of both bodies: her signature and Ben's own bring Ben in as a shareholder.
+        let team = state.team.clone();
+        let at = T0 + 10_000;
+        let proposal = teams::Proposal { team: team.clone(), act: add(&state, &ben), by: ana.clone(), at, open_until: None, note: None, using: None, rests_on: None };
+        let hash = proposal.hash();
+        assert!(state.progress(&proposal.act, &[ana.clone(), ben.clone()]).complete());
+        let signatures = [1u8, 2].iter().map(|seed| sign(*seed, &teams::sign_text(&team, &hash, &did(*seed), at + 1), at + 1)).collect();
+        let placed = sign(1, &teams::place_text(&team, &hash, &state.head, 1, &ana, at + 2), at + 2);
+        let entry = teams::Entry { proposal, signatures, previous: state.head.clone(), number: 1, placed };
+        let read = teams::read(&document, &signed, &[entry], &[], &flowsta_certificates::NoRecords, &|_| None).expect("the history reads");
+        assert_eq!(read.applied.len(), 1, "{:?}", read.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+        let two = read.state;
+        // With two shareholders, the board's signature is not enough for a third: the page shows the shareholders' step waiting for Ben.
+        let third = add(&two, &cal);
+        let waiting = two.progress(&third, &[ana.clone(), cal.clone()]);
+        assert!(!waiting.complete());
+        let steps = steps_out(waiting.steps);
+        assert_eq!(steps.iter().map(|step| (step.roles.join(","), step.have, step.needed)).collect::<Vec<_>>(), [("director".to_string(), 1, 1), ("shareholder".to_string(), 1, 2), ("director".to_string(), 1, 1)]);
+        assert_eq!(waiting.could_sign, vec![ben.clone()]);
+        assert!(two.progress(&third, &[ana, cal, ben]).complete());
+    }
+
+    #[test]
     fn a_new_team_is_the_group_agreement_and_reads_as_starting_until_everyone_signed() {
         let (me, dana, erin) = (did(1), did(2), did(3));
         // What the page can get wrong is said in words.
