@@ -49,7 +49,7 @@ describe("a team's rules, read and changed by sentence", () => {
     await link.click();
     await click("team-new-open", 120_000);
     await (await byId("team-new")).waitForDisplayed({ timeout: 30_000 });
-    await browser.waitUntil(async () => (await templates()).length === 3, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
+    await browser.waitUntil(async () => (await templates()).length === 4, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
     const names: string[] = [];
     for (const tab of await templates()) names.push(await tab.getText());
     expect(names).toEqual(["Start simple", "Club", "Cooperative", "Company"]);
@@ -70,6 +70,15 @@ describe("a team's rules, read and changed by sentence", () => {
     expect(await (await $('[data-testid="team-new-filled"] details')).getProperty("open")).toBe(false);
     await shot("team-new-cooperative");
     await note("new team, cooperative");
+    // A company counts its big changes by steps: each row says both in a few words.
+    await (await templates())[3].click();
+    await browser.waitUntil(async () => (await (await byId("rule-fact-run")).getText()).includes("director"), { timeout: 15_000, timeoutMsg: "the rows did not change to the company's" });
+    expect(await (await byId("rule-fact-needed.remove_member")).getText()).toContain("Two thirds with the role shareholder and one with the role director");
+    expect(await (await byId("rule-fact-needed.change_agreement")).getText()).toContain("Two thirds with the role shareholder and more than half with the role director");
+    const company = String((await (await byId("team-new-filled")).getProperty("textContent")) ?? "");
+    expect(company).toContain("Ending the team takes three quarters of those who hold the role shareholder and all of those who hold the role director");
+    await shot("team-new-company");
+    await note("new team, company");
     await (await templates())[0].click();
     await browser.waitUntil(async () => (await pressed(0)) === "true", { timeout: 15_000 });
   });

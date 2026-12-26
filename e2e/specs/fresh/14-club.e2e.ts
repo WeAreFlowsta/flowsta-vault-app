@@ -46,7 +46,7 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
     await link.click();
     await click("team-new-open", 120_000);
     await (await byId("team-new")).waitForDisplayed({ timeout: 30_000 });
-    await browser.waitUntil(async () => (await $$('[data-testid="team-new-templates"] button')).length === 3, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
+    await browser.waitUntil(async () => (await $$('[data-testid="team-new-templates"] button')).length === 4, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
     const club = (await $$('[data-testid="team-new-templates"] button'))[1];
     expect(await club.getText()).toBe("Club");
     await club.click();
