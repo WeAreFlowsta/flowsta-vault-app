@@ -526,15 +526,13 @@ static ROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Says what collecting brought, in system notifications.
 fn announce(state: &Arc<AppState>, app: &tauri::AppHandle, me: &str, collected: Collected) {
     if collected.keeps > 0 {
-        use tauri_plugin_notification::NotificationExt;
-        if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Someone asks this device to keep copies for a team.").show() {
+        if let Err(e) = crate::notice::show(app, "Someone asks this device to keep copies for a team.") {
             log::info!("[mail] an ask to keep copies arrived (notification not shown: {})", e);
         }
     }
     if collected.asks > 0 {
-        use tauri_plugin_notification::NotificationExt;
         // No name and nothing of the team: a notification is read by whoever sees the screen.
-        if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Someone in one of your teams asks you to pause something.").show() {
+        if let Err(e) = crate::notice::show(app, "Someone in one of your teams asks you to pause something.") {
             log::info!("[mail] an ask to pause arrived (notification not shown: {})", e);
         }
     }
@@ -543,9 +541,8 @@ fn announce(state: &Arc<AppState>, app: &tauri::AppHandle, me: &str, collected: 
     // Only while the same identity is still open, and a few in ten minutes at most.
     let still = agreements::me(state).as_deref() == Some(me);
     for body in lines.into_iter().filter(|_| still && crate::news::may_notify()) {
-        use tauri_plugin_notification::NotificationExt;
         // Never the title, never anyone's words: a notification is read by whoever sees the screen.
-        if let Err(e) = app.notification().builder().title("Flowsta Vault").body(body).show() {
+        if let Err(e) = crate::notice::show(app, body) {
             log::info!("[mail] an agreement arrived (notification not shown: {})", e);
         }
     }
@@ -699,16 +696,14 @@ pub(crate) async fn round(state: &Arc<AppState>, app: &tauri::AppHandle) {
         Err(why) => log::info!("[team keeper] not this round: {}", why),
     }
     if crate::team_home::take_stage_notice() {
-        use tauri_plugin_notification::NotificationExt;
         // No name and nothing of the team: a notification is read by whoever sees the screen.
-        if let Err(e) = app.notification().builder().title("Flowsta Vault").body("Rules that one of your teams set to change later are now in force.").show() {
+        if let Err(e) = crate::notice::show(app, "Rules that one of your teams set to change later are now in force.") {
             log::info!("[team home] a later stage came into force (notification not shown: {})", e);
         }
     }
     if crate::team_home::take_version_notice() {
-        use tauri_plugin_notification::NotificationExt;
         // No name and nothing of the team, as above.
-        if let Err(e) = app.notification().builder().title("Flowsta Vault").body("One of your teams changed its agreement.").show() {
+        if let Err(e) = crate::notice::show(app, "One of your teams changed its agreement.") {
             log::info!("[team home] a team's agreement changed (notification not shown: {})", e);
         }
     }

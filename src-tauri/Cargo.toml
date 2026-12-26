@@ -161,6 +161,10 @@ libc = "0.2"
 # through CreateProcessW with their console window created hidden, tied to a
 # kill-on-close Job Object, with a post-spawn EnumWindows + ShowWindow(SW_HIDE)
 # sweep as the second line - see process_ext.rs.
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop notification call, made on a thread of its own (src/notice.rs).
+notify-rust = "4.11"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

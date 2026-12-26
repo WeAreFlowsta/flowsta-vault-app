@@ -12,6 +12,7 @@ mod delivery;
 mod direct_delivery;
 mod direct_mail;
 mod news;
+mod notice;
 mod email_invites;
 mod pause_asks;
 mod team_join;

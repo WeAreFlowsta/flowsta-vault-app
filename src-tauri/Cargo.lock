@@ -2199,6 +2199,7 @@ dependencies = [
  "log",
  "mr_bundle 0.6.1",
  "mr_bundle 0.7.3",
+ "notify-rust",
  "pdf-extract",
  "percent-encoding",
  "quick-xml 0.42.0",
