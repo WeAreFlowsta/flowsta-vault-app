@@ -1,0 +1,29 @@
+{
+  "id": "company",
+  "name": "Company",
+  "line": "Directors run it. Shareholders decide who the directors are and agree to the big changes.",
+  "founder_role": "director",
+  "founder_also": ["shareholder"],
+  "roles": {
+    "is": "a company",
+    "roles": {
+      "director": ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute"],
+      "shareholder": ["read", "contribute"]
+    }
+  },
+  "who_may": {
+    "needed": {
+      "add_member": "more_than_half",
+      "remove_member": { "steps": [{ "of": "shareholder", "needed": "two_thirds" }, { "of": "director", "needed": 1 }] },
+      "give_role": { "steps": [{ "of": "shareholder", "needed": "more_than_half" }, { "of": "director", "needed": 1 }] },
+      "change_agreement": { "steps": [{ "of": "shareholder", "needed": "two_thirds" }, { "of": "director", "needed": "more_than_half" }] },
+      "tighten": { "steps": [{ "of": "shareholder", "needed": "two_thirds" }, { "of": "director", "needed": "more_than_half" }] },
+      "end_team": { "steps": [{ "of": "shareholder", "needed": "three_quarters" }, { "of": "director", "needed": "all" }] },
+      "sign": 1
+    },
+    "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 },
+    "objection": { "notice_days": 2, "holds_days": 7 },
+    "pause": { "ais": "every_person" }
+  },
+  "keeping": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" }
+}

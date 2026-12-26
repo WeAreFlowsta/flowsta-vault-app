@@ -52,7 +52,7 @@ describe("a team's rules, read and changed by sentence", () => {
     await browser.waitUntil(async () => (await templates()).length === 3, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
     const names: string[] = [];
     for (const tab of await templates()) names.push(await tab.getText());
-    expect(names).toEqual(["Start simple", "Club", "Cooperative"]);
+    expect(names).toEqual(["Start simple", "Club", "Cooperative", "Company"]);
     expect(await pressed(0)).toBe("true");
     // Each choice shows a few rows, a label and a few words, never a wall of sentences.
     await (await byId("team-new-filled")).waitForDisplayed({ timeout: 15_000, timeoutMsg: "Start simple showed no rows" });
