@@ -15,6 +15,10 @@ cd "$(dirname "$0")/.."
 : "${LEGACY_BIN:?set LEGACY_BIN to the folder holding the 1.6.1 test build}"
 LOGS="${1:-/tmp/vault-matrix-bulk-move-$$}"; mkdir -p "$LOGS"
 export VAULT_MATRIX_MOVE_STATE="$LOGS/bulk-move-state.json"
+# These installs run as their identity's key, and this leg is about the move
+# between lines: the move to a key of their own is held (it has legs of its
+# own) so it cannot begin between a write and the read that checks it.
+export VAULT_TEST_QUIET_MOVE_HELD=1
 DIR_A="$HOME/.local/share/flowsta-vault-md-c"
 DIR_B="$HOME/.local/share/flowsta-vault-md-d"
 rm -rf "$DIR_A" "$DIR_B"

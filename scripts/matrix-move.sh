@@ -15,6 +15,10 @@ LOGS="${1:-/tmp/vault-matrix-move-$$}"; mkdir -p "$LOGS"
 SUFFIX=mv-a
 DIR="$HOME/.local/share/flowsta-vault-$SUFFIX"
 export VAULT_MATRIX_MOVE_STATE="$LOGS/move-state.json"
+# These installs run as their identity's key, and this leg is about the move
+# between lines: the move to a key of their own is held (it has legs of its
+# own) so it cannot begin between a write and the read that checks it.
+export VAULT_TEST_QUIET_MOVE_HELD=1
 rm -rf "$DIR"
 answering() { for p in 27777 27778 27779; do curl -s -m 2 "http://127.0.0.1:$p/dev/status" | grep -q '"harness":true' && echo $p; done; }
 waitport() { for i in $(seq 1 36); do p=$(answering | head -1); [ -n "$p" ] && { echo $p; return 0; }; sleep 5; done; return 1; }
