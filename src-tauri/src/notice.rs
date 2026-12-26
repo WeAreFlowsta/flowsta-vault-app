@@ -16,7 +16,14 @@ static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 #[cfg(any(target_os = "linux", test))]
 fn take_place(waiting: &std::sync::atomic::AtomicUsize) -> bool {
     use std::sync::atomic::Ordering;
-    waiting.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| if n < WAITING_AT_MOST { Some(n + 1) } else { None }).is_ok()
+    let mut n = waiting.load(Ordering::SeqCst);
+    while n < WAITING_AT_MOST {
+        match waiting.compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(now) => n = now,
+        }
+    }
+    false
 }
 
 /// Shows a system notification titled "Flowsta Vault".
