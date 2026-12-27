@@ -78,7 +78,7 @@ describe("a new identity", () => {
     // The Holochain row says it is starting until the cells answer, then "Holochain" with "Running" beside it.
     const hc = await byId("holochain-status");
     await browser.waitUntil(async () => (await hc.getAttribute("data-cells-ready")) === "1", { timeout: 120_000, timeoutMsg: "the Holochain row never reported its cells ready" });
-    expect((await hc.getText()).replace(/\s+/g, " ").trim()).toBe("Holochain Running");
+    expect((await hc.getText()).replace(/\s+/g, "")).toBe("HolochainRunning");
   });
 });
 

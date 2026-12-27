@@ -827,7 +827,21 @@ async fn private_bundle_client(state: &Arc<AppState>, app_id: &str) -> Result<(A
 pub(crate) async fn create_in_app(state: &Arc<AppState>, app_id: &str, base: holochain_types::prelude::AgentPubKey, cipher: Vec<u8>, nonce: Vec<u8>, tag: Vec<u8>) -> Result<String, String> {
     let (client, role) = private_bundle_client(state, app_id).await?;
     let input = rmp_serde::to_vec_named(&SealedAtWire { base, cipher, nonce, tag, extra_tags: Vec::new() }).map_err(|e| e.to_string())?;
-    let result = client.call(&role, "private_data", "create_sealed_at", input).await.map_err(|e| e.to_string())?;
+    // Two writes to one cell at the same moment: the second is told the
+    // chain has moved on, and goes in on a second try. A team's page writes
+    // while the Vault's own work (the daily note, a count) may be writing too.
+    let mut tries = 0;
+    let result = loop {
+        tries += 1;
+        match client.call(&role, "private_data", "create_sealed_at", input.clone()).await {
+            Ok(result) => break result,
+            Err(e) if e.kind == crate::hc::ZomeErrorKind::ChainHeadMoved && tries < 4 => {
+                log::warn!("[team home] a write found the chain had moved on, try {tries} of 3: again in a moment");
+                tokio::time::sleep(std::time::Duration::from_millis(700 * tries as u64)).await;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
     let record = crate::hc::record(Line::V07, &result).map_err(|e| format!("Record decode failed: {}", e))?;
     Ok(hex::encode(record.action_hash))
 }
