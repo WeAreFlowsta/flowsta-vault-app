@@ -22,7 +22,7 @@ import { RawSignRequest } from "~/components/requests/RawSignRequest";
 import { ReleaseManifestRequest } from "~/components/requests/ReleaseManifestRequest";
 import { SignInRequest } from "~/components/requests/SignInRequest";
 import { Field } from "~/components/ui/Field";
-import { Seal } from "~/components/ui/Seal";
+import { Picture } from "~/components/ui/Picture";
 import { StateMark } from "~/components/ui/StateMark";
 import { Tabs } from "~/components/ui/Tabs";
 
@@ -113,17 +113,17 @@ export default component$(() => {
         </div>
 
         <Card>
-          <SectionLabel>The seal</SectionLabel>
+          <SectionLabel>A person's picture</SectionLabel>
           <div class="flex flex-wrap items-center gap-6">
-            <Seal id="did:flowsta:uhCAkExfGdNq8BKJ07due4XwN7yKmQXKnkALCiB2kXdzOWvYHA2tC" size={132} devices={2} label="Sam Rivera, two devices in sync" />
-            <Seal id="did:flowsta:uhCAkExfGdNq8BKJ07due4XwN7yKmQXKnkALCiB2kXdzOWvYHA2tC" size={132} locked label="Sam Rivera, locked" />
+            <Picture id="did:flowsta:uhCAkExfGdNq8BKJ07due4XwN7yKmQXKnkALCiB2kXdzOWvYHA2tC" size={132} devices={2} turning label="Sam Rivera, two devices in sync" />
+            <Picture id="did:flowsta:uhCAkExfGdNq8BKJ07due4XwN7yKmQXKnkALCiB2kXdzOWvYHA2tC" size={132} locked label="Sam Rivera, locked" />
             {["a", "b", "c", "d", "e", "f", "g", "h"].map((k) => (
-              <Seal key={k} id={`did:flowsta:example-${k}`} size={56} devices={1} label={`Example identity ${k}`} />
+              <Picture key={k} id={`did:flowsta:example-${k}`} size={56} devices={1} label={`Example identity ${k}`} />
             ))}
-            <Seal id="did:flowsta:example-a" size={30} label="Example identity a, small" />
+            <Picture id="did:flowsta:example-a" size={30} label="Example identity a, small" />
           </div>
           <span class="text-[13px] text-fg-2">
-            Drawn from the permanent ID by the rule in src/lib/seal.ts: the same ID gives the same seal everywhere. A padlock when locked; a green dot for each device in sync.
+            Drawn from the permanent ID by the frozen rule in src/lib/picture.ts: the same ID gives the same picture everywhere. The large one of a page turns slowly. A padlock when locked; a green dot for each device in sync.
           </span>
         </Card>
 
@@ -187,7 +187,7 @@ export default component$(() => {
               ["Garden Club rules", "Signed by 9 of 12"],
             ].map(([title, note], i) => (
               <Row key={title} open={opened.value === i} onClick$={() => (opened.value = i)}>
-                <Seal q:slot="lead" id={`did:flowsta:example-row-${i}`} size={44} label="" />
+                <Picture q:slot="lead" id={`did:flowsta:example-row-${i}`} size={44} label="" />
                 <RowTitle>{title}</RowTitle>
                 <RowNote>{note}</RowNote>
                 <StateMark q:slot="end" mark={i === 1 ? "wait" : "ok"}>
@@ -252,7 +252,7 @@ export default component$(() => {
           <SectionLabel>Nothing yet, and on its way</SectionLabel>
           <div class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
             <Empty title="No agreements yet">
-              <Seal id="did:flowsta:example-empty" size={64} label="" />
+              <Picture id="did:flowsta:example-empty" size={64} label="" />
               <span q:slot="note">Write one, or start from a lease or your own document.</span>
               <Button q:slot="actions" kind="primary">
                 Start an agreement

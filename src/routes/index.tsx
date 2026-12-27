@@ -9,7 +9,7 @@ import { PillButton } from "~/components/ui/PillButton";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Dialog } from "~/components/ui/Dialog";
-import { Seal } from "~/components/ui/Seal";
+import { Picture } from "~/components/ui/Picture";
 import { WaitingForYou } from "~/components/home/WaitingForYou";
 import { InvitesOnTheWay } from "~/components/home/InvitesOnTheWay";
 import { GlassButton } from "~/components/common/GlassButton";
@@ -689,7 +689,7 @@ export default component$(() => {
           in place; the link and the permanent ID are in the card further
           down. */}
       <section class="v-surface-shadow mb-6 flex flex-wrap items-center gap-5 rounded-[28px] border border-surface-line bg-surface px-7 py-6" data-testid="home-hero">
-        <Seal
+        <Picture
           id={id.did}
           size={96}
           label={`The seal of ${id.display_name || (id.web_username ? `@${id.web_username}` : "this identity")}`}

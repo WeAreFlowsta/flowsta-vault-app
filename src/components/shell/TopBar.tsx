@@ -8,7 +8,7 @@
 import { component$, type QRL, type Signal } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
-import { Seal } from "~/components/ui/Seal";
+import { Picture } from "~/components/ui/Picture";
 
 declare const __WEB_URL__: string;
 
@@ -93,7 +93,7 @@ export const TopBar = component$<TopBarProps>(
               }}
             >
               <span>{displayName}</span>
-              <Seal id={userProfile.did || displayName} size={30} label="" />
+              <Picture id={userProfile.did || displayName} size={30} label="" />
               <svg
                 aria-hidden="true"
                 class={["h-4 w-4 text-fg-2 transition-transform", profileMenuOpen.value ? "rotate-180" : ""].join(" ")}
@@ -115,7 +115,7 @@ export const TopBar = component$<TopBarProps>(
                     {userProfile.profilePicture ? (
                       <img src={userProfile.profilePicture} alt="" class="h-11 w-11 rounded-full border border-line object-cover" width={44} height={44} />
                     ) : (
-                      <Seal id={userProfile.did || displayName} size={44} label="" />
+                      <Picture id={userProfile.did || displayName} size={44} label="" />
                     )}
                     <div class="min-w-0">
                   <p class="truncate text-[15px] font-bold text-fg">{displayName}</p>

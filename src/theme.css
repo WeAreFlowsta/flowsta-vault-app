@@ -270,6 +270,25 @@
 .v-btn:hover {
   filter: brightness(1.07);
 }
+/* The one large picture of a page turns slowly: the outer ring one way, the
+   inner the other. It stands still when less motion is asked for, and while
+   the window is hidden (the layout sets data-hidden on <html>). */
+.v-picture-turning .v-picture-outer,
+.v-picture-turning .v-picture-inner {
+  transform-origin: 60px 60px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .v-picture-turning .v-picture-outer {
+    animation: v-turn 160s linear infinite;
+  }
+  .v-picture-turning .v-picture-inner {
+    animation: v-turn 110s linear infinite reverse;
+  }
+  [data-hidden] .v-picture-turning .v-picture-outer,
+  [data-hidden] .v-picture-turning .v-picture-inner {
+    animation-play-state: paused;
+  }
+}
 /* A thin divider between the rows of a list, not above the first. */
 .v-rows > .v-row + .v-row::before {
   content: "";
@@ -317,10 +336,10 @@
   .v-spin {
     animation: v-turn 0.8s linear infinite;
   }
-  @keyframes v-turn {
-    to {
-      transform: rotate(1turn);
-    }
+}
+@keyframes v-turn {
+  to {
+    transform: rotate(1turn);
   }
 }
 .v-pop-shadow {
