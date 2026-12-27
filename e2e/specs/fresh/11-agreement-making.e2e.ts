@@ -70,7 +70,7 @@ const openBlock = async (at: number) => {
 const sections = async () => (await $$('[data-testid="builder-section"]')).length;
 const add = async (kind: string) => {
   const before = await sections();
-  // The kinds used less are behind "More kinds".
+  // The kinds used less are behind "More blocks".
   if (!(await (await byId(`builder-add-${kind}`)).isExisting())) {
     const more = await byId("builder-more-kinds");
     await more.scrollIntoView({ block: "center" });

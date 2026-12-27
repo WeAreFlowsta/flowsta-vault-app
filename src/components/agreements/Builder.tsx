@@ -1084,7 +1084,7 @@ export const Builder = component$<{
                   {kindsHidden && (
                     <div>
                       <Button kind="quiet" class="-ml-3" onClick$={() => (moreKinds.value = true)} data-testid="builder-more-kinds">
-                        More kinds
+                        More blocks
                       </Button>
                     </div>
                   )}

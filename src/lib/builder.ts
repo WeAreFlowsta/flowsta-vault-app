@@ -1240,7 +1240,7 @@ export function emptyAt(draft: Draft): { at: number; line: string }[] {
   return found;
 }
 
-/** The kinds offered first in "Add a block"; the rest are under "More kinds". */
+/** The kinds offered first in "Add a block"; the rest are under "More blocks". */
 export const FIRST_KINDS: BlockKind[] = ["words", "promise", "dates", "ending", "definitions"];
 
 /**

@@ -11,7 +11,9 @@
  * It is one menu drawn two ways, so the lights are read once.
  */
 import {
+  $,
   component$,
+  useOnDocument,
   useSignal,
   useVisibleTask$,
   type QRL,
@@ -145,6 +147,20 @@ export const SideMenu = component$<SideMenuProps>(
   }) => {
     // The three lights behind the one line: closed until it is pressed.
     const lightsOpen = useSignal(false);
+    // The lights open upward over the menu: a press anywhere else, or
+    // Escape, closes them.
+    useOnDocument(
+      "click",
+      $((event: Event) => {
+        if (lightsOpen.value && !(event.target as HTMLElement | null)?.closest?.("[data-menu-lights]")) lightsOpen.value = false;
+      }),
+    );
+    useOnDocument(
+      "keydown",
+      $((event: Event) => {
+        if ((event as KeyboardEvent).key === "Escape") lightsOpen.value = false;
+      }),
+    );
     const loc = useLocation();
     // How many agreements have something new since they were last opened.
     const newAgreements = useSignal(0);
@@ -210,11 +226,13 @@ export const SideMenu = component$<SideMenuProps>(
                 }}
                 class={[
                   "v-focus min-h-[42px] items-center gap-3 rounded-full px-4 text-base",
+                  // What you make and who with stand apart from the Vault's own pages.
+                  item.href === "/identities/" && "min-[800px]:mt-5",
                   at < IN_BAR ? "flex max-[799px]:hidden" : "flex",
                   isActive
                     ? "bg-menu-active font-semibold text-menu-fg"
                     : "font-medium text-menu-fg-2 hover:bg-menu-active hover:text-menu-fg",
-                ].join(" ")}
+                ].filter(Boolean).join(" ")}
               >
                 <MenuIcon name={item.icon} />
                 <span>{item.label}</span>
@@ -234,7 +252,7 @@ export const SideMenu = component$<SideMenuProps>(
 
         <div class="flex-1 max-[799px]:hidden" />
 
-        <div class="flex flex-col gap-2.5 px-1">
+        <div class="relative flex flex-col gap-2.5 px-1" data-menu-lights>
           {/* One line for the three lights. It says what is not right, in that light's color. */}
           <button
             type="button"
@@ -258,20 +276,15 @@ export const SideMenu = component$<SideMenuProps>(
           <div
             id="menu-lights"
             data-testid="menu-lights"
-            class={`flex-col items-start gap-2.5 px-3 pb-1 ${lightsOpen.value ? "flex" : "hidden"}`}
+            class={`v-raised-shadow absolute inset-x-1 bottom-full z-30 mb-2 flex-col items-start gap-3 rounded-[22px] bg-menu-raised px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--v-menu-line)] ${lightsOpen.value ? "flex" : "hidden"}`}
           >
             <StatusIndicator status={connectionStatus.value} />
             <div
-              class="flex max-w-full min-w-0 items-center gap-2"
-              title={
-                conductorStatus.value === "ready" && !cellsReady.value
-                  ? "Still starting - your records answer a few minutes after opening or switching identity. What you see meanwhile is what this device last saw."
-                  : conductorMessage.value || undefined
-              }
+              class="flex max-w-full min-w-0 items-start gap-2"
               data-testid="holochain-status"
               data-cells-ready={cellsReady.value ? "1" : "0"}
             >
-              <span class="relative flex h-2.5 w-2.5 shrink-0">
+              <span class="relative mt-[5px] flex h-2.5 w-2.5 shrink-0">
                 {(conductorStatus.value === "starting" ||
                   conductorStatus.value === "ready") && (
                   <span
@@ -282,28 +295,36 @@ export const SideMenu = component$<SideMenuProps>(
                   class={`relative inline-flex h-2.5 w-2.5 rounded-full ${light}`}
                 />
               </span>
-              <span class="truncate text-[13px] text-menu-fg-2">
-                {conductorStatus.value === "starting"
-                  ? switchNotice.value
-                    ? "Switching identity - getting this Vault ready. Apps follow once it is."
-                    : conductorMessage.value || "Starting..."
-                  : conductorStatus.value === "error"
+              <span class="flex min-w-0 flex-col">
+                <span class="text-[13px] text-menu-fg-2">
+                  {conductorStatus.value === "error"
                     ? "Holochain stopped"
-                    : conductorStatus.value === "ready" && !cellsReady.value
-                      ? "Starting up"
+                    : conductorStatus.value === "starting" || !cellsReady.value
+                      ? "Holochain is starting"
                       : "Holochain"}
+                </span>
+                {/* What is happening while it starts, for the person who wants to know. */}
+                {(conductorStatus.value === "starting" || (conductorStatus.value === "ready" && !cellsReady.value)) && (
+                  <span class="text-[13px] leading-snug text-menu-label" data-testid="holochain-doing">
+                    {conductorStatus.value === "starting"
+                      ? switchNotice.value
+                        ? "Switching identity. Apps follow once this Vault is ready."
+                        : conductorMessage.value || "Starting"
+                      : "Your records answer a few minutes after opening. What you see meanwhile is what this device last saw."}
+                  </span>
+                )}
               </span>
             </div>
             <DevicesChip ready={ready} light={devicesLight} />
+            {conductorStatus.value === "error" && conductorMessage.value && (
+              <p class="line-clamp-4 rounded-2xl border border-menu-bad bg-menu-bad-soft px-3 py-2 text-[13px] leading-snug text-menu-fg">
+                {conductorMessage.value}
+              </p>
+            )}
             {line.tone !== "ok" && (
               <span class="text-[13px] text-menu-label">Version {__APP_VERSION__}</span>
             )}
           </div>
-          {lightsOpen.value && conductorStatus.value === "error" && conductorMessage.value && (
-            <p class="line-clamp-4 rounded-2xl border border-menu-bad bg-menu-bad-soft px-3 py-2 text-[13px] leading-snug text-menu-fg">
-              {conductorMessage.value}
-            </p>
-          )}
           <button
             type="button"
             class={MENU_BUTTON}
