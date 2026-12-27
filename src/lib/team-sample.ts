@@ -4,7 +4,7 @@
  * dynamic import under `import.meta.env.DEV`, so no release carries it).
  */
 import type { KnownPerson } from "./agreements";
-import type { Change, Past, Team } from "./teams";
+import type { Change, JoinLook, Past, Team } from "./teams";
 
 const did = (name: string) => `did:flowsta:${name}`;
 export const SAMPLE_ME = did("sam-rivera-01");
@@ -119,4 +119,22 @@ export const SAMPLE_RULES = {
   ask_who_takes_over: false,
   roles: ["member"],
   step_starts: {},
+};
+
+/** What a team's code shows before asking to join. */
+export const SAMPLE_LOOK: JoinLook = {
+  team: did("seed-library"),
+  title: "Seed Library",
+  is_a: "a club",
+  sentences: [
+    { id: "run", says: "The committee runs the team, a year at a time." },
+    { id: "needed.add_member", says: "Anyone on the committee can let someone in." },
+    { id: "needed.change_agreement", says: "Changing how it works takes more than half of the committee." },
+    { id: "objection", says: "The team sees a change for 2 days before it is made." },
+    { id: "keeping.added", says: "What you added stays with the team, and you may keep a copy." },
+  ],
+  roles: ["member"],
+  by: KIM,
+  ends: Date.UTC(2027, 2, 27),
+  state: "open",
 };

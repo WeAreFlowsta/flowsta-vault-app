@@ -11,6 +11,7 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { Field } from "~/components/ui/Field";
+import { Picture } from "~/components/ui/Picture";
 import { type Person } from "~/lib/agreements";
 import { nameOfFound } from "~/lib/people";
 import {
@@ -275,6 +276,12 @@ export const JoinTeam = component$<{
     busy.value = true;
     failed.value = null;
     try {
+      // A development build can show an example team: /style/teams/?state=look
+      if (import.meta.env.DEV && location.pathname.startsWith("/style/")) {
+        looked.value = (await import("~/lib/team-sample")).SAMPLE_LOOK;
+        busy.value = false;
+        return;
+      }
       looked.value = await invoke<JoinLook>("team_join_look", {
         code: typed.value,
       });
@@ -303,95 +310,128 @@ export const JoinTeam = component$<{
   });
 
   const team = looked.value;
-  return (
-    <Card data-testid="team-join">
-      <SectionLabel>{team ? "Join a team" : "Join with a code"}</SectionLabel>
-      {failed.value && (
-        <Alert tone="warn" title="Not done" data-testid="team-join-problem">
-          {failed.value}
-        </Alert>
-      )}
-      {!team && (
-        <Field
-          label="The team's code"
-          value={typed.value}
-          mono
-          placeholder="ABCDE-FGHJK-LMNPQ-RSTUV"
-          autocomplete="off"
-          onInput$={(v) => (typed.value = v)}
-          data-testid="team-join-code"
-        />
-      )}
-      {team && (
+  const back = (
+    <button
+      type="button"
+      class="v-focus -ml-1 inline-flex min-h-9 items-center gap-1 self-start rounded-full pr-3 text-[15px] font-semibold text-fg-2 hover:text-fg"
+      data-testid="team-join-back"
+      disabled={busy.value}
+      onClick$={() => onDone$(null)}
+    >
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M15 5l-7 7 7 7" />
+      </svg>
+      Teams
+    </button>
+  );
+  const problem = failed.value && (
+    <Alert tone="warn" title="Not yet" data-testid="team-join-problem">
+      {failed.value}
+    </Alert>
+  );
+  if (!team)
+    return (
+      <div class="flex max-w-3xl flex-col gap-5" data-testid="team-join">
         <div class="flex flex-col gap-3">
-          <div class="flex flex-col gap-0.5">
-            <span
-              class="text-xl font-bold text-fg"
+          {back}
+          <h1 class="m-0 text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">Join with a code</h1>
+        </div>
+        {problem}
+        <form
+          class="v-card flex flex-col gap-5 rounded-3xl px-[30px] py-7 max-[700px]:px-5 max-[700px]:py-[22px]"
+          preventdefault:submit
+          onSubmit$={look}
+        >
+          <div class="flex flex-col gap-2">
+            <Field
+              label="The team's code"
+              value={typed.value}
+              mono
+              placeholder="ABCDE-FGHJK-LMNPQ-RSTUV"
+              autocomplete="off"
+              onInput$={(v) => (typed.value = v)}
+              data-testid="team-join-code"
+            />
+            <span class="text-fg-2">Someone in the team sends it to you. If they sent a link, just open it.</span>
+          </div>
+          <div class="flex flex-wrap justify-end gap-3 max-[700px]:[&>button]:flex-1">
+            <Button size={50} disabled={busy.value} data-testid="team-join-cancel" onClick$={() => onDone$(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" kind="primary" size={50} disabled={busy.value || !typed.value.trim()} data-testid="team-join-look">
+              {busy.value ? "One moment…" : "Next"}
+            </Button>
+          </div>
+        </form>
+      </div>
+    );
+  const canAsk = team.state === "open" || team.state === "declined";
+  return (
+    <div class="flex flex-col gap-5" data-testid="team-join">
+      <div class="flex flex-col gap-3">
+        {back}
+        <div class="flex min-w-0 items-center gap-4">
+          <Picture id={team.team} size={64} label="" />
+          <div class="flex min-w-0 flex-col gap-0.5">
+            <h1
+              class="m-0 text-[clamp(28px,3.6vw,38px)] font-bold leading-tight tracking-[-0.03em] text-fg [overflow-wrap:anywhere]"
               data-testid="team-join-title"
             >
               {team.title || "A team"}
-            </span>
-            {team.is_a && (
-              <span class="text-[13px] text-fg-2">{team.is_a}</span>
-            )}
+            </h1>
+            {team.is_a && <span class="text-[15.5px] text-fg-2">{team.is_a[0].toUpperCase() + team.is_a.slice(1)}</span>}
           </div>
-          <Inset>
-            <ul
-              class="flex list-disc flex-col gap-1.5 pl-5 text-sm text-fg"
-              data-testid="team-join-says"
-            >
-              {team.sentences.map((sentence) => (
-                <li key={sentence.id}>{sentence.says}</li>
-              ))}
-            </ul>
-          </Inset>
-          <span class="text-sm text-fg" data-testid="team-join-as">
-            You would join as {listed(team.roles)}.
-          </span>
-          {team.state !== "open" && (
-            <span class="text-sm text-fg-2" data-testid="team-join-state">
-              {team.state === "member"
-                ? "You are in this team already."
-                : team.state === "declined"
-                  ? "This team did not let you in. You can ask again."
-                  : "You asked to join. You are in once someone there lets you in."}
-            </span>
-          )}
         </div>
-      )}
-      <div class="flex flex-wrap justify-end gap-2.5">
-        <Button
-          kind="secondary"
-          disabled={busy.value}
-          data-testid="team-join-cancel"
-          onClick$={() => onDone$(null)}
-        >
-          {team && team.state !== "open" && team.state !== "declined"
-            ? "Close"
-            : "Cancel"}
-        </Button>
-        {!team && (
-          <Button
-            kind="primary"
-            disabled={busy.value || !typed.value.trim()}
-            data-testid="team-join-look"
-            onClick$={look}
-          >
-            {busy.value ? "One moment…" : "Next"}
-          </Button>
-        )}
-        {team && (team.state === "open" || team.state === "declined") && (
-          <Button
-            kind="primary"
-            disabled={busy.value}
-            data-testid="team-join-ask"
-            onClick$={ask}
-          >
-            {busy.value ? "Asking…" : "Ask to join"}
-          </Button>
-        )}
       </div>
-    </Card>
+      {problem}
+      <div class="v-read">
+        <Card class="!gap-3.5">
+          <SectionLabel>How this team works</SectionLabel>
+          <ul class="m-0 flex list-disc flex-col gap-2 pl-5 text-[15.5px] text-fg" data-testid="team-join-says">
+            {team.sentences.map((sentence) => (
+              <li key={sentence.id}>{sentence.says}</li>
+            ))}
+          </ul>
+        </Card>
+        <div class="v-read-side flex min-w-0 flex-col gap-4">
+          <Card class="!gap-3.5" data-testid="team-join-card">
+            <SectionLabel>
+              {team.state === "member"
+                ? "You are in this team"
+                : team.state === "asked" || team.state === "joining"
+                  ? "You asked to join"
+                  : "Ask to join?"}
+            </SectionLabel>
+            {canAsk && (
+              <>
+                <span class="text-[15.5px] text-fg-2" data-testid="team-join-as">
+                  You would join as <b class="font-semibold text-fg">{listed(team.roles)}</b>.
+                </span>
+                <span class="text-[15.5px] text-fg-2">Those who let people in see your username, name and picture.</span>
+              </>
+            )}
+            {team.state !== "open" && (
+              <span class="text-[15.5px] text-fg-2" data-testid="team-join-state">
+                {team.state === "member"
+                  ? "You are in this team already."
+                  : team.state === "declined"
+                    ? "This team did not let you in. You can ask again."
+                    : "You are in once someone there lets you in."}
+              </span>
+            )}
+            {canAsk ? (
+              <Button kind="primary" size={50} wide disabled={busy.value} data-testid="team-join-ask" onClick$={ask}>
+                {busy.value ? "Asking…" : "Ask to join"}
+              </Button>
+            ) : (
+              <Button size={50} wide disabled={busy.value} data-testid="team-join-cancel" onClick$={() => onDone$(null)}>
+                Close
+              </Button>
+            )}
+          </Card>
+        </div>
+      </div>
+    </div>
   );
 });
 

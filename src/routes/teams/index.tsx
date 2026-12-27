@@ -1479,6 +1479,25 @@ export default component$(() => {
     );
   }
 
+  // Joining with a code is a page of its own.
+  if (joinWith.value)
+    return (
+      <JoinTeam
+          key={joinWith.value.code ?? "typed"}
+          code={joinWith.value.code}
+          onDone$={async (askedTitle) => {
+            joinWith.value = null;
+            if (!askedTitle) return;
+            said.value = {
+              tone: "ok",
+              title: `You asked to join ${askedTitle}`,
+              line: "You are in once someone there lets you in.",
+            };
+            await load();
+          }}
+        />
+    );
+
   // Starting a team is a page of its own.
   if (making.value)
     return (
@@ -1524,23 +1543,6 @@ export default component$(() => {
           </div>
         )}
       </div>
-
-      {joinWith.value && (
-        <JoinTeam
-          key={joinWith.value.code ?? "typed"}
-          code={joinWith.value.code}
-          onDone$={async (askedTitle) => {
-            joinWith.value = null;
-            if (!askedTitle) return;
-            said.value = {
-              tone: "ok",
-              title: `You asked to join ${askedTitle}`,
-              line: "You are in once someone there lets you in.",
-            };
-            await load();
-          }}
-        />
-      )}
 
       {failed.value && (
         <Alert tone="warn" title="The teams could not be read">

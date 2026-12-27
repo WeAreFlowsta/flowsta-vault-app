@@ -1,8 +1,9 @@
 /**
  * The Teams list with example teams. Development build only.
- * ?state=empty|loading|calm (nothing waits), ?state=new for New team, ?theme=light for the light look.
+ * ?state=empty|loading|calm (nothing waits), ?state=new for New team, ?state=join and ?state=look for joining with a code, ?theme=light for the light look.
  */
 import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
+import { JoinTeam } from "~/components/teams/Joining";
 import { NewTeam, type Template } from "~/components/teams/NewTeam";
 import { TeamList } from "~/components/teams/TeamList";
 import { Button } from "~/components/ui/Button";
@@ -62,6 +63,14 @@ export default component$(() => {
     return <p class="p-8 text-fg">This page is part of the development build only.</p>;
   }
   const s = state.value;
+  if (s === "join" || s === "look")
+    return (
+      <div class="v-page min-h-screen">
+        <div class="mx-auto max-w-[1120px] p-[clamp(16px,3vw,44px)]">
+          <JoinTeam key={s} code={s === "look" ? "ABCDE-FGHJK-LMNPQ-RSTUV" : null} onDone$={nothing} />
+        </div>
+      </div>
+    );
   if (s === "new")
     return (
       <div class="v-page min-h-screen">
