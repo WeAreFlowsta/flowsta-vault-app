@@ -1380,7 +1380,6 @@ export default component$(() => {
                     </span>
                     {shownPart(change)}
                   </div>
-                  {saidPart(change)}
                   {!change.changed?.unreadable && (
                     <div class="flex flex-col gap-2">
                       <Button kind="primary" size={50} wide disabled={busy.value !== null} data-testid="team-change-sign" onClick$={() => sign(teamId, proposal)}>
@@ -1389,6 +1388,7 @@ export default component$(() => {
                       <span class="text-center text-[14px] text-fg-2">Uses none of your signatures</span>
                     </div>
                   )}
+                  {saidPart(change)}
                 </Card>
               );
             })}

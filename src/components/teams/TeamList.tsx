@@ -19,7 +19,6 @@ import {
   joiningLine,
   joinsWhen,
   leavingSentences,
-  listed,
   nameOf,
   pastTeamLine,
   startingLine,
@@ -82,10 +81,7 @@ export const TeamList = component$<{
                   {lead(invite.team)}
                   <RowTitle>{invite.title || "A team"}</RowTitle>
                   <RowNote>
-                    {nameOf(invite.by, "", known)} invited you as {listed(invite.roles)}
-                    {" · "}
-                    {invite.is_a ? `${capital(invite.is_a)} · ` : ""}
-                    {people(invite.members.length)}
+                    {nameOf(invite.by, "", known)} invited you
                   </RowNote>
                   <span q:slot="end" class="v-btn inline-flex min-h-10 items-center rounded-full px-5 text-[15px] font-semibold">
                     Answer
