@@ -10,6 +10,7 @@ import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { Row, RowNote, RowTitle } from "~/components/ui/Row";
+import { Dialog } from "~/components/ui/Dialog";
 import { Field } from "~/components/ui/Field";
 import { Pick } from "~/components/teams/Pick";
 import { type KnownPerson } from "~/lib/agreements";
@@ -146,29 +147,27 @@ export const TeamSecrets = component$<{
         <Card class="!gap-2 !px-3.5 !pb-3 !pt-[18px]" data-testid="team-secrets">
           <div class="mx-3.5 flex min-h-11 flex-wrap items-center justify-between gap-4">
             <SectionLabel>Secrets</SectionLabel>
-            {!naming.value && (
-              <div class="flex flex-wrap items-center gap-2.5">
-                {secrets.value.some((secret) => secret.set) && (
-                  <Button kind="quiet" data-testid="team-secret-uses" onClick$={showUses}>
-                    {uses.value ? "Hide the uses" : "Uses"}
-                  </Button>
-                )}
-                {canName && (
-                  <Button data-testid="team-secret-name-open" onClick$={() => (naming.value = true)}>
-                    Add a secret
-                  </Button>
-                )}
-              </div>
-            )}
+            <div class="flex flex-wrap items-center gap-2.5">
+              {secrets.value.some((secret) => secret.set) && (
+                <Button kind="quiet" data-testid="team-secret-uses" onClick$={showUses}>
+                  {uses.value ? "Hide the uses" : "Uses"}
+                </Button>
+              )}
+              {canName && (
+                <Button data-testid="team-secret-name-open" onClick$={() => (naming.value = true)}>
+                  Add a secret
+                </Button>
+              )}
+            </div>
           </div>
-          {failed.value && (
+          {failed.value && !naming.value && !setting.value && (
             <div class="mx-3.5 mb-2">
               <Alert tone="warn" title="Not done" data-testid="team-secret-failed">
                 {failed.value}
               </Alert>
             </div>
           )}
-          {secrets.value.length === 0 && !naming.value && (
+          {secrets.value.length === 0 && (
             <span class="mx-3.5 mb-2 text-[15px] text-fg-2">
               No secrets yet. A secret is a value an app is run with and nobody reads.
             </span>
@@ -228,7 +227,7 @@ export const TeamSecrets = component$<{
                           </Alert>
                         )}
                         {open && (
-                          <div class="flex flex-col gap-2.5">
+                          <Dialog title={secret.set ? `Change the value of ${secret.name}` : `Set the value of ${secret.name}`} data-testid="team-secret-set">
                             <Field
                               label="The value"
                               type="password"
@@ -237,32 +236,37 @@ export const TeamSecrets = component$<{
                               onInput$={(v) => (typed.value = v)}
                               data-testid="team-secret-value"
                             />
-                            <div class="flex flex-wrap justify-end gap-2.5">
+                            <div class="flex flex-wrap gap-2.5">
+                              <Button kind="quiet" disabled={busy.value} data-testid="team-secret-file" onClick$={() => fromFile(secret.name)}>
+                                From a file
+                              </Button>
                               {secret.set && (
                                 <Button kind="quiet" disabled={busy.value} data-testid="team-secret-remove" onClick$={() => takeAway(secret.name)}>
                                   Take the value away
                                 </Button>
                               )}
-                              <Button kind="quiet" disabled={busy.value} data-testid="team-secret-file" onClick$={() => fromFile(secret.name)}>
-                                From a file
-                              </Button>
-                              <Button
-                                kind="secondary"
-                                disabled={busy.value}
-                                data-testid="team-secret-cancel"
-                                onClick$={() => {
-                                  typed.value = "";
-                                  setting.value = null;
-                                  failed.value = null;
-                                }}
-                              >
-                                Cancel
-                              </Button>
-                              <Button kind="primary" disabled={busy.value} data-testid="team-secret-save" onClick$={() => save(secret.name)}>
-                                {busy.value ? "Saving…" : "Save"}
-                              </Button>
                             </div>
-                          </div>
+                            {failed.value && (
+                              <Alert tone="warn" title="Not done">
+                                {failed.value}
+                              </Alert>
+                            )}
+                            <Button
+                              q:slot="actions"
+                              disabled={busy.value}
+                              data-testid="team-secret-cancel"
+                              onClick$={() => {
+                                typed.value = "";
+                                setting.value = null;
+                                failed.value = null;
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                            <Button q:slot="actions" kind="primary" disabled={busy.value} data-testid="team-secret-save" onClick$={() => save(secret.name)}>
+                              {busy.value ? "Saving…" : "Save"}
+                            </Button>
+                          </Dialog>
                         )}
                       </div>
                     )}
@@ -289,7 +293,7 @@ export const TeamSecrets = component$<{
             </div>
           )}
           {naming.value && (
-            <div class="mx-3.5 mb-2 flex flex-col gap-2.5">
+            <Dialog title="Add a secret" data-testid="team-secret-add">
               <Field
                 label="Its name"
                 mono
@@ -299,7 +303,7 @@ export const TeamSecrets = component$<{
                 data-testid="team-secret-name"
               />
               <Pick
-                label="Who can use it"
+                label="Who can use it?"
                 value={newWho.value}
                 choices={[
                   ["run", "Those who run the team"],
@@ -308,23 +312,27 @@ export const TeamSecrets = component$<{
                 testid="team-secret-who"
                 onPick$={(v) => (newWho.value = v)}
               />
-              <div class="flex flex-wrap justify-end gap-2.5">
-                <Button
-                  kind="secondary"
-                  disabled={busy.value}
-                  data-testid="team-secret-name-cancel"
-                  onClick$={() => {
-                    naming.value = false;
-                    failed.value = null;
-                  }}
-                >
-                  Cancel
-                </Button>
-                <Button kind="primary" disabled={busy.value} data-testid="team-secret-name-send" onClick$={add}>
-                  {busy.value ? "Adding…" : "Add to the agreement"}
-                </Button>
-              </div>
-            </div>
+              <span class="text-[15px] text-fg-2">You set its value once the team has it.</span>
+              {failed.value && (
+                <Alert tone="warn" title="Not done">
+                  {failed.value}
+                </Alert>
+              )}
+              <Button
+                q:slot="actions"
+                disabled={busy.value}
+                data-testid="team-secret-name-cancel"
+                onClick$={() => {
+                  naming.value = false;
+                  failed.value = null;
+                }}
+              >
+                Cancel
+              </Button>
+              <Button q:slot="actions" kind="primary" disabled={busy.value} data-testid="team-secret-name-send" onClick$={add}>
+                {busy.value ? "Adding…" : "Add"}
+              </Button>
+            </Dialog>
           )}
         </Card>
       )}

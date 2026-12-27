@@ -9,7 +9,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
-import { Inset, SectionLabel } from "~/components/ui/Card";
+import { Inset } from "~/components/ui/Card";
 import { type KnownPerson } from "~/lib/agreements";
 import {
   appBy,
@@ -110,7 +110,6 @@ export const AddApp = component$<{
   if (!list || list.apps.length === 0) {
     return (
       <div class="flex flex-col gap-3" data-testid="team-app-none">
-        <SectionLabel>Add an app</SectionLabel>
         <span class="text-sm text-fg">
           {failed.value ??
             "None of the apps connected to this Vault has anything for teams yet."}
@@ -123,7 +122,6 @@ export const AddApp = component$<{
   const offer = list.apps.find((one) => one.setup.app === picked?.app);
   return (
     <div class="flex flex-col gap-3" data-testid="team-app">
-      <SectionLabel>Add an app</SectionLabel>
       {failed.value && (
         <Alert tone="warn" title="Not yet" data-testid="team-app-failed">
           {failed.value}
