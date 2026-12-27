@@ -10,7 +10,7 @@ import { ToolRow } from "~/components/teams/ToolRow";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { Picture } from "~/components/ui/Picture";
-import { Empty, Row, RowNote, Rows, RowTitle, Skeleton } from "~/components/ui/Row";
+import { Empty, Loading, Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
 import { StateMark } from "~/components/ui/StateMark";
 import type { KnownPerson } from "~/lib/agreements";
 import {
@@ -116,8 +116,8 @@ export const TeamList = component$<{
       )}
 
       {loading ? (
-        <Card class="!p-3">
-          <Skeleton lines={3} />
+        <Card class="!p-3" data-testid="teams-loading">
+          <Loading words="Getting your teams" />
         </Card>
       ) : mine.length + joining.length + starting.length + asked.length > 0 ? (
         <Card class={somethingWaits ? SECTION : "!p-3"} data-testid="teams-all">

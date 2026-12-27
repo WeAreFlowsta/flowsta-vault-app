@@ -8,7 +8,7 @@ import { component$, useSignal, type QRL } from "@builder.io/qwik";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { OwnerRow } from "~/components/ui/OwnerRow";
 import { Picture } from "~/components/ui/Picture";
-import { Empty, Row, RowNote, Rows, RowTitle, Skeleton } from "~/components/ui/Row";
+import { Empty, Loading, Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
 import { StateMark } from "~/components/ui/StateMark";
 import { newsLine, type AgreementRow, type KnownPerson } from "~/lib/agreements";
 import { ALL, YOU, listRows, narrowed, ownersOf, stateWord, type ListRow } from "~/lib/agreement-list";
@@ -55,8 +55,8 @@ export const AgreementList = component$<ListProps>(({ rows, teams, known, now, l
 
   if (loading)
     return (
-      <Card>
-        <Skeleton lines={4} />
+      <Card class="!p-3" data-testid="agreements-loading">
+        <Loading words="Getting your agreements" rows={4} />
       </Card>
     );
   if (rows.length === 0)

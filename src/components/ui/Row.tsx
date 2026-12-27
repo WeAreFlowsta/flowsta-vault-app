@@ -103,3 +103,27 @@ export const Skeleton = component$<{ lines?: number; class?: string }>(
     </div>
   ),
 );
+
+/**
+ * A list that is on its way: rows of the list's own shape (a picture and two
+ * lines) and a line that says what is being read, so the page never shows
+ * bare bars. `words` is said to a screen reader as well.
+ */
+export const Loading = component$<{ words: string; rows?: number; "data-testid"?: string }>(
+  ({ words, rows = 3, ...rest }) => (
+    <div role="status" data-testid={rest["data-testid"]} class="flex flex-col">
+      <span class="px-3.5 pb-1 pt-2 text-[14.5px] text-fg-2">{words}</span>
+      <div aria-hidden="true" class="v-rows flex animate-pulse flex-col motion-reduce:animate-none">
+        {Array.from({ length: rows }, (_, i) => (
+          <div key={i} class="v-row flex items-center gap-[15px] px-3.5 py-[13px]">
+            <span class="block h-11 w-11 shrink-0 rounded-full bg-inset" />
+            <span class="flex min-w-0 flex-1 flex-col gap-2.5">
+              <span class="block h-3.5 rounded-[9px] bg-inset" style={{ width: `${[38, 52, 30][i % 3]}%` }} />
+              <span class="block h-3 rounded-[9px] bg-inset" style={{ width: `${[64, 46, 58][i % 3]}%` }} />
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  ),
+);
