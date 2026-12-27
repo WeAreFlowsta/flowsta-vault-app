@@ -63,6 +63,12 @@ const SIDE = "!gap-3.5 !px-5 !py-5";
 
 const short = fullDid;
 
+/** What the public can see, as its first sentence and the rest. */
+const publicParts = (says: string): { first: string; rest: string } => {
+  const at = says.indexOf(". ");
+  return at < 0 ? { first: "", rest: says } : { first: says.slice(0, at), rest: says.slice(at + 2) };
+};
+
 export const Reading = component$<{
   detail: Detail;
   now: number;
@@ -85,7 +91,6 @@ export const Reading = component$<{
   const commentText = useSignal("");
   const otherWays = useSignal(false);
   // The last step of making one: what few people need, shown when asked for.
-  const moreSending = useSignal(false);
   const link = useSignal<string | null>(null);
   const saved = useSignal(false);
   const proved = useSignal(false);
@@ -391,22 +396,28 @@ export const Reading = component$<{
   // while they hold back Sign, under the text otherwise.
   const attached = () =>
     (summary?.attachments ?? []).map((a) => (
-      <div key={a.name} class="flex flex-col gap-1.5" data-testid="agreement-attachment">
-        <span class="text-[15px] font-semibold text-fg [overflow-wrap:anywhere]">{a.name}</span>
-        <span class="break-all font-mono text-[12px] text-fg-2">{a.sha256}</span>
+      <div key={a.name} class="flex flex-col gap-1.5" data-testid="agreement-attachment" title={a.sha256}>
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex min-w-0 flex-col">
+            <span class="text-base font-semibold text-fg [overflow-wrap:anywhere]">{a.name}</span>
+            <span class="text-[14.5px] text-fg-2">{seen.value.includes(a.sha256) ? "Your copy matches" : "Check your copy before you sign"}</span>
+          </div>
+          {seen.value.includes(a.sha256) ? (
+            <span class="flex-none text-ok" data-testid="agreement-attachment-matches">
+              <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12l5 5 9-10" />
+              </svg>
+            </span>
+          ) : (
+            <Button onClick$={() => checkCopy(a.name, a.sha256)} data-testid="agreement-attachment-check">
+              Check
+            </Button>
+          )}
+        </div>
         {notTheFile.value === a.name && (
           <span class="text-[14px] text-fg" data-testid="agreement-attachment-differs">
             {copySays.value}
           </span>
-        )}
-        {seen.value.includes(a.sha256) ? (
-          <StateMark mark="ok">Your copy matches</StateMark>
-        ) : (
-          <div>
-            <Button onClick$={() => checkCopy(a.name, a.sha256)} data-testid="agreement-attachment-check">
-              Check my copy
-            </Button>
-          </div>
         )}
       </div>
     ));
@@ -417,12 +428,7 @@ export const Reading = component$<{
       <Alert tone="warn" title={out.title} data-testid="agreement-out">
         {first}
         {out.says}{" "}
-        <a
-          href="https://flowsta.com/dashboard/premium"
-          target="_blank"
-          rel="noopener"
-          class="font-bold text-link underline hover:text-link-hover"
-        >
+        <a href="/plan/" class="font-bold text-link underline hover:text-link-hover">
           Upgrade
         </a>
         {holding.length > 0 && (
@@ -590,7 +596,7 @@ export const Reading = component$<{
         )}
 
         {row.request && (
-          <Alert tone="warn" title="You have not dealt with this person before" data-testid="agreement-request">
+          <Alert tone="warn" title={`You have not dealt with ${detail.maker_name || "this person"} before`} data-testid="agreement-request">
             Check that you know who this is before you sign. If you block them, nothing they send reaches you again, and they
             are not told.
             <div class="mt-3">
@@ -850,15 +856,15 @@ export const Reading = component$<{
 
             {kind === "send" && (
               <Card class={SIDE} data-testid="agreement-draft-actions">
-                <SectionLabel>{heldOpen || out ? "Send it" : "Sign and send"}</SectionLabel>
+                <SectionLabel>Send</SectionLabel>
                 {canCover.value && (
                   <Pick
                     label="Who pays for the signatures"
                     value={coverAll.value ? "me" : "each"}
                     disabled={busy.value}
                     choices={[
-                      ["each", "Each person their own; yours covers anyone who has run out"],
-                      ["me", "I cover everyone's signatures on this agreement"],
+                      ["each", "Each person their own. Yours covers anyone who has run out"],
+                      ["me", "I pay for everyone"],
                     ]}
                     testid="agreement-cover"
                     onPick$={(value) => setCover(value === "me")}
@@ -871,65 +877,41 @@ export const Reading = component$<{
                   </p>
                 )}
                 {outOf("You can send it without signing yet. ")}
-                {checked.ok &&
-                  !heldOpen &&
-                  !out &&
-                  (moreSending.value ? (
-                    <div data-testid="agreement-send-more-open">
-                      <Field
-                        label="Your name as you sign it"
-                        value={statedName.value}
-                        onInput$={(v) => (statedName.value = v)}
-                        autocomplete="name"
-                        data-testid="agreement-stated-name"
-                      />
-                    </div>
+                {checked.ok && !heldOpen && !out && (
+                  <Field
+                    label="Your name as you sign it"
+                    value={statedName.value}
+                    onInput$={(v) => (statedName.value = v)}
+                    autocomplete="name"
+                    data-testid="agreement-stated-name"
+                  />
+                )}
+                <div class="mt-1 flex gap-2.5 [&>*]:flex-auto [&>*]:whitespace-nowrap [&>*]:px-3.5">
+                  <Button size={50} disabled={busy.value} onClick$={() => onEdit$(3)} data-testid="agreement-edit-draft">
+                    Back
+                  </Button>
+                  {heldOpen || out ? (
+                    <Button kind="primary" size={50} disabled={busy.value || !checked.ok} onClick$={() => makeFinal(false)} data-testid="agreement-send-unsigned">
+                      Send without signing yet
+                    </Button>
                   ) : (
-                    <p class="text-[14.5px] text-fg-2">
-                      {statedName.value ? `You sign as ${statedName.value}. ` : ""}
-                      <button
-                        type="button"
-                        class="v-focus rounded font-semibold text-link underline hover:text-link-hover"
-                        data-testid="agreement-send-more"
-                        onClick$={() => (moreSending.value = true)}
-                      >
-                        {statedName.value ? "Change the name" : "Sign with a name"}
-                      </button>
-                    </p>
-                  ))}
+                    <Button kind="primary" size={50} disabled={busy.value || !checked.ok} onClick$={() => makeFinal(true)} data-testid="agreement-sign-and-send">
+                      Sign and send
+                    </Button>
+                  )}
+                </div>
                 {cost && !heldOpen && (
                   <p class="text-[13.5px] text-fg-2" data-testid="agreement-cost">
                     {cost}
                   </p>
                 )}
-                {heldOpen || out ? (
-                  <Button kind="primary" wide size={50} disabled={busy.value || !checked.ok} onClick$={() => makeFinal(false)} data-testid="agreement-send-unsigned">
-                    Send without signing yet
-                  </Button>
-                ) : (
-                  <Button kind="primary" wide size={50} disabled={busy.value || !checked.ok} onClick$={() => makeFinal(true)} data-testid="agreement-sign-and-send">
-                    Sign and send
-                  </Button>
-                )}
-                <Button wide size={50} disabled={busy.value} onClick$={() => onEdit$(3)} data-testid="agreement-edit-draft">
-                  Back
-                </Button>
               </Card>
             )}
 
             {kind === "sign" && me && (
               <Card class={SIDE} data-testid="agreement-sign-actions">
-                <SectionLabel>Sign it</SectionLabel>
-                {(summary?.attachments.length ?? 0) > 0 && (
-                  <div class="flex flex-col gap-3">
-                    {toCheck.length > 0 && (
-                      <p class="text-[14.5px] text-fg-2" data-testid="agreement-attachments-left">
-                        Check your copy of each attached file before you sign.
-                      </p>
-                    )}
-                    {attached()}
-                  </div>
-                )}
+                <SectionLabel>Sign</SectionLabel>
+                {(summary?.attachments.length ?? 0) > 0 && <div class="flex flex-col gap-3">{attached()}</div>}
                 <Field
                   label="Your name as you sign it"
                   value={statedName.value}
@@ -954,17 +936,29 @@ export const Reading = component$<{
                   ))}
                 {heldOpen && <p class="text-[14.5px] text-fg-2">A party is not named yet. You can sign once they are.</p>}
                 {outOf("")}
-                {cost && (
+                <div class="mt-1 flex gap-2.5 [&>*]:flex-auto [&>*]:whitespace-nowrap [&>*]:px-3.5">
+                  <Button size={50} disabled={busy.value} onClick$={() => (asking.value = "decline")} data-testid="agreement-decline">
+                    Decline
+                  </Button>
+                  {out ? (
+                    <a
+                      href="/plan/"
+                      class="v-btn v-focus inline-flex min-h-[50px] items-center justify-center rounded-full text-base font-semibold"
+                      data-testid="agreement-upgrade"
+                    >
+                      Upgrade
+                    </a>
+                  ) : (
+                    <Button kind="primary" size={50} disabled={busy.value || heldOpen || toCheck.length > 0} onClick$={() => act("sign")} data-testid="agreement-sign">
+                      Sign
+                    </Button>
+                  )}
+                </div>
+                {cost && !out && (
                   <p class="text-[13.5px] text-fg-2" data-testid="agreement-cost">
                     {cost}
                   </p>
                 )}
-                <Button kind="primary" wide size={50} disabled={busy.value || heldOpen || !!out || toCheck.length > 0} onClick$={() => act("sign")} data-testid="agreement-sign">
-                  Sign
-                </Button>
-                <Button wide size={50} disabled={busy.value} onClick$={() => (asking.value = "decline")} data-testid="agreement-decline">
-                  Decline
-                </Button>
               </Card>
             )}
 
@@ -1022,7 +1016,15 @@ export const Reading = component$<{
             {summary && (
               <Card data-testid="agreement-public">
                 <SectionLabel>What the public can see</SectionLabel>
-                <p class="text-[15px] text-fg">{summary.public}</p>
+                <div class="flex items-start gap-3.5">
+                  <svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="mt-0.5 flex-none text-fg-2">
+                    <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.500-7-4.500-7-9V6z" />
+                  </svg>
+                  <p class="text-[15.5px] text-fg-2">
+                    {publicParts(summary.public).first && <b class="block font-semibold text-fg">{publicParts(summary.public).first}</b>}
+                    {publicParts(summary.public).rest}
+                  </p>
+                </div>
                 {sealOf(seal.value) && (
                   <div class="flex flex-wrap items-center gap-3">
                     <p class="text-[14px] text-fg-2" data-testid="agreement-seal">

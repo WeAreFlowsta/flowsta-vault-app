@@ -183,11 +183,11 @@ describe("the ways through making an agreement", () => {
     });
   }
 
-  it("Cancel on step 2 leaves no draft, and the menu returns to the list from steps 1 and 2", async () => {
+  it("the Agreements link on step 2 leaves no draft, and the menu returns to the list from steps 1 and 2", async () => {
     const title = `Canceled ${STAMP}`;
     await start(title);
-    await press("builder-cancel");
-    await (await byId("agreements-page")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "Cancel did not return to the list" });
+    await press("builder-agreements");
+    await (await byId("agreements-page")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "the Agreements link did not return to the list" });
     expect(await rowTitled(title)).toBe(null);
     // Step 1.
     await click("agreement-new-open");

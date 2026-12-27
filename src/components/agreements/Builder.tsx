@@ -869,7 +869,7 @@ export const Builder = component$<{
                 </div>
               </div>
             </section>
-            <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-3 [&_button]:min-w-[150px] max-sm:[&_button]:min-w-0">
               <div>
                 {onStart$ && (
                   <Button size={50} disabled={busy.value} onClick$={onStart$} data-testid="builder-back-start">
@@ -878,9 +878,6 @@ export const Builder = component$<{
                 )}
               </div>
               <div class="flex flex-wrap gap-2.5">
-                <Button size={50} disabled={busy.value} onClick$={onCancel$} data-testid="builder-cancel">
-                  Cancel
-                </Button>
                 <Button kind="primary" size={50} disabled={busy.value || draft.people.length < 2} onClick$={next} data-testid="builder-next">
                   Next
                 </Button>

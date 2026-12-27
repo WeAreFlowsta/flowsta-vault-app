@@ -187,7 +187,7 @@ export const ClauseList = component$<{
 }>(({ sections, terms, tagged, comments, news, say }) => {
   const meanings = meaningsOf(terms);
   return (
-    <div class="flex flex-col gap-4" data-testid="agreement-clauses">
+    <div class="flex flex-col" data-testid="agreement-clauses">
       {sections.map((section, at) => (
         <div
           key={`${at}:${section.number}`}
@@ -196,19 +196,18 @@ export const ClauseList = component$<{
               ? undefined
               : `agreement-clause-${section.number}`
           }
-          class="flex scroll-mt-4 flex-col gap-1.5"
+          class={`grid scroll-mt-4 grid-cols-[30px_minmax(0,1fr)] gap-x-2 py-4 max-sm:grid-cols-[22px_minmax(0,1fr)] max-sm:gap-x-1.5 ${at > 0 ? "border-t border-inset-line" : ""}`}
           data-testid="agreement-clause"
           data-change={section.change}
         >
+          <span class="font-semibold tabular-nums leading-[44px] text-fg-2">
+            {section.change !== "removed" ? section.number : ""}
+          </span>
+          <div class="flex min-w-0 max-w-[66ch] flex-col gap-1.5">
           <div class="flex items-start justify-between gap-3">
-          <span
-            class={`text-[15px] font-bold text-fg ${section.change === "removed" ? "v-removed" : ""}`}
+          <h2
+            class={`m-0 py-[9.5px] text-[19px] font-bold leading-[1.3] text-fg [overflow-wrap:anywhere] ${section.change === "removed" ? "v-removed" : ""}`}
           >
-            {section.change !== "removed" && (
-              <>
-                <span class="tabular-nums">{section.number}.</span>{" "}
-              </>
-            )}
             {section.headingParts
               ? section.headingParts.map((part, i) => (
                   <span key={i} class={MARK[part.change ?? "same"]}>
@@ -216,11 +215,11 @@ export const ClauseList = component$<{
                   </span>
                 ))
               : (section.heading ?? "")}
-          </span>
+          </h2>
           {say && section.change !== "removed" && (
             <button
               type="button"
-              class="v-focus -my-2.5 -mr-2.5 flex h-11 w-11 flex-none items-center justify-center rounded-full text-fg-2 hover:bg-hover hover:text-fg"
+              class="v-focus -mr-2.5 flex h-11 w-11 flex-none items-center justify-center rounded-full text-fg-2 hover:bg-hover hover:text-fg"
               aria-label={`Comment on ${section.heading || `clause ${section.number}`}`}
               title="Comment"
               aria-expanded={say.on.value === section.number}
@@ -269,7 +268,7 @@ export const ClauseList = component$<{
           {section.lines.map((line, n) => (
             <div
               key={`${n}:${line.reference}:${line.level}`}
-              class={`flex gap-2.5 text-[15px] text-fg ${INDENT[line.level]}`}
+              class={`flex gap-2.5 text-[17px] leading-[1.65] text-fg ${INDENT[line.level]}`}
               data-change={
                 line.change ??
                 (line.parts?.some((part) => part.change)
@@ -360,6 +359,7 @@ export const ClauseList = component$<{
           {say && say.on.value === section.number && (
             <SayForm label={`Your comment on ${section.heading || `clause ${section.number}`}`} say={say} />
           )}
+          </div>
         </div>
       ))}
     </div>
