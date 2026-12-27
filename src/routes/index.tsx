@@ -1080,7 +1080,7 @@ export default component$(() => {
                 confirmEmailNote.value = msg.includes("email_mismatch")
                   ? "That address doesn't match the one this account registered with."
                   : msg.includes("rate_limited")
-                    ? "Too many tries - wait a few minutes."
+                    ? "Too many tries. Wait a few minutes."
                     : "Couldn't reach Flowsta to confirm it. Are you online?";
               } finally {
                 confirmEmailBusy.value = false;
@@ -1159,13 +1159,13 @@ export default component$(() => {
           class=""
           title={
             id?.pending_registration
-              ? "Created offline - your identity is active on the Flowsta network"
+              ? "Created offline. Your identity is active on the Flowsta network"
               : connectionStatus.value === "online"
                 // Flowsta answers now: the account is being read, which
                 // takes a moment. "Restored offline" beside a green
                 // "Online" read as a contradiction (Eric, 11-18).
-                ? "Reattaching your Flowsta account - your identity is active on the Flowsta network"
-                : "Restored offline - your identity is active on the Flowsta network"
+                ? "Reattaching your Flowsta account. Your identity is active on the Flowsta network"
+                : "Restored offline. Your identity is active on the Flowsta network"
           }
         >
           <p class="text-xs">
@@ -1284,7 +1284,12 @@ export default component$(() => {
               </div>
               <Rows>
                 {lately.map((item) => (
-                  <Row key={item.key}>
+                  <Row
+                    key={item.key}
+                    // Each line opens what it is about.
+                    href={item.icon === "signature" ? "/sign-it/" : item.icon === "backup" ? "/your-data/" : "/activity/"}
+                    data-testid="home-lately-row"
+                  >
                     <RowTitle class="!font-medium">
                       {item.text}
                       {item.strong && <span class="font-semibold">{item.strong}</span>}
@@ -1396,7 +1401,7 @@ export default component$(() => {
       )}
       {/* Avatar cropper - opens when a picture is picked */}
       {avatarImage.value && (
-        <Dialog title="Change Profile Picture">
+        <Dialog title="Change the picture">
           <ImageCropper
             imageSrc={avatarImage.value}
             cropShape="circle"

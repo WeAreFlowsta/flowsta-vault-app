@@ -55,11 +55,11 @@ interface IntentCfg {
 const INTENT: Record<CalloutIntent, IntentCfg> = {
   // The action of info and premium is a primary button: a notice asks for
   // one thing, and it should look like every other primary action.
-  info: { wrap: "border-info-line bg-info-soft", tone: "info", icon: "text-info", btn: "primary" },
-  success: { wrap: "border-ok-line bg-ok-soft", tone: "ok", icon: "text-ok", btn: "success" },
-  warning: { wrap: "border-warn-line bg-warn-soft", tone: "warn", icon: "text-warn", btn: "warning" },
-  danger: { wrap: "border-bad-line bg-bad-soft", tone: "bad", icon: "text-bad", btn: "danger" },
-  premium: { wrap: "border-info-line bg-info-soft", tone: "info", icon: "text-info", btn: "primary" },
+  info: { wrap: "shadow-[inset_0_0_0_1px_var(--v-info-line)] bg-info-soft", tone: "info", icon: "text-info", btn: "primary" },
+  success: { wrap: "shadow-[inset_0_0_0_1px_var(--v-ok-line)] bg-ok-soft", tone: "ok", icon: "text-ok", btn: "success" },
+  warning: { wrap: "shadow-[inset_0_0_0_1px_var(--v-warn-line)] bg-warn-soft", tone: "warn", icon: "text-warn", btn: "warning" },
+  danger: { wrap: "shadow-[inset_0_0_0_1px_var(--v-bad-line)] bg-bad-soft", tone: "bad", icon: "text-bad", btn: "danger" },
+  premium: { wrap: "shadow-[inset_0_0_0_1px_var(--v-info-line)] bg-info-soft", tone: "info", icon: "text-info", btn: "primary" },
 };
 
 export default component$<CalloutProps>((props) => {
@@ -80,10 +80,10 @@ export default component$<CalloutProps>((props) => {
 
   return (
     <div
-      class={`rounded-[18px] border px-4 py-3.5 ${c.wrap} ${banner ? "mb-6" : ""} ${className}`}
+      class={`rounded-[22px] py-4 pl-5 pr-[18px] ${c.wrap} ${banner ? "mb-6" : ""} ${className}`}
       data-testid={testId}
     >
-      <div class="flex items-start gap-3">
+      <div class="flex items-start gap-3.5">
         {iconPath ? (
           <svg aria-hidden="true" class={`mt-px h-[22px] w-[22px] shrink-0 ${c.icon}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d={iconPath} />
@@ -93,8 +93,8 @@ export default component$<CalloutProps>((props) => {
         )}
 
         <div class="min-w-0 flex-1">
-          {title && <h3 class="text-[15px] font-bold text-fg">{title}</h3>}
-          <div class={`text-sm leading-relaxed text-fg-2 ${title ? "mt-0.5" : ""}`}>
+          {title && <h3 class="text-base font-semibold leading-snug text-fg">{title}</h3>}
+          <div class={`text-[15px] leading-normal text-fg-2 ${title ? "mt-[3px]" : ""}`}>
             <Slot />
           </div>
 
