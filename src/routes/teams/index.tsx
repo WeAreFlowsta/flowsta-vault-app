@@ -15,7 +15,8 @@ import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
 import { TeamList } from "~/components/teams/TeamList";
 import { Dialog } from "~/components/ui/Dialog";
-import { MenuItem, MoreMenu } from "~/components/ui/MoreMenu";
+import { MenuItem, MenuRule, MoreMenu } from "~/components/ui/MoreMenu";
+import { Row, RowNote, RowTitle } from "~/components/ui/Row";
 import { Picture } from "~/components/ui/Picture";
 import { Tabs } from "~/components/ui/Tabs";
 import { NewTeam } from "~/components/teams/NewTeam";
@@ -829,9 +830,9 @@ export default component$(() => {
           )}
 
         <div class={at === "team" ? "contents" : "hidden"}>
-          <Card data-testid="team-members">
-            <div class="flex flex-wrap items-center justify-between gap-4">
-              <SectionLabel>Members</SectionLabel>
+          <Card class="!gap-2 !px-3.5 !pb-3 !pt-[18px]" data-testid="team-members">
+            <div class="mx-3.5 flex flex-wrap items-center justify-between gap-4">
+              <SectionLabel>{persons === 1 ? "1 person" : `${persons} people`}</SectionLabel>
               {team.can_invite_as.length > 0 && !inviting.value && (
                 <Button
                   kind="secondary"
@@ -841,7 +842,7 @@ export default component$(() => {
                     (said.value = null)
                   )}
                 >
-                  Invite someone
+                  Invite people
                 </Button>
               )}
             </div>
@@ -864,7 +865,7 @@ export default component$(() => {
                 }}
               />
             )}
-            <div class="flex flex-col gap-2.5">
+            <div class="v-rows flex flex-col">
               {team.people
                 .filter((person) => !person.ai && !person.keeper)
                 .map((person) => {
@@ -875,70 +876,43 @@ export default component$(() => {
                   const replacing = confirming.value === `replace:${did}`;
                   const takes = team.replace_takes;
                   return (
-                    <Inset key={person.did} data-testid="team-member">
-                      <div class="flex flex-col gap-3">
-                        <div class="flex flex-wrap items-center justify-between gap-4">
-                          <div class="flex min-w-0 flex-col gap-0.5">
-                            <span class="truncate text-[15px] font-bold text-fg">
-                              {who}
-                            </span>
-                            <span class="text-[13px] text-fg-2">
-                              {rolesLine(
-                                person.roles,
-                                team.held_until,
-                                Date.now(),
-                              )}
-                            </span>
-                          </div>
-                          <div class="flex flex-wrap items-center gap-2.5">
-                            {choices.length > 0 &&
-                              !asking &&
-                              !choosing &&
-                              !replacing && (
-                                <Button
-                                  kind="quiet"
-                                  disabled={busy.value !== null}
-                                  data-testid="team-roles-open"
-                                  onClick$={() =>
-                                    (confirming.value = `roles:${did}`)
-                                  }
-                                >
-                                  Roles
-                                </Button>
-                              )}
-                            {did !== me &&
-                              team.i_may.includes("remove_member") &&
-                              !asking &&
-                              !choosing &&
-                              !replacing && (
-                                <Button
-                                  kind="quiet"
-                                  disabled={busy.value !== null}
-                                  data-testid="team-remove-open"
-                                  onClick$={() =>
-                                    (confirming.value = `remove:${did}`)
-                                  }
-                                >
-                                  Remove
-                                </Button>
-                              )}
-                            {team.can_replace.includes(did) &&
-                              !asking &&
-                              !choosing &&
-                              !replacing && (
-                                <Button
-                                  kind="quiet"
-                                  disabled={busy.value !== null}
-                                  data-testid="team-replace-open"
-                                  onClick$={() =>
-                                    (confirming.value = `replace:${did}`)
-                                  }
-                                >
-                                  Cannot act
-                                </Button>
-                              )}
-                          </div>
-                        </div>
+                    <div key={person.did} class="v-row relative flex flex-col" data-testid="team-member">
+                      <div class="flex flex-col">
+                        <Row>
+                          <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center">
+                            <Picture id={did} size={44} label="" />
+                          </span>
+                          <RowTitle>{did === me ? "You" : who}</RowTitle>
+                          <RowNote>{rolesLine(person.roles, team.held_until, Date.now()) || "In the team"}</RowNote>
+                          {(choices.length > 0 || (did !== me && team.i_may.includes("remove_member")) || team.can_replace.includes(did)) &&
+                            !asking &&
+                            !choosing &&
+                            !replacing && (
+                              <span q:slot="end">
+                                <MoreMenu dots data-testid="team-member-more">
+                                  {choices.length > 0 && (
+                                    <MenuItem disabled={busy.value !== null} data-testid="team-roles-open" onClick$={() => (confirming.value = `roles:${did}`)}>
+                                      {did === me ? "Change what you can do" : "Change what they can do"}
+                                    </MenuItem>
+                                  )}
+                                  {team.can_replace.includes(did) && (
+                                    <MenuItem disabled={busy.value !== null} data-testid="team-replace-open" onClick$={() => (confirming.value = `replace:${did}`)}>
+                                      They can no longer take part
+                                    </MenuItem>
+                                  )}
+                                  {did !== me && team.i_may.includes("remove_member") && (
+                                    <>
+                                      {(choices.length > 0 || team.can_replace.includes(did)) && <MenuRule />}
+                                      <MenuItem danger disabled={busy.value !== null} data-testid="team-remove-open" onClick$={() => (confirming.value = `remove:${did}`)}>
+                                        Remove from the team
+                                      </MenuItem>
+                                    </>
+                                  )}
+                                </MoreMenu>
+                              </span>
+                            )}
+                        </Row>
+                        <div class="flex flex-col gap-3 px-3.5 pl-[73px] empty:hidden max-[640px]:pl-3.5 [&>*:last-child]:mb-3.5">
                         {replacing && (
                           <div
                             class="flex flex-col gap-2"
@@ -1048,8 +1022,9 @@ export default component$(() => {
                             </div>
                           </div>
                         )}
+                        </div>
                       </div>
-                    </Inset>
+                    </div>
                   );
                 })}
               {(team.works?.ais ?? []).map((ai) => {

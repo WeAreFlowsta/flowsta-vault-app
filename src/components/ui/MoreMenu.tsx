@@ -9,7 +9,7 @@
  */
 import { $, component$, Slot, useOnDocument, useSignal, type QRL } from "@builder.io/qwik";
 
-export const MoreMenu = component$<{ label?: string; "data-testid"?: string }>(({ label = "More", ...rest }) => {
+export const MoreMenu = component$<{ label?: string; /** Three dots in place of the word, for a row. */ dots?: boolean; "data-testid"?: string }>(({ label = "More", dots = false, ...rest }) => {
   const open = useSignal(false);
   const root = useSignal<HTMLElement>();
   const button = useSignal<HTMLButtonElement>();
@@ -36,10 +36,22 @@ export const MoreMenu = component$<{ label?: string; "data-testid"?: string }>((
         aria-haspopup="menu"
         aria-expanded={open.value}
         data-testid={rest["data-testid"]}
-        class="v-focus inline-flex min-h-[50px] items-center rounded-full bg-inset px-6 text-base font-semibold text-fg hover:brightness-110"
+        aria-label={dots ? label : undefined}
+        title={dots ? label : undefined}
+        class={
+          dots
+            ? "v-focus inline-flex h-10 w-10 items-center justify-center rounded-full text-fg-2 hover:bg-hover hover:text-fg"
+            : "v-focus inline-flex min-h-[50px] items-center rounded-full bg-inset px-6 text-base font-semibold text-fg hover:brightness-110"
+        }
         onClick$={() => (open.value = !open.value)}
       >
-        {label}
+        {dots ? (
+          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+            <path d="M5 12h.01M12 12h.01M19 12h.01" />
+          </svg>
+        ) : (
+          label
+        )}
       </button>
       {open.value && (
         <div

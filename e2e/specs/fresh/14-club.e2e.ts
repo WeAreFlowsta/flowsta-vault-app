@@ -58,7 +58,7 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
     await (await byId("team-page")).waitForDisplayed({ timeout: 600_000, timeoutMsg: "the club's page never opened after Create" });
     expect(await (await byId("team-new-failed")).isExisting()).toBe(false);
     await (await byId("team-members")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "Team shows no people" });
-    expect(await text("team-members")).toContain("committee");
+    expect((await text("team-members")).toLowerCase()).toContain("committee");
   });
 
   it("the club has a link to make: a code in four groups, and a way to end it", async () => {

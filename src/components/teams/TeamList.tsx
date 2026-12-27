@@ -71,7 +71,7 @@ export const TeamList = component$<{
             {waitingInvites.map((invite) => {
               const proposal = invite.proposal;
               return (
-                <div key={invite.proposal} class="v-row flex flex-col">
+                <div key={invite.proposal} class="v-row relative flex flex-col">
                   <Row class="max-[640px]:flex-wrap">
                     {lead(invite.team)}
                     <RowTitle>{invite.title || "A team"}</RowTitle>
