@@ -18,10 +18,10 @@ import { component$, Slot } from "@builder.io/qwik";
 export type Tone = "info" | "ok" | "warn" | "bad";
 
 const BOX: Record<Tone, string> = {
-  info: "border-info-line bg-info-soft",
-  ok: "border-ok-line bg-ok-soft",
-  warn: "border-warn-line bg-warn-soft",
-  bad: "border-bad-line bg-bad-soft",
+  info: "shadow-[inset_0_0_0_1px_var(--v-info-line)] bg-info-soft",
+  ok: "shadow-[inset_0_0_0_1px_var(--v-ok-line)] bg-ok-soft",
+  warn: "shadow-[inset_0_0_0_1px_var(--v-warn-line)] bg-warn-soft",
+  bad: "shadow-[inset_0_0_0_1px_var(--v-bad-line)] bg-bad-soft",
 };
 const INK: Record<Tone, string> = { info: "text-info", ok: "text-ok", warn: "text-warn", bad: "text-bad" };
 
@@ -80,12 +80,12 @@ export const Alert = component$<AlertProps>(({ tone, title, class: extra = "", .
     role={tone === "bad" ? "alert" : "status"}
     data-testid={rest["data-testid"]}
     data-tone={tone}
-    class={`flex items-start gap-3 rounded-2xl border px-[18px] py-3.5 ${BOX[tone]} ${extra}`}
+    class={`flex items-start gap-3.5 rounded-[22px] py-4 pl-5 pr-[18px] ${BOX[tone]} ${extra}`}
   >
     <ToneIcon tone={tone} />
     <div class="flex min-w-0 flex-1 flex-col gap-[3px]">
-      <span class="text-[15px] font-extrabold leading-snug text-fg">{title}</span>
-      <span class="text-sm leading-normal text-fg empty:hidden">
+      <span class="text-base font-semibold leading-snug text-fg">{title}</span>
+      <span class="text-[15px] leading-normal text-fg-2 empty:hidden">
         <Slot />
       </span>
       <div class="mt-1.5 flex flex-wrap justify-end gap-2 empty:hidden">

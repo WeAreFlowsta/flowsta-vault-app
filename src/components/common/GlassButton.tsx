@@ -4,9 +4,10 @@
  * the theme tokens (src/theme.css), so every page that uses it follows the
  * theme. New code uses ui/Button.
  *
- * - primary: the one main action (filled);
- * - secondary: every other action (outlined);
- * - danger, warning, success, info: an action in that tone (tinted).
+ * - primary: the one main action;
+ * - secondary, warning, success, info: every other action, a soft fill
+ *   (strong color is for states, not for buttons);
+ * - danger: what cannot be undone, outlined.
  */
 
 import { component$, Slot, type QRL } from "@builder.io/qwik";
@@ -29,12 +30,12 @@ interface GlassButtonProps {
 
 // Whole class strings: Tailwind only emits the classes it can read literally.
 const VARIANT: Record<NonNullable<GlassButtonProps["variant"]>, string> = {
-  primary: "border border-transparent bg-accent font-bold text-on-accent hover:bg-accent-hover",
-  secondary: "border border-control-line bg-transparent font-medium text-fg hover:border-accent",
-  success: "border border-ok-line bg-ok-soft font-medium text-fg hover:border-ok",
-  danger: "border border-bad-line bg-bad-soft font-medium text-fg hover:border-bad",
-  warning: "border border-warn-line bg-warn-soft font-medium text-fg hover:border-warn",
-  info: "border border-info-line bg-info-soft font-medium text-fg hover:border-info",
+  primary: "v-btn",
+  secondary: "bg-inset text-fg hover:brightness-110",
+  success: "bg-inset text-fg hover:brightness-110",
+  danger: "bg-transparent text-bad shadow-[inset_0_0_0_1px_var(--v-bad)] hover:bg-bad-soft",
+  warning: "bg-inset text-fg hover:brightness-110",
+  info: "bg-inset text-fg hover:brightness-110",
 };
 
 export const GlassButton = component$<GlassButtonProps>(
@@ -42,7 +43,7 @@ export const GlassButton = component$<GlassButtonProps>(
     <button
       onClick$={onClick$}
       type={type}
-      class={`v-focus flex min-h-11 items-center justify-center gap-2 rounded-full px-[18px] text-[15px] transition-colors disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 ${VARIANT[variant] ?? VARIANT.primary} ${className}`}
+      class={`v-focus flex min-h-11 items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold transition-colors disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-45 ${VARIANT[variant] ?? VARIANT.primary} ${className}`}
       disabled={disabled}
       data-testid={testId}
     >

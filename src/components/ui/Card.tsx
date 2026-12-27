@@ -1,15 +1,15 @@
 /**
  * The Vault 2.0 surfaces, from the theme tokens (src/theme.css):
  * - Card: a section of a page;
- * - Inset: a row or a box inside a card (pass `selected` for the chosen one of a group);
- * - SectionLabel: the small capital label that names a card's content.
+ * - Inset: a box inside a card (pass `selected` for the picked one of a group);
+ * - SectionLabel: the title of a card or a part of a page, in sentence case.
  */
 import { component$, Slot } from "@builder.io/qwik";
 
 export const Card = component$<{ class?: string; "data-testid"?: string }>(({ class: extra = "", ...rest }) => (
   <div
     data-testid={rest["data-testid"]}
-    class={`v-surface-shadow flex flex-col gap-3.5 rounded-3xl border border-surface-line bg-surface px-[22px] py-5 ${extra}`}
+    class={`v-card flex flex-col gap-3.5 rounded-3xl px-[26px] py-6 ${extra}`}
   >
     <Slot />
   </div>
@@ -19,7 +19,7 @@ export const Inset = component$<{ selected?: boolean; class?: string; "data-test
   ({ selected = false, class: extra = "", ...rest }) => (
     <div
       data-testid={rest["data-testid"]}
-      class={`rounded-[18px] px-4 py-3.5 ${selected ? "border-2 border-selected-line bg-selected" : "border border-inset-line bg-inset"} ${extra}`}
+      class={`rounded-[22px] bg-inset px-5 py-3.5 ${selected ? "shadow-[inset_0_0_0_2px_var(--v-selected-line)]" : ""} ${extra}`}
     >
       <Slot />
     </div>
@@ -27,7 +27,7 @@ export const Inset = component$<{ selected?: boolean; class?: string; "data-test
 );
 
 export const SectionLabel = component$<{ class?: string }>(({ class: extra = "" }) => (
-  <span class={`text-xs font-bold uppercase tracking-[0.12em] text-label ${extra}`}>
+  <span class={`text-[17px] font-semibold leading-snug text-fg ${extra}`}>
     <Slot />
   </span>
 ));

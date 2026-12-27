@@ -2,6 +2,8 @@
 /* Vault 2.0: the theme tokens. New code uses these; see the file. */
 @import "./theme.css";
 /* The font ships inside the app: nothing is fetched to show the Vault. */
+/* Figtree for everything but the large headings. */
+@import "@fontsource-variable/figtree/wght.css";
 @import "@fontsource/m-plus-rounded-1c/latin-300.css";
 @import "@fontsource/m-plus-rounded-1c/latin-ext-300.css";
 @import "@fontsource/m-plus-rounded-1c/latin-400.css";
@@ -37,7 +39,16 @@
   --color-secondary-950: oklch(0.293 0.066 243.157);
 
   --font-sans:
-    "M PLUS Rounded 1c", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+    "Figtree Variable", "M PLUS Rounded 1c", ui-sans-serif, system-ui, sans-serif;
+  /* The font of the logo: the name, page titles, rich cards, dialog titles. */
+  --font-display:
+    "M PLUS Rounded 1c", "Figtree Variable", ui-sans-serif, system-ui,
+    sans-serif;
+}
+
+h1 {
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
 }
 
 body {

@@ -35,19 +35,19 @@ export const Dialog = component$<DialogProps>(({ title, from, wide = false, titl
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      class={`v-raised-shadow flex max-h-full w-full flex-col gap-4 overflow-y-auto rounded-3xl border border-raised-line bg-raised px-6 py-[22px] ${
-        wide ? "max-w-[560px]" : "max-w-[420px]"
+      class={`v-raised-shadow flex max-h-full w-full flex-col gap-4 overflow-y-auto rounded-[30px] bg-raised p-7 ${
+        wide ? "max-w-[560px]" : "max-w-[440px]"
       }`}
     >
       <div class="flex items-center gap-3.5">
         <Slot name="mark" />
         <div class="flex min-w-0 flex-col gap-0.5">
-          <h2 data-testid={titleTestId} class="text-xl font-extrabold leading-tight text-fg [overflow-wrap:anywhere]">{title}</h2>
-          {from && <span class="text-sm text-fg-2 [overflow-wrap:anywhere]">{from}</span>}
+          <h2 data-testid={titleTestId} class="font-display text-[22px] font-bold leading-tight tracking-[-0.02em] text-fg [overflow-wrap:anywhere]">{title}</h2>
+          {from && <span class="text-[15px] text-fg-2 [overflow-wrap:anywhere]">{from}</span>}
         </div>
       </div>
       <Slot />
-      <div class="flex flex-wrap justify-end gap-2">
+      <div class="flex flex-wrap justify-end gap-3">
         <Slot name="actions" />
       </div>
     </div>

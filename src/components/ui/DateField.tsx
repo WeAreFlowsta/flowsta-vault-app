@@ -22,7 +22,7 @@ import {
 
 const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 const STEP =
-  "v-focus flex h-9 w-9 items-center justify-center rounded-full text-lg text-fg hover:bg-selected";
+  "v-focus flex h-11 w-11 items-center justify-center rounded-full text-xl text-fg hover:bg-inset";
 
 export const DateField = component$<{
   label: string;
@@ -68,28 +68,32 @@ export const DateField = component$<{
   return (
     <div
       ref={root}
-      class="relative flex min-w-0 flex-1 flex-col gap-1.5"
+      class="relative flex min-w-0 flex-1 flex-col gap-[7px]"
       onKeyDown$={(event) => {
         if (event.key === "Escape") open.value = false;
       }}
     >
-      <span class="text-[13px] font-bold text-fg-2">{label}</span>
+      <span class="text-[15px] font-semibold text-fg">{label}</span>
       <button
         type="button"
-        class={`v-focus flex min-h-12 w-full items-center rounded-full border border-control-line bg-field px-[18px] text-left text-base ${value ? "text-fg" : "text-fg-2"}`}
+        class={`v-focus flex min-h-[50px] w-full items-center gap-[11px] rounded-full bg-field pl-5 pr-4 text-left text-base font-medium ${open.value ? "shadow-[inset_0_0_0_1.5px_var(--v-fg)]" : "shadow-[inset_0_0_0_1px_var(--v-control-line)] hover:shadow-[inset_0_0_0_1.5px_var(--v-fg)]"} ${value ? "text-fg" : "text-fg-2"}`}
         aria-haspopup="dialog"
         aria-expanded={open.value}
         onClick$={toggle}
         data-testid={id}
         data-value={value}
       >
-        {dayInWords(value) || "Pick a date"}
+        <span class="min-w-0 flex-1 truncate">{dayInWords(value) || "Pick a date"}</span>
+        <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="flex-none text-fg-2">
+          <rect x="3.5" y="5" width="17" height="15.5" rx="3" />
+          <path d="M3.5 10h17M8 3v4M16 3v4" />
+        </svg>
       </button>
       {open.value && (
         <div
           role="dialog"
           aria-label={label}
-          class="absolute left-0 top-full z-30 mt-1.5 flex w-[308px] flex-col gap-2 rounded-[18px] border border-raised-line bg-raised p-3 shadow-lg"
+          class="v-pop-shadow absolute left-0 top-[calc(100%+8px)] z-30 flex w-[322px] max-w-[calc(100vw-32px)] flex-col gap-1 rounded-[26px] bg-pop p-3"
           data-testid={`${id}-calendar`}
         >
           <div class="flex items-center justify-between gap-1">
@@ -103,7 +107,7 @@ export const DateField = component$<{
               ‹
             </button>
             <span
-              class="text-[15px] font-bold text-fg"
+              class="font-semibold text-fg"
               data-testid={`${id}-month`}
             >
               {MONTHS[month.value - 1]} {year.value}
@@ -120,7 +124,7 @@ export const DateField = component$<{
           </div>
           <div class="grid grid-cols-7 gap-0.5 text-center">
             {WEEKDAYS.map((name) => (
-              <span key={name} class="py-1 text-[12px] font-bold text-fg-2">
+              <span key={name} class="py-1 text-[13px] text-fg-2">
                 {name}
               </span>
             ))}
@@ -131,12 +135,12 @@ export const DateField = component$<{
                   key={day.iso}
                   type="button"
                   class={[
-                    "v-focus flex h-9 items-center justify-center rounded-full text-[14px] tabular-nums",
+                    "v-focus mx-auto flex h-[42px] w-[42px] items-center justify-center rounded-full text-[15px] tabular-nums",
                     day.iso === value
-                      ? "bg-accent font-bold text-on-accent"
+                      ? "bg-accent font-semibold text-on-accent"
                       : day.inMonth
-                        ? "text-fg hover:bg-selected"
-                        : "text-fg-2 opacity-60 hover:bg-selected",
+                        ? "text-fg hover:bg-inset"
+                        : "text-fg-2 hover:bg-inset",
                     day.iso === now && day.iso !== value
                       ? "border border-control-line"
                       : "border border-transparent",
@@ -152,10 +156,10 @@ export const DateField = component$<{
               ))}
           </div>
           {value && (
-            <div class="flex justify-end">
+            <div class="mt-1.5 flex">
               <button
                 type="button"
-                class="v-focus rounded-full px-3 py-1.5 text-[14px] font-bold text-link hover:text-link-hover"
+                class="v-focus min-h-11 flex-1 rounded-full font-semibold text-link hover:bg-inset"
                 onClick$={() => pick("")}
                 data-testid={`${id}-clear`}
               >

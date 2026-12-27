@@ -19,11 +19,11 @@ interface PillButtonProps {
 }
 
 const ACCENT_HOVER: Record<string, string> = {
-  amber: "hover:border-warn hover:text-warn",
-  sky: "hover:border-info hover:text-info",
-  red: "hover:border-bad hover:text-bad",
-  green: "hover:border-ok hover:text-ok",
-  none: "hover:border-accent",
+  amber: "hover:text-warn",
+  sky: "hover:text-info",
+  red: "hover:text-bad",
+  green: "hover:text-ok",
+  none: "hover:brightness-110",
 };
 
 export const PillButton = component$<PillButtonProps>(
@@ -32,10 +32,10 @@ export const PillButton = component$<PillButtonProps>(
       "v-focus inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none";
     const look =
       variant === "primary"
-        ? "border border-transparent bg-accent font-bold text-on-accent hover:bg-accent-hover"
+        ? "v-btn font-semibold"
         : variant === "danger"
-          ? "border border-bad-line bg-bad-soft text-bad hover:border-bad"
-          : `border border-control-line bg-transparent text-fg ${ACCENT_HOVER[accent]}`;
+          ? "text-bad shadow-[inset_0_0_0_1px_var(--v-bad)] hover:bg-bad-soft"
+          : `bg-inset text-fg ${ACCENT_HOVER[accent]}`;
     return (
       <button
         type={type}

@@ -52,7 +52,7 @@ export const TopBar = component$<TopBarProps>(
                 ? `Installs Flowsta Vault ${updateReady.value.version}, then closes and opens the Vault again. Your device asks for your password first.`
                 : `Installs Flowsta Vault ${updateReady.value.version}, then closes and opens the Vault again.`
             }
-            class="v-focus flex min-h-11 items-center gap-2 rounded-full border border-transparent bg-accent px-[18px] text-[15px] font-bold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-80"
+            class="v-btn v-focus flex min-h-11 items-center gap-[9px] rounded-full px-5 text-[15px] font-semibold disabled:cursor-default disabled:opacity-80"
             onClick$={async () => {
               // Said at once, before the password prompt or the lines' stop.
               updateStage.value = updateReady.value!.asks_password ? "password" : "installing";
@@ -65,7 +65,7 @@ export const TopBar = component$<TopBarProps>(
             }}
           >
             {updateStage.value !== null && updateStage.value !== "failed" && (
-              <span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-on-accent border-t-transparent" />
+              <span aria-hidden="true" class="v-spin" />
             )}
             {updateStage.value === "restarting"
               ? "Reopening…"
@@ -81,7 +81,7 @@ export const TopBar = component$<TopBarProps>(
               aria-haspopup="menu"
               aria-expanded={profileMenuOpen.value}
               data-testid="identity-button"
-              class="v-focus flex min-h-11 items-center gap-2.5 rounded-full border border-line bg-transparent py-1 pl-4 pr-3 text-[15px] font-medium text-fg transition-colors hover:border-accent"
+              class="v-focus flex min-h-11 items-center gap-2.5 rounded-full bg-transparent py-1 pl-4 pr-3 text-[15px] font-medium text-fg shadow-[inset_0_0_0_1px_var(--v-line)] hover:shadow-[inset_0_0_0_1px_var(--v-fg-2)]"
               onClick$={() => {
                 profileMenuOpen.value = !profileMenuOpen.value;
                 if (profileMenuOpen.value) refreshIdentityCount();
@@ -110,7 +110,7 @@ export const TopBar = component$<TopBarProps>(
                   class="fixed inset-0 z-40"
                   onClick$={() => (profileMenuOpen.value = false)}
                 />
-                <div role="menu" class="v-raised-shadow absolute right-0 top-[52px] z-50 w-80 rounded-3xl border border-raised-line bg-raised p-4">
+                <div role="menu" class="v-pop-shadow absolute right-0 top-[52px] z-50 w-80 rounded-[26px] bg-pop p-4">
                   <div class="flex items-center gap-3">
                     {userProfile.profilePicture ? (
                       <img src={userProfile.profilePicture} alt="" class="h-11 w-11 rounded-full border border-line object-cover" width={44} height={44} />

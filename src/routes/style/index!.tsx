@@ -8,6 +8,11 @@ import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Choice } from "~/components/ui/Choice";
+import { DateField } from "~/components/ui/DateField";
+import { DropDown } from "~/components/ui/DropDown";
+import { Empty, Row, RowNote, RowTitle, Rows, Skeleton } from "~/components/ui/Row";
+import { Switch } from "~/components/ui/Switch";
 import { CellOpRequest } from "~/components/requests/CellOpRequest";
 import { DocumentSignRequest } from "~/components/requests/DocumentSignRequest";
 import { LinkRequest } from "~/components/requests/LinkRequest";
@@ -21,6 +26,34 @@ import { Seal } from "~/components/ui/Seal";
 import { StateMark } from "~/components/ui/StateMark";
 import { Tabs } from "~/components/ui/Tabs";
 
+const LICENSES = [
+  { value: "all", label: "All rights reserved" },
+  { value: "by", label: "Use it, with my name" },
+  { value: "by-nc", label: "Use it, with my name, not for money" },
+  { value: "by-sa", label: "Use it, and share what you make the same way" },
+  { value: "by-nd", label: "Use it, unchanged" },
+  { value: "cc0", label: "No rights reserved" },
+];
+const TEAMS = [
+  ["garden", "Garden Club", 2],
+  ["film", "Film Night", 1],
+  ["tool", "Tool Co", 0],
+  ["river", "River Street Tenants", 0],
+  ["choir", "Tuesday Choir", 0],
+  ["makers", "Makers Cooperative", 0],
+  ["books", "Book Circle", 0],
+  ["elan", "Élan Studio", 0],
+  ["north", "North Field Allotments", 0],
+  ["kite", "Kite Flyers", 0],
+].map(([value, label, count]) => ({ value: String(value), label: String(label), count: Number(count) }));
+const ROLES = [
+  { value: "member", label: "Member", note: "Reads and writes what the team shares" },
+  { value: "signer", label: "Can sign for the team", note: "Their signature counts as the team's" },
+  { value: "treasurer", label: "Treasurer", note: "Sees what the team pays for" },
+  { value: "secretary", label: "Secretary" },
+  { value: "guest", label: "Guest", note: "Reads only" },
+];
+
 const SHOWN = import.meta.env.DEV || import.meta.env.VITE_STYLE_GUIDE === "1";
 
 export default component$(() => {
@@ -29,6 +62,15 @@ export default component$(() => {
   const dialog = useSignal<string | null>(null);
   const releaseRead = useSignal(false);
   const remember = useSignal(false);
+  const license = useSignal("all");
+  const role = useSignal("");
+  const team = useSignal("garden");
+  const inRow = useSignal("");
+  const start = useSignal("blank");
+  const seals = useSignal(false);
+  const captures = useSignal(true);
+  const ends = useSignal("2027-06-01");
+  const opened = useSignal(1);
 
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ track }) => {
@@ -87,7 +129,7 @@ export default component$(() => {
 
         <Card>
           <SectionLabel>Buttons</SectionLabel>
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center gap-3">
             <Button kind="quiet">Learn more</Button>
             <Button>Cancel</Button>
             <Button kind="primary">Sign</Button>
@@ -95,6 +137,14 @@ export default component$(() => {
               Unlock
             </Button>
             <Button disabled>Not now</Button>
+            <Button kind="primary" busy>
+              Signing
+            </Button>
+          </div>
+          <div class="flex flex-wrap items-center gap-3">
+            <Button kind="danger">Remove this device</Button>
+            <Button kind="danger-filled">End the agreement</Button>
+            <span class="text-[13px] text-fg-2">Outlined on a page, filled in the dialog that asks.</span>
           </div>
           <span class="text-[13px] text-fg-2">One primary per card, row or dialog, and it goes on the right.</span>
         </Card>
@@ -130,26 +180,85 @@ export default component$(() => {
         <Card>
           <SectionLabel>Rows, states and tabs</SectionLabel>
           <Tabs items={["General", "Devices", "About"]} active={tab.value} onPick$={(i) => (tab.value = i)} />
+          <Rows>
+            {[
+              ["Sam's desktop", "Linux · added Nov 21"],
+              ["Freelance web design", "Agreement from Dana Okafor · open until January 4"],
+              ["Garden Club rules", "Signed by 9 of 12"],
+            ].map(([title, note], i) => (
+              <Row key={title} open={opened.value === i} onClick$={() => (opened.value = i)}>
+                <Seal q:slot="lead" id={`did:flowsta:example-row-${i}`} size={44} label="" />
+                <RowTitle>{title}</RowTitle>
+                <RowNote>{note}</RowNote>
+                <StateMark q:slot="end" mark={i === 1 ? "wait" : "ok"}>
+                  {i === 1 ? "Waiting for you" : i === 0 ? "In sync" : "In force"}
+                </StateMark>
+              </Row>
+            ))}
+          </Rows>
+          <span class="text-[13px] text-fg-2">A thin divider between rows, no box around each. The open one has its own ground.</span>
           <Inset selected class="flex flex-wrap items-center gap-3.5">
-            <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span class="text-[17px] font-extrabold text-fg">Sam's desktop</span>
-              <span class="text-[13px] text-fg-2">Linux · added Nov 21 · the chosen row of a group</span>
+            <span class="flex min-w-0 flex-1 flex-col">
+              <span class="font-semibold text-fg">An inset, picked</span>
+              <span class="text-[14.5px] text-fg-2">Stays for the picked one of a group</span>
             </span>
-            <StateMark>In sync</StateMark>
-          </Inset>
-          <Inset class="flex flex-wrap items-center gap-3.5">
-            <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span class="text-[17px] font-extrabold text-fg">Freelance web design</span>
-              <span class="text-[13px] text-fg-2">Agreement from Dana Okafor · open until January 4</span>
-            </span>
-            <StateMark mark="wait">Waiting for you</StateMark>
-            <Button kind="primary">Read</Button>
           </Inset>
           <div class="flex flex-wrap gap-5">
             <StateMark>In force</StateMark>
             <StateMark mark="wait">Sent</StateMark>
             <StateMark mark="warn">Ends in 30 days</StateMark>
             <StateMark mark="off">Ended</StateMark>
+          </div>
+        </Card>
+
+        <Card>
+          <SectionLabel>Choosing</SectionLabel>
+          <div class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+            <div class="flex flex-col">
+              <Switch label="Show my agreement seals on my profile" note="Off to begin with" on={seals.value} onFlip$={(on) => (seals.value = on)} data-testid="style-switch" />
+              <Switch label="Hide the Vault from screen captures" on={captures.value} onFlip$={(on) => (captures.value = on)} />
+            </div>
+            <Choice
+              label="How do you want to start?"
+              shown
+              value={start.value}
+              onPick$={(value) => (start.value = value)}
+              data-testid="style-choice"
+              choices={[
+                { value: "blank", label: "Blank", note: "Write it yourself" },
+                { value: "lease", label: "Lease", note: "Rent, dates, deposit" },
+                { value: "own", label: "Your own document", note: "A PDF or text file" },
+              ]}
+            />
+          </div>
+          <span class="text-[13px] text-fg-2">A switch acts at once. Four choices or fewer are shown, never hidden in a drop-down.</span>
+        </Card>
+
+        <Card>
+          <SectionLabel>Drop-downs</SectionLabel>
+          <div class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+            <DropDown label="License" value={license.value} choices={LICENSES} onPick$={(value) => (license.value = value)} data-testid="style-drop" />
+            <DropDown label="What can they do?" value={role.value} choices={ROLES} placeholder="Pick a role" onPick$={(value) => (role.value = value)} data-testid="style-drop-roles" />
+            <DropDown label="Whose is it?" value={team.value} choices={TEAMS} help="More than eight gets a search field." onPick$={(value) => (team.value = value)} data-testid="style-drop-search" />
+            <DateField label="Ends" value={ends.value} onPick$={(value) => (ends.value = value)} data-testid="style-date" />
+          </div>
+          <div class="flex flex-wrap items-center gap-3">
+            <DropDown shape="pill" label="Team" value={inRow.value} choices={TEAMS} placeholder="Teams" onPick$={(value) => (inRow.value = value)} data-testid="style-drop-pill" />
+            <span class="text-[13px] text-fg-2">In a row of names it is a pill; picked, it takes the ring.</span>
+          </div>
+        </Card>
+
+        <Card>
+          <SectionLabel>Nothing yet, and on its way</SectionLabel>
+          <div class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+            <Empty title="No agreements yet">
+              <Seal id="did:flowsta:example-empty" size={64} label="" />
+              <span q:slot="note">Write one, or start from a lease or your own document.</span>
+              <Button q:slot="actions" kind="primary">
+                Start an agreement
+              </Button>
+            </Empty>
+            <Skeleton lines={5} class="self-center" />
           </div>
         </Card>
 
@@ -287,6 +396,8 @@ export default component$(() => {
             <Field label="Password" type="password" autocomplete="current-password" />
             <Field label="Word 11" value="lantern" mono />
             <Field label="Email" type="email" placeholder="you@example.com" disabled />
+            <Field label="Username" value="sam" help="Letters and numbers, 3 to 20." />
+            <Field label="Username" value="sam rivera" error="A username has no spaces." />
           </div>
           <div class="h-2.5 overflow-hidden rounded-full bg-track" role="img" aria-label="1 of 2 signatures used this month">
             <div class="v-bar h-2.5 w-1/2 rounded-full" />

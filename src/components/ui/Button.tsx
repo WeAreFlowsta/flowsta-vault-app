@@ -1,19 +1,24 @@
 /**
- * The Vault 2.0 button. Three kinds:
+ * The Vault 2.0 button. Five kinds:
  * - primary: the one main action of a card, row or dialog (it goes on the right);
- * - secondary: every other action;
- * - quiet: an action that reads as a link (no outline).
+ * - secondary: every other action, a soft fill;
+ * - quiet: an action that reads as a link;
+ * - danger: what cannot be undone, outlined on a page;
+ * - danger-filled: the same, as the main button of the dialog that asks.
+ * `busy` shows the turning ring and takes no press until the work is done.
  * Colors come from the theme tokens (src/theme.css), so it works in both themes.
  * Never smaller than 44px tall: that is the smallest target a finger hits.
  */
 import { component$, Slot, type QRL } from "@builder.io/qwik";
 
 interface ButtonProps {
-  kind?: "primary" | "secondary" | "quiet";
-  /** 44 for a row or a card, 48 for the one action of a page. */
-  size?: 44 | 48;
+  kind?: "primary" | "secondary" | "quiet" | "danger" | "danger-filled";
+  /** 44 for a row or a card, 50 for a page's own buttons (48 is the same). */
+  size?: 44 | 48 | 50;
   /** Fills the width of its container, text centered. */
   wide?: boolean;
+  /** The work is going: a turning ring, and no press. */
+  busy?: boolean;
   onClick$?: QRL<() => void>;
   disabled?: boolean;
   type?: "button" | "submit" | "reset";
@@ -23,24 +28,30 @@ interface ButtonProps {
 }
 
 const KIND = {
-  primary: "border border-transparent bg-accent text-on-accent font-bold hover:bg-accent-hover px-[22px]",
-  secondary: "border border-control-line bg-transparent text-fg font-medium hover:border-accent px-[18px]",
-  quiet: "border border-transparent bg-transparent text-link font-bold hover:text-link-hover px-3",
+  primary: "v-btn",
+  secondary: "bg-inset text-fg hover:brightness-110",
+  quiet: "bg-transparent text-link hover:text-link-hover",
+  danger: "bg-transparent text-bad shadow-[inset_0_0_0_1px_var(--v-bad)] hover:bg-bad-soft",
+  "danger-filled": "bg-danger text-on-danger v-danger-shadow hover:brightness-110",
 } as const;
 
 export const Button = component$<ButtonProps>(
-  ({ kind = "secondary", size = 44, wide = false, onClick$, disabled = false, type = "button", title, class: extra = "", ...rest }) => {
-    const height = size === 48 ? "min-h-12" : "min-h-11";
-    const width = wide ? "flex w-full justify-center" : "inline-flex";
+  ({ kind = "secondary", size = 44, wide = false, busy = false, onClick$, disabled = false, type = "button", title, class: extra = "", ...rest }) => {
+    const big = size !== 44;
+    const height = big ? "min-h-[50px] text-base" : "min-h-11 text-[15px]";
+    const pad = kind === "quiet" ? "px-3" : big ? "px-6" : "px-5";
+    const width = wide ? "flex w-full" : "inline-flex";
     return (
       <button
         type={type}
         title={title}
-        disabled={disabled}
+        disabled={disabled || busy}
+        aria-busy={busy || undefined}
         data-testid={rest["data-testid"]}
         onClick$={onClick$}
-        class={`v-focus ${width} ${height} items-center gap-2 rounded-full text-[15px] transition-colors disabled:pointer-events-none disabled:opacity-50 ${KIND[kind]} ${extra}`}
+        class={`v-focus ${width} ${height} ${pad} flex-none items-center justify-center gap-[9px] rounded-full font-semibold transition-colors disabled:pointer-events-none ${busy ? "" : "disabled:opacity-45"} ${KIND[kind]} ${extra}`}
       >
+        {busy && <span aria-hidden="true" class="v-spin" />}
         <Slot />
       </button>
     );

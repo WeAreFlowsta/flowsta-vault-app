@@ -7,152 +7,166 @@
  * so one component works in both themes. scripts/check-style-tokens.mjs holds
  * the count of raw colors per file and fails when it rises.
  *
- * The menu is navy in both themes, so its colors are fixed.
+ * The menu is navy in light and takes the page's ground in dark.
  */
 
 :root,
 [data-theme="dark"] {
   /* The browser's own parts (scrollbars, checkboxes) follow the theme. */
   color-scheme: dark;
-  --v-page: #041624;
-  --v-page-bg:
-    radial-gradient(
-      circle at 42% 18%,
-      rgba(34, 211, 238, 0.2) 0%,
-      rgba(34, 211, 238, 0) 38%
-    ),
-    radial-gradient(
-      circle at 100% 0%,
-      rgba(99, 102, 241, 0.4) 0%,
-      rgba(99, 102, 241, 0) 42%
-    ),
-    radial-gradient(
-      circle at 20% 100%,
-      rgba(37, 99, 235, 0.26) 0%,
-      rgba(37, 99, 235, 0) 46%
-    ),
-    #041624;
-  --v-menu-bg: linear-gradient(
-    90deg,
-    rgba(2, 10, 18, 0.62) 0%,
-    rgba(2, 10, 18, 0.28) 55%,
-    rgba(2, 10, 18, 0) 100%
-  );
+  --v-page: #07090d;
+  --v-page-bg: #07090d;
+  /* The menu has no ground of its own in dark: the page shows through. */
+  --v-menu-bg: transparent;
 
-  --v-surface: rgba(8, 47, 73, 0.5);
-  --v-surface-line: #0c4a6e;
-  --v-surface-shadow: none;
-  --v-inset: rgba(4, 22, 36, 0.6);
-  --v-inset-line: #0c4a6e;
-  --v-raised: #062238;
-  --v-raised-line: #0c4a6e;
-  --v-raised-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
-  --v-scrim: rgba(2, 10, 18, 0.72);
-  --v-selected: rgba(12, 74, 110, 0.6);
-  --v-selected-line: #22d3ee;
+  /* A card. The utility takes the one color; .v-card lays the gradient. */
+  --v-surface: #0f1319;
+  --v-surface-bg: linear-gradient(180deg, #11151c, #0c0f15);
+  --v-surface-line: #ffffff0f;
+  --v-surface-shadow: 0 24px 48px -24px #000;
+  /* Second buttons, tracks, choices not picked. */
+  --v-inset: #ffffff14;
+  --v-inset-line: #ffffff0f;
+  --v-hover: #ffffff08;
+  /* What is open in a list or an agreement. */
+  --v-open: #253043;
+  --v-raised: #161d27;
+  --v-raised-line: #ffffff0f;
+  --v-raised-shadow: 0 30px 70px -30px #000c;
+  /* A panel that opens over the page: a drop-down, a menu of actions. */
+  --v-pop: #141a23;
+  --v-pop-shadow: 0 24px 60px -12px #0009;
+  --v-scrim: #02060bb8;
+  --v-selected: #ffffff14;
+  --v-selected-line: #f5f7fa;
 
-  --v-fg: #ffffff;
+  --v-fg: #f5f7fa;
   /* The logo, the VAULT word and the headings on the pages with no side menu. */
   --v-brand: #ffffff;
-  --v-on-brand: #041624;
-  --v-fg-2: #e0f2fe;
-  --v-label: #7dd3fc;
-  --v-line: #0c4a6e;
+  --v-on-brand: #07090d;
+  --v-fg-2: #929dac;
+  --v-label: #929dac;
+  --v-line: #ffffff0f;
 
-  --v-accent: #22d3ee;
-  --v-accent-hover: #67e8f9;
-  --v-on-accent: #082f49;
-  --v-control-line: #0284c7;
-  --v-field: rgba(4, 22, 36, 0.6);
-  --v-link: #7dd3fc;
-  --v-link-hover: #bfdbfe;
+  /* The main button: white in dark, navy in light. */
+  --v-btn: linear-gradient(180deg, #fff, #dfe5ec);
+  --v-on-btn: #0a0d12;
+  --v-btn-shadow: inset 0 1px 0 #fff, 0 1px 2px #000;
+  /* A filled button for what cannot be undone, and the words on it. */
+  --v-danger: #c92a2a;
+  --v-on-danger: #ffffff;
+  /* Switches, counts and the dot of a picked choice. */
+  --v-accent: #2f6df0;
+  --v-accent-hover: #4a82f5;
+  --v-on-accent: #ffffff;
+  --v-control-line: #66758a;
+  --v-field: #ffffff08;
+  --v-link: #8fd3ff;
+  --v-link-hover: #c2e6ff;
   --v-focus: #fbbf24;
 
-  --v-track: #0c4a6e;
-  --v-bar: linear-gradient(90deg, #22d3ee 0%, #3b82f6 100%);
+  --v-track: #ffffff14;
+  --v-bar: #2f6df0;
 
   --v-info: #38bdf8;
-  --v-info-soft: rgba(56, 189, 248, 0.1);
-  --v-info-line: #0369a1;
+  --v-info-soft: color-mix(in srgb, #38bdf8 12%, #07090d);
+  --v-info-line: color-mix(in srgb, #38bdf8 45%, transparent);
   --v-ok: #34d399;
-  --v-ok-soft: rgba(52, 211, 153, 0.1);
-  --v-ok-line: #047857;
+  --v-ok-soft: color-mix(in srgb, #34d399 12%, #07090d);
+  --v-ok-line: color-mix(in srgb, #34d399 45%, transparent);
   --v-warn: #fbbf24;
-  --v-warn-soft: rgba(251, 191, 36, 0.12);
-  --v-warn-line: #b45309;
+  --v-warn-soft: color-mix(in srgb, #fbbf24 12%, #07090d);
+  --v-warn-line: color-mix(in srgb, #fbbf24 45%, transparent);
   --v-bad: #fca5a5;
-  --v-bad-soft: rgba(248, 113, 113, 0.12);
-  --v-bad-line: #b91c1c;
+  --v-bad-soft: color-mix(in srgb, #fca5a5 12%, #07090d);
+  --v-bad-line: color-mix(in srgb, #fca5a5 45%, transparent);
+
+  --v-menu-fg: #ffffff;
+  --v-menu-fg-2: #8d97a5;
+  --v-menu-label: #8d97a5;
+  --v-menu-line: #ffffff1f;
+  --v-menu-active: #ffffff17;
+  --v-menu-accent: #ffffff;
+  --v-menu-on-accent: #0a0d12;
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --v-page: #f1f5f9;
-  --v-page-bg: #f1f5f9;
+  --v-page: #f4f6f9;
+  --v-page-bg: #f4f6f9;
   --v-menu-bg:
-    radial-gradient(
-      circle at 0% 100%,
-      rgba(37, 99, 235, 0.38) 0%,
-      rgba(37, 99, 235, 0) 60%
-    ),
-    #082f49;
+    radial-gradient(130% 50% at 0 100%, #2f6df0b3, #2f6df000 75%),
+    linear-gradient(180deg, #0a2c48, #07233c);
 
   --v-surface: #ffffff;
-  --v-surface-line: #ffffff;
-  --v-surface-shadow: 0 10px 26px rgba(8, 47, 73, 0.08);
-  --v-inset: #f8fafc;
-  --v-inset-line: #e2e8f0;
+  --v-surface-bg: #ffffff;
+  --v-surface-line: #e9edf2;
+  --v-surface-shadow: 0 1px 2px #0b18260d, 0 24px 44px -28px #0b182640;
+  --v-inset: #e9edf2;
+  --v-inset-line: #e9edf2;
+  --v-hover: #f6f8fb;
+  --v-open: #eef2f6;
   --v-raised: #ffffff;
-  --v-raised-line: #e2e8f0;
-  --v-raised-shadow: 0 18px 44px rgba(8, 47, 73, 0.18);
-  --v-scrim: rgba(8, 47, 73, 0.45);
-  --v-selected: #eff6ff;
-  --v-selected-line: #2563eb;
+  --v-raised-line: #e9edf2;
+  --v-raised-shadow: 0 30px 70px -30px #0b182666;
+  --v-pop: #ffffff;
+  --v-pop-shadow: 0 2px 6px #0b18261a, 0 22px 48px -16px #0b182652;
+  --v-scrim: #07233c80;
+  --v-selected: #e9edf2;
+  --v-selected-line: #0b1826;
 
-  --v-fg: #0f172a;
-  /* The side menu's dark blue, so the pages without the menu carry it too. */
-  --v-brand: #082f49;
+  --v-fg: #0b1826;
+  /* The logo on a light ground is dark blue: the old navy reads as black. */
+  --v-brand: #153a8c;
   --v-on-brand: #ffffff;
-  --v-fg-2: #475569;
-  --v-label: #0369a1;
-  --v-line: #e2e8f0;
+  --v-fg-2: #56667a;
+  --v-label: #56667a;
+  --v-line: #e9edf2;
 
-  --v-accent: #2563eb;
-  --v-accent-hover: #1d4ed8;
+  --v-btn: linear-gradient(180deg, #1c3450, #0b1f35);
+  --v-on-btn: #ffffff;
+  --v-btn-shadow: inset 0 1px 0 #ffffff33, 0 2px 6px -1px #0b1f3566;
+  --v-danger: #c92a2a;
+  --v-on-danger: #ffffff;
+  --v-accent: #2f6df0;
+  --v-accent-hover: #1c56c8;
   --v-on-accent: #ffffff;
-  --v-control-line: #94a3b8;
+  --v-control-line: #7d8b9c;
   --v-field: #ffffff;
-  --v-link: #1d4ed8;
-  --v-link-hover: #1e3a8a;
+  --v-link: #1c56c8;
+  --v-link-hover: #153a8c;
   --v-focus: #b45309;
 
-  --v-track: #e2e8f0;
-  --v-bar: linear-gradient(90deg, #22d3ee 0%, #2563eb 100%);
+  --v-track: #e9edf2;
+  --v-bar: #2f6df0;
 
   --v-info: #0369a1;
-  --v-info-soft: #f0f9ff;
-  --v-info-line: #7dd3fc;
+  --v-info-soft: color-mix(in srgb, #38bdf8 12%, #fff);
+  --v-info-line: color-mix(in srgb, #38bdf8 45%, transparent);
   --v-ok: #047857;
-  --v-ok-soft: #ecfdf5;
-  --v-ok-line: #6ee7b7;
+  --v-ok-soft: color-mix(in srgb, #34d399 12%, #fff);
+  --v-ok-line: color-mix(in srgb, #34d399 45%, transparent);
   --v-warn: #92400e;
-  --v-warn-soft: #fffbeb;
-  --v-warn-line: #f59e0b;
+  --v-warn-soft: color-mix(in srgb, #fbbf24 12%, #fff);
+  --v-warn-line: color-mix(in srgb, #fbbf24 45%, transparent);
   --v-bad: #b91c1c;
-  --v-bad-soft: #fef2f2;
-  --v-bad-line: #fca5a5;
+  --v-bad-soft: color-mix(in srgb, #f87171 12%, #fff);
+  --v-bad-line: color-mix(in srgb, #f87171 45%, transparent);
+
+  --v-menu-fg: #ffffff;
+  --v-menu-fg-2: #b9cbdc;
+  --v-menu-label: #b9cbdc;
+  --v-menu-line: #ffffff33;
+  --v-menu-active: #ffffff24;
+  --v-menu-accent: #ffffff;
+  --v-menu-on-accent: #07233c;
 }
 
-/* The menu: navy in both themes. */
+/* The same in both themes: the knob of a switch and the dot of a picked
+   choice, the light edge on a filled red button, the menu's status lights. */
 :root {
-  --v-menu-fg: #ffffff;
-  --v-menu-fg-2: #e0f2fe;
-  --v-menu-label: #7dd3fc;
-  --v-menu-line: #0284c7;
-  --v-menu-active: rgba(12, 74, 110, 0.6);
-  --v-menu-accent: #22d3ee;
-  --v-menu-on-accent: #082f49;
-  /* The status lights in the menu. */
+  --v-knob: #ffffff;
+  --v-danger-shadow: inset 0 1px 0 #ffffff40;
   --v-menu-ok: #34d399;
   --v-menu-busy: #38bdf8;
   --v-menu-warn: #fbbf24;
@@ -167,6 +181,9 @@
   --color-surface-line: var(--v-surface-line);
   --color-inset: var(--v-inset);
   --color-inset-line: var(--v-inset-line);
+  --color-hover: var(--v-hover);
+  --color-open: var(--v-open);
+  --color-pop: var(--v-pop);
   --color-raised: var(--v-raised);
   --color-raised-line: var(--v-raised-line);
   --color-scrim: var(--v-scrim);
@@ -183,6 +200,10 @@
   --color-accent: var(--v-accent);
   --color-accent-hover: var(--v-accent-hover);
   --color-on-accent: var(--v-on-accent);
+  --color-on-btn: var(--v-on-btn);
+  --color-danger: var(--v-danger);
+  --color-on-danger: var(--v-on-danger);
+  --color-knob: var(--v-knob);
   --color-control-line: var(--v-control-line);
   --color-field: var(--v-field);
   --color-link: var(--v-link);
@@ -230,8 +251,87 @@
 .v-surface-shadow {
   box-shadow: var(--v-surface-shadow);
 }
+/* A card: its ground, a hairline edge drawn inside it, and a soft shadow. */
+.v-card {
+  background: var(--v-surface-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--v-surface-line),
+    var(--v-surface-shadow);
+}
+/* The main button, and the picked part of a track. */
+.v-btn {
+  background: var(--v-btn);
+  color: var(--v-on-btn);
+  box-shadow: var(--v-btn-shadow);
+}
+.v-danger-shadow {
+  box-shadow: var(--v-danger-shadow);
+}
+.v-btn:hover {
+  filter: brightness(1.07);
+}
+/* A thin divider between the rows of a list, not above the first. */
+.v-rows > .v-row + .v-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  background: var(--v-line);
+}
+/* A drop-down's list: a thin scrollbar in the outline's color. */
+.v-drop-list {
+  scrollbar-width: thin;
+  scrollbar-color: var(--v-control-line) transparent;
+}
+/* In a narrow window the panel is a sheet at the bottom, the page dimmed. */
+@media (max-width: 600px) {
+  .v-drop-panel {
+    position: fixed;
+    z-index: 60;
+    inset: auto 12px 12px;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 10px;
+    border-radius: 30px;
+    box-shadow:
+      inset 0 0 0 1px var(--v-line),
+      0 0 0 100vmax var(--v-scrim);
+  }
+  .v-drop-panel .v-drop-list {
+    max-height: 56vh;
+  }
+}
+/* The turning ring of a busy button; still when less motion is asked for. */
+.v-spin {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid;
+  border-top-color: transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .v-spin {
+    animation: v-turn 0.8s linear infinite;
+  }
+  @keyframes v-turn {
+    to {
+      transform: rotate(1turn);
+    }
+  }
+}
+.v-pop-shadow {
+  box-shadow:
+    inset 0 0 0 1px var(--v-line),
+    var(--v-pop-shadow);
+}
 .v-raised-shadow {
-  box-shadow: var(--v-raised-shadow);
+  box-shadow:
+    inset 0 0 0 1px var(--v-raised-line),
+    var(--v-raised-shadow);
 }
 .v-bar {
   background: var(--v-bar);
@@ -263,60 +363,74 @@
 @media print {
   [data-theme="dark"] {
     color-scheme: light;
-    --v-page: #f1f5f9;
-    --v-page-bg: #f1f5f9;
+    --v-page: #f4f6f9;
+    --v-page-bg: #f4f6f9;
     --v-menu-bg:
-      radial-gradient(
-        circle at 0% 100%,
-        rgba(37, 99, 235, 0.38) 0%,
-        rgba(37, 99, 235, 0) 60%
-      ),
-      #082f49;
+      radial-gradient(130% 50% at 0 100%, #2f6df0b3, #2f6df000 75%),
+      linear-gradient(180deg, #0a2c48, #07233c);
 
     --v-surface: #ffffff;
-    --v-surface-line: #ffffff;
-    --v-surface-shadow: 0 10px 26px rgba(8, 47, 73, 0.08);
-    --v-inset: #f8fafc;
-    --v-inset-line: #e2e8f0;
+    --v-surface-bg: #ffffff;
+    --v-surface-line: #e9edf2;
+    --v-surface-shadow: 0 1px 2px #0b18260d, 0 24px 44px -28px #0b182640;
+    --v-inset: #e9edf2;
+    --v-inset-line: #e9edf2;
+    --v-hover: #f6f8fb;
+    --v-open: #eef2f6;
     --v-raised: #ffffff;
-    --v-raised-line: #e2e8f0;
-    --v-raised-shadow: 0 18px 44px rgba(8, 47, 73, 0.18);
-    --v-scrim: rgba(8, 47, 73, 0.45);
-    --v-selected: #eff6ff;
-    --v-selected-line: #2563eb;
+    --v-raised-line: #e9edf2;
+    --v-raised-shadow: 0 30px 70px -30px #0b182666;
+    --v-pop: #ffffff;
+    --v-pop-shadow: 0 2px 6px #0b18261a, 0 22px 48px -16px #0b182652;
+    --v-scrim: #07233c80;
+    --v-selected: #e9edf2;
+    --v-selected-line: #0b1826;
 
-    --v-fg: #0f172a;
-    /* The side menu's dark blue, so the pages without the menu carry it too. */
-    --v-brand: #082f49;
+    --v-fg: #0b1826;
+    /* The logo on a light ground is dark blue: the old navy reads as black. */
+    --v-brand: #153a8c;
     --v-on-brand: #ffffff;
-    --v-fg-2: #475569;
-    --v-label: #0369a1;
-    --v-line: #e2e8f0;
+    --v-fg-2: #56667a;
+    --v-label: #56667a;
+    --v-line: #e9edf2;
 
-    --v-accent: #2563eb;
-    --v-accent-hover: #1d4ed8;
+    --v-btn: linear-gradient(180deg, #1c3450, #0b1f35);
+    --v-on-btn: #ffffff;
+    --v-btn-shadow: inset 0 1px 0 #ffffff33, 0 2px 6px -1px #0b1f3566;
+    --v-danger: #c92a2a;
+    --v-on-danger: #ffffff;
+    --v-accent: #2f6df0;
+    --v-accent-hover: #1c56c8;
     --v-on-accent: #ffffff;
-    --v-control-line: #94a3b8;
+    --v-control-line: #7d8b9c;
     --v-field: #ffffff;
-    --v-link: #1d4ed8;
-    --v-link-hover: #1e3a8a;
+    --v-link: #1c56c8;
+    --v-link-hover: #153a8c;
     --v-focus: #b45309;
 
-    --v-track: #e2e8f0;
-    --v-bar: linear-gradient(90deg, #22d3ee 0%, #2563eb 100%);
+    --v-track: #e9edf2;
+    --v-bar: #2f6df0;
 
     --v-info: #0369a1;
-    --v-info-soft: #f0f9ff;
-    --v-info-line: #7dd3fc;
+    --v-info-soft: color-mix(in srgb, #38bdf8 12%, #fff);
+    --v-info-line: color-mix(in srgb, #38bdf8 45%, transparent);
     --v-ok: #047857;
-    --v-ok-soft: #ecfdf5;
-    --v-ok-line: #6ee7b7;
+    --v-ok-soft: color-mix(in srgb, #34d399 12%, #fff);
+    --v-ok-line: color-mix(in srgb, #34d399 45%, transparent);
     --v-warn: #92400e;
-    --v-warn-soft: #fffbeb;
-    --v-warn-line: #f59e0b;
+    --v-warn-soft: color-mix(in srgb, #fbbf24 12%, #fff);
+    --v-warn-line: color-mix(in srgb, #fbbf24 45%, transparent);
     --v-bad: #b91c1c;
-    --v-bad-soft: #fef2f2;
-    --v-bad-line: #fca5a5;
+    --v-bad-soft: color-mix(in srgb, #f87171 12%, #fff);
+    --v-bad-line: color-mix(in srgb, #f87171 45%, transparent);
+
+    --v-menu-fg: #ffffff;
+    --v-menu-fg-2: #b9cbdc;
+    --v-menu-label: #b9cbdc;
+    --v-menu-line: #ffffff33;
+    --v-menu-active: #ffffff24;
+    --v-menu-accent: #ffffff;
+    --v-menu-on-accent: #07233c;
   }
 }
 

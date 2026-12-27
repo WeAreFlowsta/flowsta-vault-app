@@ -1,0 +1,103 @@
+/**
+ * A list inside a card: rows with a thin divider between them, in place of
+ * a box around each one.
+ * - Rows: the list. Put it in a `Card` with `class="!p-3"`, or straight on a page.
+ * - Row: one line of it. With `onClick$` or `href` the whole row is pressed
+ *   and takes a hover ground; without, it is only read. `open` gives it the
+ *   ground of what is open in a list.
+ * Slots: `lead` (a picture or an icon, 44 across), the default slot (a title
+ * and a second line: use `RowTitle` and `RowNote`), `end` (a state, a button).
+ */
+import { component$, Slot, type QRL } from "@builder.io/qwik";
+
+export const Rows = component$<{ class?: string; "data-testid"?: string }>(
+  ({ class: extra = "", ...rest }) => (
+    <div data-testid={rest["data-testid"]} class={`v-rows flex flex-col ${extra}`}>
+      <Slot />
+    </div>
+  ),
+);
+
+interface RowProps {
+  onClick$?: QRL<() => void>;
+  href?: string;
+  open?: boolean;
+  class?: string;
+  "data-testid"?: string;
+}
+
+const BASE =
+  "v-row relative flex w-full items-center gap-[15px] rounded-2xl px-3.5 py-[13px] text-left";
+
+export const Row = component$<RowProps>(({ onClick$, href, open = false, class: extra = "", ...rest }) => {
+  const ground = open ? "bg-open" : "";
+  const inside = (
+    <>
+      <Slot name="lead" />
+      <div class="flex min-w-0 flex-1 flex-col">
+        <Slot />
+      </div>
+      <Slot name="end" />
+    </>
+  );
+  if (href)
+    return (
+      <a href={href} data-testid={rest["data-testid"]} class={`${BASE} v-focus hover:bg-hover ${ground} ${extra}`}>
+        {inside}
+      </a>
+    );
+  if (onClick$)
+    return (
+      <button type="button" onClick$={onClick$} data-testid={rest["data-testid"]} class={`${BASE} v-focus hover:bg-hover ${ground} ${extra}`}>
+        {inside}
+      </button>
+    );
+  return (
+    <div data-testid={rest["data-testid"]} class={`${BASE} ${ground} ${extra}`}>
+      {inside}
+    </div>
+  );
+});
+
+export const RowTitle = component$<{ class?: string }>(({ class: extra = "" }) => (
+  <span class={`text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere] ${extra}`}>
+    <Slot />
+  </span>
+));
+
+export const RowNote = component$<{ class?: string }>(({ class: extra = "" }) => (
+  <span class={`text-[14.5px] text-fg-2 [overflow-wrap:anywhere] ${extra}`}>
+    <Slot />
+  </span>
+));
+
+/** Nothing here yet: a picture (the default slot), one line, and what to do about it. */
+export const Empty = component$<{ title: string; class?: string; "data-testid"?: string }>(
+  ({ title, class: extra = "", ...rest }) => (
+    <div data-testid={rest["data-testid"]} class={`flex flex-col items-center gap-3 px-6 py-10 text-center ${extra}`}>
+      <Slot />
+      <span class="text-[19px] font-semibold text-fg">{title}</span>
+      <span class="max-w-[46ch] text-[15px] text-fg-2 empty:hidden">
+        <Slot name="note" />
+      </span>
+      <div class="flex flex-wrap justify-center gap-3 empty:hidden">
+        <Slot name="actions" />
+      </div>
+    </div>
+  ),
+);
+
+/** Lines standing in for words that are on their way. */
+export const Skeleton = component$<{ lines?: number; class?: string }>(
+  ({ lines = 3, class: extra = "" }) => (
+    <div aria-hidden="true" class={`flex flex-col gap-3.5 ${extra}`}>
+      {Array.from({ length: lines }, (_, i) => (
+        <span
+          key={i}
+          class="block h-3.5 rounded-[9px] bg-inset"
+          style={{ width: `${[72, 94, 58, 86, 66][i % 5]}%` }}
+        />
+      ))}
+    </div>
+  ),
+);
