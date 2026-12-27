@@ -13,6 +13,7 @@ import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
+import { TeamList } from "~/components/teams/TeamList";
 import { Tabs } from "~/components/ui/Tabs";
 import { NewTeam } from "~/components/teams/NewTeam";
 import { AddApp } from "~/components/teams/AddApp";
@@ -1497,17 +1498,12 @@ export default component$(() => {
 
   return (
     <div class="flex flex-col gap-5" data-testid="teams-page">
-      <div class="flex flex-wrap items-start justify-between gap-4">
-        <div class="flex flex-col gap-1.5">
-          <h1 class="text-2xl font-bold text-fg">Teams</h1>
-          <span class="text-sm text-fg-2">
-            The teams you are in, and what waits for you in each.
-          </span>
-        </div>
+      <div class="flex flex-wrap items-center justify-between gap-3.5">
+        <h1 class="m-0 text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">Teams</h1>
         {!making.value && !joinWith.value && (
           <div class="flex flex-wrap gap-2.5">
             <Button
-              kind="secondary"
+              size={50}
               data-testid="team-join-open"
               onClick$={() => (
                 (joinWith.value = { code: null }),
@@ -1518,9 +1514,13 @@ export default component$(() => {
             </Button>
             <Button
               kind="primary"
+              size={50}
               data-testid="team-new-open"
               onClick$={() => ((making.value = true), (said.value = null))}
             >
+              <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" class="-ml-1 mr-2">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
               New team
             </Button>
           </div>
@@ -1557,26 +1557,6 @@ export default component$(() => {
         />
       )}
 
-      {starting.value.length > 0 && (
-        <Card data-testid="teams-starting">
-          <SectionLabel>Being started</SectionLabel>
-          <div class="flex flex-col gap-2.5">
-            {starting.value.map((s) => (
-              <Inset key={s.key}>
-                <div class="flex flex-col gap-0.5">
-                  <span class="truncate text-[15px] font-bold text-fg">
-                    {s.title || "A team"}
-                  </span>
-                  <span class="text-[13px] text-fg-2">
-                    {startingLine(s, me.value, known.value)}
-                  </span>
-                </div>
-              </Inset>
-            ))}
-          </div>
-        </Card>
-      )}
-
       {failed.value && (
         <Alert tone="warn" title="The teams could not be read">
           {failed.value}
@@ -1592,174 +1572,26 @@ export default component$(() => {
         </Alert>
       )}
 
-      <AskedToJoinList asked={asked.value} onChanged$={load} />
-
-      {joining.length > 0 && (
-        <Card data-testid="teams-joining">
-          <SectionLabel>Joining</SectionLabel>
-          <div class="flex flex-col gap-2.5">
-            {joining.map((invite) => (
-              <Inset key={invite.proposal}>
-                <div class="flex flex-col gap-0.5">
-                  <span class="truncate text-[15px] font-bold text-fg">
-                    {invite.title || "A team"}
-                  </span>
-                  <span class="text-[13px] text-fg-2">
-                    {joiningLine(invite)}
-                  </span>
-                </div>
-              </Inset>
-            ))}
-          </div>
-        </Card>
-      )}
-
-      {waitingInvites.length > 0 && (
-        <Card data-testid="teams-invites">
-          <SectionLabel>Invites</SectionLabel>
-          <div class="flex flex-col gap-2.5">
-            {waitingInvites.map((invite) => {
-              const proposal = invite.proposal;
-              return (
-                <Inset key={invite.proposal}>
-                  <div class="flex flex-col gap-3">
-                    <div class="flex flex-wrap items-center justify-between gap-4">
-                      <div class="flex min-w-0 flex-col gap-0.5">
-                        <span class="truncate text-[15px] font-bold text-fg">
-                          {invite.title || "A team"}
-                        </span>
-                        <span class="text-[13px] text-fg-2">
-                          {invite.is_a ? `${invite.is_a} · ` : ""}
-                          {nameOf(invite.by, "", known.value)} invited you as{" "}
-                          {listed(invite.roles)} ·{" "}
-                          {invite.members.length === 1
-                            ? "1 member"
-                            : `${invite.members.length} members`}
-                        </span>
-                      </div>
-                      <div class="flex gap-2.5">
-                        <Button
-                          kind="secondary"
-                          disabled={busy.value !== null}
-                          data-testid="team-invite-decline"
-                          onClick$={() => answer(proposal, false)}
-                        >
-                          Decline
-                        </Button>
-                        <Button
-                          kind="primary"
-                          disabled={busy.value !== null}
-                          data-testid="team-invite-accept"
-                          onClick$={() => answer(proposal, true)}
-                        >
-                          {busy.value === `invite:${invite.proposal}`
-                            ? "One moment…"
-                            : "Accept"}
-                        </Button>
-                      </div>
-                    </div>
-                    {joinsWhen(invite) && (
-                      <span
-                        class="text-[13px] text-fg-2"
-                        data-testid="team-invite-shown"
-                      >
-                        {joinsWhen(invite)}
-                      </span>
-                    )}
-                    {invite.keeping && (
-                      <details data-testid="team-invite-terms">
-                        <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
-                          What the team's agreement says
-                        </summary>
-                        <div class="mt-2 flex flex-col gap-2">
-                          {[
-                            ...leavingSentences(invite.keeping, "you"),
-                            ...endingSentences(invite.keeping),
-                            ...inviteLater(invite.later),
-                          ].map((sentence) => (
-                            <span key={sentence} class="text-[13px] text-fg-2">
-                              {sentence}
-                            </span>
-                          ))}
-                          {(invite.works?.tools ?? []).map((tool) => (
-                            <ToolRow
-                              key={tool.tool}
-                              tool={tool}
-                              line=""
-                              who={
-                                tool.pause
-                                  ? whoText(tool.pause, "", known.value)
-                                  : ""
-                              }
-                              busy={busy.value}
-                              onPause$={$(() => {})}
-                            />
-                          ))}
-                        </div>
-                      </details>
-                    )}
-                  </div>
-                </Inset>
-              );
-            })}
-          </div>
-        </Card>
-      )}
-
-      {loading.value ? (
-        <Card>
-          <span class="text-sm text-fg-2">Loading…</span>
-        </Card>
-      ) : teams.value.length === 0 && starting.value.length > 0 ? null : teams
-          .value.length === 0 ? (
-        <Card data-testid="teams-empty">
-          <span class="text-center text-sm text-fg-2">
-            No teams yet. Start one, or one you are invited to shows up here.
-          </span>
-        </Card>
-      ) : (
-        <Card data-testid="teams-all">
-          <div class="flex flex-col gap-2.5">
-            {teams.value.map((t) => {
-              const id = t.team;
-              return (
-                <button
-                  key={t.team}
-                  type="button"
-                  class="v-focus rounded-[18px] text-left"
-                  data-testid="team-row"
-                  onClick$={() => (
-                    (open.value = id),
-                    (tab.value = "team"),
-                    (said.value = null)
-                  )}
-                >
-                  <Inset>
-                    <div class="flex items-center justify-between gap-4">
-                      <span class="truncate text-[15px] font-bold text-fg">
-                        {t.title || "A team"}
-                      </span>
-                      <StateMark
-                        mark={
-                          t.waiting
-                            ? "wait"
-                            : t.ended
-                              ? "off"
-                              : waitingForMe(t).length > 0
-                                ? "warn"
-                                : "ok"
-                        }
-                      >
-                        {teamLine(t)}
-                      </StateMark>
-                    </div>
-                  </Inset>
-                </button>
-              );
-            })}
-          </div>
-        </Card>
-      )}
+      <TeamList
+        teams={teams.value}
+        waitingInvites={waitingInvites}
+        joining={joining}
+        starting={starting.value}
+        known={known.value}
+        me={me.value}
+        busy={busy.value}
+        loading={loading.value}
+        quiet={asked.value.length > 0}
+        onOpen$={(id) => (
+          (open.value = id),
+          (tab.value = "team"),
+          (said.value = null)
+        )}
+        onAnswer$={(proposal, accept) => answer(proposal, accept)}
+        onNew$={() => ((making.value = true), (said.value = null))}
+      >
+        <AskedToJoinList asked={asked.value} onChanged$={load} />
+      </TeamList>
     </div>
   );
 });
