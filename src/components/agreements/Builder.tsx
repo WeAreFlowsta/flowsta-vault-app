@@ -22,6 +22,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Steps } from "./Steps";
 import { Button } from "~/components/ui/Button";
+import { Dialog } from "~/components/ui/Dialog";
+import { MenuItem, MoreMenu } from "~/components/ui/MoreMenu";
 import { Pick } from "~/components/ui/Pick";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { Picture } from "~/components/ui/Picture";
@@ -236,7 +238,7 @@ export const Builder = component$<{
     const checked = useSignal<CheckedText>(detail.checked);
     const busy = useSignal(false);
     const failed = useSignal<string | null>(null);
-    // The choices few people need, shown when asked for.
+    // The choice few people need, in a dialog from the More menu.
     const more = useSignal(false);
     // Which of the people is the one making it.
     const mine = detail.row.parties.find((p) => p.is_me)?.who ?? null;
@@ -678,14 +680,23 @@ export const Builder = component$<{
             </svg>
             Agreements
           </button>
+          <div class="flex items-center gap-3">
           <input
             value={draft.title}
             placeholder="Give it a title"
             aria-label="Title"
             onInput$={(_, el) => (draft.title = el.value)}
-            class="v-focus w-full rounded-[18px] border border-transparent bg-transparent px-1 text-[clamp(28px,3.6vw,38px)] font-bold leading-tight tracking-[-0.03em] text-fg placeholder:text-fg-2 hover:border-control-line focus:border-control-line"
+            class="v-focus w-full min-w-0 flex-1 rounded-[18px] border border-transparent bg-transparent px-1 text-[clamp(28px,3.6vw,38px)] font-bold leading-tight tracking-[-0.03em] text-fg placeholder:text-fg-2 hover:border-control-line focus:border-control-line"
             data-testid="builder-title"
           />
+            {step.value !== 1 && needsWins(draft) && (
+              <MoreMenu data-testid="builder-more">
+                <MenuItem onClick$={() => (more.value = true)} data-testid="builder-more-wins">
+                  If the words and the rules disagree
+                </MenuItem>
+              </MoreMenu>
+            )}
+          </div>
           <Steps
             at={step.value === 1 ? 2 : 3}
             can={[...(onStart$ ? [1] : []), 2, 3, 4]}
@@ -1192,28 +1203,6 @@ export const Builder = component$<{
                   )}
                 </div>
 
-                {needsWins(draft) &&
-                  (more.value ? (
-                    <Pick
-                      label="If the words and the rules disagree"
-                      value={draft.wins}
-                      choices={[
-                        ["rules", "The rules win"],
-                        ["words", "The words win"],
-                      ]}
-                      testid="builder-wins"
-                      onPick$={(value) => {
-                        draft.wins = value as Draft["wins"];
-                      }}
-                    />
-                  ) : (
-                    <div>
-                      <Button kind="quiet" class="-ml-3" onClick$={() => (more.value = true)} data-testid="builder-more">
-                        If the words and the rules disagree
-                      </Button>
-                    </div>
-                  ))}
-
                 <div class="mt-1 flex gap-2.5 [&>button]:flex-1 [&>button]:px-3.5">
                   <Button size={50} disabled={busy.value} onClick$={() => (step.value = 1)} data-testid="builder-back">
                     Back
@@ -1233,6 +1222,25 @@ export const Builder = component$<{
           >
             {BLOCKS.find((block) => block.kind === drag.kind)?.name}
           </div>
+        )}
+        {more.value && (
+          <Dialog title="If the words and the rules disagree" data-testid="builder-wins-open">
+            <Pick
+              label="Which one counts?"
+              value={draft.wins}
+              choices={[
+                ["rules", "The rules win"],
+                ["words", "The words win"],
+              ]}
+              testid="builder-wins"
+              onPick$={(value) => {
+                draft.wins = value as Draft["wins"];
+              }}
+            />
+            <Button q:slot="actions" kind="primary" onClick$={() => (more.value = false)} data-testid="builder-wins-done">
+              Done
+            </Button>
+          </Dialog>
         )}
       </div>
     );

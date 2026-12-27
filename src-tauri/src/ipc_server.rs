@@ -1889,7 +1889,7 @@ async fn link_identity_handler(
       }
       Err(e) => {
         // API unreachable - fall back to local cache for offline re-linking
-        log::debug!("API verification failed for {}: {}", req.client_id, e);
+        log::warn!("[link-identity] the app lookup failed ({}); using what this Vault remembers of the app, if anything", e);
         let cache = state.app_state.verified_apps.lock().unwrap();
         match cache.get(&req.client_id).cloned() {
             Some(cached) => {

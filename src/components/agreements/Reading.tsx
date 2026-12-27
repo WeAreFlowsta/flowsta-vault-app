@@ -90,6 +90,8 @@ export const Reading = component$<{
   const asking = useSignal<Asking | null>(null);
   const commentText = useSignal("");
   const otherWays = useSignal(false);
+  // The lists few people read: the AIs named and what refers to what.
+  const aboutText = useSignal(false);
   // The last step of making one: what few people need, shown when asked for.
   const link = useSignal<string | null>(null);
   const saved = useSignal(false);
@@ -389,6 +391,10 @@ export const Reading = component$<{
   const rest = restCard(row, short);
   const hasPromises = (detail.promises?.length ?? 0) > 0 || (summary?.promised?.length ?? 0) > 0;
   const hasMenu = row.state === "draft" || !row.request;
+  const namedAis = summary && !summary.in_order ? summary.ais : [];
+  const referred = row.state === "draft" ? (summary?.references ?? []) : [];
+  const aboutLabel =
+    namedAis.length && referred.length ? "AIs and references" : namedAis.length ? "AIs named in it" : referred.length ? "References between clauses" : "";
   const print = $(() => invoke("agreement_print").catch((e) => (failed.value = String(e))));
   const question = asking.value
     ? asksAgain(
@@ -505,6 +511,11 @@ export const Reading = component$<{
                           Send without signing yet
                         </MenuItem>
                       )}
+                      {aboutLabel && (
+                        <MenuItem onClick$={() => (aboutText.value = true)} data-testid="agreement-about-text">
+                          {aboutLabel}
+                        </MenuItem>
+                      )}
                       <MenuItem onClick$={print} data-testid="agreement-print-draft">
                         Print or save as PDF
                       </MenuItem>
@@ -523,6 +534,11 @@ export const Reading = component$<{
                       {PROVE_IN.includes(row.state) && (
                         <MenuItem onClick$={saveProof} data-testid="agreement-prove">
                           Prove this agreement
+                        </MenuItem>
+                      )}
+                      {aboutLabel && (
+                        <MenuItem onClick$={() => (aboutText.value = true)} data-testid="agreement-about-text">
+                          {aboutLabel}
                         </MenuItem>
                       )}
                       <MenuItem onClick$={print} data-testid="agreement-print">
@@ -749,28 +765,6 @@ export const Reading = component$<{
                   <ul class="flex list-disc flex-col gap-1 pl-5 text-[14px] text-fg-2">
                     {outside.map((line) => (
                       <li key={line}>{line}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {!summary.in_order && summary.ais.length > 0 && (
-                <div class="flex flex-col gap-1.5">
-                  <span class="text-[13px] font-semibold text-fg-2">AIs named in it</span>
-                  <ul class="flex list-disc flex-col gap-1 pl-5 text-[14px] text-fg-2">
-                    {summary.ais.map((line) => (
-                      <li key={line}>{line}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {row.state === "draft" && (summary.references?.length ?? 0) > 0 && (
-                <div class="flex flex-col gap-1.5">
-                  <span class="text-[13px] font-semibold text-fg-2">References between clauses</span>
-                  <ul class="flex list-disc flex-col gap-1 pl-5 text-[14px] text-fg-2" data-testid="agreement-references">
-                    {(summary.references ?? []).map((r, i) => (
-                      <li key={i} class="break-words">
-                        {referredLine(r)}
-                      </li>
                     ))}
                   </ul>
                 </div>
@@ -1138,6 +1132,38 @@ export const Reading = component$<{
             }}
           >
             {question.yes}
+          </Button>
+        </Dialog>
+      )}
+
+      {aboutText.value && (
+        <Dialog title={aboutLabel} wide data-testid="agreement-about-text-open">
+          <div class="flex flex-col gap-4">
+            {namedAis.length > 0 && (
+              <div class="flex flex-col gap-1.5">
+                {referred.length > 0 && <span class="text-[13px] font-semibold text-fg-2">AIs named in it</span>}
+                <ul class="flex list-disc flex-col gap-1 pl-5 text-[14.5px] text-fg-2" data-testid="agreement-ais">
+                  {namedAis.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {referred.length > 0 && (
+              <div class="flex flex-col gap-1.5">
+                {namedAis.length > 0 && <span class="text-[13px] font-semibold text-fg-2">References between clauses</span>}
+                <ul class="flex list-disc flex-col gap-1 pl-5 text-[14.5px] text-fg-2" data-testid="agreement-references">
+                  {referred.map((r, i) => (
+                    <li key={i} class="break-words">
+                      {referredLine(r)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+          <Button q:slot="actions" kind="primary" onClick$={() => (aboutText.value = false)} data-testid="agreement-about-text-done">
+            Done
           </Button>
         </Dialog>
       )}

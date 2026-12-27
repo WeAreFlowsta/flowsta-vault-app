@@ -89,7 +89,6 @@ export default component$(() => {
   const activityLog = useSignal<ActivityLogEntry[]>([]);
   // Restored vault: re-enter the registered email (confirmed against the hash).
   const confirmEmailInput = useSignal("");
-  const confirmEmailInput2 = useSignal("");
   const confirmEmailNote = useSignal("");
   const confirmEmailBusy = useSignal(false);
   // A device that joined is "being set up" until its first full round has
@@ -745,6 +744,9 @@ export default component$(() => {
           ? "confirm"
           : "email"
         : "name";
+  // The email comes first: with none held, its one field stands where the
+  // username field would, and under the username of someone who has one.
+  const showEmail = deviceHosted && asksForEmail(emailView) && !usernameEditing.value;
   const online = connectionStatus.value === "online";
   const say = usernameSay(usernameInput.value, online ? usernameCheck.value : "offline", web, id.web_username);
   const inSync = devicesLight.value.color === "green" ? `${devicesLight.value.label} in sync` : null;
@@ -814,9 +816,59 @@ export default component$(() => {
           </p>
         )}
 
-        {asks === "email" && (
+        {/* A restored Vault holds no email: Flowsta keeps only its hash, so the
+            person enters the address and the server confirms it. A device
+            that joined waits for setup first: the other devices' profile
+            record usually brings the email with it. */}
+        {showEmail && (
           <div class="v-band-ask" data-testid="home-ask-email">
-            <p>Add your email to pick a username. People use it to send you agreements and invite you to teams.</p>
+            <p>
+              {id.web_username
+                ? "Add the email you registered with."
+                : "Add your email to pick a username. People use it to send you agreements and invite you to teams."}
+            </p>
+            <form
+              class="v-band-field"
+              data-testid="email-callout"
+              preventdefault:submit
+              onSubmit$={async () => {
+                const email = normalizeEmail(confirmEmailInput.value);
+                if (!isValidEmail(email)) { confirmEmailNote.value = EMAIL_INVALID; return; }
+                confirmEmailBusy.value = true;
+                confirmEmailNote.value = "";
+                try {
+                  await invoke<boolean>("confirm_account_email", { apiUrl: __API_URL__, email });
+                  identity.value = { ...identity.value!, web_email: email };
+                  confirmEmailInput.value = "";
+                } catch (e) {
+                  const msg = String(e);
+                  confirmEmailNote.value = msg.includes("email_mismatch")
+                    ? "That address doesn't match the one this account registered with."
+                    : msg.includes("rate_limited")
+                      ? "Too many tries. Wait a few minutes."
+                      : "Couldn't reach Flowsta to confirm it. Are you online?";
+                } finally {
+                  confirmEmailBusy.value = false;
+                }
+              }}
+            >
+              <input
+                type="email"
+                autocomplete="email"
+                placeholder="you@example.com"
+                aria-label="Your email"
+                aria-describedby="home-email-say"
+                data-testid="home-email-input"
+                value={confirmEmailInput.value}
+                onInput$={(_, el) => { confirmEmailInput.value = el.value; confirmEmailNote.value = ""; }}
+              />
+              <button type="submit" class="v-band-go" data-testid="home-email-add" disabled={confirmEmailBusy.value || !confirmEmailInput.value}>
+                {confirmEmailBusy.value ? "Checking" : "Add"}
+              </button>
+            </form>
+            <p class="v-band-say" id="home-email-say" aria-live="polite" data-testid="home-email-say">
+              {confirmEmailNote.value ? <b data-tone="bad">{confirmEmailNote.value}</b> : <span>A wrong address is simply refused</span>}
+            </p>
           </div>
         )}
 
@@ -849,7 +901,7 @@ export default component$(() => {
           </div>
         )}
 
-        {asks === "name" && (
+        {asks === "name" && !showEmail && (
           <div class="v-band-ask" data-testid="home-ask-username">
             {changing ? (
               <div class="v-band-lose" data-testid="home-username-warning">
@@ -1049,70 +1101,6 @@ export default component$(() => {
           </div>
         </Callout>
       )}
-      {/* A restored vault holds no email: Flowsta keeps only its hash, so the
-          person re-enters the address and the server confirms it. Until
-          then no app can be offered the email. A device that joined waits
-          for setup first: the other devices' profile record usually brings
-          the email with it. */}
-      {identity.value && identity.value.hosting_model === "device-hosted" && asksForEmail(emailView) && (
-        <Callout intent="info" title="Add the email you registered with" class="" testId="email-callout">
-          <p class="mb-3">
-            This Vault doesn't hold your email yet - Flowsta keeps only a fingerprint of it and can't send it back.
-            Enter the address you registered this identity with and apps you allow can ask for it. A wrong address is
-            simply refused; nothing is changed or sent.
-          </p>
-          <form
-            preventdefault:submit
-            class="flex flex-col gap-2 sm:flex-row sm:items-start"
-            onSubmit$={async () => {
-              const email = normalizeEmail(confirmEmailInput.value);
-              if (!isValidEmail(email)) { confirmEmailNote.value = EMAIL_INVALID; return; }
-              if (!emailsMatch(email, confirmEmailInput2.value)) { confirmEmailNote.value = EMAIL_MISMATCH; return; }
-              confirmEmailBusy.value = true;
-              confirmEmailNote.value = "";
-              try {
-                await invoke<boolean>("confirm_account_email", { apiUrl: __API_URL__, email });
-                identity.value = { ...identity.value!, web_email: email };
-                confirmEmailInput.value = "";
-                confirmEmailInput2.value = "";
-              } catch (e) {
-                const msg = String(e);
-                confirmEmailNote.value = msg.includes("email_mismatch")
-                  ? "That address doesn't match the one this account registered with."
-                  : msg.includes("rate_limited")
-                    ? "Too many tries. Wait a few minutes."
-                    : "Couldn't reach Flowsta to confirm it. Are you online?";
-              } finally {
-                confirmEmailBusy.value = false;
-              }
-            }}
-          >
-            <div class="flex min-w-0 flex-1 flex-col gap-2">
-              <input
-                type="email"
-                autocomplete="email"
-                placeholder="Your account email"
-                class="v-focus w-full rounded-2xl border border-control-line bg-field px-4 py-2.5 text-sm text-fg placeholder:text-fg-2"
-                value={confirmEmailInput.value}
-                onInput$={(_, el) => { confirmEmailInput.value = el.value; confirmEmailNote.value = ""; }}
-              />
-              <input
-                type="email"
-                autocomplete="off"
-                placeholder="Repeat your email"
-                class="v-focus w-full rounded-2xl border border-control-line bg-field px-4 py-2.5 text-sm text-fg placeholder:text-fg-2"
-                value={confirmEmailInput2.value}
-                onInput$={(_, el) => { confirmEmailInput2.value = el.value; confirmEmailNote.value = ""; }}
-              />
-              {confirmEmailNote.value && <p class="text-xs text-bad">{confirmEmailNote.value}</p>}
-            </div>
-            <GlassButton type="submit" disabled={confirmEmailBusy.value || !confirmEmailInput.value}>
-              {confirmEmailBusy.value ? "Checking…" : "Confirm"}
-            </GlassButton>
-          </form>
-        </Callout>
-      )}
-
       {/* The restore-or-fresh question - the one instruction the product
           never used to give: import your export BEFORE you open your
           apps. While unanswered, the bridge refuses third-party backup

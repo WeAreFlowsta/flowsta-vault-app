@@ -59,6 +59,22 @@ export default component$(() => {
               <button type="button">2 devices in sync</button>
             </p>
           )}
+          {(s === "email" || s === "email-has") && (
+            <div class="v-band-ask">
+              <p>
+                {s === "email-has"
+                  ? "Add the email you registered with."
+                  : "Add your email to pick a username. People use it to send you agreements and invite you to teams."}
+              </p>
+              <form class="v-band-field" preventdefault:submit>
+                <input type="email" placeholder="you@example.com" aria-label="Your email" />
+                <button type="submit" class="v-band-go">Add</button>
+              </form>
+              <p class="v-band-say">
+                <span>A wrong address is simply refused</span>
+              </p>
+            </div>
+          )}
           {s === "confirm" && (
             <div class="v-band-ask">
               <p>Confirm your email, then pick your username. Open the link we sent to:</p>

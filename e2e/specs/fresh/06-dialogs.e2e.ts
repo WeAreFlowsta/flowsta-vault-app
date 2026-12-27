@@ -61,7 +61,12 @@ describe("approval dialogs", () => {
       client_id: FIXTURE_CLIENT,
       app_agent_pub_key: "uhCAk" + randomBytes(36).toString("base64url").slice(0, 48),
     });
-    await browser.waitUntil(() => shown("link-dialog"), { timeout: 30_000, timeoutMsg: "the link dialog never showed" });
+    // With no dialog, what the request was answered with is the reason.
+    let early = "no answer yet";
+    void link.then((r) => (early = `answered ${r.status} ${r.data?.error ?? ""}`), (e) => (early = `failed: ${e}`));
+    await browser
+      .waitUntil(() => shown("link-dialog"), { timeout: 30_000 })
+      .catch(() => { throw new Error(`the link dialog never showed (the request: ${early})`); });
     const auth = signIn("yoai://dialog-auth");
     // The sign-in is pending behind the link dialog, not on top of it.
     await browser.pause(3_000);
