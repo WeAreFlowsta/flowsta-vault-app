@@ -1,20 +1,27 @@
 /**
  * The row above every page of the unlocked Vault, on the right: the
- * "Restart to update" button when an update is downloaded, and the identity
- * button (the person's name and their seal) with its menu: plan, signs used,
- * switch or add an identity, lock. The logo is in the side menu. The layout
- * owns the state and hands it in.
+ * "Restart to update" button when an update is downloaded, the plan (on
+ * Free: what is left this month, and Upgrade; it opens "Your plan"), and
+ * the identity button with its menu: the public profile, change username,
+ * switch or add an identity. On Home the button is the picture alone, since
+ * the name stands large on the page. Lock Vault is in the side menu. The
+ * layout owns the state and hands it in.
  *
  * In a window under 800 wide there is no side menu, so this row is slim and
  * carries the logo on the left; the status shows here only when something
  * is not right, and "Restart to update" is a button the full width below.
  */
 import { component$, type QRL, type Signal } from "@builder.io/qwik";
+import { useLocation, useNavigate } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import { Logo } from "~/components/ui/Logo";
 import { Picture } from "~/components/ui/Picture";
+import { isPaid, planButton, type PlanInfo } from "~/lib/plan";
 import type { StatusLine } from "~/lib/status-line";
+
+/** Where the menu leaves word for Home that the person wants another username. */
+export const CHANGE_USERNAME = "vault.home.change-username";
 
 declare const __WEB_URL__: string;
 
@@ -32,7 +39,7 @@ interface TopBarProps {
   userProfile: UserProfile;
   profileMenuOpen: Signal<boolean>;
   identityCount: Signal<number>;
-  planInfo: Signal<{ tier: string; used: number; limit: number } | null>;
+  planInfo: Signal<PlanInfo | null>;
   updateReady: Signal<{ version: string; notes_url: string; changes_line: boolean; asks_password: boolean } | null>;
   updateStage: Signal<"password" | "installing" | "restarting" | "failed" | null>;
   /** The menu's one status line: shown here in a narrow window when it is not "All working". */
@@ -55,6 +62,9 @@ const TONE_DOT: Record<StatusLine["tone"], string> = {
 
 export const TopBar = component$<TopBarProps>(
   ({ displayName, userProfile, profileMenuOpen, identityCount, planInfo, updateReady, updateStage, status, refreshIdentityCount, refreshPlan, onLock$, onAddIdentity$ }) => {
+    const nav = useNavigate();
+    const onHome = useLocation().url.pathname === "/";
+    const plan = planButton(planInfo.value);
     return (
     <header class="relative z-40 flex flex-wrap items-center justify-end gap-x-3 gap-y-2.5">
         {/* In a span: the logo sets its own display, so it cannot hide itself. */}
@@ -105,6 +115,19 @@ export const TopBar = component$<TopBarProps>(
                 : "Restart to update"}
           </button>
         )}
+        {plan && (
+          <button
+            type="button"
+            data-testid="plan-button"
+            title="Your plan"
+            class="v-focus flex min-h-11 items-center gap-2.5 rounded-full bg-transparent px-[18px] text-[15px] font-semibold text-fg shadow-[inset_0_0_0_1px_var(--v-line)] hover:shadow-[inset_0_0_0_1px_var(--v-fg-2)]"
+            onClick$={() => nav("/plan/")}
+          >
+            <span class={plan.upgrade ? "max-[519px]:hidden" : ""}>{plan.name}</span>
+            {plan.left && <span class="font-medium text-fg-2">{plan.left}</span>}
+            {plan.upgrade && <span class="text-link">Upgrade</span>}
+          </button>
+        )}
         {displayName && (
           <div class="relative">
             <button
@@ -112,7 +135,8 @@ export const TopBar = component$<TopBarProps>(
               aria-haspopup="menu"
               aria-expanded={profileMenuOpen.value}
               data-testid="identity-button"
-              class="v-focus flex min-h-11 items-center gap-2.5 rounded-full bg-transparent py-1 pl-4 pr-3 text-[15px] font-medium text-fg max-[799px]:pl-1.5 shadow-[inset_0_0_0_1px_var(--v-line)] hover:shadow-[inset_0_0_0_1px_var(--v-fg-2)]"
+              aria-label={`${displayName}, your identity`}
+              class={`v-focus flex min-h-11 items-center gap-2.5 rounded-full bg-transparent py-1 pr-3 text-[15px] font-medium text-fg max-[799px]:pl-1.5 ${onHome ? "pl-1.5" : "pl-4"} shadow-[inset_0_0_0_1px_var(--v-line)] hover:shadow-[inset_0_0_0_1px_var(--v-fg-2)]`}
               onClick$={() => {
                 profileMenuOpen.value = !profileMenuOpen.value;
                 if (profileMenuOpen.value) refreshIdentityCount();
@@ -123,7 +147,7 @@ export const TopBar = component$<TopBarProps>(
                 if (profileMenuOpen.value && !planInfo.value) refreshPlan();
               }}
             >
-              <span class="max-[799px]:hidden">{displayName}</span>
+              {!onHome && <span class="max-[799px]:hidden">{displayName}</span>}
               <Picture id={userProfile.did || displayName} size={30} label="" />
               <svg
                 aria-hidden="true"
@@ -154,47 +178,41 @@ export const TopBar = component$<TopBarProps>(
                     <p class="mt-0.5 truncate text-xs text-fg-2">{userProfile.email}</p>
                   )}
                   <p class="mt-0.5 text-xs text-fg-2">
-                    {userProfile.username ? `@${userProfile.username}` : "No username yet - pick one on Home"}
+                    {userProfile.username ? `@${userProfile.username}` : "No username yet. Pick one on Home."}
                   </p>
                     </div>
                   </div>
 
-                  <div class="mt-3 rounded-[18px] border border-inset-line bg-inset px-3.5 py-3">
-                    <div class="flex items-center justify-between gap-3">
-                      <span class="text-sm font-bold text-fg">
-                        {planInfo.value
-                          ? `${planInfo.value.tier === "free" ? "Free" : planInfo.value.tier.charAt(0).toUpperCase() + planInfo.value.tier.slice(1).replace("_", " ")} plan`
-                          : "Plan"}
-                      </span>
+                  {userProfile.username && (
+                    <div class="mt-3 border-t border-line pt-2">
                       <button
                         type="button"
-                        class="v-focus min-h-9 shrink-0 rounded-full border border-control-line bg-transparent px-3.5 text-[13px] font-medium text-fg transition-colors hover:border-accent"
+                        role="menuitem"
+                        data-testid="menu-public-profile"
+                        class="v-focus flex min-h-11 w-full items-center gap-3 rounded-2xl px-2 py-2 text-left text-[15px] text-fg transition-colors hover:bg-inset"
                         onClick$={() => {
                           profileMenuOpen.value = false;
-                          open(`${__WEB_URL__}/dashboard/premium/`);
+                          open(`${__WEB_URL__}/${userProfile.username}`);
                         }}
                       >
-                        {planInfo.value && planInfo.value.tier !== "free" ? "Manage" : "Upgrade"}
+                        See your public profile
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="menu-change-username"
+                        class="v-focus flex min-h-11 w-full items-center gap-3 rounded-2xl px-2 py-2 text-left text-[15px] text-fg transition-colors hover:bg-inset"
+                        onClick$={async () => {
+                          profileMenuOpen.value = false;
+                          try { sessionStorage.setItem(CHANGE_USERNAME, "1"); } catch { /* no storage */ }
+                          await nav("/");
+                          window.dispatchEvent(new Event(CHANGE_USERNAME));
+                        }}
+                      >
+                        Change username
                       </button>
                     </div>
-                    <p class="mt-0.5 text-[13px] text-fg-2">
-                      {planInfo.value
-                        ? `${planInfo.value.used} of ${planInfo.value.limit} signs used this month`
-                        : "Status unavailable offline"}
-                    </p>
-                    {planInfo.value && planInfo.value.tier !== "free" && (
-                      <button
-                        type="button"
-                        class="v-focus mt-1.5 rounded text-[13px] font-bold text-link hover:text-link-hover"
-                        onClick$={() => {
-                          profileMenuOpen.value = false;
-                          open(`${__WEB_URL__}/support/?ticket=1`);
-                        }}
-                      >
-                        Priority support · Create a ticket
-                      </button>
-                    )}
-                  </div>
+                  )}
 
                   <div class="mt-3 border-t border-line pt-3">
                     <p class="px-2 pb-1 text-xs font-bold uppercase tracking-[0.12em] text-label">
@@ -240,22 +258,21 @@ export const TopBar = component$<TopBarProps>(
                     </button>
                   </div>
 
-                  <div class="mt-2 border-t border-line pt-2">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      class="v-focus flex min-h-11 w-full items-center gap-3 rounded-2xl px-2 py-2 text-left text-[15px] text-fg transition-colors hover:bg-inset"
-                      onClick$={async () => {
-                        profileMenuOpen.value = false;
-                        await onLock$();
-                      }}
-                    >
-                      <svg aria-hidden="true" class="h-[18px] w-[18px] shrink-0 text-fg-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                      </svg>
-                      Lock Vault
-                    </button>
-                  </div>
+                  {planInfo.value && isPaid(planInfo.value.tier) && (
+                    <div class="mt-2 border-t border-line pt-2">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="v-focus flex min-h-11 w-full items-center gap-3 rounded-2xl px-2 py-2 text-left text-[15px] text-fg transition-colors hover:bg-inset"
+                        onClick$={() => {
+                          profileMenuOpen.value = false;
+                          open(`${__WEB_URL__}/support/?ticket=1`);
+                        }}
+                      >
+                        Priority support
+                      </button>
+                    </div>
+                  )}
                 </div>
               </>
             )}

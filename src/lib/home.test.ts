@@ -92,7 +92,8 @@ test("the line under the field follows the server's answer", () => {
   assert.equal(usernameSay("admin", { available: false, reason: "reserved" }, site).words, "@admin is not available");
   const short = usernameSay("samriv", { available: true, userCanUse: false, requiredTier: "premium" }, site);
   assert.deepEqual([short.ok, short.words, short.plans], [false, "6 characters come with Premium", true]);
-  assert.equal(usernameSay("sam", { available: true, userCanUse: false, requiredTier: "premiumplus_3" }, site).words, "3 characters come with Premium Plus");
+  assert.equal(usernameSay("samri", { available: true, userCanUse: false, requiredTier: "premiumplus_5" }, site).words, "5 characters come with Premium Plus");
+  assert.equal(usernameSay("sam", { available: true, userCanUse: false, requiredTier: "premiumplus_3" }, site).words, "Usernames this short are an extra, on flowsta.com");
   assert.equal(usernameSay("samrivera", "offline", site).words, "You can pick one when you are online");
   assert.equal(usernameSay("samrivera", "checking", site).ok, false);
   assert.equal(usernameSay("samrivera", { available: true, userCanUse: true }, site, "samrivera").ok, false);

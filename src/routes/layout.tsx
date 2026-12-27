@@ -19,6 +19,7 @@ import { UnlockScreen } from "~/components/vault/UnlockScreen";
 import { BottomBar } from "~/components/shell/BottomBar";
 import { SideMenu } from "~/components/shell/SideMenu";
 import { DEVICES_UNREAD, statusLine, type DevicesLight } from "~/lib/status-line";
+import { planFromKept, planKey, type PlanInfo } from "~/lib/plan";
 import { TopBar } from "~/components/shell/TopBar";
 import { SignInRequest } from "~/components/requests/SignInRequest";
 import { CellOpRequest } from "~/components/requests/CellOpRequest";
@@ -53,6 +54,7 @@ import {
   signaturesContext,
   pendingSignPathsContext,
   devicesLightContext,
+  planContext,
 } from "~/lib/context";
 import {
   dropCarriedOriginals,
@@ -382,15 +384,16 @@ export default component$(() => {
       /* keep the last count */
     }
   });
-  const planInfo = useSignal<{
-    tier: string;
-    used: number;
-    limit: number;
-  } | null>(null);
+  const planInfo = useSignal<PlanInfo | null>(null);
+  useContextProvider(planContext, planInfo);
   const refreshPlan = $(async () => {
     try {
       const key = userProfile.agentKey;
       if (!key) return;
+      // Offline, the plan and count as they were last known.
+      if (!planInfo.value) {
+        try { planInfo.value = planFromKept(localStorage.getItem(planKey(key))); } catch { /* no storage */ }
+      }
       // 5s abort: an untimed fetch to an unreachable API hangs for the OS
       // TCP retry cycle (fire-drill finding on the Overview's plan fetch).
       const controller = new AbortController();
@@ -406,7 +409,9 @@ export default component$(() => {
           tier: q.tier || "free",
           used: q.used ?? 0,
           limit: q.limit ?? 0,
+          resetsAt: typeof q.resets_at === "string" ? q.resets_at : null,
         };
+        try { localStorage.setItem(planKey(key), JSON.stringify(planInfo.value)); } catch { /* no storage */ }
       }
     } catch {
       /* offline - plan hidden */

@@ -18,6 +18,7 @@ import { Row, RowNote, Rows, RowTitle, Skeleton } from "~/components/ui/Row";
 import { Dialog } from "~/components/ui/Dialog";
 import { Picture } from "~/components/ui/Picture";
 import { useWaitingRows, WaitingList } from "~/components/home/Waiting";
+import { CHANGE_USERNAME } from "~/components/shell/TopBar";
 import { InvitesOnTheWay } from "~/components/home/InvitesOnTheWay";
 import { GlassButton } from "~/components/common/GlassButton";
 import Callout from "~/components/dashboard/Callout";
@@ -631,6 +632,23 @@ export default component$(() => {
     });
   });
 
+  // "Change username" in the person's menu: the band asks, with its warning.
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ cleanup }) => {
+    const start = () => {
+      try {
+        if (!sessionStorage.getItem(CHANGE_USERNAME)) return;
+        sessionStorage.removeItem(CHANGE_USERNAME);
+      } catch { /* no storage: the event alone is the word */ }
+      usernameInput.value = "";
+      usernameError.value = "";
+      usernameEditing.value = true;
+    };
+    start();
+    window.addEventListener(CHANGE_USERNAME, start);
+    cleanup(() => window.removeEventListener(CHANGE_USERNAME, start));
+  });
+
   // Files dropped on Home, or picked from its first card, go to Creations.
   const pendingSignPaths = useContext(pendingSignPathsContext);
   const filesOver = useSignal(false);
@@ -892,7 +910,7 @@ export default component$(() => {
                   {say.tone === "plain" ? <span>{say.words}</span> : <b data-tone={say.tone}>{say.words}</b>}
                   {say.more && <span>{say.more}</span>}
                   {say.plans && (
-                    <button type="button" onClick$={() => open(`${__WEB_URL__}/dashboard/premium/`)}>See plans</button>
+                    <button type="button" onClick$={() => nav("/plan/")}>See plans</button>
                   )}
                 </>
               )}
@@ -1217,9 +1235,8 @@ export default component$(() => {
           title={`You have used ${planInfo.value.used} of ${planInfo.value.limit} signatures this month`}
           data-testid="home-allowance"
         >
-          A plan with more is on flowsta.com.
           <div q:slot="actions" class="contents">
-            <Button onClick$={() => open(`${__WEB_URL__}/dashboard/premium/`)}>See plans</Button>
+            <Button onClick$={() => nav("/plan/")}>See plans</Button>
           </div>
         </Alert>
       )}
@@ -1303,32 +1320,32 @@ export default component$(() => {
               </svg>
             </span>
           </label>
-          <Field label="Your name" error={nameError.value || undefined}>
-            <div class="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
+          <div class="flex flex-col gap-2">
+            <div class="flex items-end gap-2.5">
+              <Field
+                label="Your name"
+                class="min-w-0 flex-1"
                 value={nameInput.value}
                 placeholder="Your name"
-                maxLength={80}
+                autocomplete="name"
                 data-testid="home-name-field"
-                class={`min-w-0 flex-1 ${TEXT_INPUT}`}
-                onInput$={(_, el) => {
-                  nameInput.value = el.value;
-                }}
-                onKeyDown$={(e) => {
-                  if ((e as KeyboardEvent).key === "Enter") saveDisplayName();
+                onInput$={(v) => {
+                  nameInput.value = v;
+                  nameError.value = "";
                 }}
               />
               <Button
+                size={50}
                 busy={nameBusy.value}
-                disabled={nameInput.value.trim().length === 0 || nameInput.value.trim() === (id.display_name || "")}
+                disabled={nameInput.value.trim().length === 0 || nameInput.value.trim().length > 80 || nameInput.value.trim() === (id.display_name || "")}
                 data-testid="home-name-save"
                 onClick$={saveDisplayName}
               >
                 Save
               </Button>
             </div>
-          </Field>
+            {nameError.value && <p role="alert" class="text-sm font-medium text-bad">{nameError.value}</p>}
+          </div>
           {id.web_username && (
             <div class="flex flex-col gap-2">
               <SectionLabel>Your public profile</SectionLabel>

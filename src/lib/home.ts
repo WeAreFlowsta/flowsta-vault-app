@@ -145,7 +145,12 @@ export function usernameSay(typed: string, check: UsernameCheck | "checking" | "
   if (!check.available)
     return { ok: false, tone: "bad", words: check.reason === "reserved" ? `@${q} is not available` : `@${q} is taken` };
   if (check.userCanUse === false) {
-    const plan = (check.requiredTier ?? "").startsWith("premiumplus") ? "Premium Plus" : "Premium";
+    // Five or fewer answers "premiumplus_<length>": five comes with Premium
+    // Plus; shorter is an extra bought on flowsta.com, never a plan's rule.
+    const tier = check.requiredTier ?? "";
+    if (tier.startsWith("premiumplus") && q.length < 5)
+      return { ok: false, tone: "plain", words: "Usernames this short are an extra, on flowsta.com", plans: true };
+    const plan = tier.startsWith("premiumplus") || tier === "premium_plus" ? "Premium Plus" : "Premium";
     return { ok: false, tone: "plain", words: `${q.length} characters come with ${plan}`, plans: true };
   }
   return { ok: true, tone: "good", words: "Available", more: `Your public profile: ${site}/${q}` };

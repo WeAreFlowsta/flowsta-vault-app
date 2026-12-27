@@ -39,3 +39,10 @@ export const pendingSignPathsContext =
  */
 export const devicesLightContext =
   createContextId<Signal<{ label: string; color: string }>>("app.devicesLight");
+
+/**
+ * The person's plan and this month's count, as the layout last learned it
+ * (kept from the last time when offline). Null until known.
+ */
+export const planContext =
+  createContextId<Signal<{ tier: string; used: number; limit: number; resetsAt?: string | null } | null>>("app.plan");

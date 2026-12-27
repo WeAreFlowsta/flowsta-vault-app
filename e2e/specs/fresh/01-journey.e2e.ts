@@ -102,6 +102,47 @@ describe("every page", () => {
     });
   }
 
+  it("the plan stands above the page and opens Your plan, with prices from the server", async () => {
+    const plan = await byId("plan-button");
+    await plan.waitForDisplayed({ timeout: 90_000, timeoutMsg: "the plan never showed in the row above the page" });
+    expect(await plan.getText()).toMatch(/Free plan\s*2 signatures left\s*Upgrade/);
+    await plan.click();
+    await browser.waitUntil(async () => (await browser.execute(() => location.pathname)) === "/plan/", { timeout: 30_000, timeoutMsg: "never reached Your plan" });
+    expect(await (await byId("plan-line")).getText()).toContain("Free · 0 of 2 signatures used this month");
+    const premium = await byId("plan-premium");
+    await browser.waitUntil(async () => (await premium.getText()).includes("$10"), { timeout: 60_000, timeoutMsg: `Premium never showed its price: "${await premium.getText()}"` });
+    expect(await (await byId("plan-free")).getText()).toContain("Your plan");
+    expect(await (await byId("plan-premium_plus")).getText()).toContain("1,000 signatures a month");
+    await shot("your-plan");
+    await note("your plan");
+  });
+
+  it("Home: the name opens the profile, and the two cards and the band are there", async () => {
+    const home = await $('a[href="/"]');
+    await home.click();
+    await (await byId("home-band")).waitForDisplayed({ timeout: 30_000 });
+    expect(await (await byId("home-sign")).getText()).toContain("Sign your creations");
+    expect(await (await byId("home-agree")).getText()).toContain("Create and sign agreements");
+    // A new person has no username: the band asks, in one of its three ways.
+    const asks = await $('[data-testid="home-ask-username"], [data-testid="home-ask-confirm"], [data-testid="home-ask-email"]');
+    expect(await asks.isExisting()).toBe(true);
+    await click("home-name");
+    const profile = await byId("home-profile");
+    await profile.waitForDisplayed({ timeout: 15_000 });
+    expect(await profile.getText()).toContain("Permanent ID");
+    expect(await profile.getText()).toContain("did:flowsta:");
+    // The name is in its field, and Save waits for a change.
+    expect(await (await byId("home-name-field")).getValue()).toBe("UI Journey");
+    expect(await (await byId("home-name-save")).isEnabled()).toBe(false);
+    await shot("home-profile");
+    await click("home-profile-done");
+    await profile.waitForDisplayed({ timeout: 15_000, reverse: true });
+    await click("home-agree");
+    await browser.waitUntil(async () => (await browser.execute(() => location.pathname)) === "/agreements/", { timeout: 30_000, timeoutMsg: "the card never opened Agreements" });
+    await shot("home-new-agreement");
+    await note("home to a new agreement");
+  });
+
   it("the Devices tab lists this device", async () => {
     await (await chip()).click();
     await browser.waitUntil(async () => (await visibleText()).includes("This device"), { timeout: 60_000, timeoutMsg: "the Devices tab never listed this device" });

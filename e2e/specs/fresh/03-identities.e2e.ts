@@ -67,7 +67,7 @@ describe("two identities in one Vault", () => {
   });
 
   it("the second identity shows none of the first's signatures or devices", async () => {
-    expect(await visibleText()).toContain("UI Second");
+    await browser.waitUntil(async () => (await visibleText()).includes("UI Second"), { timeout: 60_000, timeoutMsg: "Home never showed the second identity's name" });
     await expectEmptySecond("second-new");
   });
 
@@ -75,7 +75,8 @@ describe("two identities in one Vault", () => {
     await click("lock-vault");
     await unlockAs("UI Journey");
     await goto("/");
-    expect(await visibleText()).toContain("UI Journey");
+    // On Home the name is in the band, which shows once the identity is read.
+    await browser.waitUntil(async () => (await visibleText()).includes("UI Journey"), { timeout: 60_000, timeoutMsg: "Home never showed the first identity's name" });
     expect(await (await chip()).getText()).toBe("2 devices");
     await shot("i-first-first-paint");
     expect(await signatureCount()).toBe("2");
@@ -88,7 +89,7 @@ describe("two identities in one Vault", () => {
   it("switching again, the second identity still shows none of them", async () => {
     await click("lock-vault");
     await unlockAs("UI Second");
-    expect(await visibleText()).toContain("UI Second");
+    await browser.waitUntil(async () => (await visibleText()).includes("UI Second"), { timeout: 60_000, timeoutMsg: "Home never showed the second identity's name" });
     await expectEmptySecond("second-again");
   });
 
