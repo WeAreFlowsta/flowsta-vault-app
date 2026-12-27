@@ -1348,6 +1348,10 @@ pub(crate) struct InviteOut {
     /// before they join, and there is more than one person to show it to:
     /// for how many days.
     pub shown_days: Option<u32>,
+    /// The few rules a page shows first, each in a few words.
+    pub facts: Vec<crate::team_rules::Fact>,
+    /// Everything the team's agreement says, a sentence each.
+    pub sentences: Vec<crate::team_rules::Sentence>,
 }
 
 pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>, String> {
@@ -1378,6 +1382,8 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
                     teams::Objection::Holds { notice_days, .. } | teams::Objection::Stops { notice_days } if team.members.iter().filter(|member| member.kind == teams::Kind::Person).count() > 1 => Some(notice_days),
                     _ => None,
                 }),
+                facts: read.as_ref().map(|(_, team)| crate::team_rules::facts(&team.rules)).unwrap_or_default(),
+                sentences: read.as_ref().map(|(_, team)| crate::team_rules::shown(&team.rules)).unwrap_or_default(),
                 problem: read.err(),
             }
         })

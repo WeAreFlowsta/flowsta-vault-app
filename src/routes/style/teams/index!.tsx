@@ -1,8 +1,9 @@
 /**
  * The Teams list with example teams. Development build only.
- * ?state=empty|loading|calm (nothing waits), ?state=new for New team, ?state=join and ?state=look for joining with a code, ?theme=light for the light look.
+ * ?state=empty|loading|calm (nothing waits), ?state=new for New team, ?state=join and ?state=look for joining with a code, ?state=invited and ?state=accepted for an invite, ?theme=light for the light look.
  */
 import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
+import { Invited } from "~/components/teams/Invited";
 import { JoinTeam } from "~/components/teams/Joining";
 import { NewTeam, type Template } from "~/components/teams/NewTeam";
 import { TeamList } from "~/components/teams/TeamList";
@@ -71,6 +72,26 @@ export default component$(() => {
         </div>
       </div>
     );
+  if (s === "invited" || s === "accepted")
+    return (
+      <div class="v-page min-h-screen">
+        <div class="mx-auto max-w-[1120px] p-[clamp(16px,3vw,44px)]">
+          <Invited
+            invite={{
+              ...INVITES[0],
+              state: s === "accepted" ? "accepted" : "waiting",
+              keeping: { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: null },
+              facts: TEMPLATES[0].facts,
+              sentences: [{ id: "run", says: "The committee runs the team, a year at a time." }],
+            }}
+            known={KNOWN}
+            busy={null}
+            onAnswer$={nothing}
+            onBack$={nothing}
+          />
+        </div>
+      </div>
+    );
   if (s === "new")
     return (
       <div class="v-page min-h-screen">
@@ -106,7 +127,7 @@ export default component$(() => {
           busy={null}
           loading={s === "loading"}
           onOpen$={nothing}
-          onAnswer$={nothing}
+          onInvite$={nothing}
           onNew$={nothing}
         />
       </div>

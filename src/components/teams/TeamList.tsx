@@ -44,9 +44,10 @@ export const TeamList = component$<{
   /** Something else on the page already speaks: no "No teams yet". */
   quiet?: boolean;
   onOpen$: QRL<(team: string) => void>;
-  onAnswer$: QRL<(proposal: string, accept: boolean) => void>;
+  /** An invite is opened: its own page, where it is answered. */
+  onInvite$: QRL<(proposal: string) => void>;
   onNew$: QRL<() => void>;
-}>(({ teams, waitingInvites, joining, starting, known, me, busy, loading, quiet = false, onOpen$, onAnswer$, onNew$ }) => {
+}>(({ teams, waitingInvites, joining, starting, known, me, busy, loading, quiet = false, onOpen$, onInvite$, onNew$ }) => {
   // The list: what waits on top, then the teams this person is in, then the past ones.
   const people = (n: number) => (n === 1 ? "1 person" : `${n} people`);
   const capital = (word: string) => (word ? word[0].toUpperCase() + word.slice(1) : "");
@@ -71,72 +72,19 @@ export const TeamList = component$<{
             {waitingInvites.map((invite) => {
               const proposal = invite.proposal;
               return (
-                <div key={invite.proposal} class="v-row relative flex flex-col">
-                  <Row class="max-[640px]:flex-wrap">
-                    {lead(invite.team)}
-                    <RowTitle>{invite.title || "A team"}</RowTitle>
-                    <RowNote>
-                      {nameOf(invite.by, "", known)} invited you as {listed(invite.roles)}
-                      {" · "}
-                      {invite.is_a ? `${capital(invite.is_a)} · ` : ""}
-                      {people(invite.members.length)}
-                    </RowNote>
-                    <div q:slot="end" class="flex gap-2.5">
-                      <Button
-                        disabled={busy !== null}
-                        data-testid="team-invite-decline"
-                        onClick$={() => onAnswer$(proposal, false)}
-                      >
-                        Decline
-                      </Button>
-                      <Button
-                        kind="primary"
-                        disabled={busy !== null}
-                        data-testid="team-invite-accept"
-                        onClick$={() => onAnswer$(proposal, true)}
-                      >
-                        {busy === `invite:${invite.proposal}` ? "One moment…" : "Accept"}
-                      </Button>
-                    </div>
-                  </Row>
-                  {(joinsWhen(invite) || invite.keeping) && (
-                    <div class="flex flex-col gap-2 px-3.5 pb-3.5 pl-[73px] max-[640px]:pl-3.5">
-                      {joinsWhen(invite) && (
-                        <span class="text-[14.5px] text-fg-2" data-testid="team-invite-shown">
-                          {joinsWhen(invite)}
-                        </span>
-                      )}
-                      {invite.keeping && (
-                        <details data-testid="team-invite-terms">
-                          <summary class="v-focus cursor-pointer list-none rounded-xl text-[14.5px] font-semibold text-accent">
-                            What the team's agreement says
-                          </summary>
-                          <div class="mt-2 flex flex-col gap-2">
-                            {[
-                              ...leavingSentences(invite.keeping, "you"),
-                              ...endingSentences(invite.keeping),
-                              ...inviteLater(invite.later),
-                            ].map((sentence) => (
-                              <span key={sentence} class="text-[14.5px] text-fg-2">
-                                {sentence}
-                              </span>
-                            ))}
-                            {(invite.works?.tools ?? []).map((tool) => (
-                              <ToolRow
-                                key={tool.tool}
-                                tool={tool}
-                                line=""
-                                who={tool.pause ? whoText(tool.pause, "", known) : ""}
-                                busy={busy}
-                                onPause$={$(() => {})}
-                              />
-                            ))}
-                          </div>
-                        </details>
-                      )}
-                    </div>
-                  )}
-                </div>
+                <Row key={invite.proposal} data-testid="team-invite-row" onClick$={() => onInvite$(proposal)}>
+                  {lead(invite.team)}
+                  <RowTitle>{invite.title || "A team"}</RowTitle>
+                  <RowNote>
+                    {nameOf(invite.by, "", known)} invited you as {listed(invite.roles)}
+                    {" · "}
+                    {invite.is_a ? `${capital(invite.is_a)} · ` : ""}
+                    {people(invite.members.length)}
+                  </RowNote>
+                  <span q:slot="end" class="v-btn inline-flex min-h-10 items-center rounded-full px-5 text-[15px] font-semibold">
+                    Answer
+                  </span>
+                </Row>
               );
             })}
             {needsMe.map((t) => {
@@ -176,7 +124,7 @@ export const TeamList = component$<{
           {somethingWaits && <SectionLabel class="mx-3.5">Your teams</SectionLabel>}
           <Rows>
             {joining.map((invite) => (
-              <Row key={invite.proposal} data-testid="teams-joining">
+              <Row key={invite.proposal} data-testid="teams-joining" onClick$={() => onInvite$(invite.proposal)}>
                 {lead(invite.team)}
                 <RowTitle>{invite.title || "A team"}</RowTitle>
                 <RowNote>{joiningLine(invite)}</RowNote>

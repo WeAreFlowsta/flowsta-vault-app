@@ -414,6 +414,10 @@ export interface TeamInvite {
   later: Later[];
   /** Where someone new is shown to the team before they join: for how many days. */
   shown_days: number | null;
+  /** The few rules a page shows first, each in a few words. */
+  facts?: RuleFact[];
+  /** Everything the team's agreement says, a sentence each. */
+  sentences?: { id: string; says: string }[];
 }
 
 /** What an invited person reads about when they would join. Nothing where they join as soon as they accept. */

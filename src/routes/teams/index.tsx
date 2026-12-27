@@ -13,6 +13,7 @@ import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
+import { Invited } from "~/components/teams/Invited";
 import { TeamList } from "~/components/teams/TeamList";
 import { Dialog } from "~/components/ui/Dialog";
 import { MenuItem, MenuRule, MoreMenu } from "~/components/ui/MoreMenu";
@@ -94,6 +95,8 @@ export default component$(() => {
   const joinWith = useSignal<{ code: string | null } | null>(null);
   const reads = useSignal(0);
   const making = useSignal(false);
+  /** The invite whose page is open. */
+  const answering = useSignal<string | null>(null);
   const inviting = useSignal(false);
   // What is being confirmed: "leave", or "remove:<identity>".
   const confirming = useSignal<string | null>(null);
@@ -1479,6 +1482,23 @@ export default component$(() => {
     );
   }
 
+  // An invite is a page of its own, where it is answered.
+  const asked_to = invites.value.find((invite) => invite.proposal === answering.value && !invite.problem && invite.state !== "declined");
+  if (asked_to && !teams.value.some((t) => t.team === asked_to.team && t.in_team))
+    return (
+      <Invited
+        invite={asked_to}
+        known={known.value}
+        busy={busy.value}
+        onBack$={() => (answering.value = null)}
+        onAnswer$={async (accept) => {
+          const proposal = asked_to.proposal;
+          await answer(proposal, accept);
+          if (!accept) answering.value = null;
+        }}
+      />
+    );
+
   // Joining with a code is a page of its own.
   if (joinWith.value)
     return (
@@ -1574,7 +1594,7 @@ export default component$(() => {
           (tab.value = "team"),
           (said.value = null)
         )}
-        onAnswer$={(proposal, accept) => answer(proposal, accept)}
+        onInvite$={(proposal) => ((answering.value = proposal), (said.value = null))}
         onNew$={() => ((making.value = true), (said.value = null))}
       >
         <AskedToJoinList asked={asked.value} onChanged$={load} />
