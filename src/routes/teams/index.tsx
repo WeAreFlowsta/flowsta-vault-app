@@ -979,7 +979,7 @@ export default component$(() => {
                   ai.until,
                 ];
                 return (
-                  <div key={ai.did} class="flex flex-col gap-2.5">
+                  <div key={ai.did} class="v-row relative flex flex-col">
                     <AiRow
                       ai={ai}
                       name={aiName}
@@ -1007,7 +1007,7 @@ export default component$(() => {
                     />
                     {confirming.value === `remove:${aiId}` && (
                       <div
-                        class="flex flex-wrap items-center justify-end gap-2.5"
+                        class="flex flex-wrap items-center justify-end gap-2.5 px-3.5 pb-3.5"
                         data-testid="team-ai-remove-confirm"
                       >
                         <span class="text-[13px] text-fg-2">
@@ -1057,7 +1057,7 @@ export default component$(() => {
           team.in_team &&
           !team.ended &&
           (mayChange || (team.works?.tools.length ?? 0) > 0) && (
-            <Card data-testid="team-apps">
+            <Card class={adding.value ? "" : "!gap-2 !px-3.5 !pb-3 !pt-[18px]"} data-testid="team-apps">
               {adding.value ? (
                 <AddApp
                   team={teamId}
@@ -1080,14 +1080,20 @@ export default component$(() => {
                 />
               ) : (
                 <>
-                  <SectionLabel>Apps</SectionLabel>
+                  <div class="mx-3.5 flex min-h-11 flex-wrap items-center justify-between gap-4">
+                    <SectionLabel>Apps</SectionLabel>
+                    {mayChange && (
+                      <Button disabled={busy.value !== null} data-testid="team-app-open" onClick$={() => (adding.value = true)}>
+                        Add an app
+                      </Button>
+                    )}
+                  </div>
+                  {!(team.works && team.works.tools.length > 0) && (
+                    <span class="mx-3.5 mb-2 text-[15px] text-fg-2">No apps yet. An app added here can be used by the whole team.</span>
+                  )}
                   {team.works && team.works.tools.length > 0 && (
                     <>
-                      <span class="text-[13px] text-fg-2">
-                        The tools the team's apps may use, as its agreement
-                        says.
-                      </span>
-                      <div class="flex flex-col gap-2.5">
+                      <div class="v-rows flex flex-col">
                         {team.works.tools.map((tool) => {
                           const [toolId, name] = [
                             tool.tool,
@@ -1115,7 +1121,7 @@ export default component$(() => {
                       </div>
                       {team.works.ais.length > 0 && (
                         <span
-                          class="text-[13px] text-fg-2"
+                          class="mx-3.5 mb-2 text-[14.5px] text-fg-2"
                           data-testid="team-pause-ais"
                         >
                           {whoText(team.works.pause_ais, me, known.value)} can
@@ -1128,31 +1134,19 @@ export default component$(() => {
                     appNews.value.map((news) => (
                       <span
                         key={news.name}
-                        class="text-[13px] text-fg-2"
+                        class="mx-3.5 mb-2 text-[14.5px] text-fg-2"
                         data-testid="team-app-news"
                       >
                         {appNewsLine(news)}
                       </span>
                     ))}
-                  {mayChange && (
-                    <div class="flex flex-wrap justify-end gap-2.5">
-                      <Button
-                        kind="secondary"
-                        disabled={busy.value !== null}
-                        data-testid="team-app-open"
-                        onClick$={() => (adding.value = true)}
-                      >
-                        Add an app
-                      </Button>
-                    </div>
-                  )}
                 </>
               )}
             </Card>
           )}
 
         {at === "agreement" && team.in_team && !team.ended && (
-          <Card data-testid="team-works">
+          <Card class={changing.value ? "" : "!gap-2 !px-3.5 !pb-3 !pt-[22px]"} data-testid="team-works">
             {changing.value ? (
               <ChangeTeam
                 team={teamId}
@@ -1175,7 +1169,7 @@ export default component$(() => {
               />
             ) : (
               <>
-                <SectionLabel>How this team works</SectionLabel>
+                <SectionLabel class="mx-3.5">How this team works</SectionLabel>
                 <TeamRules
                   key={`${teamId}-${team.number}`}
                   team={teamId}
@@ -1199,7 +1193,7 @@ export default component$(() => {
                   }}
                 >
                   {mayChange && (
-                    <div class="flex justify-end">
+                    <div class="flex justify-end px-3.5 pb-1">
                       <Button
                         kind="secondary"
                         disabled={busy.value !== null}
@@ -1310,56 +1304,38 @@ export default component$(() => {
         )}
 
         {at === "history" && team.history.length > 0 && (
-          <Card data-testid="team-history">
-            <details open>
-              <summary class="v-focus cursor-pointer list-none rounded-xl">
-                <SectionLabel>History</SectionLabel>
-              </summary>
-              <div class="mt-3 flex flex-col gap-2.5">
-                {team.history.map((past) => (
-                  <Inset key={past.number} data-testid="team-history-row">
-                    <div class="flex flex-wrap items-start justify-between gap-4">
-                      <div class="flex min-w-0 flex-col gap-0.5">
-                        <span class="text-[15px] font-bold text-fg">
-                          {pastWord(past.act)}
-                        </span>
-                        <span class="text-[13px] text-fg-2">
-                          {pastLine(past, me, known.value)}
-                        </span>
-                        {past.note && (
-                          <span class="text-[13px] text-fg-2">{past.note}</span>
-                        )}
-                        {past.changed && (
-                          <details data-testid="team-history-changed">
-                            <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
-                              What changed
-                            </summary>
-                            <div class="mt-2">
-                              <ChangedLines
-                                changed={past.changed}
-                                tense="did"
-                                takesOver={
-                                  past.changed.takes_over
-                                    ? name(past.changed.takes_over)
-                                    : null
-                                }
-                              />
-                            </div>
-                          </details>
-                        )}
-                      </div>
-                      <span class="text-[13px] text-fg-2">
-                        {new Date(past.at).toLocaleDateString(undefined, {
-                          day: "numeric",
-                          month: "short",
-                          year: "numeric",
-                        })}
-                      </span>
-                    </div>
-                  </Inset>
-                ))}
-              </div>
-            </details>
+          <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="team-history">
+            <SectionLabel class="mx-3.5">What has happened</SectionLabel>
+            <div class="v-rows flex flex-col">
+              {team.history.map((past) => (
+                <div key={past.number} class="v-row relative flex items-start gap-[15px] px-3.5 py-[13px] max-[560px]:flex-col max-[560px]:gap-1" data-testid="team-history-row">
+                  <time class="w-24 shrink-0 pt-px text-[14.5px] text-fg-2">
+                    {new Date(past.at).toLocaleDateString(undefined, {
+                      day: "numeric",
+                      month: "short",
+                      year: "numeric",
+                    })}
+                  </time>
+                  <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{pastWord(past.act)}</span>
+                    <span class="text-[14.5px] text-fg-2 [overflow-wrap:anywhere]">{pastLine(past, me, known.value)}</span>
+                    {past.note && <span class="text-[14.5px] text-fg-2">{past.note}</span>}
+                    {past.changed && (
+                      <details data-testid="team-history-changed">
+                        <summary class="v-focus cursor-pointer list-none rounded-xl text-[14.5px] font-semibold text-link">What changed</summary>
+                        <div class="mt-2">
+                          <ChangedLines
+                            changed={past.changed}
+                            tense="did"
+                            takesOver={past.changed.takes_over ? name(past.changed.takes_over) : null}
+                          />
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
           </Card>
         )}
 
@@ -1631,54 +1607,49 @@ const AiRow = component$<{
     canRemove,
     onRemoveOpen$,
   }) => (
-    <Inset data-testid="team-ai">
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <div class="flex min-w-0 flex-col gap-0.5">
-          <span class="text-[15px] font-bold text-fg">{name}</span>
-          <span class="text-[13px] text-fg-2">
-            An AI{answers ? `, answering to ${answers}` : ""} ·{" "}
-            {listed(ai.roles)}
-            {line ? ` · ${line}` : ""}
-          </span>
-          {until && (
-            <span class="text-[13px] text-fg-2" data-testid="team-ai-until">
-              {until}
-            </span>
-          )}
-        </div>
-        <div class="flex items-center gap-3">
+    <div class="v-row relative flex flex-col" data-testid="team-ai">
+      <Row class="max-[640px]:flex-wrap">
+        <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
+          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v3M6 8h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM9 13v1M15 13v1" />
+          </svg>
+        </span>
+        <RowTitle>{name}</RowTitle>
+        <RowNote>
+          An AI{answers ? `, answering to ${answers}` : ""} · {listed(ai.roles)}
+          {line ? ` · ${line}` : ""}
+        </RowNote>
+        {until && (
+          <RowNote>
+            <span data-testid="team-ai-until">{until}</span>
+          </RowNote>
+        )}
+        <div q:slot="end" class="flex items-center gap-2.5">
           {ai.paused_by && <StateMark mark="off">Paused</StateMark>}
-          {ai.i_can_renew && ai.until !== null && (
-            <Button
-              kind="quiet"
-              disabled={busy !== null}
-              data-testid="team-ai-renew"
-              onClick$={() => onRenew$()}
-            >
-              {busy === `renew:${ai.did}` ? "One moment…" : "Renew for 90 days"}
-            </Button>
+          <PauseButton id={ai.did} paused={ai.paused_by !== null} may={ai.i_can_pause} busy={busy} onPause$={onPause$} />
+          {((ai.i_can_renew && ai.until !== null) || canRemove) && (
+            <MoreMenu dots data-testid="team-ai-more">
+              {ai.i_can_renew && ai.until !== null && (
+                <MenuItem disabled={busy !== null} data-testid="team-ai-renew" onClick$={() => onRenew$()}>
+                  Renew for 90 days
+                </MenuItem>
+              )}
+              {canRemove && (
+                <>
+                  {ai.i_can_renew && ai.until !== null && <MenuRule />}
+                  <MenuItem danger disabled={busy !== null} data-testid="team-ai-remove-open" onClick$={() => onRemoveOpen$()}>
+                    Remove from the team
+                  </MenuItem>
+                </>
+              )}
+            </MoreMenu>
           )}
-          {canRemove && (
-            <Button
-              kind="quiet"
-              disabled={busy !== null}
-              data-testid="team-ai-remove-open"
-              onClick$={() => onRemoveOpen$()}
-            >
-              Remove
-            </Button>
-          )}
-          <PauseButton
-            id={ai.did}
-            paused={ai.paused_by !== null}
-            may={ai.i_can_pause}
-            busy={busy}
-            onPause$={onPause$}
-          />
         </div>
+      </Row>
+      <div class="px-3.5 pl-[73px] empty:hidden max-[640px]:pl-3.5 [&>*:last-child]:mb-3.5">
         <AskPause id={ai.did} show={canAsk} busy={busy} onAsk$={onAsk$} />
       </div>
-    </Inset>
+    </div>
   ),
 );
 

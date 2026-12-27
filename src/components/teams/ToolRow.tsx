@@ -5,7 +5,7 @@
  */
 import { component$, useSignal, type QRL } from "@builder.io/qwik";
 import { Button } from "~/components/ui/Button";
-import { Inset } from "~/components/ui/Card";
+import { Row, RowNote, RowTitle } from "~/components/ui/Row";
 import { Field } from "~/components/ui/Field";
 import { StateMark } from "~/components/ui/StateMark";
 import {
@@ -95,37 +95,35 @@ export const ToolRow = component$<{
   canAsk?: boolean;
   onAsk$?: QRL<(why: string) => void>;
 }>(({ tool, line, who, busy, onPause$, canAsk = false, onAsk$ }) => (
-  <Inset data-testid="team-tool">
-    <div class="flex flex-col gap-3">
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <div class="flex min-w-0 flex-col gap-0.5">
-          <span class="text-[15px] font-bold text-fg">
-            {toolName(tool.tool)}
-          </span>
-          <span class="text-[13px] text-fg-2">
-            In {tool.app}
-            {line ? ` · ${line}` : ""}
-          </span>
-        </div>
-        <div class="flex items-center gap-3">
-          {tool.paused_by && <StateMark mark="off">Paused</StateMark>}
-          <PauseButton
-            id={tool.tool}
-            paused={tool.paused_by !== null}
-            may={tool.i_can_pause}
-            busy={busy}
-            onPause$={onPause$}
-          />
-        </div>
-        <AskPause id={tool.tool} show={canAsk} busy={busy} onAsk$={onAsk$} />
+  <div class="v-row relative flex flex-col" data-testid="team-tool">
+    <Row class="max-[640px]:flex-wrap">
+      <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="4" width="7" height="7" rx="1.5" />
+          <rect x="13" y="4" width="7" height="7" rx="1.5" />
+          <rect x="4" y="13" width="7" height="7" rx="1.5" />
+          <path d="M16.500 13.500v6M13.500 16.500h6" />
+        </svg>
+      </span>
+      <RowTitle>{toolName(tool.tool)}</RowTitle>
+      <RowNote>
+        In {tool.app}
+        {line ? ` · ${line}` : ""}
+      </RowNote>
+      <div q:slot="end" class="flex items-center gap-2.5">
+        {tool.paused_by && <StateMark mark="off">Paused</StateMark>}
+        <PauseButton id={tool.tool} paused={tool.paused_by !== null} may={tool.i_can_pause} busy={busy} onPause$={onPause$} />
       </div>
+    </Row>
+    <div class="flex flex-col gap-3 px-3.5 pb-3.5 pl-[73px] max-[640px]:pl-3.5">
+      <AskPause id={tool.tool} show={canAsk} busy={busy} onAsk$={onAsk$} />
       <div class="flex flex-col gap-2">
         {tool.parts.map((part) => (
           <details key={part.power} class="group" data-testid="team-tool-part">
             <summary class="v-focus flex cursor-pointer list-none flex-col gap-0.5 rounded-xl">
-              <span class="text-sm text-fg">{part.says}</span>
+              <span class="text-[15px] text-fg">{part.says}</span>
               {part.held.map((held) => (
-                <span key={held.role} class="text-[13px] text-fg-2">
+                <span key={held.role} class="text-[14px] text-fg-2">
                   {held.role}: {heldShort(held)}
                 </span>
               ))}
@@ -159,5 +157,5 @@ export const ToolRow = component$<{
         ))}
       </div>
     </div>
-  </Inset>
+  </div>
 ));

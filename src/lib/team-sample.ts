@@ -79,8 +79,8 @@ export const SAMPLE_TEAMS: Team[] = [
     can_give: [],
     is_a: "a cooperative",
     history: [
-      past(7, "add_member", KIM, 7, { about: did("lee-novak") }),
-      past(6, "add_member", KIM, 25, { about: LEO, roles: ["member"] }),
+            past(6, "add", KIM, 25, { about: LEO, roles: ["member"] }),
+      past(4, "change_agreement", SAMPLE_ME, 79, { signed_by: [SAMPLE_ME, NOOR, KIM], changed: { now: ["Until January 31, one person can sign for the team."], before: [], takes_over: null, unreadable: false } }),
       past(1, "create", SAMPLE_ME, 196),
     ],
     later: [],
@@ -92,3 +92,31 @@ export const SAMPLE_TEAMS: Team[] = [
     replace_takes: null,
   } as unknown as Team,
 ];
+
+const fact = (id: string, label: string, short: string) => ({ id, label, short });
+const FACTS = [
+  fact("run", "Who runs it", "Everyone in the team"),
+  fact("needed.add_member", "Inviting someone", "Any one person"),
+  fact("needed.remove_member", "Removing someone", "Two thirds of everyone"),
+  fact("needed.change_agreement", "Changing how it works", "Two thirds of everyone"),
+  fact("objection", "Before a change", "Shown to the team for 2 days"),
+];
+/** What the rules part of the page reads, for the example team. */
+export const SAMPLE_RULES = {
+  sentences: [
+    ...FACTS.map((one) => ({ id: one.id, says: `${one.label}: ${one.short}.` })),
+    { id: "needed.set_roles", says: "Giving or taking a role takes two thirds of everyone." },
+    { id: "needed.end", says: "Ending the team takes two thirds of everyone." },
+    { id: "keeping.added", says: "What someone added stays with the team, and they keep a copy." },
+    { id: "keeping.received", says: "They keep what they received from the others." },
+    { id: "title", says: "The team is called Tool Co." },
+    { id: "is", says: "It calls itself a cooperative." },
+  ],
+  facts: FACTS,
+  i_may_change: true,
+  version: "7",
+  answers: Object.fromEntries(FACTS.slice(1).map((one) => [one.id, "x"])),
+  ask_who_takes_over: false,
+  roles: ["member"],
+  step_starts: {},
+};

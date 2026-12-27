@@ -123,6 +123,11 @@ export const TeamRules = component$<{
 
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async () => {
+    // A development build can show an example team: /style/team/
+    if (import.meta.env.DEV && location.pathname.startsWith("/style/")) {
+      rules.value = (await import("~/lib/team-sample")).SAMPLE_RULES as unknown as Rules;
+      return;
+    }
     rules.value = await invoke<Rules>("team_rules", { team }).catch(() => null);
   });
 
@@ -227,17 +232,17 @@ export const TeamRules = component$<{
     return (
       <div
         key={sentence.id}
-        class="flex flex-col gap-2.5"
+        class="v-row relative flex flex-col gap-2.5 px-3.5 py-[13px]"
         data-testid={`team-rule-${sentence.id}`}
       >
         <div class="flex items-center justify-between gap-3">
           {fact ? (
             <span class="flex min-w-0 flex-col gap-0.5">
-              <span class="text-[13px] text-fg-2">{fact.label}</span>
-              <span class="text-sm font-bold text-fg">{fact.short}</span>
+              <span class="text-[14.5px] text-fg-2">{fact.label}</span>
+              <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{fact.short}</span>
             </span>
           ) : (
-            <span class="text-sm text-fg">{sentence.says}</span>
+            <span class="text-[15.5px] text-fg [overflow-wrap:anywhere]">{sentence.says}</span>
           )}
           {stands !== undefined && !editing && sentence.id !== "another_look" && (
             <Button
@@ -605,23 +610,24 @@ export const TeamRules = component$<{
   };
 
   return (
-    <div class="flex flex-col gap-2.5" data-testid="team-rules">
-      {first.map(row)}
+    <div class="flex flex-col" data-testid="team-rules">
+      <div class="v-rows flex flex-col">{first.map(row)}</div>
       {rest.length > 0 && (
-        <details open={rest.some((sentence) => sentence.id === open.value)}>
+        <details class="group" open={rest.some((sentence) => sentence.id === open.value)}>
           <summary
-            class="v-focus cursor-pointer rounded-xl text-sm font-bold text-link"
+            class="v-focus mx-3.5 my-2 inline-flex min-h-9 cursor-pointer list-none items-center rounded-xl text-[15.5px] font-semibold text-link"
             data-testid="team-rules-more"
           >
-            Everything the agreement says
+            <span class="group-open:hidden">Show everything</span>
+            <span class="hidden group-open:inline">Show less</span>
           </summary>
-          <div class="mt-3 flex flex-col gap-4">
+          <div class="flex flex-col gap-3">
             {ruleGroups(rest).map((group) => (
-              <div key={group.heading} class="flex flex-col gap-2.5">
-                <span class="text-[13px] font-bold text-fg-2">
+              <div key={group.heading} class="flex flex-col">
+                <span class="mx-3.5 mt-2 text-[14px] font-semibold uppercase tracking-[0.04em] text-fg-2">
                   {group.heading}
                 </span>
-                {group.sentences.map(row)}
+                <div class="v-rows flex flex-col">{group.sentences.map(row)}</div>
               </div>
             ))}
           </div>
