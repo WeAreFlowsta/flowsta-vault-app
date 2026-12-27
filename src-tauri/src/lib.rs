@@ -46,6 +46,7 @@ mod paths;
 mod migration;
 mod move_07;
 mod names;
+mod creation_names;
 mod peer_owner;
 mod process_ext;
 mod quota_cache;
@@ -717,6 +718,8 @@ pub fn run() {
             team_home::team_pause,
             names::name_findable,
             names::name_set_findable,
+            creation_names::creation_names,
+            creation_names::creation_names_keep,
             delivery::agreement_file_name,
             delivery::agreement_save_file,
             delivery::agreement_save_proof,

@@ -395,6 +395,34 @@ export default component$(() => {
     }
   });
 
+  // A file's name is not in its public record. It is kept in the person's
+  // private data, so each of their devices shows it: names this device
+  // knows and the others do not are kept there, and names the others kept
+  // are shown here. The first name kept for a file stays.
+  const namesBusy = useSignal(false);
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(async ({ track }) => {
+    const loaded = track(() => signaturesLoaded.value);
+    const count = track(() => recentSignatures.value.length);
+    if (!loaded || count === 0 || namesBusy.value) return;
+    namesBusy.value = true;
+    try {
+      const kept = await invoke<Record<string, string>>("creation_names");
+      const mine = (recentSignatures.value as Sig[])
+        .filter((s) => s.file_hash && s.fileName && !kept[s.file_hash])
+        .map((s) => [s.file_hash!, s.fileName!] as [string, string]);
+      if (mine.length > 0) await invoke("creation_names_keep", { names: mine });
+      if ((recentSignatures.value as Sig[]).some((s) => s.file_hash && !s.fileName && kept[s.file_hash])) {
+        recentSignatures.value = recentSignatures.value.map((s: any) => (s.file_hash && !s.fileName && kept[s.file_hash] ? { ...s, fileName: kept[s.file_hash] } : s));
+        persistSignaturesCache(recentSignatures.value);
+      }
+    } catch {
+      /* the private data is not ready: names kept on this device still show */
+    } finally {
+      namesBusy.value = false;
+    }
+  });
+
   // Listen for hash-progress events emitted by the Rust hasher. Only one
   // hash runs at a time (single-flight guaranteed by the UI), so the global
   // signal is fine here.

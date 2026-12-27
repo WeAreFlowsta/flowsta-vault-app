@@ -143,6 +143,35 @@ describe("creations", () => {
     await shot("cr-list-one");
   });
 
+  it("the file's name is kept in the person's private data: with this device's own note of it gone, the list still names it", async function () {
+    this.timeout(900_000);
+    await browser.waitUntil(
+      async () => {
+        const kept: Record<string, string> = await browser.execute(() => (window as any).__TAURI_INTERNALS__.invoke("creation_names"));
+        return Object.values(kept || {}).includes(NAME);
+      },
+      { timeout: 240_000, interval: 3_000, timeoutMsg: "the name was never kept in the private data" },
+    );
+    // What this device remembers of its signatures is thrown away and the window loaded again, as a device that never saw the file.
+    await browser.execute(() => {
+      for (const key of Object.keys(localStorage)) if (key.startsWith("flowsta_vault_sigs_v2_")) localStorage.removeItem(key);
+      location.reload();
+    });
+    const link = await $('a[href="/sign-it/"]');
+    await link.waitForDisplayed({ timeout: 180_000, timeoutMsg: "the menu never came back after the window was loaded again" });
+    await link.click();
+    await (await byId("creations-page")).waitForDisplayed({ timeout: 60_000 });
+    expect(await standing()).toBe(stood + 1);
+    await browser.waitUntil(
+      async () => {
+        const rows: string[] = await browser.execute(() => [...document.querySelectorAll('[data-testid="signature-row"]')].map((e) => (e as HTMLElement).innerText));
+        return rows.some((text) => text.includes(NAME));
+      },
+      { timeout: 240_000, interval: 3_000, timeoutMsg: "the list never showed the file's name from the private data" },
+    );
+    await shot("cr-list-name-from-private-data");
+  });
+
   it("Withdraw asks once more, and a withdrawn creation stays in the list and says so", async function () {
     this.timeout(600_000);
     const row = await $(`[data-testid="signature-row"]`);

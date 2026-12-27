@@ -288,9 +288,10 @@ export default component$(() => {
       try {
         // Each device keeps an entry about itself among these records, and
         // connections and remembered sites travel as records too; those are
-        // shown under Settings and Connections, not counted here.
+        // shown under Settings and Connections, not counted here. The
+        // names of signed files are shown with the creations.
         const records = (await invoke<SealedListItem[]>("sealed_list")).filter(
-          (r) => !["device", "device_removed", "connection", "remembered_site", "backup_slot", "activity"].includes(r.entry_type),
+          (r) => !["device", "device_removed", "connection", "remembered_site", "backup_slot", "activity", "creation_name"].includes(r.entry_type),
         );
         const counts: Record<string, number> = {};
         for (const r of records) {
