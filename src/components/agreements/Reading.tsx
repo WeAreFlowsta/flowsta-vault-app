@@ -406,7 +406,7 @@ export const Reading = component$<{
         <div class="flex items-center justify-between gap-3">
           <div class="flex min-w-0 flex-col">
             <span class="text-base font-semibold text-fg [overflow-wrap:anywhere]">{a.name}</span>
-            <span class="text-[14.5px] text-fg-2">{seen.value.includes(a.sha256) ? "Your copy matches" : "Check your copy before you sign"}</span>
+            <span class="text-[14.5px] text-fg-2">{seen.value.includes(a.sha256) ? "Your copy matches" : kind === "sign" ? "Check your copy before you sign" : "Check that your copy is the same file"}</span>
           </div>
           {seen.value.includes(a.sha256) ? (
             <span class="flex-none text-ok" data-testid="agreement-attachment-matches">
@@ -775,12 +775,6 @@ export const Reading = component$<{
                   </ul>
                 </div>
               )}
-              {kind !== "sign" && summary.attachments.length > 0 && (
-                <div class="flex flex-col gap-3">
-                  <span class="text-[13px] font-semibold text-fg-2">Attached files</span>
-                  {attached()}
-                </div>
-              )}
             </section>
           )}
 
@@ -1021,6 +1015,13 @@ export const Reading = component$<{
                     <span class="min-w-0 text-[15.5px] text-fg [overflow-wrap:anywhere]">{line.says}</span>
                   </div>
                 ))}
+              </Card>
+            )}
+
+            {kind !== "sign" && (summary?.attachments.length ?? 0) > 0 && (
+              <Card data-testid="agreement-attached">
+                <SectionLabel>Attached files</SectionLabel>
+                {attached()}
               </Card>
             )}
 
