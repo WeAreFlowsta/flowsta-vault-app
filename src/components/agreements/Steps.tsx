@@ -29,47 +29,65 @@ export const Steps = component$<{
       const n = (i + 1) as 1 | 2 | 3 | 4;
       const here = n === at;
       const go = !here && can.includes(n) && !!onGo$;
+      const done = n < at;
+      // The one shown has a ring around it; the others a hairline. Never
+      // color alone: a finished step has a tick where its number was.
       const look = here
-        ? "border-selected-line bg-selected font-bold text-fg"
+        ? "font-semibold text-fg shadow-[inset_0_0_0_2px_var(--v-fg)]"
         : go
-          ? "border-control-line bg-transparent font-medium text-fg hover:border-accent"
-          : "border-inset-line bg-transparent font-medium text-fg-2";
+          ? "font-medium text-fg-2 shadow-[inset_0_0_0_1px_var(--v-inset-line)] hover:text-fg hover:shadow-[inset_0_0_0_1px_var(--v-control-line)]"
+          : "font-medium text-fg-2 shadow-[inset_0_0_0_1px_var(--v-inset-line)]";
       const inside = (
         <>
           <span
+            aria-hidden="true"
             class={[
-              "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[13px] font-bold",
-              here ? "border-selected-line" : "border-inset-line",
+              "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[14px] font-semibold",
+              here
+                ? "bg-accent text-on-accent"
+                : done
+                  ? "bg-inset text-ok"
+                  : "bg-inset text-fg-2",
             ]}
           >
-            {n}
+            {done ? (
+              <svg
+                class="h-[15px] w-[15px]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M5 12l5 5 9-10" />
+              </svg>
+            ) : (
+              n
+            )}
           </span>
-          <span>{name}</span>
+          {/* In a narrow window only the step shown keeps its name. */}
+          <span class={here ? "" : "max-[600px]:sr-only"}>
+            {done && <span class="sr-only">Done: </span>}
+            {name}
+          </span>
         </>
       );
+      const shape = `flex min-h-11 items-center gap-2 rounded-full py-1 pl-2 text-[15px] ${here ? "pr-[18px]" : "pr-[18px] max-[600px]:pr-2"}`;
       return (
         <li key={n} aria-current={here ? "step" : undefined}>
           {go ? (
             <button
               type="button"
               disabled={disabled}
-              class={[
-                "v-focus flex min-h-11 items-center gap-2 rounded-full border py-1 pl-2 pr-4 text-[15px] transition-colors",
-                look,
-              ]}
+              class={["v-focus transition-shadow", shape, look]}
               onClick$={() => onGo$?.(n)}
               data-testid={`agreement-step-${n}`}
             >
               {inside}
             </button>
           ) : (
-            <span
-              class={[
-                "flex min-h-11 items-center gap-2 rounded-full border py-1 pl-2 pr-4 text-[15px]",
-                look,
-              ]}
-              data-testid={`agreement-step-${n}`}
-            >
+            <span class={[shape, look]} data-testid={`agreement-step-${n}`}>
               {inside}
             </span>
           )}

@@ -13,6 +13,8 @@ export interface ChoiceItem {
   label: string;
   /** A second line that says what picking it means. */
   note?: string;
+  /** Its own id for a test, in place of `<testid>-<value>`. */
+  testid?: string;
 }
 
 interface ChoiceProps {
@@ -22,6 +24,8 @@ interface ChoiceProps {
   shown?: boolean;
   /** Shorter rows, two across where there is room: for a form with many questions. */
   compact?: boolean;
+  /** Three across (two in a narrow window): for a handful of short names. */
+  across?: boolean;
   value: string;
   choices: ChoiceItem[];
   onPick$: QRL<(value: string) => void>;
@@ -46,7 +50,7 @@ export const Choice = component$<ChoiceProps>((props) => {
         aria-label={props.label}
         data-testid={id}
         data-value={props.value}
-        class={props.compact ? "grid gap-2 sm:grid-cols-2" : "grid gap-2.5"}
+        class={props.across ? "grid grid-cols-2 gap-3 min-[701px]:grid-cols-3" : props.compact ? "grid gap-2 sm:grid-cols-2" : "grid gap-2.5"}
         onKeyDown$={[
           sync$((event: KeyboardEvent) => {
             if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key))
@@ -78,12 +82,12 @@ export const Choice = component$<ChoiceProps>((props) => {
               aria-checked={on}
               tabIndex={choice.value === stop ? 0 : -1}
               disabled={props.disabled ?? false}
-              data-testid={`${id}-${choice.value}`}
+              data-testid={choice.testid ?? `${id}-${choice.value}`}
               data-value={choice.value}
               onClick$={() => {
                 if (!on) return props.onPick$(choice.value);
               }}
-              class={`v-focus flex items-center bg-inset text-left disabled:opacity-45 ${props.compact ? "min-h-[46px] gap-3 rounded-[18px] px-4 py-2" : "min-h-[62px] gap-3.5 rounded-[22px] px-5 py-2.5"} ${on ? "shadow-[inset_0_0_0_2px_var(--v-selected-line)]" : ""}`}
+              class={`v-focus flex items-center bg-inset text-left disabled:opacity-45 ${props.compact ? "min-h-[46px] gap-3 rounded-[18px] px-4 py-2" : props.across ? "min-h-16 gap-[13px] rounded-[22px] px-[18px] py-2.5 max-[700px]:gap-[9px] max-[700px]:px-[11px] max-[700px]:py-2 max-[700px]:text-[14.5px]" : "min-h-[62px] gap-3.5 rounded-[22px] px-5 py-2.5"} ${on ? "shadow-[inset_0_0_0_2px_var(--v-selected-line)]" : ""}`}
             >
               <span
                 aria-hidden="true"

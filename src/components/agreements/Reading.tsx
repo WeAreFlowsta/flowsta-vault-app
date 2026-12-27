@@ -378,6 +378,7 @@ export const Reading = component$<{
 
   const kind = doNow(row, places.value);
   const myDraft = row.state === "draft" && row.made_by_me;
+  const written = writtenBy(detail);
   const lines = happenedLines(detail.happened ?? [], detail.promises ?? [], row.parties, now, short);
   const outside = summary ? (summary.in_order ? outsideClauses(summary) : summary.enforced) : [];
   const rest = restCard(row, short);
@@ -449,9 +450,7 @@ export const Reading = component$<{
       <PrintSheet detail={detail} now={now} />
       <div class="flex flex-col gap-5 print:hidden" data-testid="agreement-reading">
         <div class="flex flex-col gap-3.5">
-          {/* A draft being made is a step of making it: Back is with its buttons. */}
-          {!myDraft && (
-            <button
+          <button
               type="button"
               onClick$={onBack$}
               data-testid="agreement-back"
@@ -461,8 +460,7 @@ export const Reading = component$<{
                 <path d="M15 5l-7 7 7 7" />
               </svg>
               Agreements
-            </button>
-          )}
+          </button>
           <div class="flex flex-wrap items-start justify-between gap-3.5">
             <div class="min-w-0 flex-[1_1_300px]">
               <h1 class="m-0 text-[clamp(28px,3.6vw,38px)] font-bold leading-tight tracking-[-0.03em] text-fg [overflow-wrap:anywhere]">
@@ -472,7 +470,8 @@ export const Reading = component$<{
                 <StateMark mark={state.mark}>{state.label}</StateMark>
                 <span>{subLine(row)}</span>
               </p>
-              <p class="mt-1 text-[14px] text-fg-2">{writtenBy(detail)}</p>
+              {/* Its maker knows who titled it: the line is for everyone else. */}
+              {written !== "Titled by you." && <p class="mt-1 text-[14px] text-fg-2">{written}</p>}
             </div>
             <div class="flex flex-wrap items-center gap-2.5">
               {kind !== "rest" && kind !== "invited" && (
@@ -542,12 +541,6 @@ export const Reading = component$<{
               )}
             </div>
           </div>
-          {myDraft && (
-            <div class="flex flex-col gap-2" data-testid="agreement-step">
-              <Steps at={4} can={[2, 3]} disabled={busy.value} onGo$={(to) => onEdit$(to === 2 ? 2 : 3)} />
-              <p class="text-[15px] text-fg-2">Check it, then send it. Nothing is sent until you do.</p>
-            </div>
-          )}
           {row.parties.length > 0 && (
             <Parties
               row={row}
@@ -557,6 +550,11 @@ export const Reading = component$<{
               onAsk$={askName}
               onBlock$={() => (asking.value = "block")}
             />
+          )}
+          {myDraft && (
+            <div data-testid="agreement-step">
+              <Steps at={4} can={[2, 3]} disabled={busy.value} onGo$={(to) => onEdit$(to === 2 ? 2 : 3)} />
+            </div>
           )}
         </div>
 

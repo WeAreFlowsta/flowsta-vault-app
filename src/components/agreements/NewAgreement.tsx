@@ -13,16 +13,52 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
+import { Choice } from "~/components/ui/Choice";
 import { Field } from "~/components/ui/Field";
 import { Steps } from "./Steps";
 import { type Template } from "~/lib/agreements";
 
-const CHOICE =
-  "v-focus flex min-h-[92px] flex-col gap-1 rounded-[18px] border px-4 py-3.5 text-left transition-colors hover:border-selected-line";
-const PICKED = "border-selected-line bg-selected";
-const NOT_PICKED = "border-inset-line bg-inset";
+/**
+ * What each way to start is called here, and what it sets up: who signs,
+ * what it says and how it ends. A template this page has no words for
+ * shows under the name and the line the Vault gives it.
+ */
+const STARTS: Record<string, { name: string; facts: [string, string][] }> = {
+  loan: {
+    name: "Loan",
+    facts: [
+      ["Who signs", "The lender and the borrower"],
+      ["It says", "How much, and when it is paid back"],
+      ["It ends", "When it is repaid"],
+    ],
+  },
+  contractor: {
+    name: "Work for a client",
+    facts: [
+      ["Who signs", "You and the client"],
+      ["It says", "What is delivered, by when, for how much"],
+      ["It ends", "When either side gives notice"],
+    ],
+  },
+  confidentiality: {
+    name: "Confidentiality",
+    facts: [
+      ["Who signs", "Both sides"],
+      ["It says", "What is shared, and who may see it"],
+      ["It ends", "On a date you pick"],
+    ],
+  },
+  consent: {
+    name: "Consent",
+    facts: [
+      ["Who signs", "Whoever asks and whoever agrees"],
+      ["It says", "What is agreed to"],
+      ["It ends", "Whenever it is taken back"],
+    ],
+  },
+};
 
-/** What "Bring in a document" is picked as. */
+/** What "Your own document" is picked as. */
 const DOCUMENT = "a-document";
 
 export const NewAgreement = component$<{
@@ -95,17 +131,25 @@ export const NewAgreement = component$<{
       id: "blank",
       name: "Blank",
       about: "Start with nothing in it and add what you need.",
+      facts: [] as [string, string][],
     },
     ...templates.value
       .filter((t) => t.id !== "blank")
-      .map((t) => ({ id: t.id, name: t.name, about: t.about })),
+      .map((t) => ({
+        id: t.id,
+        name: STARTS[t.id]?.name ?? t.name,
+        about: t.about,
+        facts: STARTS[t.id]?.facts ?? [],
+      })),
     {
       id: DOCUMENT,
-      name: "Bring in a document",
+      name: "Your own document",
       about:
         "A Word file, Markdown, text or a PDF written elsewhere. Its words become the start, and you can change them.",
+      facts: [],
     },
   ];
+  const chosen = choices.find((c) => c.id === picked.value) ?? choices[0];
 
   return (
     <div class="flex max-w-3xl flex-col gap-5" data-testid="agreement-new">
@@ -120,75 +164,99 @@ export const NewAgreement = component$<{
           {failed.value}
         </Alert>
       )}
-      <Field
-        label="What is this agreement called?"
-        value={title.value}
-        placeholder="An agreement"
-        onInput$={(v) => (title.value = v)}
-        data-testid="agreement-new-title"
-      />
-      <p
-        class="text-[13px] font-bold text-fg-2"
-        data-testid="agreement-new-step"
-      >
-        How do you want to start?
-      </p>
-      <div class="grid gap-3 sm:grid-cols-2" role="radiogroup">
-        {choices.map((choice) => (
-          <button
-            key={choice.id}
-            type="button"
-            role="radio"
-            aria-checked={picked.value === choice.id}
-            class={[CHOICE, picked.value === choice.id ? PICKED : NOT_PICKED]}
-            onClick$={() => (picked.value = choice.id)}
-            data-testid={
-              choice.id === DOCUMENT
-                ? "agreement-new-bring-in"
-                : `agreement-template-${choice.id}`
-            }
-          >
-            <span class="text-base font-bold text-fg">{choice.name}</span>
-            <span class="text-[13px] text-fg-2">{choice.about}</span>
-          </button>
-        ))}
-        <input
-          id="agreement-new-file"
-          type="file"
-          accept=".docx,.md,.markdown,.txt,.pdf,.flowsta-agreement,.json,application/json"
-          class="sr-only"
-          data-testid="agreement-file"
-          onChange$={onFile$}
+      <section class="v-card flex flex-col gap-7 rounded-3xl px-[30px] py-7 max-[700px]:px-5 max-[700px]:py-[22px]">
+        <Field
+          label="What is it called?"
+          value={title.value}
+          placeholder="Loan to Kim"
+          onInput$={(v) => (title.value = v)}
+          data-testid="agreement-new-title"
         />
-      </div>
-      {starting.value && (
-        <p
-          class="text-right text-[14px] text-fg-2"
-          data-testid="agreement-new-starting"
-        >
-          Your Vault is still starting. This continues by itself in a moment.
-        </p>
-      )}
-      <div class="flex flex-wrap justify-end gap-2.5">
-        <Button
-          disabled={busy.value && !starting.value}
-          onClick$={async () => {
-            stopped.value = true;
-            await onCancel$();
-          }}
-          data-testid="agreement-new-cancel"
-        >
-          Cancel
-        </Button>
-        <Button
-          kind="primary"
-          disabled={busy.value}
-          onClick$={next}
-          data-testid="agreement-new-next"
-        >
-          Next
-        </Button>
-      </div>
+        <div class="flex flex-col gap-[9px]">
+          <span
+            class="text-base font-semibold text-fg"
+            data-testid="agreement-new-step"
+          >
+            How do you want to start?
+          </span>
+          <Choice
+            label="How do you want to start?"
+            across
+            value={picked.value}
+            choices={choices.map((c) => ({
+              value: c.id,
+              label: c.name,
+              testid:
+                c.id === DOCUMENT
+                  ? "agreement-new-bring-in"
+                  : `agreement-template-${c.id}`,
+            }))}
+            onPick$={(value) => {
+              picked.value = value;
+            }}
+            disabled={busy.value}
+            data-testid="agreement-new-starts"
+          />
+          <p class="mt-1 text-fg-2" data-testid="agreement-new-about">
+            {chosen.about}
+          </p>
+          {chosen.facts.length > 0 && (
+            <dl
+              class="mt-1.5 grid grid-cols-[auto_1fr] gap-x-[22px] gap-y-[9px]"
+              data-testid="agreement-new-facts"
+            >
+              {chosen.facts.map(([what, says]) => (
+                <>
+                  <dt key={`${what}-t`} class="text-fg-2">
+                    {what}
+                  </dt>
+                  <dd key={`${what}-d`} class="m-0 text-fg">
+                    {says}
+                  </dd>
+                </>
+              ))}
+            </dl>
+          )}
+          <input
+            id="agreement-new-file"
+            type="file"
+            accept=".docx,.md,.markdown,.txt,.pdf,.flowsta-agreement,.json,application/json"
+            class="sr-only"
+            data-testid="agreement-file"
+            onChange$={onFile$}
+          />
+        </div>
+        {starting.value && (
+          <p
+            class="text-right text-[14px] text-fg-2"
+            data-testid="agreement-new-starting"
+          >
+            Your Vault is still starting. This continues by itself in a moment.
+          </p>
+        )}
+        <div class="flex flex-wrap justify-end gap-3 max-[700px]:[&>button]:flex-1">
+          <Button
+            size={50}
+            disabled={busy.value && !starting.value}
+            onClick$={async () => {
+              stopped.value = true;
+              await onCancel$();
+            }}
+            data-testid="agreement-new-cancel"
+          >
+            Cancel
+          </Button>
+          <Button
+            kind="primary"
+            size={50}
+            disabled={busy.value}
+            onClick$={next}
+            data-testid="agreement-new-next"
+          >
+            {picked.value === DOCUMENT ? "Choose a file" : "Next"}
+          </Button>
+        </div>
+      </section>
     </div>
   );
 });
