@@ -455,6 +455,8 @@ export interface AgreementSignature {
 /** Where another page leaves the key of an agreement for the Agreements
  * page to open when it loads. */
 export const OPEN_AGREEMENT = "vault.agreements.open";
+/** Where Home leaves word that the person wants to start a new agreement. */
+export const NEW_AGREEMENT = "vault.agreements.new";
 
 const SIGNATURE_COUNTS: Record<AgreementSignature["counts"], string> = {
   "": "",

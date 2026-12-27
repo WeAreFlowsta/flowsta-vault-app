@@ -32,3 +32,10 @@ export const signaturesContext =
  */
 export const pendingSignPathsContext =
   createContextId<Signal<string[]>>("app.pendingSignPaths");
+
+/**
+ * What the menu's devices light says, for a page that says it too (Home's
+ * band: "2 devices in sync"). The layout keeps it.
+ */
+export const devicesLightContext =
+  createContextId<Signal<{ label: string; color: string }>>("app.devicesLight");

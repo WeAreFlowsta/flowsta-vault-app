@@ -6,7 +6,8 @@
 import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Card, SectionLabel } from "~/components/ui/Card";
+import { Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
 import { StateMark } from "~/components/ui/StateMark";
 
 export interface InvitesWaiting {
@@ -48,26 +49,26 @@ export const InvitesOnTheWay = component$(() => {
   if (held === 0 && waiting.length === 0) return null;
 
   return (
-    <Card class="mb-6" data-testid="invites-on-the-way">
-      <SectionLabel>Invites on their way</SectionLabel>
-      {held > 0 && waiting.length === 0 && (
-        <Inset class="flex items-center justify-between gap-3">
-          <p class="text-sm text-fg-2">Opening your invite...</p>
-          <StateMark mark="wait" />
-        </Inset>
-      )}
-      {waiting.map((w, i) => (
-        <Inset key={`${w.kind}-${w.name}-${i}`} class="flex items-center justify-between gap-3" data-testid="invite-on-the-way">
-          <div class="min-w-0 flex-1">
-            <p class="truncate text-base font-bold text-fg">{w.name || (w.kind === "team" ? "A team" : "An agreement")}</p>
-            <p class="text-sm text-fg-2">
+    <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="invites-on-the-way">
+      <SectionLabel class="mx-3.5">Invites on their way</SectionLabel>
+      <Rows>
+        {held > 0 && waiting.length === 0 && (
+          <Row>
+            <RowNote>Opening your invite...</RowNote>
+            <span q:slot="end"><StateMark mark="wait" /></span>
+          </Row>
+        )}
+        {waiting.map((w, i) => (
+          <Row key={`${w.kind}-${w.name}-${i}`} data-testid="invite-on-the-way">
+            <RowTitle>{w.name || (w.kind === "team" ? "A team" : "An agreement")}</RowTitle>
+            <RowNote>
               {w.kind === "team" ? "Team invite. " : "Agreement to sign. "}
               It arrives when the sender next opens their Vault. Nothing for you to do.
-            </p>
-          </div>
-          <StateMark mark="wait" />
-        </Inset>
-      ))}
+            </RowNote>
+            <span q:slot="end"><StateMark mark="wait" /></span>
+          </Row>
+        ))}
+      </Rows>
     </Card>
   );
 });

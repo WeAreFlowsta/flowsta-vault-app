@@ -1,29 +1,35 @@
-import { $, component$, useComputed$, useContext, useSignal, useVisibleTask$ } from "@builder.io/qwik";
+import { $, component$, useContext, useSignal, useVisibleTask$ } from "@builder.io/qwik";
 import type { DocumentHead } from "@builder.io/qwik-city";
-import { Link } from "@builder.io/qwik-city";
+import { Link, useNavigate } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { PillButton } from "~/components/ui/PillButton";
 import { Button } from "~/components/ui/Button";
-import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Card, SectionLabel } from "~/components/ui/Card";
+import { Alert } from "~/components/ui/Alert";
+import { Band } from "~/components/ui/Band";
+import { Field } from "~/components/ui/Field";
+import { RichCard } from "~/components/ui/RichCard";
+import { Row, RowNote, Rows, RowTitle, Skeleton } from "~/components/ui/Row";
 import { Dialog } from "~/components/ui/Dialog";
 import { Picture } from "~/components/ui/Picture";
-import { WaitingForYou } from "~/components/home/WaitingForYou";
+import { useWaitingRows, WaitingList } from "~/components/home/Waiting";
 import { InvitesOnTheWay } from "~/components/home/InvitesOnTheWay";
 import { GlassButton } from "~/components/common/GlassButton";
 import Callout from "~/components/dashboard/Callout";
 import ImageCropper from "~/components/sign-it/ImageCropper";
 import { UpgradeAccountCard } from "~/components/vault/UpgradeAccountCard";
-import { connectionStatusContext, signaturesContext } from "~/lib/context";
+import { connectionStatusContext, devicesLightContext, pendingSignPathsContext, signaturesContext } from "~/lib/context";
+import { NEW_AGREEMENT } from "~/lib/agreements";
+import { allowanceNearlyUsed, asUsername, usernameProblem, usernameSay, USERNAME_MAX, type UsernameCheck } from "~/lib/home";
 import { normalizeEmail, isValidEmail, emailsMatch, EMAIL_INVALID, EMAIL_MISMATCH } from "~/lib/email";
-import { dedupeLinkedApps } from "~/lib/linked-apps";
-import { ActivityRow } from "~/components/vault/ActivityRow";
 import { sizeText, type DevicesProgress, type DeviceRow } from "~/components/vault/DevicesTab";
-import { backupsTotal } from "~/lib/overview-cards";
 import { arrivingFrom, asksForEmail, cardBars, cardWords, knownDevices, overviewCard, CONTINUE_HINT, type OtherDevice } from "~/lib/device-rules";
-import { buildFeed, timeAgo, recentlyRestored, type ActivityLogEntry } from "~/lib/activity";
+import { buildFeed, timeAgo, type ActivityLogEntry } from "~/lib/activity";
 
 
 declare const __API_URL__: string;
@@ -72,14 +78,6 @@ interface LinkedApp {
   app_agent_pub_key: string;
   linked_at: number;
   client_id?: string | null;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return "0 B";
-  const k = 1024;
-  const sizes = ["B", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${(bytes / Math.pow(k, i)).toFixed(i > 0 ? 1 : 0)} ${sizes[i]}`;
 }
 
 
@@ -189,21 +187,6 @@ export default component$(() => {
   });
   // Defined before the task below uses it: the optimizer does not pass a
   // QRL declared later into a task, which then fails on the bare name.
-  // Copies this device keeps of the backups made on the person's other
-  // devices - the Backups card counts them too, so a second device never
-  // says "No backups yet" while it holds them.
-  const keptFromDevices = useSignal<{ name: string; backups: number }[]>([]);
-  // Set once the copies have been counted (or could not be): the card shows
-  // no number before then (`backupsTotal`).
-  const keptLoaded = useSignal(false);
-  const loadKept = $(async () => {
-    try {
-      const kept = await invoke<{ install_id: string; backups: number; bytes: number }[]>("backups_kept_from_devices");
-      const devices = kept.length ? await invoke<{ install_id: string; name: string }[]>("devices_list").catch(() => []) : [];
-      keptFromDevices.value = kept.map((k) => ({ name: devices.find((d) => d.install_id === k.install_id)?.name || "another device", backups: k.backups }));
-    } catch { /* locked */ }
-    keptLoaded.value = true;
-  });
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async ({ cleanup }) => {
     const unlisten = await listen("activity-recorded", async () => {
@@ -214,18 +197,13 @@ export default component$(() => {
     });
     const unlistenDevices = await listen("devices-changed", checkSettingUp);
     const unlistenSetup = await listen("setup-complete", checkSettingUp);
-    const unlistenBackups = await listen("backups-changed", loadKept);
     checkSettingUp();
-    loadKept();
     checkSameKey();
     const everyHalfMinute = setInterval(() => { if (settingUp.value) checkSettingUp(); checkSameKey(); }, 30_000);
-    cleanup(() => { unlisten(); unlistenProfile(); unlistenDevices(); unlistenSetup(); unlistenBackups(); clearInterval(everyHalfMinute); });
+    cleanup(() => { unlisten(); unlistenProfile(); unlistenDevices(); unlistenSetup(); clearInterval(everyHalfMinute); });
   });
   const backupStats = useSignal<BackupStats | null>(null);
   const linkedApps = useSignal<LinkedApp[]>([]);
-  // One entry per distinct app (collapses multiple installs/agents of the
-  // same app - see dedupeLinkedApps).
-  const connectedApps = useComputed$(() => dedupeLinkedApps(linkedApps.value));
   const loading = useSignal(true);
   // Plan/quota status - public endpoint, keyed to the account the
   // subscription is attached to. Upgrading is a web (Stripe) flow.
@@ -356,7 +334,6 @@ export default component$(() => {
   });
 
   // In-app profile edits - name inline, picture via the cropper modal.
-  const nameEditing = useSignal(false);
   const nameInput = useSignal("");
   const nameBusy = useSignal(false);
   const nameError = useSignal("");
@@ -393,7 +370,6 @@ export default component$(() => {
     try {
       await invoke("update_local_profile", { displayName: n });
       if (identity.value) identity.value = { ...identity.value, display_name: n };
-      nameEditing.value = false;
       await refreshServerProfile({ displayName: n });
     } catch (e) {
       nameError.value = `${e}`;
@@ -597,21 +573,96 @@ export default component$(() => {
     cleanup(() => unlistenRevoked());
   });
 
+  // ---- Home in the new look ----
+  const nav = useNavigate();
+  // Everything that needs the person, in one list.
+  const waiting = useWaitingRows();
+  const devicesLight = useContext(devicesLightContext);
+  // The name opens what is behind it: the name itself, the picture, the
+  // profile link and the permanent ID.
+  const profileOpen = useSignal(false);
+  const copiedName = useSignal(false);
+
+  // The line under the username field: asked half a second after typing stops.
+  const usernameCheck = useSignal<UsernameCheck | "checking" | "offline" | "failed" | null>(null);
+  const checkToken = useSignal("");
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ track, cleanup }) => {
+    const typed = track(() => usernameInput.value);
+    const status = track(() => connectionStatus.value);
+    if (usernameProblem(typed) !== null) {
+      usernameCheck.value = null;
+      return;
+    }
+    if (status !== "online") {
+      usernameCheck.value = "offline";
+      return;
+    }
+    usernameCheck.value = "checking";
+    let stale = false;
+    const timer = setTimeout(async () => {
+      const ask = async () => {
+        if (!checkToken.value) {
+          const grant = await invoke<{ token: string }>("vault_grant_login", { apiUrl: __API_URL__ });
+          checkToken.value = grant.token;
+        }
+        return fetch(`${__API_URL__}/api/v1/community/username/check`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${checkToken.value}` },
+          body: JSON.stringify({ username: asUsername(typed) }),
+        });
+      };
+      try {
+        let resp = await ask();
+        if (resp.status === 401 || resp.status === 403) {
+          // The pass ran out while the person was thinking: one new one.
+          checkToken.value = "";
+          resp = await ask();
+        }
+        const data = resp.ok ? ((await resp.json()) as UsernameCheck) : null;
+        if (!stale) usernameCheck.value = data && typeof data.available === "boolean" ? data : "failed";
+      } catch {
+        if (!stale) usernameCheck.value = "failed";
+      }
+    }, 500);
+    cleanup(() => {
+      stale = true;
+      clearTimeout(timer);
+    });
+  });
+
+  // Files dropped on Home, or picked from its first card, go to Creations.
+  const pendingSignPaths = useContext(pendingSignPathsContext);
+  const filesOver = useSignal(false);
+  const signFiles = $(async (paths: string[]) => {
+    const files = paths.filter((p) => !p.toLowerCase().endsWith(".flowsta-agreement"));
+    if (files.length === 0) return;
+    pendingSignPaths.value = files;
+    await nav("/sign-it/");
+  });
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ cleanup }) => {
+    const unlisten = getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type === "enter" || event.payload.type === "over") filesOver.value = true;
+      else {
+        filesOver.value = false;
+        if (event.payload.type === "drop") signFiles(((event.payload as { paths?: string[] }).paths ?? []) as string[]);
+      }
+    });
+    cleanup(() => {
+      unlisten.then((un) => un());
+    });
+  });
+
   if (loading.value) {
     return (
-      <div>
-        <div class="mb-6 animate-pulse rounded-[28px] border border-surface-line bg-surface p-6">
-          <div class="mb-3 h-4 w-24 rounded bg-track" />
-          <div class="mb-2 h-4 w-full rounded bg-track" />
-          <div class="h-4 w-3/4 rounded bg-track" />
+      <div class="flex flex-col gap-5" data-testid="home-loading">
+        <div class="v-card rounded-[28px] px-10 py-12">
+          <Skeleton lines={3} class="max-w-md" />
         </div>
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} class="animate-pulse rounded-3xl border border-surface-line bg-surface p-4">
-              <div class="mb-2 h-3 w-20 rounded bg-track" />
-              <div class="h-6 w-12 rounded bg-track" />
-            </div>
-          ))}
+        <div class="grid gap-5 sm:grid-cols-2">
+          <div class="v-card rounded-3xl p-7"><Skeleton lines={2} /></div>
+          <div class="v-card rounded-3xl p-7"><Skeleton lines={2} /></div>
         </div>
       </div>
     );
@@ -620,20 +671,16 @@ export default component$(() => {
   const id = identity.value;
   if (!id) return null;
 
-  const stats = backupStats.value;
   const sigsLoaded = sigStore.loaded.value;
   const currentSigs = sigStore.signatures.value.filter((s: any) => !(s as any).superseded_by);
   const sigCount = currentSigs.length;
-  const activeSigs = currentSigs.filter((s: any) => !s.revoked).length;
-  const revokedSigs = sigCount - activeSigs;
-  const amendedSigs = sigStore.signatures.value.filter((s: any) => (s as any).superseded_by).length;
-  // Unified Recent Activity feed: the Vault's log + signatures + backups +
-  // linked apps, newest first. The Activity page shows all of it.
-  const recentActivitiesTop = buildFeed({
+  // Lately: the newest three of the Vault's log, signatures, backups and
+  // connected apps. The Activity page has all of it.
+  const lately = buildFeed({
     log: activityLog.value,
     sigs: currentSigs,
     sigsLoaded,
-    stats,
+    stats: backupStats.value,
     linkedApps: linkedApps.value,
   }).slice(0, 3);
   // What this device knows, and the card that follows from it. No timer
@@ -663,133 +710,196 @@ export default component$(() => {
   const words = card ? cardWords(card) : null;
   const emailView = { webEmail: identity.value?.web_email ?? null, joined, settingUp: settingUp.value, known: setupKnown.value };
 
-  // The public profile, read once for the top of the page (the seal, the
-  // name, the username) and for the card that holds the link.
   const web = __WEB_URL__.replace(/^https?:\/\//, "");
   const deviceHosted = id.hosting_model === "device-hosted";
   const needsVerify = deviceHosted && (id.email_verified === false || usernameNeedsVerify.value);
-  const createdMs = id.created_at > 1e12 ? id.created_at : id.created_at * 1000;
-  const since = deviceHosted
-    ? new Date(createdMs).toLocaleDateString("en-US", { month: "long", year: "numeric" })
-    : null;
-  const profileSigCount = sigStore.loaded.value
-    ? sigStore.signatures.value.filter((sg: any) => !sg.superseded_by).length
-    : 0;
-  const pencil = (
-    <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-      <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897l12.682-12.682z" />
-    </svg>
-  );
   const TEXT_INPUT = "v-focus rounded-full border border-control-line bg-field px-[18px] py-2.5 text-sm text-fg placeholder:text-fg-2";
 
+  // What the band asks for, where the username will stand: nothing once
+  // there is one (unless it is being changed), the email first while it is
+  // not confirmed, else the field.
+  const changing = usernameEditing.value && !!id.web_username;
+  const asks: "nothing" | "confirm" | "email" | "name" =
+    id.web_username && !usernameEditing.value
+      ? "nothing"
+      : needsVerify && !usernameEditing.value && (id.web_email || !joined)
+        ? id.web_email
+          ? "confirm"
+          : "email"
+        : "name";
+  const online = connectionStatus.value === "online";
+  const say = usernameSay(usernameInput.value, online ? usernameCheck.value : "offline", web, id.web_username);
+  const inSync = devicesLight.value.color === "green" ? `${devicesLight.value.label} in sync` : null;
+  const nearlyUsed = allowanceNearlyUsed(planInfo.value);
+
   return (
-    <div>
-      {/* Who you are: the identity's seal, drawn from its permanent ID, with
-          the name and the username beside it. The name and the picture edit
-          in place; the link and the permanent ID are in the card further
-          down. */}
-      <section class="v-surface-shadow mb-6 flex flex-wrap items-center gap-5 rounded-[28px] border border-surface-line bg-surface px-7 py-6" data-testid="home-hero">
-        <Picture
-          id={id.did}
-          size={96}
-          label={`The seal of ${id.display_name || (id.web_username ? `@${id.web_username}` : "this identity")}`}
-        />
-        <div class="min-w-0 flex-1">
-          {nameEditing.value ? (
-            <div class="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={nameInput.value}
-                placeholder="Your name"
-                maxLength={80}
-                autoFocus
-                class={`min-w-0 flex-1 ${TEXT_INPUT}`}
-                onInput$={(_, el) => {
-                  nameInput.value = el.value;
-                }}
-                onKeyDown$={(e) => {
-                  if ((e as KeyboardEvent).key === "Enter") saveDisplayName();
-                }}
-              />
-              <Button
-                kind="quiet"
-                disabled={nameBusy.value}
-                onClick$={() => {
-                  nameEditing.value = false;
-                  nameError.value = "";
-                }}
-              >
-                Cancel
-              </Button>
-              <GlassButton
-                disabled={nameBusy.value || nameInput.value.trim().length === 0}
-                onClick$={saveDisplayName}
-              >
-                {nameBusy.value ? "Saving…" : "Save"}
-              </GlassButton>
-            </div>
-          ) : (
-            <h1 class="m-0">
+    <div class="flex flex-col gap-5">
+      {/* Who you are: the name, the username, and your picture large on the
+          right. The profile link and the permanent ID are behind the name. */}
+      <Band id={id.did} data-testid="home-band">
+        <div class="flex items-center gap-4">
+          {id.profile_picture && <img src={id.profile_picture} alt="" width={72} height={72} class="v-band-photo" />}
+          <div class="min-w-0">
+            <h1>
               <button
                 type="button"
-                class="v-focus group flex max-w-full items-center gap-2 rounded text-left"
-                title={id.display_name ? "Edit your name" : "Add your name"}
+                class="rounded-lg text-left"
+                title="Your profile"
+                data-testid="home-name"
                 onClick$={() => {
                   nameInput.value = id.display_name || "";
                   nameError.value = "";
-                  nameEditing.value = true;
+                  profileOpen.value = true;
                 }}
               >
-                <span class={`truncate text-4xl font-extrabold leading-tight ${id.display_name ? "text-fg" : "text-fg-2"}`}>
-                  {id.display_name || "Add your name"}
-                </span>
-                <span class="shrink-0 text-fg-2 opacity-70 transition-opacity group-hover:opacity-100">{pencil}</span>
+                {id.display_name || "Add your name"}
               </button>
             </h1>
-          )}
-          {nameError.value && (
-            <p class="mt-1 text-xs text-bad">{nameError.value}</p>
-          )}
-          {id.web_username && !nameEditing.value && (
-            <p class="mt-1 truncate text-[15px] text-fg-2">@{id.web_username}</p>
-          )}
-          {since && !nameEditing.value && (
-            <p class="mt-0.5 text-sm text-fg-2">
-              On Flowsta since {since}
-              {profileSigCount > 0 ? ` · ${profileSigCount} signature${profileSigCount === 1 ? "" : "s"}` : ""}
-            </p>
-          )}
+            {id.web_username && asks === "nothing" && (
+              <p class="v-band-line">
+                <button
+                  type="button"
+                  class="v-band-link"
+                  title="Copy your username"
+                  data-testid="home-username"
+                  onClick$={async () => {
+                    try {
+                      await navigator.clipboard.writeText(`@${id.web_username}`);
+                      copiedName.value = true;
+                      setTimeout(() => (copiedName.value = false), 1800);
+                    } catch { /* no clipboard: the username is on screen */ }
+                  }}
+                >
+                  @{id.web_username}
+                </button>
+                {copiedName.value && <span class="ml-3 text-[15px]" role="status">Copied</span>}
+              </p>
+            )}
+          </div>
         </div>
-        <label class="relative h-16 w-16 shrink-0 cursor-pointer" title="Change picture">
-          <input type="file" accept="image/*" class="hidden" onChange$={handleAvatarChosen} />
-          {id.profile_picture ? (
-            <img
-              src={id.profile_picture}
-              alt="Profile"
-              width={64}
-              height={64}
-              class="h-16 w-16 rounded-full border border-control-line object-cover"
-            />
-          ) : id.display_name || id.web_username ? (
-            <div class="flex h-16 w-16 items-center justify-center rounded-full bg-accent text-2xl font-medium text-on-accent">
-              {(id.display_name || id.web_username || "U").charAt(0).toUpperCase()}
-            </div>
-          ) : (
-            <div class="flex h-16 w-16 items-center justify-center rounded-full border border-dashed border-control-line bg-inset text-fg-2">
-              <svg class="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.6}>
-                <circle cx="12" cy="8" r="4" />
-                <path stroke-linecap="round" d="M4 21c0-4 3.6-7 8-7s8 3 8 7" />
-              </svg>
-            </div>
-          )}
-          <span class="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border border-raised-line bg-raised text-fg">
-            {pencil}
-          </span>
-        </label>
-      </section>
 
-      <WaitingForYou />
-      <InvitesOnTheWay />
+        {asks === "nothing" && inSync && (
+          <p class="v-band-ok">
+            <button
+              type="button"
+              class="rounded"
+              title="Opens Settings, Devices"
+              data-testid="home-devices"
+              onClick$={async () => {
+                try { sessionStorage.setItem("settings-tab", "devices"); } catch { /* no storage */ }
+                window.dispatchEvent(new Event("open-devices-tab"));
+                await nav("/settings/");
+              }}
+            >
+              {inSync}
+            </button>
+          </p>
+        )}
+
+        {asks === "email" && (
+          <div class="v-band-ask" data-testid="home-ask-email">
+            <p>Add your email to pick a username. People use it to send you agreements and invite you to teams.</p>
+          </div>
+        )}
+
+        {asks === "confirm" && (
+          <div class="v-band-ask" data-testid="home-ask-confirm">
+            <p>Confirm your email, then pick your username. Open the link we sent to:</p>
+            <form class="v-band-field" preventdefault:submit onSubmit$={resendVerification}>
+              <input type="email" value={id.web_email ?? ""} aria-label="Your email" readOnly />
+              <button type="submit" class="v-band-go" disabled={resendBusy.value}>
+                {resendBusy.value ? "Sending" : "Send again"}
+              </button>
+            </form>
+            <p class="v-band-say" aria-live="polite">
+              {resendNote.value ? (
+                <span>{resendNote.value}</span>
+              ) : (
+                <>
+                  <span>
+                    Opened it?{" "}
+                    <button type="button" disabled={verifyChecking.value} onClick$={checkVerified}>
+                      {verifyChecking.value ? "Checking" : "Check again"}
+                    </button>
+                  </span>
+                  <span>
+                    Wrong address? <button type="button" onClick$={() => nav("/settings/")}>Change it</button>
+                  </span>
+                </>
+              )}
+            </p>
+          </div>
+        )}
+
+        {asks === "name" && (
+          <div class="v-band-ask" data-testid="home-ask-username">
+            {changing ? (
+              <div class="v-band-lose" data-testid="home-username-warning">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 4l9 15.5H3zM12 10v4.5M12 17v.5" />
+                </svg>
+                <span>
+                  <b>@{id.web_username} stops working right away</b>
+                  People need your new username to find you, and your profile address changes. Your agreements and
+                  teams stay as they are. We hold the old one for you for 90 days.
+                </span>
+              </div>
+            ) : (
+              <p>Pick your username. People use it to send you agreements and invite you to teams.</p>
+            )}
+            <form class="v-band-field" preventdefault:submit onSubmit$={() => { if (say.ok) claimUsername(); }}>
+              <span aria-hidden="true">@</span>
+              <input
+                type="text"
+                aria-label="Username"
+                aria-describedby="home-username-say"
+                autocomplete="off"
+                autoCapitalize="none"
+                spellcheck={false}
+                maxLength={USERNAME_MAX}
+                placeholder="yourname"
+                data-testid="home-username-field"
+                value={usernameInput.value}
+                disabled={!online || usernameBusy.value}
+                onInput$={(_, el) => {
+                  usernameInput.value = el.value;
+                  usernameError.value = "";
+                }}
+              />
+              {changing && (
+                <button
+                  type="button"
+                  class="v-band-cancel"
+                  disabled={usernameBusy.value}
+                  onClick$={() => {
+                    usernameEditing.value = false;
+                    usernameInput.value = "";
+                    usernameError.value = "";
+                  }}
+                >
+                  Cancel
+                </button>
+              )}
+              <button type="submit" class="v-band-go" data-testid="home-username-save" disabled={!say.ok || usernameBusy.value}>
+                {usernameBusy.value ? "Saving" : changing ? "Change" : "Save"}
+              </button>
+            </form>
+            <p class="v-band-say" id="home-username-say" aria-live="polite" data-testid="home-username-say">
+              {usernameError.value ? (
+                <b data-tone="bad">{usernameError.value}</b>
+              ) : (
+                <>
+                  {say.tone === "plain" ? <span>{say.words}</span> : <b data-tone={say.tone}>{say.words}</b>}
+                  {say.more && <span>{say.more}</span>}
+                  {say.plans && (
+                    <button type="button" onClick$={() => open(`${__WEB_URL__}/dashboard/premium/`)}>See plans</button>
+                  )}
+                </>
+              )}
+            </p>
+          </div>
+        )}
+      </Band>
 
       {/* The card stays exactly as long as the round says this device is
           being set up. It used to stay while the email was missing too,
@@ -800,7 +910,7 @@ export default component$(() => {
         <Callout
           intent="warning"
           title={sameKey.value?.told_by_other ? "One more step to keep your devices syncing" : "This device and another one are not syncing"}
-          class="mb-6"
+          class=""
           testId="same-key-callout"
         >
           {sameKey.value?.told_by_other ? (
@@ -849,7 +959,7 @@ export default component$(() => {
         <Callout
           intent="success"
           title="This device is set up to sync"
-          class="mb-6"
+          class=""
           testId="same-key-done"
           dismissible
           onDismiss$={() => { ownKeyDone.value = false; }}
@@ -862,7 +972,7 @@ export default component$(() => {
         // changes. Passed as a prop alone, the title stayed at its first
         // value while the body changed (the UI suite, 11-18: the question
         // stayed as the title after Yes).
-        <Callout key={`${card.kind}:${words.title}`} intent="info" title={words.title} class="mb-6" testId="setup-card">
+        <Callout key={`${card.kind}:${words.title}`} intent="info" title={words.title} class="" testId="setup-card">
           <div data-card={card.kind}>
             {card.kind === "ask" ? (
               <>
@@ -927,7 +1037,7 @@ export default component$(() => {
           for setup first: the other devices' profile record usually brings
           the email with it. */}
       {identity.value && identity.value.hosting_model === "device-hosted" && asksForEmail(emailView) && (
-        <Callout intent="info" title="Add the email you registered with" class="mb-6" testId="email-callout">
+        <Callout intent="info" title="Add the email you registered with" class="" testId="email-callout">
           <p class="mb-3">
             This Vault doesn't hold your email yet - Flowsta keeps only a fingerprint of it and can't send it back.
             Enter the address you registered this identity with and apps you allow can ask for it. A wrong address is
@@ -991,7 +1101,7 @@ export default component$(() => {
           writes so an app launched too early can't claim an empty slot
           the export was about to fill. */}
       {restoreChoicePending.value && (
-        <Callout intent="warning" title="Restore your app backups, or start fresh?" class="mb-6">
+        <Callout intent="warning" title="Restore your app backups, or start fresh?" class="">
           <p class="mb-3">
             If you kept a Vault export file, import it now - your private
             records, app backups and email come back before you open your
@@ -1028,7 +1138,7 @@ export default component$(() => {
       {(id?.pending_reconcile || id?.pending_registration) && (
         <Callout
           intent="info"
-          class="mb-6"
+          class=""
           title={
             id?.pending_registration
               ? "Created offline - your identity is active on the Flowsta network"
@@ -1101,305 +1211,172 @@ export default component$(() => {
         </Callout>
       )}
 
-      {/* Stats Grid */}
-      <div class="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {/* Signatures */}
-        <Link
-          href="/sign-it/"
-          class="v-surface-shadow v-focus rounded-3xl border border-surface-line bg-surface p-5 transition-colors hover:border-accent"
+      {nearlyUsed && planInfo.value && (
+        <Alert
+          tone="info"
+          title={`You have used ${planInfo.value.used} of ${planInfo.value.limit} signatures this month`}
+          data-testid="home-allowance"
         >
-          <div class="mb-3 flex items-center gap-2 text-fg-2">
-            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-              <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" />
-            </svg>
-            <span class="text-sm font-medium">Signatures</span>
+          A plan with more is on flowsta.com.
+          <div q:slot="actions" class="contents">
+            <Button onClick$={() => open(`${__WEB_URL__}/dashboard/premium/`)}>See plans</Button>
           </div>
-          <p data-testid="signatures-count" data-loaded={sigsLoaded ? "1" : "0"} class="text-3xl font-extrabold text-fg">
-            {sigsLoaded ? (
-              sigCount
-            ) : (
-              <span class="inline-block h-7 w-10 animate-pulse rounded bg-track align-middle" />
-            )}
-          </p>
-          <p class="mt-1 text-xs text-fg-2">
-            {!sigsLoaded
-              ? "Syncing - first load takes a few minutes"
-              : sigCount === 0
-                ? recentlyRestored(activityLog.value)
-                  ? "None found yet - the network is still answering after the restore"
-                  : "Sign your first file"
-                : [
-                    `${activeSigs} active`,
-                    revokedSigs > 0 ? `${revokedSigs} revoked` : null,
-                    amendedSigs > 0 ? `${amendedSigs} amendment${amendedSigs === 1 ? "" : "s"}` : null,
-                  ].filter(Boolean).join(", ")}
-          </p>
-        </Link>
+        </Alert>
+      )}
 
-        {/* Connected Apps */}
-        <Link
-          href="/identities/"
-          class="v-surface-shadow v-focus rounded-3xl border border-surface-line bg-surface p-5 transition-colors hover:border-accent"
-        >
-          <div class="mb-3 flex items-center gap-2 text-fg-2">
-            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-              <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
-            </svg>
-            <span class="text-sm font-medium">Connected Apps</span>
-          </div>
-          <p class="text-3xl font-extrabold text-fg">
-            {connectedApps.value.length}
-          </p>
-          <p class="mt-1 text-xs text-fg-2">
-            {connectedApps.value.length === 0
-              ? "No apps linked yet"
-              : connectedApps.value.map((a) => a.app_name).join(", ")}
-          </p>
-        </Link>
-
-        {/* Backups */}
-        <Link
-          href="/your-data/"
-          class="v-surface-shadow v-focus rounded-3xl border border-surface-line bg-surface p-5 transition-colors hover:border-accent"
-        >
-          <div class="mb-3 flex items-center gap-2 text-fg-2">
-            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-              <path stroke-linecap="round" stroke-linejoin="round" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
-            </svg>
-            <span class="text-sm font-medium">Backups</span>
-          </div>
-          {(() => {
-            // One line for the copies however many devices share: the list
-            // by device is on Your Data (a line per device outgrew the card).
-            const made = stats?.total_backups ?? 0;
-            const kept = keptFromDevices.value.reduce((n, k) => n + k.backups, 0);
-            const from = keptFromDevices.value.length === 1 ? keptFromDevices.value[0].name : `${keptFromDevices.value.length} other devices`;
-            const total = backupsTotal(stats ? stats.total_backups : null, keptLoaded.value ? kept : null);
-            if (total === null) {
-              return (
-                <p data-testid="backups-count" data-loaded="0" class="text-3xl font-extrabold text-fg">
-                  <span class="inline-block h-7 w-10 animate-pulse rounded bg-track align-middle" />
-                </p>
-              );
-            }
-            return (
-              <>
-                <p data-testid="backups-count" data-loaded="1" class="text-3xl font-extrabold text-fg">{total.toLocaleString()}</p>
-                <p class="mt-1 text-xs text-fg-2">
-                  {total > 0 && stats
-                    ? `${formatBytes(stats.total_size)} across ${stats.app_count} app${stats.app_count !== 1 ? "s" : ""}`
-                    : "No backups yet"}
-                </p>
-                {kept > 0 && (
-                  <p class="mt-0.5 text-xs text-fg-2" data-testid="backups-kept">
-                    {made > 0 ? `${made.toLocaleString()} made here, ` : ""}
-                    {kept.toLocaleString()} from {from}
-                  </p>
-                )}
-              </>
-            );
-          })()}
-          {stats && stats.apps.length > 0 && (
-            <p class="mt-0.5 text-xs italic text-fg-2">
-              Last backup {timeAgo(Math.max(...stats.apps.map((a) => a.last_backup_at)))}
-            </p>
-          )}
-        </Link>
-
-        {/* Plan */}
-        <button
-          type="button"
-          class="v-surface-shadow v-focus rounded-3xl border border-surface-line bg-surface p-5 text-left transition-colors hover:border-accent"
-          onClick$={() => open(`${__WEB_URL__}/dashboard/premium/`)}
-        >
-          <div class="mb-3 flex items-center gap-2 text-fg-2">
-            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-              <path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
-            </svg>
-            <span class="text-sm font-medium">Plan</span>
-          </div>
-          <p class="text-3xl font-extrabold text-fg">
-            {planInfo.value
-              ? planInfo.value.tier === "free"
-                ? "Free"
-                : planInfo.value.tier.charAt(0).toUpperCase() +
-                  planInfo.value.tier.slice(1).replace("_", " ")
-              : "-"}
-          </p>
-          <p class="mt-1 text-sm text-fg-2">
-            {planInfo.value
-              ? `${planInfo.value.used} of ${planInfo.value.limit} signs used this month`
-              : connectionStatus.value === "online"
-                ? "Checking your plan..."
-                : "Plan status unavailable offline"}
-          </p>
-          <p class="mt-0.5 text-xs text-link">
-            {planInfo.value && planInfo.value.tier !== "free"
-              ? "Manage plan →"
-              : "Upgrade →"}
-          </p>
-        </button>
+      {/* What can I do. */}
+      <div class="grid gap-5 sm:grid-cols-2">
+        <RichCard
+          color="cyan"
+          art="creations"
+          id={id.did}
+          title="Sign your creations"
+          note="Drop files here or click"
+          over={filesOver.value}
+          data-testid="home-sign"
+          onClick$={async () => {
+            const picked = await pickFiles({ multiple: true, title: "Select files to sign" });
+            if (picked) await signFiles(Array.isArray(picked) ? picked : [picked as string]);
+          }}
+        />
+        <RichCard
+          color="violet"
+          art="agreements"
+          id={id.did}
+          title="Create and sign agreements"
+          note="From a template, or your own"
+          data-testid="home-agree"
+          onClick$={async () => {
+            try { sessionStorage.setItem(NEW_AGREEMENT, "1"); } catch { /* no storage: the list opens */ }
+            await nav("/agreements/");
+          }}
+        />
       </div>
 
-      {/* Public profile: the link people open, and the permanent ID under
-          it. The picture and the name are at the top of the page. The only
-          pills are Copy link and Change. Email lives in Settings and shows
-          here only while it blocks the username. The permanent ID is one
-          quiet footer line, in full - the length of the identity key is
-          the argument for a username, never something to hide. */}
-      <Card class="mb-6">
-        {/* Your link: the hero once a username exists; before that, one
-            callout for both remaining steps (verify the email, then pick). */}
-        {id.web_username && !usernameEditing.value ? (
-          <Inset class="flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              class="v-focus group flex min-w-0 items-center gap-2 rounded text-left font-mono text-lg"
-              title="Open your page"
-              onClick$={() => open(`${__WEB_URL__}/${id.web_username}`)}
-            >
-              <span class="truncate">
-                <span class="text-fg-2">{web}/</span>
-                <span class="font-semibold text-fg group-hover:underline">{id.web_username}</span>
-              </span>
-              <svg class="h-3.5 w-3.5 shrink-0 text-fg-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
-              </svg>
-            </button>
-            <div class="flex shrink-0 gap-2">
-              <PillButton accent="sky" onClick$={copyProfileLink}>
-                {copiedLink.value ? "Copied" : "Copy link"}
-              </PillButton>
-              <PillButton
-                accent="amber"
-                onClick$={() => {
-                  usernameInput.value = id.web_username || "";
-                  usernameError.value = "";
-                  usernameEditing.value = true;
-                }}
-              >
-                {pencil}
-                Change
-              </PillButton>
-            </div>
-          </Inset>
-        ) : (
-          <>
-            {needsVerify && !usernameEditing.value && (id.web_email || !identity.value?.joined_existing) ? (
-              <Callout
-                intent="info"
-                title="Verify your email to pick a username"
-                actionLabel={resendBusy.value ? "Sending…" : "Resend email"}
-                onAction$={resendVerification}
-              >
-                {id.web_email ? (
-                  <p>We sent a link to {id.web_email}. Open it, then come back here.</p>
-                ) : (
-                  <div class="space-y-2">
-                    <p>Enter your account email and we will send the link again.</p>
-                    <input
-                      type="email"
-                      autocomplete="email"
-                      placeholder="Your account email"
-                      value={resendEmailInput.value}
-                      onInput$={(_, el) => { resendEmailInput.value = el.value; resendNote.value = ""; }}
-                      class={`w-full max-w-xs ${TEXT_INPUT}`}
-                    />
-                    <input
-                      type="email"
-                      autocomplete="off"
-                      placeholder="Repeat your email"
-                      value={resendEmailInput2.value}
-                      onInput$={(_, el) => { resendEmailInput2.value = el.value; resendNote.value = ""; }}
-                      onPaste$={(e) => e.preventDefault()}
-                      class={`w-full max-w-xs ${TEXT_INPUT}`}
-                    />
-                  </div>
-                )}
-                {resendNote.value && <p class="mt-2 text-xs text-fg-2">{resendNote.value}</p>}
-                <p class="mt-2 text-xs text-fg-2">
-                  Already clicked it?{" "}
-                  <button type="button" class="v-focus rounded font-bold text-link hover:text-link-hover" disabled={verifyChecking.value} onClick$={checkVerified}>
-                    {verifyChecking.value ? "Checking…" : "Check again"}
-                  </button>
-                  {" "}· Wrong address?{" "}
-                  <Link href="/settings/" class="font-bold text-link hover:text-link-hover">Change it in Settings</Link>
-                </p>
-              </Callout>
-            ) : (
-              // Shown while the account is still being reattached too: an
-              // identity with no username must always be able to pick one
-              // (hidden for a day on 11-18; the page then said "until you
-              // pick one" with nowhere to pick). A username the account
-              // already has arrives a moment later and the title changes.
-              <Callout intent="info" title={id.web_username ? "Change your username" : "Pick your username"}>
-                <p>Your page lives at {web}/yourname. Choose it once; change it anytime.</p>
-                <div class="mt-3 flex flex-wrap items-center gap-2">
-                  <div class="flex min-w-0 flex-1 items-center rounded-full border border-control-line bg-field pl-[18px] focus-within:border-accent">
-                    <span class="shrink-0 font-mono text-sm text-fg-2">{web}/</span>
-                    <input
-                      type="text"
-                      value={usernameInput.value}
-                      placeholder="yourname"
-                      maxLength={30}
-                      autoFocus={usernameEditing.value}
-                      class="min-w-0 flex-1 rounded-r-full bg-transparent px-2 py-2.5 font-mono text-sm text-fg placeholder:text-fg-2 focus:outline-none"
-                      onInput$={(_, el) => {
-                        usernameInput.value = el.value;
-                      }}
-                      onKeyDown$={(e) => {
-                        if ((e as KeyboardEvent).key === "Enter") claimUsername();
-                      }}
-                    />
-                  </div>
-                  {usernameEditing.value && (
-                    <Button
-                      kind="quiet"
-                      disabled={usernameBusy.value}
-                      onClick$={() => {
-                        usernameEditing.value = false;
-                        usernameError.value = "";
-                      }}
-                    >
-                      Cancel
-                    </Button>
-                  )}
-                  <GlassButton
-                    disabled={usernameBusy.value || usernameInput.value.trim().length === 0}
-                    onClick$={claimUsername}
-                  >
-                    {usernameBusy.value ? "Saving…" : "Save"}
-                  </GlassButton>
-                </div>
-                <p class="mt-2 text-xs text-fg-2">8 characters or more on the free plan. Shorter names come with Pro.</p>
-                {usernameError.value && <p class="mt-2 text-sm text-bad">{usernameError.value}</p>}
-              </Callout>
-            )}
-            {!id.web_username && (
-              <p class="text-sm leading-relaxed text-fg-2">
-                Until you pick one, your page is{" "}
-                <span class="break-all font-mono text-fg">{web}/{id.agent_pub_key}</span>
-                {" "}- your identity's key. It works, but nobody will remember it.
-              </p>
-            )}
-          </>
-        )}
-
-        {/* Permanent ID - in full, one quiet line. Copy takes the whole
-            thing; the DID document link lives on Your Data. */}
-        <div class="border-t border-line pt-3">
-          <div class="flex items-start gap-2">
-            <span class="mt-1 shrink-0 text-xs font-bold text-fg-2">Permanent ID</span>
-            <code class="mt-0.5 min-w-0 flex-1 break-all font-mono text-[11px] leading-relaxed text-fg">
-              {id.did}
-            </code>
-            <CopyButton text={id.did} label="Copy your permanent ID" />
-          </div>
-          <p class="mt-1.5 text-xs leading-relaxed text-fg-2">
-            Your username is how people find you. Your permanent ID is how your signatures and sign-ins prove they came from you. It never changes, and anyone can check it without asking Flowsta.
-          </p>
+      {/* What needs me, and what happened lately: each only when it has something in it. */}
+      {(waiting.value.length > 0 || lately.length > 0) && (
+        <div class={`grid items-start gap-5 ${waiting.value.length > 0 && lately.length > 0 ? "lg:grid-cols-[1.5fr_1fr]" : ""}`}>
+          {waiting.value.length > 0 && <WaitingList rows={waiting.value} />}
+          {lately.length > 0 && (
+            <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="home-lately">
+              <div class="mx-3.5 flex items-center justify-between gap-3">
+                <SectionLabel>Lately</SectionLabel>
+                <Link href="/activity/" class="v-focus rounded text-[14.5px] font-semibold text-link hover:text-link-hover">
+                  All activity
+                </Link>
+              </div>
+              <Rows>
+                {lately.map((item) => (
+                  <Row key={item.key}>
+                    <RowTitle class="!font-medium">
+                      {item.text}
+                      {item.strong && <span class="font-semibold">{item.strong}</span>}
+                    </RowTitle>
+                    {(item.detail || item.device) && (
+                      <RowNote>{[item.detail, item.device ? `on ${item.device}` : null].filter(Boolean).join(" · ")}</RowNote>
+                    )}
+                    <time q:slot="end" class="shrink-0 text-[14.5px] text-fg-2">{timeAgo(item.timestamp)}</time>
+                  </Row>
+                ))}
+              </Rows>
+            </Card>
+          )}
         </div>
-      </Card>
+      )}
+      <InvitesOnTheWay />
+
+      {/* Behind the name: the name itself, the picture, the profile link and
+          the permanent ID. One dialog at a time: the picture's cropper takes
+          its place while a picture is being fitted. */}
+      {profileOpen.value && !avatarImage.value && (
+        <Dialog title="Your profile" wide data-testid="home-profile">
+          <label q:slot="mark" class="relative h-16 w-16 shrink-0 cursor-pointer" title="Change picture">
+            <input type="file" accept="image/*" class="hidden" onChange$={handleAvatarChosen} />
+            {id.profile_picture ? (
+              <img src={id.profile_picture} alt="Your photo" width={64} height={64} class="h-16 w-16 rounded-full object-cover" />
+            ) : (
+              <Picture id={id.did} size={64} label="Your picture" />
+            )}
+            <span class="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full bg-inset text-fg">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2} aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897l12.682-12.682z" />
+              </svg>
+            </span>
+          </label>
+          <Field label="Your name" error={nameError.value || undefined}>
+            <div class="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={nameInput.value}
+                placeholder="Your name"
+                maxLength={80}
+                data-testid="home-name-field"
+                class={`min-w-0 flex-1 ${TEXT_INPUT}`}
+                onInput$={(_, el) => {
+                  nameInput.value = el.value;
+                }}
+                onKeyDown$={(e) => {
+                  if ((e as KeyboardEvent).key === "Enter") saveDisplayName();
+                }}
+              />
+              <Button
+                busy={nameBusy.value}
+                disabled={nameInput.value.trim().length === 0 || nameInput.value.trim() === (id.display_name || "")}
+                data-testid="home-name-save"
+                onClick$={saveDisplayName}
+              >
+                Save
+              </Button>
+            </div>
+          </Field>
+          {id.web_username && (
+            <div class="flex flex-col gap-2">
+              <SectionLabel>Your public profile</SectionLabel>
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  class="v-focus min-w-0 rounded text-left text-[16.5px] text-link hover:text-link-hover [overflow-wrap:anywhere]"
+                  title="Open your public profile"
+                  onClick$={() => open(`${__WEB_URL__}/${id.web_username}`)}
+                >
+                  {web}/{id.web_username}
+                </button>
+                <div class="flex shrink-0 gap-2">
+                  <Button kind="quiet" onClick$={copyProfileLink}>{copiedLink.value ? "Copied" : "Copy link"}</Button>
+                  <Button
+                    kind="quiet"
+                    data-testid="home-username-change"
+                    onClick$={() => {
+                      usernameInput.value = "";
+                      usernameError.value = "";
+                      usernameEditing.value = true;
+                      profileOpen.value = false;
+                    }}
+                  >
+                    Change username
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+          <div class="flex flex-col gap-2">
+            <SectionLabel>Permanent ID</SectionLabel>
+            <div class="flex items-start gap-2">
+              <code class="min-w-0 flex-1 break-all font-mono text-[12px] leading-relaxed text-fg">{id.did}</code>
+              <CopyButton text={id.did} label="Copy your permanent ID" />
+            </div>
+            <p class="text-[14.5px] leading-normal text-fg-2">
+              Your username is how people find you. Your permanent ID is how your signatures and sign-ins prove they
+              came from you. It never changes, and anyone can check it without asking Flowsta.
+            </p>
+          </div>
+          <div q:slot="actions" class="contents">
+            <Button kind="primary" data-testid="home-profile-done" onClick$={() => (profileOpen.value = false)}>
+              Done
+            </Button>
+          </div>
+        </Dialog>
+      )}
       {/* Avatar cropper - opens when a picture is picked */}
       {avatarImage.value && (
         <Dialog title="Change Profile Picture">
@@ -1434,29 +1411,6 @@ export default component$(() => {
           </div>
         </Dialog>
       )}
-
-      {/* Recent Activity - the latest three; the Activity page has everything. */}
-      <Card class="mb-6">
-        <div class="flex items-center justify-between gap-3">
-          <SectionLabel>Recent Activity</SectionLabel>
-          <Link href="/activity/" class="v-focus rounded text-sm font-bold text-link hover:text-link-hover">
-            See all activity →
-          </Link>
-        </div>
-
-        {recentActivitiesTop.length === 0 ? (
-          <p class="py-4 text-center text-sm text-fg-2">
-            No activity yet - sign in to an app, sign a file or connect an app to see it here.
-          </p>
-        ) : (
-          <div class="space-y-3">
-            {recentActivitiesTop.map((item) => (
-              <ActivityRow key={item.key} item={item} when={timeAgo(item.timestamp)} />
-            ))}
-          </div>
-        )}
-      </Card>
-
     </div>
   );
 });

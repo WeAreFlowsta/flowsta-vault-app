@@ -258,6 +258,313 @@
     inset 0 0 0 1px var(--v-surface-line),
     var(--v-surface-shadow);
 }
+/* The band at the top of an overview page: the same blue in both themes,
+   white words, the page's large picture on its right. */
+.v-band {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  min-height: 244px;
+  padding: 32px 40px;
+  border-radius: 28px;
+  color: #fff;
+  background:
+    radial-gradient(60% 130% at 80% 50%, #2f7bff 0, #1c4fd6 28%, #1c4fd600 72%),
+    radial-gradient(50% 120% at 100% 0, #7a5cff, #7a5cff00 70%),
+    radial-gradient(60% 120% at 0 100%, #0aa6c666, #0aa6c600 65%),
+    #081b3a;
+  box-shadow:
+    var(--v-band-shadow),
+    inset 0 1px 0 #ffffff47,
+    inset 0 0 0 1px #ffffff1a;
+}
+:root {
+  --v-band-shadow: 0 40px 90px -40px #2460e6a6;
+}
+:root[data-theme="light"] {
+  --v-band-shadow: 0 34px 60px -34px #1c4fd68c;
+}
+.v-band-picture {
+  position: absolute;
+  right: -110px;
+  top: 50%;
+  width: 640px;
+  height: 640px;
+  margin-top: -320px;
+  overflow: visible;
+  pointer-events: none;
+}
+.v-band-body {
+  position: relative;
+  min-width: 0;
+  max-width: 56%;
+}
+.v-band h1 {
+  margin: 0;
+  color: #fff;
+  font-size: clamp(34px, 4.4vw, 54px);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+  overflow-wrap: anywhere;
+}
+.v-band-line {
+  margin: 10px 0 0;
+  font-size: 18px;
+  color: #d5e4ff;
+}
+.v-band-link {
+  border-bottom: 1px solid #ffffff59;
+  border-radius: 2px;
+}
+.v-band-link:hover {
+  border-bottom-color: #fff;
+}
+.v-band :focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+.v-band-ok {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 22px;
+  font-size: 15px;
+  color: #c6d8f7;
+}
+.v-band-ok::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #5ff0b0;
+  box-shadow: 0 0 12px #5ff0b0;
+}
+.v-band-photo {
+  width: 72px;
+  height: 72px;
+  flex: none;
+  border-radius: 50%;
+  object-fit: cover;
+  box-shadow: 0 0 0 2px #ffffff8c;
+}
+/* What the band asks for: a username, or the email first. */
+.v-band-ask {
+  margin-top: 14px;
+  max-width: 470px;
+}
+.v-band-ask p {
+  margin: 0;
+  font-size: 16.5px;
+  line-height: 1.4;
+  color: #d5e4ff;
+}
+.v-band-field {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 56px;
+  margin: 16px 0 9px;
+  padding: 0 6px 0 20px;
+  border-radius: 99px;
+  background: #04142bd9;
+  box-shadow: inset 0 0 0 1.5px #ffffff8c;
+  font-size: 18px;
+}
+.v-band-field:focus-within {
+  box-shadow: inset 0 0 0 2px #fff;
+}
+.v-band-field input {
+  flex: 1;
+  width: 0;
+  min-height: 46px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: #fff;
+  font: inherit;
+}
+.v-band-field input[type="email"] {
+  font-size: 15.5px;
+  text-overflow: ellipsis;
+}
+.v-band-field input::placeholder {
+  color: #a9bddb;
+}
+.v-band-field input:disabled {
+  opacity: 0.6;
+}
+.v-band-go,
+.v-band-cancel {
+  flex: none;
+  min-height: 44px;
+  padding: 0 20px;
+  border-radius: 99px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.v-band-go {
+  background: linear-gradient(180deg, #fff, #dfe5ec);
+  color: #0a0d12;
+}
+.v-band-go:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.v-band-cancel {
+  padding: 0 12px;
+  color: #fff;
+}
+.v-band-ask .v-band-say {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 10px;
+  min-height: 22px;
+  font-size: 15px;
+}
+.v-band-say b {
+  font-weight: 600;
+  color: #7df5c0;
+}
+.v-band-say b[data-tone="bad"] {
+  color: #ffc2b8;
+}
+.v-band-say button {
+  font-weight: 600;
+  color: #fff;
+  border-bottom: 1px solid #ffffff8c;
+}
+.v-band-lose {
+  display: flex;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: #04142b99;
+  box-shadow: inset 0 0 0 1px #ffd9a066;
+  font-size: 15px;
+  line-height: 1.4;
+  color: #e8f0ff;
+}
+.v-band-lose svg {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  color: #ffd9a0;
+}
+.v-band-lose b {
+  display: block;
+  color: #fff;
+}
+@media (max-width: 760px) {
+  .v-band {
+    min-height: 200px;
+    padding: 26px 22px;
+  }
+  .v-band-body {
+    max-width: 100%;
+  }
+  .v-band-picture {
+    right: -300px;
+    opacity: 0.45;
+  }
+}
+/* A large card that starts something: its own color, a drawing on the right. */
+.v-rich {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 190px;
+  padding: 26px 28px;
+  border-radius: 24px;
+  color: #fff;
+  text-align: left;
+  box-shadow:
+    inset 0 1px 0 #ffffff52,
+    inset 0 0 0 1px #ffffff1f,
+    var(--v-surface-shadow);
+}
+.v-rich[data-color="cyan"] {
+  background:
+    radial-gradient(90% 130% at 100% 0, #19c8e6, #19c8e600 70%),
+    linear-gradient(150deg, #067d9c, #07445f);
+}
+.v-rich[data-color="violet"] {
+  background:
+    radial-gradient(90% 130% at 100% 0, #9a78ff, #9a78ff00 70%),
+    linear-gradient(150deg, #4a3bd1, #26216e);
+}
+.v-rich[data-over] {
+  box-shadow:
+    inset 0 0 0 3px #fff,
+    var(--v-surface-shadow);
+}
+.v-rich:focus-visible {
+  outline: 3px solid var(--v-focus);
+  outline-offset: 3px;
+}
+.v-rich-title {
+  position: relative;
+  max-width: 11em;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+.v-rich-note {
+  position: relative;
+  margin-top: 6px;
+  font-size: 15px;
+  color: #ffffffd9;
+}
+.v-rich-art {
+  position: absolute;
+  right: 14px;
+  top: 0;
+  width: 250px;
+  height: 100%;
+  overflow: visible;
+}
+/* In a card too narrow for words and drawing side by side, the drawing moves off the edge. */
+.v-rich {
+  container-type: inline-size;
+}
+@container (max-width: 430px) {
+  .v-rich-art {
+    right: -56px;
+  }
+}
+@container (max-width: 330px) {
+  .v-rich-art {
+    right: -90px;
+    opacity: 0.55;
+  }
+}
+@media (max-width: 520px) {
+  .v-rich {
+    min-height: 150px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .v-rich {
+    transition:
+      transform 0.25s,
+      filter 0.25s;
+  }
+  .v-rich:hover {
+    transform: translateY(-3px);
+    filter: brightness(1.06);
+  }
+  .v-rich-art {
+    transition: transform 0.35s;
+  }
+  .v-rich:hover .v-rich-art {
+    transform: translateX(-12px);
+  }
+}
 /* The main button, and the picked part of a track. */
 .v-btn {
   background: var(--v-btn);

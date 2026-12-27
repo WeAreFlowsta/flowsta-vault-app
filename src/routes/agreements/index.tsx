@@ -28,6 +28,7 @@ import {
   failureToShow,
   READ_AGAIN_MS,
   OPEN_AGREEMENT,
+  NEW_AGREEMENT,
   PROOF_LOOK_AGAIN_MS,
   PROOF_LOOK_FOR_MS,
 } from "~/lib/agreements";
@@ -95,6 +96,11 @@ export default component$(() => {
         key: asked,
         seen: true,
       }).catch(() => null);
+    }
+    // Home's "Create and sign agreements" starts a new one.
+    if (sessionStorage.getItem(NEW_AGREEMENT)) {
+      sessionStorage.removeItem(NEW_AGREEMENT);
+      if (!asked) making.value = true;
     }
     // "Upgrade" opens the browser. When the person comes back to the Vault
     // with an agreement open that they had no signature for, the allowance

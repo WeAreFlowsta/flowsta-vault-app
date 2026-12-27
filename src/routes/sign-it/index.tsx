@@ -789,7 +789,19 @@ export default component$(() => {
 
   return (
     <div>
-      <h1 class="mb-6 text-[28px] font-extrabold leading-tight text-fg sm:text-[36px]">Signatures</h1>
+      <h1 class="mb-1 text-[28px] font-extrabold leading-tight text-fg sm:text-[36px]">Signatures</h1>
+      {/* How many there are: Home used to say it. A replaced signature is not counted. */}
+      {(() => {
+        const n = recentSignatures.value.filter((sg: any) => !sg.superseded_by).length;
+        return (
+          <p class="mb-6 text-[15px] text-fg-2">
+            <span data-testid="signatures-count" data-loaded={signaturesLoaded.value ? "1" : "0"}>
+              {signaturesLoaded.value ? n : ""}
+            </span>
+            {signaturesLoaded.value ? (n === 1 ? " signature" : " signatures") : "Looking for your signatures"}
+          </p>
+        );
+      })()}
 
       {/* ── Sign a File section ────────────────────────────────── */}
       <div class="mb-6 v-surface-shadow rounded-3xl border border-surface-line bg-surface p-6">

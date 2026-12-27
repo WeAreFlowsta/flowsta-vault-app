@@ -11,12 +11,16 @@ const goto = async (href: string) => {
   await link.click();
   await browser.waitUntil(async () => (await browser.execute(() => location.pathname)) === href, { timeout: 30_000 });
 };
+/** The count stands on the Signatures page; the caller is left on Home, where it used to be read. */
 const signatureCount = async () => {
+  await goto("/sign-it/");
   const count = await byId("signatures-count");
   await count.waitForDisplayed({ timeout: 60_000 });
   await timed("signature count settled", () =>
     waitAwake(async () => (await count.getAttribute("data-loaded")) === "1", { timeout: COLD_START_MS, interval: 3_000, timeoutMsg: "the signature count never finished loading" }));
-  return (await count.getText()).trim();
+  const said = (await count.getText()).trim();
+  await goto("/");
+  return said;
 };
 const signatureRows = async () => (await $$('[data-testid="signature-row"]')).length;
 /** From the lock screen: choose an identity by its name and unlock it. */

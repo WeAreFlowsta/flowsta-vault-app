@@ -52,6 +52,7 @@ import {
   autoLockContext,
   signaturesContext,
   pendingSignPathsContext,
+  devicesLightContext,
 } from "~/lib/context";
 import {
   dropCarriedOriginals,
@@ -358,6 +359,7 @@ export default component$(() => {
   // What the devices light says (written by the menu's light, read by the
   // one status line), and whether the More sheet of a narrow window is open.
   const devicesLight = useSignal<DevicesLight>(DEVICES_UNREAD);
+  useContextProvider(devicesLightContext, devicesLight);
   const moreOpen = useSignal(false);
   // Lock, from the menu and from the identity menu. The signatures cache is
   // intentionally NOT cleared here: signature metadata is public by design

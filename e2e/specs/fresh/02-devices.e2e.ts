@@ -83,11 +83,11 @@ describe("a second device", () => {
     await approve.waitForDisplayed({ timeout: 30_000, reverse: true, timeoutMsg: "the sign dialog stayed on screen after it was answered" });
     const there = await signOn(PORT_B, hashThere);
     expect(there.stage).toBe("done");
-    await goto("/");
+    await goto("/sign-it/");
     const count = await byId("signatures-count");
     await waitAwake(async () => (await count.getAttribute("data-loaded")) === "1" && (await count.getText()).trim() === "2", {
       timeout: 420_000, interval: 5_000,
-      timeoutMsg: `the Overview never showed 2 signatures; it shows "${await count.getText()}"`,
+      timeoutMsg: `the Signatures page never showed 2 signatures; it shows "${await count.getText()}"`,
     });
     await shot("d-overview-two-signatures");
     await note("overview with signatures");

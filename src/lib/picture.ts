@@ -235,3 +235,18 @@ export function deviceDots(devices: number): number[] {
   const places = [50, 230, 140, 320, 95, 275];
   return places.slice(0, n);
 }
+
+/**
+ * The outer ring once more, at another distance from the center and in two
+ * given colors: the faint rings around the large picture in a page's band.
+ * `between` turns it half a step, so two rings do not line up.
+ */
+export function echoRing(id: string, radius: number, size: number, colors: [string, string], between = false): string {
+  const ring = pictureOf(id).outer;
+  const step = 360 / ring.count;
+  let out = "";
+  for (let i = 0; i < ring.count; i++) {
+    out += mark(ring.shape, 60 - radius, size, colors[i % 2], ring.turn + step * i + (between ? step / 2 : 0));
+  }
+  return out;
+}
