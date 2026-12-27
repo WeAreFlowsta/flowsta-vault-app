@@ -5,6 +5,7 @@
  */
 import { component$, useSignal, type QRL } from "@builder.io/qwik";
 import { Button } from "~/components/ui/Button";
+import { Dialog } from "~/components/ui/Dialog";
 import { Row, RowNote, RowTitle } from "~/components/ui/Row";
 import { Field } from "~/components/ui/Field";
 import { StateMark } from "~/components/ui/StateMark";
@@ -29,40 +30,46 @@ export const AskPause = component$<{
   const open = useSignal(false);
   const why = useSignal("");
   if (!show || !onAsk$) return null;
-  return open.value ? (
-    <div class="flex w-full flex-wrap items-end justify-end gap-2.5">
-      <div class="min-w-0 flex-1">
-        <Field
-          label="Why, in a line (you can leave this empty)"
-          value={why.value}
-          onInput$={(v) => {
-            why.value = v.slice(0, MAX_WHY);
-          }}
-          data-testid="team-ask-why"
-        />
-      </div>
+  return (
+    <>
       <Button
-        kind="primary"
-        disabled={busy !== null}
-        data-testid="team-ask-send"
-        onClick$={async () => {
-          await onAsk$(why.value);
-          open.value = false;
+        kind="secondary"
+        data-testid="team-ask-pause"
+        onClick$={() => {
+          open.value = true;
         }}
       >
-        {busy === `ask:${id}` ? "Asking…" : "Ask"}
+        Ask them to pause
       </Button>
-    </div>
-  ) : (
-    <Button
-      kind="secondary"
-      data-testid="team-ask-pause"
-      onClick$={() => {
-        open.value = true;
-      }}
-    >
-      Ask them to pause
-    </Button>
+      {open.value && (
+        <Dialog title="Ask them to pause?" data-testid="team-ask-dialog">
+          <span class="text-[15.5px] text-fg-2">Those who can pause it see your ask.</span>
+          <Field
+            label="Why, in a line (optional)"
+            value={why.value}
+            onInput$={(v) => {
+              why.value = v.slice(0, MAX_WHY);
+            }}
+            data-testid="team-ask-why"
+          />
+          <Button q:slot="actions" disabled={busy !== null} data-testid="team-ask-cancel" onClick$={() => (open.value = false)}>
+            Cancel
+          </Button>
+          <Button
+            q:slot="actions"
+            kind="primary"
+            disabled={busy !== null}
+            data-testid="team-ask-send"
+            onClick$={async () => {
+              await onAsk$(why.value);
+              open.value = false;
+            }}
+          >
+            {busy === `ask:${id}` ? "Asking…" : "Ask"}
+          </Button>
+        </Dialog>
+      )}
+    </>
   );
 });
 

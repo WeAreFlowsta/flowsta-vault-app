@@ -33,7 +33,7 @@ import {
   TeamJoin,
 } from "~/components/teams/Joining";
 import { TeamSecrets } from "~/components/teams/Secrets";
-import { AskPause, PauseButton, ToolRow } from "~/components/teams/ToolRow";
+import { AskPause, ToolRow } from "~/components/teams/ToolRow";
 import {
   failureToShow,
   READ_AGAIN_MS,
@@ -1643,17 +1643,22 @@ const AiRow = component$<{
         <RowNote>
           An AI{answers ? `, answering to ${answers}` : ""} · {listed(ai.roles)}
           {line ? ` · ${line}` : ""}
+          {until && (
+            <>
+              {" · "}
+              <span data-testid="team-ai-until">{until}</span>
+            </>
+          )}
         </RowNote>
-        {until && (
-          <RowNote>
-            <span data-testid="team-ai-until">{until}</span>
-          </RowNote>
-        )}
         <div q:slot="end" class="flex items-center gap-2.5">
           {ai.paused_by && <StateMark mark="off">Paused</StateMark>}
-          <PauseButton id={ai.did} paused={ai.paused_by !== null} may={ai.i_can_pause} busy={busy} onPause$={onPause$} />
-          {((ai.i_can_renew && ai.until !== null) || canRemove) && (
+          {(ai.i_can_pause || (ai.i_can_renew && ai.until !== null) || canRemove) && (
             <MoreMenu dots data-testid="team-ai-more">
+              {ai.i_can_pause && (
+                <MenuItem disabled={busy !== null} data-testid={ai.paused_by !== null ? "team-resume" : "team-pause"} onClick$={() => onPause$(ai.paused_by !== null)}>
+                  {ai.paused_by !== null ? "Resume" : "Pause"}
+                </MenuItem>
+              )}
               {ai.i_can_renew && ai.until !== null && (
                 <MenuItem disabled={busy !== null} data-testid="team-ai-renew" onClick$={() => onRenew$()}>
                   Renew for 90 days
