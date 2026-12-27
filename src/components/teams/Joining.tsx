@@ -12,6 +12,7 @@ import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { Field } from "~/components/ui/Field";
 import { Picture } from "~/components/ui/Picture";
+import { Row, RowNote, Rows } from "~/components/ui/Row";
 import { type Person } from "~/lib/agreements";
 import { nameOfFound } from "~/lib/people";
 import {
@@ -40,30 +41,9 @@ const Asker = component$<{ did: string }>(({ did }) => {
   });
   const name = (found.value && nameOfFound(found.value)) || "Someone";
   return (
-    <div class="flex min-w-0 items-center gap-3">
-      {found.value?.profile_picture ? (
-        <img
-          src={found.value.profile_picture}
-          alt=""
-          width={36}
-          height={36}
-          class="h-9 w-9 shrink-0 rounded-full object-cover"
-        />
-      ) : (
-        <span
-          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-field text-sm font-bold text-fg-2"
-          aria-hidden="true"
-        >
-          {name.replace(/^@/, "").slice(0, 1).toUpperCase()}
-        </span>
-      )}
-      <span
-        class="truncate text-[15px] font-bold text-fg"
-        data-testid="team-join-asker"
-      >
-        {name}
-      </span>
-    </div>
+    <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]" data-testid="team-join-asker">
+      {name}
+    </span>
   );
 });
 
@@ -72,14 +52,21 @@ export const TeamJoin = component$<{
   team: string;
   /** Changes whenever the team is read again. */
   seen: number;
+  /** Who asks stands on People; the link stands on the page for inviting. */
+  part: "asks" | "link";
   onChanged$: QRL<() => void>;
-}>(({ team, seen, onChanged$ }) => {
+}>(({ team, seen, part, onChanged$ }) => {
   const joining = useSignal<TeamJoining | null>(null);
   const busy = useSignal<string | null>(null);
   const failed = useSignal<string | null>(null);
   const more = useSignal(false);
 
   const read = $(async () => {
+    // A development build can show an example team: /style/team/
+    if (import.meta.env.DEV && location.pathname.startsWith("/style/")) {
+      joining.value = (await import("~/lib/team-sample")).SAMPLE_JOINING;
+      return;
+    }
     joining.value = await invoke<TeamJoining>("team_joining", { team }).catch(
       () => joining.value,
     );
@@ -106,154 +93,136 @@ export const TeamJoin = component$<{
   const state = joining.value;
   if (!state?.may) return null;
   const link = state.link;
-  return (
-    <>
-      {state.asks.length > 0 && (
-        <Card data-testid="team-join-asks">
-          <SectionLabel>Asking to join</SectionLabel>
-          <div class="flex flex-col gap-2.5">
-            {state.asks.map((ask) => {
-              const by = ask.by;
-              return (
-                <Inset key={by}>
-                  <div class="flex flex-wrap items-center justify-between gap-4">
-                    <Asker did={by} />
-                    <div class="flex gap-2.5">
-                      <Button
-                        kind="secondary"
-                        disabled={busy.value !== null}
-                        data-testid="team-join-decline"
-                        onClick$={() =>
-                          act(
-                            `no:${by}`,
-                            $(() =>
-                              invoke("team_join_decline", { team, asker: by }),
-                            ),
-                          )
-                        }
-                      >
-                        Decline
-                      </Button>
-                      <Button
-                        kind="primary"
-                        disabled={busy.value !== null}
-                        data-testid="team-join-let-in"
-                        onClick$={() =>
-                          act(
-                            `in:${by}`,
-                            $(() =>
-                              invoke("team_join_let_in", { team, asker: by }),
-                            ),
-                          )
-                        }
-                      >
-                        {busy.value === `in:${by}` ? "One moment…" : "Let in"}
-                      </Button>
-                    </div>
-                  </div>
-                </Inset>
-              );
-            })}
-          </div>
-        </Card>
-      )}
-      <Card data-testid="team-join-link">
-        <div class="flex flex-wrap items-center justify-between gap-4">
-          <SectionLabel>Link to join</SectionLabel>
-          {!link && (
-            <Button
-              kind="secondary"
-              disabled={busy.value !== null}
-              data-testid="team-link-make"
-              onClick$={() =>
-                act(
-                  "make",
-                  $(() => invoke("team_link_make", { team })),
-                )
-              }
-            >
-              {busy.value === "make" ? "One moment…" : "Make a link"}
-            </Button>
-          )}
-        </div>
+  if (part === "asks")
+    return state.asks.length > 0 ? (
+      <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="team-join-asks">
+        <SectionLabel class="mx-3.5">Asking to join</SectionLabel>
         {failed.value && (
-          <Alert tone="warn" title="Not done" data-testid="team-join-failed">
+          <Alert tone="warn" title="Not yet" data-testid="team-join-failed">
             {failed.value}
           </Alert>
         )}
-        {!link && (
-          <span class="text-sm text-fg-2">
-            Anyone with the link can ask to join. You choose who is let in.
-          </span>
-        )}
-        {link && (
-          <div class="flex flex-col gap-3">
-            <Inset>
-              <div class="flex flex-wrap items-center justify-between gap-4">
-                <div class="flex min-w-0 flex-col gap-0.5">
-                  <span
-                    class="font-mono text-[17px] font-bold tracking-wide text-fg"
-                    data-testid="team-link-code"
+        <Rows>
+          {state.asks.map((ask) => {
+            const by = ask.by;
+            return (
+              <Row key={by} class="max-[640px]:flex-wrap">
+                <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center">
+                  <Picture id={by} size={44} label="" />
+                </span>
+                <Asker did={by} />
+                <RowNote>Used your link</RowNote>
+                <div q:slot="end" class="flex gap-2.5">
+                  <Button
+                    disabled={busy.value !== null}
+                    data-testid="team-join-decline"
+                    onClick$={() =>
+                      act(
+                        `no:${by}`,
+                        $(() => invoke("team_join_decline", { team, asker: by })),
+                      )
+                    }
                   >
-                    {link.code}
-                  </span>
-                  <span class="text-[13px] text-fg-2">
-                    {linkEndsLine(link.ends)}
-                  </span>
+                    Decline
+                  </Button>
+                  <Button
+                    kind="primary"
+                    disabled={busy.value !== null}
+                    data-testid="team-join-let-in"
+                    onClick$={() =>
+                      act(
+                        `in:${by}`,
+                        $(() => invoke("team_join_let_in", { team, asker: by })),
+                      )
+                    }
+                  >
+                    {busy.value === `in:${by}` ? "One moment…" : "Let in"}
+                  </Button>
                 </div>
-                <div class="flex gap-2">
-                  <CopyButton text={link.url} label="Copy link" />
-                  <CopyButton text={link.code} label="Copy code" />
-                </div>
-              </div>
-            </Inset>
-            <span class="text-sm text-fg-2">
-              Anyone with the link or the code can ask to join. You choose who
-              is let in.
-            </span>
-            <div>
-              <button
-                type="button"
-                class="v-focus rounded text-[13px] font-bold text-fg-2 underline-offset-2 hover:underline"
-                aria-expanded={more.value}
-                data-testid="team-link-more"
-                onClick$={() => (more.value = !more.value)}
-              >
-                More
-              </button>
-            </div>
-            {more.value && (
-              <div class="flex flex-wrap gap-2.5">
-                <Button
-                  disabled={busy.value !== null}
-                  data-testid="team-link-end"
-                  onClick$={() =>
-                    act(
-                      "end",
-                      $(() => invoke("team_link_end", { team })),
-                    )
-                  }
-                >
-                  End this link
-                </Button>
-                <Button
-                  disabled={busy.value !== null}
-                  data-testid="team-link-new"
-                  onClick$={() =>
-                    act(
-                      "make",
-                      $(() => invoke("team_link_make", { team })),
-                    )
-                  }
-                >
-                  Make a new link
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
+              </Row>
+            );
+          })}
+        </Rows>
       </Card>
-    </>
+    ) : null;
+  return (
+    <section class="v-card flex flex-col gap-3 rounded-3xl px-7 pb-[26px] pt-6 max-sm:px-[18px] max-sm:py-5" data-testid="team-join-link">
+      <h2 class="m-0 text-[17px] font-semibold text-fg">Or share a link</h2>
+      <span class="text-fg-2">Anyone with it can ask to join. You choose who is let in.</span>
+      {failed.value && (
+        <Alert tone="warn" title="Not yet" data-testid="team-join-failed">
+          {failed.value}
+        </Alert>
+      )}
+      {!link && (
+        <div>
+          <Button
+            disabled={busy.value !== null}
+            data-testid="team-link-make"
+            onClick$={() =>
+              act(
+                "make",
+                $(() => invoke("team_link_make", { team })),
+              )
+            }
+          >
+            {busy.value === "make" ? "One moment…" : "Make a link"}
+          </Button>
+        </div>
+      )}
+      {link && (
+        <div class="flex flex-col gap-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <code class="min-w-0 flex-[1_1_240px] rounded-2xl bg-inset px-4 py-3 font-mono text-[17px] font-semibold tracking-wide text-fg" data-testid="team-link-code">
+              {link.code}
+            </code>
+            <CopyButton text={link.url} label="Copy the link" />
+            <CopyButton text={link.code} label="Copy the code" />
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <span class="text-[15px] text-fg-2">{linkEndsLine(link.ends)}</span>
+            <button
+              type="button"
+              class="v-focus rounded text-[15px] font-semibold text-link underline-offset-2 hover:underline"
+              aria-expanded={more.value}
+              data-testid="team-link-more"
+              onClick$={() => (more.value = !more.value)}
+            >
+              More
+            </button>
+          </div>
+          {more.value && (
+            <div class="flex flex-wrap gap-2.5">
+              <Button
+                kind="danger"
+                disabled={busy.value !== null}
+                data-testid="team-link-end"
+                onClick$={() =>
+                  act(
+                    "end",
+                    $(() => invoke("team_link_end", { team })),
+                  )
+                }
+              >
+                End this link
+              </Button>
+              <Button
+                disabled={busy.value !== null}
+                data-testid="team-link-new"
+                onClick$={() =>
+                  act(
+                    "make",
+                    $(() => invoke("team_link_make", { team })),
+                  )
+                }
+              >
+                Make a new link
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
   );
 });
 

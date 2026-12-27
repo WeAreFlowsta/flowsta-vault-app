@@ -62,6 +62,8 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
   });
 
   it("the club has a link to make: a code in four groups, and a way to end it", async () => {
+    // The link is on the page for inviting people.
+    await click("team-invite-open", 300_000);
     await click("team-link-make", 300_000);
     const code = await byId("team-link-code");
     await code.waitForDisplayed({ timeout: 300_000, timeoutMsg: "no code was shown after Make a link" });
@@ -72,6 +74,8 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
     await click("team-link-more");
     await (await byId("team-link-end")).waitForDisplayed({ timeout: 15_000, timeoutMsg: "More shows no way to end the link" });
     expect(await (await byId("team-link-new")).isDisplayed()).toBe(true);
+    await click("team-invite-back");
+    await (await byId("team-page")).waitForDisplayed({ timeout: 30_000, timeoutMsg: "the way back from inviting did not open the team" });
   });
 
   it("another look: asked with one press, shown with the name and the count, answered by the committee", async () => {

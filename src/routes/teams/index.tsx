@@ -564,7 +564,11 @@ export default component$(() => {
             };
             await load();
           }}
-        />
+        >
+          {team.in_team && !team.ended && team.i_may.includes("add_member") && (
+            <TeamJoin team={teamId} seen={reads.value} part="link" onChanged$={load} />
+          )}
+        </InviteToTeam>
       );
     return (
       <div class="flex flex-col gap-5" data-testid="team-page">
@@ -795,7 +799,7 @@ export default component$(() => {
           team.in_team &&
           !team.ended &&
           team.i_may.includes("add_member") && (
-            <TeamJoin team={teamId} seen={reads.value} onChanged$={load} />
+            <TeamJoin team={teamId} seen={reads.value} part="asks" onChanged$={load} />
           )}
 
         <div class={at === "team" ? "contents" : "hidden"}>

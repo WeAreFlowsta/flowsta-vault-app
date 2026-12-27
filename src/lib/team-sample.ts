@@ -4,7 +4,7 @@
  * dynamic import under `import.meta.env.DEV`, so no release carries it).
  */
 import type { KnownPerson } from "./agreements";
-import type { Change, JoinLook, Past, Team } from "./teams";
+import type { Change, JoinLook, Past, Team, TeamJoining } from "./teams";
 
 const did = (name: string) => `did:flowsta:${name}`;
 export const SAMPLE_ME = did("sam-rivera-01");
@@ -138,3 +138,10 @@ export const SAMPLE_LOOK: JoinLook = {
   ends: Date.UTC(2027, 2, 27),
   state: "open",
 };
+
+/** Who asks to join the example team, and its link. */
+export const SAMPLE_JOINING = {
+  may: true,
+  link: { code: "ABCDE-FGHJK-LMNPQ-RSTUV", url: "https://flowsta.com/join/ABCDE-FGHJK-LMNPQ-RSTUV", ends: Date.UTC(2027, 2, 27) },
+  asks: [{ by: did("lee-novak"), at: NOW }],
+} as unknown as TeamJoining;
