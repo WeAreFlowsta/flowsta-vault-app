@@ -78,6 +78,8 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
   });
 
   it("another look: asked with one press, shown with the name and the count, answered by the committee", async () => {
+    // Another look sits under the rules, on How it works.
+    await part("How it works");
     const card = await byId("team-look");
     await card.waitForDisplayed({ timeout: 120_000, timeoutMsg: "the club's page has no Another look" });
     expect(await text("team-look-line")).toContain("0 of 1 ask for another look at the agreement.");
@@ -132,9 +134,8 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
   it("Keep it: the day goes and the rule stays as changed", async () => {
     const soon = Date.parse(`${until}T00:00:00Z`) + DAY - Date.now() <= 14 * DAY;
     if (soon) {
-      // Within 14 days: Team shows it under Coming up, to those who can change the agreement.
-      await part("People");
-      await (await byId("team-life-soon")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "a rule whose day comes within 14 days is not on Team" });
+      // Within 14 days: How it works shows it under Coming up, to those who can change the agreement.
+      await (await byId("team-life-soon")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "a rule whose day comes within 14 days is not under Coming up" });
       expect(await text("team-life-end")).toContain(`Until the end of ${inWords(until)}, UTC`);
       await shot("club-coming-up");
       await note("coming up");
