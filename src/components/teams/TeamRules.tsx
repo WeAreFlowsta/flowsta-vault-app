@@ -237,8 +237,8 @@ export const TeamRules = component$<{
       >
         <div class="flex items-center justify-between gap-3">
           {fact ? (
-            <span class="flex min-w-0 flex-col gap-0.5">
-              <span class="text-[14.5px] text-fg-2">{fact.label}</span>
+            <span class="flex min-w-0 flex-1 flex-col gap-0.5 min-[900px]:flex-row min-[900px]:items-baseline min-[900px]:gap-4">
+              <span class="text-[14.5px] text-fg-2 min-[900px]:w-[230px] min-[900px]:shrink-0 min-[900px]:text-[15.5px]">{fact.label}</span>
               <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{fact.short}</span>
             </span>
           ) : (
