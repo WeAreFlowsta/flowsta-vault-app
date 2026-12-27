@@ -8,18 +8,16 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
-import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Card, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { Field } from "~/components/ui/Field";
 import { Picture } from "~/components/ui/Picture";
-import { Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
+import { Row, RowNote, Rows } from "~/components/ui/Row";
 import { type Person } from "~/lib/agreements";
 import { nameOfFound } from "~/lib/people";
 import {
-  askedLine,
   linkEndsLine,
   listed,
-  type AskedToJoin,
   type JoinLook,
   type TeamJoining,
 } from "~/lib/teams";
@@ -388,53 +386,5 @@ export const JoinTeam = component$<{
         </div>
       </div>
     </div>
-  );
-});
-
-/** On the Teams list: teams this person asked to join, and any that said no. */
-export const AskedToJoinList = component$<{
-  asked: AskedToJoin[];
-  onChanged$: QRL<() => void>;
-}>(({ asked, onChanged$ }) => {
-  if (asked.length === 0) return null;
-  return (
-    <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="teams-asked">
-      <SectionLabel class="mx-3.5">Joining</SectionLabel>
-      <Rows>
-        {asked.map((one) => {
-          const team = one.team;
-          return (
-            <Row key={team} wrap>
-              <Picture q:slot="lead" id={team} size={44} label="" />
-              {one.state === "declined" ? (
-                <RowTitle>
-                  <span data-testid="teams-asked-line">{askedLine(one)}</span>
-                </RowTitle>
-              ) : (
-                <>
-                  <RowTitle>{one.title || "A team"}</RowTitle>
-                  <RowNote>
-                    <span data-testid="teams-asked-line">{askedLine(one)}</span>
-                  </RowNote>
-                </>
-              )}
-              {one.state === "declined" && (
-                <div q:slot="end">
-                  <Button
-                    data-testid="teams-asked-dismiss"
-                    onClick$={async () => {
-                      await invoke("team_join_asked_dismiss", { team }).catch(() => {});
-                      await onChanged$();
-                    }}
-                  >
-                    OK
-                  </Button>
-                </div>
-              )}
-            </Row>
-          );
-        })}
-      </Rows>
-    </Card>
   );
 });

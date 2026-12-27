@@ -29,7 +29,6 @@ import { TeamRules } from "~/components/teams/TeamRules";
 import { Signals } from "~/components/teams/Signals";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
 import {
-  AskedToJoinList,
   JoinTeam,
   TeamJoin,
 } from "~/components/teams/Joining";
@@ -48,8 +47,7 @@ import {
   replacingLines,
   TIME_WAIT,
   pauseAskTitle,
-  pastLine,
-  pastWord,
+  pastSentence,
   roleChoices,
   listed,
   signedLine,
@@ -1319,8 +1317,8 @@ export default component$(() => {
                     })}
                   </time>
                   <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{pastWord(past.act)}</span>
-                    <span class="text-[14.5px] text-fg-2 [overflow-wrap:anywhere]">{pastLine(past, me, known.value)}</span>
+                    <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{pastSentence(past, me, known.value)[0]}</span>
+                    <span class="text-[14.5px] text-fg-2 [overflow-wrap:anywhere] empty:hidden">{pastSentence(past, me, known.value)[1]}</span>
                     {past.note && <span class="text-[14.5px] text-fg-2">{past.note}</span>}
                     {past.changed && (
                       <details data-testid="team-history-changed">
@@ -1585,7 +1583,6 @@ export default component$(() => {
         me={me.value}
         busy={busy.value}
         loading={loading.value}
-        quiet={asked.value.length > 0}
         onOpen$={(id) => (
           (open.value = id),
           (tab.value = "team"),
@@ -1593,9 +1590,12 @@ export default component$(() => {
         )}
         onInvite$={(proposal) => ((answering.value = proposal), (said.value = null))}
         onNew$={() => ((making.value = true), (said.value = null))}
-      >
-        <AskedToJoinList asked={asked.value} onChanged$={load} />
-      </TeamList>
+        asked={asked.value}
+        onAskedOk$={async (team) => {
+          await invoke("team_join_asked_dismiss", { team }).catch(() => {});
+          await load();
+        }}
+      />
     </div>
   );
 });

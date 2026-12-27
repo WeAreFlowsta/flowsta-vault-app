@@ -51,6 +51,7 @@ import {
   keptSentences,
   untilText,
   pastLine,
+  pastSentence,
   roleChoices,
   inviteLater,
   withWho,
@@ -197,6 +198,10 @@ test("the history says who each change was about, who made it and who else signe
   assert.equal(pastLine(past({ act: "give_role", roles: ["owner"], signed_by: [ME] }), ME, known), "@sam, owner · By You");
   assert.equal(pastLine(past({ act: "pause_tool", about: null, roles: [], tool: "app:your-own-ai:gcloud", by: SAM, signed_by: [SAM] }), ME, known), "gcloud · By @sam");
   assert.equal(pastWord("something_new"), "A change to the team");
+  assert.deepEqual(pastSentence(past({}), ME, known), ["@sam joined", "Invited by You"]);
+  assert.deepEqual(pastSentence(past({ act: "leave", by: ME, about: null, roles: [], signed_by: [ME] }), ME, known), ["You left", ""]);
+  assert.deepEqual(pastSentence(past({ act: "give_role", roles: ["owner"], signed_by: [ME] }), ME, known), ["@sam got the role owner", "By You"]);
+  assert.deepEqual(pastSentence(past({ act: "pause_tool", about: null, roles: [], tool: "app:your-own-ai:gcloud", by: SAM, signed_by: [SAM] }), ME, known), ["Tool paused", "gcloud · By @sam"]);
 });
 
 test("roles are offered only to one who may give them, and never a member's last role to take", () => {

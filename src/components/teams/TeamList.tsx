@@ -5,7 +5,7 @@
  * what it calls itself and how many people. The default slot stands
  * between what waits and the teams.
  */
-import { $, component$, Slot, type QRL } from "@builder.io/qwik";
+import { $, component$, type QRL } from "@builder.io/qwik";
 import { ToolRow } from "~/components/teams/ToolRow";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
@@ -26,6 +26,8 @@ import {
   teamLine,
   waitingForMe,
   whoText,
+  askedLine,
+  type AskedToJoin,
   type Starting,
   type Team,
   type TeamInvite,
@@ -36,6 +38,10 @@ export const TeamList = component$<{
   waitingInvites: TeamInvite[];
   joining: TeamInvite[];
   starting: Starting[];
+  /** Teams this person asked to join with a code, and those that did not let them in. */
+  asked?: AskedToJoin[];
+  /** "OK" on a team that did not let them in. */
+  onAskedOk$?: QRL<(team: string) => void>;
   known: KnownPerson[];
   me: string;
   /** What is being done right now, so the buttons wait. */
@@ -47,7 +53,7 @@ export const TeamList = component$<{
   /** An invite is opened: its own page, where it is answered. */
   onInvite$: QRL<(proposal: string) => void>;
   onNew$: QRL<() => void>;
-}>(({ teams, waitingInvites, joining, starting, known, me, busy, loading, quiet = false, onOpen$, onInvite$, onNew$ }) => {
+}>(({ teams, waitingInvites, joining, starting, asked = [], onAskedOk$, known, me, busy, loading, quiet = false, onOpen$, onInvite$, onNew$ }) => {
   // The list: what waits on top, then the teams this person is in, then the past ones.
   const people = (n: number) => (n === 1 ? "1 person" : `${n} people`);
   const capital = (word: string) => (word ? word[0].toUpperCase() + word.slice(1) : "");
@@ -113,13 +119,11 @@ export const TeamList = component$<{
         </Card>
       )}
 
-      <Slot />
-
       {loading ? (
         <Card class="!p-3">
           <Skeleton lines={3} />
         </Card>
-      ) : mine.length + joining.length + starting.length > 0 ? (
+      ) : mine.length + joining.length + starting.length + asked.length > 0 ? (
         <Card class={somethingWaits ? SECTION : "!p-3"} data-testid="teams-all">
           {somethingWaits && <SectionLabel class="mx-3.5">Your teams</SectionLabel>}
           <Rows>
@@ -133,6 +137,29 @@ export const TeamList = component$<{
                 </StateMark>
               </Row>
             ))}
+            {asked.map((one) => {
+              const team = one.team;
+              return (
+                <Row key={`asked:${team}`} wrap data-testid="teams-asked">
+                  {lead(team, one.state === "declined")}
+                  <RowTitle>{one.title || "A team"}</RowTitle>
+                  <RowNote>
+                    <span data-testid="teams-asked-line">{askedLine(one)}</span>
+                  </RowNote>
+                  {one.state === "declined" ? (
+                    <div q:slot="end">
+                      <Button data-testid="teams-asked-dismiss" onClick$={() => onAskedOk$?.(team)}>
+                        OK
+                      </Button>
+                    </div>
+                  ) : (
+                    <StateMark q:slot="end" mark="wait">
+                      Asked to join
+                    </StateMark>
+                  )}
+                </Row>
+              );
+            })}
             {starting.map((s) => (
               <Row key={s.key} data-testid="teams-starting">
                 <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">

@@ -6,7 +6,6 @@ import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
 import { Invited } from "~/components/teams/Invited";
 import { JoinTeam } from "~/components/teams/Joining";
 import { NewTeam, type Template } from "~/components/teams/NewTeam";
-import { AskedToJoinList } from "~/components/teams/Joining";
 import { TeamList } from "~/components/teams/TeamList";
 import { Button } from "~/components/ui/Button";
 import type { KnownPerson } from "~/lib/agreements";
@@ -130,17 +129,11 @@ export default component$(() => {
           onOpen$={nothing}
           onInvite$={nothing}
           onNew$={nothing}
-        >
-          {!none && !calm && (
-            <AskedToJoinList
-              asked={[
-                { team: "did:flowsta:river-club", title: "River Club", state: "asked", at: 0 },
-                { team: "did:flowsta:print-shop", title: "Print Shop", state: "declined", at: 0 },
-              ]}
-              onChanged$={nothing}
-            />
-          )}
-        </TeamList>
+          asked={none || calm ? [] : [
+            { team: "did:flowsta:river-club", title: "River Club", state: "asked", at: 0 },
+            { team: "did:flowsta:print-shop", title: "Print Shop", state: "declined", at: 0 },
+          ]}
+        />
       </div>
     </div>
   );

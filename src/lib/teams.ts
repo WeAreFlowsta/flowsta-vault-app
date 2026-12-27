@@ -669,6 +669,27 @@ export function pastLine(past: Past, me: string, known: KnownPerson[]): string {
   return parts.join(" · ");
 }
 
+/**
+ * A past change as a sentence and the line under it: "@sam joined" over
+ * "Invited by You". What has no sentence of its own keeps its few words
+ * over who and what it was about.
+ */
+export function pastSentence(past: Past, me: string, known: KnownPerson[]): [string, string] {
+  const who = past.act === "leave" ? past.by : past.about;
+  const role = listed(past.roles);
+  const said: Record<string, [string, string]> = {
+    add: ["joined", "joined"],
+    remove: ["was removed", "were removed"],
+    leave: ["left", "left"],
+    give_role: [`got the role ${role}`, `got the role ${role}`],
+    take_role: [`no longer holds the role ${role}`, `no longer hold the role ${role}`],
+  };
+  const words = said[past.act];
+  if (!who || !words || ((past.act === "give_role" || past.act === "take_role") && !role)) return [pastWord(past.act), pastLine(past, me, known)];
+  const rest = pastLine(past, me, known).split(" · ").slice(1);
+  return [`${nameOf(who, me, known)} ${who === me ? words[1] : words[0]}`, rest.join(" · ")];
+}
+
 /** The roles this person may give to a member or take from them, each with whether the member holds it. */
 export function roleChoices(team: Team, member: string): { role: string; has: boolean }[] {
   const person = team.people.find((one) => one.did === member);
