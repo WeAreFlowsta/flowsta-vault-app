@@ -54,7 +54,7 @@ export const SAMPLE_TEAMS: Team[] = [
     in_team: true,
     ended: false,
     number: 7,
-    changes: [change],
+    changes: [change, { ...change, proposal: "c2", act: "give_role", by: SAMPLE_ME, signed_by: [SAMPLE_ME], could_sign: [NOOR, KIM, LEO], changed: null, shown: null, about: KIM, role: "member", signals: [] } as Change],
     works: {
       tools: [
         { tool: "proofpoll", app: "ProofPoll", paused_by: null, pause: everyone, can_pause: [SAMPLE_ME, NOOR, KIM, LEO], i_can_pause: true, parts: [{ power: "poll", says: "Everyone can start a poll", held: [] }] },

@@ -533,8 +533,8 @@ export default component$(() => {
     const at = parts.some(([key]) => key === tab.value) ? tab.value : "team";
     const persons = team.people.filter((p) => !p.ai && !p.keeper).length || team.members.length;
     const stateLine = teamLine(team);
-    // A change that waits for this person stands beside the page, on People and How it works.
-    const side = mine.length > 0 && (at === "team" || at === "agreement");
+    // A change that waits, for this person or for others, stands beside the page, on People and How it works.
+    const side = mine.length + others.length > 0 && (at === "team" || at === "agreement");
     const headLine = [
       team.is_a ? team.is_a[0].toUpperCase() + team.is_a.slice(1) : "",
       persons === 1 ? "1 person" : `${persons} people`,
@@ -1339,92 +1339,10 @@ export default component$(() => {
           </Card>
         )}
 
-        {at === "team" && others.length > 0 && (
-          <Card data-testid="team-changes-others">
-            <SectionLabel>Changes on their way</SectionLabel>
-            <div class="flex flex-col gap-2.5">
-              {others.map((change) => {
-                const proposal = change.proposal;
-                return (
-                  <Inset key={change.proposal}>
-                    <div class="flex flex-col gap-0.5">
-                      <span class="text-[15px] font-bold text-fg">
-                        {changeWord(change.act)}
-                      </span>
-                      {change.about && (
-                        <span class="text-sm text-fg">
-                          {name(change.about)}
-                          {change.role ? ` · ${change.role}` : ""}
-                        </span>
-                      )}
-                      {change.stage && (
-                        <span class="text-sm text-fg">{change.stage}</span>
-                      )}
-                      {change.changed && (
-                        <details data-testid="team-change-what">
-                          <summary class="v-focus cursor-pointer list-none rounded-xl text-[13px] font-bold text-fg-2">
-                            What it changes
-                          </summary>
-                          <div class="mt-2">
-                            <ChangedLines
-                              changed={change.changed}
-                              tense="would"
-                              takesOver={
-                                change.changed.takes_over
-                                  ? name(change.changed.takes_over)
-                                  : null
-                              }
-                            />
-                          </div>
-                        </details>
-                      )}
-                      <span class="text-[13px] text-fg-2">
-                        Proposed by {name(change.by)} · {signedLine(change)}
-                        {change.signed_by.length > 0
-                          ? ` (${listed(change.signed_by.map(name))})`
-                          : ""}
-                      </span>
-                      {change.stale && (
-                        <span
-                          class="text-sm text-fg"
-                          data-testid="team-change-stale"
-                        >
-                          The team's agreement changed since you proposed this,
-                          so it can no longer be made. Propose it again.
-                        </span>
-                      )}
-                      {change.stale && (
-                        <div>
-                          <Button
-                            disabled={busy.value !== null}
-                            data-testid="team-change-clear"
-                            onClick$={() => clear(teamId, proposal)}
-                          >
-                            Take it off the list
-                          </Button>
-                        </div>
-                      )}
-                      {!change.stale && change.must_sign.length > 0 && (
-                        <span
-                          class="text-[13px] text-fg-2"
-                          data-testid="team-change-waits"
-                        >
-                          Waiting for {listed(change.must_sign.map(name))} to
-                          sign.
-                        </span>
-                      )}
-                      {shownPart(change)}
-                      {saidPart(change)}
-                    </div>
-                  </Inset>
-                );
-              })}
-            </div>
-          </Card>
-        )}
         </div>
         {side && (
-          <div class="v-read-side flex min-w-0 flex-col gap-4" id="team-do" data-testid="team-changes-mine">
+          <div class="v-read-side flex min-w-0 flex-col gap-4" id="team-do" data-testid="team-changes">
+            <div class="contents" data-testid="team-changes-mine">
             {mine.map((change) => {
               const proposal = change.proposal;
               const dots = Math.min(change.needed, 12);
@@ -1470,6 +1388,88 @@ export default component$(() => {
                 </Card>
               );
             })}
+            </div>
+            {others.length > 0 && (
+              <div class="contents" data-testid="team-changes-others">
+              {others.map((change) => {
+                const proposal = change.proposal;
+                return (
+                  <Card key={change.proposal} class="!gap-3.5" data-testid="team-change-card">
+                    <SectionLabel>On its way</SectionLabel>
+                    <div class="flex flex-col gap-1.5">
+                      <span class="text-base font-semibold text-fg">
+                        {changeWord(change.act)}
+                      </span>
+                      {change.about && (
+                        <span class="text-sm text-fg">
+                          {name(change.about)}
+                          {change.role ? ` · ${change.role}` : ""}
+                        </span>
+                      )}
+                      {change.stage && (
+                        <span class="text-sm text-fg">{change.stage}</span>
+                      )}
+                      {change.changed && (
+                        <details data-testid="team-change-what">
+                          <summary class="v-focus cursor-pointer list-none rounded-xl text-[14.5px] font-semibold text-link">
+                            What it changes
+                          </summary>
+                          <div class="mt-2">
+                            <ChangedLines
+                              changed={change.changed}
+                              tense="would"
+                              takesOver={
+                                change.changed.takes_over
+                                  ? name(change.changed.takes_over)
+                                  : null
+                              }
+                            />
+                          </div>
+                        </details>
+                      )}
+                      <span class="text-[14.5px] text-fg-2">
+                        Proposed by {name(change.by)} · {signedLine(change)}
+                        {change.signed_by.length > 0
+                          ? ` (${listed(change.signed_by.map(name))})`
+                          : ""}
+                      </span>
+                      {change.stale && (
+                        <span
+                          class="text-sm text-fg"
+                          data-testid="team-change-stale"
+                        >
+                          The team's agreement changed since you proposed this,
+                          so it can no longer be made. Propose it again.
+                        </span>
+                      )}
+                      {change.stale && (
+                        <div>
+                          <Button
+                            disabled={busy.value !== null}
+                            data-testid="team-change-clear"
+                            onClick$={() => clear(teamId, proposal)}
+                          >
+                            Take it off the list
+                          </Button>
+                        </div>
+                      )}
+                      {!change.stale && change.must_sign.length > 0 && (
+                        <span
+                          class="text-[13px] text-fg-2"
+                          data-testid="team-change-waits"
+                        >
+                          Waiting for {listed(change.must_sign.map(name))} to
+                          sign.
+                        </span>
+                      )}
+                      {shownPart(change)}
+                      {saidPart(change)}
+                    </div>
+                  </Card>
+                );
+              })}
+              </div>
+            )}
           </div>
         )}
         </div>
