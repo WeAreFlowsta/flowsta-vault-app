@@ -214,6 +214,31 @@ describe("making an agreement", () => {
     await note("draft open again");
   });
 
+  it("the last step has the people as pills and one More menu, and deleting the draft asks once more", async () => {
+    await (await byId("agreement-reading")).waitForDisplayed({ timeout: 30_000 });
+    expect(await (await byId("agreement-parties")).isDisplayed()).toBe(true);
+    const party = await byId("agreement-party");
+    await party.click();
+    const about = await byId("agreement-party-open");
+    await about.waitForDisplayed({ timeout: 10_000, timeoutMsg: "a press on a person did not show the rest about them" });
+    expect(await about.getText()).toContain("did:flowsta:");
+    await browser.keys("Escape");
+    await about.waitForDisplayed({ reverse: true, timeout: 10_000, timeoutMsg: "Escape did not close what a person's pill opened" });
+    await click("agreement-more");
+    const remove = await byId("agreement-delete-draft");
+    await remove.waitForDisplayed({ timeout: 10_000, timeoutMsg: "More did not open with Delete draft in it" });
+    await remove.click();
+    const asks = await byId("agreement-confirm");
+    await asks.waitForDisplayed({ timeout: 10_000, timeoutMsg: "Delete draft did not ask once more" });
+    expect(await asks.getText()).toContain("Delete this draft?");
+    await shot("ag-delete-asks");
+    await click("agreement-confirm-no");
+    await asks.waitForDisplayed({ reverse: true, timeout: 10_000 });
+    expect(await (await byId("agreement-reading")).isDisplayed()).toBe(true);
+    expect(await visibleText()).toContain(PROMISE);
+    await note("delete asks");
+  });
+
   it("no screen showed wording the app must never show", async () => {
     if (problems.length) console.log("WORDING PROBLEMS:\n  " + [...new Set(problems)].join("\n  "));
     expect([...new Set(problems)]).toEqual([]);

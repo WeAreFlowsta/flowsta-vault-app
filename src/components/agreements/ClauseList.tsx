@@ -3,7 +3,8 @@
  * from the library and are never typed: a clause's number is its place in
  * the agreement.
  */
-import { component$ } from "@builder.io/qwik";
+import { component$, type QRL, type Signal } from "@builder.io/qwik";
+import { Button } from "~/components/ui/Button";
 import type {
   ClauseLine,
   Comment,
@@ -12,7 +13,7 @@ import type {
   TableRow,
   TermShown,
 } from "~/lib/agreements";
-import { commentBy, isNewComment } from "~/lib/agreements";
+import { MAX_COMMENT, commentBy, isNewComment } from "~/lib/agreements";
 import { unseen } from "~/lib/versions";
 
 const INDENT = { 1: "", 2: "pl-6", 3: "pl-12" } as const;
@@ -115,6 +116,38 @@ export const Comments = component$<{
   ),
 );
 
+/** A comment being written: the clause it is on (0 the whole agreement, null none), its words, and sending it. */
+export interface Say {
+  on: Signal<number | null>;
+  text: Signal<string>;
+  busy: boolean;
+  onSend$: QRL<() => void>;
+}
+
+/** The field a comment is written in, under what it is about. */
+export const SayForm = component$<{ label: string; say: Say }>(({ label, say }) => (
+  <div class="flex flex-col gap-2.5" data-testid="agreement-comment-open">
+    <textarea
+      rows={3}
+      maxLength={MAX_COMMENT}
+      aria-label={label}
+      value={say.text.value}
+      class="v-focus w-full rounded-[18px] border border-control-line bg-field px-[18px] py-3 text-base text-fg"
+      data-testid="agreement-comment-field"
+      onInput$={(_, el) => (say.text.value = el.value)}
+    />
+    <p class="text-[13.5px] text-fg-2">Everyone in this agreement sees it. It is not part of what anyone signs.</p>
+    <div class="flex flex-wrap justify-end gap-2.5">
+      <Button kind="quiet" disabled={say.busy} onClick$={() => (say.on.value = null)}>
+        Cancel
+      </Button>
+      <Button disabled={say.busy || say.text.value.trim() === ""} onClick$={say.onSend$} data-testid="agreement-comment-send">
+        Comment
+      </Button>
+    </div>
+  </div>
+));
+
 /** What each defined term means, for showing where it is used. */
 export function meaningsOf(
   terms: TermShown[] | undefined,
@@ -149,7 +182,9 @@ export const ClauseList = component$<{
   /** What the parties said, shown under the clause each is about. */
   comments?: Comment[];
   news?: News[];
-}>(({ sections, terms, tagged, comments, news }) => {
+  /** While the agreement is open to comments: every clause has a comment button. */
+  say?: Say;
+}>(({ sections, terms, tagged, comments, news, say }) => {
   const meanings = meaningsOf(terms);
   return (
     <div class="flex flex-col gap-4" data-testid="agreement-clauses">
@@ -165,6 +200,7 @@ export const ClauseList = component$<{
           data-testid="agreement-clause"
           data-change={section.change}
         >
+          <div class="flex items-start justify-between gap-3">
           <span
             class={`text-[15px] font-bold text-fg ${section.change === "removed" ? "v-removed" : ""}`}
           >
@@ -181,6 +217,25 @@ export const ClauseList = component$<{
                 ))
               : (section.heading ?? "")}
           </span>
+          {say && section.change !== "removed" && (
+            <button
+              type="button"
+              class="v-focus -my-2.5 -mr-2.5 flex h-11 w-11 flex-none items-center justify-center rounded-full text-fg-2 hover:bg-hover hover:text-fg"
+              aria-label={`Comment on ${section.heading || `clause ${section.number}`}`}
+              title="Comment"
+              aria-expanded={say.on.value === section.number}
+              data-testid="agreement-clause-comment"
+              onClick$={() => {
+                say.text.value = "";
+                say.on.value = say.on.value === section.number ? null : section.number;
+              }}
+            >
+              <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-7l-4 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" />
+              </svg>
+            </button>
+          )}
+          </div>
           {section.change && (
             <span
               class="text-[13px] font-bold text-fg"
@@ -301,6 +356,9 @@ export const ClauseList = component$<{
               said={comments.filter((one) => one.on === section.number)}
               news={news}
             />
+          )}
+          {say && say.on.value === section.number && (
+            <SayForm label={`Your comment on ${section.heading || `clause ${section.number}`}`} say={say} />
           )}
         </div>
       ))}

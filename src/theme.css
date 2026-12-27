@@ -1010,3 +1010,34 @@
   font-size: 7.5pt;
   line-height: 1.45;
 }
+
+/* One agreement: the text, and beside it the card for the thing to do now.
+   Beside it from 1000 wide (the Vault opens at 1100), 344 wide from 1240;
+   in a narrower window the card comes after the text. */
+.v-read {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+@media (min-width: 1000px) {
+  .v-read {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+  .v-read > .v-read-side {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    position: sticky;
+    top: 16px;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+  }
+  .v-read-jump {
+    display: none;
+  }
+}
+@media (min-width: 1240px) {
+  .v-read {
+    grid-template-columns: minmax(0, 1fr) 344px;
+  }
+}

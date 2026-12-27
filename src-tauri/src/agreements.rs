@@ -1379,6 +1379,42 @@ pub struct Detail {
     pub team: Option<crate::team_home::WrittenOut>,
     /// Where each thing promised in it stands.
     pub promises: Vec<crate::promises::PromiseOut>,
+    /// Its signed records, oldest first: who did what, when.
+    pub happened: Vec<HappenedOut>,
+}
+
+/// One signed record of an agreement, for the page's list of what has
+/// happened: who did what, when.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct HappenedOut {
+    /// "made", "sign", "decline", "withdraw", "end" or "review".
+    pub kind: String,
+    pub who: String,
+    /// The person as this Vault names them; `None` when it knows no name.
+    pub who_name: Option<String>,
+    pub mine: bool,
+    pub at: u64,
+}
+
+/// What has happened to an agreement, oldest first, from its signed
+/// records. Comments, asks for a name and what was said about a promise
+/// are shown where they belong and are left out here.
+pub(crate) fn happened(kept: &Kept, me: Option<&str>, labels: &std::collections::HashMap<String, String>) -> Vec<HappenedOut> {
+    let mut out: Vec<HappenedOut> = kept
+        .signed
+        .iter()
+        .filter_map(|record| {
+            let kind = record.get("act").and_then(Value::as_str)?;
+            if !["made", "sign", "decline", "withdraw", "end", "review"].contains(&kind) {
+                return None;
+            }
+            let who = record.get("signer").and_then(Value::as_str)?.to_string();
+            let at = record.get("at").and_then(Value::as_u64)?;
+            Some(HappenedOut { kind: kind.to_string(), who_name: labels.get(&who).cloned(), mine: me == Some(who.as_str()), who, at })
+        })
+        .collect();
+    out.sort_by_key(|one| one.at);
+    out
 }
 
 /// The review of an agreement, as its page shows it.
@@ -1674,7 +1710,7 @@ pub async fn open_detail(key: String, state: State<'_, Arc<AppState>>, seen_by_p
         }
     }
     let my_name = state.vault_config.lock().unwrap().as_ref().and_then(|c| crate::delivery::clean_shown(c.display_name.as_deref()?));
-    Ok(Some(Detail { promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now, &names), _ => check_text_named(&text, &names) }, my_name, seen: kept.seen, document: kept.document, came: kept.came, seal, before_passed_over, before_in_order: before.as_ref().and_then(|document| format::check(document).ok()).map(|agreement| summary_json(&agreement, &names)["in_order"].clone()), before, cost, maker_name: maker }))
+    Ok(Some(Detail { happened: happened(&kept, me.as_deref(), &names), promises, team: crate::team_home::written(&kept.document), row: this, review, brought_from: kept.brought_from.clone().filter(|_| kept.draft), checked: match me.as_deref() { Some(me) if kept.draft => check_draft_text(&text, me, now, &names), _ => check_text_named(&text, &names) }, my_name, seen: kept.seen, document: kept.document, came: kept.came, seal, before_passed_over, before_in_order: before.as_ref().and_then(|document| format::check(document).ok()).map(|agreement| summary_json(&agreement, &names)["in_order"].clone()), before, cost, maker_name: maker }))
 }
 
 /// One signed record this identity made on an agreement, as the Signatures
@@ -2088,6 +2124,16 @@ mod tests {
 
     fn kept(signed: Vec<Value>) -> Kept {
         Kept { key: format::check(&document()).unwrap().hash, draft: false, document: document(), signed, came: Came::Delivered, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None }
+    }
+
+    #[test]
+    fn what_has_happened_is_the_signed_records_oldest_first() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        let held = kept(vec![sign(&ME, format::Act::Sign, NOW - 1000), sign(&DANA, format::Act::Made, NOW - 3000), sign(&DANA, format::Act::Sign, NOW - 3000)]);
+        let labels = std::collections::HashMap::from([(dana.clone(), "@dana".to_string())]);
+        let lines = happened(&held, Some(&me), &labels);
+        assert_eq!(lines.iter().map(|one| (one.kind.as_str(), one.mine, one.at)).collect::<Vec<_>>(), vec![("made", false, NOW - 3000), ("sign", false, NOW - 3000), ("sign", true, NOW - 1000)]);
+        assert_eq!((lines[0].who.as_str(), lines[0].who_name.as_deref(), lines[2].who_name.as_deref()), (dana.as_str(), Some("@dana"), None));
     }
 
     #[test]

@@ -388,6 +388,8 @@ export interface Detail {
   brought_from: { name: string; sha256: string; left_out: string[] } | null;
   /** When it is a team's agreement: its tools and what it says is kept. */
   team: { tools: Tool[]; keeping: Keeping; pause_ais: Who; later: Later[] } | null;
+  /** Its signed records, oldest first: who did what, when. */
+  happened?: { kind: string; who: string; who_name: string | null; mine: boolean; at: number }[];
   /** Where its review stands, when it asks for one and is in force. */
   /** Where each thing promised in it stands. */
   promises?: Promise_[];
