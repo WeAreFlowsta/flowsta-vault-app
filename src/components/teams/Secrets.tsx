@@ -8,7 +8,8 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
-import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Card, SectionLabel } from "~/components/ui/Card";
+import { Row, RowNote, RowTitle } from "~/components/ui/Row";
 import { Field } from "~/components/ui/Field";
 import { Pick } from "~/components/teams/Pick";
 import { type KnownPerson } from "~/lib/agreements";
@@ -48,6 +49,12 @@ export const TeamSecrets = component$<{
   const failed = useSignal<string | null>(null);
 
   const load = $(async () => {
+    if (import.meta.env.DEV && location.pathname.startsWith("/style/")) {
+      const sample = await import("~/lib/team-sample");
+      secrets.value = sample.SAMPLE_SECRETS;
+      standing.value = sample.SAMPLE_STANDING;
+      return;
+    }
     secrets.value = await invoke<TeamSecret[]>("team_secrets_list", {
       team,
     }).catch(() => []);
@@ -111,7 +118,7 @@ export const TeamSecrets = component$<{
       naming.value = false;
       newName.value = "";
       await onChanged$(
-        placed ? "Secret named" : "Signed",
+        placed ? "Secret added" : "Signed",
         placed
           ? "Set its value when you are ready."
           : "It is in the agreement once enough of those who run the team have signed.",
@@ -136,230 +143,189 @@ export const TeamSecrets = component$<{
   return (
     <div data-testid="team-secrets-wrap" window:onFocus$={load}>
       {(secrets.value.length > 0 || canName) && (
-        <Card data-testid="team-secrets">
-          <SectionLabel>Secrets</SectionLabel>
-          {failed.value && (
-            <Alert
-              tone="warn"
-              title="Not done"
-              data-testid="team-secret-failed"
-            >
-              {failed.value}
-            </Alert>
-          )}
-          <div class="flex flex-col gap-2.5">
-            {secrets.value.map((secret) => {
-              const noLonger = secretNoLonger(secret, me, known);
-              return (
-                <Inset key={secret.name} data-testid="team-secret">
-                  <div class="flex flex-col gap-2.5">
-                    <div class="flex flex-wrap items-center justify-between gap-4">
-                      <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span class="truncate font-mono text-[15px] font-bold text-fg">
-                          {secret.name}
-                        </span>
-                        <span
-                          class="text-[13px] text-fg-2"
-                          data-testid="team-secret-line"
-                        >
-                          {secretLine(secret, me, known)}
-                        </span>
-                      </div>
-                      {secret.i_can_set && setting.value !== secret.name && (
-                        <Button
-                          kind="quiet"
-                          disabled={busy.value}
-                          data-testid="team-secret-open"
-                          onClick$={() => {
-                            typed.value = "";
-                            failed.value = null;
-                            setting.value = secret.name;
-                          }}
-                        >
-                          {secret.set ? "Change the value" : "Set the value"}
-                        </Button>
-                      )}
-                    </div>
-                    {standing.value
-                      .filter((one) => one.secret === secret.name)
-                      .map((one) => (
-                        <div
-                          key={one.id}
-                          class="flex flex-wrap items-center justify-between gap-4"
-                          data-testid="team-secret-standing"
-                        >
-                          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span class="text-[13px] text-fg-2">
-                              {standingLine(one)}
-                            </span>
-                            <span class="break-all font-mono text-[13px] text-fg-2">
-                              {one.command}
-                            </span>
-                          </div>
-                          <Button
-                            kind="quiet"
-                            data-testid="team-secret-standing-stop"
-                            onClick$={() => stop(one.id)}
-                          >
-                            Ask each time
-                          </Button>
-                        </div>
-                      ))}
-                    {noLonger && (
-                      <Alert
-                        tone="warn"
-                        title="Change this value"
-                        data-testid="team-secret-no-longer"
-                      >
-                        {noLonger}
-                      </Alert>
-                    )}
-                    {setting.value === secret.name && (
-                      <div class="flex flex-col gap-2.5">
-                        <Field
-                          label="The value"
-                          type="password"
-                          autocomplete="off"
-                          value={typed.value}
-                          onInput$={(v) => (typed.value = v)}
-                          data-testid="team-secret-value"
-                        />
-                        <div class="flex flex-wrap justify-end gap-2.5">
-                          {secret.set && (
-                            <Button
-                              kind="quiet"
-                              disabled={busy.value}
-                              data-testid="team-secret-remove"
-                              onClick$={() => takeAway(secret.name)}
-                            >
-                              Take the value away
-                            </Button>
-                          )}
-                          <Button
-                            kind="quiet"
-                            disabled={busy.value}
-                            data-testid="team-secret-file"
-                            onClick$={() => fromFile(secret.name)}
-                          >
-                            From a file
-                          </Button>
-                          <Button
-                            kind="secondary"
-                            disabled={busy.value}
-                            data-testid="team-secret-cancel"
-                            onClick$={() => {
-                              typed.value = "";
-                              setting.value = null;
-                              failed.value = null;
-                            }}
-                          >
-                            Cancel
-                          </Button>
-                          <Button
-                            kind="primary"
-                            disabled={busy.value}
-                            data-testid="team-secret-save"
-                            onClick$={() => save(secret.name)}
-                          >
-                            {busy.value ? "Saving…" : "Save"}
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </Inset>
-              );
-            })}
-            {uses.value &&
-              (uses.value.length === 0 ? (
-                <span
-                  class="text-[13px] text-fg-2"
-                  data-testid="team-secret-uses-none"
-                >
-                  No secret has been used yet.
-                </span>
-              ) : (
-                uses.value.map((use) => (
-                  <Inset
-                    key={`${use.by}:${use.at}:${use.name}`}
-                    data-testid="team-secret-use"
-                  >
-                    <div class="flex flex-col gap-0.5">
-                      <span class="text-sm text-fg">
-                        {secretUseLine(use, me, known)}
-                      </span>
-                      <span class="break-all font-mono text-[13px] text-fg-2">
-                        {use.command}
-                      </span>
-                    </div>
-                  </Inset>
-                ))
-              ))}
-            {naming.value ? (
-              <div class="flex flex-col gap-2.5">
-                <Field
-                  label="Its name"
-                  mono
-                  value={newName.value}
-                  placeholder="deploy_key"
-                  onInput$={(v) => (newName.value = v)}
-                  data-testid="team-secret-name"
-                />
-                <Pick
-                  label="Who can use it"
-                  value={newWho.value}
-                  choices={[
-                    ["run", "Those who run the team"],
-                    ["everyone", "Everyone in the team"],
-                  ]}
-                  testid="team-secret-who"
-                  onPick$={(v) => (newWho.value = v)}
-                />
-                <div class="flex flex-wrap justify-end gap-2.5">
-                  <Button
-                    kind="secondary"
-                    disabled={busy.value}
-                    data-testid="team-secret-name-cancel"
-                    onClick$={() => {
-                      naming.value = false;
-                      failed.value = null;
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    kind="primary"
-                    disabled={busy.value}
-                    data-testid="team-secret-name-send"
-                    onClick$={add}
-                  >
-                    {busy.value ? "Adding…" : "Add to the agreement"}
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <div class="flex flex-wrap justify-end gap-2.5">
+        <Card class="!gap-2 !px-3.5 !pb-3 !pt-[18px]" data-testid="team-secrets">
+          <div class="mx-3.5 flex min-h-11 flex-wrap items-center justify-between gap-4">
+            <SectionLabel>Secrets</SectionLabel>
+            {!naming.value && (
+              <div class="flex flex-wrap items-center gap-2.5">
                 {secrets.value.some((secret) => secret.set) && (
-                  <Button
-                    kind="quiet"
-                    data-testid="team-secret-uses"
-                    onClick$={showUses}
-                  >
+                  <Button kind="quiet" data-testid="team-secret-uses" onClick$={showUses}>
                     {uses.value ? "Hide the uses" : "Uses"}
                   </Button>
                 )}
                 {canName && (
-                  <Button
-                    kind="quiet"
-                    data-testid="team-secret-name-open"
-                    onClick$={() => (naming.value = true)}
-                  >
-                    Name a secret
+                  <Button data-testid="team-secret-name-open" onClick$={() => (naming.value = true)}>
+                    Add a secret
                   </Button>
                 )}
               </div>
             )}
           </div>
+          {failed.value && (
+            <div class="mx-3.5 mb-2">
+              <Alert tone="warn" title="Not done" data-testid="team-secret-failed">
+                {failed.value}
+              </Alert>
+            </div>
+          )}
+          {secrets.value.length === 0 && !naming.value && (
+            <span class="mx-3.5 mb-2 text-[15px] text-fg-2">
+              No secrets yet. A secret is a value an app is run with and nobody reads.
+            </span>
+          )}
+          {secrets.value.length > 0 && (
+            <div class="v-rows flex flex-col">
+              {secrets.value.map((secret) => {
+                const noLonger = secretNoLonger(secret, me, known);
+                const stands = standing.value.filter((one) => one.secret === secret.name);
+                const open = setting.value === secret.name;
+                return (
+                  <div key={secret.name} class="v-row relative flex flex-col" data-testid="team-secret">
+                    <Row class="max-[640px]:flex-wrap">
+                      <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
+                        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <circle cx="8" cy="15" r="4" />
+                          <path d="M11 12l8-8M16 7l3 3M14 9l2 2" />
+                        </svg>
+                      </span>
+                      <RowTitle class="font-mono">{secret.name}</RowTitle>
+                      <RowNote>
+                        <span data-testid="team-secret-line">{secretLine(secret, me, known)}</span>
+                      </RowNote>
+                      {secret.i_can_set && !open && (
+                        <div q:slot="end">
+                          <Button
+                            kind="secondary"
+                            disabled={busy.value}
+                            data-testid="team-secret-open"
+                            onClick$={() => {
+                              typed.value = "";
+                              failed.value = null;
+                              setting.value = secret.name;
+                            }}
+                          >
+                            {secret.set ? "Change the value" : "Set the value"}
+                          </Button>
+                        </div>
+                      )}
+                    </Row>
+                    {(stands.length > 0 || noLonger || open) && (
+                      <div class="flex flex-col gap-3 px-3.5 pb-3.5 pl-[73px] max-[640px]:pl-3.5">
+                        {stands.map((one) => (
+                          <div key={one.id} class="flex flex-wrap items-center justify-between gap-4" data-testid="team-secret-standing">
+                            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <span class="text-[14.5px] text-fg-2">{standingLine(one)}</span>
+                              <span class="break-all font-mono text-[13px] text-fg-2">{one.command}</span>
+                            </div>
+                            <Button kind="quiet" data-testid="team-secret-standing-stop" onClick$={() => stop(one.id)}>
+                              Ask each time
+                            </Button>
+                          </div>
+                        ))}
+                        {noLonger && (
+                          <Alert tone="warn" title="Change this value" data-testid="team-secret-no-longer">
+                            {noLonger}
+                          </Alert>
+                        )}
+                        {open && (
+                          <div class="flex flex-col gap-2.5">
+                            <Field
+                              label="The value"
+                              type="password"
+                              autocomplete="off"
+                              value={typed.value}
+                              onInput$={(v) => (typed.value = v)}
+                              data-testid="team-secret-value"
+                            />
+                            <div class="flex flex-wrap justify-end gap-2.5">
+                              {secret.set && (
+                                <Button kind="quiet" disabled={busy.value} data-testid="team-secret-remove" onClick$={() => takeAway(secret.name)}>
+                                  Take the value away
+                                </Button>
+                              )}
+                              <Button kind="quiet" disabled={busy.value} data-testid="team-secret-file" onClick$={() => fromFile(secret.name)}>
+                                From a file
+                              </Button>
+                              <Button
+                                kind="secondary"
+                                disabled={busy.value}
+                                data-testid="team-secret-cancel"
+                                onClick$={() => {
+                                  typed.value = "";
+                                  setting.value = null;
+                                  failed.value = null;
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                              <Button kind="primary" disabled={busy.value} data-testid="team-secret-save" onClick$={() => save(secret.name)}>
+                                {busy.value ? "Saving…" : "Save"}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {uses.value && (
+            <div class="mx-3.5 mb-2 mt-2 flex flex-col gap-2.5">
+              <span class="text-[14.5px] font-semibold text-fg">Uses</span>
+              {uses.value.length === 0 ? (
+                <span class="text-[14.5px] text-fg-2" data-testid="team-secret-uses-none">
+                  No secret has been used yet.
+                </span>
+              ) : (
+                uses.value.map((use) => (
+                  <div key={`${use.by}:${use.at}:${use.name}`} class="flex flex-col gap-0.5" data-testid="team-secret-use">
+                    <span class="text-[15px] text-fg">{secretUseLine(use, me, known)}</span>
+                    <span class="break-all font-mono text-[13px] text-fg-2">{use.command}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+          {naming.value && (
+            <div class="mx-3.5 mb-2 flex flex-col gap-2.5">
+              <Field
+                label="Its name"
+                mono
+                value={newName.value}
+                placeholder="deploy_key"
+                onInput$={(v) => (newName.value = v)}
+                data-testid="team-secret-name"
+              />
+              <Pick
+                label="Who can use it"
+                value={newWho.value}
+                choices={[
+                  ["run", "Those who run the team"],
+                  ["everyone", "Everyone in the team"],
+                ]}
+                testid="team-secret-who"
+                onPick$={(v) => (newWho.value = v)}
+              />
+              <div class="flex flex-wrap justify-end gap-2.5">
+                <Button
+                  kind="secondary"
+                  disabled={busy.value}
+                  data-testid="team-secret-name-cancel"
+                  onClick$={() => {
+                    naming.value = false;
+                    failed.value = null;
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button kind="primary" disabled={busy.value} data-testid="team-secret-name-send" onClick$={add}>
+                  {busy.value ? "Adding…" : "Add to the agreement"}
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
     </div>

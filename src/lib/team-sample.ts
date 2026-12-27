@@ -4,7 +4,7 @@
  * dynamic import under `import.meta.env.DEV`, so no release carries it).
  */
 import type { KnownPerson } from "./agreements";
-import type { Change, JoinLook, Past, Team, TeamJoining } from "./teams";
+import type { Change, JoinLook, Past, SecretStanding, Team, TeamJoining, TeamSecret } from "./teams";
 
 const did = (name: string) => `did:flowsta:${name}`;
 export const SAMPLE_ME = did("sam-rivera-01");
@@ -74,8 +74,8 @@ export const SAMPLE_TEAMS: Team[] = [
     keeping: { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: null },
     roles: ["member"],
     held_until: [],
-    ends: [],
-    look: null,
+    ends: [{ rule: "invite", at: NOW + 9 * DAY, says: "Until the end of January 5, 2027, UTC: any one person can invite someone." }],
+    look: { asked: [NOOR], needed: 2, of: 4, marked: false, i_may_ask: true, i_may_answer: true },
     can_give: [],
     is_a: "a cooperative",
     history: [
@@ -145,3 +145,12 @@ export const SAMPLE_JOINING = {
   link: { code: "ABCDE-FGHJK-LMNPQ-RSTUV", url: "https://flowsta.com/join/ABCDE-FGHJK-LMNPQ-RSTUV", ends: Date.UTC(2027, 2, 27) },
   asks: [{ by: did("lee-novak"), at: NOW }],
 } as unknown as TeamJoining;
+
+export const SAMPLE_SECRETS: TeamSecret[] = [
+  { name: "deploy_key", who: "run", set: true, set_by: NOOR, set_at: Date.UTC(2026, 10, 3), i_can_use: true, i_can_set: true, here: true, waiting: [], no_longer: [], paused: false },
+  { name: "newsletter_token", who: "everyone", set: false, set_by: null, set_at: null, i_can_use: true, i_can_set: true, here: false, waiting: [], no_longer: [], paused: false },
+];
+
+export const SAMPLE_STANDING: SecretStanding[] = [
+  { id: "s1", team: "tool-co", secret: "deploy_key", app_name: "Terminal", command: "./deploy.sh production", cwd: "/home/sam/site", until: Date.UTC(2026, 11, 27, 18, 30) },
+];

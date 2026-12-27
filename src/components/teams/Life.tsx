@@ -2,7 +2,8 @@ import { $, component$, useSignal, type QRL } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
-import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Card, SectionLabel } from "~/components/ui/Card";
+import { Row, RowNote, RowTitle } from "~/components/ui/Row";
 import {
   endsSoon,
   listed,
@@ -67,88 +68,92 @@ export const TeamLife = component$<{
   return (
     <>
       {(ends.length > 0 || roles.length > 0) && (
-        <Card data-testid="team-life-soon">
-          <SectionLabel>Coming up</SectionLabel>
-          <div class="flex flex-col gap-2.5">
+        <Card class="!gap-2 !px-3.5 !pb-3 !pt-[18px]" data-testid="team-life-soon">
+          <div class="mx-3.5 flex min-h-9 items-center">
+            <SectionLabel>Coming up</SectionLabel>
+          </div>
+          <div class="v-rows flex flex-col">
             {ends.map((end) => {
               const rule = end.rule;
               return (
-                <Inset key={rule} data-testid="team-life-end">
-                  <div class="flex flex-wrap items-center justify-between gap-4">
-                    <span class="min-w-0 flex-1 text-sm text-fg">
-                      {end.says}
-                    </span>
+                <Row key={rule} class="max-[640px]:flex-wrap" data-testid="team-life-end">
+                  <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
+                    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="4" y="5" width="16" height="15" rx="2.5" /><path d="M4 10h16M8 3v4M16 3v4" />
+                    </svg>
+                  </span>
+                  <span class="text-[15.5px] text-fg">{end.says}</span>
+                  <div q:slot="end">
                     <Button
                       kind="secondary"
                       disabled={busy.value !== null}
                       data-testid="team-life-keep"
-                      onClick$={() =>
-                        act("kept", "team_rule_keep", rule, end.says)
-                      }
+                      onClick$={() => act("kept", "team_rule_keep", rule, end.says)}
                     >
                       {busy.value === `kept:${rule}` ? "One moment…" : "Keep it"}
                     </Button>
                   </div>
-                </Inset>
+                </Row>
               );
             })}
             {roles.map((role) => (
-              <Inset key={role.role} data-testid="team-life-role">
-                <div class="flex flex-wrap items-center justify-between gap-4">
-                  <span class="min-w-0 flex-1 text-sm text-fg">
-                    {role.line}
+              <Row key={role.role} class="max-[640px]:flex-wrap" data-testid="team-life-role">
+                <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
+                    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="4" y="5" width="16" height="15" rx="2.5" /><path d="M4 10h16M8 3v4M16 3v4" />
+                    </svg>
                   </span>
-                  <Button
-                    kind="secondary"
-                    data-testid="team-life-role-open"
-                    onClick$={onRules$}
-                  >
+                <span class="text-[15.5px] text-fg">{role.line}</span>
+                <div q:slot="end">
+                  <Button kind="secondary" data-testid="team-life-role-open" onClick$={onRules$}>
                     Set a new day
                   </Button>
                 </div>
-              </Inset>
+              </Row>
             ))}
           </div>
         </Card>
       )}
       {look && showLook && (
-        <Card data-testid="team-look">
-          <SectionLabel>Another look</SectionLabel>
-          <div class="flex flex-wrap items-center justify-between gap-4">
-            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span class="text-sm text-fg" data-testid="team-look-line">
-                {lookLine(look)}
-              </span>
-              {names.length > 0 && (
-                <span
-                  class="text-[13px] text-fg-2"
-                  data-testid="team-look-names"
+        <Card class="!p-3" data-testid="team-look">
+          <Row class="max-[640px]:flex-wrap">
+            <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
+                    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M2.500 12s3.500-6.500 9.500-6.500S21.500 12 21.500 12s-3.500 6.500-9.500 6.500S2.500 12 2.500 12z" /><circle cx="12" cy="12" r="2.500" />
+                    </svg>
+                  </span>
+            <RowTitle>Another look</RowTitle>
+            <RowNote>
+              <span data-testid="team-look-line">{lookLine(look)}</span>
+            </RowNote>
+            {names.length > 0 && (
+              <RowNote>
+                <span data-testid="team-look-names">Asked by {listed(names)}</span>
+              </RowNote>
+            )}
+            <div q:slot="end" class="flex items-center gap-2.5">
+              {look.i_may_ask && (
+                <Button
+                  kind="secondary"
+                  disabled={busy.value !== null}
+                  data-testid="team-look-ask"
+                  onClick$={() => act("asked", "team_look_ask")}
                 >
-                  Asked by {listed(names)}
-                </span>
+                  {busy.value === "asked" ? "One moment…" : "Ask for another look"}
+                </Button>
+              )}
+              {look.marked && look.i_may_answer && !answering && (
+                <Button
+                  kind="primary"
+                  disabled={busy.value !== null}
+                  data-testid="team-looked"
+                  onClick$={() => act("looked", "team_looked")}
+                >
+                  {busy.value === "looked" ? "One moment…" : "We looked at it"}
+                </Button>
               )}
             </div>
-            {look.i_may_ask && (
-              <Button
-                kind="secondary"
-                disabled={busy.value !== null}
-                data-testid="team-look-ask"
-                onClick$={() => act("asked", "team_look_ask")}
-              >
-                {busy.value === "asked" ? "One moment…" : "Ask for another look"}
-              </Button>
-            )}
-            {look.marked && look.i_may_answer && !answering && (
-              <Button
-                kind="primary"
-                disabled={busy.value !== null}
-                data-testid="team-looked"
-                onClick$={() => act("looked", "team_looked")}
-              >
-                {busy.value === "looked" ? "One moment…" : "We looked at it"}
-              </Button>
-            )}
-          </div>
+          </Row>
         </Card>
       )}
       {failed.value && (

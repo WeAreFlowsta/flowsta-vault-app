@@ -12,7 +12,7 @@ import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { Field } from "~/components/ui/Field";
 import { Picture } from "~/components/ui/Picture";
-import { Row, RowNote, Rows } from "~/components/ui/Row";
+import { Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
 import { type Person } from "~/lib/agreements";
 import { nameOfFound } from "~/lib/people";
 import {
@@ -411,49 +411,43 @@ export const AskedToJoinList = component$<{
 }>(({ asked, onChanged$ }) => {
   if (asked.length === 0) return null;
   return (
-    <Card data-testid="teams-asked">
-      <SectionLabel>Joining</SectionLabel>
-      <div class="flex flex-col gap-2.5">
+    <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="teams-asked">
+      <SectionLabel class="mx-3.5">Joining</SectionLabel>
+      <Rows>
         {asked.map((one) => {
           const team = one.team;
           return (
-            <Inset key={team}>
-              <div class="flex flex-wrap items-center justify-between gap-4">
-                <div class="flex min-w-0 flex-col gap-0.5">
-                  {one.state !== "declined" && (
-                    <span class="truncate text-[15px] font-bold text-fg">
-                      {one.title || "A team"}
-                    </span>
-                  )}
-                  <span
-                    class={
-                      one.state === "declined"
-                        ? "text-[15px] text-fg"
-                        : "text-[13px] text-fg-2"
-                    }
-                    data-testid="teams-asked-line"
-                  >
-                    {askedLine(one)}
-                  </span>
-                </div>
-                {one.state === "declined" && (
+            <Row key={team} class="max-[640px]:flex-wrap">
+              <Picture q:slot="lead" id={team} size={44} label="" />
+              {one.state === "declined" ? (
+                <RowTitle>
+                  <span data-testid="teams-asked-line">{askedLine(one)}</span>
+                </RowTitle>
+              ) : (
+                <>
+                  <RowTitle>{one.title || "A team"}</RowTitle>
+                  <RowNote>
+                    <span data-testid="teams-asked-line">{askedLine(one)}</span>
+                  </RowNote>
+                </>
+              )}
+              {one.state === "declined" && (
+                <div q:slot="end">
                   <Button
                     data-testid="teams-asked-dismiss"
                     onClick$={async () => {
-                      await invoke("team_join_asked_dismiss", { team }).catch(
-                        () => {},
-                      );
+                      await invoke("team_join_asked_dismiss", { team }).catch(() => {});
                       await onChanged$();
                     }}
                   >
                     OK
                   </Button>
-                )}
-              </div>
-            </Inset>
+                </div>
+              )}
+            </Row>
           );
         })}
-      </div>
+      </Rows>
     </Card>
   );
 });
