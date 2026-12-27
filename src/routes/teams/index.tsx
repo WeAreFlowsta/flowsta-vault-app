@@ -14,6 +14,9 @@ import { Button } from "~/components/ui/Button";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { StateMark } from "~/components/ui/StateMark";
 import { TeamList } from "~/components/teams/TeamList";
+import { Dialog } from "~/components/ui/Dialog";
+import { MenuItem, MoreMenu } from "~/components/ui/MoreMenu";
+import { Picture } from "~/components/ui/Picture";
 import { Tabs } from "~/components/ui/Tabs";
 import { NewTeam } from "~/components/teams/NewTeam";
 import { AddApp } from "~/components/teams/AddApp";
@@ -113,6 +116,15 @@ export default component$(() => {
   } | null>(null);
 
   const load = $(async () => {
+    // A development build can show an example team: /style/team/
+    if (import.meta.env.DEV && location.pathname.startsWith("/style/")) {
+      const sample = await import("~/lib/team-sample");
+      [teams.value, known.value, me.value] = [sample.SAMPLE_TEAMS, sample.SAMPLE_KNOWN, sample.SAMPLE_ME];
+      if (open.value === null) open.value = sample.SAMPLE_TEAMS[0].team;
+      tab.value = new URLSearchParams(location.search).get("part") ?? tab.value;
+      loading.value = false;
+      return;
+    }
     try {
       teams.value = await invoke<Team[]>("teams_list");
       invites.value = await invoke<TeamInvite[]>("team_invites_list").catch(
@@ -513,24 +525,76 @@ export default component$(() => {
       );
     };
     // The parts of the page. One with nothing on it is left out.
-    const parts: [string, string][] = [["team", "Team"]];
-    if (team.in_team) parts.push(["agreement", "Agreement"]);
+    const parts: [string, string][] = [["team", "People"]];
+    if (team.in_team) parts.push(["agreement", "How it works"]);
     if (team.in_team && !team.ended) parts.push(["apps", "Apps and secrets"]);
     if (team.history.length > 0) parts.push(["history", "History"]);
     const at = parts.some(([key]) => key === tab.value) ? tab.value : "team";
+    const persons = team.people.filter((p) => !p.ai && !p.keeper).length || team.members.length;
+    const stateLine = teamLine(team);
+    const headLine = [
+      team.is_a ? team.is_a[0].toUpperCase() + team.is_a.slice(1) : "",
+      persons === 1 ? "1 person" : `${persons} people`,
+      /^\d+ members?$/.test(stateLine) ? "" : stateLine,
+    ]
+      .filter(Boolean)
+      .join(" · ");
     return (
       <div class="flex flex-col gap-5" data-testid="team-page">
-        <div class="flex flex-wrap items-start justify-between gap-4">
-          <div class="flex flex-col gap-1.5">
-            <h1 class="text-2xl font-bold text-fg" data-testid="team-title">
-              {team.title || "A team"}
-            </h1>
-            <span class="text-sm text-fg-2" data-testid="team-line">
-              {pastTeamLine(team, known.value) ||
-                [team.is_a, teamLine(team)].filter(Boolean).join(" · ")}
-            </span>
+        <div class="flex flex-col gap-3">
+          <button
+            type="button"
+            class="v-focus -ml-1 inline-flex min-h-9 items-center gap-1 self-start rounded-full pr-3 text-[15px] font-semibold text-fg-2 hover:text-fg"
+            data-testid="team-back"
+            onClick$={() => ((open.value = null), (said.value = null), (confirming.value = null))}
+          >
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 5l-7 7 7 7" />
+            </svg>
+            Teams
+          </button>
+          <div class="flex flex-wrap items-center justify-between gap-3.5">
+            <div class="flex min-w-0 items-center gap-4">
+              <Picture id={team.team} size={64} label="" />
+              <div class="flex min-w-0 flex-col gap-0.5">
+                <h1
+                  class="m-0 text-[clamp(28px,3.6vw,38px)] font-bold leading-tight tracking-[-0.03em] text-fg [overflow-wrap:anywhere]"
+                  data-testid="team-title"
+                >
+                  {team.title || "A team"}
+                </h1>
+                <span class="text-[15.5px] text-fg-2" data-testid="team-line">
+                  {pastTeamLine(team, known.value) || headLine}
+                </span>
+              </div>
+            </div>
+            {team.in_team && !team.ended && (
+              <MoreMenu data-testid="team-more">
+                <MenuItem danger disabled={busy.value !== null} onClick$={() => (confirming.value = "leave")} data-testid="team-leave-open">
+                  Leave this team
+                </MenuItem>
+              </MoreMenu>
+            )}
           </div>
         </div>
+
+        {confirming.value === "leave" && (
+          <Dialog title={`Leave ${team.title || "this team"}?`} data-testid="team-leave-ask">
+            <div class="flex flex-col gap-2">
+              {(team.keeping ? [...leavingSentences(team.keeping, "you"), ...endingSentences(team.keeping)] : []).map((sentence) => (
+                <span key={sentence} class="text-[15px] text-fg">
+                  {sentence}
+                </span>
+              ))}
+            </div>
+            <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
+              Stay
+            </Button>
+            <Button q:slot="actions" kind="danger" disabled={busy.value !== null} data-testid="team-leave" onClick$={() => change(teamId, "leave", null, "")}>
+              Leave the team
+            </Button>
+          </Dialog>
+        )}
 
         {parts.length > 1 && (
           <Tabs
@@ -1320,36 +1384,6 @@ export default component$(() => {
                 <span class="text-[13px] text-fg-2">
                   It is the same whether you leave or are removed.
                 </span>
-                <div class="flex flex-wrap justify-end gap-2.5">
-                  {confirming.value === "leave" ? (
-                    <>
-                      <Button
-                        kind="secondary"
-                        disabled={busy.value !== null}
-                        onClick$={() => (confirming.value = null)}
-                      >
-                        Stay
-                      </Button>
-                      <Button
-                        kind="primary"
-                        disabled={busy.value !== null}
-                        data-testid="team-leave"
-                        onClick$={() => change(teamId, "leave", null, "")}
-                      >
-                        Leave {team.title || "the team"}
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      kind="secondary"
-                      disabled={busy.value !== null}
-                      data-testid="team-leave-open"
-                      onClick$={() => (confirming.value = "leave")}
-                    >
-                      Leave this team
-                    </Button>
-                  )}
-                </div>
               </div>
             </details>
           </Card>

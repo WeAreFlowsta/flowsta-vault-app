@@ -92,7 +92,7 @@ describe("a team's rules, read and changed by sentence", () => {
     await (await byId("team-tabs")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "the team's page has no parts" });
     expect(await (await byId("team-rules")).isExisting()).toBe(false);
     expect(await visibleText()).not.toMatch(/All teams|keeps copies/i);
-    await part("Agreement");
+    await part("How it works");
     await (await byId("team-rules")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "the Agreement part shows no rows" });
     expect(await says("run")).toContain("Who runs it");
     expect(await says("run")).toContain("organizer");
@@ -188,12 +188,12 @@ describe("a team's rules, read and changed by sentence", () => {
     await browser.waitUntil(async () => (await (await byId("team-rule-preview")).isExisting()) && (await (await byId("team-rule-preview")).getText()).includes(inWords(past)), { timeout: 60_000, timeoutMsg: "the passed day was not shown before signing" });
     await click("team-rule-sign");
     await browser.waitUntil(async () => (await says(id)).includes(`It is held until the end of ${inWords(past)}, UTC.`), { timeout: 300_000, timeoutMsg: "the role's sentence does not say the day" });
-    await part("Team");
+    await part("People");
     await (await byId("team-members")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "Team shows no people" });
     await browser.waitUntil(async () => (await (await byId("team-members")).getText()).includes("(time ended)"), { timeout: 60_000, timeoutMsg: "a role whose day has passed is not marked beside its holder" });
     await shot("team-role-time-ended");
     await note("role time ended");
-    await part("Agreement");
+    await part("How it works");
   });
 
   it("the page's other parts: what changed is in History, apps have their own part, and the people are on Team", async () => {
@@ -208,7 +208,7 @@ describe("a team's rules, read and changed by sentence", () => {
     expect(await (await byId("team-history")).isExisting()).toBe(false);
     await shot("team-apps");
     await note("team apps and secrets");
-    await part("Team");
+    await part("People");
     await (await byId("team-members")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "Team shows no people" });
     expect(await (await byId("team-apps")).isExisting()).toBe(false);
     expect(await visibleText()).not.toMatch(/All teams|keeps copies|owner|made_by/i);

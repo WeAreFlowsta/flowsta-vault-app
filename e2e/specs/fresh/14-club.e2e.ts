@@ -95,7 +95,7 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
   });
 
   it("a count is changed until a day: the agreement says the day and what comes after", async () => {
-    await part("Agreement");
+    await part("How it works");
     await (await byId("team-rules")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "the Agreement part shows no rows" });
     await click("team-rules-more");
     expect(await says("another_look")).toContain("look at it again");
@@ -130,14 +130,14 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
     const soon = Date.parse(`${until}T00:00:00Z`) + DAY - Date.now() <= 14 * DAY;
     if (soon) {
       // Within 14 days: Team shows it under Coming up, to those who can change the agreement.
-      await part("Team");
+      await part("People");
       await (await byId("team-life-soon")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "a rule whose day comes within 14 days is not on Team" });
       expect(await text("team-life-end")).toContain(`Until the end of ${inWords(until)}, UTC`);
       await shot("club-coming-up");
       await note("coming up");
       await click("team-life-keep");
       await (await byId("team-life-soon")).waitForDisplayed({ reverse: true, timeout: 300_000, timeoutMsg: "the rule was still coming up after Keep it" });
-      await part("Agreement");
+      await part("How it works");
       await (await byId("team-rules")).waitForDisplayed({ timeout: 120_000 });
     } else {
       await click("team-rule-change-ends.needed.remove_member");
