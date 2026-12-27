@@ -3,7 +3,7 @@
 // the approval for it at once - never just come forward with nothing to act
 // on (Eric's Mac, 2026-10-15: the Vault covered the page that showed the
 // code, and nothing in the Vault said a sign-in was waiting).
-import { byId, click, fill, PASSWORD, PORT_A, devOp, vault } from "../_helpers";
+import { byId, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const API = "https://auth-api-staging.flowsta.com";
 const shown = async (id: string) => (await byId(id)).isDisplayed().catch(() => false);
@@ -25,7 +25,7 @@ describe("relay sign-in by deep link", () => {
       if (await row.isExisting()) await row.click();
       await fill('[data-testid="unlock-password"]', PASSWORD);
       await click("unlock-submit");
-      await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+      await chip(300_000);
     }
   });
 
@@ -72,6 +72,6 @@ describe("relay sign-in by deep link", () => {
     await browser.waitUntil(() => shown("relay-dialog"), { timeout: 180_000, timeoutMsg: "a relay link that arrived while locked showed nothing after unlock" });
     console.log("e2e: relay link from while locked shown after unlock");
     await click("relay-deny");
-    await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+    await chip(300_000);
   });
 });

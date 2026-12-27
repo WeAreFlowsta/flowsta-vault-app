@@ -2,7 +2,7 @@
 // screen with its templates, then the team's page, where how the team
 // works is read as sentences and one of them is changed and signed.
 // Nobody else is in the team, so nothing is sent to anybody.
-import { byId, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -10,7 +10,7 @@ const TITLE = `Garden shed ${Date.now()}`;
 
 /** Unlocked on an identity, whether this spec runs after the others or alone on a fresh Vault. */
 async function ensureIdentity() {
-  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("devices-chip")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
+  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("menu-status")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
   if (await (await byId("wizard-welcome")).isExisting()) {
     await createIdentityInWizard("UI Teams", `ui-teams-${Date.now()}@example.com`);
     await click("wizard-finish");
@@ -20,7 +20,7 @@ async function ensureIdentity() {
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
   }
-  await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+  await chip(300_000);
 }
 /** What a sentence of the team's rules says, whether or not the rest of the list is open. */
 const says = async (id: string) => String((await (await $(`[data-testid="team-rule-${id}"] span`)).getProperty("textContent")) ?? "");

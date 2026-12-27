@@ -3,7 +3,7 @@
 // for another look at the agreement and answering it, and a rule changed
 // until a day, then kept. Nobody else is in the club, so nothing is sent
 // to anybody.
-import { byId, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -11,7 +11,7 @@ const TITLE = `Hill walkers ${Date.now()}`;
 const DAY = 24 * 60 * 60 * 1000;
 
 async function ensureIdentity() {
-  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("devices-chip")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
+  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("menu-status")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
   if (await (await byId("wizard-welcome")).isExisting()) {
     await createIdentityInWizard("UI Club", `ui-club-${Date.now()}@example.com`);
     await click("wizard-finish");
@@ -21,7 +21,7 @@ async function ensureIdentity() {
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
   }
-  await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+  await chip(300_000);
 }
 const says = async (id: string) => String((await (await $(`[data-testid="team-rule-${id}"] span`)).getProperty("textContent")) ?? "");
 const text = async (id: string) => String((await (await byId(id)).getProperty("textContent")) ?? "");

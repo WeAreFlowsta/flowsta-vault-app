@@ -3,7 +3,7 @@
 // template opening with its blocks, a Definitions row that is not
 // finished, Cancel, and the menu's Agreements pressed on every step. The
 // other person is never named, so nothing is sent to anybody.
-import { byId, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -18,7 +18,7 @@ const TEMPLATES: [string, number][] = [
 ];
 
 async function ensureIdentity() {
-  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("devices-chip")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
+  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("menu-status")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
   if (await (await byId("wizard-welcome")).isExisting()) {
     await createIdentityInWizard("UI Agreement Paths", `ui-agreement-paths-${STAMP}@example.com`);
     await click("wizard-finish");
@@ -28,7 +28,7 @@ async function ensureIdentity() {
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
   }
-  await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+  await chip(300_000);
 }
 /** The menu's Agreements. True when the driver's own click brought the list back. */
 const menuAgreements = async () => {

@@ -4,7 +4,7 @@
 // step for a person to look at. "failed" is set by the button when the install
 // does not happen; sending it as a stage shows the same panel. The button is
 // never pressed, so nothing installs.
-import { byId, click, fill, PASSWORD, PORT_A, shot, vault } from "../_helpers";
+import { byId, chip, click, fill, PASSWORD, PORT_A, shot, vault } from "../_helpers";
 
 const emit = (event: string, payload: unknown) =>
   browser.execute(
@@ -21,7 +21,7 @@ async function ensureUnlocked() {
   if (await row.isExisting()) await row.click();
   await fill('[data-testid="unlock-password"]', PASSWORD);
   await click("unlock-submit");
-  await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+  await chip(300_000);
 }
 
 describe("the update panel", () => {

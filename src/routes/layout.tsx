@@ -16,7 +16,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-shell";
 import { SetupWizard } from "~/components/vault/SetupWizard";
 import { UnlockScreen } from "~/components/vault/UnlockScreen";
+import { BottomBar } from "~/components/shell/BottomBar";
 import { SideMenu } from "~/components/shell/SideMenu";
+import { DEVICES_UNREAD, statusLine, type DevicesLight } from "~/lib/status-line";
 import { TopBar } from "~/components/shell/TopBar";
 import { SignInRequest } from "~/components/requests/SignInRequest";
 import { CellOpRequest } from "~/components/requests/CellOpRequest";
@@ -353,6 +355,10 @@ export default component$(() => {
   // Header identity dropdown + plan status (tier from the public quota
   // endpoint; upgrading is a web/Stripe flow, the Vault hands off).
   const profileMenuOpen = useSignal(false);
+  // What the devices light says (written by the menu's light, read by the
+  // one status line), and whether the More sheet of a narrow window is open.
+  const devicesLight = useSignal<DevicesLight>(DEVICES_UNREAD);
+  const moreOpen = useSignal(false);
   // Lock, from the menu and from the identity menu. The signatures cache is
   // intentionally NOT cleared here: signature metadata is public by design
   // and verified on the DHT, so keeping it across a lock gives the same
@@ -2152,11 +2158,15 @@ export default component$(() => {
           relayCodeModal.value = true;
         })}
         onLock$={lockVault}
+        devicesLight={devicesLight}
+        moreOpen={moreOpen}
       />
+      <BottomBar moreOpen={moreOpen} />
 
-      {/* min-w-0 and overflow-y-auto: the column scrolls, the menu stays. */}
-      <main class="min-w-0 flex-1 overflow-y-auto">
-        <div class="mx-auto flex max-w-[1040px] flex-col gap-5 py-[18px] pl-5 pr-9">
+      {/* min-w-0 and overflow-y-auto: the column scrolls, the menu stays.
+          In a narrow window the page ends above the bottom bar. */}
+      <main class="min-w-0 flex-1 overflow-y-auto max-[799px]:pb-[76px]">
+        <div class="mx-auto flex max-w-[1040px] flex-col gap-5 px-4 py-3 min-[800px]:py-[18px] min-[800px]:pl-5 min-[800px]:pr-9">
           <TopBar
             displayName={displayName}
             userProfile={userProfile}
@@ -2165,6 +2175,12 @@ export default component$(() => {
             planInfo={planInfo}
             updateReady={updateReady}
             updateStage={updateStage}
+            status={statusLine({
+              connection: connectionStatus.value,
+              conductor: conductorStatus.value,
+              cellsReady: cellsReady.value,
+              devices: devicesLight.value,
+            })}
             refreshIdentityCount={refreshIdentityCount}
             refreshPlan={refreshPlan}
             onLock$={lockVault}

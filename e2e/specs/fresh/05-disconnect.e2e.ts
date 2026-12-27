@@ -1,7 +1,7 @@
 // Disconnect asks once, in place (build-docs VAULT_CONNECTION_UX.md fix 10):
 // the Connections row says what happens and offers Cancel / Disconnect; no
 // browser confirm(). Cancel keeps the app; Disconnect removes it.
-import { byId, click, fill, PASSWORD, PORT_A, devOp, vault } from "../_helpers";
+import { byId, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const CLIENT = "disconnect_test_app";
 const APP_NAME = "Disconnect test";
@@ -16,7 +16,7 @@ describe("Connections: Disconnect asks in place", () => {
       if (await row.isExisting()) await row.click();
       await fill('[data-testid="unlock-password"]', PASSWORD);
       await click("unlock-submit");
-      await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+      await chip(300_000);
     }
     const linked = await devOp(PORT_A, { op: "connect", client_id: CLIENT, app_name: APP_NAME, origin: "yoai://disconnect-test" });
     expect(linked.connected).toBe(true);

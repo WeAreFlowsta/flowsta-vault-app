@@ -4,7 +4,7 @@
 // has to reach this Vault. Any other client, or an unlinked origin, is
 // refused as before. Driven over the IPC with the dev link op; the dev build
 // resolves dialogs headlessly, so this leg proves the gate, not the dialog.
-import { byId, click, fill, PASSWORD, PORT_A, devOp, vault } from "../_helpers";
+import { byId, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const DESKTOP = "flowsta_app_" + "de5c".repeat(16);
 const WEB = "flowsta_app_" + "7e57".repeat(16); // real length: "flowsta_app_" + 64 hex
@@ -36,7 +36,7 @@ describe("the desktop-to-web hand-off", () => {
       if (await row.isExisting()) await row.click();
       await fill('[data-testid="unlock-password"]', PASSWORD);
       await click("unlock-submit");
-      await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+      await chip(300_000);
     }
     const linked = await devOp(PORT_A, { op: "connect", client_id: DESKTOP, app_name: "Hand-off test", origin: ORIGIN, companion_client_id: WEB });
     console.log(`e2e: linked ${JSON.stringify(linked)}`);

@@ -11,7 +11,7 @@ const statusConfig: Record<
   { color: string; label: string; pulse: boolean }
 > = {
   online: { color: "bg-menu-ok", label: "Online", pulse: true },
-  "dht-only": { color: "bg-menu-warn", label: "DHT Only", pulse: false },
+  "dht-only": { color: "bg-menu-warn", label: "Flowsta's servers cannot be reached", pulse: false },
   offline: { color: "bg-menu-bad", label: "Offline", pulse: false },
 };
 

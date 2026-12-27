@@ -1,7 +1,7 @@
 // Two identities in one Vault. The first (made in 01, on two devices, with
 // two signatures) and a second made here. Whatever one holds, the other
 // must never show: not its signatures, not its devices, not its name.
-import { byId, click, COLD_START_MS, copyProblems, createIdentityInWizard, fill, PASSWORD, shot, timed, visibleText, waitAwake } from "../_helpers";
+import { byId, chip, click, COLD_START_MS, copyProblems, createIdentityInWizard, fill, PASSWORD, shot, timed, visibleText, waitAwake } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -29,13 +29,13 @@ const unlockAs = async (name: string) => {
   await browser.waitUntil(async () => browser.execute(() => document.activeElement?.getAttribute("data-testid") === "unlock-password"), { timeout: 10_000, timeoutMsg: "the password field did not take focus after choosing an identity" });
   await fill('[data-testid="unlock-password"]', PASSWORD);
   await click("unlock-submit");
-  await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+  await chip(300_000);
 };
 /** What the second identity must look like, now and half a minute from now. */
 const expectEmptySecond = async (where: string) => {
   await goto("/");
   expect(await signatureCount()).toBe("0");
-  expect(await (await byId("devices-chip")).getText()).toBe("1 device");
+  expect(await (await chip()).getText()).toBe("1 device");
   await shot(`i-${where}-overview`);
   await note(`${where} overview`);
   await goto("/sign-it/");
@@ -44,7 +44,7 @@ const expectEmptySecond = async (where: string) => {
   await shot(`i-${where}-sign-it`);
   await goto("/");
   expect(await signatureCount()).toBe("0");
-  await click("devices-chip");
+  await (await chip()).click();
   await browser.waitUntil(async () => (await visibleText()).includes("This device"), { timeout: 120_000, timeoutMsg: "the Devices tab never listed this device" });
   expect(await visibleText()).not.toMatch(/Up to date|Has everything up to|Not seen since|Waiting for/);
   await shot(`i-${where}-devices`);
@@ -59,7 +59,7 @@ describe("two identities in one Vault", () => {
     await note("add another identity");
     await createIdentityInWizard("UI Second", `ui-second-${Date.now()}@example.com`);
     await click("wizard-finish");
-    await (await byId("devices-chip")).waitForDisplayed({ timeout: 120_000 });
+    await chip(120_000);
   });
 
   it("the second identity shows none of the first's signatures or devices", async () => {
@@ -72,7 +72,7 @@ describe("two identities in one Vault", () => {
     await unlockAs("UI Journey");
     await goto("/");
     expect(await visibleText()).toContain("UI Journey");
-    expect(await (await byId("devices-chip")).getText()).toBe("2 devices");
+    expect(await (await chip()).getText()).toBe("2 devices");
     await shot("i-first-first-paint");
     expect(await signatureCount()).toBe("2");
     await goto("/sign-it/");

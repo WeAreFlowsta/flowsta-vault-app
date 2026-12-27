@@ -3,7 +3,8 @@
  * there are and whether they hold the same things. A click opens
  * Settings → Devices.
  */
-import { component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
+import { component$, useSignal, useTask$, useVisibleTask$, type Signal } from "@builder.io/qwik";
+import type { DevicesLight } from "~/lib/status-line";
 import { useNavigate } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import type { DeviceRow, DevicesProgress } from "~/components/vault/DevicesTab";
@@ -15,7 +16,26 @@ const DOT: Record<RowColor, string> = { green: "bg-menu-ok", grey: "bg-menu-off"
  *  identity that existed, and the person's answer about another device. */
 export interface ChipFacts { joined: boolean; answer: OtherDevice }
 
-export const DevicesChip = component$<{ ready: boolean }>((props) => {
+/** What the light says, from what is known so far (the rules are in ~/lib/device-rules). */
+function viewOf(list: DeviceRow[] | null, progress: DevicesProgress | null, f: ChipFacts | null, known: number) {
+  return !f
+    ? { label: known > 1 ? `${known} devices` : "Checking devices", color: "grey" as RowColor, title: "Checking your devices" }
+    : list && list.length > 0
+      ? chip({
+          joined: f.joined,
+          answer: f.answer,
+          listRead: true,
+          settingUp: list.some((d) => d.state === "this_device_setting_up"),
+          others: knownDevices(list, progress?.siblings ?? []),
+          mine: progress?.mine.records ?? 0,
+          now: Date.now(),
+        })
+      : known > 1
+        ? { label: `${known} devices`, color: "grey" as RowColor, title: "Checking your devices" }
+        : chip({ joined: f.joined, answer: f.answer, listRead: false, settingUp: true, others: [], mine: 0, now: Date.now() });
+}
+
+export const DevicesChip = component$<{ ready: boolean; light?: Signal<DevicesLight> }>((props) => {
   const nav = useNavigate();
   const devices = useSignal<DeviceRow[] | null>(null);
   const progress = useSignal<DevicesProgress | null>(null);
@@ -58,24 +78,15 @@ export const DevicesChip = component$<{ ready: boolean }>((props) => {
   // Drawn from the start, so the panel never changes shape. Until the list
   // answers, the count is the one this device last saw, in grey; "1 device"
   // is said only when it is known (the rules in ~/lib/device-rules).
-  const list = devices.value;
-  const f = facts.value;
-  const view = !f
-    ? { label: known.value > 1 ? `${known.value} devices` : "Checking devices", color: "grey" as RowColor, title: "Checking your devices" }
-    : list && list.length > 0
-      ? chip({
-          joined: f.joined,
-          answer: f.answer,
-          listRead: true,
-          settingUp: list.some((d) => d.state === "this_device_setting_up"),
-          others: knownDevices(list, progress.value?.siblings ?? []),
-          mine: progress.value?.mine.records ?? 0,
-          now: Date.now(),
-        })
-      : known.value > 1
-        ? { label: `${known.value} devices`, color: "grey" as RowColor, title: "Checking your devices" }
-        : chip({ joined: f.joined, answer: f.answer, listRead: false, settingUp: true, others: [], mine: 0, now: Date.now() });
+  const view = viewOf(devices.value, progress.value, facts.value, known.value);
   const summary = { label: view.label, color: DOT[view.color], title: view.title };
+  // The menu's one status line reads what this light says.
+  useTask$(({ track }) => {
+    const now = viewOf(track(() => devices.value), track(() => progress.value), track(() => facts.value), track(() => known.value));
+    const light = props.light;
+    if (light && (light.value.label !== now.label || light.value.color !== now.color))
+      light.value = { label: now.label, color: now.color };
+  });
   // Shown from the first paint ("1 device", grey) and filled in later.
   void props.ready;
   return (

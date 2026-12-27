@@ -13,7 +13,7 @@
 //      programs and the other downloads the version needs (its `parts`),
 //      each with its hash, before anything is signed.
 import { randomBytes } from "node:crypto";
-import { byId, click, fill, PASSWORD, PORT_A, devOp, vault } from "../_helpers";
+import { byId, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const FIXTURE_CLIENT = "flowsta_app_2f0660aa9c7afdda85e8e8fc88e59cbcce79921cdecf9c81a2cbba8e34420a9b"; // staging fixture app
 const KEY_CLIENT = "dialog_key_app";
@@ -45,7 +45,7 @@ async function ensureUnlocked() {
   if (await row.isExisting()) await row.click();
   await fill('[data-testid="unlock-password"]', PASSWORD);
   await click("unlock-submit");
-  await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+  await chip(300_000);
 }
 
 describe("approval dialogs", () => {
@@ -162,7 +162,7 @@ describe("approval dialogs", () => {
     const r = await pending;
     console.log(`e2e: locked sign-in -> ${r.status}`);
     expect(r.status).toBe(200);
-    await (await byId("devices-chip")).waitForDisplayed({ timeout: 300_000 });
+    await chip(300_000);
   });
 
   it("a remembered desktop app signs silently only with its link key", async function () {

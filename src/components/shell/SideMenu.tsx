@@ -1,8 +1,14 @@
 /**
- * The menu down the left side of the unlocked Vault: the logo, the pages,
- * then the three lights (online, Holochain, devices), "Approve a sign-in"
- * and "Lock Vault". Navy in both themes (the menu tokens in src/theme.css).
- * The layout owns the state and hands it in.
+ * The menu of the unlocked Vault. The layout owns the state and hands it in.
+ *
+ * In a window 800 wide or more it stands down the left side: the logo, the
+ * pages, then one status line, "Approve a sign-in" and "Lock Vault". The
+ * status line says "All working", or names what is not; a press opens the
+ * three lights behind it (online, Holochain, devices).
+ *
+ * In a narrower window the same menu is the "More" sheet that `BottomBar`
+ * opens: the first four pages are in the bar, so the sheet holds the rest.
+ * It is one menu drawn two ways, so the lights are read once.
  */
 import {
   component$,
@@ -11,6 +17,12 @@ import {
   type QRL,
   type Signal,
 } from "@builder.io/qwik";
+import {
+  holochainLight,
+  statusLine,
+  type DevicesLight,
+  type Tone,
+} from "~/lib/status-line";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { VaultLogo } from "~/components/ui/Logo";
@@ -57,7 +69,7 @@ const ICONS = {
   shield: ["M12 3l7 3v6c0 4.500-3 7.500-7 9-4-1.500-7-4.500-7-9V6z"],
 } as const;
 
-const Icon = component$<{
+export const MenuIcon = component$<{
   name: keyof typeof ICONS;
   size?: number;
   class?: string;
@@ -80,7 +92,7 @@ const Icon = component$<{
   </svg>
 ));
 
-const navItems: { label: string; href: string; icon: keyof typeof ICONS }[] = [
+export const navItems: { label: string; href: string; icon: keyof typeof ICONS }[] = [
   { label: "Home", href: "/", icon: "home" },
   { label: "Agreements", href: "/agreements/", icon: "agree" },
   { label: "Signatures", href: "/sign-it/", icon: "sign" },
@@ -99,10 +111,25 @@ interface SideMenuProps {
   switchNotice: Signal<string | null>;
   onApproveSignIn$: QRL<() => void>;
   onLock$: QRL<() => void>;
+  /** What the devices light says: written here, read by the row above the page. */
+  devicesLight: Signal<DevicesLight>;
+  /** In a narrow window: whether the "More" sheet is open. */
+  moreOpen: Signal<boolean>;
 }
 
+/** The first pages are in the bottom bar of a narrow window; the sheet holds the rest. */
+export const IN_BAR = 4;
+
+export const DOT: Record<Tone, string> = {
+  ok: "bg-menu-ok",
+  busy: "bg-menu-busy",
+  warn: "bg-menu-warn",
+  bad: "bg-menu-bad",
+  off: "bg-menu-off",
+};
+
 const MENU_BUTTON =
-  "v-focus flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full border border-menu-line bg-transparent px-4 text-sm font-medium text-menu-fg transition-colors hover:border-menu-accent";
+  "v-focus flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-menu-active px-4 text-[15px] font-medium text-menu-fg hover:brightness-125";
 
 export const SideMenu = component$<SideMenuProps>(
   ({
@@ -113,7 +140,11 @@ export const SideMenu = component$<SideMenuProps>(
     switchNotice,
     onApproveSignIn$,
     onLock$,
+    devicesLight,
+    moreOpen,
   }) => {
+    // The three lights behind the one line: closed until it is pressed.
+    const lightsOpen = useSignal(false);
     const loc = useLocation();
     // How many agreements have something new since they were last opened.
     const newAgreements = useSignal(0);
@@ -132,22 +163,32 @@ export const SideMenu = component$<SideMenuProps>(
       cleanup(() => stops.forEach((stop) => stop.then((u) => u())));
     });
     const ready = conductorStatus.value === "ready" && cellsReady.value;
-    const light =
-      conductorStatus.value === "ready"
-        ? ready
-          ? "bg-menu-ok"
-          : "bg-menu-busy"
-        : conductorStatus.value === "starting"
-          ? "bg-menu-busy"
-          : conductorStatus.value === "error"
-            ? "bg-menu-bad"
-            : "bg-menu-off";
+    const facts = {
+      connection: connectionStatus.value,
+      conductor: conductorStatus.value,
+      cellsReady: cellsReady.value,
+      devices: devicesLight.value,
+    };
+    const line = statusLine(facts);
+    const hc = holochainLight(facts);
+    const light = DOT[hc.tone];
     return (
-      <aside class="v-menu flex w-60 shrink-0 flex-col gap-[22px] overflow-y-auto px-5 py-[26px] lg:w-64">
-        <VaultLogo size={34} menu class="px-2" />
+      <aside
+        data-testid="side-menu"
+        data-more={moreOpen.value ? "open" : "closed"}
+        class={[
+          "v-menu shrink-0 flex-col gap-[22px] overflow-y-auto",
+          // Wide: down the left side.
+          "min-[800px]:flex min-[800px]:w-[244px] min-[800px]:px-4 min-[800px]:py-7",
+          // Narrow: the More sheet above the bottom bar.
+          "v-more-sheet max-[799px]:fixed max-[799px]:inset-x-3 max-[799px]:bottom-[76px] max-[799px]:z-40 max-[799px]:max-h-[calc(100vh-150px)] max-[799px]:gap-3 max-[799px]:rounded-[30px] max-[799px]:p-3",
+          moreOpen.value ? "max-[799px]:flex" : "max-[799px]:hidden",
+        ].join(" ")}
+      >
+        <VaultLogo size={43} menu class="px-2.5 max-[799px]:hidden" />
 
         <nav aria-label="Main" class="flex flex-col gap-1">
-          {navItems.map((item) => {
+          {navItems.map((item, at) => {
             const isActive =
               item.href === "/"
                 ? loc.url.pathname === "/"
@@ -161,26 +202,25 @@ export const SideMenu = component$<SideMenuProps>(
                 // Pressed while on that page: the page goes back to its
                 // own first screen, out of whatever was open inside it.
                 onClick$={() => {
+                  moreOpen.value = false;
                   if (isActive)
                     window.dispatchEvent(
                       new CustomEvent("vault-menu-home", { detail: href }),
                     );
                 }}
                 class={[
-                  "v-focus flex min-h-[46px] items-center gap-3 rounded-full px-3 text-[15px] transition-colors",
+                  "v-focus min-h-[42px] items-center gap-3 rounded-full px-4 text-base",
+                  at < IN_BAR ? "flex max-[799px]:hidden" : "flex",
                   isActive
-                    ? "border border-menu-line bg-menu-active font-bold text-menu-fg"
-                    : "border border-transparent font-medium text-menu-fg-2 hover:bg-menu-active hover:text-menu-fg",
+                    ? "bg-menu-active font-semibold text-menu-fg"
+                    : "font-medium text-menu-fg-2 hover:bg-menu-active hover:text-menu-fg",
                 ].join(" ")}
               >
-                <Icon
-                  name={item.icon}
-                  class={isActive ? "text-menu-accent" : ""}
-                />
+                <MenuIcon name={item.icon} />
                 <span>{item.label}</span>
                 {item.href === "/agreements/" && newAgreements.value > 0 && (
                   <span
-                    class="ml-auto min-w-6 rounded-full bg-menu-accent px-2 text-center text-[13px] font-bold text-menu-on-accent"
+                    class="ml-auto min-w-6 rounded-full bg-accent px-2 text-center text-[13px] font-semibold text-on-accent"
                     aria-label={`${newAgreements.value} new`}
                     data-testid="menu-agreements-new"
                   >
@@ -192,15 +232,35 @@ export const SideMenu = component$<SideMenuProps>(
           })}
         </nav>
 
-        <div class="flex-1" />
+        <div class="flex-1 max-[799px]:hidden" />
 
         <div class="flex flex-col gap-2.5 px-1">
-          <div class="flex items-center justify-between gap-2 px-2">
+          {/* One line for the three lights. It says what is not right, in that light's color. */}
+          <button
+            type="button"
+            aria-expanded={lightsOpen.value}
+            aria-controls="menu-lights"
+            data-testid="menu-status"
+            data-tone={line.tone}
+            onClick$={() => (lightsOpen.value = !lightsOpen.value)}
+            class="v-focus flex min-h-11 w-full items-center gap-2.5 rounded-full px-3 text-left hover:bg-menu-active"
+          >
+            <span class={`h-2.5 w-2.5 shrink-0 rounded-full ${DOT[line.tone]}`} />
+            <span class={`min-w-0 flex-1 truncate text-sm ${line.tone === "ok" ? "text-menu-fg-2" : "font-semibold text-menu-fg"}`}>
+              {line.words}
+            </span>
+            {/* The version stands beside "All working"; words about a fault get the whole line. */}
+            {line.tone === "ok" && (
+              <span class="shrink-0 text-[13px] text-menu-label">v{__APP_VERSION__}</span>
+            )}
+          </button>
+          {/* Always in the page, so the lights are read while closed too. */}
+          <div
+            id="menu-lights"
+            data-testid="menu-lights"
+            class={`flex-col items-start gap-2.5 px-3 pb-1 ${lightsOpen.value ? "flex" : "hidden"}`}
+          >
             <StatusIndicator status={connectionStatus.value} />
-            <span class="text-xs text-menu-label">v{__APP_VERSION__}</span>
-          </div>
-          {/* One light to a line: the words beside each can be long. */}
-          <div class="flex flex-col items-start gap-2.5 px-2">
             <div
               class="flex max-w-full min-w-0 items-center gap-2"
               title={
@@ -234,24 +294,37 @@ export const SideMenu = component$<SideMenuProps>(
                       : "Holochain"}
               </span>
             </div>
-            <DevicesChip ready={ready} />
+            <DevicesChip ready={ready} light={devicesLight} />
+            {line.tone !== "ok" && (
+              <span class="text-[13px] text-menu-label">Version {__APP_VERSION__}</span>
+            )}
           </div>
-          {conductorStatus.value === "error" && conductorMessage.value && (
-            <p class="line-clamp-4 rounded-xl border border-menu-bad bg-menu-bad-soft px-3 py-2 text-xs leading-snug text-menu-fg">
+          {lightsOpen.value && conductorStatus.value === "error" && conductorMessage.value && (
+            <p class="line-clamp-4 rounded-2xl border border-menu-bad bg-menu-bad-soft px-3 py-2 text-[13px] leading-snug text-menu-fg">
               {conductorMessage.value}
             </p>
           )}
-          <button type="button" class={MENU_BUTTON} onClick$={onApproveSignIn$}>
-            <Icon name="shield" size={18} />
+          <button
+            type="button"
+            class={MENU_BUTTON}
+            onClick$={async () => {
+              moreOpen.value = false;
+              await onApproveSignIn$();
+            }}
+          >
+            <MenuIcon name="shield" size={18} />
             Approve a sign-in
           </button>
           <button
             type="button"
             data-testid="lock-vault"
             class={MENU_BUTTON}
-            onClick$={onLock$}
+            onClick$={async () => {
+              moreOpen.value = false;
+              await onLock$();
+            }}
           >
-            <Icon name="data" size={18} />
+            <MenuIcon name="data" size={18} />
             Lock Vault
           </button>
         </div>

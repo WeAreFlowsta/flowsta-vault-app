@@ -299,6 +299,19 @@
   height: 1px;
   background: var(--v-line);
 }
+/* A window under 800 wide: the menu is the More sheet above the bottom bar.
+   In dark the menu has no ground of its own, so the sheet lays one under it. */
+@media (max-width: 799px) {
+  .v-more-sheet {
+    background: var(--v-menu-bg), var(--v-pop);
+    box-shadow:
+      inset 0 0 0 1px var(--v-line),
+      var(--v-pop-shadow);
+  }
+}
+.v-bottom-bar {
+  box-shadow: 0 -1px 0 var(--v-line);
+}
 /* A drop-down's list: a thin scrollbar in the outline's color. */
 .v-drop-list {
   scrollbar-width: thin;

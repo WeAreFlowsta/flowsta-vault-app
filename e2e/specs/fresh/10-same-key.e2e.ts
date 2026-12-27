@@ -10,19 +10,7 @@
 // ever in this state: the whole fresh run is started with
 // VAULT_TEST_FIRST_AS_IDENTITY_KEY=1 to make one as installs were made
 // before, and without it this file is skipped.
-import {
-  byId,
-  click,
-  copyProblems,
-  devOp,
-  fill,
-  PASSWORD,
-  PORT_A,
-  shot,
-  COLD_START_MS,
-  timed,
-  waitAwake,
-} from "../_helpers";
+import { byId, chip, click, COLD_START_MS, copyProblems, devOp, fill, PASSWORD, PORT_A, shot, timed, waitAwake } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => {
@@ -42,7 +30,7 @@ const note = async (where: string) => {
       ).waitForDisplayed({ timeout: 90_000 });
       await fill('[data-testid="unlock-password"]', PASSWORD);
       await click("unlock-submit");
-      await (await byId("devices-chip")).waitForDisplayed({ timeout: 120_000 });
+      await chip(120_000);
       expect(await (await byId("same-key-callout")).isExisting()).toBe(false);
     });
 

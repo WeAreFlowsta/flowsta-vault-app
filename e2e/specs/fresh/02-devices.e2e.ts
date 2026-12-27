@@ -4,11 +4,11 @@
 // what the person SEES on the first device while the second one joins,
 // signs, and while this one locks.
 import { resolve } from "node:path";
-import { byId, click, copyProblems, devOp, fill, PASSWORD, PORT_A, PORT_B, randomHash, shot, signOn, startSecondDevice, stillBusy, stopSecondDevice, vault, visibleText, COLD_START_MS, timed, waitAwake } from "../_helpers";
+import { byId, chip, click, COLD_START_MS, copyProblems, devOp, fill, PASSWORD, PORT_A, PORT_B, randomHash, shot, signOn, startSecondDevice, stillBusy, stopSecondDevice, timed, vault, visibleText, waitAwake } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
-const chipText = async () => (await byId("devices-chip")).getText();
+const chipText = async () => (await chip()).getText();
 const goto = async (href: string) => {
   const link = await $(`a[href="${href}"]`);
   await link.waitForDisplayed({ timeout: 30_000 });
@@ -25,7 +25,7 @@ describe("a second device", () => {
     await note("unlock screen");
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
-    await (await byId("devices-chip")).waitForDisplayed({ timeout: 120_000 });
+    await chip(120_000);
     expect(await chipText()).toBe("1 device");
   });
 
@@ -37,7 +37,7 @@ describe("a second device", () => {
   });
 
   it("typing the code here names the new device and asks before adding it", async () => {
-    await click("devices-chip");
+    await (await chip()).click();
     await click("device-add");
     await shot("d-add-a-device");
     await note("add a device");
@@ -121,8 +121,7 @@ describe("a second device", () => {
     expect(lockedStatus.syncing_while_locked).toBe(true);
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
-    const chip = await byId("devices-chip");
-    await chip.waitForDisplayed({ timeout: 60_000 });
+    const light = await chip(60_000);
     await shot("d-unlocked-first-paint");
     await browser.waitUntil(async () => (await chipText()) === "2 devices", { timeout: 120_000, timeoutMsg: `after unlocking the chip says "${await chipText()}"` });
     await browser.waitUntil(async () => { const s = await stillBusy(); return s.spinning === 0 && s.words.length === 0; }, { timeout: 180_000, interval: 3_000, timeoutMsg: `still busy after unlock: ${JSON.stringify(await stillBusy())}` });

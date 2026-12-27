@@ -3,7 +3,7 @@
 // are stuck, asked twice, or worded wrongly. A picture is kept of each step.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { byId, click, copyProblems, fill, PASSWORD, PHRASE_FILE, shot, stillBusy, visibleText } from "../_helpers";
+import { byId, chip, click, copyProblems, fill, PASSWORD, PHRASE_FILE, shot, stillBusy, visibleText } from "../_helpers";
 
 const email = `ui-journey-${Date.now()}@example.com`;
 const password = PASSWORD;
@@ -63,10 +63,9 @@ describe("a new identity", () => {
 
   it("lands on the Overview with one device and nothing stuck", async () => {
     await click("wizard-finish");
-    const chip = await byId("devices-chip");
-    await chip.waitForDisplayed({ timeout: 60_000 });
+    const light = await chip(60_000);
     await shot("overview-first-paint");
-    expect(await chip.getText()).toBe("1 device");
+    expect(await light.getText()).toBe("1 device");
     // Give the page its settling time, then nothing may still be spinning.
     await browser.waitUntil(async () => { const b = await stillBusy(); return b.spinning === 0 && b.words.length === 0; }, {
       timeout: 240_000, interval: 3_000,
@@ -104,7 +103,7 @@ describe("every page", () => {
   }
 
   it("the Devices tab lists this device", async () => {
-    await click("devices-chip");
+    await (await chip()).click();
     await browser.waitUntil(async () => (await visibleText()).includes("This device"), { timeout: 60_000, timeoutMsg: "the Devices tab never listed this device" });
     await shot("devices-tab");
     await note("devices tab");

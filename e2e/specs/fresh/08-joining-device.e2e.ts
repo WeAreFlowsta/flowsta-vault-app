@@ -11,7 +11,7 @@
 // device said it had everything.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { activateSecondWindow, API, byId, click, copyProblemsIn, fill, PASSWORD, PHRASE_FILE, PORT_A, PORT_B, secondWindow, senseProblemsOn, shot, startSecondDevice, stopSecondDevice, vault, timed } from "../_helpers";
+import { activateSecondWindow, API, byId, chip, click, copyProblemsIn, fill, PASSWORD, PHRASE_FILE, PORT_A, PORT_B, secondWindow, senseProblemsOn, shot, startSecondDevice, stopSecondDevice, timed, vault } from "../_helpers";
 import { SHOTS } from "../../wdio.conf";
 
 const problems: string[] = [];
@@ -31,7 +31,7 @@ describe("the device being added, in its own window", () => {
     await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
-    await (await byId("devices-chip")).waitForDisplayed({ timeout: 120_000 });
+    await chip(120_000);
     const setup = await setupOf(PORT_A);
     expect(setup.joined).toBe(false);
     expect(setup.pending).toBe(false);

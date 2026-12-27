@@ -37,6 +37,18 @@ export async function click(id: string, timeout = 30_000) {
   await el.click();
 }
 
+/** The devices light. It sits behind the menu's one status line, so the
+ *  line is pressed open first (it closes again whenever the menu is drawn
+ *  anew: after an unlock, say). The long wait is for the unlocked Vault. */
+export async function chip(timeout = 300_000) {
+  const line = await byId("menu-status");
+  await line.waitForDisplayed({ timeout, timeoutMsg: "the menu's status line never showed" });
+  if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
+  const light = await byId("devices-chip");
+  await light.waitForDisplayed({ timeout: 15_000, timeoutMsg: "the devices light did not show behind the status line" });
+  return light;
+}
+
 /** Pick one answer by its value, as a person does: press it where the
  *  choices are all shown, or open the drop-down and press it there. */
 export async function pick(id: string, value: string) {

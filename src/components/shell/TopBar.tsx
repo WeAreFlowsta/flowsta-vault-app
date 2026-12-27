@@ -4,11 +4,17 @@
  * button (the person's name and their seal) with its menu: plan, signs used,
  * switch or add an identity, lock. The logo is in the side menu. The layout
  * owns the state and hands it in.
+ *
+ * In a window under 800 wide there is no side menu, so this row is slim and
+ * carries the logo on the left; the status shows here only when something
+ * is not right, and "Restart to update" is a button the full width below.
  */
 import { component$, type QRL, type Signal } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
+import { Logo } from "~/components/ui/Logo";
 import { Picture } from "~/components/ui/Picture";
+import type { StatusLine } from "~/lib/status-line";
 
 declare const __WEB_URL__: string;
 
@@ -29,6 +35,8 @@ interface TopBarProps {
   planInfo: Signal<{ tier: string; used: number; limit: number } | null>;
   updateReady: Signal<{ version: string; notes_url: string; changes_line: boolean; asks_password: boolean } | null>;
   updateStage: Signal<"password" | "installing" | "restarting" | "failed" | null>;
+  /** The menu's one status line: shown here in a narrow window when it is not "All working". */
+  status: StatusLine;
   refreshIdentityCount: QRL<() => void>;
   refreshPlan: QRL<() => void>;
   /** Locks the Vault and shows the unlock screen. */
@@ -37,11 +45,34 @@ interface TopBarProps {
   onAddIdentity$: QRL<() => void>;
 }
 
+const TONE_DOT: Record<StatusLine["tone"], string> = {
+  ok: "bg-ok",
+  busy: "bg-info",
+  warn: "bg-warn",
+  bad: "bg-bad",
+  off: "bg-fg-2",
+};
+
 export const TopBar = component$<TopBarProps>(
-  ({ displayName, userProfile, profileMenuOpen, identityCount, planInfo, updateReady, updateStage, refreshIdentityCount, refreshPlan, onLock$, onAddIdentity$ }) => {
+  ({ displayName, userProfile, profileMenuOpen, identityCount, planInfo, updateReady, updateStage, status, refreshIdentityCount, refreshPlan, onLock$, onAddIdentity$ }) => {
     return (
-    <header class="relative z-40 flex justify-end">
-        <div class="flex flex-wrap items-center justify-end gap-3">
+    <header class="relative z-40 flex flex-wrap items-center justify-end gap-x-3 gap-y-2.5">
+        {/* In a span: the logo sets its own display, so it cannot hide itself. */}
+        <span class="mr-auto flex min-[800px]:hidden">
+          <Logo whole size={30} label="Flowsta Vault" class="text-brand" />
+        </span>
+        {status.tone !== "ok" && (
+          <span
+            role="status"
+            data-testid="top-status"
+            data-tone={status.tone}
+            class="flex min-w-0 items-center gap-2 text-sm font-semibold text-fg min-[800px]:hidden"
+          >
+            <span class={`h-2.5 w-2.5 shrink-0 rounded-full ${TONE_DOT[status.tone]}`} />
+            <span class="truncate">{status.words}</span>
+          </span>
+        )}
+        <div class="flex flex-wrap items-center justify-end gap-3 max-[799px]:contents">
         {updateReady.value && (
           <button
             type="button"
@@ -52,7 +83,7 @@ export const TopBar = component$<TopBarProps>(
                 ? `Installs Flowsta Vault ${updateReady.value.version}, then closes and opens the Vault again. Your device asks for your password first.`
                 : `Installs Flowsta Vault ${updateReady.value.version}, then closes and opens the Vault again.`
             }
-            class="v-btn v-focus flex min-h-11 items-center gap-[9px] rounded-full px-5 text-[15px] font-semibold disabled:cursor-default disabled:opacity-80"
+            class="v-btn v-focus flex min-h-11 items-center justify-center gap-[9px] rounded-full px-5 text-[15px] font-semibold disabled:cursor-default disabled:opacity-80 max-[799px]:order-last max-[799px]:w-full"
             onClick$={async () => {
               // Said at once, before the password prompt or the lines' stop.
               updateStage.value = updateReady.value!.asks_password ? "password" : "installing";
@@ -81,7 +112,7 @@ export const TopBar = component$<TopBarProps>(
               aria-haspopup="menu"
               aria-expanded={profileMenuOpen.value}
               data-testid="identity-button"
-              class="v-focus flex min-h-11 items-center gap-2.5 rounded-full bg-transparent py-1 pl-4 pr-3 text-[15px] font-medium text-fg shadow-[inset_0_0_0_1px_var(--v-line)] hover:shadow-[inset_0_0_0_1px_var(--v-fg-2)]"
+              class="v-focus flex min-h-11 items-center gap-2.5 rounded-full bg-transparent py-1 pl-4 pr-3 text-[15px] font-medium text-fg max-[799px]:pl-1.5 shadow-[inset_0_0_0_1px_var(--v-line)] hover:shadow-[inset_0_0_0_1px_var(--v-fg-2)]"
               onClick$={() => {
                 profileMenuOpen.value = !profileMenuOpen.value;
                 if (profileMenuOpen.value) refreshIdentityCount();
@@ -92,7 +123,7 @@ export const TopBar = component$<TopBarProps>(
                 if (profileMenuOpen.value && !planInfo.value) refreshPlan();
               }}
             >
-              <span>{displayName}</span>
+              <span class="max-[799px]:hidden">{displayName}</span>
               <Picture id={userProfile.did || displayName} size={30} label="" />
               <svg
                 aria-hidden="true"
