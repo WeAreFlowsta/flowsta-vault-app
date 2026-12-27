@@ -3,28 +3,24 @@ import {
   component$,
   useSignal,
   useVisibleTask$,
-  type QRL,
 } from "@builder.io/qwik";
 import type { DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
-import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
-import { StateMark } from "~/components/ui/StateMark";
 import { Builder, type BuilderHeld } from "~/components/agreements/Builder";
+import { AgreementList } from "~/components/agreements/List";
 import { NewAgreement } from "~/components/agreements/NewAgreement";
 import { Reading } from "~/components/agreements/Reading";
 import {
-  detailOf,
-  stateOf,
-  newsLine,
   type AgreementRow,
   type Brought,
   isAgreementFile,
   proofTitle,
   type Detail,
+  type KnownPerson,
   failureToShow,
   READ_AGAIN_MS,
   OPEN_AGREEMENT,
@@ -32,16 +28,22 @@ import {
   PROOF_LOOK_AGAIN_MS,
   PROOF_LOOK_FOR_MS,
 } from "~/lib/agreements";
+import type { Team } from "~/lib/teams";
 
 /**
- * Every agreement this identity holds: what is waiting for the person
- * first, then the rest, newest first. Kept in the person's private data, so
- * the list is the same on each of their devices.
+ * Every agreement this identity holds, theirs and their teams' in one list:
+ * what is waiting for the person first, then the rest, newest first, with a
+ * row of names to narrow it once a team has an agreement (the rules are in
+ * ~/lib/agreement-list). Kept in the person's private data, so the list is
+ * the same on each of their devices.
  */
 declare const __API_URL__: string;
 
 export default component$(() => {
   const rows = useSignal<AgreementRow[]>([]);
+  // For the names in each row's line and the row of names above the list.
+  const teams = useSignal<Team[]>([]);
+  const known = useSignal<KnownPerson[]>([]);
   const loading = useSignal(true);
   const failed = useSignal<string | null>(null);
   const brought = useSignal<Brought | null>(null);
@@ -73,6 +75,9 @@ export default component$(() => {
   const load = $(async () => {
     try {
       rows.value = await invoke<AgreementRow[]>("agreements_list");
+      // The list is shown without these when they cannot be read.
+      void invoke<Team[]>("teams_list").then((t) => (teams.value = t)).catch(() => {});
+      void invoke<KnownPerson[]>("people_known").then((k) => (known.value = k)).catch(() => {});
       failures.value = 0;
       failed.value = null;
       loading.value = false;
@@ -387,31 +392,23 @@ export default component$(() => {
       />
     );
 
-  const requests = rows.value.filter((r) => r.request);
-  const waiting = rows.value.filter((r) => r.waiting_for_me && !r.request);
-  const rest = rows.value.filter((r) => !r.waiting_for_me && !r.request);
-
   return (
     <div class="flex flex-col gap-5" data-testid="agreements-page">
-      <div class="flex flex-wrap items-start justify-between gap-4">
-        <div class="flex flex-col gap-1.5">
-          <h1 class="text-[32px] font-extrabold leading-tight text-fg">
-            Agreements
-          </h1>
-          <p class="text-[15px] text-fg-2">
-            What you have agreed with other people. What an agreement says stays
-            private to its parties.
-          </p>
-        </div>
-        <div class="shrink-0">
-          <Button
-            kind="primary"
-            data-testid="agreement-new-open"
-            onClick$={() => (making.value = true)}
-          >
-            New agreement
-          </Button>
-        </div>
+      <div class="flex flex-wrap items-center justify-between gap-3.5">
+        <h1 class="m-0 text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">
+          Agreements
+        </h1>
+        <Button
+          kind="primary"
+          size={50}
+          data-testid="agreement-new-open"
+          onClick$={() => (making.value = true)}
+        >
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" class="-ml-1 mr-2">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          New agreement
+        </Button>
       </div>
 
       {failed.value && (
@@ -491,119 +488,15 @@ export default component$(() => {
         </Alert>
       )}
 
-      {loading.value ? (
-        <Card>
-          <span class="text-sm text-fg-2">Loading…</span>
-        </Card>
-      ) : rows.value.length === 0 ? (
-        <Card data-testid="agreements-empty">
-          <span class="text-center text-sm text-fg-2">
-            No agreements yet. One that someone sends you shows up here, and so
-            does a file you open.
-          </span>
-        </Card>
-      ) : (
-        <>
-          {waiting.length > 0 && (
-            <Card data-testid="agreements-waiting">
-              <SectionLabel>Waiting for you</SectionLabel>
-              <div class="flex flex-col gap-2.5">
-                {waiting.map((row) => (
-                  <Row
-                    key={row.key}
-                    row={row}
-                    now={now.value}
-                    onOpen$={() => open(row.key)}
-                  />
-                ))}
-              </div>
-            </Card>
-          )}
-          {rest.length > 0 && (
-            <Card data-testid="agreements-all">
-              {(waiting.length > 0 || requests.length > 0) && (
-                <SectionLabel>Everything else</SectionLabel>
-              )}
-              <div class="flex flex-col gap-2.5">
-                {rest.map((row) => (
-                  <Row
-                    key={row.key}
-                    row={row}
-                    now={now.value}
-                    onOpen$={() => open(row.key)}
-                  />
-                ))}
-              </div>
-            </Card>
-          )}
-          {requests.length > 0 && (
-            <Card data-testid="agreements-requests">
-              <SectionLabel>Requests</SectionLabel>
-              <span class="text-[13px] text-fg-2">
-                From people you have not dealt with before.
-              </span>
-              <div class="flex flex-col gap-2.5">
-                {requests.map((row) => (
-                  <Row
-                    key={row.key}
-                    row={row}
-                    now={now.value}
-                    onOpen$={() => open(row.key)}
-                  />
-                ))}
-              </div>
-            </Card>
-          )}
-        </>
-      )}
+      <AgreementList
+        rows={rows.value}
+        teams={teams.value}
+        known={known.value}
+        now={now.value}
+        loading={loading.value}
+        onOpen$={open}
+      />
     </div>
-  );
-});
-
-const Row = component$<{
-  row: AgreementRow;
-  now: number;
-  onOpen$: QRL<() => void>;
-}>(({ row, now, onOpen$ }) => {
-  const state = stateOf(row, now);
-  const news = newsLine(row.news);
-  return (
-    <button
-      type="button"
-      class="v-focus rounded-[18px] text-left"
-      onClick$={onOpen$}
-      data-testid="agreement-row"
-    >
-      <Inset>
-        <div class="flex items-center justify-between gap-4">
-          <div class="flex min-w-0 flex-col gap-0.5">
-            <span class="truncate text-[15px] font-bold text-fg">
-              {row.title}
-            </span>
-            <span class="truncate text-[13px] text-fg-2">
-              {detailOf(row, now)}
-              {row.drafted_by
-                ? ` · drafted by ${row.drafted_by}`
-                : row.written_by_program
-                  ? " · written by a program"
-                  : ""}
-              {row.second_use_at !== null
-                ? " · a second use of an invite you emailed"
-                : ""}
-            </span>
-            {news && (
-              <span
-                class="truncate text-[13px] font-bold text-fg"
-                data-testid="agreement-row-news"
-              >
-                {news}
-              </span>
-            )}
-          </div>
-          <StateMark mark={state.mark}>{state.label}</StateMark>
-        </div>
-      </Inset>
-    </button>
   );
 });
 
