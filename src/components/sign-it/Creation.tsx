@@ -191,15 +191,15 @@ export const Creation = component$<{
               ))}
             </ol>
           </section>
-          <section class="v-card flex gap-3.5 rounded-3xl p-6" data-testid="creation-public">
-            <svg aria-hidden="true" class="mt-0.5 flex-none text-fg-2" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
-              <path d="M12 3l7 3v6c0 4.500-3 7.500-7 9-4-1.500-7-4.500-7-9V6z" />
-            </svg>
-            <div class="flex flex-col gap-1">
-              <h2 class="text-[16.5px] font-semibold text-fg">What the public can see</h2>
-              <p class="text-[15px] text-fg-2">
-                That you signed it, and when. The picture, what you say about it, and what the check of the file found. Not the file, and not its
-                name.
+          <section class="v-card flex flex-col gap-3 rounded-3xl p-6" data-testid="creation-public">
+            <h2 class="text-[17px] font-semibold text-fg">What the public can see</h2>
+            <div class="flex items-start gap-3.5">
+              <svg aria-hidden="true" class="mt-0.5 flex-none text-fg-2" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l7 3v6c0 4.500-3 7.500-7 9-4-1.500-7-4.500-7-9V6z" />
+              </svg>
+              <p class="text-[15.5px] text-fg-2">
+                <b class="block font-semibold text-fg">That you signed it, and when</b>
+                The picture, what you say about it, and what the check of the file found. Not the file, and not its name.
               </p>
             </div>
           </section>

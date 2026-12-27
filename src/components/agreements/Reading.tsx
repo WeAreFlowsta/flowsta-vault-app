@@ -1015,6 +1015,14 @@ export const Reading = component$<{
                     <span class="min-w-0 text-[15.5px] text-fg [overflow-wrap:anywhere]">{line.says}</span>
                   </div>
                 ))}
+                {detail.before && row.replaces && (
+                  <div class="flex items-center justify-between gap-3.5 border-t border-line py-1.5" data-testid="agreement-before">
+                    <span class="min-w-0 text-[15.5px] text-fg">It replaced an earlier version</span>
+                    <Button kind="quiet" onClick$={() => onChanged$(row.replaces)} data-testid="agreement-see-before">
+                      See it
+                    </Button>
+                  </div>
+                )}
               </Card>
             )}
 

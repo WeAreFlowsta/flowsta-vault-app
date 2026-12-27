@@ -1,6 +1,7 @@
 import { component$, useSignal, $, type QRL, type Signal } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
-import { GlassButton } from "~/components/common/GlassButton";
+import { Alert } from "~/components/ui/Alert";
+import { Button } from "~/components/ui/Button";
 import { Dialog } from "~/components/ui/Dialog";
 import ImageCropper from "~/components/sign-it/ImageCropper";
 
@@ -137,7 +138,7 @@ export default component$<Props>(({ target, onSaved$ }) => {
             <svg class="mb-3 h-10 w-10 text-fg-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
               <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M3.75 21h16.5A2.25 2.25 0 0022.5 18.75V5.25A2.25 2.25 0 0020.25 3H3.75A2.25 2.25 0 001.5 5.25v13.5A2.25 2.25 0 003.75 21z" />
             </svg>
-            <p class="text-sm text-fg-2">Click to choose a picture</p>
+            <p class="text-[15px] font-medium text-fg">Choose a picture</p>
           </label>
         ) : (
           <div>
@@ -149,7 +150,7 @@ export default component$<Props>(({ target, onSaved$ }) => {
             />
             <button
               type="button"
-              class="v-focus mt-2 text-[13px] font-bold text-link transition-colors hover:text-link-hover"
+              class="v-focus mt-2 min-h-11 text-[15px] font-semibold text-link underline underline-offset-4 transition-colors hover:text-link-hover"
               onClick$={chooseAnother}
             >
               Choose another picture
@@ -158,33 +159,25 @@ export default component$<Props>(({ target, onSaved$ }) => {
         )}
 
         {error.value && (
-          <div class="rounded-[18px] border border-bad-line bg-bad-soft px-4 py-3">
-            <p class="text-[13px] text-fg">{error.value}</p>
-          </div>
+          <Alert tone="bad" title="That did not work">
+            {error.value}
+          </Alert>
         )}
 
         {saving.value && (
-          <p class="text-[13px] leading-relaxed text-fg-2">
+          <p class="text-[15px] leading-relaxed text-fg-2">
             Saving it to the network. On a new Vault this can take a minute
             or two. You can close this; the picture shows once it is saved.
           </p>
         )}
 
-      <GlassButton
-        q:slot="actions"
-        variant="secondary"
-        onClick$={saving.value ? closeKeepPublishing : reset}
-      >
+      <Button q:slot="actions" size={50} onClick$={saving.value ? closeKeepPublishing : reset} data-testid="creation-picture-cancel">
         {saving.value ? "Close and keep saving" : "Cancel"}
-      </GlassButton>
+      </Button>
       {image.value && (
-        <GlassButton
-          q:slot="actions"
-          disabled={saving.value || !canvas.value}
-          onClick$={handleSave}
-        >
+        <Button q:slot="actions" kind="primary" size={50} disabled={saving.value || !canvas.value} onClick$={handleSave} data-testid="creation-picture-save">
           {saving.value ? "Saving" : "Save"}
-        </GlassButton>
+        </Button>
       )}
     </Dialog>
   );
