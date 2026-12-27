@@ -1496,6 +1496,21 @@ export default component$(() => {
     );
   }
 
+  // Starting a team is a page of its own.
+  if (making.value)
+    return (
+      <NewTeam
+          onDone$={async (made) => {
+            making.value = false;
+            if (!made) return;
+            said.value = null;
+            await load();
+            // Straight to the new team's page, where people are invited.
+            if (teams.value.some((one) => one.team === made)) open.value = made;
+          }}
+        />
+    );
+
   return (
     <div class="flex flex-col gap-5" data-testid="teams-page">
       <div class="flex flex-wrap items-center justify-between gap-3.5">
@@ -1540,19 +1555,6 @@ export default component$(() => {
               line: "You are in once someone there lets you in.",
             };
             await load();
-          }}
-        />
-      )}
-
-      {making.value && (
-        <NewTeam
-          onDone$={async (made) => {
-            making.value = false;
-            if (!made) return;
-            said.value = null;
-            await load();
-            // Straight to the new team's page, where people are invited.
-            if (teams.value.some((one) => one.team === made)) open.value = made;
           }}
         />
       )}

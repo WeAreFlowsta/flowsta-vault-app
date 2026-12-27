@@ -8,14 +8,13 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
-import { Card, SectionLabel } from "~/components/ui/Card";
+import { Choice } from "~/components/ui/Choice";
 import { Field } from "~/components/ui/Field";
-import { Tabs } from "~/components/ui/Tabs";
 import { AllSentences, FactRows } from "~/components/teams/RuleRows";
 import type { RuleFact } from "~/lib/teams";
 
 /** What a team can start from: a name, one line, and the sentences it fills in. */
-interface Template {
+export interface Template {
   id: string;
   name: string;
   line: string;
@@ -33,17 +32,20 @@ interface Template {
 export const NewTeam = component$<{
   /** The new team's id, or nothing when it was not made. */
   onDone$: QRL<(team: string | null) => void>;
-}>(({ onDone$ }) => {
+  /** For the style page: templates to show without asking the Vault. */
+  sample?: Template[];
+}>(({ onDone$, sample }) => {
   const title = useSignal("");
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
-  const templates = useSignal<Template[]>([]);
+  const templates = useSignal<Template[]>(sample ?? []);
   const picked = useSignal(0);
   /** The Vault is still starting: the team is made by itself once it can be. */
   const starting = useSignal(false);
 
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async () => {
+    if (sample) return;
     templates.value = await invoke<Template[]>("team_templates").catch(
       () => [],
     );
@@ -93,72 +95,63 @@ export const NewTeam = component$<{
   const chosen = templates.value[picked.value];
 
   return (
-    <Card data-testid="team-new">
-      <SectionLabel>New team</SectionLabel>
+    <div class="flex max-w-3xl flex-col gap-5" data-testid="team-new">
+      <h1 class="m-0 text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">New team</h1>
       {failed.value && (
         <Alert tone="warn" title="Not yet" data-testid="team-new-failed">
           {failed.value}
         </Alert>
       )}
-      <Field
-        label="The team's name"
-        value={title.value}
-        onInput$={(value) => (title.value = value)}
-        data-testid="team-new-title"
-      />
-      {templates.value.length > 0 && (
-        <div class="flex flex-col gap-2">
-          <span class="text-[13px] font-bold text-fg-2">
-            How do you want to start?
-          </span>
-          <Tabs
-            items={templates.value.map((one) => one.name)}
-            active={picked.value}
-            onPick$={(index) => (picked.value = index)}
-            data-testid="team-new-templates"
-          />
-          {chosen && (
-            <span class="text-sm text-fg-2" data-testid="team-new-line">
-              {chosen.line}
-            </span>
-          )}
+      <section class="v-card flex flex-col gap-7 rounded-3xl px-[30px] py-7 max-[700px]:px-5 max-[700px]:py-[22px]">
+        <Field
+          label="What is it called?"
+          value={title.value}
+          placeholder="Garden Club"
+          onInput$={(value) => (title.value = value)}
+          data-testid="team-new-title"
+        />
+        {templates.value.length > 0 && (
+          <div class="flex flex-col gap-[9px]">
+            <span class="text-base font-semibold text-fg">How do you want to start?</span>
+            <Choice
+              label="How do you want to start?"
+              across
+              value={String(picked.value)}
+              choices={templates.value.map((one, index) => ({ value: String(index), label: one.name, testid: `team-template-${one.id}` }))}
+              onPick$={(value) => {
+                picked.value = Number(value);
+              }}
+              disabled={busy.value}
+              data-testid="team-new-templates"
+            />
+            {chosen && (
+              <p class="mt-1 text-fg-2" data-testid="team-new-line">
+                {chosen.line}
+              </p>
+            )}
+            {chosen && (
+              <div class="mt-1.5 flex flex-col gap-3" data-testid="team-new-filled">
+                <FactRows key={chosen.id} facts={chosen.facts} />
+                <AllSentences key={chosen.id} sentences={chosen.sentences} />
+              </div>
+            )}
+          </div>
+        )}
+        {starting.value && (
+          <p class="text-right text-[14px] text-fg-2" data-testid="team-new-starting">
+            Your Vault is still starting. This continues by itself in a moment.
+          </p>
+        )}
+        <div class="flex flex-wrap items-center justify-end gap-3 max-[700px]:[&>button]:flex-1">
+          <span class="min-w-0 flex-[1_1_200px] text-fg-2">You can change all of it later.</span>
+          <Button size={50} disabled={busy.value} data-testid="team-new-cancel" onClick$={() => onDone$(null)}>
+            Cancel
+          </Button>
+          <Button kind="primary" size={50} disabled={busy.value} data-testid="team-new-start" onClick$={start}>
+            {busy.value ? "Creating…" : "Create team"}
+          </Button>
         </div>
-      )}
-      {chosen && (
-        <div class="flex flex-col gap-3" data-testid="team-new-filled">
-          <FactRows key={chosen.id} facts={chosen.facts} />
-          <AllSentences key={chosen.id} sentences={chosen.sentences} />
-          <span class="text-sm text-fg-2">
-            Each can be changed once the team exists.
-          </span>
-        </div>
-      )}
-      {starting.value && (
-        <p
-          class="text-right text-[14px] text-fg-2"
-          data-testid="team-new-starting"
-        >
-          Your Vault is still starting. This continues by itself in a moment.
-        </p>
-      )}
-      <div class="flex flex-wrap justify-end gap-2.5">
-        <Button
-          kind="secondary"
-          disabled={busy.value}
-          data-testid="team-new-cancel"
-          onClick$={() => onDone$(null)}
-        >
-          Cancel
-        </Button>
-        <Button
-          kind="primary"
-          disabled={busy.value}
-          data-testid="team-new-start"
-          onClick$={start}
-        >
-          {busy.value ? "Creating…" : "Create team"}
-        </Button>
-      </div>
-    </Card>
+      </section>
+    </div>
   );
 });

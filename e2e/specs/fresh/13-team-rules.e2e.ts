@@ -35,7 +35,7 @@ const templates = async () => {
   for (const tab of await $$('[data-testid="team-new-templates"] button')) all.push(tab);
   return all;
 };
-const pressed = async (index: number) => (await templates())[index].getAttribute("aria-pressed");
+const pressed = async (index: number) => (await templates())[index].getAttribute("aria-checked");
 
 describe("a team's rules, read and changed by sentence", () => {
   before(async function () {

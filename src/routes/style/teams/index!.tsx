@@ -1,8 +1,9 @@
 /**
  * The Teams list with example teams. Development build only.
- * ?state=empty|loading|calm (nothing waits), ?theme=light for the light look.
+ * ?state=empty|loading|calm (nothing waits), ?state=new for New team, ?theme=light for the light look.
  */
 import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
+import { NewTeam, type Template } from "~/components/teams/NewTeam";
 import { TeamList } from "~/components/teams/TeamList";
 import { Button } from "~/components/ui/Button";
 import type { KnownPerson } from "~/lib/agreements";
@@ -40,6 +41,14 @@ const INVITES: TeamInvite[] = [
 const JOINING: TeamInvite[] = [{ ...INVITES[0], proposal: "i2", team: did("hill-school"), title: "Hill School", state: "accepted" }];
 const STARTING: Starting[] = [{ me: ME, key: "s1", title: "Street Party", made_by: ME, signed: [ME], waiting_for: [did("leo-brandt")], declined: [], state: "waiting" }];
 
+const fact = (id: string, label: string, short: string) => ({ id, label, short }) as never;
+const TEMPLATES: Template[] = [
+  { id: "simple", name: "Start simple", line: "You decide for now. Invite people and change anything later.", sentences: [{ id: "run", says: "The organizers run the team." }], facts: [fact("run", "Who runs it", "Its organizers"), fact("invite", "Inviting someone", "Any organizer"), fact("remove", "Removing someone", "Any organizer"), fact("change", "Changing how it works", "Every organizer"), fact("objection", "Before a change", "Made as soon as enough have signed")] },
+  { id: "club", name: "Club", line: "A committee looks after it, a year at a time. Anyone with the link can ask to join.", sentences: [], facts: [fact("run", "Who runs it", "The committee, a year at a time")] },
+  { id: "cooperative", name: "Cooperative", line: "Everyone runs it together. Nobody is above anybody.", sentences: [], facts: [] },
+  { id: "company", name: "Company", line: "Directors run it. Shareholders decide who the directors are and agree to the big changes.", sentences: [], facts: [] },
+];
+
 export default component$(() => {
   const state = useSignal("has");
   const nothing = $(() => {});
@@ -53,6 +62,14 @@ export default component$(() => {
     return <p class="p-8 text-fg">This page is part of the development build only.</p>;
   }
   const s = state.value;
+  if (s === "new")
+    return (
+      <div class="v-page min-h-screen">
+        <div class="mx-auto max-w-[1120px] p-[clamp(16px,3vw,44px)]">
+          <NewTeam sample={TEMPLATES} onDone$={nothing} />
+        </div>
+      </div>
+    );
   const none = s === "empty" || s === "loading";
   const calm = s === "calm";
   return (
