@@ -79,6 +79,7 @@ export const Signals = component$<{
       })}
       {maySay && !open.value && (
         <Button
+          kind="quiet"
           data-testid="team-signal-open"
           onClick$={() => ((open.value = true), (problem.value = ""))}
         >
