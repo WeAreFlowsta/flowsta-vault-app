@@ -7,7 +7,7 @@ import ImageCropper from "~/components/sign-it/ImageCropper";
 /**
  * Edit-thumbnail modal. Shared between the dashboard recent-signatures
  * list (sign-it/index.tsx) and the all-signatures page
- * (sign-it/signatures/index.tsx) so adding new per-signature actions
+ * so adding new per-signature actions
  * (Amend, etc.) keeps the two surfaces in sync.
  *
  * Parent owns the `target` signal (which signature is being edited /
@@ -68,7 +68,7 @@ export default component$<Props>(({ target, onSaved$ }) => {
     try {
       const thumbnail = canvas.value.toDataURL("image/jpeg", 0.7);
       if (thumbnail.length > 15000) {
-        error.value = "Thumbnail too large. Try a simpler image.";
+        error.value = "That picture is too large. Try a simpler one.";
         saving.value = false;
         return;
       }
@@ -85,7 +85,7 @@ export default component$<Props>(({ target, onSaved$ }) => {
           await onSaved$(actionHash, thumbnail);
           return null;
         },
-        (e: any) => (typeof e === "string" ? e : e?.message) || "Failed to save thumbnail",
+        (e: any) => (typeof e === "string" ? e : e?.message) || "The picture could not be saved. Try again.",
       );
       backgroundSave.value = pending as any;
       const failure = await pending;
@@ -98,7 +98,7 @@ export default component$<Props>(({ target, onSaved$ }) => {
       }
     } catch (e: any) {
       console.error("Thumbnail save error:", e);
-      error.value = (typeof e === "string" ? e : e.message) || "Failed to save thumbnail";
+      error.value = (typeof e === "string" ? e : e.message) || "The picture could not be saved. Try again.";
     } finally {
       saving.value = false;
     }
@@ -120,7 +120,7 @@ export default component$<Props>(({ target, onSaved$ }) => {
 
   if (!target.value) return null;
   return (
-    <Dialog title="Edit Thumbnail" wide>
+    <Dialog title="Change the picture" from="It is what people see beside the name." wide data-testid="creation-picture-dialog">
 
         {!image.value ? (
           <label
@@ -137,7 +137,7 @@ export default component$<Props>(({ target, onSaved$ }) => {
             <svg class="mb-3 h-10 w-10 text-fg-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
               <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M3.75 21h16.5A2.25 2.25 0 0022.5 18.75V5.25A2.25 2.25 0 0020.25 3H3.75A2.25 2.25 0 001.5 5.25v13.5A2.25 2.25 0 003.75 21z" />
             </svg>
-            <p class="text-sm text-fg-2">Click to choose a thumbnail image</p>
+            <p class="text-sm text-fg-2">Click to choose a picture</p>
           </label>
         ) : (
           <div>
@@ -152,7 +152,7 @@ export default component$<Props>(({ target, onSaved$ }) => {
               class="v-focus mt-2 text-[13px] font-bold text-link transition-colors hover:text-link-hover"
               onClick$={chooseAnother}
             >
-              Choose a different image
+              Choose another picture
             </button>
           </div>
         )}
@@ -165,9 +165,8 @@ export default component$<Props>(({ target, onSaved$ }) => {
 
         {saving.value && (
           <p class="text-[13px] leading-relaxed text-fg-2">
-            Publishing to your signing network - on a fresh Vault this can
-            take a minute or two. You can close this window; the thumbnail
-            appears when it lands.
+            Saving it to the network. On a new Vault this can take a minute
+            or two. You can close this; the picture shows once it is saved.
           </p>
         )}
 
@@ -176,7 +175,7 @@ export default component$<Props>(({ target, onSaved$ }) => {
         variant="secondary"
         onClick$={saving.value ? closeKeepPublishing : reset}
       >
-        {saving.value ? "Close - keep publishing" : "Cancel"}
+        {saving.value ? "Close and keep saving" : "Cancel"}
       </GlassButton>
       {image.value && (
         <GlassButton
@@ -184,7 +183,7 @@ export default component$<Props>(({ target, onSaved$ }) => {
           disabled={saving.value || !canvas.value}
           onClick$={handleSave}
         >
-          {saving.value ? "Publishing…" : "Save Thumbnail"}
+          {saving.value ? "Saving" : "Save"}
         </GlassButton>
       )}
     </Dialog>

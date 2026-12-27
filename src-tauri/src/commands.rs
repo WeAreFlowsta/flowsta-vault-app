@@ -6601,14 +6601,11 @@ pub async fn sign_file(
     // The allowance is checked here, not in the window: a signature the
     // person has no room for is refused before anything is signed. The
     // check reads the kept copy (the window refreshes it with
-    // `sign_allowance` before it starts). Amending a signature has never
-    // drawn on the allowance from this window, and still does not.
-    let counts = supersedes.is_none();
-    if counts {
-        if let Ok(Some(kept)) = crate::quota_cache::read(&state.identity_root()) {
-            if let Err(short) = crate::quota_cache::room(&kept, 1) {
-                return Err(short.message());
-            }
+    // `sign_allowance` before it starts). A change to what a signature
+    // says is a signature of its own and uses one, here as through an app.
+    if let Ok(Some(kept)) = crate::quota_cache::read(&state.identity_root()) {
+        if let Err(short) = crate::quota_cache::room(&kept, 1) {
+            return Err(short.message());
         }
     }
 
@@ -6697,7 +6694,7 @@ pub async fn sign_file(
     // A published signature draws on the allowance: count it here and tell
     // the server in the background, so the window never keeps the count.
     let mut allowance = serde_json::Value::Null;
-    if counts && action_hash.is_some() {
+    if action_hash.is_some() {
         match crate::quota_cache::increment_used(&state.identity_root()) {
             Ok(Some(kept)) => allowance = allowance_view(&kept, false),
             Ok(None) => {}

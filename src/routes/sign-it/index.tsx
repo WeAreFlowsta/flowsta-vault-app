@@ -6,47 +6,30 @@ import {
   $,
   useVisibleTask$,
 } from "@builder.io/qwik";
-import { Link } from "@builder.io/qwik-city";
+import { useNavigate } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
-import { GlassButton } from "~/components/common/GlassButton";
+import { open as pickFiles } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-shell";
 import { recentlyRestored, type ActivityLogEntry } from "~/lib/activity";
-import { LoadingSignatures } from "~/components/sign-it/LoadingSignatures";
-import { SignQuotaMeter, type SignQuotaState } from "~/components/sign-it/SignQuotaMeter";
 import EditThumbnailModal from "~/components/sign-it/EditThumbnailModal";
-import RevokeSignatureModal from "~/components/sign-it/RevokeSignatureModal";
-import AmendSignatureModal from "~/components/sign-it/AmendSignatureModal";
-import EditHistoryExpander from "~/components/sign-it/EditHistoryExpander";
-import Callout from "~/components/dashboard/Callout";
-import { formatLicense, formatAiGeneration } from "~/lib/sign-it-labels";
 import { pendingSignPathsContext, signaturesContext } from "~/lib/context";
 import { persistSignaturesCache } from "~/lib/signatures-cache";
-import { RightsFields } from "~/components/sign-it/RightsFields";
-import { PillButton } from "~/components/ui/PillButton";
-import { AgreementSignatureRow } from "~/components/sign-it/AgreementSignatureRow";
-import type { AgreementSignature } from "~/lib/agreements";
-import { rowsFrom } from "~/lib/signature-rows";
+import { Alert, ToneIcon } from "~/components/ui/Alert";
+import { Button } from "~/components/ui/Button";
+import { Card } from "~/components/ui/Card";
+import { RichCard } from "~/components/ui/RichCard";
+import { Empty, Skeleton } from "~/components/ui/Row";
+import { Creation, type Signer } from "~/components/sign-it/Creation";
+import { Gallery } from "~/components/sign-it/Gallery";
+import { SayFields } from "~/components/sign-it/SayFields";
+import { checkLine, nameOf, NOTHING_SAID, pictureOf, sayOf, shown, sizeOf, standing, usesLine, type Creation as Sig } from "~/lib/creations";
 
 // Build-time API URL - vite's `define` injects this as a compile-time
 // global (see vite.config.ts). It is NOT a property on `window`, so any
 // `(window as any).__API_URL__` read is always undefined.
 declare const __API_URL__: string;
-
-// Shared select styling matching Settings auto-lock dropdown
-
-function formatRelativeTime(timestampMs: number): string {
-  const now = Date.now();
-  const diff = now - timestampMs;
-  const minutes = Math.floor(diff / 60000);
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  return new Date(timestampMs).toLocaleDateString();
-}
+declare const __WEB_URL__: string;
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -95,7 +78,6 @@ interface FileEntry {
   thumbnail: string | null;
 }
 
-/** Get the default thumbnail SVG path based on available signature data. */
 /**
  * Keep only Warning/Critical concerns from an integrity report. Pure
  * helper kept at module scope so it's never captured into a Qwik closure
@@ -113,38 +95,13 @@ function filterReport(report: IntegrityReport | null) {
   };
 }
 
-function getDefaultThumbnail(sig: any): string {
-  // Check perceptual hash type first (most reliable)
-  const hashType = sig.perceptual_hash?.hash_type;
-  if (hashType === "ImagePHash") return "/sign-it/thumbnails/image.svg";
-  if (hashType === "AudioChromaprint") return "/sign-it/thumbnails/audio.svg";
-  if (hashType === "VideoPHash") return "/sign-it/thumbnails/video.svg";
-
-  // Fall back to file extension from fileName
-  const name = (sig.fileName || "").toLowerCase();
-  if (/\.(png|jpe?g|gif|bmp|tiff?|webp|svg)$/i.test(name)) return "/sign-it/thumbnails/image.svg";
-  if (/\.(mp3|wav|flac|ogg|aac|m4a|wma)$/i.test(name)) return "/sign-it/thumbnails/audio.svg";
-  if (/\.(mp4|mkv|avi|webm|mov|wmv)$/i.test(name)) return "/sign-it/thumbnails/video.svg";
-  if (/\.(pdf|doc|docx|odt|rtf|txt|pages)$/i.test(name)) return "/sign-it/thumbnails/document.svg";
-  if (/\.(js|ts|py|rs|go|java|c|cpp|h|css|html|json|xml|yaml|yml|sh|rb|php)$/i.test(name)) return "/sign-it/thumbnails/code.svg";
-  if (/\.(zip|tar|gz|bz2|7z|rar|xz)$/i.test(name)) return "/sign-it/thumbnails/archive.svg";
-
-  return "/sign-it/thumbnails/file.svg";
-}
-
-/** Human label for `perceptual_hash.hash_type`. Falls back to "File" so
- * the badge slot stays consistent for documents/code/archives. */
-function fileTypeLabel(hashType: string | null | undefined): string {
-  switch (hashType) {
-    case "ImagePHash":
-      return "Image";
-    case "AudioChromaprint":
-      return "Audio";
-    case "VideoPHash":
-      return "Video";
-    default:
-      return "File";
-  }
+/** The month's signatures as the Vault counts them. An unlimited plan has no number for its limit. */
+interface SignQuotaState {
+  tier: string;
+  used: number;
+  limit: number;
+  period_end: string | null;
+  source: "online" | "cache";
 }
 
 type SigningStep = "idle" | "selected" | "analyzing" | "ready" | "signing" | "done";
@@ -168,10 +125,15 @@ export default component$(() => {
   // index, and View All so navigation between them is instant.
   const sigStore = useContext(signaturesContext);
   const recentSignatures = sigStore.signatures;
-  // The agreements most recently signed on, shown above the recent files.
-  const onAgreements = useSignal<AgreementSignature[]>([]);
   const signaturesLoaded = sigStore.loaded;
   const existingSignatures = useSignal<any[]>([]);
+  // Which creation's page is open, the one whose words are being changed,
+  // who is signing, and what to say on the list after signing.
+  const openHash = useSignal<string | null>(null);
+  const amending = useSignal<Sig | null>(null);
+  const me = useSignal<Signer | null>(null);
+  const signedNote = useSignal<{ ok: number; total: number; failed: string[]; waiting?: boolean } | null>(null);
+  const nav = useNavigate();
 
   // Thumbnail state (auto-generated for images)
   const thumbnailData = useSignal<string | null>(null);
@@ -185,8 +147,6 @@ export default component$(() => {
 
   // Modal targets. Internal state (form values, in-flight flags, errors)
   // lives inside each shared modal component below.
-  const revokeTarget = useSignal<any | null>(null);
-  const amendTarget = useSignal<any | null>(null);
   const editThumbTarget = useSignal<any | null>(null);
 
   // The signature allowance. Rust owns it: it refreshes from the server,
@@ -218,7 +178,7 @@ export default component$(() => {
   useVisibleTask$(({ track }) => {
     const queued = track(() => pendingSignPaths.value);
     if (queued.length === 0) return;
-    if (step.value !== "idle") return; // don't interrupt an in-progress flow
+    if (step.value !== "idle" || amending.value) return; // don't interrupt an in-progress flow
     if (queued.length === 1) {
       droppedFilePath.value = queued[0];
     } else {
@@ -239,7 +199,7 @@ export default component$(() => {
         const paths = ((event.payload as any).paths as string[]).filter(
           (p) => !p.toLowerCase().endsWith(".flowsta-agreement"),
         );
-        if (paths?.length > 0 && step.value === "idle") {
+        if (paths?.length > 0 && step.value === "idle" && !amending.value) {
           if (paths.length === 1) {
             droppedFilePath.value = paths[0];
           } else {
@@ -263,7 +223,12 @@ export default component$(() => {
   const restoredRecently = useSignal(false);
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async () => {
-    onAgreements.value = await invoke<AgreementSignature[]>("agreement_signatures").catch(() => []);
+    try {
+      const id = await invoke<{ did: string; display_name: string | null; web_username: string | null }>("get_identity");
+      me.value = { did: id.did, name: id.display_name, username: id.web_username };
+    } catch {
+      /* locked: the page is not shown */
+    }
     try {
       const log = await invoke<ActivityLogEntry[]>("get_activity", { limit: 20 });
       restoredRecently.value = recentlyRestored(log);
@@ -279,6 +244,8 @@ export default component$(() => {
     const filePath = track(() => droppedFilePath.value);
     if (!filePath) return;
     droppedFilePath.value = null;
+    openHash.value = null;
+    signedNote.value = null;
 
     error.value = "";
     selectedFile.value = filePath;
@@ -365,6 +332,8 @@ export default component$(() => {
     const paths = track(() => droppedFilePaths.value);
     if (!paths || paths.length === 0) return;
     droppedFilePaths.value = null;
+    openHash.value = null;
+    signedNote.value = null;
 
     error.value = "";
     isBatch.value = true;
@@ -467,15 +436,7 @@ export default component$(() => {
   });
 
   // Metadata form - all empty by default (opt-in declarations)
-  const metadata = useStore({
-    intent: "authorship",
-    aiGeneration: "",
-    license: "",
-    commercialLicensing: "",
-    aiTraining: "",
-    contactPreference: "",
-    comment: "",
-  });
+  const metadata = useStore({ intent: "authorship", ...NOTHING_SAID });
 
   // Tier-aware helper: reads size, validates limits, hashes (with progress),
   // and runs integrity analysis only for files small enough to fit in RAM.
@@ -530,6 +491,8 @@ export default component$(() => {
 
   const processFile = $(async (filePath: string) => {
     error.value = "";
+    openHash.value = null;
+    signedNote.value = null;
     selectedFile.value = filePath;
 
     // Extract filename from path
@@ -601,7 +564,7 @@ export default component$(() => {
   });
 
   const handleFilePick = $(async () => {
-    const selected = await open({
+    const selected = await pickFiles({
       multiple: true,
       title: "Select files to sign",
     });
@@ -629,6 +592,61 @@ export default component$(() => {
 
 
   const handleSign = $(async () => {
+    // A change to what a signature says: a new signature that takes the
+    // earlier one's place. Both stay on record; it uses one signature.
+    if (amending.value) {
+      const target = amending.value;
+      if (!target.action_hash || !target.file_hash || step.value === "signing") return;
+      const room = await refreshQuota(1);
+      if (room && !room.enough) {
+        error.value = room.refusal || "";
+        return;
+      }
+      step.value = "signing";
+      error.value = "";
+      try {
+        const rights = await buildContentRights();
+        const result = await invoke<SignResult>("sign_file", {
+          fileHash: target.file_hash,
+          intent: target.intent || "authorship",
+          aiGeneration: metadata.aiGeneration || null,
+          contentRights: rights,
+          integrityReport: null,
+          perceptualHash: target.perceptual_hash || null,
+          comment: metadata.comment.trim() || null,
+          supersedes: target.action_hash,
+          apiUrl: __API_URL__,
+        });
+        const counted = (result as any).allowance;
+        if (counted) quota.value = counted;
+        // The picture is kept by the record it belongs to: it goes across.
+        if (target.thumbnail && result.action_hash) {
+          await invoke("set_thumbnail", { actionHashHex: result.action_hash, thumbnail: target.thumbnail }).catch(() => { /* the change itself is saved */ });
+        }
+        await sigStore.refresh().catch(() => { /* the list is put right below */ });
+        if (result.action_hash) {
+          const head = result.action_hash;
+          const there = recentSignatures.value.some((s: any) => s.action_hash === head);
+          recentSignatures.value = there
+            ? recentSignatures.value.map((s: any) => (s.action_hash === head ? { ...s, fileName: s.fileName || target.fileName, thumbnail: s.thumbnail || target.thumbnail } : s))
+            : [
+                { ...target, action_hash: head, signed_at: result.signed_at, supersedes: target.action_hash, superseded_by: null, ai_generation: metadata.aiGeneration || null, content_rights: rights, comment: metadata.comment.trim() || null },
+                ...recentSignatures.value.map((s: any) => (s.action_hash === target.action_hash ? { ...s, superseded_by: head } : s)),
+              ];
+          persistSignaturesCache(recentSignatures.value);
+          openHash.value = head;
+        }
+        Object.assign(metadata, NOTHING_SAID);
+        amending.value = null;
+        step.value = "idle";
+        window.scrollTo(0, 0);
+      } catch (e) {
+        error.value = typeof e === "string" ? e : "The change could not be saved. Try again.";
+        step.value = "idle";
+      }
+      return;
+    }
+
     // Ask Rust whether these signatures fit before starting. It checks
     // again for each one as it signs.
     const requested = isBatch.value ? fileEntries.value.length : 1;
@@ -683,7 +701,15 @@ export default component$(() => {
         ...recentSignatures.value.filter((s: any) => !newHashes.has(s.action_hash)),
       ];
       persistSignaturesCache(recentSignatures.value);
-      step.value = "done";
+      // Back to the list, which says how it went.
+      signedNote.value = { ok: successful.length, total: results.length, failed: results.filter((r) => !r.success).map((r) => r.fileName) };
+      step.value = "idle";
+      fileEntries.value = [];
+      signResults.value = [];
+      isBatch.value = false;
+      signingProgress.value = 0;
+      metadata.comment = "";
+      window.scrollTo(0, 0);
 
       // Store thumbnails on DHT (non-blocking, best-effort). Sequential,
       // not parallel - concurrent commits race on the source chain head.
@@ -712,7 +738,6 @@ export default component$(() => {
         });
 
         signResult.value = result;
-        step.value = "done";
         const counted = (result as any).allowance;
         if (counted) quota.value = counted;
         const enrichedResult = { ...result, fileName: fileName.value, thumbnail: thumbnailData.value, perceptual_hash: perceptualHash.value || null };
@@ -732,6 +757,18 @@ export default component$(() => {
             thumbnail: thumbnailData.value,
           }).catch(() => { /* non-blocking - thumbnail is cosmetic */ });
         }
+        // On to the new creation's own page; one not on the network yet is said on the list.
+        if (result.action_hash) openHash.value = result.action_hash;
+        else signedNote.value = { ok: 1, total: 1, failed: [], waiting: true };
+        step.value = "idle";
+        selectedFile.value = null;
+        fileHash.value = "";
+        integrityReport.value = null;
+        perceptualHash.value = null;
+        existingSignatures.value = [];
+        thumbnailData.value = null;
+        metadata.comment = "";
+        window.scrollTo(0, 0);
       } catch (e) {
         error.value = `Signing failed: ${e}`;
         step.value = "ready";
@@ -763,21 +800,24 @@ export default component$(() => {
     hashingProgress.value = "";
   });
 
-  // Local mutation when modal-driven revoke succeeds.
-  const onRevoked = $((actionHash: string) => {
-    recentSignatures.value = recentSignatures.value.filter(
-      (s) => s.action_hash !== actionHash
+  // Withdrawn: it stays in the list, gray, and says so.
+  const onRevoked = $((actionHash: string, reason: string | null) => {
+    recentSignatures.value = recentSignatures.value.map((s: any) =>
+      s.action_hash === actionHash ? { ...s, revoked: true, revoked_at: Date.now(), revocation_reason: reason } : s,
     );
     persistSignaturesCache(recentSignatures.value);
   });
 
-  // After an amend, force a full conductor refresh - the new signature
-  // appears + `superseded_by` is computed from the full chain, so we
-  // can't just append locally. Delegating to the shared refresh keeps
-  // the "wait for own + linked to both settle before updating the UI"
-  // behavior so the count never flickers down mid-round.
-  const onAmended = $(async () => {
-    await sigStore.refresh();
+  const startChange = $((sig: Sig) => {
+    Object.assign(metadata, sayOf(sig));
+    error.value = "";
+    amending.value = sig;
+    window.scrollTo(0, 0);
+  });
+  const cancelChange = $(() => {
+    Object.assign(metadata, NOTHING_SAID);
+    error.value = "";
+    amending.value = null;
   });
 
   const onThumbnailSaved = $((actionHash: string, thumbnail: string) => {
@@ -787,679 +827,292 @@ export default component$(() => {
     persistSignaturesCache(recentSignatures.value);
   });
 
+  const wanted = amending.value ? 1 : isBatch.value ? fileEntries.value.length : 1;
+  const left = quota.value && Number.isFinite(quota.value.limit) && quota.value.limit > 0 ? Math.max(0, quota.value.limit - quota.value.used) : null;
+  const out = left !== null && wanted > left;
+  const list = shown(recentSignatures.value as Sig[]);
+  const opened = openHash.value ? ((recentSignatures.value as Sig[]).find((s) => s.action_hash === openHash.value) ?? null) : null;
+  const signing = step.value === "ready" || step.value === "signing";
+  const view = amending.value ? "change" : signing ? "sign" : step.value === "analyzing" ? "reading" : opened ? "creation" : "list";
+  const files: { name: string; picture: string; line: { warn: boolean; line: string } }[] = isBatch.value
+    ? fileEntries.value.map((entry) => ({
+        name: entry.name,
+        picture: pictureOf({ fileName: entry.name, thumbnail: entry.thumbnail, perceptual_hash: entry.perceptualHash }),
+        line: checkLine(entry.integrityReport, 0, ANALYSIS_LIMIT).warn
+          ? checkLine(entry.integrityReport, 0, ANALYSIS_LIMIT)
+          : { warn: false, line: entry.integrityReport ? "Nothing hidden found in it" : "Not checked" },
+      }))
+    : [
+        {
+          name: fileName.value,
+          picture: pictureOf({ fileName: fileName.value, thumbnail: thumbnailData.value, perceptual_hash: perceptualHash.value }),
+          line: checkLine(integrityReport.value, fileSize.value, ANALYSIS_LIMIT),
+        },
+      ];
+  const inside = integrityReport.value?.issues_found.filter((i) => i.severity === "Info") ?? [];
+  const others = existingSignatures.value.length;
+
   return (
-    <div>
-      <h1 class="mb-1 text-[28px] font-extrabold leading-tight text-fg sm:text-[36px]">Signatures</h1>
-      {/* How many there are: Home used to say it. A replaced signature is not counted. */}
-      {(() => {
-        const n = recentSignatures.value.filter((sg: any) => !sg.superseded_by).length;
-        return (
-          <p class="mb-6 text-[15px] text-fg-2">
-            <span data-testid="signatures-count" data-loaded={signaturesLoaded.value ? "1" : "0"}>
-              {signaturesLoaded.value ? n : ""}
-            </span>
-            {signaturesLoaded.value ? (n === 1 ? " signature" : " signatures") : "Looking for your signatures"}
-          </p>
-        );
-      })()}
-
-      {/* ── Sign a File section ────────────────────────────────── */}
-      <div class="mb-6 v-surface-shadow rounded-3xl border border-surface-line bg-surface p-6">
-        <h3 class="mb-4 text-sm font-semibold uppercase tracking-wider text-label">
-          Sign Files
-        </h3>
-
-        {step.value === "idle" && (
-          <div>
-            {/* Drag and drop zone - visual only, actual drop handled by Tauri events */}
-            <div
-              class={[
-                "relative flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-8 transition-colors cursor-pointer",
-                isDragOver.value
-                  ? "border-accent bg-selected"
-                  : "border-control-line hover:border-accent hover:bg-inset",
-              ].join(" ")}
-              onClick$={handleFilePick}
-            >
-              <svg
-                class="mb-3 h-10 w-10 text-fg-2"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                stroke-width={1.5}
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  d="M12 16.5V9.75m0 0l3 3m-3-3l-3 3M6.75 19.5a4.5 4.5 0 01-1.41-8.775 5.25 5.25 0 0110.338-2.32 3 3 0 013.438 3.168A3.75 3.75 0 0118 19.5H6.75z"
-                />
-              </svg>
-              <p class="mb-1 text-sm text-fg-2">
-                Drag and drop files here
+    <div class="flex flex-col gap-6" data-testid="creations-page" data-view={view}>
+      {view === "list" && (
+        <>
+          <div class="flex flex-wrap items-center justify-between gap-3.5">
+            <div class="flex flex-col gap-1">
+              <h1 class="m-0 text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">Creations</h1>
+              {/* How many stand: one replaced by a change or withdrawn is not counted. */}
+              <p class="text-[15px] text-fg-2">
+                <span data-testid="signatures-count" data-loaded={signaturesLoaded.value ? "1" : "0"}>
+                  {signaturesLoaded.value ? standing(recentSignatures.value as Sig[]) : ""}
+                </span>
+                {signaturesLoaded.value ? " signed" : "Looking for what you signed"}
               </p>
-              <p class="text-xs text-fg-2">or click to select files</p>
             </div>
-
-            {/* File picker button (alternative) */}
-            <div class="mt-3 flex justify-center">
-              <GlassButton variant="secondary" onClick$={handleFilePick}>
-                Choose Files
-              </GlassButton>
-            </div>
+            {me.value?.username && (
+              <Button size={48} onClick$={() => open(`${__WEB_URL__}/${me.value!.username}`)} data-testid="creations-profile">
+                Your public profile
+              </Button>
+            )}
           </div>
-        )}
 
-        {step.value === "analyzing" && (
-          <div class="flex flex-col items-center py-8">
+          <RichCard
+            color="cyan"
+            art="creations"
+            id={me.value?.did ?? ""}
+            title="Drop files here to sign them"
+            note="or click to choose files"
+            over={isDragOver.value}
+            data-testid="creations-drop"
+            onClick$={handleFilePick}
+          />
+
+          {error.value && (
+            <Alert tone="bad" title="That did not work" data-testid="creations-failed">
+              {error.value}
+            </Alert>
+          )}
+          {signedNote.value && (
+            <Alert
+              tone={signedNote.value.failed.length > 0 ? "warn" : "ok"}
+              title={
+                signedNote.value.total === 1
+                  ? "Signed"
+                  : `${signedNote.value.ok} of ${signedNote.value.total} files signed`
+              }
+              data-testid="creations-signed"
+            >
+              {signedNote.value.waiting
+                ? "It was signed on this device and is not on the network yet. It shows here once it is."
+                : signedNote.value.failed.length > 0
+                  ? `Not signed: ${signedNote.value.failed.join(", ")}. Drop ${signedNote.value.failed.length === 1 ? "it" : "them"} again to try once more.`
+                  : ""}
+            </Alert>
+          )}
+
+          {!signaturesLoaded.value ? (
+            <Card data-testid="creations-loading">
+              <Skeleton lines={3} />
+            </Card>
+          ) : list.length === 0 ? (
+            <Card>
+              <Empty title={restoredRecently.value ? "Coming back from the network" : "Nothing signed yet"} data-testid="creations-empty">
+                <span q:slot="note">
+                  {restoredRecently.value
+                    ? "What you signed returns in a few minutes."
+                    : "What you sign shows up here, with proof that it was you. The files stay with you."}
+                </span>
+              </Empty>
+            </Card>
+          ) : (
+            <Gallery
+              list={list}
+              onOpen$={(hash) => {
+                signedNote.value = null;
+                error.value = "";
+                openHash.value = hash;
+                window.scrollTo(0, 0);
+              }}
+            />
+          )}
+        </>
+      )}
+
+      {view === "reading" && (
+        <Card data-testid="creations-reading">
+          <div class="flex flex-col items-center gap-4 py-8">
             {hashing.value && fileSize.value > PROGRESS_THRESHOLD ? (
-              <div class="w-full max-w-md">
-                <div class="mb-2 flex items-center justify-between text-sm">
+              <div class="flex w-full max-w-md flex-col gap-2.5">
+                <div class="flex items-center justify-between gap-3 text-[15.5px]">
                   <span class="truncate text-fg">
-                    {isBatch.value
-                      ? <>Hashing <span class="font-medium">{fileName.value}</span> ({hashingProgress.value})</>
-                      : <>Hashing <span class="font-medium">{fileName.value}</span></>}
+                    Reading <span class="font-semibold">{fileName.value}</span>
+                    {isBatch.value ? ` (${hashingProgress.value})` : ""}
                   </span>
-                  <span class="ml-2 shrink-0 font-mono text-fg-2">
-                    {Math.round(hashProgress.value * 100)}%
-                  </span>
+                  <span class="flex-none tabular-nums text-fg-2">{Math.round(hashProgress.value * 100)}%</span>
                 </div>
-                <div class="mb-2 h-2 w-full overflow-hidden rounded-full bg-track">
-                  <div
-                    class="v-bar h-full transition-[width] duration-100 ease-linear"
-                    style={`width: ${(hashProgress.value * 100).toFixed(1)}%`}
-                  />
+                <div class="h-2 w-full overflow-hidden rounded-full bg-track">
+                  <div class="v-bar h-full transition-[width] duration-100 ease-linear" style={`width: ${(hashProgress.value * 100).toFixed(1)}%`} />
                 </div>
-                <div class="flex items-center justify-between text-xs text-fg-2">
-                  <span>{formatBytes(fileSize.value)} total</span>
-                  <button
-                    type="button"
-                    class="text-link hover:text-link-hover transition-colors"
+                <div class="flex items-center justify-between text-[14px] text-fg-2">
+                  <span>{sizeOf(fileSize.value)}</span>
+                  <Button
+                    kind="quiet"
                     onClick$={async () => {
                       await invoke("cancel_hash");
                     }}
+                    data-testid="creations-reading-cancel"
                   >
                     Cancel
-                  </button>
+                  </Button>
                 </div>
               </div>
             ) : (
               <>
-                <div class="mb-3 h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-                <p class="text-sm text-fg-2">
-                  {isBatch.value
-                    ? <>Analyzing files... <span class="font-medium text-fg">{hashingProgress.value}</span></>
-                    : <>Analyzing <span class="font-medium text-fg">{fileName.value}</span>...</>}
+                <div class="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+                <p class="text-[15.5px] text-fg-2" role="status">
+                  {isBatch.value ? (
+                    <>
+                      Reading the files <span class="font-semibold text-fg">{hashingProgress.value}</span>
+                    </>
+                  ) : (
+                    <>
+                      Reading <span class="font-semibold text-fg">{fileName.value}</span>
+                    </>
+                  )}
                 </p>
               </>
             )}
           </div>
-        )}
+        </Card>
+      )}
 
-        {(step.value === "ready" || step.value === "signing") && isBatch.value && (
-          <div>
-            {/* Batch file list */}
-            <div class="mb-4 rounded-2xl border border-inset-line bg-inset p-4">
-              <div class="flex items-center justify-between mb-3">
-                <p class="text-sm font-medium text-fg">
-                  {fileEntries.value.length} file{fileEntries.value.length !== 1 ? "s" : ""} ready to sign
-                </p>
-                <button class="text-xs text-fg-2 hover:text-fg" onClick$={resetForm}>Change</button>
-              </div>
-              <div class="space-y-2 max-h-48 overflow-y-auto">
-                {fileEntries.value.map((entry, i) => (
-                  <div key={i} class="flex items-center gap-3">
-                    <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-selected">
-                      <svg class="h-3.5 w-3.5 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
-                      </svg>
-                    </div>
-                    <div class="min-w-0 flex-1">
-                      <p class="truncate text-sm text-fg">{entry.name}</p>
-                      <p class="truncate text-xs font-mono text-fg-2">{entry.hash.slice(0, 16)}...</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Content Rights for batch - always visible. Was a collapsed
-                <details> until May 2026 user testing showed people walked
-                past it without expanding. */}
-            <div class="mb-4">
-              <div class="rounded-2xl border border-inset-line bg-inset">
-                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-label">
-                  Content Rights (applied to all files)
-                </h3>
-                <div class="space-y-3 px-4 pb-4 pt-2">
-                  <Callout intent="info">
-                    <p>Add optional details about your work below - they're published as lasting public proof that you created it and how you allow it to be used.</p>
-                    <p class="mt-2">Everything is stored permanently on Flowsta's tamper-proof network, built on Holochain. No one can change or delete it, not even us.</p>
-                  </Callout>
-                  <RightsFields rights={metadata} testid="rights-all" />
-                </div>
-              </div>
-            </div>
-
-            {/* Optional signer-declared note (applied to all batch files) -
-                boxed like Content Rights, guidance pulled into a callout. */}
-            <div class="mb-4">
-              <div class="rounded-2xl border border-inset-line bg-inset">
-                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-label">
-                  Public Note (applied to all files)
-                </h3>
-                <div class="space-y-3 px-4 pb-4 pt-2">
-                  <Callout intent="info">
-                    <p>Add an optional public note or description of the work you're signing.</p>
-                    <p class="mt-2">This could be the name of your work and who it's by. Anything that you'd publicly like to associate with the work you are signing.</p>
-                  </Callout>
-                  <div>
-                    {metadata.comment.length > 0 && (
-                      <div class="mb-1 flex justify-end">
-                        <span class="text-[10px] text-fg-2">{metadata.comment.length}/280</span>
-                      </div>
-                    )}
-                    <textarea
-                      rows={2}
-                      maxLength={280}
-                      aria-label="Public note"
-                      placeholder="Type the note or description here"
-                      class="v-focus w-full rounded-xl border border-control-line bg-field px-4 py-2.5 text-sm text-fg focus:border-accent focus:outline-none resize-y"
-                      value={metadata.comment}
-                      onInput$={(e) => { metadata.comment = (e.target as HTMLTextAreaElement).value; }}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Sign button */}
-            <div class="flex gap-3">
-              <GlassButton variant="secondary" onClick$={resetForm}>Cancel</GlassButton>
-              <GlassButton
-                class="flex-1"
-                onClick$={handleSign}
-                disabled={step.value === "signing"}
-              >
-                {step.value === "signing"
-                  ? `Signing ${signingProgress.value} of ${fileEntries.value.length}...`
-                  : `Sign ${fileEntries.value.length} Files`}
-              </GlassButton>
-            </div>
-          </div>
-        )}
-
-        {(step.value === "ready" || step.value === "signing") && !isBatch.value && (
-          <div>
-            {/* Single file info */}
-            <div class="mb-4 rounded-2xl border border-inset-line bg-inset p-4">
-              <div class="flex items-center gap-3">
-                <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-selected">
-                  <svg class="h-5 w-5 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={1.5}>
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
-                  </svg>
-                </div>
-                <div class="min-w-0 flex-1">
-                  <p class="truncate text-sm font-medium text-fg">{fileName.value}</p>
-                  <p class="truncate text-xs font-mono text-fg-2">{fileHash.value}</p>
-                </div>
-                <button
-                  class="text-xs text-fg-2 hover:text-fg"
-                  onClick$={resetForm}
-                >
-                  Change
-                </button>
-              </div>
-            </div>
-
-            {/* Integrity report */}
-            {integrityReport.value && (() => {
-              const warnings = integrityReport.value!.issues_found.filter(
-                (i) => i.severity === "Warning" || i.severity === "Critical"
-              );
-              const info = integrityReport.value!.issues_found.filter(
-                (i) => i.severity === "Info"
-              );
-              return (
-                <div class="mb-4 rounded-2xl border border-inset-line bg-inset p-4">
-                  <h4 class="mb-2 text-xs font-semibold uppercase tracking-wider text-label">
-                    File Analysis
-                  </h4>
-
-                  {/* Summary line */}
-                  <div class="flex items-center gap-2 mb-2">
-                    <span class={[
-                      "h-2 w-2 rounded-full",
-                      warnings.length > 0 ? "bg-warn" : "bg-ok",
-                    ].join(" ")} />
-                    <span class={[
-                      "text-sm",
-                      warnings.length > 0 ? "text-warn" : "text-ok",
-                    ].join(" ")}>
-                      {warnings.length > 0
-                        ? `${warnings.length} concern${warnings.length > 1 ? "s" : ""} found`
-                        : `${integrityReport.value!.checks_performed.length} checks passed`}
-                    </span>
-                  </div>
-
-                  {/* Warnings (if any) */}
-                  {warnings.length > 0 && (
-                    <div class="space-y-1.5 mb-3">
-                      {warnings.map((issue, i) => (
-                        <div key={i} class="flex items-start gap-2">
-                          <span class={[
-                            "mt-1 h-2 w-2 shrink-0 rounded-full",
-                            issue.severity === "Critical" ? "bg-bad" : "bg-warn",
-                          ].join(" ")} />
-                          <span class="text-xs text-fg-2">{issue.description}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* File contents (Info items - always shown) */}
-                  {info.length > 0 && (
-                    <details class="mt-1">
-                      <summary class="cursor-pointer text-xs text-fg-2 hover:text-fg">
-                        What's in this file ({info.length} item{info.length > 1 ? "s" : ""})
-                      </summary>
-                      <div class="mt-2 space-y-1.5">
-                        {info.map((issue, i) => (
-                          <div key={i} class="flex items-start gap-2">
-                            <span class="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-track" />
-                            <span class="text-xs text-fg-2">{issue.description}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </details>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Integrity analysis skipped for very large files (>500MB).
-                The hash and signature are still valid; we just don't run the
-                steganography / metadata checks because they need the whole
-                file in RAM. */}
-            {!isBatch.value && integrityReport.value === null && fileSize.value > ANALYSIS_LIMIT && (
-              <div class="mb-4 rounded-2xl border border-inset-line bg-inset p-4">
-                <h4 class="mb-2 text-xs font-semibold uppercase tracking-wider text-label">
-                  File Analysis
-                </h4>
-                <div class="flex items-start gap-2">
-                  <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-track" />
-                  <div>
-                    <p class="text-sm text-fg-2">File analysis skipped</p>
-                    <p class="mt-0.5 text-xs text-fg-2">
-                      Hidden-content checks need to load the whole file into
-                      memory, so we skip them for files over 500&nbsp;MB. Your{" "}
-                      {formatBytes(fileSize.value)} file will still be hashed
-                      and signed normally.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Existing signatures notice */}
-            {existingSignatures.value.length > 0 && (
-              <div class="mb-4 rounded-lg border border-warn-line bg-warn-soft p-4">
-                <div class="flex items-start gap-3">
-                  <svg class="mt-0.5 h-4 w-4 shrink-0 text-warn" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
-                  </svg>
-                  <div>
-                    <p class="text-sm text-fg">
-                      This file has been signed by {existingSignatures.value.length} other {existingSignatures.value.length === 1 ? "person" : "people"}
-                    </p>
-                    <p class="mt-1 text-xs text-fg-2">
-                      You can still sign it - this is normal for shared documents, contracts, and collaborations.
-                    </p>
-                    <details class="mt-2">
-                      <summary class="cursor-pointer text-xs text-link hover:text-link-hover">
-                        View existing signatures
-                      </summary>
-                      <div class="mt-2 space-y-1.5">
-                        {existingSignatures.value.map((sig: any, i: number) => (
-                          <div key={i} class="flex items-center justify-between text-xs">
-                            <span class="font-mono text-fg-2 truncate max-w-[200px]">
-                              {sig.signer_did || sig.signer || sig.agent_pub_key || "Unknown"}
-                            </span>
-                            <span class="text-fg-2 whitespace-nowrap ml-2">
-                              {sig.signed_at ? new Date(sig.signed_at).toLocaleDateString() : ""}
-                              {sig.intent ? ` · ${sig.intent}` : ""}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </details>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Content Rights (all metadata grouped together) - always visible.
-                Was a collapsed <details> until May 2026 user testing showed
-                people walked past it without expanding. */}
-            <div class="mb-4">
-              <div class="rounded-2xl border border-inset-line bg-inset">
-                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-label">
-                  Content Rights
-                </h3>
-                <div class="space-y-3 px-4 pb-4 pt-2">
-                  <Callout intent="info">
-                    <p>Add optional details about your work below - they're published as lasting public proof that you created it and how you allow it to be used.</p>
-                    <p class="mt-2">Everything is stored permanently on Flowsta's tamper-proof network, built on Holochain. No one can change or delete it, not even us.</p>
-                  </Callout>
-                  <RightsFields rights={metadata} testid="rights" />
-                </div>
-              </div>
-            </div>
-
-            {/* Optional signer-declared note - boxed like Content Rights, with
-                the guidance pulled up into a callout above the field. */}
-            <div class="mb-4">
-              <div class="rounded-2xl border border-inset-line bg-inset">
-                <h3 class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-label">
-                  Public Note
-                </h3>
-                <div class="space-y-3 px-4 pb-4 pt-2">
-                  <Callout intent="info">
-                    <p>Add an optional public note or description of the work you're signing.</p>
-                    <p class="mt-2">This could be the name of your work and who it's by. Anything that you'd publicly like to associate with the work you are signing.</p>
-                  </Callout>
-                  <div>
-                    {metadata.comment.length > 0 && (
-                      <div class="mb-1 flex justify-end">
-                        <span class="text-[10px] text-fg-2">{metadata.comment.length}/280</span>
-                      </div>
-                    )}
-                    <textarea
-                      rows={2}
-                      maxLength={280}
-                      aria-label="Public note"
-                      placeholder="Type the note or description here"
-                      class="v-focus w-full rounded-xl border border-control-line bg-field px-4 py-2.5 text-sm text-fg focus:border-accent focus:outline-none resize-y"
-                      value={metadata.comment}
-                      onInput$={(e) => { metadata.comment = (e.target as HTMLTextAreaElement).value; }}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Sign button */}
-            <div class="flex gap-3">
-              <GlassButton variant="secondary" onClick$={resetForm}>
-                Cancel
-              </GlassButton>
-              <GlassButton
-                class="flex-1"
-                onClick$={handleSign}
-                disabled={step.value === "signing"}
-              >
-                {step.value === "signing" ? "Signing..." : "Sign File"}
-              </GlassButton>
-            </div>
-          </div>
-        )}
-
-        {step.value === "done" && isBatch.value && signResults.value.length > 0 && (
-          <div>
-            <div class="mb-4 flex flex-col items-center py-4">
-              <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-ok-soft">
-                <svg class="h-6 w-6 text-ok" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-                </svg>
-              </div>
-              <p class="text-lg font-semibold text-fg">
-                {signResults.value.filter((r: any) => r.success).length} of {signResults.value.length} files signed
-              </p>
-              {signResults.value.some((r: any) => !r.success) && (
-                <p class="text-xs text-bad">{signResults.value.filter((r: any) => !r.success).length} failed</p>
-              )}
-            </div>
-
-            <div class="mb-4 max-h-48 overflow-y-auto space-y-2 rounded-2xl border border-inset-line bg-inset p-4">
-              {signResults.value.map((r: any, i: number) => (
-                <div key={i} class="flex items-center gap-2 text-xs">
-                  {r.success ? (
-                    <span class="h-2 w-2 shrink-0 rounded-full bg-ok" />
-                  ) : (
-                    <span class="h-2 w-2 shrink-0 rounded-full bg-bad" />
-                  )}
-                  <span class="truncate text-fg-2">{r.fileName || r.file_hash?.slice(0, 16) + "..."}</span>
-                </div>
-              ))}
-            </div>
-
-            <GlassButton class="w-full" onClick$={resetForm}>
-              Sign More Files
-            </GlassButton>
-          </div>
-        )}
-
-        {step.value === "done" && !isBatch.value && signResult.value && (
-          <div>
-            <div class="mb-4 flex flex-col items-center py-4">
-              <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-ok-soft">
-                <svg class="h-6 w-6 text-ok" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-                </svg>
-              </div>
-              <p class="text-lg font-semibold text-fg">Signed</p>
-              <p class="text-xs text-fg-2">{fileName.value}</p>
-            </div>
-
-            <div class="mb-4 space-y-3 rounded-2xl border border-inset-line bg-inset p-4">
-              <div>
-                <div class="mb-1 flex items-center justify-between">
-                  <span class="text-xs text-fg-2">File Hash</span>
-                  <button
-                    class="text-xs text-link hover:text-link-hover"
-                    onClick$={() => navigator.clipboard.writeText(signResult.value!.file_hash)}
-                  >
-                    Copy
-                  </button>
-                </div>
-                <p class="break-all text-xs font-mono text-fg-2">
-                  {signResult.value.file_hash}
-                </p>
-              </div>
-              <div>
-                <div class="mb-1 flex items-center justify-between">
-                  <span class="text-xs text-fg-2">Agent</span>
-                  <button
-                    class="text-xs text-link hover:text-link-hover"
-                    onClick$={() => navigator.clipboard.writeText(signResult.value!.agent_pub_key)}
-                  >
-                    Copy
-                  </button>
-                </div>
-                <p class="break-all text-xs font-mono text-fg-2">
-                  {signResult.value.agent_pub_key}
-                </p>
-              </div>
-              {signResult.value.action_hash && (
-                <div>
-                  <div class="mb-1 flex items-center justify-between">
-                    <span class="text-xs text-fg-2">DHT Action</span>
-                    <button
-                      class="text-xs text-link hover:text-link-hover"
-                      onClick$={() => navigator.clipboard.writeText(signResult.value!.action_hash!)}
-                    >
-                      Copy
-                    </button>
-                  </div>
-                  <p class="break-all text-xs font-mono text-fg-2">
-                    {signResult.value.action_hash}
-                  </p>
-                </div>
-              )}
-              {!signResult.value.action_hash && (
-                <div class="flex items-center gap-2">
-                  <span class="h-2 w-2 rounded-full bg-warn" />
-                  <span class="text-xs text-warn">Signed locally - not yet committed to DHT</span>
-                </div>
-              )}
-            </div>
-
-            <GlassButton class="w-full" onClick$={resetForm}>
-              Sign Another File
-            </GlassButton>
-          </div>
-        )}
-
-        {error.value && (
-          <div class="mt-3 rounded-lg border border-bad-line bg-bad-soft p-3">
-            <p class="text-xs text-fg">{error.value}</p>
-          </div>
-        )}
-      </div>
-
-      {/* Phase 8: Sign quota meter - below the sign box so users see action first */}
-      <div class="mb-6">
-        <SignQuotaMeter quota={quota.value} loading={quotaLoading.value} />
-      </div>
-
-      {/* ── Recent Signatures section ─────────────────────────── */}
-      <div>
-        <div class="mb-4 flex items-center justify-between">
-          <h3 class="text-sm font-semibold uppercase tracking-wider text-label">
-            Recent Signatures
-          </h3>
-          {signaturesLoaded.value && recentSignatures.value.length + onAgreements.value.length > 0 && (
-            <Link
-              href="/sign-it/signatures/"
-              class="text-xs text-link hover:text-link-hover"
+      {(view === "sign" || view === "change") && (
+        <>
+          <div class="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick$={amending.value ? cancelChange : resetForm}
+              data-testid="sign-back"
+              class="v-focus -ml-2 flex min-h-11 max-w-full items-center gap-1 self-start rounded-full px-2 text-[15.5px] font-medium text-fg-2 hover:text-fg"
             >
-              View all
-            </Link>
-          )}
-        </div>
-
-        {!signaturesLoaded.value ? (
-          <div class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-6 flex items-center justify-center">
-            <LoadingSignatures />
+              <svg aria-hidden="true" class="flex-none" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M15 5l-7 7 7 7" />
+              </svg>
+              <span class="truncate">{amending.value ? nameOf(amending.value) : "Creations"}</span>
+            </button>
+            <h1 class="m-0 text-[clamp(28px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg" data-testid="sign-title">
+              {amending.value ? "Change what you say" : isBatch.value ? `Sign ${fileEntries.value.length} files` : "Sign this file"}
+            </h1>
           </div>
-        ) : recentSignatures.value.length + onAgreements.value.length === 0 ? (
-          <p class="v-surface-shadow rounded-3xl border border-surface-line bg-surface p-6 text-center text-sm text-fg-2">
-            {restoredRecently.value
-              ? "Syncing from the network - your signatures return in a few minutes."
-              : "No signatures yet. Sign a file above to get started."}
-          </p>
-        ) : (
-          <div class="space-y-3">
-            {rowsFrom(onAgreements.value as any)
-              .slice(0, 3)
-              .map((row) => (
-                <AgreementSignatureRow
-                  key={row.key}
-                  compact
-                  records={[row.current, ...row.earlier] as any}
-                />
-              ))}
-            {recentSignatures.value
-              .filter((s) => !s.revoked && !(s as any).superseded_by)
-              .sort((a, b) => (b.signed_at || 0) - (a.signed_at || 0))
-              .slice(0, 5)
-              .map((sig, i) => (
-              <div
-                key={i}
-                data-testid="signature-row"
-                data-file-hash={sig.file_hash}
-                class="flex items-start gap-3 v-surface-shadow rounded-3xl border border-surface-line bg-surface p-3"
-              >
-                <img
-                  src={(sig as any).thumbnail || getDefaultThumbnail(sig)}
-                  alt=""
-                  width={40}
-                  height={40}
-                  class="h-10 w-10 shrink-0 rounded-lg object-cover"
-                />
-                <div class="min-w-0 flex-1">
-                  {(sig as any).fileName ? (
-                    <p class="truncate text-sm text-fg">
-                      {(sig as any).fileName}
-                    </p>
-                  ) : (
-                    <p class="truncate text-xs font-mono text-fg-2">
-                      {sig.file_hash?.slice(0, 16)}...
-                    </p>
-                  )}
-                  <div class="flex flex-wrap items-center gap-1.5 text-xs text-fg-2">
-                    {sig.signed_at && <span>{formatRelativeTime(sig.signed_at)}</span>}
-                    <span class="rounded-full border border-inset-line bg-inset px-2 py-0.5 text-fg">
-                      {fileTypeLabel(sig.perceptual_hash?.hash_type)}
-                    </span>
-                    {sig.intent && (
-                      <span class="rounded-full border border-inset-line bg-inset px-2 py-0.5">{sig.intent}</span>
-                    )}
-                    {(sig as any).ai_generation && (sig as any).ai_generation !== "None" && (
-                      <span class="rounded-full border border-warn-line bg-warn-soft px-2 py-0.5 text-warn">
-                        {formatAiGeneration((sig as any).ai_generation)}
+          <div class="v-read">
+            <div class="flex min-w-0 flex-col gap-5">
+              {!amending.value && (
+                <section class="v-card flex flex-col rounded-3xl px-6 py-2" data-testid="sign-files">
+                  {files.map((file, i) => (
+                    <div key={i} class={["flex flex-wrap items-center gap-x-4 gap-y-3 py-4", i > 0 && "border-t border-line"]} data-testid="sign-file">
+                      <span class="block aspect-[4/3] w-24 flex-none overflow-hidden rounded-[14px] bg-inset">
+                        <img src={file.picture} alt="" width={96} height={72} class="h-full w-full object-cover" />
                       </span>
-                    )}
-                    {(sig as any).content_rights?.license && (
-                      <span class="rounded-full border border-info-line bg-info-soft px-2 py-0.5 text-info">
-                        {formatLicense((sig as any).content_rights.license)}
-                      </span>
-                    )}
-                    {(sig as any).expires_at && ((sig as any).expires_at > Date.now() ? (
-                      <span class="rounded-full border border-inset-line bg-inset px-2 py-0.5 text-fg">
-                        Expires {new Date((sig as any).expires_at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
-                      </span>
-                    ) : (
-                      <span class="rounded-full border border-warn-line bg-warn-soft px-2 py-0.5 text-warn">
-                        Expired {new Date((sig as any).expires_at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
-                      </span>
-                    ))}
-                    {(sig as any).tags?.map((tag: string) => (
-                      <span key={tag} class="rounded-full border border-inset-line bg-inset px-2 py-0.5 text-fg-2">
-                        #{tag}
-                      </span>
-                    ))}
-                  </div>
-                  {(sig as any).comment && (
-                    <p class="mt-1 text-xs italic text-fg-2 line-clamp-2" title={(sig as any).comment}>
-                      {(sig as any).comment}
-                    </p>
-                  )}
-                  <EditHistoryExpander current={sig as any} allSigs={recentSignatures.value as any} />
-                </div>
-                {sig.action_hash && (
-                  <div class="shrink-0 flex flex-wrap gap-2">
-                    {/^flowsta_signing_v1_(3|4|5)(@|$)/.test(String((sig as any).signing_app_id ?? "")) && (
-                      <PillButton accent="amber"
-                        onClick$={() => { editThumbTarget.value = sig; }}
-                      >
-                        Edit thumbnail
-                      </PillButton>
-                    )}
-                    <PillButton accent="sky"
-                      onClick$={() => { amendTarget.value = sig; }}
-                    >
-                      Amend
-                    </PillButton>
-                    <PillButton accent="red"
-                      onClick$={() => { revokeTarget.value = sig; }}
-                    >
-                      Revoke
-                    </PillButton>
-                  </div>
+                      <div class="flex min-w-0 flex-[1_1_200px] flex-col gap-1">
+                        <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{file.name}</span>
+                        <span class="flex items-start gap-2 text-[14.5px] text-fg-2" data-testid="sign-file-check" data-warn={file.line.warn ? "1" : undefined}>
+                          {file.line.warn && <ToneIcon tone="warn" size={18} />}
+                          <span>{file.line.line}</span>
+                        </span>
+                        {!isBatch.value && inside.length > 0 && (
+                          <details class="text-[14.5px] text-fg-2">
+                            <summary class="v-focus cursor-pointer rounded-lg text-link hover:text-link-hover">What is in this file</summary>
+                            <ul class="mt-1.5 flex list-disc flex-col gap-1 pl-5">
+                              {inside.map((item, n) => (
+                                <li key={n}>{item.description}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                      </div>
+                      {!isBatch.value && (
+                        <Button disabled={step.value === "signing"} onClick$={handleFilePick} data-testid="sign-file-change">
+                          Change
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              )}
+              {!amending.value && others > 0 && (
+                <Alert tone="info" title={others === 1 ? "Someone else signed this file too" : `${others} other people signed this file too`} data-testid="sign-others">
+                  {others === 1 ? "You can both sign it." : "You can all sign it."}
+                </Alert>
+              )}
+              <SayFields say={metadata} many={isBatch.value && !amending.value} testid="rights" />
+            </div>
+
+            <div class="v-read-side flex min-w-0 flex-col gap-4">
+              <Card data-testid="sign-do">
+                <h2 class="font-display text-[20px] font-bold tracking-[-0.02em] text-fg">
+                  {amending.value ? "Save the change" : isBatch.value ? `Sign ${fileEntries.value.length} files` : "Sign"}
+                </h2>
+                {out ? (
+                  <Alert tone="warn" title={left === 0 ? "You have no signatures left this month" : `You have ${left} ${left === 1 ? "signature" : "signatures"} left this month`} data-testid="sign-out">
+                    {amending.value ? "A change uses one signature." : wanted > 1 ? `Upgrade to sign all ${wanted} now.` : "Upgrade to sign it now."}
+                  </Alert>
+                ) : (
+                  <p class="text-[15.5px] text-fg">
+                    {amending.value
+                      ? "People see the new answers. The earlier ones stay in its history."
+                      : `Anyone can check that you signed ${isBatch.value ? "them" : "it"}, and when. This stays for good. The ${isBatch.value ? "files stay" : "file stays"} with you.`}
+                  </p>
                 )}
-              </div>
-            ))}
+                {error.value && (
+                  <p role="alert" class="text-[15px] text-bad" data-testid="sign-failed">
+                    {error.value}
+                  </p>
+                )}
+                <div class="grid grid-cols-2 gap-2.5">
+                  <Button wide size={50} disabled={step.value === "signing"} onClick$={amending.value ? cancelChange : resetForm} data-testid="sign-cancel">
+                    Cancel
+                  </Button>
+                  {out ? (
+                    <Button wide kind="primary" size={50} onClick$={() => nav("/plan/")} data-testid="sign-upgrade">
+                      Upgrade
+                    </Button>
+                  ) : (
+                    <Button wide kind="primary" size={50} busy={step.value === "signing"} onClick$={handleSign} data-testid="sign-go">
+                      {step.value === "signing"
+                        ? isBatch.value && !amending.value
+                          ? `Signing ${signingProgress.value} of ${fileEntries.value.length}`
+                          : amending.value
+                            ? "Saving"
+                            : "Signing"
+                        : amending.value
+                          ? "Save"
+                          : "Sign"}
+                    </Button>
+                  )}
+                </div>
+                {!out && <p class="text-[14px] text-fg-2 empty:hidden">{usesLine(wanted, quota.value)}</p>}
+              </Card>
+            </div>
           </div>
-        )}
-      </div>
+        </>
+      )}
 
-      <EditThumbnailModal
-        target={editThumbTarget}
-        onSaved$={onThumbnailSaved}
-      />
+      {view === "creation" && opened && (
+        <Creation
+          sig={opened}
+          all={recentSignatures.value as Sig[]}
+          me={me.value}
+          link={`${__WEB_URL__}/sign-it/verify/${opened.file_hash ?? ""}/`}
+          onBack$={() => {
+            openHash.value = null;
+          }}
+          onChange$={() => startChange(opened)}
+          onPicture$={() => {
+            editThumbTarget.value = opened;
+          }}
+          onWithdrawn$={onRevoked}
+        />
+      )}
 
-      <RevokeSignatureModal target={revokeTarget} onRevoked$={onRevoked} />
-      <AmendSignatureModal target={amendTarget} onAmended$={onAmended} />
+      <EditThumbnailModal target={editThumbTarget} onSaved$={onThumbnailSaved} />
     </div>
   );
 });

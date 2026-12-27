@@ -95,7 +95,7 @@ export const MenuIcon = component$<{
 export const navItems: { label: string; href: string; icon: keyof typeof ICONS }[] = [
   { label: "Home", href: "/", icon: "home" },
   { label: "Agreements", href: "/agreements/", icon: "agree" },
-  { label: "Signatures", href: "/sign-it/", icon: "sign" },
+  { label: "Creations", href: "/sign-it/", icon: "sign" },
   { label: "Teams", href: "/teams/", icon: "team" },
   { label: "Connections", href: "/identities/", icon: "link" },
   { label: "Your Data", href: "/your-data/", icon: "data" },
