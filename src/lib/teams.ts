@@ -148,6 +148,56 @@ export interface RuleFact {
   short: string;
 }
 
+/** The label a rule's row carries, from the id of its sentence. */
+const RULE_LABELS: Record<string, string> = {
+  run: "Who runs it",
+  title: "Name",
+  is: "Calls itself",
+  join: "Joining with a link",
+  "needed.add_member": "Inviting someone",
+  "needed.remove_member": "Removing someone",
+  "needed.give_role": "Giving or taking away a role",
+  "needed.change_agreement": "Changing this agreement",
+  "needed.tighten": "Taking powers away",
+  "needed.name": "Changing its name",
+  "needed.end_team": "Ending the team",
+  "needed.sign": "Signing for the team",
+  everyone_signs: "A new version",
+  cannot_act: "If someone can no longer take part",
+  objection: "Before a change",
+  another_look: "Another look",
+  "pause.ais": "Pausing an AI",
+  "pause.tools": "Pausing an app",
+  "keeping.added": "What someone added",
+  "keeping.received": "What someone received",
+  "keeping.removed": "If someone is removed",
+  "keeping.when_ended": "If the team ends",
+  "keeping.keep_days": "How long things are kept",
+};
+
+export function ruleLabel(id: string): string {
+  if (RULE_LABELS[id]) return RULE_LABELS[id];
+  if (id.startsWith("role.")) {
+    const role = id.slice(5).replace(/_/g, " ");
+    return role ? role[0].toUpperCase() + role.slice(1) : "A role";
+  }
+  if (id.startsWith("ends.")) return "Until a day";
+  if (id.startsWith("later.")) return "Later";
+  return "";
+}
+
+/** The few rules a page shows first. */
+const FIRST_RULES = ["run", "needed.add_member", "needed.remove_member", "needed.change_agreement", "objection"];
+
+/** The first rules of a team known only by its sentences, each a label and its sentence; and the sentences left. */
+export function firstRules<S extends { id: string; says: string }>(sentences: S[]): { facts: RuleFact[]; rest: S[] } {
+  const facts = FIRST_RULES.flatMap((id) => {
+    const found = sentences.find((sentence) => sentence.id === id);
+    return found ? [{ id, label: ruleLabel(id), short: found.says }] : [];
+  });
+  return { facts, rest: sentences.filter((sentence) => !facts.some((fact) => fact.id === sentence.id)) };
+}
+
 /** The sentences of a team's agreement under a few headings, in the order a person reads them. A heading with nothing under it is left out. */
 export function ruleGroups<S extends { id: string }>(sentences: S[]): { heading: string; sentences: S[] }[] {
   const of = (id: string) =>

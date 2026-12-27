@@ -8,6 +8,8 @@ import {
   lookLine,
   rolesEndingSoon,
   ruleGroups,
+  ruleLabel,
+  firstRules,
   saidLine,
   joinsWhen,
   joiningLine,
@@ -626,4 +628,20 @@ test("a rule's steps: read from its answer, and one more added", () => {
   const both = [{ of: "director", needed: 1 }, { of: "shareholder", needed: "all" }];
   assert.deepEqual(withStep(both, roles, undefined, undefined), both);
   assert.deepEqual(withStep(both, [...roles, "observer"], undefined, undefined)[2], { of: "observer", needed: 1 });
+});
+
+test("a rule's row has a label, and a team known by its sentences shows the first rules first", () => {
+  assert.equal(ruleLabel("needed.sign"), "Signing for the team");
+  assert.equal(ruleLabel("role.board_member"), "Board member");
+  assert.equal(ruleLabel("ends.needed.remove_member"), "Until a day");
+  assert.equal(ruleLabel("something.new"), "");
+  const all = [
+    { id: "title", says: "The team is called \u201cShed\u201d." },
+    { id: "objection", says: "A change is made as soon as enough have signed it." },
+    { id: "run", says: "Everyone in the team runs it together." },
+  ];
+  const { facts, rest } = firstRules(all);
+  assert.deepEqual(facts.map((fact) => [fact.id, fact.label]), [["run", "Who runs it"], ["objection", "Before a change"]]);
+  assert.equal(facts[0].short, "Everyone in the team runs it together.");
+  assert.deepEqual(rest.map((one) => one.id), ["title"]);
 });

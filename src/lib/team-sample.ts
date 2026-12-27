@@ -105,8 +105,8 @@ const FACTS = [
 export const SAMPLE_RULES = {
   sentences: [
     ...FACTS.map((one) => ({ id: one.id, says: `${one.label}: ${one.short}.` })),
-    { id: "needed.set_roles", says: "Giving or taking a role takes two thirds of everyone." },
-    { id: "needed.end", says: "Ending the team takes two thirds of everyone." },
+    { id: "needed.give_role", says: "Giving or taking a role takes two thirds of everyone." },
+    { id: "needed.end_team", says: "Ending the team takes two thirds of everyone." },
     { id: "keeping.added", says: "What someone added stays with the team, and they keep a copy." },
     { id: "keeping.received", says: "They keep what they received from the others." },
     { id: "title", says: "The team is called Tool Co." },

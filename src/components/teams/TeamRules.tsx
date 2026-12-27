@@ -16,6 +16,7 @@ import {
   heldUntilDay,
   MAX_RULE_STEPS,
   ruleGroups,
+  ruleLabel,
   ruleSteps,
   shownAnswer,
   shownKind,
@@ -118,6 +119,7 @@ export const TeamRules = component$<{
   const steps = useSignal<RuleStep[]>([]);
   const preview = useSignal<RuleChange[] | null>(null);
   const problem = useSignal<string | null>(null);
+  const more = useSignal(false);
   const busy = useSignal(false);
   const asked = useSignal(0);
 
@@ -240,6 +242,11 @@ export const TeamRules = component$<{
             <span class="flex min-w-0 flex-1 flex-col gap-0.5 min-[900px]:flex-row min-[900px]:items-baseline min-[900px]:gap-4">
               <span class="text-[14.5px] text-fg-2 min-[900px]:w-[230px] min-[900px]:shrink-0 min-[900px]:text-[15.5px]">{fact.label}</span>
               <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{fact.short}</span>
+            </span>
+          ) : ruleLabel(sentence.id) ? (
+            <span class="flex min-w-0 flex-1 flex-col gap-0.5 min-[900px]:flex-row min-[900px]:items-baseline min-[900px]:gap-4">
+              <span class="text-[14.5px] text-fg-2 min-[900px]:w-[230px] min-[900px]:shrink-0 min-[900px]:text-[15.5px]">{ruleLabel(sentence.id)}</span>
+              <span class="text-[15.5px] text-fg [overflow-wrap:anywhere]">{sentence.says}</span>
             </span>
           ) : (
             <span class="text-[15.5px] text-fg [overflow-wrap:anywhere]">{sentence.says}</span>
@@ -609,20 +616,20 @@ export const TeamRules = component$<{
     );
   };
 
+  // Everything else, asked for: deciding first, the name and the roles last.
+  const shown = more.value || rest.some((sentence) => sentence.id === open.value);
+  const ORDER = ["Deciding", "Leaving and ending", "AIs and apps", "What changes later", "Name", "Who does what"];
+  const groups = ruleGroups(rest)
+    .sort((a, b) => ORDER.indexOf(a.heading) - ORDER.indexOf(b.heading))
+    .map((group) => (group.heading === "Who does what" ? { ...group, heading: "What each role can do" } : group));
+
   return (
     <div class="flex flex-col" data-testid="team-rules">
       <div class="v-rows flex flex-col">{first.map(row)}</div>
       {rest.length > 0 && (
-        <details class="group" open={rest.some((sentence) => sentence.id === open.value)}>
-          <summary
-            class="v-focus mx-3.5 my-2 inline-flex min-h-9 cursor-pointer list-none items-center rounded-xl text-[15.5px] font-semibold text-link"
-            data-testid="team-rules-more"
-          >
-            <span class="group-open:hidden">Show everything</span>
-            <span class="hidden group-open:inline">Show less</span>
-          </summary>
-          <div class="flex flex-col gap-3">
-            {ruleGroups(rest).map((group) => (
+        <>
+          <div class={shown ? "flex flex-col gap-3" : "hidden"}>
+            {groups.map((group) => (
               <div key={group.heading} class="flex flex-col">
                 <span class="mx-3.5 mt-2 text-[14px] font-semibold uppercase tracking-[0.04em] text-fg-2">
                   {group.heading}
@@ -631,7 +638,16 @@ export const TeamRules = component$<{
               </div>
             ))}
           </div>
-        </details>
+          <button
+            type="button"
+            class="v-focus mx-3.5 my-2 inline-flex min-h-9 cursor-pointer items-center self-start rounded-xl text-[15.5px] font-semibold text-link"
+            aria-expanded={shown}
+            data-testid="team-rules-more"
+            onClick$={() => (more.value = !shown)}
+          >
+            {shown ? "Show less" : "Show everything"}
+          </button>
+        </>
       )}
       {/* An agreement that holds more than is changed sentence by sentence
           keeps the way to change it that the page gives. */}

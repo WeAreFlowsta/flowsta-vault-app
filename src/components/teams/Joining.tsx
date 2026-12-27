@@ -13,9 +13,11 @@ import { CopyButton } from "~/components/ui/CopyButton";
 import { Field } from "~/components/ui/Field";
 import { Picture } from "~/components/ui/Picture";
 import { Row, RowNote, Rows } from "~/components/ui/Row";
+import { AllSentences, FactRows } from "~/components/teams/RuleRows";
 import { type Person } from "~/lib/agreements";
 import { nameOfFound } from "~/lib/people";
 import {
+  firstRules,
   linkEndsLine,
   listed,
   type JoinLook,
@@ -320,6 +322,10 @@ export const JoinTeam = component$<{
       </div>
     );
   const canAsk = team.state === "open" || team.state === "declined";
+  // The team as an invite shows it: the first rules, the rest on asking, and what leaving means.
+  const first = firstRules(team.sentences);
+  const leaving = first.rest.filter((sentence) => sentence.id.startsWith("keeping."));
+  const works = first.rest.filter((sentence) => !sentence.id.startsWith("keeping."));
   return (
     <div class="flex flex-col gap-5" data-testid="team-join">
       <div class="flex flex-col gap-3">
@@ -339,14 +345,33 @@ export const JoinTeam = component$<{
       </div>
       {problem}
       <div class="v-read">
-        <Card class="!gap-3.5">
-          <SectionLabel>How this team works</SectionLabel>
-          <ul class="m-0 flex list-disc flex-col gap-2 pl-5 text-[15.5px] text-fg" data-testid="team-join-says">
-            {team.sentences.map((sentence) => (
-              <li key={sentence.id}>{sentence.says}</li>
-            ))}
-          </ul>
-        </Card>
+        <div class="flex min-w-0 flex-col gap-5">
+          <Card class="!gap-3.5" data-testid="team-join-says">
+            <SectionLabel>How this team works</SectionLabel>
+            {first.facts.length > 0 ? (
+              <>
+                <FactRows facts={first.facts} />
+                {works.length > 0 && <AllSentences sentences={works} />}
+              </>
+            ) : (
+              works.map((sentence) => (
+                <span key={sentence.id} class="text-[15.5px] text-fg">
+                  {sentence.says}
+                </span>
+              ))
+            )}
+          </Card>
+          {leaving.length > 0 && (
+            <Card class="!gap-2.5" data-testid="team-join-leaving">
+              <SectionLabel>If you leave</SectionLabel>
+              {leaving.map((sentence) => (
+                <span key={sentence.id} class="text-[15.5px] text-fg-2">
+                  {sentence.says}
+                </span>
+              ))}
+            </Card>
+          )}
+        </div>
         <div class="v-read-side flex min-w-0 flex-col gap-4">
           <Card class="!gap-3.5" data-testid="team-join-card">
             <SectionLabel>
