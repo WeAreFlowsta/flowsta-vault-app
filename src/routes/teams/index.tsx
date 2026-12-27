@@ -542,6 +542,27 @@ export default component$(() => {
     ]
       .filter(Boolean)
       .join(" · ");
+    // Inviting is a page of its own.
+    if (inviting.value)
+      return (
+        <InviteToTeam
+          team={teamId}
+          title={team.title}
+          roles={team.can_invite_as}
+          known={known.value}
+          inTeam={team.people.map((p) => p.did)}
+          onDone$={async (sent, emailed) => {
+            inviting.value = false;
+            if (!sent || sent.length === 0) return;
+            said.value = {
+              tone: "ok",
+              title: sent.length === 1 ? `Invite ${emailed ? "emailed" : "sent"} to ${sent[0]}` : `${sent.length} invites sent`,
+              line: sent.length === 1 ? "They join once they accept in their own Vault." : `To ${listed(sent)}. Each joins once they accept in their own Vault.`,
+            };
+            await load();
+          }}
+        />
+      );
     return (
       <div class="flex flex-col gap-5" data-testid="team-page">
         <div class="flex flex-col gap-3">
@@ -791,25 +812,6 @@ export default component$(() => {
                 </Button>
               )}
             </div>
-            {inviting.value && (
-              <InviteToTeam
-                team={teamId}
-                roles={team.can_invite_as}
-                onDone$={async (sentTo, byEmail) => {
-                  inviting.value = false;
-                  if (sentTo) {
-                    said.value = {
-                      tone: "ok",
-                      title: byEmail
-                        ? `Invite emailed to ${sentTo}`
-                        : `Invite sent to ${sentTo}`,
-                      line: "They join once they accept in their own Vault.",
-                    };
-                    await load();
-                  }
-                }}
-              />
-            )}
             <div class="v-rows flex flex-col">
               {team.people
                 .filter((person) => !person.ai && !person.keeper)
