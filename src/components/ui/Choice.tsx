@@ -20,6 +20,8 @@ interface ChoiceProps {
   label: string;
   /** Show the label above the choices. */
   shown?: boolean;
+  /** Shorter rows, two across where there is room: for a form with many questions. */
+  compact?: boolean;
   value: string;
   choices: ChoiceItem[];
   onPick$: QRL<(value: string) => void>;
@@ -44,7 +46,7 @@ export const Choice = component$<ChoiceProps>((props) => {
         aria-label={props.label}
         data-testid={id}
         data-value={props.value}
-        class="grid gap-2.5"
+        class={props.compact ? "grid gap-2 sm:grid-cols-2" : "grid gap-2.5"}
         onKeyDown$={[
           sync$((event: KeyboardEvent) => {
             if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key))
@@ -81,14 +83,14 @@ export const Choice = component$<ChoiceProps>((props) => {
               onClick$={() => {
                 if (!on) return props.onPick$(choice.value);
               }}
-              class={`v-focus flex min-h-[62px] items-center gap-3.5 rounded-[22px] bg-inset px-5 py-2.5 text-left disabled:opacity-45 ${on ? "shadow-[inset_0_0_0_2px_var(--v-selected-line)]" : ""}`}
+              class={`v-focus flex items-center bg-inset text-left disabled:opacity-45 ${props.compact ? "min-h-[46px] gap-3 rounded-[18px] px-4 py-2" : "min-h-[62px] gap-3.5 rounded-[22px] px-5 py-2.5"} ${on ? "shadow-[inset_0_0_0_2px_var(--v-selected-line)]" : ""}`}
             >
               <span
                 aria-hidden="true"
                 class={`h-[22px] w-[22px] flex-none rounded-full ${on ? "border-[7px] border-accent bg-knob" : "border-2 border-control-line"}`}
               />
               <span class="flex min-w-0 flex-col">
-                <span class="font-semibold text-fg">{choice.label}</span>
+                <span class={`text-fg [overflow-wrap:anywhere] ${props.compact ? "text-[15px] font-medium leading-snug" : "font-semibold"}`}>{choice.label}</span>
                 {choice.note && (
                   <span class="text-[14.5px] text-fg-2">{choice.note}</span>
                 )}

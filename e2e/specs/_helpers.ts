@@ -37,6 +37,21 @@ export async function click(id: string, timeout = 30_000) {
   await el.click();
 }
 
+/** Pick one answer by its value, as a person does: press it where the
+ *  choices are all shown, or open the drop-down and press it there. */
+export async function pick(id: string, value: string) {
+  const shown = await $(`[data-testid="${id}-${value}"]`);
+  if (await shown.isExisting()) {
+    await shown.waitForEnabled({ timeout: 15_000 });
+    await shown.click();
+    return;
+  }
+  await click(id, 15_000);
+  const choice = await $(`[data-testid="${id}-choice"][data-value="${value}"]`);
+  await choice.waitForDisplayed({ timeout: 10_000, timeoutMsg: `"${value}" was not among the choices of ${id}` });
+  await choice.click();
+}
+
 /** Everything a person can read in the window right now. */
 export const visibleText = () => browser.execute(() => document.body.innerText);
 

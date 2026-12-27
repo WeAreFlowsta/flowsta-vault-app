@@ -5,6 +5,7 @@ import { $, component$, useSignal, type QRL } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
+import { Pick } from "~/components/ui/Pick";
 import { isValidEmail } from "~/lib/email";
 import { type Person } from "~/lib/agreements";
 
@@ -80,20 +81,15 @@ export const InviteToTeam = component$<{
         data-testid="team-invite-who"
       />
       {roles.length > 1 && (
-        <label class="flex flex-col gap-1.5">
-          <span class="text-[13px] font-bold text-fg-2">Their role</span>
-          <select
-            class="v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg"
-            data-testid="team-invite-role"
-            onChange$={(_, el) => (role.value = el.value)}
-          >
-            {roles.map((name) => (
-              <option key={name} value={name} selected={name === role.value}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Pick
+          label="Their role"
+          value={role.value}
+          choices={roles.map((name) => [name, name])}
+          testid="team-invite-role"
+          onPick$={(value) => {
+            role.value = value;
+          }}
+        />
       )}
       <div class="flex flex-wrap justify-end gap-2.5">
         <Button

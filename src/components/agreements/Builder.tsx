@@ -22,6 +22,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Steps } from "./Steps";
 import { Button } from "~/components/ui/Button";
+import { DropDown } from "~/components/ui/DropDown";
+import { Pick } from "~/components/ui/Pick";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { DateField } from "~/components/ui/DateField";
 import { Field } from "~/components/ui/Field";
@@ -79,8 +81,6 @@ import { foundLine, nameOfFound, usernameOf, type Looked } from "~/lib/people";
 
 const AREA =
   "v-focus w-full rounded-[18px] border border-control-line bg-field px-[18px] py-3 text-base text-fg placeholder:text-fg-2";
-const PICK =
-  "v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg";
 
 /** The place under the pointer a block would land: before a block, at the end (null), or nowhere. */
 function dropPlace(x: number, y: number): number | null | undefined {
@@ -922,32 +922,18 @@ export const Builder = component$<{
                         </Button>
                       </div>
                       {more.value && (
-                        <label class="flex flex-col gap-1.5">
-                          <span class="text-[13px] font-bold text-fg-2">
-                            If the words and the rules disagree
-                          </span>
-                          <select
-                            class={PICK}
-                            value={draft.wins}
-                            onChange$={(_, el) =>
-                              (draft.wins = el.value as Draft["wins"])
-                            }
-                            data-testid="builder-wins"
-                          >
-                            <option
-                              value="rules"
-                              selected={draft.wins === "rules"}
-                            >
-                              The rules win
-                            </option>
-                            <option
-                              value="words"
-                              selected={draft.wins === "words"}
-                            >
-                              The words win
-                            </option>
-                          </select>
-                        </label>
+                        <Pick
+                          label="If the words and the rules disagree"
+                          value={draft.wins}
+                          choices={[
+                            ["rules", "The rules win"],
+                            ["words", "The words win"],
+                          ]}
+                          testid="builder-wins"
+                          onPick$={(value) => {
+                            draft.wins = value as Draft["wins"];
+                          }}
+                        />
                       )}
                     </div>
                   )}
@@ -1422,49 +1408,31 @@ const SectionFields = component$<{
         return (
           <>
             <div class="flex flex-wrap gap-2.5">
-              <label class="flex flex-1 flex-col gap-1.5">
-                <span class="text-[13px] font-bold text-fg-2">Who does it</span>
-                <select
-                  class={PICK}
-                  value={section.who}
-                  onChange$={(_, el) => (section.who = el.value)}
-                  data-testid="builder-promise-who"
-                >
-                  {roles.map((role) => (
-                    <option
-                      key={role}
-                      value={role}
-                      selected={section.who === role}
-                    >
-                      {`The ${role.replace(/_/g, " ")}`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label class="flex flex-1 flex-col gap-1.5">
-                <span class="text-[13px] font-bold text-fg-2">For whom</span>
-                <select
-                  class={PICK}
-                  value={section.to}
-                  onChange$={(_, el) => (section.to = el.value)}
-                  data-testid="builder-promise-to"
-                >
-                  <option value="" selected={section.to === ""}>
-                    Everyone else in it
-                  </option>
-                  {roles
+              <Pick
+                class="flex-1"
+                label="Who does it"
+                value={section.who}
+                choices={roles.map((role) => [role, `The ${role.replace(/_/g, " ")}`])}
+                testid="builder-promise-who"
+                onPick$={(value) => {
+                  section.who = value;
+                }}
+              />
+              <Pick
+                class="flex-1"
+                label="For whom"
+                value={section.to}
+                choices={[
+                  ["", "Everyone else in it"],
+                  ...roles
                     .filter((role) => role !== section.who)
-                    .map((role) => (
-                      <option
-                        key={role}
-                        value={role}
-                        selected={section.to === role}
-                      >
-                        {`The ${role.replace(/_/g, " ")}`}
-                      </option>
-                    ))}
-                </select>
-              </label>
+                    .map((role): [string, string] => [role, `The ${role.replace(/_/g, " ")}`]),
+                ]}
+                testid="builder-promise-to"
+                onPick$={(value) => {
+                  section.to = value;
+                }}
+              />
             </div>
             <Field
               label="What they are to do, in one line"
@@ -1568,35 +1536,21 @@ const SectionFields = component$<{
                 </label>
               ))}
             </div>
-            <label class="flex flex-col gap-1.5">
-              <span class="text-[13px] font-bold text-fg-2">
-                How many of them
-              </span>
-              <select
-                class={PICK}
-                value={neededPick(section.needed)}
-                onChange$={(_, el) =>
-                  (section.needed =
-                    el.value === "all" ? undefined : Number(el.value))
-                }
-                data-testid="builder-changing-needed"
-              >
-                <option
-                  value="all"
-                  selected={neededPick(section.needed) === "all"}
-                >
-                  All of them
-                </option>
-                <option value="1" selected={neededPick(section.needed) === "1"}>
-                  Any one of them
-                </option>
-                {!["all", "1"].includes(neededPick(section.needed)) && (
-                  <option value={neededPick(section.needed)} selected>
-                    {`${neededPick(section.needed)} of them`}
-                  </option>
-                )}
-              </select>
-            </label>
+            <Pick
+              label="How many of them"
+              value={neededPick(section.needed)}
+              choices={[
+                ["all", "All of them"],
+                ["1", "Any one of them"],
+                ...(["all", "1"].includes(neededPick(section.needed))
+                  ? []
+                  : [[neededPick(section.needed), `${neededPick(section.needed)} of them`] as [string, string]]),
+              ]}
+              testid="builder-changing-needed"
+              onPick$={(value) => {
+                section.needed = value === "all" ? undefined : Number(value);
+              }}
+            />
           </>
         );
       case "witnesses":
@@ -1653,36 +1607,21 @@ const SectionFields = component$<{
                     Remove
                   </Button>
                 </div>
-                <label class="flex flex-col gap-1.5">
-                  <span class="text-[13px] font-bold text-fg-2">
-                    Who answers for it
-                  </span>
-                  <select
-                    class={PICK}
-                    value={row.answersTo}
-                    onChange$={(_, el) => (row.answersTo = el.value)}
-                    data-testid="builder-ai-answers-to"
-                  >
-                    <option value="" selected={!row.answersTo}>
-                      Pick one of the people agreeing
-                    </option>
-                    {people.map((p) => (
-                      <option
-                        key={p.did}
-                        value={p.did}
-                        selected={row.answersTo === p.did}
-                      >
-                        {p.label}
-                      </option>
-                    ))}
-                    {row.answersTo &&
-                      !people.some((p) => p.did === row.answersTo) && (
-                        <option value={row.answersTo} selected>
-                          {fullDid(row.answersTo)}
-                        </option>
-                      )}
-                  </select>
-                </label>
+                <DropDown
+                  label="Who answers for it"
+                  placeholder="Pick one of the people agreeing"
+                  value={row.answersTo}
+                  choices={[
+                    ...people.map((p) => ({ value: p.did, label: p.label })),
+                    ...(row.answersTo && !people.some((p) => p.did === row.answersTo)
+                      ? [{ value: row.answersTo, label: fullDid(row.answersTo) }]
+                      : []),
+                  ]}
+                  onPick$={(value) => {
+                    row.answersTo = value;
+                  }}
+                  data-testid="builder-ai-answers-to"
+                />
                 <span class="text-[13px] font-bold text-fg-2">
                   What it may do
                 </span>

@@ -15,6 +15,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
+import { Pick } from "~/components/ui/Pick";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { Field } from "~/components/ui/Field";
@@ -863,31 +864,21 @@ export const Reading = component$<{
                   class="flex flex-col gap-2.5"
                   data-testid="agreement-comment-open"
                 >
-                  <label class="flex flex-col gap-1.5">
-                    <span class="text-[13px] font-bold text-fg-2">
-                      What it is about
-                    </span>
-                    <select
-                      class="v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg"
-                      data-testid="agreement-comment-on"
-                      onChange$={(_, el) =>
-                        (commentOn.value = Number(el.value))
-                      }
-                    >
-                      <option value="0" selected={commentOn.value === 0}>
-                        The whole agreement
-                      </option>
-                      {summary.in_order.map((s) => (
-                        <option
-                          key={s.number}
-                          value={String(s.number)}
-                          selected={commentOn.value === s.number}
-                        >
-                          {`${s.number}. ${s.heading ?? ""}`}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <Pick
+                    label="What it is about"
+                    value={String(commentOn.value)}
+                    choices={[
+                      ["0", "The whole agreement"],
+                      ...summary.in_order.map((s): [string, string] => [
+                        String(s.number),
+                        `${s.number}. ${s.heading ?? ""}`,
+                      ]),
+                    ]}
+                    testid="agreement-comment-on"
+                    onPick$={(value) => {
+                      commentOn.value = Number(value);
+                    }}
+                  />
                   <label class="flex flex-col gap-1.5">
                     <span class="text-[13px] font-bold text-fg-2">
                       Your comment
@@ -1195,25 +1186,17 @@ export const Reading = component$<{
           noted.length === 0 && (
             <Card data-testid="agreement-draft-actions">
               {canCover.value && (
-                <label class="flex flex-col gap-1.5">
-                  <span class="text-[13px] font-bold text-fg-2">
-                    Who pays for the signatures
-                  </span>
-                  <select
-                    class="v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg"
-                    value={coverAll.value ? "me" : "each"}
-                    disabled={busy.value}
-                    onChange$={(_, el) => setCover(el.value === "me")}
-                    data-testid="agreement-cover"
-                  >
-                    <option value="each" selected={!coverAll.value}>
-                      Each person their own; yours covers anyone who has run out
-                    </option>
-                    <option value="me" selected={coverAll.value}>
-                      I cover everyone's signatures on this agreement
-                    </option>
-                  </select>
-                </label>
+                <Pick
+                  label="Who pays for the signatures"
+                  value={coverAll.value ? "me" : "each"}
+                  disabled={busy.value}
+                  choices={[
+                    ["each", "Each person their own; yours covers anyone who has run out"],
+                    ["me", "I cover everyone's signatures on this agreement"],
+                  ]}
+                  testid="agreement-cover"
+                  onPick$={(value) => setCover(value === "me")}
+                />
               )}
               {heldOpen && (
                 <p class="text-sm text-fg-2">

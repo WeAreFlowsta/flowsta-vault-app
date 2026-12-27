@@ -7,6 +7,7 @@ import type { DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { GlassButton } from "~/components/common/GlassButton";
 import { Button } from "~/components/ui/Button";
+import { DropDown } from "~/components/ui/DropDown";
 import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Tabs } from "~/components/ui/Tabs";
 import { timeAgo } from "~/lib/activity";
@@ -573,10 +574,20 @@ export default component$(() => {
               Automatically lock the vault after a period of inactivity.
             </p>
 
-            <select
+            <DropDown
+              bare
+              label="Lock the Vault after"
+              class="w-full max-w-[280px]"
               value={String(autoLockMinutes.value)}
-              onChange$={async (e) => {
-                const val = Number((e.target as HTMLSelectElement).value);
+              choices={[
+                { value: "5", label: "5 minutes" },
+                { value: "15", label: "15 minutes" },
+                { value: "30", label: "30 minutes" },
+                { value: "60", label: "1 hour" },
+                { value: "0", label: "Never" },
+              ]}
+              onPick$={async (value) => {
+                const val = Number(value);
                 autoLockMinutes.value = val;
                 try {
                   await invoke("set_auto_lock_minutes", { minutes: val });
@@ -584,14 +595,8 @@ export default component$(() => {
                   console.error("Failed to save auto-lock setting:", err);
                 }
               }}
-              class="v-focus min-h-11 self-start rounded-full border border-control-line bg-field px-[18px] text-[15px] text-fg"
-            >
-              <option value="5" selected={autoLockMinutes.value === 5}>5 minutes</option>
-              <option value="15" selected={autoLockMinutes.value === 15}>15 minutes</option>
-              <option value="30" selected={autoLockMinutes.value === 30}>30 minutes</option>
-              <option value="60" selected={autoLockMinutes.value === 60}>1 hour</option>
-              <option value="0" selected={autoLockMinutes.value === 0}>Never</option>
-            </select>
+              data-testid="settings-auto-lock"
+            />
           </Card>
 
           {/* The look: dark, light, or the system's */}

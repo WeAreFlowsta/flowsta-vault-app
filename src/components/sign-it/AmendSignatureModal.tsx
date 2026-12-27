@@ -1,4 +1,5 @@
 import { component$, useStore, useSignal, useTask$, $, type QRL, type Signal } from "@builder.io/qwik";
+import { RightsFields } from "~/components/sign-it/RightsFields";
 import { invoke } from "@tauri-apps/api/core";
 import { GlassButton } from "~/components/common/GlassButton";
 import { Dialog } from "~/components/ui/Dialog";
@@ -24,8 +25,6 @@ interface Props {
   onAmended$: QRL<() => void>;
 }
 
-const selectClass =
-  "v-focus min-h-11 w-full rounded-[14px] border border-control-line bg-field px-3 py-2 text-sm text-fg";
 
 export default component$<Props>(({ target, onAmended$ }) => {
   const form = useStore({
@@ -149,67 +148,7 @@ export default component$<Props>(({ target, onAmended$ }) => {
       </Inset>
 
         <div class="space-y-3">
-          <div>
-            <label class="mb-1.5 block text-[13px] font-bold text-fg-2">AI Generation</label>
-            <select class={selectClass} value={form.aiGeneration}
-              onChange$={(e) => { form.aiGeneration = (e.target as HTMLSelectElement).value; }}>
-              <option value="">-- Not declared --</option>
-              <option value="none">No AI</option>
-              <option value="generated">AI Generated</option>
-              <option value="assisted">Part AI Generated</option>
-            </select>
-          </div>
-          <div>
-            <label class="mb-1.5 block text-[13px] font-bold text-fg-2">License</label>
-            <select class={selectClass} value={form.license}
-              onChange$={(e) => { form.license = (e.target as HTMLSelectElement).value; }}>
-              <option value="">-- Not declared --</option>
-              <option value="all-rights-reserved">Copyright protected</option>
-              <option value="cc0">Public domain (CC0)</option>
-              <option value="cc-by">Free to share with credit (CC BY)</option>
-              <option value="cc-by-sa">Free to share with credit, same license (CC BY-SA)</option>
-              <option value="cc-by-nc">Free for non-commercial use with credit (CC BY-NC)</option>
-              <option value="cc-by-nc-sa">Non-commercial, credit, same license (CC BY-NC-SA)</option>
-              <option value="mit">MIT License</option>
-              <option value="apache-2">Apache 2.0 License</option>
-              <option value="gpl-3">GPL 3.0 License</option>
-            </select>
-          </div>
-          <div>
-            <label class="mb-1.5 block text-[13px] font-bold text-fg-2">Commercial Licensing</label>
-            <select class={selectClass} value={form.commercialLicensing}
-              onChange$={(e) => {
-                form.commercialLicensing = (e.target as HTMLSelectElement).value;
-                if ((e.target as HTMLSelectElement).value === "open_to_licensing") form.contactPreference = "allow_contact_requests";
-              }}>
-              <option value="">-- Not declared --</option>
-              <option value="not_available">Not available for licensing</option>
-              <option value="open_to_licensing">Open to licensing inquiries</option>
-            </select>
-          </div>
-          <div>
-            <label class="mb-1.5 block text-[13px] font-bold text-fg-2">AI Training</label>
-            <select class={selectClass} value={form.aiTraining}
-              onChange$={(e) => {
-                form.aiTraining = (e.target as HTMLSelectElement).value;
-                if ((e.target as HTMLSelectElement).value === "requires_license") form.contactPreference = "allow_contact_requests";
-              }}>
-              <option value="">-- Not declared --</option>
-              <option value="not_allowed">Do not use to train AI</option>
-              <option value="requires_license">Get permission before training AI</option>
-              <option value="allowed_with_attribution">Can train AI if they credit me</option>
-              <option value="allowed">Anyone can use this to train AI</option>
-            </select>
-          </div>
-          <div>
-            <label class="mb-1.5 block text-[13px] font-bold text-fg-2">Contact Preference</label>
-            <select class={selectClass} value={form.contactPreference}
-              onChange$={(e) => { form.contactPreference = (e.target as HTMLSelectElement).value; }}>
-              <option value="">-- Not declared --</option>
-              <option value="no_contact">Do not contact me</option>
-              <option value="allow_contact_requests">Allow contact requests</option>
-            </select>
-          </div>
+          <RightsFields rights={form} testid="amend-rights" />
           <div>
             <label class="mb-1.5 flex items-baseline justify-between text-[13px] font-bold text-fg-2">
               <span>Note (optional)</span>

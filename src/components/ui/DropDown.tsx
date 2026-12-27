@@ -38,6 +38,8 @@ interface DropDownProps {
   onPick$: QRL<(value: string) => void>;
   /** A field in a form (with its label above), or a pill in a row of names. */
   shape?: "field" | "pill";
+  /** A field whose label is already said by a title above it: the label is not drawn again. */
+  bare?: boolean;
   /** Shown when nothing is picked. */
   placeholder?: string;
   /** A line under a field that says what the choice does. */
@@ -171,7 +173,7 @@ export const DropDown = component$<DropDownProps>((props) => {
         }),
       ]}
     >
-      {shape === "field" && (
+      {shape === "field" && !props.bare && (
         <span class="text-[15px] font-semibold text-fg">{props.label}</span>
       )}
       <button

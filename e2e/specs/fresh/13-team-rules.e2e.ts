@@ -2,7 +2,7 @@
 // screen with its templates, then the team's page, where how the team
 // works is read as sentences and one of them is changed and signed.
 // Nobody else is in the team, so nothing is sent to anybody.
-import { byId, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -110,16 +110,11 @@ describe("a team's rules, read and changed by sentence", () => {
   it("a sentence is changed: one answer, what it would say, a signature, and the page says the new sentence", async () => {
     await click("team-rules-more");
     await click("team-rule-change-keeping.added");
-    const pick = await byId("team-rule-pick");
-    await pick.waitForDisplayed({ timeout: 15_000 });
+    const answer = await byId("team-rule-pick");
+    await answer.waitForDisplayed({ timeout: 15_000 });
     // Nothing to sign until an answer differs.
     expect(await (await byId("team-rule-sign")).isEnabled()).toBe(false);
-    // The answer is set in the page, with the event a person's pick sends
-    // (as `fill` does for a field): the driver's own select moved nothing here.
-    await browser.execute((el: HTMLSelectElement) => {
-      el.value = "goes_with_them";
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-    }, pick as unknown as HTMLSelectElement);
+    await pick("team-rule-pick", "goes_with_them");
     const preview = await byId("team-rule-preview");
     await preview.waitForDisplayed({ timeout: 60_000, timeoutMsg: "the change was not shown before signing" });
     expect(await preview.getText()).toContain("goes with them");

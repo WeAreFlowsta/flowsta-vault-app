@@ -13,6 +13,7 @@ import {
   type NoSerialize,
   type QRL,
 } from "@builder.io/qwik";
+import { DropDown } from "~/components/ui/DropDown";
 import { mount, type Editor } from "~/lib/clause-dom";
 
 /** One tool of the bar: a square with a picture, no outline of its own. */
@@ -174,27 +175,18 @@ export const ClauseEditor = component$<{
           </button>
           {targets.length > 0 && <span class={GAP} />}
           {targets.length > 0 && (
-            <select
-              class="v-focus h-9 max-w-56 cursor-pointer appearance-none rounded-[10px] border-0 bg-transparent px-2 text-[14px] text-fg-2 hover:bg-selected hover:text-fg"
-              aria-label="Refer to another clause"
-              onChange$={async (_, el) => {
-                const to = el.value;
-                el.value = "";
-                if (to === "") return;
+            <DropDown
+              shape="pill"
+              label="Refer to another clause"
+              placeholder="Refer to a clause"
+              value=""
+              choices={targets.map((target) => ({ value: String(target.at), label: target.label }))}
+              onPick$={async (to) => {
                 const name = await onRefer$(Number(to));
                 if (name) editor.value?.refer(name);
               }}
               data-testid="clause-refer"
-            >
-              <option value="" selected>
-                Refer to a clause
-              </option>
-              {targets.map((target) => (
-                <option key={target.at} value={String(target.at)}>
-                  {target.label}
-                </option>
-              ))}
-            </select>
+            />
           )}
         </div>
         <div

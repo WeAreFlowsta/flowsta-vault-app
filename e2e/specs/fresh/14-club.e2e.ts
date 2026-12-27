@@ -3,7 +3,7 @@
 // for another look at the agreement and answering it, and a rule changed
 // until a day, then kept. Nobody else is in the club, so nothing is sent
 // to anybody.
-import { byId, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -102,14 +102,11 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
     // The sentence about another look is read here, not changed here.
     expect(await (await byId("team-rule-change-another_look")).isExisting()).toBe(false);
     await click("team-rule-change-needed.remove_member");
-    const pick = await byId("team-rule-pick");
-    await pick.waitForDisplayed({ timeout: 15_000 });
+    const answer = await byId("team-rule-pick");
+    await answer.waitForDisplayed({ timeout: 15_000 });
     // No day is asked for until there is an answer.
     expect(await (await byId("team-rule-ends")).isExisting()).toBe(false);
-    await browser.execute((el: HTMLSelectElement) => {
-      el.value = "all";
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-    }, pick as unknown as HTMLSelectElement);
+    await pick("team-rule-pick", "all");
     await (await byId("team-rule-preview")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "the change was not shown before signing" });
     await click("team-rule-ends");
     const calendar = await byId("team-rule-ends-calendar");
