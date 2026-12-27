@@ -56,9 +56,26 @@ const valueOf = async (id: string, last = false) => {
   const all = await $$(`[data-testid="${id}"]`);
   return all[last ? all.length - 1 : 0].getValue();
 };
+/** Open the block at a place to change it, when it is not the open one. One block is open at a time. */
+const openBlock = async (at: number) => {
+  const block = (await $$('[data-testid="builder-section"]'))[at];
+  const closed = await block.$('[data-testid="builder-section-closed"]');
+  if (await closed.isExisting()) {
+    await closed.scrollIntoView({ block: "center" });
+    await browser.execute((el: HTMLElement) => el.focus(), closed);
+    await browser.keys(["Enter"]);
+  }
+  await (await block.$('[data-testid="builder-section-open"]')).waitForDisplayed({ timeout: 10_000, timeoutMsg: `the block at ${at} did not open` });
+};
 const sections = async () => (await $$('[data-testid="builder-section"]')).length;
 const add = async (kind: string) => {
   const before = await sections();
+  // The kinds used less are behind "More kinds".
+  if (!(await (await byId(`builder-add-${kind}`)).isExisting())) {
+    const more = await byId("builder-more-kinds");
+    await more.scrollIntoView({ block: "center" });
+    await more.click();
+  }
   const button = await byId(`builder-add-${kind}`);
   await button.scrollIntoView({ block: "center" });
   // With the keyboard: the driver's click sends no pointer events, which is what a press with the mouse is read from.
@@ -128,7 +145,7 @@ describe("making an agreement", () => {
     await type("builder-definition-means", "the design work", true);
     expect(await valueOf("builder-definition-term", true)).toBe("Services");
     expect(await valueOf("builder-definition-means", true)).toBe("the design work");
-    expect(await (await byId("builder-add-definitions")).getAttribute("aria-disabled")).toBe("true");
+    expect(await (await byId("builder-add-definitions")).isExisting()).toBe(false);
     await shot("ag-definitions");
   });
 
@@ -187,8 +204,11 @@ describe("making an agreement", () => {
     await click("agreement-step-3");
     await (await byId("builder-blocks")).waitForDisplayed({ timeout: 30_000 });
     expect(await sections()).toBe(8);
+    await openBlock(0);
     expect(await valueOf("builder-promise-what")).toBe(PROMISE);
+    await openBlock(1);
     expect(await valueOf("builder-definition-means")).toBe(MEANING);
+    expect((await $$('[data-testid="builder-section-open"]')).length).toBe(1);
     await click("agreement-step-2");
     await (await byId("builder-people")).waitForDisplayed({ timeout: 30_000 });
     await click("agreement-step-3");

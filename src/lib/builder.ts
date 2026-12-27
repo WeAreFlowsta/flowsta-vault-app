@@ -1196,9 +1196,15 @@ export function problemLine(problem: { at: string; says: string }, document: unk
  * what it wants. A block left like this writes nothing to the agreement.
  */
 export function emptyOnes(draft: Draft): string[] {
+  return emptyAt(draft).map((one) => one.line);
+}
+
+/** The same, each with the place of its block among the sections: a press on the line opens it. */
+export function emptyAt(draft: Draft): { at: number; line: string }[] {
   const roles = rolesOf(draft);
-  const lines: string[] = [];
-  for (const s of draft.sections) {
+  const found: { at: number; line: string }[] = [];
+  draft.sections.forEach((s, at) => {
+    const lines = { push: (line: string) => found.push({ at, line }) };
     switch (s.kind) {
       case "words":
         if (!s.text.trim()) lines.push(`${SECTION_NAMES.words}: nothing is written yet.`);
@@ -1230,9 +1236,12 @@ export function emptyOnes(draft: Draft): string[] {
           lines.push(`${SECTION_NAMES.ais}: pick the day what the AI may do ends. An AI is always named until a date.`);
         break;
     }
-  }
-  return lines;
+  });
+  return found;
 }
+
+/** The kinds offered first in "Add a block"; the rest are under "More kinds". */
+export const FIRST_KINDS: BlockKind[] = ["words", "promise", "dates", "ending", "definitions"];
 
 /**
  * The blocks a template opens with, beside any its draft holds already:

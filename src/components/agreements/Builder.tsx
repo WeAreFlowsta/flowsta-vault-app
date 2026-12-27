@@ -24,7 +24,8 @@ import { Steps } from "./Steps";
 import { Button } from "~/components/ui/Button";
 import { DropDown } from "~/components/ui/DropDown";
 import { Pick } from "~/components/ui/Pick";
-import { Card, Inset, SectionLabel } from "~/components/ui/Card";
+import { Card, SectionLabel } from "~/components/ui/Card";
+import { Picture } from "~/components/ui/Picture";
 import { DateField } from "~/components/ui/DateField";
 import { Field } from "~/components/ui/Field";
 import {
@@ -32,6 +33,7 @@ import {
   broughtLine,
   type CheckedText,
   type Detail,
+  type KnownPerson,
   type Person,
 } from "~/lib/agreements";
 import {
@@ -43,13 +45,15 @@ import {
   kindName,
   syncDefinitions,
   type BlockKind,
-  emptyOnes,
+  emptyAt,
+  FIRST_KINDS,
   fromDocument,
   identityOf as asIdentity,
   problemLine,
   templateStart,
   moved,
   movedTo,
+  blockLabel,
   nextRole,
   needsWins,
   neededPick,
@@ -82,17 +86,29 @@ import { foundLine, nameOfFound, usernameOf, type Looked } from "~/lib/people";
 const AREA =
   "v-focus w-full rounded-[18px] border border-control-line bg-field px-[18px] py-3 text-base text-fg placeholder:text-fg-2";
 
-/** The place under the pointer a block would land: before a block, at the end (null), or nowhere. */
+/**
+ * The place a block would land for a pointer at (x, y): anywhere in the
+ * column counts, by the height of the pointer. Before the first block
+ * whose middle is below it, at the end (null) under the last, and nowhere
+ * (undefined) outside the column.
+ */
 function dropPlace(x: number, y: number): number | null | undefined {
-  for (const under of document.elementsFromPoint(x, y)) {
-    const row = (under as HTMLElement).closest?.(
-      "[data-drop-at]",
-    ) as HTMLElement | null;
-    if (row) return Number(row.dataset.dropAt);
-    if ((under as HTMLElement).closest?.("[data-drop-end]")) return null;
+  const column = document.querySelector<HTMLElement>("[data-drop-end]");
+  if (!column) return undefined;
+  const box = column.getBoundingClientRect();
+  if (x < box.left || x > box.right || y < box.top || y > box.bottom) return undefined;
+  for (const row of column.querySelectorAll<HTMLElement>("[data-drop-at]")) {
+    const at = row.getBoundingClientRect();
+    if (y < at.top + at.height / 2) return Number(row.dataset.dropAt);
   }
-  return undefined;
+  return null;
 }
+
+/** When a block was last let go after being dragged: the click that follows opens nothing. */
+const dragged = { at: 0 };
+
+/** The card beside the page. */
+const SIDE = "!gap-3.5 !px-5 !py-5";
 
 /**
  * Follows the pointer from a press until it is let go, on the window: the
@@ -245,11 +261,20 @@ export const Builder = component$<{
       cleanup(() => clearTimeout(timer));
     });
 
+    // One field adds someone: a username or a permanent ID, with the answer
+    // under it. The people already dealt with are offered, one press each.
+    const adding = useSignal("");
+    const known = useSignal<KnownPerson[]>([]);
+    // eslint-disable-next-line qwik/no-use-visible-task
+    useVisibleTask$(async () => {
+      known.value = await invoke<KnownPerson[]>("people_known").catch(() => []);
+    });
     // A username is looked up while it is typed, so who it names is seen
     // before going on. Kept by what was typed, without the @.
     const looked = useStore<Looked>({});
     useTask$(({ track, cleanup }) => {
-      const all = track(() => typed.list.join("\n"));
+      // The rows, and last what is in the field that adds someone.
+      const all = track(() => [...typed.list, adding.value].join("\n"));
       if (!isBrowser) return;
       const timer = setTimeout(() => {
         all.split("\n").forEach((value, i) => {
@@ -257,7 +282,7 @@ export const Builder = component$<{
           // front, is taken as it is; its name is looked up to show.
           const did = asIdentity(value);
           if (!did) return;
-          if (typed.list[i] !== did) typed.list[i] = did;
+          if (i < typed.list.length && typed.list[i] !== did) typed.list[i] = did;
           if (looked[did]) return;
           looked[did] = "looking";
           invoke<Person | null>("find_person", { who: did })
@@ -447,6 +472,21 @@ export const Builder = component$<{
       });
       typed.list.push("");
     });
+    const addNamed = $((did: string, name?: string) => {
+      if (draft.people.some((p) => p.kind === "person" && p.who === did)) return;
+      if (name) names[did] = name;
+      draft.people.push({ role: nextRole(draft.people.map((p) => p.role)), kind: "person", who: did });
+      typed.list.push(did);
+      adding.value = "";
+    });
+    const addTyped = $(async () => {
+      const value = adding.value.trim();
+      const whole = asIdentity(value);
+      if (whole) return addNamed(whole, names[whole]);
+      const name = usernameOf(value);
+      const found = name ? looked[name] : undefined;
+      if (found && typeof found === "object" && !found.is_me) await addNamed(found.did, nameOfFound(found));
+    });
     const removePerson = $((i: number) => {
       draft.people.splice(i, 1);
       typed.list.splice(i, 1);
@@ -458,7 +498,18 @@ export const Builder = component$<{
         at === null || at > draft.sections.length ? draft.sections.length : at;
       draft.sections = placed(draft.sections, newSection(kind, draft), index);
       openAt.value = index;
+      // The focus goes into the block that opened.
+      setTimeout(() => {
+        document
+          .querySelector<HTMLElement>('[data-testid="builder-section-open"] :is(input, textarea, [contenteditable="true"])')
+          ?.focus();
+      }, 80);
     });
+    // Pressed, not dragged: after the open block, or at the end.
+    const addPressed = $((kind: BlockKind) =>
+      add(kind, openAt.value === null ? null : openAt.value + 1),
+    );
+    const moreKinds = useSignal(false);
     // A block being dragged from the stack: which, where the pointer is, and
     // the place it would land.
     const dragging = useSignal<{
@@ -511,8 +562,7 @@ export const Builder = component$<{
               (end) => {
                 dragging.value = null;
                 if (!end) return;
-                // Pressed without moving: it goes at the end.
-                if (!end.moved) void add(kind);
+                if (!end.moved) void addPressed(kind);
                 else if (end.over !== undefined) void add(kind, end.over);
               },
             );
@@ -535,7 +585,15 @@ export const Builder = component$<{
               },
               (end) => {
                 dragging.value = null;
-                if (!end?.moved || end.over === undefined) return;
+                if (!end) return;
+                // Pressed without moving: the block opens to be changed.
+                if (!end.moved) {
+                  openAt.value = from;
+                  return;
+                }
+                dragged.at = Date.now();
+                if (end.over === undefined) return;
+                openAt.value = null;
                 draft.sections = movedTo(
                   draft.sections,
                   from,
@@ -557,6 +615,7 @@ export const Builder = component$<{
           const by = event.key === "ArrowUp" ? -1 : 1;
           const to = from + by;
           if (to < 0 || to >= draft.sections.length) return;
+          openAt.value = null;
           draft.sections = moved(draft.sections, from, by);
           setTimeout(() => {
             document
@@ -575,6 +634,30 @@ export const Builder = component$<{
     );
 
     const drag = dragging.value;
+    // A new block being dragged in: the open block folds, so the places above and below it are in view.
+    const folded = !!drag?.moved && drag.from === undefined;
+    const inAlready = (did: string) => draft.people.some((p) => p.kind === "person" && p.who === did);
+    const typedNow = adding.value.trim();
+    const wholeNow = asIdentity(typedNow);
+    const nameNow = usernameOf(typedNow);
+    const foundNow = nameNow ? looked[nameNow] : undefined;
+    const addDid = wholeNow ?? (foundNow && typeof foundNow === "object" && !foundNow.is_me ? foundNow.did : null);
+    const canAdd = !!addDid && addDid !== mine && !inAlready(addDid);
+    const offered = known.value.filter((k) => k.did !== mine && !inAlready(k.did)).slice(0, 8);
+    const clauses = checked.value.summary?.in_order ?? [];
+    const empties = emptyAt(draft);
+    const toSend = checked.value.ok ? checked.value.before_sending : [];
+    const blockThere = (kind: BlockKind) =>
+      kind === "definitions"
+        ? definitionsAt(draft) >= 0
+        : draft.sections.some((section) => section.kind === kind && !(section.kind === "words" && section.rows));
+    const kindsShown = BLOCKS.filter(
+      (block) => !(block.once && blockThere(block.kind)) && (moreKinds.value || FIRST_KINDS.includes(block.kind)),
+    ).sort((x, y) => {
+      const place = (kind: BlockKind) => (FIRST_KINDS.includes(kind) ? FIRST_KINDS.indexOf(kind) : FIRST_KINDS.length);
+      return place(x.kind) - place(y.kind);
+    });
+    const kindsHidden = !moreKinds.value && BLOCKS.some((block) => !FIRST_KINDS.includes(block.kind) && !(block.once && blockThere(block.kind)));
 
     return (
       <div class="flex flex-col gap-5" data-testid="agreement-builder">
@@ -584,7 +667,7 @@ export const Builder = component$<{
             placeholder="Give it a title"
             aria-label="Title"
             onInput$={(_, el) => (draft.title = el.value)}
-            class="v-focus w-full rounded-[18px] border border-transparent bg-transparent px-1 text-[32px] font-extrabold leading-tight text-fg placeholder:text-fg-2 hover:border-control-line focus:border-control-line"
+            class="v-focus w-full rounded-[18px] border border-transparent bg-transparent px-1 text-[clamp(28px,3.6vw,38px)] font-bold leading-tight tracking-[-0.03em] text-fg placeholder:text-fg-2 hover:border-control-line focus:border-control-line"
             data-testid="builder-title"
           />
           <Steps
@@ -617,235 +700,215 @@ export const Builder = component$<{
             {failed.value}
           </Alert>
         )}
-        <div class={["flex flex-col gap-5", step.value === 1 && "max-w-3xl"]}>
-          <div class="flex flex-col gap-5">
-            {step.value === 1 && (
-              <Card data-testid="builder-people">
-                <SectionLabel>Who is agreeing</SectionLabel>
-                {draft.people.map((row, i) => (
-                  <Inset key={i}>
-                    {row.kind === "other" ? (
-                      <span class="text-[15px] text-fg">
-                        A team, as {row.role.replace(/_/g, " ")} (kept as
-                        written)
-                      </span>
-                    ) : mine && row.kind === "person" && row.who === mine ? (
-                      <div
-                        class="flex flex-wrap items-end gap-2.5"
-                        data-testid="builder-person-me"
-                      >
-                        <div class="w-56">
-                          <Field
-                            label="Called in this agreement"
-                            value={row.role.replace(/_/g, " ")}
-                            placeholder="client"
-                            onInput$={(v) =>
-                              (draft.people[i].role = roleName(v))
-                            }
-                            data-testid="builder-person-role"
-                          />
-                        </div>
-                        <div class="flex min-h-12 min-w-0 flex-1 flex-col justify-center px-[18px]">
-                          <span class="text-base font-bold text-fg">
-                            {myName ? `You (${myName})` : "You"}
-                          </span>
-                          <span class="break-all text-[13px] text-fg-2">
-                            {fullDid(mine)}
-                          </span>
-                        </div>
-                        <SignsFor row={row} mine />
-                      </div>
-                    ) : (
-                      <div class="flex flex-col gap-1.5">
-                        <div class="flex flex-wrap items-end gap-2.5">
-                          <div class="w-56">
-                            <Field
-                              label="Called in this agreement"
-                              value={row.role.replace(/_/g, " ")}
-                              placeholder="client"
-                              onInput$={(v) =>
-                                (draft.people[i].role = roleName(v))
-                              }
-                              data-testid="builder-person-role"
-                            />
-                          </div>
-                          {typed.list[i]?.startsWith("did:flowsta:") ? (
-                            <div
-                              class="flex min-h-12 min-w-0 flex-1 flex-col justify-center px-[18px]"
-                              data-testid="builder-person-named"
-                              title={typed.list[i]}
-                            >
-                              <span class="break-all text-base font-bold text-fg">
-                                {names[typed.list[i]] || fullDid(typed.list[i])}
+        {step.value === 1 && (
+          <div class="flex max-w-3xl flex-col gap-5">
+            <Card data-testid="builder-people">
+              <SectionLabel>Who is agreeing</SectionLabel>
+              <div class="flex flex-col">
+                {draft.people.map((row, i) => {
+                  const who = typed.list[i] ?? "";
+                  const named = row.kind !== "other" && who.startsWith("did:flowsta:");
+                  const me = !!mine && row.kind === "person" && row.who === mine;
+                  return (
+                    <div
+                      key={i}
+                      class={["flex flex-col gap-2 py-3.5", i > 0 && "border-t border-line"]}
+                      data-testid={me ? "builder-person-me" : "builder-person"}
+                    >
+                      {row.kind === "other" ? (
+                        <span class="text-[15px] text-fg">A team, as {row.role.replace(/_/g, " ")} (kept as written)</span>
+                      ) : (
+                        <>
+                          <div class="flex flex-wrap items-center gap-x-3.5 gap-y-2.5">
+                            {me || named ? (
+                              <Picture id={me ? mine! : who} size={44} label="" />
+                            ) : (
+                              <span class="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-inset text-fg-2">
+                                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                                  <path d="M12 5v14M5 12h14" />
+                                </svg>
                               </span>
-                              {names[typed.list[i]] && (
-                                <span class="break-all text-[13px] text-fg-2">
-                                  {fullDid(typed.list[i])}
-                                </span>
-                              )}
-                              {!names[typed.list[i]] &&
-                                looked[typed.list[i]] === "nobody" && (
-                                  <span class="text-[13px] text-fg-2">
-                                    No name is known for this identity. It can
-                                    still be in the agreement.
-                                  </span>
+                            )}
+                            {me ? (
+                              <div class="flex min-w-0 flex-[1_1_180px] flex-col">
+                                <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{myName ? `You (${myName})` : "You"}</span>
+                                <span class="break-all text-[13px] text-fg-2">{fullDid(mine!)}</span>
+                              </div>
+                            ) : named ? (
+                              <div class="flex min-w-0 flex-[1_1_180px] flex-col" data-testid="builder-person-named" title={who}>
+                                <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{names[who] || fullDid(who)}</span>
+                                {names[who] ? (
+                                  <span class="break-all text-[13px] text-fg-2">{fullDid(who)}</span>
+                                ) : (
+                                  looked[who] === "nobody" && (
+                                    <span class="text-[13px] text-fg-2">No name is known for this ID. They can still be in the agreement.</span>
+                                  )
                                 )}
-                            </div>
-                          ) : (
-                            <div class="min-w-0 flex-1">
+                              </div>
+                            ) : who.trim() ? (
+                              <div class="min-w-0 flex-[1_1_180px]">
+                                <Field
+                                  label="Their username or permanent ID"
+                                  value={who}
+                                  onInput$={(v) => (typed.list[i] = v)}
+                                  help={foundLine(who, looked) || undefined}
+                                  data-testid="builder-person-who"
+                                />
+                              </div>
+                            ) : (
+                              <div class="flex min-w-0 flex-[1_1_180px] flex-col">
+                                <span class="text-[16.5px] font-semibold text-fg">Not named yet</span>
+                                <span class="text-[13px] text-fg-2">You name them later, before anyone's signature counts.</span>
+                              </div>
+                            )}
+                            <div class="w-48 max-w-full">
                               <Field
-                                label="Their Flowsta username or DID"
-                                value={typed.list[i] ?? ""}
-                                placeholder="Leave empty to name them later"
-                                onInput$={(v) => (typed.list[i] = v)}
-                                data-testid="builder-person-who"
+                                label="Called in this agreement"
+                                value={row.role.replace(/_/g, " ")}
+                                placeholder="client"
+                                onInput$={(v) => (draft.people[i].role = roleName(v))}
+                                data-testid="builder-person-role"
                               />
                             </div>
-                          )}
-                          {typed.list[i]?.startsWith("did:flowsta:") && (
-                            <Button
-                              kind="quiet"
-                              onClick$={() => (typed.list[i] = "")}
-                              data-testid="builder-person-change"
-                            >
-                              Change
-                            </Button>
-                          )}
-                          <Button
-                            kind="quiet"
-                            onClick$={() => removePerson(i)}
-                            data-testid="builder-person-remove"
-                          >
-                            Remove
-                          </Button>
-                        </div>
-                        {foundLine(typed.list[i] ?? "", looked) && (
-                          <span
-                            class="text-[13px] text-fg-2 sm:pl-[14.625rem]"
-                            data-testid="builder-person-found"
-                          >
-                            {foundLine(typed.list[i] ?? "", looked)}
-                          </span>
-                        )}
-                        {(typed.list[i] ?? "").trim() && <SignsFor row={row} />}
-                      </div>
-                    )}
-                  </Inset>
-                ))}
-                <div class="flex justify-end">
-                  <Button onClick$={addPerson} data-testid="builder-person-add">
-                    Add a person
+                            {!me && (
+                              <Button kind="quiet" onClick$={() => removePerson(i)} data-testid="builder-person-remove">
+                                Remove
+                              </Button>
+                            )}
+                          </div>
+                          {(me || who.trim()) && <SignsFor row={row} mine={me} />}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div class="flex flex-col gap-3 border-t border-line pt-4">
+                <div class="flex flex-wrap items-end gap-2.5">
+                  <div class="min-w-0 flex-[1_1_240px]">
+                    <Field
+                      label="Add someone"
+                      value={adding.value}
+                      placeholder="Their username or permanent ID"
+                      onInput$={(v) => (adding.value = v)}
+                      help={
+                        addDid && inAlready(addDid)
+                          ? "They are in the agreement already."
+                          : wholeNow && !names[wholeNow] && looked[wholeNow] === "nobody"
+                            ? "No name is known for this ID. They can still be in the agreement."
+                            : wholeNow && names[wholeNow]
+                              ? `Found: ${names[wholeNow]}.`
+                              : foundLine(adding.value, looked) || undefined
+                      }
+                      data-testid="builder-person-find"
+                    />
+                  </div>
+                  <Button kind="primary" size={50} disabled={!canAdd} onClick$={addTyped} data-testid="builder-person-add">
+                    Add
                   </Button>
                 </div>
-              </Card>
-            )}
-
-            {step.value === 2 && (
-              <div class="grid items-start gap-5 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
-                <Card data-testid="builder-blocks">
-                  <SectionLabel>Blocks</SectionLabel>
-                  <span class="text-[13px] text-fg-2">
-                    Drag a block into your agreement, or press it.
-                  </span>
-                  <div class="flex flex-col gap-2">
-                    {BLOCKS.map((block) => {
-                      const there =
-                        block.once &&
-                        (block.kind === "definitions"
-                          ? definitionsAt(draft) >= 0
-                          : draft.sections.some(
-                              (section) =>
-                                section.kind === block.kind &&
-                                !(section.kind === "words" && section.rows),
-                            ));
-                      return (
+                {offered.length > 0 && (
+                  <div class="flex flex-col gap-2" data-testid="builder-people-known">
+                    <span class="text-[13.5px] text-fg-2">People you know</span>
+                    <div class="flex flex-wrap gap-2">
+                      {offered.map((person) => (
                         <button
-                          key={block.kind}
+                          key={person.did}
                           type="button"
-                          aria-disabled={there}
-                          data-testid={`builder-add-${block.kind}`}
-                          class="v-focus flex w-full touch-none select-none flex-col gap-0.5 rounded-[18px] border border-inset-line bg-inset px-4 py-2.5 text-left transition-colors hover:border-selected-line aria-disabled:opacity-50"
-                          onKeyDown$={(event) => {
-                            if (there) return;
-                            if (event.key === "Enter" || event.key === " ")
-                              void add(block.kind);
-                          }}
-                          data-add-block={block.kind}
+                          class="v-focus flex min-h-11 items-center gap-2 rounded-full bg-inset py-1 pl-1.5 pr-4 text-[15px] text-fg hover:brightness-110"
+                          data-testid="builder-person-known"
+                          onClick$={() => addNamed(person.did, person.username ? `@${person.username}` : undefined)}
                         >
-                          <span class="text-[15px] font-bold text-fg">
-                            {block.name}
-                          </span>
-                          <span class="text-[13px] text-fg-2">
-                            {there ? "In the agreement already" : block.about}
-                          </span>
+                          <Picture id={person.did} size={32} label="" />
+                          <span class="max-w-[22ch] truncate">{person.username ? `@${person.username}` : fullDid(person.did)}</span>
                         </button>
-                      );
-                    })}
+                      ))}
+                    </div>
                   </div>
-                </Card>
-                <Card data-testid="builder-sections">
-                  <SectionLabel>Your agreement</SectionLabel>
-                  <div class="flex flex-col gap-2.5" data-drop-end>
-                    {draft.sections.map((section, i) => (
+                )}
+                <div>
+                  <Button kind="quiet" class="-ml-3" onClick$={addPerson} data-testid="builder-person-later">
+                    Name someone later
+                  </Button>
+                </div>
+              </div>
+            </Card>
+            <div class="flex flex-wrap items-center justify-between gap-2.5">
+              <div>
+                {onStart$ && (
+                  <Button disabled={busy.value} onClick$={onStart$} data-testid="builder-back-start">
+                    Back
+                  </Button>
+                )}
+              </div>
+              <div class="flex flex-wrap gap-2.5">
+                <Button disabled={busy.value} onClick$={onCancel$} data-testid="builder-cancel">
+                  Cancel
+                </Button>
+                <Button kind="primary" disabled={busy.value} onClick$={next} data-testid="builder-next">
+                  Next
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {step.value === 2 && (
+          <div class="v-read">
+            <div class="flex min-w-0 flex-col gap-5">
+              <section
+                aria-label="Your agreement"
+                class="v-card flex min-w-0 flex-col rounded-3xl px-[clamp(10px,2vw,22px)] py-5"
+                data-testid="builder-sections"
+              >
+                <div class="flex flex-col gap-1" data-drop-end>
+                  {draft.sections.map((section, i) => {
+                    const number = numberAt(draft, i).has;
+                    const open = openAt.value === i && !folded;
+                    const clause = number === null ? undefined : clauses.find((c) => c.number === number);
+                    const label =
+                      section.kind === "other"
+                        ? `${SECTION_NAMES.other}: ${String(section.block.block).replace(/_/g, " ")} (kept as written)`
+                        : blockLabel(section, number);
+                    return (
                       <div
                         key={i}
                         data-drop-at={i}
-                        class={[
-                          "flex flex-col gap-1.5",
-                          drag?.moved && drag.from === i && "opacity-50",
-                        ]}
+                        data-testid="builder-section"
+                        class={["flex flex-col", drag?.moved && drag.from === i && "opacity-50"]}
                       >
-                        {drag?.moved && drag.over === i && (
-                          <div class="h-1 rounded-full bg-selected-line" />
-                        )}
-                        <Inset>
+                        {drag?.moved && drag.over === i && <div class="my-1 h-1 rounded-full bg-accent" data-testid="builder-drop-line" />}
+                        {open ? (
                           <div
-                            class="flex flex-col gap-2.5"
-                            data-testid="builder-section"
+                            class="my-1 flex flex-col gap-3 rounded-[22px] bg-open p-4 shadow-[inset_0_0_0_1px_var(--v-selected-line)]"
+                            data-testid="builder-section-open"
                           >
                             <div class="flex flex-wrap items-center justify-between gap-2">
                               <span
-                                class="flex min-h-11 flex-1 cursor-grab touch-none select-none items-center gap-2 text-xs font-bold uppercase tracking-[0.12em] text-label"
+                                class="v-focus flex min-h-11 min-w-0 flex-1 cursor-grab touch-none select-none items-center gap-2.5 rounded-xl text-[15px] font-semibold text-fg"
                                 title="Drag to move it"
                                 tabIndex={0}
                                 role="button"
-                                aria-label={`Move this block: ${kindName(section)}. Arrow up or arrow down.`}
+                                aria-label={`Move this block: ${label}. Arrow up or arrow down.`}
                                 data-testid="builder-section-handle"
                                 data-move-block={i}
                               >
-                                <svg
-                                  aria-hidden="true"
-                                  width="12"
-                                  height="16"
-                                  viewBox="0 0 12 16"
-                                  fill="currentColor"
-                                  class="shrink-0 text-fg-2"
-                                >
-                                  <circle cx="3" cy="3" r="1.5" />
-                                  <circle cx="9" cy="3" r="1.5" />
-                                  <circle cx="3" cy="8" r="1.5" />
-                                  <circle cx="9" cy="8" r="1.5" />
-                                  <circle cx="3" cy="13" r="1.5" />
-                                  <circle cx="9" cy="13" r="1.5" />
-                                </svg>
-                                {numberAt(draft, i).has !== null && (
-                                  <span class="tabular-nums text-fg-2">
-                                    {numberAt(draft, i).has}.
-                                  </span>
-                                )}
-                                {section.kind === "other"
-                                  ? `${SECTION_NAMES.other}: ${String(section.block.block).replace(/_/g, " ")} (kept as written)`
-                                  : kindName(section)}
+                                <Dots />
+                                <span class="[overflow-wrap:anywhere]">{label}</span>
                               </span>
                               <div class="flex gap-1.5">
                                 <Button
                                   kind="quiet"
                                   onClick$={() => {
+                                    openAt.value = null;
                                     removeSection(draft, i);
                                   }}
                                   data-testid="builder-section-remove"
                                 >
                                   Remove
+                                </Button>
+                                <Button onClick$={() => (openAt.value = null)} data-testid="builder-section-done">
+                                  Done
                                 </Button>
                               </div>
                             </div>
@@ -864,9 +927,7 @@ export const Builder = component$<{
                               onRefer$={(to) => nameAt(draft, to)}
                               rowProblems={
                                 section.kind === "words" && section.rows
-                                  ? section.rows.map((_, n) =>
-                                      definitionProblem(draft, i, n),
-                                    )
+                                  ? section.rows.map((_, n) => definitionProblem(draft, i, n))
                                   : []
                               }
                               onDefine$={(words) => {
@@ -874,239 +935,230 @@ export const Builder = component$<{
                                 openAt.value = addDefinition(draft, words);
                               }}
                               onForget$={(term) => {
-                                draft.terms = draft.terms.filter(
-                                  (t) => t.term !== term,
-                                );
+                                draft.terms = draft.terms.filter((t) => t.term !== term);
                               }}
                               roles={roles}
                               people={draft.people.flatMap((p) =>
-                                p.kind === "person" &&
-                                p.who.startsWith("did:flowsta:")
-                                  ? [
-                                      {
-                                        did: p.who,
-                                        label: `${names[p.who] || fullDid(p.who)} (${p.role.replace(/_/g, " ")})`,
-                                      },
-                                    ]
+                                p.kind === "person" && p.who.startsWith("did:flowsta:")
+                                  ? [{ did: p.who, label: `${names[p.who] || fullDid(p.who)} (${p.role.replace(/_/g, " ")})` }]
                                   : [],
                               )}
                             />
                           </div>
-                        </Inset>
+                        ) : (
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`${label}. Press to change it. Arrow up or arrow down moves it.`}
+                            class={[
+                              "v-focus group flex cursor-pointer touch-none select-none gap-2.5 rounded-[18px] px-3 py-3 hover:bg-hover",
+                              openAt.value === i && "shadow-[inset_0_0_0_1px_var(--v-selected-line)]",
+                            ]}
+                            data-testid="builder-section-closed"
+                            data-move-block={i}
+                            onClick$={() => {
+                              // A press with the mouse is read from the pointer; this is the key and the driver's click.
+                              if (Date.now() - dragged.at > 400) openAt.value = i;
+                            }}
+                            onKeyDown$={(event) => {
+                              if (event.key === "Enter" || event.key === " ") openAt.value = i;
+                            }}
+                          >
+                            <span class="mt-0.5 opacity-40 group-hover:opacity-100 group-focus-visible:opacity-100">
+                              <Dots />
+                            </span>
+                            <div class="flex min-w-0 flex-1 flex-col gap-1">
+                              <span class="text-[15px] font-bold text-fg [overflow-wrap:anywhere]">{label}</span>
+                              {clause ? (
+                                <>
+                                  {clause.lines.slice(0, folded && openAt.value === i ? 2 : undefined).map((line, n) => (
+                                    <p key={n} class="flex gap-2.5 text-[15px] text-fg">
+                                      {line.number && <span class="flex-none tabular-nums text-fg-2">{line.number}</span>}
+                                      <span class="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{line.text}</span>
+                                    </p>
+                                  ))}
+                                  {clause.table && (
+                                    <span class="text-[14px] text-fg-2">
+                                      A table of {clause.table.rows.length} {clause.table.rows.length === 1 ? "row" : "rows"}
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <span class="text-[15px] text-fg-2">
+                                  {section.kind === "other" ? "Kept as it was written." : "Nothing in it yet. Press to fill it in."}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    ))}
+                    );
+                  })}
+                  {drag?.moved && drag.over === null && draft.sections.length > 0 && (
+                    <div class="my-1 h-1 rounded-full bg-accent" data-testid="builder-drop-line" />
+                  )}
+                  {draft.sections.length === 0 && (
                     <div
                       class={[
-                        "flex items-center justify-center rounded-[18px] border-2 border-dashed px-4 py-7 text-center text-[15px] text-fg-2",
-                        draft.sections.length === 0 && "min-h-[22rem]",
-                        drag?.moved && drag.over === null
-                          ? "border-selected-line bg-selected"
-                          : "border-inset-line",
+                        "flex min-h-[18rem] items-center justify-center rounded-[18px] border-2 border-dashed px-4 py-7 text-center text-[15px] text-fg-2",
+                        drag?.moved && drag.over === null ? "border-selected-line bg-selected" : "border-inset-line",
                       ]}
                       data-testid="builder-drop-here"
                     >
-                      {draft.sections.length === 0
-                        ? "Your agreement is built here. Drag a block in, or press one."
-                        : "Drag the next block here, or press one."}
+                      Your agreement is written here. Add a block from the card.
                     </div>
-                  </div>
-                  {needsWins(draft) && (
-                    <div class="flex flex-col gap-2.5">
-                      <div class="flex justify-end">
-                        <Button
-                          kind="quiet"
-                          onClick$={() => (more.value = !more.value)}
-                          data-testid="builder-more"
-                        >
-                          More
-                        </Button>
-                      </div>
-                      {more.value && (
-                        <Pick
-                          label="If the words and the rules disagree"
-                          value={draft.wins}
-                          choices={[
-                            ["rules", "The rules win"],
-                            ["words", "The words win"],
-                          ]}
-                          testid="builder-wins"
-                          onPick$={(value) => {
-                            draft.wins = value as Draft["wins"];
-                          }}
-                        />
+                  )}
+                </div>
+              </section>
+
+              <Card data-testid="builder-attachments">
+                <SectionLabel>Attached files</SectionLabel>
+                <p class="text-[14px] text-fg-2">
+                  For a schedule, a price list or a plan that is part of the agreement. The agreement names the file by its
+                  fingerprint. Send them the file yourself: their Vault checks their copy is the same file before they sign.
+                </p>
+                {draft.attachments.map((file, n) => (
+                  <div key={file.sha256} class="flex flex-wrap items-center justify-between gap-2.5" data-testid="builder-attached">
+                    <div class="flex min-w-0 flex-col gap-1">
+                      <span class="break-words text-[15px] font-bold text-fg">{file.name}</span>
+                      {(file.perceptual || looks[file.sha256]) && (
+                        <label class="flex items-start gap-2 text-[13px] text-fg-2">
+                          <input
+                            type="checkbox"
+                            checked={!!file.perceptual}
+                            onChange$={(_, el) => {
+                              if (el.checked) file.perceptual = looks[file.sha256] ?? file.perceptual;
+                              else {
+                                if (file.perceptual) looks[file.sha256] = file.perceptual;
+                                delete file.perceptual;
+                              }
+                            }}
+                            data-testid="builder-attached-look"
+                          />
+                          <span>
+                            Tell them when their copy is this picture resized or saved again. This puts a fingerprint of how
+                            the picture looks into the agreement.
+                          </span>
+                        </label>
                       )}
                     </div>
-                  )}
-                </Card>
-              </div>
-            )}
-
-            {step.value === 1 ? (
-              <div class="flex flex-wrap items-center justify-between gap-2.5">
-                <div>
-                  {onStart$ && (
                     <Button
+                      kind="quiet"
                       disabled={busy.value}
-                      onClick$={onStart$}
-                      data-testid="builder-back-start"
+                      onClick$={() => {
+                        draft.attachments.splice(n, 1);
+                      }}
+                      data-testid="builder-attached-remove"
                     >
-                      Back
+                      Remove
                     </Button>
+                  </div>
+                ))}
+                <div class="flex justify-start">
+                  <Button disabled={busy.value} onClick$={attachFile} data-testid="builder-attach">
+                    Attach a file
+                  </Button>
+                </div>
+              </Card>
+            </div>
+
+            <div class="v-read-side flex min-w-0 flex-col gap-4">
+              <Card class={SIDE} data-testid="builder-blocks">
+                <SectionLabel>Add a block</SectionLabel>
+                <div class="flex flex-col gap-1.5">
+                  {kindsShown.map((block) => (
+                    <button
+                      key={block.kind}
+                      type="button"
+                      data-testid={`builder-add-${block.kind}`}
+                      class="v-focus flex w-full touch-none select-none flex-col rounded-2xl bg-inset px-3.5 py-2 text-left hover:brightness-110"
+                      onKeyDown$={(event) => {
+                        if (event.key === "Enter" || event.key === " ") void addPressed(block.kind);
+                      }}
+                      data-add-block={block.kind}
+                    >
+                      <span class="text-[15px] font-semibold text-fg">{block.name}</span>
+                      <span class="text-[13px] text-fg-2">{block.about}</span>
+                    </button>
+                  ))}
+                  {kindsHidden && (
+                    <div>
+                      <Button kind="quiet" class="-ml-3" onClick$={() => (moreKinds.value = true)} data-testid="builder-more-kinds">
+                        More kinds
+                      </Button>
+                    </div>
                   )}
                 </div>
-                <div class="flex flex-wrap gap-2.5">
-                  <Button
-                    disabled={busy.value}
-                    onClick$={onCancel$}
-                    data-testid="builder-cancel"
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    kind="primary"
-                    disabled={busy.value}
-                    onClick$={next}
-                    data-testid="builder-next"
-                  >
-                    Next
-                  </Button>
+
+                <div data-testid="builder-reading" class="flex flex-col gap-3 empty:hidden">
+                  {!checked.value.ok && (
+                    <div class="flex flex-col gap-1.5" data-testid="builder-problems">
+                      <span class="text-[15px] font-semibold text-fg">Not a valid agreement yet</span>
+                      <ul class="flex list-disc flex-col gap-1 pl-5 text-[14px] text-fg-2">
+                        {checked.value.problems.map((p) => (
+                          <li key={p.at + p.says}>{problemLine(p, toDocument(draft, detail.document))}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {(toSend.length > 0 || empties.length > 0) && (
+                    <div class="flex flex-col gap-1.5" data-testid="builder-before-sending">
+                      <span class="text-[15px] font-semibold text-fg">Still to fill in</span>
+                      <ul class="flex flex-col gap-1 text-[14px] text-fg-2">
+                        {toSend.map((p) => (
+                          <li key={p.at + p.says} class="pl-1">
+                            {problemLine(p, toDocument(draft, detail.document))}
+                          </li>
+                        ))}
+                        {empties.map((one) => (
+                          <li key={one.at + one.line} data-testid="builder-empty-block">
+                            <button
+                              type="button"
+                              class="v-focus rounded-lg px-1 text-left text-link underline hover:text-link-hover"
+                              onClick$={() => (openAt.value = one.at)}
+                            >
+                              {one.line}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                      {empties.length > 0 && <p class="text-[13px] text-fg-2">A block left empty is left out of the agreement.</p>}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ) : (
-              <div class="flex flex-wrap justify-end gap-2.5">
-                <Button
-                  disabled={busy.value}
-                  onClick$={() => (step.value = 1)}
-                  data-testid="builder-back"
-                >
-                  Back
-                </Button>
-                <Button
-                  kind="primary"
-                  disabled={busy.value}
-                  onClick$={save}
-                  data-testid="builder-save"
-                >
+
+                {needsWins(draft) &&
+                  (more.value ? (
+                    <Pick
+                      label="If the words and the rules disagree"
+                      value={draft.wins}
+                      choices={[
+                        ["rules", "The rules win"],
+                        ["words", "The words win"],
+                      ]}
+                      testid="builder-wins"
+                      onPick$={(value) => {
+                        draft.wins = value as Draft["wins"];
+                      }}
+                    />
+                  ) : (
+                    <div>
+                      <Button kind="quiet" class="-ml-3" onClick$={() => (more.value = true)} data-testid="builder-more">
+                        If the words and the rules disagree
+                      </Button>
+                    </div>
+                  ))}
+
+                <Button kind="primary" wide size={50} disabled={busy.value} onClick$={save} data-testid="builder-save">
                   Next
                 </Button>
-              </div>
-            )}
-          </div>
-
-          {step.value === 2 && (
-            <Card data-testid="builder-attachments">
-              <SectionLabel>Attached files</SectionLabel>
-              <p class="text-[14px] text-fg-2">
-                For a schedule, a price list or a plan that is part of the
-                agreement. The agreement names the file by its fingerprint. Send
-                them the file yourself: their Vault checks their copy is the
-                same file before they sign.
-              </p>
-              {draft.attachments.map((file, n) => (
-                <div
-                  key={file.sha256}
-                  class="flex flex-wrap items-center justify-between gap-2.5"
-                  data-testid="builder-attached"
-                >
-                  <div class="flex min-w-0 flex-col gap-1">
-                    <span class="break-words text-[15px] font-bold text-fg">
-                      {file.name}
-                    </span>
-                    {(file.perceptual || looks[file.sha256]) && (
-                      <label class="flex items-start gap-2 text-[13px] text-fg-2">
-                        <input
-                          type="checkbox"
-                          checked={!!file.perceptual}
-                          onChange$={(_, el) => {
-                            if (el.checked)
-                              file.perceptual =
-                                looks[file.sha256] ?? file.perceptual;
-                            else {
-                              if (file.perceptual)
-                                looks[file.sha256] = file.perceptual;
-                              delete file.perceptual;
-                            }
-                          }}
-                          data-testid="builder-attached-look"
-                        />
-                        <span>
-                          Tell them when their copy is this picture resized or
-                          saved again. This puts a fingerprint of how the
-                          picture looks into the agreement.
-                        </span>
-                      </label>
-                    )}
-                  </div>
-                  <Button
-                    kind="quiet"
-                    disabled={busy.value}
-                    onClick$={() => {
-                      draft.attachments.splice(n, 1);
-                    }}
-                    data-testid="builder-attached-remove"
-                  >
-                    Remove
-                  </Button>
-                </div>
-              ))}
-              <div class="flex justify-start">
-                <Button
-                  disabled={busy.value}
-                  onClick$={attachFile}
-                  data-testid="builder-attach"
-                >
-                  Attach a file
+                <Button wide size={50} disabled={busy.value} onClick$={() => (step.value = 1)} data-testid="builder-back">
+                  Back
                 </Button>
-              </div>
-            </Card>
-          )}
-
-          <div class="flex flex-col gap-5" data-testid="builder-reading">
-            {step.value === 2 && !checked.value.ok && (
-              <Alert
-                tone="warn"
-                title="Not a valid agreement yet"
-                data-testid="builder-problems"
-              >
-                <ul class="flex list-disc flex-col gap-1 pl-5">
-                  {checked.value.problems.map((p) => (
-                    <li key={p.at + p.says}>
-                      {problemLine(p, toDocument(draft, detail.document))}
-                    </li>
-                  ))}
-                </ul>
-              </Alert>
-            )}
-            {step.value === 2 &&
-              ((checked.value.ok && checked.value.before_sending.length > 0) ||
-                emptyOnes(draft).length > 0) && (
-                <Alert
-                  tone="info"
-                  title="Still to fill in"
-                  data-testid="builder-before-sending"
-                >
-                  <ul class="flex list-disc flex-col gap-1 pl-5">
-                    {checked.value.ok &&
-                      checked.value.before_sending.map((p) => (
-                        <li key={p.at + p.says}>
-                          {problemLine(p, toDocument(draft, detail.document))}
-                        </li>
-                      ))}
-                    {emptyOnes(draft).map((line, i) => (
-                      <li key={i + line} data-testid="builder-empty-block">
-                        {line}
-                      </li>
-                    ))}
-                  </ul>
-                  {emptyOnes(draft).length > 0 && (
-                    <p class="mt-2">
-                      A block left empty is left out of the agreement.
-                    </p>
-                  )}
-                </Alert>
-              )}
+              </Card>
+            </div>
           </div>
-        </div>
+        )}
         {drag?.moved && (
           <div
             class="pointer-events-none fixed z-50 rounded-full border border-selected-line bg-selected px-4 py-2 text-sm font-bold text-fg"
@@ -1119,6 +1171,18 @@ export const Builder = component$<{
     );
   },
 );
+
+/** The six dots that say a block can be moved. */
+const Dots = component$(() => (
+  <svg aria-hidden="true" width="12" height="16" viewBox="0 0 12 16" fill="currentColor" class="shrink-0 text-fg-2">
+    <circle cx="3" cy="3" r="1.5" />
+    <circle cx="9" cy="3" r="1.5" />
+    <circle cx="3" cy="8" r="1.5" />
+    <circle cx="9" cy="8" r="1.5" />
+    <circle cx="3" cy="13" r="1.5" />
+    <circle cx="9" cy="13" r="1.5" />
+  </svg>
+));
 
 /** The fields of one section. The section is a part of the builder's store, so a change here is a change there. */
 const SectionFields = component$<{

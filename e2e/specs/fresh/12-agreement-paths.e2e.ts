@@ -53,9 +53,26 @@ const type = async (id: string, text: string, last = false) => {
   await el.addValue(text);
 };
 const valueOf = async (id: string) => (await byId(id)).getValue();
+/** Open the block at a place to change it, when it is not the open one. One block is open at a time. */
+const openBlock = async (at: number) => {
+  const block = (await $$('[data-testid="builder-section"]'))[at];
+  const closed = await block.$('[data-testid="builder-section-closed"]');
+  if (await closed.isExisting()) {
+    await closed.scrollIntoView({ block: "center" });
+    await browser.execute((el: HTMLElement) => el.focus(), closed);
+    await browser.keys(["Enter"]);
+  }
+  await (await block.$('[data-testid="builder-section-open"]')).waitForDisplayed({ timeout: 10_000, timeoutMsg: `the block at ${at} did not open` });
+};
 const sections = async () => (await $$('[data-testid="builder-section"]')).length;
 const add = async (kind: string) => {
   const before = await sections();
+  // The kinds used less are behind "More kinds".
+  if (!(await (await byId(`builder-add-${kind}`)).isExisting())) {
+    const more = await byId("builder-more-kinds");
+    await more.scrollIntoView({ block: "center" });
+    await more.click();
+  }
   const button = await byId(`builder-add-${kind}`);
   await button.scrollIntoView({ block: "center" });
   await browser.execute((el: HTMLElement) => el.focus(), button);
@@ -115,6 +132,7 @@ describe("the ways through making an agreement", () => {
     await click("builder-next");
     await (await byId("builder-blocks")).waitForDisplayed({ timeout: 30_000 });
     expect(await sections()).toBe(1);
+    await openBlock(0);
     expect(await valueOf("builder-promise-what")).toBe("Send the files");
   });
 
