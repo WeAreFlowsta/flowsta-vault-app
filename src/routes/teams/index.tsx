@@ -533,6 +533,8 @@ export default component$(() => {
     const at = parts.some(([key]) => key === tab.value) ? tab.value : "team";
     const persons = team.people.filter((p) => !p.ai && !p.keeper).length || team.members.length;
     const stateLine = teamLine(team);
+    // A change that waits for this person stands beside the page, on People and How it works.
+    const side = mine.length > 0 && (at === "team" || at === "agreement");
     const headLine = [
       team.is_a ? team.is_a[0].toUpperCase() + team.is_a.slice(1) : "",
       persons === 1 ? "1 person" : `${persons} people`,
@@ -726,65 +728,8 @@ export default component$(() => {
           );
         })}
 
-        {at === "team" && mine.length > 0 && (
-          <Card data-testid="team-changes-mine">
-            <SectionLabel>Waiting for you</SectionLabel>
-            <div class="flex flex-col gap-2.5">
-              {mine.map((change) => {
-                const proposal = change.proposal;
-                return (
-                  <Inset key={change.proposal}>
-                    <div class="flex flex-wrap items-center justify-between gap-4">
-                      <div class="flex min-w-0 flex-col gap-0.5">
-                        <span class="text-[15px] font-bold text-fg">
-                          {changeWord(change.act)}
-                        </span>
-                        {change.about && (
-                          <span class="text-sm text-fg">
-                            {name(change.about)}
-                            {change.role ? ` · ${change.role}` : ""}
-                          </span>
-                        )}
-                        {change.stage && (
-                          <span class="text-sm text-fg">{change.stage}</span>
-                        )}
-                        {change.changed && (
-                          <ChangedLines
-                            changed={change.changed}
-                            tense="would"
-                            takesOver={
-                              change.changed.takes_over
-                                ? name(change.changed.takes_over)
-                                : null
-                            }
-                          />
-                        )}
-                        <span class="text-[13px] text-fg-2">
-                          Proposed by {name(change.by)} · {signedLine(change)}
-                        </span>
-                        {shownPart(change)}
-                        {saidPart(change)}
-                      </div>
-                      {!change.changed?.unreadable && (
-                        <Button
-                          kind="primary"
-                          disabled={busy.value !== null}
-                          data-testid="team-change-sign"
-                          onClick$={() => sign(teamId, proposal)}
-                        >
-                          {busy.value === `sign:${change.proposal}`
-                            ? "Signing…"
-                            : "Sign"}
-                        </Button>
-                      )}
-                    </div>
-                  </Inset>
-                );
-              })}
-            </div>
-          </Card>
-        )}
-
+        <div class={side ? "v-read" : "flex flex-col"}>
+        <div class="flex min-w-0 flex-col gap-5">
         {at === "team" && team.in_team && !team.ended && (
           <TeamLife
             team={team}
@@ -1501,6 +1446,57 @@ export default component$(() => {
             </div>
           </Card>
         )}
+        </div>
+        {side && (
+          <div class="v-read-side flex min-w-0 flex-col gap-4" id="team-do" data-testid="team-changes-mine">
+            {mine.map((change) => {
+              const proposal = change.proposal;
+              const dots = Math.min(change.needed, 12);
+              return (
+                <Card key={change.proposal} class="!gap-3.5" data-testid="team-change-card">
+                  <SectionLabel>A change waits for you</SectionLabel>
+                  <div class="flex flex-col gap-1.5">
+                    <span class="text-base font-semibold text-fg">
+                      {changeWord(change.act)}
+                      {change.about ? `: ${name(change.about)}${change.role ? `, ${change.role}` : ""}` : ""}
+                    </span>
+                    {change.stage && <span class="text-[15px] text-fg">{change.stage}</span>}
+                    {change.changed && (
+                      <ChangedLines
+                        changed={change.changed}
+                        tense="would"
+                        takesOver={change.changed.takes_over ? name(change.changed.takes_over) : null}
+                      />
+                    )}
+                  </div>
+                  <div class="flex flex-col gap-2">
+                    {(change.steps ?? []).length === 0 && (
+                      <div class="flex gap-1.5" aria-hidden="true">
+                        {Array.from({ length: dots }, (_, i) => (
+                          <span key={i} class={`h-1.5 flex-1 rounded-full ${i < change.have ? "bg-ok" : "bg-inset"}`} />
+                        ))}
+                      </div>
+                    )}
+                    <span class="text-[14.5px] text-fg-2">
+                      {name(change.by)} suggested it. {signedLine(change)}.
+                    </span>
+                    {shownPart(change)}
+                  </div>
+                  {saidPart(change)}
+                  {!change.changed?.unreadable && (
+                    <div class="flex flex-col gap-2">
+                      <Button kind="primary" size={50} wide disabled={busy.value !== null} data-testid="team-change-sign" onClick$={() => sign(teamId, proposal)}>
+                        {busy.value === `sign:${change.proposal}` ? "Signing…" : "Sign"}
+                      </Button>
+                      <span class="text-center text-[14px] text-fg-2">Uses none of your signatures</span>
+                    </div>
+                  )}
+                </Card>
+              );
+            })}
+          </div>
+        )}
+        </div>
       </div>
     );
   }
