@@ -977,6 +977,11 @@ export const Reading = component$<{
                     Send it another way
                   </Button>
                 )}
+                {row.state === "in_force" && (
+                  <Button wide size={50} onClick$={print} data-testid="agreement-print-card">
+                    Print or save as PDF
+                  </Button>
+                )}
               </Card>
             )}
             {detail.review?.waits_for_me && (

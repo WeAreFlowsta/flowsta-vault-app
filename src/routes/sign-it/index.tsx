@@ -1080,7 +1080,7 @@ export default component$(() => {
                 </h2>
                 {out ? (
                   <Alert tone="warn" title={left === 0 ? "You have no signatures left this month" : `You have ${left} ${left === 1 ? "signature" : "signatures"} left this month`} data-testid="sign-out">
-                    {amending.value ? "A change uses one signature." : wanted > 1 ? `Upgrade to sign all ${wanted} now.` : "Upgrade to sign it now."}
+                    {amending.value ? "A change uses one signature." : wanted > 1 ? (left > 0 ? `Upgrade to sign all ${wanted} now, or sign ${left === 1 ? "one" : left}.` : `Upgrade to sign all ${wanted} now.`) : "Upgrade to sign it now."}
                   </Alert>
                 ) : (
                   <p class="text-[15.5px] text-fg">
