@@ -76,7 +76,7 @@ export const TeamLife = component$<{
             {ends.map((end) => {
               const rule = end.rule;
               return (
-                <Row key={rule} class="max-[640px]:flex-wrap" data-testid="team-life-end">
+                <Row key={rule} wrap data-testid="team-life-end">
                   <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
                     <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                       <rect x="4" y="5" width="16" height="15" rx="2.5" /><path d="M4 10h16M8 3v4M16 3v4" />
@@ -97,7 +97,7 @@ export const TeamLife = component$<{
               );
             })}
             {roles.map((role) => (
-              <Row key={role.role} class="max-[640px]:flex-wrap" data-testid="team-life-role">
+              <Row key={role.role} wrap data-testid="team-life-role">
                 <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
                     <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                       <rect x="4" y="5" width="16" height="15" rx="2.5" /><path d="M4 10h16M8 3v4M16 3v4" />
@@ -116,7 +116,7 @@ export const TeamLife = component$<{
       )}
       {look && showLook && (
         <Card class="!p-3" data-testid="team-look">
-          <Row class="max-[640px]:flex-wrap">
+          <Row wrap>
             <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
                     <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                       <path d="M2.500 12s3.500-6.500 9.500-6.500S21.500 12 21.500 12s-3.500 6.500-9.500 6.500S2.500 12 2.500 12z" /><circle cx="12" cy="12" r="2.500" />

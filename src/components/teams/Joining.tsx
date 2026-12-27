@@ -59,7 +59,6 @@ export const TeamJoin = component$<{
   const joining = useSignal<TeamJoining | null>(null);
   const busy = useSignal<string | null>(null);
   const failed = useSignal<string | null>(null);
-  const more = useSignal(false);
 
   const read = $(async () => {
     // A development build can show an example team: /style/team/
@@ -106,7 +105,7 @@ export const TeamJoin = component$<{
           {state.asks.map((ask) => {
             const by = ask.by;
             return (
-              <Row key={by} class="max-[640px]:flex-wrap">
+              <Row key={by} wrap>
                 <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center">
                   <Picture id={by} size={44} label="" />
                 </span>
@@ -176,22 +175,10 @@ export const TeamJoin = component$<{
             <code class="min-w-0 flex-[1_1_240px] rounded-2xl bg-inset px-4 py-3 font-mono text-[17px] font-semibold tracking-wide text-fg" data-testid="team-link-code">
               {link.code}
             </code>
-            <CopyButton text={link.url} label="Copy the link" />
-            <CopyButton text={link.code} label="Copy the code" />
+            <CopyButton big text={link.url} label="Copy the link" />
+            <CopyButton big text={link.code} label="Copy the code" />
           </div>
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <span class="text-[15px] text-fg-2">{linkEndsLine(link.ends)}</span>
-            <button
-              type="button"
-              class="v-focus rounded text-[15px] font-semibold text-link underline-offset-2 hover:underline"
-              aria-expanded={more.value}
-              data-testid="team-link-more"
-              onClick$={() => (more.value = !more.value)}
-            >
-              More
-            </button>
-          </div>
-          {more.value && (
+          <span class="text-[15px] text-fg-2">{linkEndsLine(link.ends)}</span>
             <div class="flex flex-wrap gap-2.5">
               <Button
                 kind="danger"
@@ -207,6 +194,7 @@ export const TeamJoin = component$<{
                 End this link
               </Button>
               <Button
+                kind="quiet"
                 disabled={busy.value !== null}
                 data-testid="team-link-new"
                 onClick$={() =>
@@ -219,7 +207,6 @@ export const TeamJoin = component$<{
                 Make a new link
               </Button>
             </div>
-          )}
         </div>
       )}
     </section>
@@ -417,7 +404,7 @@ export const AskedToJoinList = component$<{
         {asked.map((one) => {
           const team = one.team;
           return (
-            <Row key={team} class="max-[640px]:flex-wrap">
+            <Row key={team} wrap>
               <Picture q:slot="lead" id={team} size={44} label="" />
               {one.state === "declined" ? (
                 <RowTitle>

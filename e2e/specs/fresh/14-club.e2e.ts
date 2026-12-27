@@ -71,8 +71,7 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
     expect(await (await byId("team-join-asks")).isExisting()).toBe(false);
     await shot("club-link");
     await note("club link");
-    await click("team-link-more");
-    await (await byId("team-link-end")).waitForDisplayed({ timeout: 15_000, timeoutMsg: "More shows no way to end the link" });
+    await (await byId("team-link-end")).waitForDisplayed({ timeout: 15_000, timeoutMsg: "the invite page shows no way to end the link" });
     expect(await (await byId("team-link-new")).isDisplayed()).toBe(true);
     await click("team-invite-back");
     await (await byId("team-page")).waitForDisplayed({ timeout: 30_000, timeoutMsg: "the way back from inviting did not open the team" });

@@ -120,7 +120,7 @@ export const Signals = component$<{
               data-testid="team-signal-say"
               onClick$={say}
             >
-              Say it
+              Send
             </Button>
             <Button
               disabled={busy.value}

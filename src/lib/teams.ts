@@ -876,7 +876,7 @@ export const SETUP_FILLED: Setup = {
 };
 
 /** Words offered for what a team is, for someone who wants a start. Any other word can be typed. */
-export const IS_A_OFFERED = ["a company", "a cooperative", "a collective", "a community", "an organization", "an organisation", "partners", "a family", "a club"];
+export const IS_A_OFFERED = ["a company", "a cooperative", "a collective", "a community", "an organization", "partners", "a family", "a club"];
 
 /** A role's name as the agreement will carry it: lower case, words joined by "_". */
 export function roleNameOf(typed: string | null, filled: string): string {

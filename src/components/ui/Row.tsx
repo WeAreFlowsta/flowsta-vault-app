@@ -22,6 +22,8 @@ interface RowProps {
   onClick$?: QRL<() => void>;
   href?: string;
   open?: boolean;
+  /** In a narrow window what is at the end goes under the words, which keep their width. */
+  wrap?: boolean;
   class?: string;
   "data-testid"?: string;
 }
@@ -29,12 +31,12 @@ interface RowProps {
 const BASE =
   "v-row relative flex w-full items-center gap-[15px] rounded-2xl px-3.5 py-[13px] text-left";
 
-export const Row = component$<RowProps>(({ onClick$, href, open = false, class: extra = "", ...rest }) => {
-  const ground = open ? "bg-open" : "";
+export const Row = component$<RowProps>(({ onClick$, href, open = false, wrap = false, class: extra = "", ...rest }) => {
+  const ground = `${open ? "bg-open" : ""} ${wrap ? "max-[640px]:flex-wrap" : ""}`;
   const inside = (
     <>
       <Slot name="lead" />
-      <div class="flex min-w-0 flex-1 flex-col">
+      <div class={`flex min-w-0 flex-1 flex-col ${wrap ? "max-[640px]:min-w-[min(180px,60%)]" : ""}`}>
         <Slot />
       </div>
       <Slot name="end" />

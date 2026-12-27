@@ -3,6 +3,8 @@ import { component$, useSignal } from "@builder.io/qwik";
 interface CopyButtonProps {
   text: string;
   label?: string;
+  /** The size of a page's own buttons, for where copying is the thing to do. */
+  big?: boolean;
   class?: string;
 }
 
@@ -15,9 +17,10 @@ export const CopyButton = component$<CopyButtonProps>((props) => {
       title={props.label ?? "Copy"}
       class={[
         // PillButton secondary look - kept in sync with ui/PillButton.tsx
-        "v-focus inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium",
-        "border border-control-line bg-transparent text-fg",
-        "hover:border-accent",
+        "v-focus inline-flex items-center rounded-full",
+        props.big
+          ? "min-h-11 gap-2 bg-inset px-5 text-[15px] font-semibold text-fg hover:brightness-110"
+          : "min-h-8 gap-1.5 border border-control-line bg-transparent px-3 py-1 text-xs font-medium text-fg hover:border-accent",
         "transition-colors duration-200",
         props.class,
       ]

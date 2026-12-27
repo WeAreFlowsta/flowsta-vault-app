@@ -101,7 +101,7 @@ export const InviteToTeam = component$<{
   const offered = known.filter((person) => !inTeam.includes(person.did) && !list.all.some((one) => one.to === person.did));
 
   return (
-    <div class="flex max-w-3xl flex-col gap-5" data-testid="team-invite">
+    <div class="flex flex-col gap-5" data-testid="team-invite">
       <div class="flex flex-col gap-3">
         <button
           type="button"

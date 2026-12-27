@@ -599,6 +599,15 @@ export default component$(() => {
                 </span>
               </div>
             </div>
+            {side && mine.length > 0 && (
+              <Button
+                class="v-read-jump"
+                data-testid="team-jump"
+                onClick$={() => document.getElementById("team-do")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              >
+                Go to the change
+              </Button>
+            )}
             {team.in_team && !team.ended && (
               <MoreMenu data-testid="team-more">
                 <MenuItem danger disabled={busy.value !== null} onClick$={() => (confirming.value = "leave")} data-testid="team-leave-open">
@@ -617,12 +626,13 @@ export default component$(() => {
                   {sentence}
                 </span>
               ))}
+              <span class="text-[15px] text-fg-2">To come back, someone has to invite you again.</span>
             </div>
             <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
               Stay
             </Button>
             <Button q:slot="actions" kind="danger" disabled={busy.value !== null} data-testid="team-leave" onClick$={() => change(teamId, "leave", null, "")}>
-              Leave the team
+              Leave
             </Button>
           </Dialog>
         )}
@@ -707,8 +717,8 @@ export default component$(() => {
               tone={wait.i_may_cancel ? "warn" : "info"}
               title={
                 wait.i_may_cancel
-                  ? "You are being replaced as an owner"
-                  : `${owner} is being replaced as an owner`
+                  ? `${name(wait.by)} says you can no longer take part`
+                  : `${name(wait.by)} says ${owner} can no longer take part`
               }
               data-testid="team-replacing"
             >
@@ -734,7 +744,7 @@ export default component$(() => {
                     >
                       {busy.value === `replace:cancel:${wait.start}`
                         ? "One moment…"
-                        : "I can act: cancel this"}
+                        : "I am here, cancel it"}
                     </Button>
                   ) : (
                     <Button
@@ -1049,19 +1059,6 @@ export default component$(() => {
           </Card>
         </div>
 
-        {at === "apps" && team.in_team && !team.ended && (
-          <TeamSecrets
-            team={teamId}
-            me={me}
-            known={known.value}
-            canName={mayChange}
-            onChanged$={async (title, line) => {
-              said.value = { tone: "ok", title, line };
-              await load();
-            }}
-          />
-        )}
-
         {at === "apps" &&
           team.in_team &&
           !team.ended &&
@@ -1154,6 +1151,19 @@ export default component$(() => {
             </Card>
           )}
 
+
+        {at === "apps" && team.in_team && !team.ended && (
+          <TeamSecrets
+            team={teamId}
+            me={me}
+            known={known.value}
+            canName={mayChange}
+            onChanged$={async (title, line) => {
+              said.value = { tone: "ok", title, line };
+              await load();
+            }}
+          />
+        )}
         {at === "agreement" && team.in_team && !team.ended && (
           <Card class={changing.value ? "" : "!gap-2 !px-3.5 !pb-3 !pt-[22px]"} data-testid="team-works">
             {changing.value ? (
@@ -1636,7 +1646,7 @@ const AiRow = component$<{
     onRemoveOpen$,
   }) => (
     <div class="v-row relative flex flex-col" data-testid="team-ai">
-      <Row class="max-[640px]:flex-wrap">
+      <Row wrap>
         <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
           <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3v3M6 8h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM9 13v1M15 13v1" />

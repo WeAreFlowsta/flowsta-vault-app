@@ -181,7 +181,7 @@ export const TeamSecrets = component$<{
                 const open = setting.value === secret.name;
                 return (
                   <div key={secret.name} class="v-row relative flex flex-col" data-testid="team-secret">
-                    <Row class="max-[640px]:flex-wrap">
+                    <Row wrap>
                       <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
                         <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                           <circle cx="8" cy="15" r="4" />

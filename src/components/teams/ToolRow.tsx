@@ -96,7 +96,7 @@ export const ToolRow = component$<{
   onAsk$?: QRL<(why: string) => void>;
 }>(({ tool, line, who, busy, onPause$, canAsk = false, onAsk$ }) => (
   <div class="v-row relative flex flex-col" data-testid="team-tool">
-    <Row class="max-[640px]:flex-wrap">
+    <Row wrap>
       <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
         <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="4" y="4" width="7" height="7" rx="1.5" />

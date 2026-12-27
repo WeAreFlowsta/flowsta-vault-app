@@ -275,7 +275,7 @@ test("several owners, the team's own names for its roles, and its own word for w
   assert.equal(setupSentences({ ...board, owners: [] }, people)[1], "Whoever holds the role steward runs the team. Now that is you. Everyone else holds the role working_member.", "nobody picked yet: one owner");
   assert.equal(setupSentences({ ...board, kind: "equals" }, people)[0], "It calls itself a cooperative. That is a name: it changes no rule.");
   assert.deepEqual([roleNameOf(null, "owner"), roleNameOf("  ", "owner"), roleNameOf("Board  Member", "owner")], ["owner", "owner", "board_member"]);
-  assert.ok(IS_A_OFFERED.includes("an organisation") && IS_A_OFFERED.includes("an organization"));
+  assert.ok(IS_A_OFFERED.includes("an organization"));
 });
 
 test("what changes later says where it stands, and who can confirm it", () => {
