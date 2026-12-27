@@ -5,12 +5,15 @@
  */
 import { $, component$, useOnDocument, useSignal, type QRL } from "@builder.io/qwik";
 import { Button } from "~/components/ui/Button";
+import { open as openLink } from "@tauri-apps/plugin-shell";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { Field } from "~/components/ui/Field";
 import { Picture } from "~/components/ui/Picture";
 import { StateMark } from "~/components/ui/StateMark";
 import { DELIVERY, askedLine, fullDid, signsForWords, type AgreementRow } from "~/lib/agreements";
 import { partyName } from "~/lib/agreement-reading";
+
+declare const __WEB_URL__: string;
 
 const PARTY_STATE = { waiting: "Waiting", signed: "Signed", declined: "Declined", held_open: "Not named yet" } as const;
 const PARTY_MARK = { waiting: "wait", signed: "ok", declined: "off", held_open: "warn" } as const;
@@ -88,10 +91,6 @@ export const Parties = component$<{
                 class="v-pop-shadow absolute left-0 top-full z-30 mt-2 flex w-[min(340px,calc(100vw-32px))] flex-col gap-2 rounded-[22px] bg-pop p-4 text-[14.5px] text-fg"
                 data-testid="agreement-party-open"
               >
-                <span class="text-fg-2">
-                  {p.role.replace(/_/g, " ")}
-                  {p.delivery ? ` · ${DELIVERY[p.delivery]}` : ""}
-                </span>
                 {p.kind === "person" && p.name && p.name !== partyName(p, fullDid) && <span>{p.name}</span>}
                 {signsForWords(p) && (
                   <span class="[overflow-wrap:anywhere]" data-testid="agreement-party-signs-for">
@@ -108,12 +107,26 @@ export const Parties = component$<{
                     {askedLine(ask, p.is_me)}
                   </span>
                 ))}
+                <span class="text-fg-2">
+                  Called the {p.role.replace(/_/g, " ")} in this agreement
+                  {p.delivery ? ` · ${DELIVERY[p.delivery]}` : ""}
+                </span>
                 {p.kind !== "open" && (
                   <>
-                    <span class="break-all font-mono text-[12px] leading-relaxed text-fg-2">{p.who}</span>
+                    <span class="break-all text-[13.5px] leading-relaxed text-fg-2">Permanent ID: {p.who}</span>
                     <div>
                       <CopyButton text={p.who} label="Copy the permanent ID" />
                     </div>
+                    {p.kind === "person" && !p.is_me && p.name?.startsWith("@") && (
+                      <Button
+                        kind="secondary"
+                        wide
+                        data-testid="agreement-party-profile"
+                        onClick$={() => openLink(`${__WEB_URL__}/${p.name!.slice(1)}`)}
+                      >
+                        See public profile
+                      </Button>
+                    )}
                   </>
                 )}
                 {canAsk &&

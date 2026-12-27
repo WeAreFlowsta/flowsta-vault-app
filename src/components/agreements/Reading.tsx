@@ -48,7 +48,7 @@ import { Steps } from "./Steps";
 import { PrintSheet } from "./PrintSheet";
 import { ClauseList, Comments, SayForm } from "./ClauseList";
 import { Parties } from "./Parties";
-import { ASKS_AGAIN, doNow, happenedLines, restCard, subLine, writtenBy, type Asking } from "~/lib/agreement-reading";
+import { asksAgain, doNow, happenedLines, restCard, subLine, writtenBy, type Asking } from "~/lib/agreement-reading";
 import { ToolRow } from "~/components/teams/ToolRow";
 import { endingSentences, leavingSentences, whoText } from "~/lib/teams";
 
@@ -390,7 +390,13 @@ export const Reading = component$<{
   const hasPromises = (detail.promises?.length ?? 0) > 0 || (summary?.promised?.length ?? 0) > 0;
   const hasMenu = row.state === "draft" || !row.request;
   const print = $(() => invoke("agreement_print").catch((e) => (failed.value = String(e))));
-  const question = asking.value ? ASKS_AGAIN[asking.value] : null;
+  const question = asking.value
+    ? asksAgain(
+        asking.value,
+        // Blocking is about whoever sent it; the rest name everyone else in it.
+        asking.value === "block" ? [detail.maker_name ?? ""] : row.parties.filter((p) => !p.is_me).map((p) => p.signed_as || p.name || ""),
+      )
+    : null;
 
   // The attached files, each with "Check my copy": in the signing card
   // while they hold back Sign, under the text otherwise.
@@ -1103,7 +1109,7 @@ export const Reading = component$<{
         <Dialog title={question.title} data-testid="agreement-confirm">
           <p class="text-[15.5px] text-fg-2">{question.says}</p>
           <Button q:slot="actions" onClick$={() => (asking.value = null)} data-testid="agreement-confirm-no">
-            Cancel
+            {question.no}
           </Button>
           <Button
             q:slot="actions"

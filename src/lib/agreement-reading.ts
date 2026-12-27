@@ -160,10 +160,29 @@ export function happenedLines(
 /** The question asked once more before something that cannot be undone. */
 export type Asking = "decline" | "withdraw" | "end" | "block" | "delete";
 
-export const ASKS_AGAIN: Record<Asking, { title: string; says: string; yes: string }> = {
-  decline: { title: "Decline this agreement?", says: "It closes for everyone in it, and nobody can sign it after that. This cannot be undone.", yes: "Decline" },
-  withdraw: { title: "Withdraw this agreement?", says: "Nobody can sign it after that. The others are told. This cannot be undone.", yes: "Withdraw it" },
-  end: { title: "End this agreement?", says: "The others are told. This cannot be undone.", yes: "End it" },
-  block: { title: "Block this person?", says: "Nothing they send reaches you again, and they are not told. This agreement goes from your list.", yes: "Block" },
-  delete: { title: "Delete this draft?", says: "Nothing was sent. This cannot be undone.", yes: "Delete draft" },
-};
+/**
+ * The words of that question: it names who is told, and the button that
+ * goes back says what stays as it is.
+ */
+export function asksAgain(asking: Asking, others: string[]): { title: string; says: string; no: string; yes: string } {
+  const named = others.filter(Boolean);
+  const who =
+    named.length === 0
+      ? "Everyone in it"
+      : named.length === 1
+        ? named[0]
+        : `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
+  const told = named.length > 1 ? `${who} are told` : `${who} is told`;
+  switch (asking) {
+    case "decline":
+      return { title: "Decline this agreement?", says: `${told}, and nobody can sign this version any more. To ask for something else, suggest a change instead.`, no: "Go back", yes: "Decline" };
+    case "withdraw":
+      return { title: "Withdraw it?", says: `${told}, and can no longer sign it.`, no: "Keep it", yes: "Withdraw" };
+    case "end":
+      return { title: "End this agreement?", says: `${told} right away. What was agreed and signed stays here to read.`, no: "Keep it", yes: "End it" };
+    case "block":
+      return { title: named.length === 1 ? `Block ${who}?` : "Block this person?", says: "This agreement goes away, and nothing more from them reaches you. They are not told.", no: "Cancel", yes: "Block" };
+    case "delete":
+      return { title: "Delete this draft?", says: "Nobody has seen it. It cannot be brought back.", no: "Keep it", yes: "Delete" };
+  }
+}

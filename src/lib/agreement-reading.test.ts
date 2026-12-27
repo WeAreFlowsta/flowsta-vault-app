@@ -59,3 +59,15 @@ test("what has happened is newest first, and says You for this person", () => {
   assert.deepEqual(same.map((l) => l.says), ["@ada-moreau signed", "@ada-moreau sent it"]);
   assert.equal(whenWords(Date.UTC(2025, 5, 1, 12), NOW).includes("2025"), true);
 });
+
+test("the question asked once more names who is told, and its other button says what stays", async () => {
+  const { asksAgain } = await import("./agreement-reading");
+  const decline = asksAgain("decline", ["Ada Moreau"]);
+  assert.equal(decline.says, "Ada Moreau is told, and nobody can sign this version any more. To ask for something else, suggest a change instead.");
+  assert.deepEqual([decline.no, decline.yes], ["Go back", "Decline"]);
+  assert.equal(asksAgain("end", ["Ada Moreau", "Kim Osei"]).says, "Ada Moreau and Kim Osei are told right away. What was agreed and signed stays here to read.");
+  assert.equal(asksAgain("withdraw", ["", ""]).says, "Everyone in it is told, and can no longer sign it.");
+  assert.equal(asksAgain("block", ["Ada Moreau"]).title, "Block Ada Moreau?");
+  assert.equal(asksAgain("block", [""]).title, "Block this person?");
+  assert.deepEqual([asksAgain("delete", []).no, asksAgain("delete", []).yes], ["Keep it", "Delete"]);
+});
