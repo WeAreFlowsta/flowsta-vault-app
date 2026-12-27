@@ -643,6 +643,12 @@ export const Builder = component$<{
     const foundNow = nameNow ? looked[nameNow] : undefined;
     const addDid = wholeNow ?? (foundNow && typeof foundNow === "object" && !foundNow.is_me ? foundNow.did : null);
     const canAdd = !!addDid && addDid !== mine && !inAlready(addDid);
+    // Who the answer under the field names, and what else is known of them.
+    const foundPerson = foundNow && typeof foundNow === "object" ? foundNow : null;
+    const foundName = wholeNow ? names[wholeNow] : foundPerson ? nameOfFound(foundPerson) : "";
+    const foundExtra = !foundPerson || wholeNow
+      ? ""
+      : [foundPerson.known ? "You have an agreement with them already." : "", foundPerson.has_vault ? "" : "They have no Flowsta Vault yet, so they get a link to it."].filter(Boolean).join(" ");
     const offered = known.value.filter((k) => k.did !== mine && !inAlready(k.did)).slice(0, 8);
     const clauses = checked.value.summary?.in_order ?? [];
     const empties = emptyAt(draft);
@@ -662,6 +668,18 @@ export const Builder = component$<{
     return (
       <div class="flex flex-col gap-5" data-testid="agreement-builder">
         <div class="flex flex-col gap-1.5">
+          <button
+            type="button"
+            disabled={busy.value}
+            onClick$={onCancel$}
+            data-testid="builder-agreements"
+            class="v-focus -ml-2 flex min-h-11 items-center gap-1 self-start rounded-full px-2 text-[15.5px] font-medium text-fg-2 hover:text-fg"
+          >
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 5l-7 7 7 7" />
+            </svg>
+            Agreements
+          </button>
           <input
             value={draft.title}
             placeholder="Give it a title"
@@ -702,8 +720,7 @@ export const Builder = component$<{
         )}
         {step.value === 1 && (
           <div class="flex max-w-3xl flex-col gap-5">
-            <Card data-testid="builder-people">
-              <SectionLabel>Who is agreeing</SectionLabel>
+            <section class="v-card flex flex-col rounded-3xl px-3.5 py-1.5" aria-label="Who is agreeing" data-testid="builder-people">
               <div class="flex flex-col">
                 {draft.people.map((row, i) => {
                   const who = typed.list[i] ?? "";
@@ -712,18 +729,18 @@ export const Builder = component$<{
                   return (
                     <div
                       key={i}
-                      class={["flex flex-col gap-2 py-3.5", i > 0 && "border-t border-line"]}
+                      class={["flex flex-col gap-2 px-3.5 py-[18px]", i > 0 && "border-t border-inset-line"]}
                       data-testid={me ? "builder-person-me" : "builder-person"}
                     >
                       {row.kind === "other" ? (
                         <span class="text-[15px] text-fg">A team, as {row.role.replace(/_/g, " ")} (kept as written)</span>
                       ) : (
                         <>
-                          <div class="flex flex-wrap items-center gap-x-3.5 gap-y-2.5">
+                          <div class="flex flex-wrap items-center gap-x-4 gap-y-2.5">
                             {me || named ? (
-                              <Picture id={me ? mine! : who} size={44} label="" />
+                              <Picture id={me ? mine! : who} size={48} label="" />
                             ) : (
-                              <span class="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-inset text-fg-2">
+                              <span class="flex h-12 w-12 flex-none items-center justify-center rounded-full bg-inset text-fg-2">
                                 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                                   <path d="M12 5v14M5 12h14" />
                                 </svg>
@@ -731,14 +748,14 @@ export const Builder = component$<{
                             )}
                             {me ? (
                               <div class="flex min-w-0 flex-[1_1_180px] flex-col">
-                                <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{myName ? `You (${myName})` : "You"}</span>
-                                <span class="break-all text-[13px] text-fg-2">{fullDid(mine!)}</span>
+                                <span class="text-[17px] font-semibold text-fg [overflow-wrap:anywhere]">{myName ? `${myName} (you)` : "You"}</span>
+                                <span class="break-all text-[13px] text-fg-2" data-testid="builder-person-id">{fullDid(mine!)}</span>
                               </div>
                             ) : named ? (
                               <div class="flex min-w-0 flex-[1_1_180px] flex-col" data-testid="builder-person-named" title={who}>
-                                <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{names[who] || fullDid(who)}</span>
+                                <span class="text-[17px] font-semibold text-fg [overflow-wrap:anywhere]">{names[who] || fullDid(who)}</span>
                                 {names[who] ? (
-                                  <span class="break-all text-[13px] text-fg-2">{fullDid(who)}</span>
+                                  <span class="break-all text-[13px] text-fg-2" data-testid="builder-person-id">{fullDid(who)}</span>
                                 ) : (
                                   looked[who] === "nobody" && (
                                     <span class="text-[13px] text-fg-2">No name is known for this ID. They can still be in the agreement.</span>
@@ -757,8 +774,8 @@ export const Builder = component$<{
                               </div>
                             ) : (
                               <div class="flex min-w-0 flex-[1_1_180px] flex-col">
-                                <span class="text-[16.5px] font-semibold text-fg">Not named yet</span>
-                                <span class="text-[13px] text-fg-2">You name them later, before anyone's signature counts.</span>
+                                <span class="text-[17px] font-semibold text-fg">Not named yet</span>
+                                <span class="text-[14.5px] text-fg-2">You can send it and name them after</span>
                               </div>
                             )}
                             <div class="w-48 max-w-full">
@@ -770,10 +787,19 @@ export const Builder = component$<{
                                 data-testid="builder-person-role"
                               />
                             </div>
-                            {!me && (
-                              <Button kind="quiet" onClick$={() => removePerson(i)} data-testid="builder-person-remove">
-                                Remove
-                              </Button>
+                            {me ? (
+                              <span class="h-11 w-11 flex-none max-sm:hidden" aria-hidden="true" />
+                            ) : (
+                              <button
+                                type="button"
+                                title="Take out"
+                                aria-label={`Take ${named ? names[who] || "this person" : "this person"} out`}
+                                onClick$={() => removePerson(i)}
+                                data-testid="builder-person-remove"
+                                class="v-focus flex h-11 w-11 flex-none items-center justify-center rounded-full text-fg-2 hover:bg-inset hover:text-fg"
+                              >
+                                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                              </button>
                             )}
                           </div>
                           {(me || who.trim()) && <SignsFor row={row} mine={me} />}
@@ -783,69 +809,81 @@ export const Builder = component$<{
                   );
                 })}
               </div>
-              <div class="flex flex-col gap-3 border-t border-line pt-4">
-                <div class="flex flex-wrap items-end gap-2.5">
-                  <div class="min-w-0 flex-[1_1_240px]">
-                    <Field
-                      label="Add someone"
-                      value={adding.value}
-                      placeholder="Their username or permanent ID"
-                      onInput$={(v) => (adding.value = v)}
-                      help={
-                        addDid && inAlready(addDid)
-                          ? "They are in the agreement already."
-                          : wholeNow && !names[wholeNow] && looked[wholeNow] === "nobody"
-                            ? "No name is known for this ID. They can still be in the agreement."
-                            : wholeNow && names[wholeNow]
-                              ? `Found: ${names[wholeNow]}.`
-                              : foundLine(adding.value, looked) || undefined
-                      }
-                      data-testid="builder-person-find"
-                    />
-                  </div>
-                  <Button kind="primary" size={50} disabled={!canAdd} onClick$={addTyped} data-testid="builder-person-add">
-                    Add
-                  </Button>
+            </section>
+            <section class="v-card flex flex-col rounded-3xl px-7 pb-[26px] pt-6 max-sm:px-[18px] max-sm:py-5" data-testid="builder-add">
+              <h2 class="m-0 mb-3 text-[17px] font-semibold text-fg">{draft.people.length > 1 ? "Add another person" : "Who is it with?"}</h2>
+              <div class="flex flex-col">
+                <div class="max-w-[520px]">
+                  <Field
+                    label="Username or permanent ID"
+                    hideLabel
+                    value={adding.value}
+                    placeholder="Username or permanent ID"
+                    onInput$={(v) => (adding.value = v)}
+                    data-testid="builder-person-find"
+                  />
+                </div>
+                <div class="mt-2 flex min-h-6 flex-wrap items-center gap-[13px] text-[15px] text-fg-2" aria-live="polite" data-testid="builder-person-found">
+                  {canAdd && addDid ? (
+                    <>
+                      <Picture id={addDid} size={48} label="" />
+                      <span class="flex min-w-0 flex-[1_1_200px] flex-col">
+                        <b class="font-semibold text-fg [overflow-wrap:anywhere]">{foundName || fullDid(addDid)}</b>
+                        {foundName ? (
+                          <span class="break-all text-[13px]">{fullDid(addDid)}</span>
+                        ) : (
+                          <span>No name is known for this ID. They can still be in the agreement.</span>
+                        )}
+                        {foundExtra && <span>{foundExtra}</span>}
+                      </span>
+                      <Button kind="primary" onClick$={addTyped} data-testid="builder-person-add">
+                        Add
+                      </Button>
+                    </>
+                  ) : addDid && inAlready(addDid) ? (
+                    "They are in the agreement already."
+                  ) : (
+                    foundLine(adding.value, looked)
+                  )}
                 </div>
                 {offered.length > 0 && (
-                  <div class="flex flex-col gap-2" data-testid="builder-people-known">
-                    <span class="text-[13.5px] text-fg-2">People you know</span>
-                    <div class="flex flex-wrap gap-2">
+                  <div class="mt-2 flex flex-col gap-2" data-testid="builder-people-known">
+                    <div class="flex flex-wrap gap-2" role="group" aria-label="People you know">
                       {offered.map((person) => (
                         <button
                           key={person.did}
                           type="button"
-                          class="v-focus flex min-h-11 items-center gap-2 rounded-full bg-inset py-1 pl-1.5 pr-4 text-[15px] text-fg hover:brightness-110"
+                          class="v-focus flex min-h-[46px] items-center gap-2.5 rounded-full py-1 pl-[7px] pr-[18px] text-[15px] font-medium text-fg shadow-[inset_0_0_0_1px_var(--v-inset-line)] hover:shadow-[inset_0_0_0_1px_var(--v-fg-2)]"
                           data-testid="builder-person-known"
                           onClick$={() => addNamed(person.did, person.username ? `@${person.username}` : undefined)}
                         >
-                          <Picture id={person.did} size={32} label="" />
+                          <Picture id={person.did} size={34} label="" />
                           <span class="max-w-[22ch] truncate">{person.username ? `@${person.username}` : fullDid(person.did)}</span>
                         </button>
                       ))}
                     </div>
                   </div>
                 )}
-                <div>
+                <div class="mt-3">
                   <Button kind="quiet" class="-ml-3" onClick$={addPerson} data-testid="builder-person-later">
                     Name someone later
                   </Button>
                 </div>
               </div>
-            </Card>
+            </section>
             <div class="flex flex-wrap items-center justify-between gap-2.5">
               <div>
                 {onStart$ && (
-                  <Button disabled={busy.value} onClick$={onStart$} data-testid="builder-back-start">
+                  <Button size={50} disabled={busy.value} onClick$={onStart$} data-testid="builder-back-start">
                     Back
                   </Button>
                 )}
               </div>
               <div class="flex flex-wrap gap-2.5">
-                <Button disabled={busy.value} onClick$={onCancel$} data-testid="builder-cancel">
+                <Button size={50} disabled={busy.value} onClick$={onCancel$} data-testid="builder-cancel">
                   Cancel
                 </Button>
-                <Button kind="primary" disabled={busy.value} onClick$={next} data-testid="builder-next">
+                <Button kind="primary" size={50} disabled={busy.value || draft.people.length < 2} onClick$={next} data-testid="builder-next">
                   Next
                 </Button>
               </div>

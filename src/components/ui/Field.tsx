@@ -13,6 +13,8 @@ import {
 
 interface FieldProps {
   label: string;
+  /** The label is said to a screen reader and not shown: a heading above already asks. */
+  hideLabel?: boolean;
   value?: string;
   type?: "text" | "password" | "email";
   mono?: boolean;
@@ -47,8 +49,8 @@ export const Field = component$<FieldProps>((props) => {
     if (!ahead) el.value = value;
   });
   return (
-    <label class={`flex flex-col gap-[7px] ${props.class ?? ""}`}>
-      <span class="text-[15px] font-semibold text-fg">{props.label}</span>
+    <label class={`flex flex-col ${props.hideLabel ? "" : "gap-[7px]"} ${props.class ?? ""}`}>
+      <span class={props.hideLabel ? "sr-only" : "text-[15px] font-semibold text-fg"}>{props.label}</span>
       <input
         ref={box}
         type={props.type ?? "text"}
