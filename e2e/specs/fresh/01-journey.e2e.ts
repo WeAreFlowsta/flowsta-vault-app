@@ -75,10 +75,10 @@ describe("a new identity", () => {
     await note("overview");
     const text = await visibleText();
     expect(text).toContain("UI Journey");
-    // The Holochain row says "Starting up" until the cells answer, then plain "Holochain".
+    // The Holochain row says it is starting until the cells answer, then "Holochain" with "Running" beside it.
     const hc = await byId("holochain-status");
     await browser.waitUntil(async () => (await hc.getAttribute("data-cells-ready")) === "1", { timeout: 120_000, timeoutMsg: "the Holochain row never reported its cells ready" });
-    expect(await hc.getText()).toBe("Holochain");
+    expect((await hc.getText()).replace(/\s+/g, " ").trim()).toBe("Holochain Running");
   });
 });
 

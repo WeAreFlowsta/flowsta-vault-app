@@ -302,6 +302,9 @@ export const SideMenu = component$<SideMenuProps>(
                     : conductorStatus.value === "starting" || !cellsReady.value
                       ? "Holochain is starting"
                       : "Holochain"}
+                  {conductorStatus.value !== "error" && conductorStatus.value !== "starting" && cellsReady.value && (
+                    <span class="ml-2 text-menu-label" data-testid="holochain-running">Running</span>
+                  )}
                 </span>
                 {/* What is happening while it starts, for the person who wants to know. */}
                 {(conductorStatus.value === "starting" || (conductorStatus.value === "ready" && !cellsReady.value)) && (

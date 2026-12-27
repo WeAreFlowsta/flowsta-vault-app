@@ -174,12 +174,12 @@ export const TopBar = component$<TopBarProps>(
                     )}
                     <div class="min-w-0">
                   <p class="truncate text-[15px] font-bold text-fg">{displayName}</p>
-                  {userProfile.email && (
-                    <p class="mt-0.5 truncate text-xs text-fg-2">{userProfile.email}</p>
-                  )}
-                  <p class="mt-0.5 text-xs text-fg-2">
+                  <p class="mt-0.5 text-[13px] text-fg-2">
                     {userProfile.username ? `@${userProfile.username}` : "No username yet. Pick one on Home."}
                   </p>
+                  {userProfile.email && (
+                    <p class="mt-0.5 truncate text-[13px] text-fg-2">{userProfile.email}</p>
+                  )}
                     </div>
                   </div>
 
@@ -215,9 +215,6 @@ export const TopBar = component$<TopBarProps>(
                   )}
 
                   <div class="mt-3 border-t border-line pt-3">
-                    <p class="px-2 pb-1 text-xs font-bold uppercase tracking-[0.12em] text-label">
-                      Identities on this device
-                    </p>
                     {identityCount.value > 1 && (
                       <button
                         type="button"
@@ -231,11 +228,8 @@ export const TopBar = component$<TopBarProps>(
                         <svg aria-hidden="true" class="h-[18px] w-[18px] shrink-0 text-fg-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={2}>
                           <path stroke-linecap="round" stroke-linejoin="round" d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4" />
                         </svg>
-                        <span class="flex-1">
-                          Switch identity
-                          <span class="block text-xs font-normal text-fg-2">Locks this Vault, then choose at unlock</span>
-                        </span>
-                        <span class="text-xs text-fg-2">{identityCount.value}</span>
+                        <span class="flex-1">Switch identity</span>
+                        <span class="text-[13px] text-fg-2">{identityCount.value}</span>
                       </button>
                     )}
                     <button
@@ -251,10 +245,7 @@ export const TopBar = component$<TopBarProps>(
                         <circle cx="12" cy="12" r="9" />
                         <path stroke-linecap="round" d="M12 8v8M8 12h8" />
                       </svg>
-                      <span class="flex-1">
-                        Add another identity
-                        <span class="block text-xs font-normal text-fg-2">New, or from its recovery phrase</span>
-                      </span>
+                      <span class="flex-1">Add another identity</span>
                     </button>
                   </div>
 

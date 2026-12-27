@@ -60,7 +60,7 @@ describe("a second device", () => {
     await timed("this device lists the new one", async () =>
       waitAwake(async () => (await chipText()) === "2 devices", { timeout: COLD_START_MS, interval: 5_000, timeoutMsg: `never reached 2 devices; the chip says "${await chipText()}"` }));
     await shot("d-two-devices");
-    // Cells answered (the list came from them): the row is plain "Holochain" again.
+    // Cells answered (the list came from them): the row reads "Holochain" and "Running" again.
     expect(await (await byId("holochain-status")).getAttribute("data-cells-ready")).toBe("1");
     await browser.waitUntil(async () => !/Waiting for .* to start/.test(await visibleText()), { timeout: 120_000, timeoutMsg: 'still says "Waiting for ... to start" although both devices are listed' });
     await note("two devices");

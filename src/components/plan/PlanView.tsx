@@ -25,6 +25,11 @@ export const PlanView = component$<PlanViewProps>(({ plan, offers, priced, onlin
   const yearly = useSignal(false);
   const mine = plan?.tier ?? null;
   const paid = mine !== null && isPaid(mine);
+  // The plan being looked at to pay for: the first one that is not yours, until one is pressed.
+  const pressed = useSignal<string | null>(null);
+  const pick = pressed.value ?? offers.find((o) => o.id !== "free" && o.id !== mine)?.id ?? null;
+  const picked = offers.find((o) => o.id === pick && o.id !== mine) ?? null;
+  const pickedCents = picked ? (yearly.value ? picked.annual_cents : picked.monthly_cents) : undefined;
   return (
     <div class="flex flex-col gap-5" data-testid="plan-page">
       <div class="flex flex-wrap items-end justify-between gap-4">
@@ -48,8 +53,17 @@ export const PlanView = component$<PlanViewProps>(({ plan, offers, priced, onlin
         {offers.map((offer) => {
           const cents = yearly.value ? offer.annual_cents : offer.monthly_cents;
           return (
-            <section key={offer.id} class="v-tier" data-color={COLOR[offer.id]} data-testid={`plan-${offer.id}`}>
-              <h2 class="m-0 flex items-center justify-between gap-3 text-[19px] font-semibold">
+            <button
+              key={offer.id}
+              type="button"
+              disabled={offer.id === "free"}
+              aria-pressed={offer.id !== "free" && pick === offer.id}
+              onClick$={() => (pressed.value = offer.id)}
+              class="v-tier v-focus text-left"
+              data-color={COLOR[offer.id]}
+              data-testid={`plan-${offer.id}`}
+            >
+              <h2 class="m-0 flex w-full items-center justify-between gap-3 text-[19px] font-semibold">
                 {offer.name}
                 {mine === offer.id && <span class="v-tier-yours">Your plan</span>}
               </h2>
@@ -64,31 +78,39 @@ export const PlanView = component$<PlanViewProps>(({ plan, offers, priced, onlin
               {planGives(offer).map((line) => (
                 <span key={line} class="py-[5px] text-[15.5px]">{line}</span>
               ))}
-            </section>
+            </button>
           );
         })}
       </div>
 
-      <Card>
-        <SectionLabel>{paid ? "Change or end your plan" : "Upgrade"}</SectionLabel>
-        <p class="text-[15.5px] text-fg-2">
-          {online
-            ? paid
-              ? "Your plan is changed or ended on flowsta.com. It opens in your browser."
-              : "You pay on flowsta.com. It opens in your browser, and your new plan shows here a moment after."
-            : "Paying needs a connection."}
-        </p>
-        <div class="flex flex-wrap justify-end gap-3">
-          <Button
-            kind="primary"
-            disabled={!online}
-            data-testid="plan-pay"
-            onClick$={() => open(`${__WEB_URL__}/dashboard/premium/`)}
-          >
-            {paid ? "Open flowsta.com" : "Pay on flowsta.com"}
-          </Button>
-        </div>
-      </Card>
+      {(picked || paid) && (
+        <Card data-testid="plan-pay-card">
+          <SectionLabel>
+            {picked
+              ? priced && pickedCents !== undefined
+                ? `${picked.name}, one ${yearly.value ? "year" : "month"}, ${priceWords(pickedCents)}`
+                : picked.name
+              : "Change or end your plan"}
+          </SectionLabel>
+          <p class="text-[15.5px] text-fg-2">
+            {online
+              ? picked
+                ? "You pay on flowsta.com. It opens in your browser, and your new plan shows here a moment after."
+                : "Your plan is changed or ended on flowsta.com. It opens in your browser."
+              : "Paying needs a connection."}
+          </p>
+          <div class="flex flex-wrap justify-end gap-3">
+            <Button
+              kind="primary"
+              disabled={!online}
+              data-testid="plan-pay"
+              onClick$={() => open(`${__WEB_URL__}/dashboard/premium/`)}
+            >
+              {picked ? "Pay on flowsta.com" : "Open flowsta.com"}
+            </Button>
+          </div>
+        </Card>
+      )}
     </div>
   );
 });

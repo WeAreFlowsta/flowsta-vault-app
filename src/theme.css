@@ -599,6 +599,18 @@
     radial-gradient(90% 130% at 100% 0, #9a78ff, #9a78ff00 70%),
     linear-gradient(150deg, #4a3bd1, #26216e);
 }
+button.v-tier {
+  font: inherit;
+  text-align: left;
+  align-items: stretch;
+}
+button.v-tier:not(:disabled) {
+  cursor: pointer;
+}
+.v-tier[aria-pressed="true"] {
+  outline: 3px solid var(--v-fg);
+  outline-offset: 4px;
+}
 .v-tier-yours {
   padding: 3px 11px;
   border-radius: 99px;
