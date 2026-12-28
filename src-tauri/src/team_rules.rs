@@ -1880,6 +1880,66 @@ mod tests {
     }
 
     #[test]
+    fn notice_ties_and_the_teams_end_are_changed_as_rules_and_read_back() {
+        let me = did(1);
+        let (mut current, rules) = from_template(&templates()[0], "Garden Shed", &me).unwrap();
+        current["made_by"] = json!(me);
+        current["made_at"] = json!("2027-01-05T09:00:00Z");
+        let hash = flowsta_agreements::check(&current).unwrap().hash;
+        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value, until: None };
+        let next = |edits: &[RuleEdit]| next_version(&current, &hash, false, &me, edits, "2027-03-01T09:00:00Z");
+        let role = rules.roles.iter().next().unwrap().0.clone();
+
+        // As the team starts, none of them is set, and each answer says so.
+        let stands = answers(&rules);
+        for id in ["removal_notice", "leave_notice", "team_ends", "tie_breaker"] {
+            assert_eq!(stands[id], json!("none"), "{id}");
+        }
+
+        // Notice before a removal: its days, read back as the same answer.
+        let (document, changed) = next(&[edit("removal_notice", json!(14))]).unwrap();
+        assert_eq!((changed.len(), changed[0].id.as_str()), (1, "removal_notice"));
+        assert!(changed[0].now.as_deref().unwrap().contains("with the reason for 14 days"));
+        let read = teams::rules(&document).unwrap().0;
+        assert_eq!((read.removal_notice, answers(&read)["removal_notice"].clone()), (Some(14), json!(14)));
+        assert!(says_what_it_states(&document).is_some());
+        assert!(next(&[edit("removal_notice", json!(0))]).unwrap_err().contains("whole number"));
+
+        // Notice before leaving: every person, or those who hold a role the team has.
+        let (document, changed) = next(&[edit("leave_notice", json!({ "days": 30 }))]).unwrap();
+        assert!(changed[0].now.as_deref().unwrap().starts_with("A person says they will leave 30 days before they do."));
+        let read = teams::rules(&document).unwrap().0;
+        assert_eq!(answers(&read)["leave_notice"], json!({ "days": 30, "roles": [] }));
+        assert!(says_what_it_states(&document).is_some());
+        let (document, changed) = next(&[edit("leave_notice", json!({ "days": 7, "roles": [role.clone(), role.clone()] }))]).unwrap();
+        assert!(changed[0].now.as_deref().unwrap().contains(&format!("A person who holds the role {role} says they will leave 7 days before they do, and the same before giving that role up")));
+        assert_eq!(answers(&teams::rules(&document).unwrap().0)["leave_notice"], json!({ "days": 7, "roles": [role] }));
+        assert_eq!(next(&[edit("leave_notice", json!({ "days": 7, "roles": ["nobody-holds-this"] }))]).unwrap_err(), "The team has no role called nobody-holds-this.");
+        assert!(next(&[edit("leave_notice", json!({ "days": 0 }))]).unwrap_err().contains("whole number"));
+        assert!(next(&[edit("leave_notice", json!(30))]).unwrap_err().starts_with("Say whether people give notice"));
+
+        // The team ends by itself: on a day, with too few people, or both.
+        let (document, changed) = next(&[edit("team_ends", json!({ "on": "2028-06-30" }))]).unwrap();
+        assert!(changed[0].now.as_deref().unwrap().starts_with("The team ends by itself after "));
+        let read = teams::rules(&document).unwrap().0;
+        assert_eq!(answers(&read)["team_ends"]["on"], json!("2028-06-30"));
+        assert!(says_what_it_states(&document).is_some());
+        assert!(next(&[edit("team_ends", json!({ "on": "2027-02-01" }))]).is_err(), "a day that has passed");
+        assert_eq!(next(&[edit("team_ends", json!({ "on": null }))]).unwrap_err(), "Say a last day, a number of people, or both.");
+        assert!(next(&[edit("team_ends", json!({ "below": 1, "after_days": 30 }))]).unwrap_err().contains("2 to"));
+        assert!(next(&[edit("team_ends", json!({ "below": 3 }))]).unwrap_err().contains("whole number"));
+
+        // Who settles a tie: someone named, and the days a tie waits first.
+        let (document, changed) = next(&[edit("tie_breaker", json!({ "who": me, "after_days": 5 }))]).unwrap();
+        assert!(changed[0].now.as_deref().unwrap().contains("exactly half have signed it 5 days after it was shown"));
+        let read = teams::rules(&document).unwrap().0;
+        assert_eq!(answers(&read)["tie_breaker"], json!({ "who": me, "after_days": 5 }));
+        assert!(says_what_it_states(&document).is_some());
+        assert_eq!(next(&[edit("tie_breaker", json!({ "who": "someone", "after_days": 5 }))]).unwrap_err(), "Say who settles a tie.");
+        assert!(next(&[edit("tie_breaker", json!({ "who": me, "after_days": 0 }))]).unwrap_err().contains("whole number"));
+    }
+
+    #[test]
     fn a_role_is_held_until_the_end_of_a_day_and_its_sentence_says_so() {
         let me = did(1);
         let simple = &templates()[0];
