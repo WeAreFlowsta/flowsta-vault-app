@@ -7536,6 +7536,55 @@ async function runMembersLeg() {
     !objected.ok,
     `${objected.why} ${short(objected.data)}`,
   );
+  // Notice before leaving: the team asks every person for it, and that
+  // takes every person's signature.
+  const forLeaving = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version: (await rulesOn(a))?.version,
+    edits: [{ rule: "leave_notice", value: { days: 7 } }],
+  });
+  record("A proposes 7 days of notice before leaving", forLeaving.ok && forLeaving.data?.placed === false, `${forLeaving.why} ${short(forLeaving.data)}`);
+  if (!forLeaving.ok) return;
+  const asked = await until(async () => (await teamOn(b))?.changes?.find((c) => c.act === "change_agreement"), 600);
+  const agreed = asked.ok ? await ag(b, { do: "team-sign", team, proposal: asked.got.proposal }) : { ok: false, why: "never seen" };
+  record("B, who would owe the notice, signs the new version", agreed.ok, `${asked.secs} s ${agreed.why}`);
+  const owesB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.i_owe_notice === 7 ? t : null;
+  }, 600);
+  const owesA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.i_owe_notice === 7 ? t : null;
+  }, 600);
+  record("each Vault says its person owes 7 days of notice", owesA.ok && owesB.ok, `${owesA.secs} s ${owesB.secs} s`);
+  if (!owesB.ok) return;
+  const early = await ag(b, { do: "team-change", team, change: { act: "leave" } });
+  record(
+    "B leaving with no notice given is refused, and told to say so first",
+    !early.ok && /7 days of notice/.test(early.why || "") && (await teamOn(b))?.in_team === true,
+    `${early.why} ${short(early.data)}`,
+  );
+  const says = await ag(b, { do: "team-change", team, change: { act: "notice" } });
+  record("B says they will leave", says.ok && says.data?.placed !== false, `${says.why} ${short(says.data)}`);
+  const noticeOf = async (port) => ((await teamOn(port))?.notices || []).find((n) => n.who === B.did);
+  const seenA = await until(async () => noticeOf(a), 600);
+  const seenB = await until(async () => noticeOf(b), 600);
+  const week = 7 * 86400000;
+  record(
+    "both Vaults show B's notice, with the day B can leave from, 7 days on",
+    seenA.ok && seenB.ok && seenA.got.days === 7 && seenA.got.from === seenB.got.from && Math.abs(seenA.got.from - Date.now() - week) < 3600000 && seenA.got.until > seenA.got.from,
+    `${seenA.secs} s ${seenB.secs} s ${short(seenA.got)}`,
+  );
+  const back = await ag(b, { do: "team-change", team, change: { act: "notice_back" } });
+  record("B takes it back", back.ok, `${back.why} ${short(back.data)}`);
+  const goneA = await until(async () => !(await noticeOf(a)), 600);
+  const goneB = await until(async () => !(await noticeOf(b)), 600);
+  record(
+    "no notice stands on either Vault, and B is still in the team",
+    goneA.ok && goneB.ok && (await teamOn(b))?.in_team === true,
+    `${goneA.secs} s ${goneB.secs} s`,
+  );
 }
 
 async function runPauseLeg() {
