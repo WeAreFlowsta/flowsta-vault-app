@@ -1380,6 +1380,10 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
             return Err("Say the last day it holds, a day that is still to come.".into());
         }
     }
+    // The same for the team's own last day.
+    if rules.team_ends.on != before.team_ends.on && rules.team_ends.on.is_some_and(|on| on < (written_on + 1) * teams::DAY_MS) {
+        return Err("Say the team's last day, a day that is still to come.".into());
+    }
     let mut written = rules.blocks(&block_text).into_iter();
     let mut document = current.clone();
     // Each of the three rule blocks is written again in its place; every
@@ -1924,7 +1928,7 @@ mod tests {
         let read = teams::rules(&document).unwrap().0;
         assert_eq!(answers(&read)["team_ends"]["on"], json!("2028-06-30"));
         assert!(says_what_it_states(&document).is_some());
-        assert!(next(&[edit("team_ends", json!({ "on": "2027-02-01" }))]).is_err(), "a day that has passed");
+        assert_eq!(next(&[edit("team_ends", json!({ "on": "2027-02-01" }))]).unwrap_err(), "Say the team's last day, a day that is still to come.");
         assert_eq!(next(&[edit("team_ends", json!({ "on": null }))]).unwrap_err(), "Say a last day, a number of people, or both.");
         assert!(next(&[edit("team_ends", json!({ "below": 1, "after_days": 30 }))]).unwrap_err().contains("2 to"));
         assert!(next(&[edit("team_ends", json!({ "below": 3 }))]).unwrap_err().contains("whole number"));
