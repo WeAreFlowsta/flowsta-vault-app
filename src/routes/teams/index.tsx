@@ -634,11 +634,7 @@ export default component$(() => {
                   {sentence}
                 </span>
               ))}
-              <span class="text-[15px] text-fg-2">
-                {team.people.some((p) => p.did === me && p.by_link)
-                  ? "To come back, join with the team's link again while it is open."
-                  : "To come back, someone has to invite you again."}
-              </span>
+<span class="text-[15px] text-fg-2">To come back, someone has to invite you again.</span>
             </div>
             <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
               Stay
@@ -1543,7 +1539,7 @@ export default component$(() => {
             joinWith.value = null;
             if (!askedTitle) return;
             said.value = joining
-              ? { tone: "ok", title: `You are joining ${askedTitle}`, line: "This finishes by itself when the team's devices are next online." }
+              ? { tone: "ok", title: `You are joining ${askedTitle}`, line: "This usually takes a few minutes once someone in the team is online, and finishes by itself. You can close this page." }
               : {
                   tone: "ok",
                   title: `You asked to join ${askedTitle}`,

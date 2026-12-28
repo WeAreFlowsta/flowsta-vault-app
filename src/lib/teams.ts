@@ -1424,6 +1424,8 @@ export interface TeamJoining {
   anyone?: boolean;
   link: TeamJoinLink | null;
   asks: JoinAsk[];
+  /** The links the team's history holds open for anyone to join through, whoever made them. */
+  open_links?: number;
 }
 
 /** A team's link, opened by someone who may ask to join. */
@@ -1457,7 +1459,7 @@ export function linkEndsLine(ends: number): string {
 
 /** What the Teams list says about a team this person asked to join. */
 export function askedLine(asked: Pick<AskedToJoin, "title" | "state">): string {
-  if (asked.state === "entering") return "Joining. This finishes by itself when the team's devices are next online.";
+  if (asked.state === "entering") return "Joining. This usually takes a few minutes once someone in the team is online, and finishes by itself.";
   if (asked.state === "lapsed") return "Joining did not go through. Open the link again.";
   return asked.state === "declined" ? `${asked.title || "The team"} did not let you in` : "You asked to join. You are in once someone there lets you in.";
 }

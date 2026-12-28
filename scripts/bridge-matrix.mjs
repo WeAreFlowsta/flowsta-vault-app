@@ -10986,6 +10986,21 @@ async function runJoinLeg() {
     given.ok && openPerson.ok && (openPerson.got?.i_may || []).includes("add_member"),
     `${given.why} ${short(given.data)} ${openPerson.secs} s ${short(openPerson.got?.i_may)}`,
   );
+  if (!openPerson.ok) return;
+  // Someone leaves after a joining (a change that rests on the network's
+  // time) is in the history: the team's home still moves, so whoever
+  // left does not keep its key.
+  const genBefore = (await openOn(a))?.generation;
+  const left = await ag(b, { do: "team-change", team: openTeam, change: { act: "leave" } });
+  const moved = await until(async () => {
+    const t = await openOn(a);
+    return t?.members?.length === 1 && t.generation === genBefore + 1 && t.home ? t : null;
+  }, 900);
+  record(
+    "B leaves: A is alone in the club again and the team's home has moved",
+    left.ok && moved.ok,
+    `${left.why} ${moved.secs} s gen ${genBefore} -> ${(await openOn(a))?.generation} members ${(await openOn(a))?.members?.length}`,
+  );
   }
 }
 

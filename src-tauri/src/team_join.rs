@@ -353,9 +353,13 @@ async fn end_at_flowsta(link: &Link) -> bool {
 
 /// Ends one link: it stops working here at once. When Flowsta cannot be
 /// told now, the link is kept as ended and Flowsta is told on a later round.
-async fn end_one(state: &Arc<AppState>, link: &Link, action_hash: &str) -> Result<(), String> {
+///
+/// `in_history`: the team's history still holds it open, or may yet (the
+/// change that opens it waits). The record is then kept as ended, so a
+/// later round ends it there too.
+async fn end_one(state: &Arc<AppState>, link: &Link, action_hash: &str, in_history: bool) -> Result<(), String> {
     let (id, _) = id_and_key(&link.code);
-    if end_at_flowsta(link).await || crate::agreements::now_ms() >= link.ends {
+    if (end_at_flowsta(link).await || crate::agreements::now_ms() >= link.ends) && !in_history {
         return crate::sealed::sealed_delete_inner(state, action_hash).await.map(|_| ());
     }
     if link.ended {
@@ -366,22 +370,40 @@ async fn end_one(state: &Arc<AppState>, link: &Link, action_hash: &str) -> Resul
 
 /// Ends a link in the team's history, where it is one anyone joins
 /// through and this identity may: from there on nobody joins with it.
-async fn end_in_history(state: &Arc<AppState>, team: &str, link: &Link) {
-    let Ok((_, _, _, _, record)) = crate::team_home::open_team(state, team).await else { return };
-    let key = link_key(&link.code);
+/// True while the history still holds it open, or may yet: the change
+/// that opens it waits to be made.
+async fn end_in_history(state: &Arc<AppState>, team: &str, key: &str) -> bool {
+    let Ok((me, _, _, pieces, record)) = crate::team_home::open_team(state, team).await else { return false };
+    let waiting = pieces.waiting(&record);
+    let opening = waiting.iter().any(|(have, _)| matches!(&have.act, teams::Act::OpenLink { key: of, .. } if of == key));
     if !record.state.links.iter().any(|open| open.key == key) {
-        return;
+        return opening;
+    }
+    if waiting.iter().any(|(have, _)| have.by == me && matches!(&have.act, teams::Act::EndLink { key: of } if of == key)) {
+        return true;
     }
     if let Err(why) = crate::team_home::propose(state, team, json!({ "act": "end_link", "key": key }), None).await {
         log::info!("[team join] a link was not ended in the team's history: {}", why.chars().take(120).collect::<String>());
+        return true;
     }
+    // Placed at once where one person ends it; read again to know.
+    crate::team_home::open_team(state, team).await.is_ok_and(|(_, _, _, _, record)| record.state.links.iter().any(|open| open.key == key))
 }
 
-/// Ends the links this identity made for a team.
+/// Ends the links this identity made for a team, and, where it may let
+/// people in, every link the team's history holds open: whoever made
+/// one may be gone.
 pub(crate) async fn end(state: &Arc<AppState>, team: &str) -> Result<(), String> {
     for (link, action_hash) in all::<Link>(state, LINK_ENTRY).await?.into_iter().filter(|(link, _)| link.team == team) {
-        end_in_history(state, team, &link).await;
-        end_one(state, &link, &action_hash).await?;
+        let in_history = end_in_history(state, team, &link_key(&link.code)).await;
+        end_one(state, &link, &action_hash, in_history).await?;
+    }
+    if let Ok((me, _, _, _, record)) = crate::team_home::open_team(state, team).await {
+        if lets_in(&record.state, &me) {
+            for open in &record.state.links {
+                end_in_history(state, team, &open.key).await;
+            }
+        }
     }
     Ok(())
 }
@@ -436,13 +458,19 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
     let link = Link { team: team.to_string(), code, token, agreement: rules.hash.clone(), at, ends, ended: false };
     keep(state, LINK_ENTRY, &format!("{team}:{id}"), &link, None).await?;
     for (old, action_hash) in &earlier {
-        end_in_history(state, team, old).await;
-        end_one(state, old, action_hash).await?;
+        let in_history = end_in_history(state, team, &link_key(&old.code)).await;
+        end_one(state, old, action_hash, in_history).await?;
     }
     // The team's history is told of the link: counted as adding someone
     // is, so it may wait for others to sign.
     if anyone {
-        crate::team_home::propose(state, team, json!({ "act": "open_link", "key": link_key(&link.code), "until": ends }), None).await?;
+        if let Err(why) = crate::team_home::propose(state, team, json!({ "act": "open_link", "key": link_key(&link.code), "until": ends }), None).await {
+            // Not in the history: the link is taken back, so nobody opens one that lets nobody in.
+            if let Some((_, action_hash)) = all::<Link>(state, LINK_ENTRY).await?.into_iter().find(|(have, _)| have.team == team && have.code == link.code) {
+                let _ = end_one(state, &link, &action_hash, false).await;
+            }
+            return Err(why);
+        }
     }
     Ok(link_out(&link))
 }
@@ -493,6 +521,8 @@ pub(crate) async fn look(state: &Arc<AppState>, code: &str) -> Result<LookOut, S
     let asked = all::<Asked>(state, ASKED_ENTRY).await?.into_iter().map(|(asked, _)| asked).find(|asked| asked.team == described.team);
     let state_now = match (member, asked) {
         (true, _) => "member".to_string(),
+        // A joining that did not go through in its time can be tried again.
+        (false, Some(asked)) if asked.state == "entering" && crate::agreements::now_ms().saturating_sub(asked.at) > JOIN_OPEN_MS => "open".to_string(),
         (false, Some(asked)) => asked.state,
         (false, None) => "open".to_string(),
     };
@@ -554,6 +584,9 @@ pub(crate) async fn join_now(state: &Arc<AppState>, code: &str) -> Result<usize,
         return Err("This team lets people in one by one. Ask to join.".into());
     }
     let at = crate::agreements::now_ms();
+    if all::<Asked>(state, ASKED_ENTRY).await?.iter().any(|(have, _)| have.team == described.team && have.state == "entering" && at.saturating_sub(have.at) <= JOIN_OPEN_MS) {
+        return Err("You are joining this team already. It finishes by itself.".into());
+    }
     let key = link_key(&code);
     let named = hex::encode(link_signer(&code).sign(teams::join_text(&described.team, &key, &me, &described.agreement).as_bytes()).to_bytes());
     let proposal = teams::Proposal::from_value(&json!({
@@ -592,7 +625,23 @@ pub(crate) async fn take_open(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     };
     let teams::Act::Join { key, signed, agreement } = &proposal.act else { return Ok(Taken::No) };
     let now = crate::agreements::now_ms();
-    if proposal.team != team || signature.signer != proposal.by || proposal.by == me || proposal.at > now + AHEAD_MS || proposal.open_until.is_none_or(|until| now > until || until > proposal.at.saturating_add(JOIN_OPEN_MS)) {
+    let Some(open_until) = proposal.open_until else { return Ok(Taken::No) };
+    if proposal.team != team || signature.signer != proposal.by || proposal.by == me || proposal.at > now + AHEAD_MS || now > open_until || open_until > proposal.at.saturating_add(JOIN_OPEN_MS) {
+        return Ok(Taken::No);
+    }
+    // A joining says nothing more than that: no words of a stranger's reach the team's pages.
+    if proposal.note.is_some() || proposal.using.is_some() || proposal.rests_on.is_some() {
+        return Ok(Taken::No);
+    }
+    // Its two signatures first, before anything is read for it: the
+    // link's over this person joining, and the person's own, dated so
+    // that the history would count it.
+    let hash = proposal.hash();
+    let (mut link, mut named) = ([0u8; 32], [0u8; 64]);
+    if hex::decode_to_slice(key, &mut link).is_err() || hex::decode_to_slice(signed, &mut named).is_err() || !flowsta_certificates::signed_by(&link, &named, teams::join_text(team, key, &proposal.by, agreement).as_bytes()) {
+        return Ok(Taken::No);
+    }
+    if signature.at > now + AHEAD_MS || signature.at > open_until || signature.at.saturating_add(flowsta_certificates::CLOCK_ALLOWANCE_MS) < proposal.at || signature.holds(&teams::sign_text(team, &hash, &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_err() {
         return Ok(Taken::No);
     }
     if crate::delivery::blocked(state).await?.iter().any(|(did, _)| *did == proposal.by) {
@@ -603,21 +652,30 @@ pub(crate) async fn take_open(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     let Ok(pieces) = crate::team_home::read(state, &held).await else { return Ok(Taken::NotYet) };
     let Ok(record) = pieces.read(team, &flowsta_certificates::NoRecords) else { return Ok(Taken::NotYet) };
     let team_state = &record.state;
-    if team_state.ended || team_state.person(me).is_none() || team_state.rules.join_open.is_none() || *agreement != team_state.rules.hash || team_state.member(&proposal.by).is_some() || !team_state.links.iter().any(|open| open.key == *key) {
+    if team_state.ended || team_state.person(me).is_none() || team_state.rules.join_open.is_none() || *agreement != team_state.rules.hash || team_state.member(&proposal.by).is_some() || team_state.turned_away.contains(&proposal.by) {
         log::info!("[team join] a joining was not taken: the team as it stands here does not take it");
         return Ok(Taken::No);
     }
-    let hash = proposal.hash();
-    let (mut link, mut named) = ([0u8; 32], [0u8; 64]);
-    if hex::decode_to_slice(key, &mut link).is_err() || hex::decode_to_slice(signed, &mut named).is_err() || !flowsta_certificates::signed_by(&link, &named, teams::join_text(team, key, &proposal.by, agreement).as_bytes()) {
-        return Ok(Taken::No);
+    match team_state.links.iter().find(|open| open.key == *key) {
+        Some(open) if now <= open.until => {}
+        Some(_) => return Ok(Taken::No),
+        // The link this identity made is not open in the history yet (it
+        // waits for a signature, or has not arrived on this device): the
+        // joining is kept for a later round. Any other link's is not.
+        None => {
+            let mine = all::<Link>(state, LINK_ENTRY).await?.into_iter().any(|(mine, _)| mine.team == team && !mine.ended && link_key(&mine.code) == *key);
+            return Ok(if mine { Taken::NotYet } else { Taken::No });
+        }
     }
-    if signature.holds(&teams::sign_text(team, &hash, &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_err() {
-        return Ok(Taken::No);
-    }
-    // So many joinings wait at once, and no more.
+    // So many joinings wait at once, one a person, and no more. One
+    // that can no longer be placed is not counted.
     let waiting = pieces.waiting(&record);
-    if !waiting.iter().any(|(have, _)| *have == proposal) && waiting.iter().filter(|(have, _)| matches!(have.act, teams::Act::Join { .. })).count() >= MAX_HELD {
+    let live: Vec<&teams::Proposal> = waiting
+        .iter()
+        .map(|(have, _)| have)
+        .filter(|have| matches!(&have.act, teams::Act::Join { key, .. } if team_state.links.iter().any(|open| open.key == *key)) && have.open_until.is_some_and(|until| now <= until) && team_state.member(&have.by).is_none())
+        .collect();
+    if !live.contains(&&proposal) && (live.iter().any(|have| have.by == proposal.by) || live.len() >= MAX_HELD) {
         return Ok(Taken::No);
     }
     if !pieces.proposals.contains(&proposal) {
@@ -784,23 +842,26 @@ pub(crate) struct JoiningOut {
     pub anyone: bool,
     pub link: Option<LinkOut>,
     pub asks: Vec<AskOut>,
+    /// The links the team's history holds open for anyone to join
+    /// through, whoever made them: this identity can end them.
+    pub open_links: usize,
 }
 
 pub(crate) async fn joining(state: &Arc<AppState>, team: &str) -> Result<JoiningOut, String> {
     let (me, _, _, _, record) = crate::team_home::open_team(state, team).await?;
     let may = lets_in(&record.state, &me) && !record.state.ended;
     for (link, action_hash) in all::<Link>(state, LINK_ENTRY).await?.into_iter().filter(|(link, _)| link.team == team && !link.ended && (!may || link.agreement != record.state.rules.hash)) {
-        end_in_history(state, team, &link).await;
-        end_one(state, &link, &action_hash).await?;
+        let in_history = end_in_history(state, team, &link_key(&link.code)).await;
+        end_one(state, &link, &action_hash, in_history).await?;
     }
     if !may {
-        return Ok(JoiningOut { may: false, anyone: false, link: None, asks: Vec::new() });
+        return Ok(JoiningOut { may: false, anyone: false, link: None, asks: Vec::new(), open_links: 0 });
     }
     let link = live_link(state, team, &record.state.rules.hash).await?.map(|(link, _)| link_out(&link));
     let blocked = crate::delivery::blocked(state).await?;
     let mut asks = asks_out(&all::<Ask>(state, ASK_ENTRY).await?, &record.state, &me, crate::agreements::now_ms());
     asks.retain(|ask| !blocked.iter().any(|(did, _)| *did == ask.by));
-    Ok(JoiningOut { may: true, anyone: record.state.rules.join_open.is_some(), link, asks })
+    Ok(JoiningOut { may: true, anyone: record.state.rules.join_open.is_some(), link, asks, open_links: record.state.links.len() })
 }
 
 async fn drop_ask(state: &Arc<AppState>, team: &str, asker: &str) -> Result<Option<Ask>, String> {
@@ -915,8 +976,10 @@ fn follows(asked: &Asked, proposal: &teams::Proposal, me: &str) -> bool {
 pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {
     let Some(me) = crate::agreements::me(state) else { return Ok(false) };
     // A link ended while Flowsta could not be reached: Flowsta is told now.
+    // One ended before the team's history held it open is ended there once it does.
     for (link, action_hash) in all::<Link>(state, LINK_ENTRY).await?.into_iter().filter(|(link, _)| link.ended) {
-        let _ = end_one(state, &link, &action_hash).await;
+        let in_history = end_in_history(state, &link.team, &link_key(&link.code)).await;
+        let _ = end_one(state, &link, &action_hash, in_history).await;
     }
     let held = all::<Asked>(state, ASKED_ENTRY).await?;
     if held.is_empty() {

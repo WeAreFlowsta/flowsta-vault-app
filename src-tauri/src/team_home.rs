@@ -830,8 +830,13 @@ impl Pieces {
         let Some(document) = &self.founding else { return Vec::new() };
         let mut out = vec![(document.get("made_by").and_then(Value::as_str).map(str::to_string), record.state.team.clone())];
         let Ok(mut state) = teams::found(document, &self.founding_signed, records) else { return out };
+        // Read with the times the history was read with: a change that
+        // rests on its time (someone joining with the team's link, the end
+        // of a wait, a day that came) applies here as it did there, so a
+        // leaving that follows one still moves the home.
+        let known = self.read_timed(&record.state.team, records).map(|(_, known)| known).unwrap_or_default();
         for applied in &record.applied {
-            let Ok(next) = teams::apply(&state, &applied.entry, records, &|_| None) else { break };
+            let Ok(next) = teams::apply(&state, &applied.entry, records, &|hash: &str| known.get(hash).copied()) else { break };
             state = next;
             if let Some(gone) = departed(&applied.entry) {
                 let placer = applied.entry.placed.signer.as_str();
@@ -1572,6 +1577,10 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     // Until the history reads here there is nothing more to do.
     let Ok((mut record, mut known)) = pieces.read_timed(&held.team, &records) else { return Ok(changed) };
     if record.state.person(me).is_none() {
+        // Someone who came in through the team's link places one thing: their own leaving.
+        if by_link(&record.state, me) && place_ready(state, me, &current, &pieces, &record, &known).await? {
+            changed = true;
+        }
         return Ok(changed);
     }
     note_stages(&record, me);
@@ -1883,8 +1892,14 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
         let now = crate::agreements::now_ms();
         let last = signatures.iter().filter(|signature| at_state.person(&signature.signer).is_some()).max_by_key(|signature| (signature.at, signature.signer.clone()));
         let newest = signatures.iter().map(|signature| signature.at).max().unwrap_or(now);
-        // A joining through a link is signed by nobody in the team: anyone in it places it.
-        let mine_to_place = last.is_some_and(|signature| signature.signer == me) || newest.saturating_add(PLACE_BY_ANYONE_AFTER_MS) < now || matches!(proposal.act, teams::Act::Join { .. });
+        // A joining through a link is signed by nobody in the team: one
+        // person's Vault places it, anyone's a little later. Someone who
+        // came in through a link places their own leaving and nothing else.
+        let own_leaving = proposal.by == me && matches!(proposal.act, teams::Act::Leave);
+        if by_link(&at_state, me) && !own_leaving {
+            continue;
+        }
+        let mine_to_place = last.is_some_and(|signature| signature.signer == me) || newest.saturating_add(PLACE_BY_ANYONE_AFTER_MS) < now || own_leaving || (matches!(proposal.act, teams::Act::Join { .. }) && joining_is_mine(&at_state, &proposal, me, now));
         if !mine_to_place || !has_its_number(&at_state, &proposal, &agreed) {
             continue;
         }
@@ -2120,8 +2135,11 @@ pub(crate) fn times_wanted(pieces: &Pieces, record: &teams::Record, known: &BTre
         if proposal.by == me {
             first.push(about);
         } else if matches!(proposal.act, teams::Act::Join { .. }) {
-            // Its proposer is outside the team and cannot look for it.
-            wanted.push(about);
+            // Its proposer is outside the team and cannot look for it:
+            // one person's Vault does, anyone's a little later.
+            if joining_is_mine(state, &proposal, me, now) {
+                wanted.push(about);
+            }
         } else if proposal.at.saturating_add(PLACE_BY_ANYONE_AFTER_MS) < now || proposal.at > now.saturating_add(PLACE_BY_ANYONE_AFTER_MS) {
             wanted.push(about);
         }
@@ -2225,6 +2243,21 @@ const BY_LINK_WAITS: &str = "You joined with the team's link, so you take no par
 /// Someone who came in through the team's link and has been given no role since.
 fn by_link(state: &teams::State, me: &str) -> bool {
     state.member(me).is_some_and(|mine| mine.kind == teams::Kind::ByLink)
+}
+
+/// How long a joining through a link waits for the one person whose Vault sees to it.
+const JOIN_BY_ANYONE_AFTER_MS: u64 = 2 * 60 * 1000;
+
+/// Whether this person's Vault sees to a joining through a link now
+/// (gets its time, places it): one person's, the same for every reader,
+/// so a stranger's joining does not set every Vault in the team to work
+/// at once; anyone's two minutes on, should that person be away.
+pub(crate) fn joining_is_mine(state: &teams::State, proposal: &teams::Proposal, me: &str, now: u64) -> bool {
+    use sha2::{Digest, Sha256};
+    let hash = proposal.hash();
+    let order = |did: &str| Sha256::digest(format!("{did}:{hash}").as_bytes()).to_vec();
+    let first = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.away.is_none()).map(|member| member.did.as_str()).min_by_key(|did| order(did));
+    first == Some(me) || proposal.at.saturating_add(JOIN_BY_ANYONE_AFTER_MS) < now || proposal.at > now.saturating_add(PLACE_BY_ANYONE_AFTER_MS)
 }
 
 /// Proposes a change to a team as this identity, signs it, and places it
@@ -4882,7 +4915,8 @@ fn members_in(state: &teams::State, me: &str, app: &str, who: &[String], now: u6
     let members = who
         .iter()
         .map(|did| {
-            let standing = state.membership(did, now).filter(|one| one.kind != teams::Kind::Keeper);
+            // Someone who came in through the team's link holds nothing in an app until the team gives them a role.
+            let standing = state.membership(did, now).filter(|one| !matches!(one.kind, teams::Kind::Keeper | teams::Kind::ByLink));
             let kind = standing.as_ref().map(|one| if one.kind == teams::Kind::Ai { "ai" } else { "person" });
             let can = standing.map(|one| one.app_may.into_iter().filter(|power| power.starts_with(&own)).collect()).unwrap_or_default();
             AppMember { did: did.clone(), kind, can }
@@ -5821,6 +5855,17 @@ mod tests {
         assert_eq!(applied(&late), 1, "the wait began when someone else had seen it");
         // Held two days after the start: the wait is over by the end's time.
         pieces.timed.push(held_at(&head_about(&seen), held0 + 2 * DAY as i64));
+        // Someone who leaves after a change that rests on its time still
+        // moves the home: its makers are read with the same times.
+        {
+            let mut moved = pieces.clone();
+            let before = moved.read(&team, &none).unwrap().applied.len();
+            assert_eq!(before, 2, "the wait and its end are both in the history");
+            change(&mut moved, teams::Act::Leave, 2, &[2], 2);
+            let record = moved.read(&team, &none).unwrap();
+            assert_eq!(record.applied.len(), 3, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+            assert_eq!(moved.makers(&record, &none).len(), 2, "one home more for the leaving");
+        }
         // Written and signed but not placed, the end waits for its time:
         // its proposer's Vault looks for it, anyone's after ten minutes,
         // and the page shows it waiting.
@@ -6237,6 +6282,24 @@ mod tests {
         everyone.sort();
         assert_eq!(ts::holders(&state, "deploy_key", now), everyone);
         assert!(ts::holders(&state, "other", now).is_empty());
+        // Someone who came in through the team's link holds no secret,
+        // whatever the role they joined with names, and nothing in an app.
+        {
+            let mut open = state.clone();
+            open.members.iter_mut().find(|member| member.did == did(3)).unwrap().kind = teams::Kind::ByLink;
+            let mut two = vec![did(1), did(2)];
+            two.sort();
+            assert_eq!(ts::holders(&open, "deploy_key", now), two);
+            assert!(!ts::may(&open, &did(3), &ts::use_power("deploy_key"), now) && !ts::holds(&open, &did(3), &ts::set_power("deploy_key")));
+            assert!(ts::may(&open, &did(2), &ts::use_power("deploy_key"), now) && ts::holds(&open, &did(2), &ts::set_power("deploy_key")));
+            // A joining is seen to by one person's Vault, the same for
+            // every reader, and by anyone's two minutes on; never by the
+            // Vault of someone who joined through a link.
+            let joining = teams::Proposal { team: team.clone(), act: teams::Act::Join { key: "00".repeat(32), signed: "00".repeat(64), agreement: open.rules.hash.clone() }, by: did(9), at: now, open_until: Some(now + 1000), note: None, using: None, rests_on: None };
+            let first: Vec<u8> = [1u8, 2, 3].into_iter().filter(|seed| joining_is_mine(&open, &joining, &did(*seed), now)).collect();
+            assert!(first.len() == 1 && first[0] != 3, "{first:?}");
+            assert!([1u8, 2].iter().all(|seed| joining_is_mine(&open, &joining, &did(*seed), now + JOIN_BY_ANYONE_AFTER_MS + 1)));
+        }
         assert!(ts::name_ok("deploy_key") && !ts::name_ok("Deploy") && !ts::name_ok("") && !ts::name_ok("a:b") && !ts::name_ok(&"a".repeat(41)));
 
         // Set by 1 and sealed to 1 and 2 (as if 3 were given the power afterwards).

@@ -346,6 +346,12 @@ pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &st
     if roles.is_empty() {
         return Err("Say which role they are invited to.".into());
     }
+    // Only someone who may add a person with this role sends the team's invite.
+    let (_, _, _, _, record) = crate::team_home::open_team(state, team).await?;
+    let (_, _, may_invite_as) = crate::team_home::standing_in(&record.state, &me, crate::agreements::now_ms());
+    if roles.iter().any(|role| !may_invite_as.contains(role)) {
+        return Err("The team's agreement does not let you invite someone to this role.".into());
+    }
     if sent_all(state).await?.iter().any(|(have, _)| have.team.as_deref() == Some(team) && have.state == "sent" && address_hash(&have.email) == address_hash(&email)) {
         return Err("An invite to this address is already waiting.".into());
     }

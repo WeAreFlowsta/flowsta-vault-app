@@ -46,9 +46,13 @@ pub(crate) fn set_power(name: &str) -> String {
 
 /// The identities that hold a secret's value now: those who may use it or
 /// set it. Sorted, each once.
+///
+/// Never someone who came in through the team's link and has been given
+/// no role since: whoever holds the link would hold every secret their
+/// joining role names.
 pub(crate) fn holders(state: &teams::State, name: &str, now: u64) -> Vec<String> {
     let (using, setting) = (use_power(name), set_power(name));
-    let mut out: Vec<String> = state.members.iter().filter(|member| state.membership(&member.did, now).is_some_and(|m| m.app_may.contains(&using) || m.app_may.contains(&setting))).map(|member| member.did.clone()).collect();
+    let mut out: Vec<String> = state.members.iter().filter(|member| member.kind != teams::Kind::ByLink).filter(|member| state.membership(&member.did, now).is_some_and(|m| m.app_may.contains(&using) || m.app_may.contains(&setting))).map(|member| member.did.clone()).collect();
     out.sort();
     out.dedup();
     out
@@ -58,7 +62,7 @@ pub(crate) fn holders(state: &teams::State, name: &str, now: u64) -> Vec<String>
 /// they hold, whether or not its tool is paused at the moment: a pause
 /// stops a secret being used, and does not unwrite who set it.
 pub(crate) fn holds(state: &teams::State, did: &str, power: &str) -> bool {
-    !state.ended && state.members.iter().any(|member| member.did == did && member.roles.iter().any(|role| state.rules.app_may(role).iter().any(|held| held == power)))
+    !state.ended && state.members.iter().any(|member| member.did == did && member.kind != teams::Kind::ByLink && member.roles.iter().any(|role| state.rules.app_may(role).iter().any(|held| held == power)))
 }
 
 /// A writing dated further ahead than this is not read yet.
@@ -68,7 +72,7 @@ const PIECES_READ_MAX: usize = 20_000;
 
 /// True when this identity may do `power` in the team now.
 pub(crate) fn may(state: &teams::State, did: &str, power: &str, now: u64) -> bool {
-    state.membership(did, now).is_some_and(|m| m.app_may.iter().any(|held| held == power))
+    state.membership(did, now).is_some_and(|m| m.kind != teams::Kind::ByLink && m.app_may.iter().any(|held| held == power))
 }
 
 fn sha(parts: &[&[u8]]) -> [u8; 32] {

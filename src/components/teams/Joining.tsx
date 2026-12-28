@@ -173,6 +173,28 @@ export const TeamJoin = component$<{
           </Button>
         </div>
       )}
+      {!link && (state.open_links ?? 0) > 0 && (
+        <div class="flex flex-wrap items-center gap-3" data-testid="team-link-others">
+          <span class="min-w-0 flex-[1_1_240px] text-[15px] text-fg-2">
+            {state.open_links === 1
+              ? "Someone else in the team made a link that people join with now."
+              : `Others in the team made ${state.open_links} links that people join with now.`}
+          </span>
+          <Button
+            kind="danger"
+            disabled={busy.value !== null}
+            data-testid="team-link-end-others"
+            onClick$={() =>
+              act(
+                "end",
+                $(() => invoke("team_link_end", { team })),
+              )
+            }
+          >
+            {state.open_links === 1 ? "End that link" : "End those links"}
+          </Button>
+        </div>
+      )}
       {link && (
         <div class="flex flex-col gap-3">
           <div class="flex flex-wrap items-center gap-3">
@@ -410,7 +432,7 @@ export const JoinTeam = component$<{
                   : team.state === "declined"
                     ? "This team did not let you in. You can ask again."
                     : team.state === "entering"
-                      ? "This finishes by itself when the team's devices are next online."
+                      ? "This usually takes a few minutes once someone in the team is online, and finishes by itself. You can close this page."
                       : "You are in once someone there lets you in."}
               </span>
             )}
