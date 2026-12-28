@@ -20,6 +20,8 @@ import {
   ruleSteps,
   shownAnswer,
   shownKind,
+  restAnswer,
+  restKind,
   takeoverAnswer,
   takeoverKind,
   withStep,
@@ -167,6 +169,12 @@ export const TeamRules = component$<{
         stands && typeof stands === "object" && "named" in stands
           ? stands.named
           : (people[0]?.did ?? "");
+      days.value =
+        stands && typeof stands === "object" && "after_days" in stands
+          ? String(stands.after_days)
+          : "30";
+    } else if (id === "nobody_left") {
+      kind.value = restKind(stands);
       days.value =
         stands && typeof stands === "object" && "after_days" in stands
           ? String(stands.after_days)
@@ -537,6 +545,37 @@ export const TeamRules = component$<{
                     onInput$={(value) => {
                       days.value = value;
                       return look(takeoverAnswer(kind.value, who.value, value));
+                    }}
+                  />
+                )}
+              </>
+            )}
+            {sentence.id === "nobody_left" && (
+              <>
+                <Pick
+                  label="Who can name someone to take over"
+                  value={kind.value}
+                  choices={[
+                    ["nobody", "Nobody"],
+                    ["more_than_half", "More than half of the others"],
+                    ["two_thirds", "Two thirds of the others"],
+                    ["three_quarters", "Three quarters of the others"],
+                    ["all", "All of the others"],
+                  ]}
+                  testid="team-rule-rest"
+                  onPick$={(value) => {
+                    kind.value = value;
+                    return look(restAnswer(value, days.value));
+                  }}
+                />
+                {kind.value !== "nobody" && (
+                  <Field
+                    label="After how many days (7 or more)"
+                    value={days.value}
+                    data-testid="team-rule-rest-days"
+                    onInput$={(value) => {
+                      days.value = value;
+                      return look(restAnswer(kind.value, value));
                     }}
                   />
                 )}

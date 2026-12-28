@@ -448,10 +448,25 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
     say(
         "cannot_act",
         Some(match &rules.if_someone_cannot_act {
-            IfSomeoneCannotAct::TheOthers { days } => format!("If someone who can change this agreement can no longer take part, the others can replace them after {days} days. It is counted as removing them is."),
-            IfSomeoneCannotAct::Named { days, .. } => format!("If someone who can change this agreement can no longer take part, the person this agreement names for it takes over after {days} days."),
+            IfSomeoneCannotAct::TheOthers { days } => format!("If someone can no longer take part, the others can mark them away after {days} days. Someone away stays in the team and is not counted in its decisions until they say they are back. Starting it is counted as removing them is, and never takes more than half of those who can."),
+            IfSomeoneCannotAct::Named { days, .. } => format!("If someone who can change this agreement can no longer take part, the person this agreement names for it takes over after {days} days. The person stays in the team, away, until they say they are back."),
             IfSomeoneCannotAct::NobodyYet => "Nobody takes over yet if the one person who can change this agreement can no longer take part.".into(),
         }),
+    );
+    say(
+        "nobody_left",
+        match (&rules.rest_takes_over, &rules.if_someone_cannot_act) {
+            (Some((needed, days)), _) => {
+                let share = match needed {
+                    Needed::Share(share) => share_words(*share),
+                    _ => "all",
+                };
+                Some(format!("If nobody who runs the team is left, {share} of the others can name someone to take over after {days} days. Only people who were in the team when that person last took part are counted."))
+            }
+            // A row to change it from, where the others mark someone away.
+            (None, IfSomeoneCannotAct::TheOthers { .. }) if page => Some("If nobody who runs the team is left, nobody takes over.".into()),
+            _ => None,
+        },
     );
     let days = |days: u32| if days == 1 { "1 day".to_string() } else { format!("{days} days") };
     const SHOWN: &str = "A change that adds someone, gives a role, widens this agreement, ends the team or signs for it is shown to the team";
@@ -845,6 +860,21 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 _ => return Err("Say who takes over: the others, a person named, or nobody yet.".into()),
             }
         }
+        "nobody_left" => {
+            rules.rest_takes_over = match value {
+                Value::String(nobody) if nobody == "nobody" => None,
+                Value::Object(choice) => {
+                    let needed = match choice.get("the_rest").and_then(Value::as_str) {
+                        Some("all") => Needed::All,
+                        Some(word) => Share::parse(word).map(Needed::Share).ok_or("Say how many of the others: more than half, two thirds, three quarters, or all.")?,
+                        None => return Err("Say how many of the others: more than half, two thirds, three quarters, or all.".into()),
+                    };
+                    let days = choice.get("after_days").and_then(Value::as_u64).filter(|days| (teams::MIN_REST_DAYS..=teams::MAX_WAIT_DAYS).contains(days)).ok_or_else(|| format!("The wait is a whole number of days, {} to {}.", teams::MIN_REST_DAYS, teams::MAX_WAIT_DAYS))?;
+                    Some((needed, days as u32))
+                }
+                _ => return Err("Say nobody, or how many of the others and after how many days.".into()),
+            }
+        }
         "everyone_signs" => rules.a_new_agreement_needs_everyone = value.as_bool().ok_or("Say yes or no.")?,
         "objection" => {
             let within = |key: &str| value.get(key).and_then(Value::as_u64).filter(|days| (1..=teams::MAX_SHOWN_DAYS).contains(days)).map(|days| days as u32).ok_or(format!("Days are a whole number, 1 to {}.", teams::MAX_SHOWN_DAYS));
@@ -1051,6 +1081,13 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
         IfSomeoneCannotAct::Named { who, days } => json!({ "named": who, "after_days": days }),
         IfSomeoneCannotAct::NobodyYet => json!("nobody_yet"),
     });
+    if matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { .. }) {
+        all.insert("nobody_left".into(), match &rules.rest_takes_over {
+            Some((Needed::Share(share), days)) => json!({ "the_rest": share.as_str(), "after_days": days }),
+            Some((_, days)) => json!({ "the_rest": "all", "after_days": days }),
+            None => json!("nobody"),
+        });
+    }
     all.insert(
         "objection".into(),
         match rules.objection {
@@ -1226,7 +1263,7 @@ mod tests {
         for (id, doing) in [("needed.remove_member", "Removing someone"), ("needed.change_agreement", "Changing this agreement")] {
             assert!(says(id).starts_with(doing) && says(id).contains("more than half"), "{}", says(id));
         }
-        assert!(says("cannot_act").contains("the others can replace them after 30 days"));
+        assert!(says("cannot_act").contains("the others can mark them away after 30 days"));
         assert!(says("objection").contains("for 2 days before it is made") && says("objection").contains("shown for 7 days"));
         // It reads as it states, and the page can change it.
         assert!(says_what_it_states(&document).is_some() || document.get("format").is_some());
@@ -1388,13 +1425,14 @@ mod tests {
         let (_, rules) = from_template(cooperative, "Riverside Bakers", &did(1)).unwrap();
         let says = |id: &str| sentences(&rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says).unwrap_or_default();
         assert_eq!(says("run"), "Everyone in the team runs it together.");
-        assert_eq!(says("needed.add_member"), "Any one of the people in the team can invite someone.");
+        // Letting someone in is the team's decision, not one member's: every member holds every power.
+        assert_eq!(says("needed.add_member"), "Inviting someone takes more than half of the people in the team, counted as they are that day.");
         assert_eq!(says("objection"), "A change that adds someone, gives a role, widens this agreement, ends the team or signs for it is shown to the team for 2 days before it is made. If someone in the team objects, it waits until it has been shown for 7 days. It is made at once when every person in the team has signed it.");
         assert_eq!(answers(&rules)["objection"], json!({ "notice_days": 2, "holds_days": 7 }));
         // What a page shows first: five rules, each in a few words.
         let short: Vec<(String, String)> = facts(&rules).into_iter().map(|fact| (fact.label.to_string(), fact.short)).collect();
         let pair = |label: &str, short: &str| (label.to_string(), short.to_string());
-        assert_eq!(short, vec![pair("Who runs it", "Everyone in the team"), pair("Inviting someone", "Any one person"), pair("Removing someone", "Two thirds of the team"), pair("Changing this agreement", "Two thirds of the team"), pair("Before a change", "Shown to the team for 2 days")]);
+        assert_eq!(short, vec![pair("Who runs it", "Everyone in the team"), pair("Inviting someone", "More than half of the team"), pair("Removing someone", "Two thirds of the team"), pair("Changing this agreement", "Two thirds of the team"), pair("Before a change", "Shown to the team for 2 days")]);
         let (_, simple) = from_template(&templates()[0], "Garden Shed", &did(1)).unwrap();
         let short: Vec<String> = facts(&simple).into_iter().map(|fact| fact.short).collect();
         assert_eq!(short[0], "Whoever holds the role organizer");
@@ -1402,7 +1440,7 @@ mod tests {
         assert_eq!(short.last().map(String::as_str), Some("Made as soon as enough have signed"));
         assert_eq!(says("needed.remove_member"), "Removing someone takes two thirds of the people in the team, counted as they are that day.");
         assert_eq!(says("needed.change_agreement"), "Changing this agreement takes two thirds of the people in the team, counted as they are that day.");
-        assert!(says("cannot_act").contains("the others can replace them after 30 days"));
+        assert!(says("cannot_act").contains("the others can mark them away after 30 days"));
         assert_eq!(rules.is_a.as_deref(), Some("a cooperative"));
         // What a page lists: the templates, each with its sentences.
         let out = templates_out(&did(1));

@@ -343,19 +343,19 @@ test("a wait to replace an owner says who began it and what happens when", () =>
   const wait = { start: "s", owner: SAM, takes: DANA, by: DANA, days: 30, began: null as number | null, over_at: null as number | null, i_may_finish: false, i_may_cancel: false };
   const sam = nameOf(SAM, ME, []);
   const dana = nameOf(DANA, ME, []);
-  assert.deepEqual(replacingLines(wait, ME, [], 0, false), [`${dana} began replacing ${sam}, in case they cannot act.`, "The wait of 30 days starts once the network has confirmed when this began."]);
+  assert.deepEqual(replacingLines(wait, ME, [], 0, false), [`${dana} says ${sam} can no longer take part.`, "The wait of 30 days starts once the network has confirmed when this began."]);
   assert.equal(replacingLines(wait, ME, [], 0, false, true)[1], `The wait of 30 days starts once ${sam}'s own Vault has seen this and the network has confirmed when.`);
   assert.equal(replacingLines({ ...wait, owner: ME }, ME, [], 0, false, true)[1], "The wait of 30 days starts once the network has confirmed when this began.");
   const began = Date.UTC(2027, 0, 5);
   const over = began + 30 * 86400000;
   const timed = { ...wait, began, over_at: over };
   const running = replacingLines(timed, ME, [], began + 1000, false)[1];
-  assert.ok(running.startsWith("From ") && running.endsWith(`2027, ${dana} takes over their roles and ${sam} leaves the team, unless ${sam} cancels this first.`), running);
+  assert.ok(running.startsWith("From ") && running.endsWith(`2027, ${dana} takes over their roles and ${sam} is away, not counted until they say they are back, unless ${sam} cancels this first.`), running);
   assert.ok(replacingLines(timed, ME, [], over + 1, false)[1].startsWith("The wait of 30 days is over: "));
   // The owner in question reads it as theirs to cancel; with nobody named, they only leave.
   const mine = replacingLines({ ...timed, owner: ME, takes: null }, ME, [], began + 1000, false);
-  assert.ok(mine[0].endsWith("began replacing you, in case you cannot act."), mine[0]);
-  assert.ok(mine[1].endsWith("2027, you leave the team, unless you cancel this first."), mine[1]);
+  assert.ok(mine[0].endsWith("says you can no longer take part."), mine[0]);
+  assert.ok(mine[1].endsWith("2027, you are away, not counted until you say you are back, unless you cancel this first."), mine[1]);
   // Whoever takes over reads it as theirs.
   assert.ok(replacingLines({ ...timed, takes: ME }, ME, [], began + 1000, false)[1].includes(", you take over their roles and "));
   // Once its end is made, it waits for the network's time.

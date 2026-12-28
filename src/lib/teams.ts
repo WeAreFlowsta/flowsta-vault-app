@@ -164,6 +164,7 @@ const RULE_LABELS: Record<string, string> = {
   "needed.sign": "Signing for the team",
   everyone_signs: "A new version",
   cannot_act: "If someone can no longer take part",
+  nobody_left: "If nobody who runs it is left",
   objection: "Before a change",
   another_look: "Another look",
   "pause.ais": "Pausing an AI",
@@ -297,6 +298,8 @@ export interface Team {
     /** For such a computer: who added it. */
     added_by: string | null;
     roles: string[];
+    /** A person the team marked away: not counted until they say they are back. */
+    away?: boolean;
   }[];
   /** What this person may do in the team, as the library names it. */
   i_may: string[];
@@ -328,6 +331,9 @@ export interface Team {
   /** The owners this person may begin to replace, should they be unable to act. */
   can_replace: string[];
   replace_after_days: number | null;
+  /** Of those, the people for whom the rest of the team name who takes over, and after how many days. */
+  replace_names?: string[];
+  replace_names_after_days?: number | null;
   /** Who the agreement names to take over, where it names someone. */
   replace_takes: string | null;
 }
@@ -366,7 +372,7 @@ const dayText = (at: number) => new Date(at).toLocaleDateString(undefined, { day
 export function replacingLines(wait: Replacing, me: string, known: KnownPerson[], now: number, ending: boolean, onlyTwo = false): string[] {
   const [by, owner] = [nameOf(wait.by, me, known), nameOf(wait.owner, me, known)];
   const mine = wait.owner === me;
-  const first = `${by} began replacing ${mine ? "you" : owner}, in case ${mine ? "you" : "they"} cannot act.`;
+  const first = `${by} says ${mine ? "you" : owner} can no longer take part.`;
   if (ending) return [first, TIME_WAIT];
   if (wait.began === null || wait.over_at === null) {
     // With nobody else in the team to have seen it, the wait counts from when the owner's own Vault has.
@@ -377,7 +383,7 @@ export function replacingLines(wait: Replacing, me: string, known: KnownPerson[]
         : `The wait of ${wait.days} days starts once the network has confirmed when this began.`,
     ];
   }
-  const leaves = mine ? "you leave the team" : `${owner} leaves the team`;
+  const leaves = mine ? "you are away, not counted until you say you are back" : `${owner} is away, not counted until they say they are back`;
   const takes = wait.takes === null ? null : wait.takes === me ? "you take" : `${nameOf(wait.takes, me, known)} takes`;
   const what = takes ? `${takes} over ${mine ? "your" : "their"} roles and ${leaves}` : leaves;
   const unless = mine ? "unless you cancel this" : `unless ${owner} cancels this`;
@@ -1235,6 +1241,7 @@ export type RuleAnswer =
   | { named: string; after_days: number }
   | { until: string }
   | { the_others: true; after_days: number }
+  | { the_rest: string; after_days: number }
   | { notice_days: number; holds_days: number }
   | { notice_days: number; stops: true }
   | { steps: RuleStep[] };
@@ -1369,6 +1376,19 @@ export function takeoverAnswer(
   if (!Number.isInteger(count) || count < 1) return null;
   if (kind === "the_others") return { the_others: true, after_days: count };
   return who ? { named: who, after_days: count } : null;
+}
+
+/** Who of the rest name someone, as the rule's row picks it: "nobody" or a share. */
+export function restKind(answer: RuleAnswer | undefined): string {
+  return answer && typeof answer === "object" && "the_rest" in answer ? String(answer.the_rest) : "nobody";
+}
+
+/** The answer a share of the rest and a number of days make, or nothing while the days are not whole or under a week. */
+export function restAnswer(kind: string, days: string): RuleAnswer | null {
+  if (kind === "nobody") return kind;
+  const count = Number(days);
+  if (!Number.isInteger(count) || count < 7) return null;
+  return { the_rest: kind, after_days: count };
 }
 
 /** A team's link to join, as someone who may let people in sees it. */

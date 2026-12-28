@@ -23,6 +23,7 @@ import { Picture } from "~/components/ui/Picture";
 import { Tabs } from "~/components/ui/Tabs";
 import { NewTeam } from "~/components/teams/NewTeam";
 import { AddApp } from "~/components/teams/AddApp";
+import { Pick } from "~/components/teams/Pick";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { TeamLife } from "~/components/teams/Life";
 import { TeamRules } from "~/components/teams/TeamRules";
@@ -101,6 +102,8 @@ export default component$(() => {
   const inviting = useSignal(false);
   // What is being confirmed: "leave", or "remove:<identity>".
   const confirming = useSignal<string | null>(null);
+  // Who takes over, where the rest of the team name someone.
+  const taker = useSignal("");
   const me = useSignal("");
   const known = useSignal<KnownPerson[]>([]);
   const loading = useSignal(true);
@@ -317,10 +320,11 @@ export default component$(() => {
   const replace = $(
     (
       team: string,
-      what: "start" | "cancel" | "finish",
+      what: "start" | "cancel" | "finish" | "back",
       owner: string | null,
       start: string | null,
       who: string,
+      takes: string | null = null,
     ) =>
       act(`replace:${what}:${owner ?? start ?? ""}`, async () => {
         confirming.value = null;
@@ -329,12 +333,15 @@ export default component$(() => {
           what,
           owner,
           start,
+          takes,
         });
         void invoke("agreements_deliver_now").catch(() => {});
         const waits = {
           title: "Signed",
           line: "It takes effect once the team's history has it.",
         };
+        if (what === "back" && placed)
+          return { title: "You are back", line: "You are counted in the team's decisions again." };
         if (!placed) {
           return what === "finish"
             ? { title: "Finishing", line: TIME_WAIT }
@@ -342,8 +349,8 @@ export default component$(() => {
         }
         return what === "start"
           ? {
-              title: `The wait to replace ${who} has begun`,
-              line: "They are told, and can cancel it by acting.",
+              title: `The wait for ${who} has begun`,
+              line: "They are told, and can cancel it at any time.",
             }
           : what === "cancel"
             ? { title: "Canceled: nothing changes", line: "" }
@@ -820,7 +827,13 @@ export default component$(() => {
                             <Picture id={did} size={44} label="" />
                           </span>
                           <RowTitle>{did === me ? "You" : who}</RowTitle>
-                          <RowNote>{rolesLine(person.roles, team.held_until, Date.now()) || "In the team"}</RowNote>
+                          <RowNote>
+                            {person.away ? (
+                              <span data-testid="team-away">{did === me ? "Away · Not counted in the team's decisions until you are back" : "Away · Not counted in the team's decisions until they are back"}</span>
+                            ) : (
+                              rolesLine(person.roles, team.held_until, Date.now()) || "In the team"
+                            )}
+                          </RowNote>
                           {!asking &&
                             !choosing &&
                             !replacing && (
@@ -871,19 +884,38 @@ export default component$(() => {
                             )}
                         </Row>
                         <div class="flex flex-col gap-3 px-3.5 pl-[73px] empty:hidden max-[640px]:pl-3.5 [&>*:last-child]:mb-3.5">
-                        {replacing && (
-                          <Dialog title={`${who} can no longer take part?`} data-testid="team-replace-confirm">
-                            <span class="text-[15px] text-fg">
-                              {`If ${who} can no longer take part, this starts a wait of ${team.replace_after_days ?? 30} days. ${who} is told, and can cancel it at any time. If the wait ends without that, ${takes ? `${takes === me ? "you take" : `${name(takes)} takes`} over their roles and ` : ""}they leave the team.`}
-                            </span>
-                            <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
-                              Cancel
+                        {did === me && person.away && (
+                          <div>
+                            <Button kind="primary" disabled={busy.value !== null} data-testid="team-back" onClick$={() => replace(teamId, "back", null, null, who)}>
+                              I am back
                             </Button>
-                            <Button q:slot="actions" kind="primary" disabled={busy.value !== null} data-testid="team-replace-start" onClick$={() => replace(teamId, "start", did, null, who)}>
-                              {`Start the ${team.replace_after_days ?? 30} days`}
-                            </Button>
-                          </Dialog>
+                          </div>
                         )}
+                        {replacing &&
+                          (() => {
+                            const names = (team.replace_names ?? []).includes(did);
+                            const days = (names ? team.replace_names_after_days : team.replace_after_days) ?? 30;
+                            const others = team.people.filter((one) => !one.ai && !one.keeper && !one.away && one.did !== did);
+                            return (
+                              <Dialog title={`${who} can no longer take part?`} data-testid="team-replace-confirm">
+                                <span class="text-[15px] text-fg">
+                                  {`This starts a wait of ${days} days. ${who} is told, and can cancel it at any time. If the wait ends without that, ${who} is away: still in the team, and not counted in its decisions until they say they are back.${takes ? ` ${takes === me ? "You take" : `${name(takes)} takes`} over their roles.` : ""}`}
+                                </span>
+                                {names && (
+                                  <>
+                                    <span class="text-[15px] text-fg">Nobody else runs the team, so the team says who takes over.</span>
+                                    <Pick label="Who takes over" value={taker.value} choices={others.map((one) => [one.did, one.did === me ? "You" : name(one.did)])} testid="team-replace-taker" onPick$={(value) => { taker.value = value; }} />
+                                  </>
+                                )}
+                                <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
+                                  Cancel
+                                </Button>
+                                <Button q:slot="actions" kind="primary" disabled={busy.value !== null || (names && !taker.value)} data-testid="team-replace-start" onClick$={() => replace(teamId, "start", did, null, who, names ? taker.value : null)}>
+                                  {`Start the ${days} days`}
+                                </Button>
+                              </Dialog>
+                            );
+                          })()}
                         {choosing && (
                           <Dialog title={did === me ? "What can you do?" : `What can ${who} do?`} data-testid="team-roles">
                             <div class="flex flex-col gap-2.5">

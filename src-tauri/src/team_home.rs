@@ -2402,6 +2402,11 @@ pub(crate) struct TeamOut {
     /// unable to act, and after how many days someone takes over.
     pub can_replace: Vec<String>,
     pub replace_after_days: Option<u32>,
+    /// Of those, the people for whom the rest of the team decide, nobody
+    /// else who runs it being left: they name who takes over, after
+    /// this many days.
+    pub replace_names: Vec<String>,
+    pub replace_names_after_days: Option<u32>,
     /// Who the agreement names to take over, where it names someone.
     pub replace_takes: Option<String>,
 }
@@ -2467,7 +2472,10 @@ pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Optio
     if state.ended {
         return (Vec::new(), None);
     }
-    let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != me && state.may_change(&member.did) && !state.replacing.iter().any(|wait| wait.who == member.did)).map(|member| member.did.clone());
+    // Anyone taking part can be marked away where the others decide; a
+    // person named takes over only from someone who may change the agreement.
+    let named = matches!(state.rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::Named { .. });
+    let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.away.is_none() && member.did != me && (!named || state.may_change(&member.did)) && !state.replacing.iter().any(|wait| wait.who == member.did)).map(|member| member.did.clone());
     match &state.rules.if_someone_cannot_act {
         // Counted as removing them is: `me` may begin it for the people
         // whose removal their signature would count toward.
@@ -2527,6 +2535,8 @@ pub(crate) fn replace_change(what: &str, owner: Option<&str>, start: Option<&str
         ("start", Some(owner), None) => Some(json!({ "act": "replace_start", "who": owner })),
         ("cancel", None, Some(start)) => Some(json!({ "act": "replace_cancel", "start": start })),
         ("finish", None, Some(start)) => Some(json!({ "act": "replace_finish", "start": start })),
+        // Someone the team marked away says they are back.
+        ("back", None, None) => Some(json!({ "act": "back" })),
         _ => None,
     }
 }
@@ -2536,8 +2546,12 @@ pub(crate) fn replace_change(what: &str, owner: Option<&str>, start: Option<&str
 /// change went into the team's home; the end of a wait then stands once
 /// the network's nodes have given it its time.
 #[tauri::command]
-pub(crate) async fn team_replace(team: String, what: String, owner: Option<String>, start: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
-    let change = replace_change(&what, owner.as_deref(), start.as_deref()).ok_or("That is not something to do about an owner who cannot act.")?;
+pub(crate) async fn team_replace(team: String, what: String, owner: Option<String>, start: Option<String>, takes: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    let mut change = replace_change(&what, owner.as_deref(), start.as_deref()).ok_or("That is not something to do about someone who can no longer take part.")?;
+    // Who takes over, where the rest of the team name someone.
+    if let (Some(takes), "start") = (takes, what.as_str()) {
+        change["takes"] = json!(takes);
+    }
     propose(state.inner(), &team, change, None).await.map(|(_, placed)| placed)
 }
 
@@ -2812,11 +2826,13 @@ pub(crate) struct MemberOut {
     /// For such a computer: who added it, and so hands it each home.
     pub added_by: Option<String>,
     pub roles: Vec<String>,
+    /// A person the team marked away: not counted until they say they are back.
+    pub away: bool,
 }
 
 /// The members, what `me` may do, and the roles `me` may invite to.
 pub(crate) fn standing_in(state: &teams::State, me: &str, now: u64) -> (Vec<MemberOut>, Vec<&'static str>, Vec<String>) {
-    let people = state.members.iter().map(|member| MemberOut { did: member.did.clone(), ai: member.kind == teams::Kind::Ai, keeper: member.kind == teams::Kind::Keeper, added_by: None, roles: member.roles.clone() }).collect();
+    let people = state.members.iter().map(|member| MemberOut { did: member.did.clone(), ai: member.kind == teams::Kind::Ai, keeper: member.kind == teams::Kind::Keeper, added_by: None, roles: member.roles.clone(), away: member.away.is_some() }).collect();
     let Some(mine) = state.membership(me, now).filter(|_| state.person(me).is_some()) else { return (people, Vec::new(), Vec::new()) };
     let i_may: Vec<&'static str> = mine.may.iter().map(|may| may.as_str()).collect();
     let can_invite_as = if mine.may.contains(&teams::May::AddMember) { state.rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| state.rules.covered(&[role.as_str()], &mine.roles)).collect() } else { Vec::new() };
@@ -3179,6 +3195,8 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             replacing: record.as_ref().map(|record| replacing_out(&record.state, &known, &me)).unwrap_or_default(),
             can_replace: record.as_ref().map(|record| can_replace(&record.state, &me).0).unwrap_or_default(),
             replace_after_days: record.as_ref().ok().and_then(|record| can_replace(&record.state, &me).1),
+            replace_names: record.as_ref().map(|record| can_replace(&record.state, &me).0.into_iter().filter(|who| record.state.rest_decides(who)).collect()).unwrap_or_default(),
+            replace_names_after_days: record.as_ref().ok().and_then(|record| record.state.rules.rest_takes_over.map(|(_, days)| days)),
             replace_takes: record.as_ref().ok().and_then(|record| match &record.state.rules.if_someone_cannot_act {
                 teams::IfSomeoneCannotAct::Named { who, .. } => Some(who.clone()),
                 teams::IfSomeoneCannotAct::TheOthers { .. } | teams::IfSomeoneCannotAct::NobodyYet => None,
@@ -5498,7 +5516,7 @@ mod tests {
     #[test]
     fn a_program_asks_only_for_what_its_person_may_do_and_the_sentence_says_it() {
         let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
-        let person = |did: &str, roles: &[&str], keeper: bool| MemberOut { did: did.into(), ai: false, keeper, added_by: None, roles: words(roles) };
+        let person = |did: &str, roles: &[&str], keeper: bool| MemberOut { did: did.into(), ai: false, keeper, added_by: None, roles: words(roles), away: false };
         let (roles, invite_as, give) = (words(&["owner", "editor", "member"]), words(&["editor", "member"]), words(&["editor"]));
         let people = vec![person("did:key:zMe", &["owner"], false), person("did:key:zSam", &["member"], false), person("did:key:zBox", &[], true)];
         let team = Standing { me: "did:key:zMe", title: "Acme", roles: &roles, can_invite_as: &invite_as, can_give: &give, people: &people };
@@ -5834,7 +5852,7 @@ mod tests {
         assert_eq!(applied(&after_the_fact), 2);
         let (record, known) = pieces.read_timed(&team, &none).unwrap();
         assert_eq!(record.applied.len(), 2, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
-        assert!(record.state.replacing.is_empty() && record.state.member(&did(3)).is_none());
+        assert!(record.state.replacing.is_empty() && record.state.member(&did(3)).is_some_and(|member| member.away.is_some()));
         assert_eq!(known.get(&start.hash()), Some(&(held0 as u64 + 2 * DAY)), "the wait began with the note");
         assert!(times_wanted(&pieces, &record, &known, &did(1), now).is_empty() && times_wanted(&pieces, &record, &known, &did(2), now).is_empty());
         // A time for the note cannot be got before the note exists: what
@@ -6306,7 +6324,7 @@ mod tests {
 
         // What the reader may do, and the roles they may invite to.
         let (people, i_may, can_invite_as) = standing_in(&state, &did(3), T0 + 5000);
-        assert_eq!(people, [1u8, 2, 3].map(|seed| MemberOut { did: did(seed), ai: false, keeper: false, added_by: None, roles: vec!["member".into()] }));
+        assert_eq!(people, [1u8, 2, 3].map(|seed| MemberOut { did: did(seed), ai: false, keeper: false, added_by: None, roles: vec!["member".into()], away: false }));
         assert!(i_may.contains(&"add_member") && i_may.contains(&"remove_member"), "{i_may:?}");
         assert_eq!(can_invite_as, ["member"]);
         assert_eq!(keeping(&state.rules), KeepingOut { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: None });
