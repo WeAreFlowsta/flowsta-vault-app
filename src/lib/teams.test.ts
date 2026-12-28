@@ -72,6 +72,9 @@ import {
   parseDay,
   dayWords,
   TIME_WAIT,
+  holdersOf,
+  roleAnswer,
+  shortLine,
 } from "./teams";
 
 const ME = "did:flowsta:uhCAkMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEMEME";
@@ -646,4 +649,15 @@ test("a rule's row has a label, and a team known by its sentences shows the firs
   assert.deepEqual(facts.map((fact) => [fact.id, fact.label]), [["run", "Who runs it"], ["objection", "Before a change"]]);
   assert.equal(facts[0].short, "Everyone in the team runs it together.");
   assert.deepEqual(rest.map((one) => one.id), ["title"]);
+});
+
+test("how many hold a role is two numbers, empty for none, sent with the day", () => {
+  assert.deepEqual(holdersOf({ at_least: 2, at_most: null }), ["2", ""]);
+  assert.deepEqual(holdersOf("no_end"), ["", ""]);
+  assert.deepEqual(roleAnswer("", "", ""), { until: null, at_least: null, at_most: null });
+  assert.deepEqual(roleAnswer("2027-06-30", "2", " 5 "), { until: "2027-06-30", at_least: 2, at_most: 5 });
+  for (const [least, most] of [["5", "2"], ["0", ""], ["", "501"], ["two", ""], ["1.5", ""]])
+    assert.equal(roleAnswer("", least, most), null, `${least}/${most}`);
+  assert.equal(shortLine({ role: "owner", more: 1 }), "The role owner needs 1 more person.");
+  assert.equal(shortLine({ role: "director", more: 2 }), "The role director needs 2 more people.");
 });

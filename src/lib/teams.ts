@@ -328,6 +328,8 @@ export interface Team {
   pause_asks: PauseAsk[];
   /** The changes made that wait for the network to confirm their time. */
   timing: Timing[];
+  /** The roles with fewer holders than the agreement says the team needs. */
+  short?: { role: string; more: number }[];
   /** The waits to replace an owner who cannot act that have begun. */
   replacing: Replacing[];
   /** The owners this person may begin to replace, should they be unable to act. */
@@ -1250,6 +1252,7 @@ export type RuleAnswer =
   | number
   | { named: string; after_days: number }
   | { until: string }
+  | { until?: string | null; at_least: number | null; at_most: number | null }
   | { the_others: true; after_days: number }
   | { the_rest: string; after_days: number }
   | { notice_days: number; holds_days: number }
@@ -1335,7 +1338,35 @@ export function rolesLine(roles: string[], heldUntil: { role: string; until: num
 
 /** The last day a role is held, "2027-06-30", from its answer; "" where it has no end date. */
 export function heldUntilDay(answer: RuleAnswer | undefined): string {
-  return answer && typeof answer === "object" && "until" in answer ? answer.until : "";
+  return answer && typeof answer === "object" && "until" in answer ? (answer.until ?? "") : "";
+}
+
+/** How many hold a role, as the two fields show it: empty for no number. */
+export function holdersOf(answer: RuleAnswer | undefined): [string, string] {
+  if (!answer || typeof answer !== "object" || !("at_most" in answer)) return ["", ""];
+  return [answer.at_least === null ? "" : String(answer.at_least), answer.at_most === null ? "" : String(answer.at_most)];
+}
+
+/**
+ * A role's answer as it is sent: the day it is held until and how many
+ * hold it, together. `null` while a number does not read (not a whole
+ * number from 1 to 500, or the least above the most).
+ */
+export function roleAnswer(until: string, least: string, most: string): RuleAnswer | null {
+  const read = (typed: string): number | null | undefined => {
+    const t = typed.trim();
+    if (t === "") return null;
+    return /^[0-9]{1,3}$/.test(t) && Number(t) >= 1 && Number(t) <= 500 ? Number(t) : undefined;
+  };
+  const [at_least, at_most] = [read(least), read(most)];
+  if (at_least === undefined || at_most === undefined) return null;
+  if (at_least !== null && at_most !== null && at_least > at_most) return null;
+  return { until: until || null, at_least, at_most };
+}
+
+/** What a team's page says of a role with fewer holders than the agreement says it needs. */
+export function shortLine(short: { role: string; more: number }): string {
+  return `The role ${short.role} needs ${short.more} more ${short.more === 1 ? "person" : "people"}.`;
 }
 
 /** Which answer "is a change shown to the team first" is: said, holds or stops. */

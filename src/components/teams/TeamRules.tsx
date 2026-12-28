@@ -14,6 +14,8 @@ import { Field } from "~/components/ui/Field";
 import { Pick } from "~/components/teams/Pick";
 import {
   heldUntilDay,
+  holdersOf,
+  roleAnswer,
   MAX_RULE_STEPS,
   ruleGroups,
   ruleLabel,
@@ -117,6 +119,9 @@ export const TeamRules = component$<{
   const days = useSignal("30");
   const holds = useSignal("7");
   const words = useSignal("");
+  // How many hold a role: at least, at most. Empty for no number.
+  const least = useSignal("");
+  const most = useSignal("");
   const until = useSignal("");
   const steps = useSignal<RuleStep[]>([]);
   const preview = useSignal<RuleChange[] | null>(null);
@@ -192,6 +197,7 @@ export const TeamRules = component$<{
       words.value = typeof stands === "string" ? stands : "";
     } else if (id.startsWith("role.")) {
       words.value = heldUntilDay(stands);
+      [least.value, most.value] = holdersOf(rules.value?.answers[`holders.${id.slice(5)}`]);
     }
   });
 
@@ -427,7 +433,7 @@ export const TeamRules = component$<{
                   data-testid="team-rule-until"
                   onPick$={(value) => {
                     words.value = value;
-                    return look(value ? { until: value } : "no_end");
+                    return look(roleAnswer(value, least.value, most.value));
                   }}
                 />
                 {words.value !== "" && (
@@ -436,12 +442,32 @@ export const TeamRules = component$<{
                     data-testid="team-rule-no-end"
                     onClick$={() => {
                       words.value = "";
-                      return look("no_end");
+                      return look(roleAnswer("", least.value, most.value));
                     }}
                   >
                     No end date
                   </Button>
                 )}
+                <div class="flex flex-wrap gap-3">
+                  <Field
+                    label="The team needs at least (empty for no number)"
+                    value={least.value}
+                    data-testid="team-rule-least"
+                    onInput$={(value) => {
+                      least.value = value;
+                      return look(roleAnswer(words.value, value, most.value));
+                    }}
+                  />
+                  <Field
+                    label="It has room for (empty for no limit)"
+                    value={most.value}
+                    data-testid="team-rule-most"
+                    onInput$={(value) => {
+                      most.value = value;
+                      return look(roleAnswer(words.value, least.value, value));
+                    }}
+                  />
+                </div>
               </>
             )}
             {sentence.id === "keeping.keep_days" && (

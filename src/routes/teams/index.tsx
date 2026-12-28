@@ -48,6 +48,7 @@ import {
   laterLine,
   replacingLines,
   TIME_WAIT,
+  shortLine,
   pauseAskTitle,
   pastSentence,
   roleChoices,
@@ -786,6 +787,11 @@ export default component$(() => {
           )}
 
         <div class={at === "team" ? "contents" : "hidden"}>
+          {team.in_team && !team.ended && (team.short ?? []).length > 0 && (
+            <Alert tone="info" title="A role is short of people" data-testid="team-short">
+              {(team.short ?? []).map(shortLine).join(" ")}
+            </Alert>
+          )}
           <Card class="!gap-2 !px-3.5 !pb-3 !pt-[18px]" data-testid="team-members">
             <div class="mx-3.5 flex flex-wrap items-center justify-between gap-4">
               <SectionLabel>{persons === 1 ? "1 person" : `${persons} people`}</SectionLabel>

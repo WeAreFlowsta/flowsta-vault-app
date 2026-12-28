@@ -344,6 +344,27 @@ fn look_words(look: &Look) -> String {
 
 /// What each role may do beside running the team, in words, and how
 /// long it is held for where the agreement says.
+const HOW_MANY: &str = "Say how many hold the role as a number from 1 to 500, the least no more than the most, or leave it empty.";
+
+/// Sets how many hold a role from an answer: both numbers together, an
+/// empty one is no number, and with neither the role says nothing of it.
+fn set_holders(rules: &mut Rules, role: &str, choice: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let number = |key: &str| match choice.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => n.as_u64().filter(|n| (1..=teams::MAX_MEMBERS as u64).contains(n)).map(|n| Some(n as u32)).ok_or(HOW_MANY),
+    };
+    let (at_least, at_most) = (number("at_least")?, number("at_most")?);
+    if matches!((at_least, at_most), (Some(least), Some(most)) if least > most) {
+        return Err(HOW_MANY.into());
+    }
+    rules.holders.retain(|(name, _)| name != role);
+    if at_least.is_some() || at_most.is_some() {
+        rules.holders.push((role.to_string(), teams::Holders { at_least, at_most }));
+        rules.holders.sort_by(|one, other| one.0.cmp(&other.0));
+    }
+    Ok(())
+}
+
 fn role_words(rules: &Rules, role: &str) -> String {
     let may = rules.may(role);
     let mut can: Vec<&str> = Vec::new();
@@ -364,6 +385,14 @@ fn role_words(rules: &Rules, role: &str) -> String {
     if let Some(term) = rules.term(role) {
         says.push(' ');
         says.push_str(&term_words(&term));
+    }
+    if let Some(holders) = rules.holders(role) {
+        if let Some(least) = holders.at_least {
+            says.push_str(&format!(" The team needs at least {least} in it."));
+        }
+        if let Some(most) = holders.at_most {
+            says.push_str(&format!(" It has room for {most}."));
+        }
     }
     says
 }
@@ -958,6 +987,11 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 _ => Some((value["added"].as_str().and_then(Added::parse).ok_or("Say what becomes of what someone removed had added.")?, value["received"].as_str().and_then(Rights::parse).ok_or("Say whether someone removed keeps what they had received.")?)),
             }
         }
+        // How many hold a role, by itself.
+        rule if rule.strip_prefix("holders.").is_some_and(|role| rules.roles.iter().any(|(name, _)| name == role)) => {
+            let choice = value.as_object().filter(|choice| choice.keys().all(|key| ["at_least", "at_most"].contains(&key.as_str()))).ok_or(HOW_MANY)?;
+            set_holders(rules, &rule["holders.".len()..], choice)?;
+        }
         // How long a role is held for: until the end of a day, or with no end.
         rule if rule.strip_prefix("role.").is_some_and(|role| rules.roles.iter().any(|(name, _)| name == role)) => {
             let role = rule["role.".len()..].to_string();
@@ -965,14 +999,30 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
             if rules.term(&role).is_some_and(|term| !plain_term(&term)) {
                 return Err("How long that role is held for cannot be changed from here yet.".into());
             }
-            rules.terms.retain(|(name, _)| *name != role);
-            match value {
-                Value::String(none) if none == "no_end" => {}
-                Value::Object(choice) if choice.len() == 1 => {
-                    let days = choice.get("until").and_then(Value::as_str).and_then(days_to).ok_or(SAY)?;
-                    let until = (days + 1).checked_mul(teams::DAY_MS).filter(|until| (teams::MIN_TERM_MOMENT..=teams::MAX_MOMENT).contains(until)).ok_or(SAY)?;
-                    rules.terms.push((role, Term { length: TermLength::Until(until), lapses: false }));
+            let until_of = |day: &Value| -> Result<u64, String> {
+                let days = day.as_str().and_then(days_to).ok_or(SAY)?;
+                Ok((days + 1).checked_mul(teams::DAY_MS).filter(|until| (teams::MIN_TERM_MOMENT..=teams::MAX_MOMENT).contains(until)).ok_or(SAY)?)
+            };
+            let mut set_term = |rules: &mut Rules, until: Option<u64>| {
+                rules.terms.retain(|(name, _)| *name != role);
+                if let Some(until) = until {
+                    rules.terms.push((role.clone(), Term { length: TermLength::Until(until), lapses: false }));
                     rules.terms.sort_by(|one, other| one.0.cmp(&other.0));
+                }
+            };
+            match value {
+                Value::String(none) if none == "no_end" => set_term(rules, None),
+                Value::Object(choice) if !choice.is_empty() && choice.keys().all(|key| ["until", "at_least", "at_most"].contains(&key.as_str())) => {
+                    // The day it is held until, where the answer says: left out, it stays as it is.
+                    match choice.get("until") {
+                        None => {}
+                        Some(Value::Null) => set_term(rules, None),
+                        Some(day) => set_term(rules, Some(until_of(day)?)),
+                    }
+                    // How many hold it, where the answer says.
+                    if choice.contains_key("at_least") || choice.contains_key("at_most") {
+                        set_holders(rules, &role, choice)?;
+                    }
                 }
                 _ => return Err(SAY.into()),
             }
@@ -1106,6 +1156,9 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
             Some(Term { length: TermLength::Until(until), .. }) if rules.term(role).as_ref().is_some_and(plain_term) => all.insert(format!("role.{role}"), json!({ "until": last_day(until) })),
             Some(_) => None,
         };
+        // How many hold it, for the page to show beside the day: no number is null.
+        let holders = rules.holders(role);
+        all.insert(format!("holders.{role}"), json!({ "at_least": holders.and_then(|holders| holders.at_least), "at_most": holders.and_then(|holders| holders.at_most) }));
     }
     all.insert("join".into(), json!(match (&rules.join, &rules.join_open) {
         (Some(_), Some(_)) => "anyone",
@@ -1728,7 +1781,32 @@ mod tests {
 
         // With no end date a role's sentence says nothing of time, and that is the answer a page starts from.
         assert_eq!(answers(&rules)["role.organizer"], json!("no_end"));
+        assert_eq!(answers(&rules)["holders.organizer"], json!({ "at_least": null, "at_most": null }));
         assert!(!sentences(&rules).iter().any(|sentence| sentence.says.contains("held")));
+
+        // How many hold a role: its sentence says so, the answer comes
+        // back for the page, the day it is held until is left as it is,
+        // and an empty answer takes the numbers away again.
+        {
+            let (seated, changed) = next_version(&current, &hash, false, &me, &[edit("role.organizer", json!({ "at_least": 2, "at_most": 5 }))], "2027-03-01T09:00:00Z").unwrap();
+            assert_eq!((changed.len(), changed[0].id.as_str()), (1, "role.organizer"));
+            assert!(changed[0].now.as_deref().unwrap().ends_with("The team needs at least 2 in it. It has room for 5."), "{:?}", changed[0].now);
+            let read = teams::rules(&seated).unwrap().0;
+            assert_eq!(read.holders("organizer"), Some(teams::Holders { at_least: Some(2), at_most: Some(5) }));
+            assert_eq!((answers(&read)["holders.organizer"].clone(), answers(&read)["role.organizer"].clone()), (json!({ "at_least": 2, "at_most": 5 }), json!("no_end")));
+            let at = flowsta_agreements::check(&seated).unwrap().hash;
+            let again = |value: Value| next_version(&seated, &at, false, &me, &[edit("role.organizer", value)], "2027-04-01T09:00:00Z");
+            let (only_most, _) = again(json!({ "at_least": null, "at_most": 3 })).unwrap();
+            assert_eq!(teams::rules(&only_most).unwrap().0.holders("organizer"), Some(teams::Holders { at_least: None, at_most: Some(3) }));
+            let (none, _) = again(json!({ "at_least": null, "at_most": null })).unwrap();
+            assert!(teams::rules(&none).unwrap().0.holders.is_empty());
+            let (dated, _) = again(json!({ "until": "2027-06-30", "at_least": 2, "at_most": 5 })).unwrap();
+            let dated = teams::rules(&dated).unwrap().0;
+            assert!(dated.term("organizer").is_some() && dated.holders("organizer").is_some());
+            for wrong in [json!({ "at_least": 5, "at_most": 2 }), json!({ "at_most": 0 }), json!({ "at_most": 501 }), json!({ "at_most": "3" }), json!({ "room": 3 }), json!({})] {
+                assert!(again(wrong.clone()).is_err(), "{wrong}");
+            }
+        }
 
         // Held until a day: the role's own sentence says so, and nothing else changes.
         let (document, changed) = next_version(&current, &hash, false, &me, &[edit("role.organizer", json!({ "until": "2027-06-30" }))], "2027-03-01T09:00:00Z").unwrap();

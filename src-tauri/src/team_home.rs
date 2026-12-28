@@ -2482,6 +2482,16 @@ pub(crate) struct TeamOut {
     pub replace_names_after_days: Option<u32>,
     /// Who the agreement names to take over, where it names someone.
     pub replace_takes: Option<String>,
+    /// The roles with fewer holders than the agreement says the team
+    /// needs, each with how many more.
+    pub short: Vec<ShortOut>,
+}
+
+/// A role the team needs more people in.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct ShortOut {
+    pub role: String,
+    pub more: u32,
 }
 
 /// A change that is placed and does nothing yet: the network's nodes have
@@ -3277,6 +3287,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                 teams::IfSomeoneCannotAct::Named { who, .. } => Some(who.clone()),
                 teams::IfSomeoneCannotAct::TheOthers { .. } | teams::IfSomeoneCannotAct::NobodyYet => None,
             }),
+            short: record.as_ref().map(|record| if record.state.ended { Vec::new() } else { record.state.short_roles().into_iter().map(|(role, more)| ShortOut { role, more }).collect() }).unwrap_or_default(),
             keeping: record.as_ref().ok().map(|record| keeping(&record.state.rules)),
             people,
             i_may,
