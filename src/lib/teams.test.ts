@@ -580,6 +580,8 @@ test("a role whose time has ended says so beside the person who holds it, and on
   assert.equal(changeWord("renew_role"), "Renew a role");
   assert.equal(pastWord("end_term"), "A role's time ended");
   assert.equal(changeWord("renew_member"), "Keep someone in the team longer");
+  assert.equal(changeWord("suspend"), "Suspend a member");
+  assert.equal(pastWord("unsuspend"), "Suspension lifted");
   assert.equal(pastWord("end_member"), "Their time in the team ended");
   const now = Date.UTC(2027, 5, 1, 12);
   assert.equal(lastDay("2027-06-30", now), Date.UTC(2027, 6, 1) - 1);

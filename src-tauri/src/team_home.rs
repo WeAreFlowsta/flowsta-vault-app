@@ -1348,6 +1348,8 @@ pub(crate) struct InviteOut {
     pub title: String,
     pub by: String,
     pub roles: Vec<String>,
+    /// The day they would be in the team until, when the invite names one.
+    pub until: Option<u64>,
     pub members: Vec<String>,
     /// "waiting", "accepted" or "declined".
     pub state: &'static str,
@@ -1380,9 +1382,9 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
         .into_iter()
         .map(|(invite, _)| {
             let read = invite.reads(&me, &flowsta_certificates::NoRecords);
-            let roles = match read.as_ref().map(|(proposal, _)| &proposal.act) {
-                Ok(teams::Act::Add { roles, .. }) => roles.clone(),
-                _ => Vec::new(),
+            let (roles, until) = match read.as_ref().map(|(proposal, _)| &proposal.act) {
+                Ok(teams::Act::Add { roles, until, .. }) => (roles.clone(), *until),
+                _ => (Vec::new(), None),
             };
             InviteOut {
                 proposal: invite_hash(&invite).unwrap_or_default(),
@@ -1390,6 +1392,7 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
                 title: read.as_ref().map(|(_, team)| team.rules.title.clone()).unwrap_or_default(),
                 by: read.as_ref().map(|(proposal, _)| proposal.by.clone()).unwrap_or_default(),
                 roles,
+                until,
                 members: read.as_ref().map(|(_, team)| team.members.iter().map(|member| member.did.clone()).collect()).unwrap_or_default(),
                 state: if invite.answer.is_some() { "accepted" } else if invite.declined { "declined" } else { "waiting" },
                 answer_sent_to: invite.sent_to.clone(),
@@ -1579,7 +1582,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     let Ok((mut record, mut known)) = pieces.read_timed(&held.team, &records) else { return Ok(changed) };
     if record.state.person(me).is_none() {
         // Someone who came in through the team's link places one thing: their own leaving.
-        if by_link(&record.state, me) && place_ready(state, me, &current, &pieces, &record, &known).await? {
+        if sits_out(&record.state, me) && place_ready(state, me, &current, &pieces, &record, &known).await? {
             changed = true;
         }
         return Ok(changed);
@@ -1910,7 +1913,7 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
         // person's Vault places it, anyone's a little later. Someone who
         // came in through a link places their own leaving and nothing else.
         let own_leaving = proposal.by == me && matches!(proposal.act, teams::Act::Leave);
-        if by_link(&at_state, me) && !own_leaving {
+        if sits_out(&at_state, me) && !own_leaving {
             continue;
         }
         let mine_to_place = last.is_some_and(|signature| signature.signer == me) || newest.saturating_add(PLACE_BY_ANYONE_AFTER_MS) < now || own_leaving || (matches!(proposal.act, teams::Act::Join { .. }) && joining_is_mine(&at_state, &proposal, me, now));
@@ -1978,8 +1981,8 @@ pub(crate) fn to_show(pieces: &Pieces, record: &teams::Record, cleared: &[String
 pub(crate) async fn say_signal(state: &Arc<AppState>, team: &str, proposal: &str, says: &str, words: Option<String>) -> Result<(), String> {
     let (me, _, current, pieces, record) = open_team(state, team).await?;
     let says = teams::Says::parse(says).ok_or("Say support, concern or objection.")?;
-    if by_link(&record.state, &me) {
-        return Err(BY_LINK_WAITS.into());
+    if sits_out(&record.state, &me) {
+        return Err(sits_out_why(&record.state, &me).into());
     }
     if !pieces.waiting(&record).iter().any(|(waiting, _)| waiting.hash() == proposal) {
         return Err("That change is not waiting in this team: it was made already, or has not arrived here yet.".into());
@@ -2080,7 +2083,7 @@ pub(crate) fn end_to_say(pieces: &Pieces, record: &teams::Record, known: &BTreeM
 /// on without: the history keeps them, and the page says what to do.
 pub(crate) fn member_to_end(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, me: &str, now: u64) -> Option<String> {
     let state = &record.state;
-    if state.ended || state.person(me).is_none() || by_link(state, me) || pieces.holders.is_none() {
+    if state.ended || state.person(me).is_none() || sits_out(state, me) || pieces.holders.is_none() {
         return None;
     }
     let (member, until) = state.members.iter().filter(|member| member.kind == teams::Kind::Person && state.goes_on_without(&member.did)).filter_map(|member| member.until.map(|until| (&member.did, until))).min_by_key(|(_, until)| *until)?;
@@ -2268,6 +2271,18 @@ pub(crate) async fn open_team(state: &Arc<AppState>, team: &str) -> Result<(Stri
 
 const BY_LINK_WAITS: &str = "You joined with the team's link, so you take no part in its changes until the team gives you a role.";
 
+const SUSPENDED_WAITS: &str = "The team suspended you, so you take no part in it until the team lifts that. You can still leave.";
+
+/// Someone who takes no part in the team's changes: they came in through
+/// its link and hold no role the team gave, or the team suspended them.
+fn sits_out(state: &teams::State, me: &str) -> bool {
+    by_link(state, me) || state.is_suspended(me)
+}
+
+fn sits_out_why(state: &teams::State, me: &str) -> &'static str {
+    if state.is_suspended(me) { SUSPENDED_WAITS } else { BY_LINK_WAITS }
+}
+
 /// Someone who came in through the team's link and has been given no role since.
 fn by_link(state: &teams::State, me: &str) -> bool {
     state.member(me).is_some_and(|mine| mine.kind == teams::Kind::ByLink)
@@ -2321,6 +2336,8 @@ fn names(change: &Value) -> Option<(&'static str, &'static str)> {
         "open_link" => ("agreement", "open_link"),
         "ended" => ("agreement", "ended"),
         "renew_member" => ("agreement", "renew_member"),
+        "suspend" => ("agreement", "suspend"),
+        "unsuspend" => ("agreement", "unsuspend"),
         "end_member" => ("agreement", "end_member"),
         "ask_again" => ("agreement", "ask_again"),
         "looked" => ("agreement", "looked"),
@@ -2349,8 +2366,8 @@ pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value:
         return Err("The team has ended.".into());
     }
     // The history takes one change from them: their own leaving.
-    if by_link(&record.state, &me) && !matches!(proposal.act, teams::Act::Leave) {
-        return Err(BY_LINK_WAITS.into());
+    if sits_out(&record.state, &me) && !matches!(proposal.act, teams::Act::Leave) {
+        return Err(sits_out_why(&record.state, &me).into());
     }
     // A pause by someone who may not make it would wait for good.
     if crate::pause_asks::not_theirs_to_pause(&record.state, &proposal.act, &me) {
@@ -2414,8 +2431,8 @@ pub(crate) async fn sign_change(state: &Arc<AppState>, team: &str, proposal: &st
     if signatures.iter().any(|signature| signature.signer == me) {
         return Err("You signed this change already.".into());
     }
-    if by_link(&record.state, &me) && !(found.by == me && matches!(found.act, teams::Act::Leave)) {
-        return Err(BY_LINK_WAITS.into());
+    if sits_out(&record.state, &me) && !(found.by == me && matches!(found.act, teams::Act::Leave)) {
+        return Err(sits_out_why(&record.state, &me).into());
     }
     if made_under_another(&found.act, &record.state) {
         return Err("The team's agreement changed since this was proposed. It has to be proposed again.".into());
@@ -2812,7 +2829,7 @@ pub(crate) fn history_out(record: &teams::Record, founding: Option<&Value>) -> V
             let proposal = &applied.entry.proposal;
             let (about, roles, tool) = match &proposal.act {
                 teams::Act::Add { member, roles, .. } => (Some(member.clone()), roles.clone(), None),
-                teams::Act::Remove { member } | teams::Act::RenewMember { member, .. } | teams::Act::EndMember { member, .. } => (Some(member.clone()), Vec::new(), None),
+                teams::Act::Remove { member } | teams::Act::RenewMember { member, .. } | teams::Act::EndMember { member, .. } | teams::Act::Suspend { member, .. } | teams::Act::Unsuspend { member, .. } => (Some(member.clone()), Vec::new(), None),
                 teams::Act::GiveRole { member, role, .. } | teams::Act::TakeRole { member, role } | teams::Act::RenewRole { member, role, .. } | teams::Act::EndTerm { member, role, .. } => (Some(member.clone()), vec![role.clone()], None),
                 teams::Act::PauseAi { ai } | teams::Act::ResumeAi { ai, .. } | teams::Act::RenewAi { ai, .. } => (Some(ai.clone()), Vec::new(), None),
                 teams::Act::PauseTool { tool } | teams::Act::ResumeTool { tool, .. } => (None, Vec::new(), Some(tool.clone())),
@@ -2949,11 +2966,13 @@ pub(crate) struct MemberOut {
     /// Their day has come and the team could not go on without them, so
     /// they stay until someone else holds their role or they are kept longer.
     pub kept: bool,
+    /// A person the team suspended: in the team, taking no part until the team lifts it.
+    pub suspended: bool,
 }
 
 /// The members, what `me` may do, and the roles `me` may invite to.
 pub(crate) fn standing_in(state: &teams::State, me: &str, now: u64) -> (Vec<MemberOut>, Vec<&'static str>, Vec<String>) {
-    let people = state.members.iter().map(|member| MemberOut { did: member.did.clone(), ai: member.kind == teams::Kind::Ai, keeper: member.kind == teams::Kind::Keeper, added_by: None, roles: member.roles.clone(), away: member.away.is_some(), by_link: member.kind == teams::Kind::ByLink, until: member.until.filter(|_| member.kind == teams::Kind::Person), kept: member.kind == teams::Kind::Person && member.until.is_some_and(|until| until < now) && !state.goes_on_without(&member.did) }).collect();
+    let people = state.members.iter().map(|member| MemberOut { did: member.did.clone(), ai: member.kind == teams::Kind::Ai, keeper: member.kind == teams::Kind::Keeper, added_by: None, roles: member.roles.clone(), away: member.away.is_some(), by_link: member.kind == teams::Kind::ByLink, until: member.until.filter(|_| member.kind == teams::Kind::Person), kept: member.kind == teams::Kind::Person && member.until.is_some_and(|until| until < now) && !state.goes_on_without(&member.did), suspended: state.is_suspended(&member.did) }).collect();
     let Some(mine) = state.membership(me, now).filter(|_| state.person(me).is_some()) else { return (people, Vec::new(), Vec::new()) };
     let i_may: Vec<&'static str> = mine.may.iter().map(|may| may.as_str()).collect();
     let can_invite_as = if mine.may.contains(&teams::May::AddMember) { state.rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| state.rules.covered(&[role.as_str()], &mine.roles)).collect() } else { Vec::new() };
@@ -3054,7 +3073,7 @@ pub(crate) fn shown_out(state: &teams::State, known: &BTreeMap<String, u64>, pro
 /// the team is under.
 pub(crate) fn made_under_another(act: &teams::Act, state: &teams::State) -> bool {
     match act {
-        teams::Act::Add { agreement, .. } | teams::Act::GiveRole { agreement, .. } | teams::Act::Happened { agreement, .. } | teams::Act::RenewAi { agreement, .. } | teams::Act::ReplaceStart { agreement, .. } | teams::Act::RenewRole { agreement, .. } | teams::Act::EndTerm { agreement, .. } | teams::Act::RenewMember { agreement, .. } | teams::Act::EndMember { agreement, .. } => *agreement != state.rules.hash,
+        teams::Act::Add { agreement, .. } | teams::Act::GiveRole { agreement, .. } | teams::Act::Happened { agreement, .. } | teams::Act::RenewAi { agreement, .. } | teams::Act::ReplaceStart { agreement, .. } | teams::Act::RenewRole { agreement, .. } | teams::Act::EndTerm { agreement, .. } | teams::Act::RenewMember { agreement, .. } | teams::Act::EndMember { agreement, .. } | teams::Act::Suspend { agreement, .. } | teams::Act::Unsuspend { agreement, .. } => *agreement != state.rules.hash,
         // A resume written before something later in the team: it lifts nothing now.
         teams::Act::ResumeAi { since, .. } | teams::Act::ResumeTool { since, .. } => *since != state.asks_from,
         _ => false,
@@ -3362,7 +3381,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                             teams::Act::ChangeAgreement { document } => current_agreement(pieces, record).map(|current| shown_change(&current, Some(&record.state), document)),
                             _ => None,
                         }, stale: made_under_another(&proposal.act, &record.state), shown: shown_out(&record.state, &known, &proposal, &signatures_to_place(&record.state.team, &proposal, signatures.clone(), crate::agreements::now_ms()).into_iter().map(|signature| signature.signer).collect::<Vec<_>>()), about: match &proposal.act {
-                            teams::Act::Add { member, .. } | teams::Act::Remove { member } | teams::Act::GiveRole { member, .. } | teams::Act::TakeRole { member, .. } | teams::Act::RenewRole { member, .. } | teams::Act::EndTerm { member, .. } | teams::Act::RenewMember { member, .. } | teams::Act::EndMember { member, .. } => Some(member.clone()),
+                            teams::Act::Add { member, .. } | teams::Act::Remove { member } | teams::Act::GiveRole { member, .. } | teams::Act::TakeRole { member, .. } | teams::Act::RenewRole { member, .. } | teams::Act::EndTerm { member, .. } | teams::Act::RenewMember { member, .. } | teams::Act::EndMember { member, .. } | teams::Act::Suspend { member, .. } | teams::Act::Unsuspend { member, .. } => Some(member.clone()),
                             _ => None,
                         }, role: match &proposal.act {
                             teams::Act::Add { roles, .. } => Some(roles.join(", ")).filter(|roles| !roles.is_empty()),
@@ -5435,6 +5454,8 @@ pub(crate) fn member_change(what: &str, member: Option<&str>, role: Option<&str>
     match (what, member, role) {
         ("leave", None, None) => Some(json!({ "act": "leave" })),
         ("remove", Some(member), None) => Some(json!({ "act": "remove", "member": member })),
+        ("suspend", Some(member), None) => Some(json!({ "act": "suspend", "member": member })),
+        ("unsuspend", Some(member), None) => Some(json!({ "act": "unsuspend", "member": member })),
         ("give_role", Some(member), Some(role)) => Some(json!({ "act": "give_role", "member": member, "role": role })),
         ("take_role", Some(member), Some(role)) => Some(json!({ "act": "take_role", "member": member, "role": role })),
         _ => None,
@@ -5668,7 +5689,7 @@ mod tests {
     #[test]
     fn a_program_asks_only_for_what_its_person_may_do_and_the_sentence_says_it() {
         let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
-        let person = |did: &str, roles: &[&str], keeper: bool| MemberOut { did: did.into(), ai: false, keeper, added_by: None, roles: words(roles), away: false, by_link: false, until: None, kept: false };
+        let person = |did: &str, roles: &[&str], keeper: bool| MemberOut { did: did.into(), ai: false, keeper, added_by: None, roles: words(roles), away: false, by_link: false, until: None, kept: false, suspended: false };
         let (roles, invite_as, give) = (words(&["owner", "editor", "member"]), words(&["editor", "member"]), words(&["editor"]));
         let people = vec![person("did:key:zMe", &["owner"], false), person("did:key:zSam", &["member"], false), person("did:key:zBox", &[], true)];
         let team = Standing { me: "did:key:zMe", title: "Acme", roles: &roles, can_invite_as: &invite_as, can_give: &give, people: &people };
@@ -5883,6 +5904,31 @@ mod tests {
         assert!(!made_under_another(&end.proposal.act, &record.state));
         assert_eq!(names(&json!({ "act": "end_member", "member": did(3) })), Some(("agreement", "end_member")));
         assert_eq!(names(&json!({ "act": "renew_member", "member": did(3) })), Some(("agreement", "renew_member")));
+    }
+
+    #[test]
+    fn someone_the_team_suspended_shows_as_suspended_and_sits_out() {
+        let none = flowsta_certificates::NoRecords;
+        let mut pieces = group_with(&[1, 2, 3], &[], &|_| ());
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let state = pieces.read(&team, &none).unwrap().state;
+        assert_eq!(member_change("suspend", Some(&did(3)), None), Some(json!({ "act": "suspend", "member": did(3) })));
+        assert_eq!(member_change("unsuspend", Some(&did(3)), None), Some(json!({ "act": "unsuspend", "member": did(3) })));
+        assert_eq!(names(&json!({ "act": "suspend", "member": did(3) })), Some(("agreement", "suspend")));
+        assert_eq!(names(&json!({ "act": "unsuspend", "member": did(3) })), Some(("agreement", "unsuspend")));
+        assert!(!sits_out(&state, &did(3)));
+        change(&mut pieces, teams::Act::Suspend { member: did(3), agreement: state.rules.hash.clone() }, 1, &[1, 2], 1);
+        let record = pieces.read(&team, &none).unwrap();
+        assert!(record.state.is_suspended(&did(3)), "{:?}", record.set_aside.iter().map(|aside| aside.why.clone()).collect::<Vec<_>>());
+        let (people, i_may, can_invite_as) = standing_in(&record.state, &did(3), T0 + DAY);
+        assert!(people.iter().find(|person| person.did == did(3)).unwrap().suspended && !people[0].suspended);
+        assert!(i_may.iter().all(|may| *may == "read") && can_invite_as.is_empty());
+        assert!(sits_out(&record.state, &did(3)) && !sits_out(&record.state, &did(1)));
+        assert_eq!(sits_out_why(&record.state, &did(3)), SUSPENDED_WAITS);
+        // Lifted by the team, they take part again.
+        change(&mut pieces, teams::Act::Unsuspend { member: did(3), agreement: state.rules.hash.clone() }, 2, &[1, 2], 2);
+        let lifted = pieces.read(&team, &none).unwrap().state;
+        assert!(!lifted.is_suspended(&did(3)) && !sits_out(&lifted, &did(3)));
     }
 
     fn nodes(need: usize) -> crate::node_time::Holders {
@@ -6542,7 +6588,7 @@ mod tests {
 
         // What the reader may do, and the roles they may invite to.
         let (people, i_may, can_invite_as) = standing_in(&state, &did(3), T0 + 5000);
-        assert_eq!(people, [1u8, 2, 3].map(|seed| MemberOut { did: did(seed), ai: false, keeper: false, added_by: None, roles: vec!["member".into()], away: false, by_link: false, until: None, kept: false }));
+        assert_eq!(people, [1u8, 2, 3].map(|seed| MemberOut { did: did(seed), ai: false, keeper: false, added_by: None, roles: vec!["member".into()], away: false, by_link: false, until: None, kept: false, suspended: false }));
         assert!(i_may.contains(&"add_member") && i_may.contains(&"remove_member"), "{i_may:?}");
         assert_eq!(can_invite_as, ["member"]);
         assert_eq!(keeping(&state.rules), KeepingOut { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: None });

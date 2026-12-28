@@ -10,7 +10,7 @@ import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { Picture } from "~/components/ui/Picture";
 import { fullDid, type KnownPerson } from "~/lib/agreements";
-import { endingSentences, inviteLater, joiningLine, joinsWhen, leavingSentences, listed, nameOf, whoText, type TeamInvite } from "~/lib/teams";
+import { dayWords, endingSentences, inviteLater, joiningLine, joinsWhen, leavingSentences, listed, nameOf, whoText, type TeamInvite } from "~/lib/teams";
 
 export const Invited = component$<{
   invite: TeamInvite;
@@ -97,6 +97,11 @@ export const Invited = component$<{
                 <span class="text-[15.5px] text-fg-2">
                   You would join as <b class="font-semibold text-fg">{listed(invite.roles)}</b>.
                 </span>
+                {invite.until != null && (
+                  <span class="text-[15.5px] text-fg-2" data-testid="team-invite-until">
+                    {`You would be in the team until ${dayWords(invite.until)}. The team can keep you longer.`}
+                  </span>
+                )}
                 {joinsWhen(invite) && (
                   <span class="text-[15.5px] text-fg-2" data-testid="team-invite-shown">
                     {joinsWhen(invite)}

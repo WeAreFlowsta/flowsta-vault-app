@@ -404,7 +404,7 @@ export default component$(() => {
   const change = $(
     (
       team: string,
-      what: "leave" | "remove" | "give_role" | "take_role",
+      what: "leave" | "remove" | "give_role" | "take_role" | "suspend" | "unsuspend",
       member: string | null,
       who: string,
       role: string | null = null,
@@ -440,6 +440,12 @@ export default component$(() => {
                 title: "Signed",
                 line: "You leave once the team's history has it.",
               };
+        }
+        if (what === "suspend" || what === "unsuspend") {
+          if (!placed) return { title: "Signed", line: "It takes effect once the others who must sign have signed." };
+          return what === "suspend"
+            ? { title: `${who} is suspended`, line: "They take no part in the team until the team lifts it." }
+            : { title: `The suspension of ${who} is lifted`, line: "They are counted in the team's decisions again." };
         }
         return placed
           ? {
@@ -842,6 +848,7 @@ export default component$(() => {
                   const choosing = confirming.value === `roles:${did}`;
                   const replacing = confirming.value === `replace:${did}`;
                   const keeping = confirming.value === `keep:${did}`;
+                  const suspending = confirming.value === `suspend:${did}`;
                   const takes = team.replace_takes;
                   const username = known.value.find((one) => one.did === did)?.username ?? null;
                   return (
@@ -853,7 +860,9 @@ export default component$(() => {
                           </span>
                           <RowTitle>{did === me ? "You" : who}</RowTitle>
                           <RowNote>
-                            {person.away ? (
+                            {person.suspended ? (
+                              <span data-testid="team-suspended">{did === me ? "Suspended · You take no part until the team lifts it" : "Suspended · Takes no part until the team lifts it"}</span>
+                            ) : person.away ? (
                               <span data-testid="team-away">{did === me ? "Away · Not counted in the team's decisions until you are back" : "Away · Not counted in the team's decisions until they are back"}</span>
                             ) : person.by_link ? (
                               <span data-testid="team-by-link">Joined with the link · Not counted in the team's decisions</span>
@@ -864,6 +873,7 @@ export default component$(() => {
                           {!asking &&
                             !choosing &&
                             !keeping &&
+                            !suspending &&
                             !replacing && (
                               <span q:slot="end">
                                 <MoreMenu dots data-testid="team-member-more">
@@ -896,6 +906,11 @@ export default component$(() => {
                                       They can no longer take part
                                     </MenuItem>
                                   )}
+                                  {did !== me && !person.by_link && team.i_may.includes("remove_member") && (
+                                    <MenuItem disabled={busy.value !== null} data-testid={person.suspended ? "team-unsuspend-open" : "team-suspend-open"} onClick$={() => (confirming.value = `suspend:${did}`)}>
+                                      {person.suspended ? "Lift the suspension" : "Suspend"}
+                                    </MenuItem>
+                                  )}
                                   {did !== me && team.i_may.includes("remove_member") && (
                                     <>
                                       <MenuRule />
@@ -917,12 +932,27 @@ export default component$(() => {
                             )}
                         </Row>
                         <div class="flex flex-col gap-3 px-3.5 pl-[73px] empty:hidden max-[640px]:pl-3.5 [&>*:last-child]:mb-3.5">
-                        {did === me && person.away && (
+                        {did === me && person.away && !person.suspended && (
                           <div>
                             <Button kind="primary" disabled={busy.value !== null} data-testid="team-back" onClick$={() => replace(teamId, "back", null, null, who)}>
                               I am back
                             </Button>
                           </div>
+                        )}
+                        {suspending && (
+                          <Dialog title={person.suspended ? `Lift the suspension of ${who}?` : `Suspend ${who}?`} data-testid="team-suspend-confirm">
+                            <span class="text-[15px] text-fg">
+                              {person.suspended
+                                ? "They are counted in the team's decisions again, and can do what their role allows."
+                                : "They stay in the team and can still read it and leave. They take no part in its decisions, and neither they nor their AI use anything of the team's, until the team lifts it. This takes what removing them would take."}
+                            </span>
+                            <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
+                              Cancel
+                            </Button>
+                            <Button q:slot="actions" kind="primary" disabled={busy.value !== null} data-testid="team-suspend" onClick$={() => change(teamId, person.suspended ? "unsuspend" : "suspend", did, who)}>
+                              {person.suspended ? "Lift it" : "Suspend"}
+                            </Button>
+                          </Dialog>
                         )}
                         {keeping && (
                           <Dialog title={`Keep ${who} in the team longer?`} data-testid="team-keep">

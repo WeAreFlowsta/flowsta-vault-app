@@ -306,6 +306,8 @@ export interface Team {
     until?: number | null;
     /** Their day has come and the team cannot go on without them yet. */
     kept?: boolean;
+    /** A person the team suspended: in the team, taking no part until the team lifts it. */
+    suspended?: boolean;
   }[];
   /** What this person may do in the team, as the library names it. */
   i_may: string[];
@@ -483,6 +485,8 @@ export interface TeamInvite {
   title: string;
   by: string;
   roles: string[];
+  /** The end of the last day they would be in the team, when the invite names one. */
+  until?: number | null;
   members: string[];
   state: "waiting" | "accepted" | "declined";
   problem: string | null;
@@ -671,6 +675,8 @@ export function changeWord(act: string): string {
     renew_role: "Renew a role",
     end_term: "End a role whose time is up",
     renew_member: "Keep someone in the team longer",
+    suspend: "Suspend a member",
+    unsuspend: "Lift a suspension",
     end_member: "End someone's time in the team",
     change_agreement: "Change the team's agreement",
     end_team: "End the team",
@@ -712,6 +718,8 @@ export function pastWord(act: string): string {
     renew_role: "Role renewed",
     end_term: "A role's time ended",
     renew_member: "Kept in the team longer",
+    suspend: "Suspended",
+    unsuspend: "Suspension lifted",
     end_member: "Their time in the team ended",
     change_agreement: "The team's agreement changed",
     end_team: "The team ended",

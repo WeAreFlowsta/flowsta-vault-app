@@ -62,7 +62,7 @@ pub(crate) fn holders(state: &teams::State, name: &str, now: u64) -> Vec<String>
 /// they hold, whether or not its tool is paused at the moment: a pause
 /// stops a secret being used, and does not unwrite who set it.
 pub(crate) fn holds(state: &teams::State, did: &str, power: &str) -> bool {
-    !state.ended && state.members.iter().any(|member| member.did == did && member.kind != teams::Kind::ByLink && member.roles.iter().any(|role| state.rules.app_may(role).iter().any(|held| held == power)))
+    !state.ended && state.members.iter().any(|member| member.did == did && member.kind != teams::Kind::ByLink && !state.is_suspended(did) && member.roles.iter().any(|role| state.rules.app_may(role).iter().any(|held| held == power)))
 }
 
 /// A writing dated further ahead than this is not read yet.
