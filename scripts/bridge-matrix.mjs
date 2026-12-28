@@ -44,8 +44,8 @@
  *       both Vaults read the later rules in force (MATRIX_PHASE=stage scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=keeper    # 2.0: a computer that keeps copies for a team: it joins the
  *       team's home from its seed alone and can open nothing (MATRIX_PHASE=keeper scripts/matrix-devices.sh).
- *   node scripts/bridge-matrix.mjs --phase=members   # 2.0: an owner suspends a member and lifts it, the team sets
- *       notice before a removal, and a removal then waits with its reason (MATRIX_PHASE=members scripts/matrix-devices.sh).
+ *   node scripts/bridge-matrix.mjs --phase=members   # 2.0: a suspension the team's rules refuse says why at once,
+ *       the team sets notice before a removal, and a removal then waits with its reason (MATRIX_PHASE=members scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=pause     # 2.0: a member who cannot pause a tool asks the owner, who sees
  *       the ask and pauses (MATRIX_PHASE=pause scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=username  # 2.0: a throwaway staging identity takes a username and a
@@ -7452,53 +7452,23 @@ async function runMembersLeg() {
   );
   if (!homeA.ok || !homeB.ok) return;
 
-  // Suspending: made at once, read on both sides, and lifted again.
+  // B is the person the agreement names to take over, so B cannot be
+  // suspended: A is told why at once, and nothing is left waiting.
+  // (Two Vaults cannot show a suspension that holds: of two people one
+  // is always named to take over or one of a pair.)
   const suspended = await ag(a, {
     do: "team-change",
     team,
     change: { act: "suspend", member: B.did },
   });
-  const seenA = await until(async () => {
-    const p = await personOn(a, B.did);
-    return p?.suspended ? p : null;
-  }, 120);
+  const afterRefusal = await teamOn(a);
   record(
-    "A suspends B: made at once, and A's team page says B is suspended",
-    suspended.ok && suspended.data?.placed === true && seenA.ok,
-    `${suspended.why} ${short(suspended.data)} ${seenA.secs} s`,
-  );
-  const seenB = await until(async () => {
-    const p = await personOn(b, B.did);
-    return p?.suspended ? p : null;
-  }, 600);
-  record(
-    "B's own Vault reads that B is suspended",
-    seenB.ok,
-    `${seenB.secs} s ${short(seenB.got)}`,
-  );
-  const whileOut = await ag(b, {
-    do: "team-change",
-    team,
-    change: { act: "back" },
-  });
-  record(
-    "suspended, B cannot say they are back",
-    !whileOut.ok,
-    `${whileOut.why} ${short(whileOut.data)}`,
-  );
-  const lifted = await ag(a, {
-    do: "team-change",
-    team,
-    change: { act: "unsuspend", member: B.did },
-  });
-  const backB = await until(async () => {
-    const p = await personOn(b, B.did);
-    return p && !p.suspended ? p : null;
-  }, 600);
-  record(
-    "A lifts it: B's Vault reads B as taking part again",
-    lifted.ok && lifted.data?.placed === true && backB.ok,
-    `${lifted.why} ${short(lifted.data)} ${backB.secs} s`,
+    "A cannot suspend B, who is named to take over: A is told why, and no change is left waiting",
+    !suspended.ok &&
+      /names them to take over/.test(suspended.why || "") &&
+      !(afterRefusal?.changes || []).some((c) => c.act === "suspend") &&
+      !((afterRefusal?.people || []).find((p) => p.did === B.did)?.suspended),
+    `${suspended.why} ${short(suspended.data)} ${short(afterRefusal?.changes)}`,
   );
 
   // Notice before a removal: the team sets it, then a removal waits with its reason.

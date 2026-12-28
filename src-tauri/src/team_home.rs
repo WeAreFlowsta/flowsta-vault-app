@@ -2389,6 +2389,20 @@ pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value:
         }
     }
     let hash = proposal.hash();
+    // A change this one signature is enough for, and that the team's
+    // rules refuse all the same, would wait for good: say why now,
+    // before anything is written.
+    let alone = [me.clone()];
+    if !needs_time(&record.state, &proposal, &alone) && record.state.showing(&proposal.act, &hash, &alone) == teams::Showing::Free && has_its_number(&record.state, &proposal, &alone) {
+        let now = crate::agreements::now_ms().max(proposal.at);
+        let signature = sign_as(state, &me, &teams::sign_text(team, &hash, &me, now), now)?;
+        let number = record.state.number + 1;
+        let placed = sign_as(state, &me, &teams::place_text(team, &hash, &record.state.head, number, &me, now), now)?;
+        let entry = teams::Entry { proposal: proposal.clone(), signatures: vec![signature], previous: record.state.head.clone(), number, placed };
+        if let Err(why) = teams::apply(&record.state, &entry, &flowsta_certificates::NoRecords, &|_| None) {
+            return Err(why);
+        }
+    }
     if !pieces.proposals.iter().any(|have| have.hash() == hash) {
         write(state, &current, &Piece::Proposal(proposal)).await?;
     }
