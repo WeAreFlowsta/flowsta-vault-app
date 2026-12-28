@@ -42,6 +42,9 @@ pub(crate) struct Sent {
     /// The role in the team, or the one role in the agreement.
     #[serde(default)]
     pub roles: Vec<String>,
+    /// A team's invite: the day they are in the team until, when it has one.
+    #[serde(default)]
+    pub until: Option<u64>,
     pub name: String,
     #[serde(default)]
     pub note: String,
@@ -339,7 +342,7 @@ async fn send_email(state: &Arc<AppState>, me: &str, kind: &str, title: &str, em
 }
 
 /// Invites someone to a team by their email address. Gives the code.
-pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &str, roles: Vec<String>, note: Option<String>, without_waiting: bool) -> Result<String, String> {
+pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &str, roles: Vec<String>, until: Option<u64>, note: Option<String>, without_waiting: bool) -> Result<String, String> {
     let email = address_reads(email)?;
     let (me, title) = crate::team_home::title_for(state, team).await?;
     crate::agreements::my_username(state).ok_or("Inviting by email needs a username, so the email can say who you are. Choose one in your Vault first.")?;
@@ -362,7 +365,11 @@ pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &st
     // invite the moment the link is opened.
     let now = crate::agreements::now_ms();
     let agreement = crate::team_home::agreement_of(state, team).await?;
-    let prepared = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": { "act": "add", "member": "", "kind": "person", "roles": roles, "agreement": agreement }, "by": me, "at": now, "open_until": now + OPEN_FOR_MS });
+    let mut prepared = json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": { "act": "add", "member": "", "kind": "person", "roles": roles, "agreement": agreement }, "by": me, "at": now, "open_until": now + OPEN_FOR_MS });
+    // In the team until a day, when the invite says so.
+    if let Some(until) = until {
+        prepared["change"]["until"] = json!(until);
+    }
     let grant = team_change(&prepared, &me).as_ref().and_then(teams::invite_scope).and_then(|scope| grant_for(state, &me, &k, &scope)).and_then(|certificate| serde_json::to_value(certificate).ok());
     let prepared = grant.is_some().then_some(prepared);
     let s = seed_of_text(&key).map(|seed| B64URL.encode(seed));
@@ -375,7 +382,7 @@ pub(crate) async fn invite_to_team(state: &Arc<AppState>, team: &str, email: &st
         _ => return Err(CANNOT_CARRY.into()),
     };
     let (code, at) = send_email(state, &me, "team", &title, &email, &note, &k, ready.as_ref().map(|(s, carried)| (*s, carried.as_str()))).await?;
-    keep_sent(state, &Sent { code: code.clone(), email, kind: "team".into(), team: Some(team.to_string()), agreement: None, roles, name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key), prepared, grant, ready: without_waiting }).await?;
+    keep_sent(state, &Sent { code: code.clone(), email, kind: "team".into(), team: Some(team.to_string()), agreement: None, roles, until, name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key), prepared, grant, ready: without_waiting }).await?;
     Ok(code)
 }
 
@@ -485,7 +492,7 @@ pub(crate) async fn invite_to_agreement(state: &Arc<AppState>, key: &str, role: 
     let note = note.map(|note| note.trim().to_string()).unwrap_or_default();
     let (key, k) = new_invite_key();
     let (code, at) = send_email(state, &me, "agreement", &title, &email, &note, &k, None).await?;
-    keep_sent(state, &Sent { code: code.clone(), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role.to_string()], name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key), prepared: None, grant: None, ready: false }).await?;
+    keep_sent(state, &Sent { code: code.clone(), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role.to_string()], until: None, name: title, note, at, state: "sent".into(), answered_by: None, proposal: None, problem: None, key: Some(key), prepared: None, grant: None, ready: false }).await?;
     Ok(code)
 }
 
@@ -527,7 +534,7 @@ pub(crate) async fn note_for_agreement(state: &Arc<AppState>, key: &str, email: 
     let mut raw = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
     let title = draft.document.get("title").and_then(Value::as_str).unwrap_or("An agreement").to_string();
-    keep_sent(state, &Sent { code: B64URL.encode(raw), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role], name: title, note: String::new(), at: crate::agreements::now_ms(), state: "to_send".into(), answered_by: None, proposal: None, problem: None, key: None, prepared: None, grant: None, ready: false }).await
+    keep_sent(state, &Sent { code: B64URL.encode(raw), email, kind: "agreement".into(), team: None, agreement: Some(key.to_string()), roles: vec![role], until: None, name: title, note: String::new(), at: crate::agreements::now_ms(), state: "to_send".into(), answered_by: None, proposal: None, problem: None, key: None, prepared: None, grant: None, ready: false }).await
 }
 
 /// Emails every address noted on a draft. Gives how many were sent. From
@@ -889,7 +896,7 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
         let fixed = sent.prepared.as_ref().and_then(|prepared| team_change(prepared, &who)).filter(|fixed| matches!(&fixed.act, teams::Act::Add { agreement, .. } if Some(agreement) == under.as_ref()));
         let proposed = match fixed {
             Some(fixed) => crate::team_home::propose_as_written(state, &team, &fixed.to_value()).await,
-            None => crate::team_home::propose(state, &team, json!({ "act": "add", "member": who, "kind": "person", "roles": sent.roles }), None).await,
+            None => crate::team_home::propose(state, &team, crate::team_home::invite_change(&who, &sent.roles, sent.until), None).await,
         };
         match proposed {
             Ok((proposal, _)) => sent.proposal = Some(proposal),

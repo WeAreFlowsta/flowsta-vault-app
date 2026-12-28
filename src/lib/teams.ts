@@ -302,6 +302,10 @@ export interface Team {
     away?: boolean;
     /** A person who joined by themselves with the team's link and holds no role the team gave: counted in nothing. */
     by_link?: boolean;
+    /** A person who is in the team until a day: the end of that day, in milliseconds. */
+    until?: number | null;
+    /** Their day has come and the team cannot go on without them yet. */
+    kept?: boolean;
   }[];
   /** What this person may do in the team, as the library names it. */
   i_may: string[];
@@ -394,6 +398,20 @@ export function replacingLines(wait: Replacing, me: string, known: KnownPerson[]
   return now < wait.over_at
     ? [first, `From ${dayText(wait.over_at)}, ${what}, ${unless} first.`]
     : [first, `The wait of ${wait.days} days is over: ${what} when this is finished, ${unless} first.`];
+}
+
+/** The last day someone is in the team, typed as 2028-01-31: the end of that day, UTC. Null when it is no day still to come. */
+export function lastDay(text: string, now: number): number | null {
+  const start = parseDay(text, now - 24 * 60 * 60 * 1000);
+  const end = start === null ? null : start + 24 * 60 * 60 * 1000 - 1;
+  return end !== null && end > now ? end : null;
+}
+
+/** What a person's row says of the day they are in the team until; empty when they have none. */
+export function memberUntilLine(person: { until?: number | null; kept?: boolean }, now: number): string {
+  if (person.until === null || person.until === undefined) return "";
+  if (person.kept) return `Their last day was ${dayWords(person.until)} · They stay until someone else can run the team`;
+  return person.until < now ? `Their last day was ${dayWords(person.until)}` : `In the team until ${dayWords(person.until)}`;
 }
 
 /** A day typed as 2028-01-31: the start of that day, UTC, when it is a real day after `now`. */
@@ -652,6 +670,8 @@ export function changeWord(act: string): string {
     take_role: "Take a role away",
     renew_role: "Renew a role",
     end_term: "End a role whose time is up",
+    renew_member: "Keep someone in the team longer",
+    end_member: "End someone's time in the team",
     change_agreement: "Change the team's agreement",
     end_team: "End the team",
     pause_ai: "Pause an AI",
@@ -691,6 +711,8 @@ export function pastWord(act: string): string {
     take_role: "Role taken away",
     renew_role: "Role renewed",
     end_term: "A role's time ended",
+    renew_member: "Kept in the team longer",
+    end_member: "Their time in the team ended",
     change_agreement: "The team's agreement changed",
     end_team: "The team ended",
     pause_ai: "AI paused",

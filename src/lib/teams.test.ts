@@ -25,6 +25,8 @@ import {
   secretUseLine,
   standingLine,
   changeWord,
+  lastDay,
+  memberUntilLine,
   heldSentences,
   heldShort,
   hoursText,
@@ -577,6 +579,17 @@ test("a role whose time has ended says so beside the person who holds it, and on
   assert.equal(heldUntilDay(undefined), "");
   assert.equal(changeWord("renew_role"), "Renew a role");
   assert.equal(pastWord("end_term"), "A role's time ended");
+  assert.equal(changeWord("renew_member"), "Keep someone in the team longer");
+  assert.equal(pastWord("end_member"), "Their time in the team ended");
+  const now = Date.UTC(2027, 5, 1, 12);
+  assert.equal(lastDay("2027-06-30", now), Date.UTC(2027, 6, 1) - 1);
+  assert.equal(lastDay("2027-06-01", now), Date.UTC(2027, 5, 2) - 1, "today is a day still to come until it ends");
+  assert.equal(lastDay("2027-05-31", now), null);
+  assert.equal(lastDay("soon", now), null);
+  assert.equal(memberUntilLine({}, now), "");
+  assert.equal(memberUntilLine({ until: Date.UTC(2027, 6, 1) - 1 }, now), "In the team until 30 June 2027");
+  assert.equal(memberUntilLine({ until: Date.UTC(2027, 4, 2) - 1 }, now), "Their last day was 1 May 2027");
+  assert.equal(memberUntilLine({ until: Date.UTC(2027, 4, 2) - 1, kept: true }, now), "Their last day was 1 May 2027 · They stay until someone else can run the team");
 });
 
 test("joining by link: what the Teams list says about an ask, and until when a link works", () => {

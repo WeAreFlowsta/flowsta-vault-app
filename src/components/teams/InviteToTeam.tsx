@@ -3,6 +3,7 @@ import { StillWorking } from "~/components/ui/StillWorking";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
+import { DateField } from "~/components/ui/DateField";
 import { DropDown } from "~/components/ui/DropDown";
 import { PersonField } from "~/components/ui/PersonField";
 import { Picture } from "~/components/ui/Picture";
@@ -10,6 +11,7 @@ import { fullDid, type KnownPerson, type Person } from "~/lib/agreements";
 import { identityOf } from "~/lib/builder";
 import { isValidEmail } from "~/lib/email";
 import { nameOfFound } from "~/lib/people";
+import { lastDay } from "~/lib/teams";
 
 /** Someone on the list to invite: where the invite goes, and how the page names them. */
 interface Invited {
@@ -43,6 +45,7 @@ export const InviteToTeam = component$<{
   const list = useStore<{ all: Invited[] }>({ all: [] });
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
+  const until = useSignal("");
   const first = roles.includes("member") ? "member" : (roles[0] ?? "");
 
   const add = $(async () => {
@@ -84,7 +87,9 @@ export const InviteToTeam = component$<{
     let emailed = 0;
     for (const one of [...list.all]) {
       try {
-        const byEmail = await invoke<boolean>("team_invite", { team, who: one.to, role: one.role });
+        const day = until.value ? lastDay(until.value, Date.now()) : null;
+        if (until.value && day === null) throw "Choose a last day that has not passed yet.";
+        const byEmail = await invoke<boolean>("team_invite", { team, who: one.to, role: one.role, until: day });
         if (byEmail) emailed += 1;
         sent.push(one.name);
         // What was sent leaves the list, so a second press never sends it twice.
@@ -212,6 +217,18 @@ export const InviteToTeam = component$<{
           </div>
         )}
       </section>
+      {list.all.length > 0 && (
+        <section class="v-card flex flex-col gap-2 rounded-3xl px-7 py-5 max-sm:px-[18px]" data-testid="team-invite-until">
+          <DateField
+            label="Their last day in the team (UTC). Leave empty for no last day."
+            value={until.value}
+            data-testid="team-invite-until-day"
+            onPick$={(value) => {
+              until.value = value;
+            }}
+          />
+        </section>
+      )}
       {list.all.length > 0 ? (
         <div class="flex flex-wrap justify-end gap-3 max-[700px]:[&>button]:flex-1">
           <Button size={50} disabled={busy.value} data-testid="team-invite-cancel" onClick$={() => onDone$(null, 0)}>

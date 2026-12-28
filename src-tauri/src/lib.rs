@@ -675,6 +675,7 @@ pub fn run() {
             team_home::team_change_preview,
             team_home::team_change_agreement,
             team_home::team_ai_renew,
+            team_home::team_member_keep,
             team_home::team_stage_happened,
             pause_asks::team_ask_pause,
             team_join::team_link_make,

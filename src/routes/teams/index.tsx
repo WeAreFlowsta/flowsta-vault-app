@@ -18,6 +18,7 @@ import { StateMark } from "~/components/ui/StateMark";
 import { Invited } from "~/components/teams/Invited";
 import { TeamList } from "~/components/teams/TeamList";
 import { Dialog } from "~/components/ui/Dialog";
+import { DateField } from "~/components/ui/DateField";
 import { MenuItem, MenuRule, MoreMenu } from "~/components/ui/MoreMenu";
 import { Row, RowNote, RowTitle } from "~/components/ui/Row";
 import { Picture } from "~/components/ui/Picture";
@@ -55,6 +56,8 @@ import {
   listed,
   signedLine,
   rolesLine,
+  memberUntilLine,
+  lastDay,
   nameOf,
   pauseLine,
   teamLine,
@@ -106,6 +109,7 @@ export default component$(() => {
   const confirming = useSignal<string | null>(null);
   // Who takes over, where the rest of the team name someone.
   const taker = useSignal("");
+  const keepUntil = useSignal("");
   const me = useSignal("");
   const known = useSignal<KnownPerson[]>([]);
   const loading = useSignal(true);
@@ -247,6 +251,18 @@ export default component$(() => {
       busy.value = null;
       await load();
     },
+  );
+
+  const keep = $((team: string, member: string, who: string, day: string) =>
+    act(`keep:${member}`, async () => {
+      const until = day ? lastDay(day, Date.now()) : null;
+      if (day && until === null) throw "Choose a last day that has not passed yet.";
+      confirming.value = null;
+      const placed = await invoke<boolean>("team_member_keep", { team, member, until });
+      void invoke("agreements_deliver_now").catch(() => {});
+      if (!placed) return { title: "Signed", line: "It takes effect once enough of the team has signed it." };
+      return { title: until === null ? `${who} is in the team with no last day` : `${who} is in the team longer`, line: "" };
+    }),
   );
 
   const pause = $((team: string, what: string, name: string, resume: boolean) =>
@@ -825,6 +841,7 @@ export default component$(() => {
                   const choices = roleChoices(team, did);
                   const choosing = confirming.value === `roles:${did}`;
                   const replacing = confirming.value === `replace:${did}`;
+                  const keeping = confirming.value === `keep:${did}`;
                   const takes = team.replace_takes;
                   const username = known.value.find((one) => one.did === did)?.username ?? null;
                   return (
@@ -841,11 +858,12 @@ export default component$(() => {
                             ) : person.by_link ? (
                               <span data-testid="team-by-link">Joined with the link · Not counted in the team's decisions</span>
                             ) : (
-                              rolesLine(person.roles, team.held_until, Date.now()) || "In the team"
+                              [rolesLine(person.roles, team.held_until, Date.now()) || "In the team", memberUntilLine(person, Date.now())].filter(Boolean).join(" · ")
                             )}
                           </RowNote>
                           {!asking &&
                             !choosing &&
+                            !keeping &&
                             !replacing && (
                               <span q:slot="end">
                                 <MoreMenu dots data-testid="team-member-more">
@@ -866,6 +884,11 @@ export default component$(() => {
                                   {choices.length > 0 && (
                                     <MenuItem disabled={busy.value !== null} data-testid="team-roles-open" onClick$={() => (confirming.value = `roles:${did}`)}>
                                       {did === me ? "Change what you can do" : "Change what they can do"}
+                                    </MenuItem>
+                                  )}
+                                  {did !== me && person.until != null && team.i_may.includes("add_member") && (
+                                    <MenuItem disabled={busy.value !== null} data-testid="team-keep-open" onClick$={() => { keepUntil.value = ""; confirming.value = `keep:${did}`; }}>
+                                      Keep in the team longer
                                     </MenuItem>
                                   )}
                                   {team.can_replace.includes(did) && (
@@ -900,6 +923,25 @@ export default component$(() => {
                               I am back
                             </Button>
                           </div>
+                        )}
+                        {keeping && (
+                          <Dialog title={`Keep ${who} in the team longer?`} data-testid="team-keep">
+                            <span class="text-[15px] text-fg">{`${memberUntilLine({ until: person.until }, Date.now())}. Choose a later last day, or leave it empty for no last day. This takes what inviting them took.`}</span>
+                            <DateField
+                              label="Their last day in the team (UTC)"
+                              value={keepUntil.value}
+                              data-testid="team-keep-day"
+                              onPick$={(value) => {
+                                keepUntil.value = value;
+                              }}
+                            />
+                            <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
+                              Cancel
+                            </Button>
+                            <Button q:slot="actions" kind="primary" disabled={busy.value !== null} data-testid="team-keep-go" onClick$={() => keep(teamId, did, who, keepUntil.value)}>
+                              {keepUntil.value ? "Keep until that day" : "Keep with no last day"}
+                            </Button>
+                          </Dialog>
                         )}
                         {replacing &&
                           (() => {

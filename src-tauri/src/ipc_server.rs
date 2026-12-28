@@ -6616,7 +6616,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "team-invites" => out(crate::team_home::invites_out(&app).await.map(|list| to(&list))),
         "team-accept" => out(crate::team_home::accept(&app, &text("proposal")).await.map(|_| json!({}))),
         "team-decline" => out(crate::team_home::decline(&app, &text("proposal")).await.map(|_| json!({}))),
-        "email-invite" => out(crate::email_invites::invite_to_team(&app, &text("team"), &text("email"), body.get("roles").and_then(|roles| serde_json::from_value(roles.clone()).ok()).unwrap_or_default(), body.get("note").and_then(serde_json::Value::as_str).map(str::to_string), body.get("without_waiting").and_then(serde_json::Value::as_bool).unwrap_or(false)).await.map(|code| json!({ "code": code }))),
+        "email-invite" => out(crate::email_invites::invite_to_team(&app, &text("team"), &text("email"), body.get("roles").and_then(|roles| serde_json::from_value(roles.clone()).ok()).unwrap_or_default(), body.get("until").and_then(serde_json::Value::as_u64), body.get("note").and_then(serde_json::Value::as_str).map(str::to_string), body.get("without_waiting").and_then(serde_json::Value::as_bool).unwrap_or(false)).await.map(|code| json!({ "code": code }))),
         "email-invite-agreement" => out(crate::email_invites::invite_to_agreement(&app, &text("key"), &text("role"), &text("email"), body.get("note").and_then(serde_json::Value::as_str).map(str::to_string)).await.map(|code| json!({ "code": code }))),
         // What a locked Vault does each minute for invites sent by email.
         "email-locked-round" => out(Ok(json!({ "sent": crate::email_invites::locked_round().await }))),
