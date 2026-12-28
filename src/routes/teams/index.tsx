@@ -1299,9 +1299,6 @@ export default component$(() => {
                     {sentence}
                   </span>
                 ))}
-                <span class="text-[13px] text-fg-2">
-                  It is the same whether you leave or are removed.
-                </span>
               </div>
             </details>
           </Card>

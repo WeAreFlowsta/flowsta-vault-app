@@ -790,7 +790,7 @@ export function keptSentences(keeping: Keeping): string[] {
         : "What you added went with you. The team does not keep it.",
     keeping.received === "keep"
       ? "You keep what you had already received from the others."
-      : "You have no rights any more to what you received from the others. Your Vault removes the team's material it holds and says what that was. A copy taken outside the Vault is beyond it.",
+      : "You have no rights any more to what you received from the others. Nothing is removed from your device by itself: removing it is yours to do.",
   ];
 }
 
@@ -1067,7 +1067,7 @@ export function leavingSentences(keeping: Keeping, who: "you" | "they"): string[
   out.push(
     keeping.received === "keep"
       ? `${They} keep what ${they} had already received from the others.`
-      : `${They} ${have} no rights any more to what ${they} received from the others. ${you ? "Your" : "Their"} Vault removes the team's material it holds and says what that was. A copy taken outside the Vault is beyond it. The team holds ${their} signed agreement to this.`,
+      : `${They} ${have} no rights any more to what ${they} received from the others. Nothing is removed from ${you ? "your" : "their"} device by itself. The team holds ${their} signed agreement to this.`,
   );
   return out;
 }
@@ -1077,7 +1077,7 @@ export function endingSentences(keeping: Keeping): string[] {
   return [
     keeping.when_ended === "keep"
       ? "If the team ends, everyone keeps what they hold of it."
-      : "If the team ends, nobody has rights any more to what they hold of it, and each Vault removes the team's material it holds.",
+      : "If the team ends, nobody has rights any more to what they hold of it. Nothing is removed from a device by itself.",
     keeping.keep_days === null
       ? "The team keeps its material with no time limit."
       : `The team keeps its material for ${keeping.keep_days === 1 ? "1 day" : `${keeping.keep_days} days`}.`,
