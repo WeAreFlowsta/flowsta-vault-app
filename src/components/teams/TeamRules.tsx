@@ -22,6 +22,7 @@ import {
   ruleSteps,
   shownAnswer,
   noticeAnswer,
+  tieAnswer,
   shownKind,
   restAnswer,
   restKind,
@@ -187,6 +188,11 @@ export const TeamRules = component$<{
         stands && typeof stands === "object" && "after_days" in stands
           ? String(stands.after_days)
           : "30";
+    } else if (id === "tie_breaker") {
+      const named = stands && typeof stands === "object" && "who" in stands ? stands : null;
+      kind.value = named ? "named" : "none";
+      who.value = named ? named.who : (people[0]?.did ?? "");
+      days.value = named ? String(named.after_days) : "7";
     } else if (id === "removal_notice") {
       kind.value = typeof stands === "number" ? "days" : "none";
       days.value = typeof stands === "number" ? String(stands) : "7";
@@ -249,7 +255,9 @@ export const TeamRules = component$<{
     const chosen =
       picked && typeof picked === "object" && "named" in picked
         ? picked.named
-        : null;
+        : picked && typeof picked === "object" && "who" in picked
+          ? picked.who
+          : null;
     const gone = (preview.value ?? []).filter((change) => !change.now);
     return (
       <div
@@ -492,6 +500,46 @@ export const TeamRules = component$<{
                 }}
               />
             )}
+            {sentence.id === "tie_breaker" && (
+              <>
+                <Pick
+                  label="Does someone settle a tie?"
+                  value={kind.value}
+                  choices={[
+                    ["none", "No, a change that exactly half signed is not made"],
+                    ["named", "Yes, someone in the team"],
+                  ]}
+                  testid="team-rule-pick"
+                  onPick$={(value) => {
+                    kind.value = value;
+                    return look(tieAnswer(value, who.value, days.value));
+                  }}
+                />
+                {kind.value === "named" && (
+                  <>
+                    <Pick
+                      label="Who"
+                      value={who.value}
+                      choices={people.map((person) => [person.did, person.name])}
+                      testid="team-rule-who"
+                      onPick$={(value) => {
+                        who.value = value;
+                        return look(tieAnswer(kind.value, value, days.value));
+                      }}
+                    />
+                    <Field
+                      label="Days the team sees it first"
+                      value={days.value}
+                      data-testid="team-rule-days"
+                      onInput$={(value) => {
+                        days.value = value;
+                        return look(tieAnswer(kind.value, who.value, value));
+                      }}
+                    />
+                  </>
+                )}
+              </>
+            )}
             {sentence.id === "removal_notice" && (
               <>
                 <Pick
@@ -687,7 +735,7 @@ export const TeamRules = component$<{
                   .map((change) => (
                     <span key={change.id} class="text-sm text-fg">
                       {change.now}
-                      {change.id === "cannot_act" &&
+                      {(change.id === "cannot_act" || change.id === "tie_breaker") &&
                         chosen &&
                         ` That is ${people.find((person) => person.did === chosen)?.name ?? "the person chosen"}.`}
                     </span>

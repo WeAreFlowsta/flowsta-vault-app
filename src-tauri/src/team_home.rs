@@ -384,8 +384,15 @@ fn needs_time(state: &teams::State, proposal: &teams::Proposal, agreed: &[String
         // joining's own are read from the network's time for it.
         teams::Act::ReplaceFinish { .. } | teams::Act::EndTerm { .. } | teams::Act::EndMember { .. } | teams::Act::Ended { .. } | teams::Act::Join { .. } => true,
         teams::Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, teams::When::From(_))),
-        act => matches!(state.showing(act, &proposal.hash(), agreed), teams::Showing::Wait { .. }),
+        act => matches!(state.showing(act, &proposal.hash(), agreed), teams::Showing::Wait { .. }) || tie_signed(state, proposal, agreed),
     }
+}
+
+/// True for a change that stands at a tie and carries the signature of
+/// the person the agreement names to settle one: it is made once it has
+/// been shown for the agreement's days, read from the network's time.
+fn tie_signed(state: &teams::State, proposal: &teams::Proposal, agreed: &[String]) -> bool {
+    state.rules.tie_breaker.as_ref().is_some_and(|tie| agreed.contains(&tie.who)) && state.at_a_tie(&proposal.act, agreed)
 }
 
 /// True when a change has every signature the team's rules count for it.
@@ -394,7 +401,7 @@ fn needs_time(state: &teams::State, proposal: &teams::Proposal, agreed: &[String
 fn has_its_number(state: &teams::State, proposal: &teams::Proposal, agreed: &[String]) -> bool {
     match &proposal.act {
         teams::Act::Join { .. } => agreed.contains(&proposal.by),
-        act => state.progress(act, agreed).complete(),
+        act => state.progress(act, agreed).complete() || tie_signed(state, proposal, agreed),
     }
 }
 
@@ -1946,8 +1953,8 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
 /// have shown at once.
 pub(crate) fn to_show(pieces: &Pieces, record: &teams::Record, cleared: &[String], me: &str, now: u64) -> Vec<teams::Proposal> {
     let state = &record.state;
-    // Nothing is shown first where the agreement states neither an objection rule nor notice of a removal.
-    if state.ended || state.person(me).is_none() || (state.rules.objection == teams::Objection::Said && state.rules.removal_notice.is_none()) {
+    // Nothing is shown first where the agreement states no objection rule, no notice of a removal and nobody to settle a tie.
+    if state.ended || state.person(me).is_none() || (state.rules.objection == teams::Objection::Said && state.rules.removal_notice.is_none() && state.rules.tie_breaker.is_none()) {
         return Vec::new();
     }
     let waiting = pieces.waiting(record);
@@ -1968,7 +1975,9 @@ pub(crate) fn to_show(pieces: &Pieces, record: &teams::Record, cleared: &[String
         }
         let taken_back = record.applied.iter().any(|applied| applied.entry.proposal.by == me && matches!(&applied.entry.proposal.act, teams::Act::TakeBack { proposal } if *proposal == hash));
         let agreed: Vec<String> = signatures_to_place(&state.team, &proposal, signatures, now).into_iter().map(|signature| signature.signer).collect();
-        if !taken_back && agreed.iter().any(|signer| signer == me) && state.showing(&proposal.act, &hash, &agreed) == teams::Showing::NotShown {
+        // One that stands at a tie is shown too: the days after which the tie can be settled count from its showing.
+        let tied = state.at_a_tie(&proposal.act, &agreed) && !state.shown.iter().any(|shown| shown.proposal == hash && !shown.entry.is_empty());
+        if !taken_back && agreed.iter().any(|signer| signer == me) && (state.showing(&proposal.act, &hash, &agreed) == teams::Showing::NotShown || tied) {
             show.push(proposal);
         }
     }
@@ -2517,6 +2526,8 @@ pub(crate) struct TeamOut {
     pub held_until: Vec<HeldUntilOut>,
     /// The days a removal of a person is shown to the team first, where the agreement says so.
     pub removal_notice_days: Option<u32>,
+    /// Who settles a tie, where the agreement names someone, and after how many days shown.
+    pub tie_breaker: Option<TieOut>,
     /// The rules the agreement gives a day they hold until, soonest first.
     pub ends: Vec<EndOut>,
     /// Asking for the agreement to be looked at again, where it takes asks.
@@ -3029,6 +3040,8 @@ pub(crate) struct ChangeOut {
     pub signals: Vec<SignalOut>,
     /// What its proposer wrote with it: the reason, for a removal shown to the team.
     pub note: Option<String>,
+    /// Where it stands at exactly half and the agreement names someone to settle that.
+    pub tie: Option<TieOut>,
 }
 
 /// One step of a change counted by steps, as it stands.
@@ -3058,6 +3071,26 @@ pub(crate) fn steps_out(steps: Vec<teams::StepProgress>) -> Vec<CountStepOut> {
             CountStepOut { roles, named, confirms: step.says, have: step.have.min(step.needed), needed: step.needed, passed_over: step.passed_over }
         })
         .collect()
+}
+
+/// A tie: who settles it, after how many days shown, and for a change
+/// that stands at one, from when (once its showing's time is known).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct TieOut {
+    pub who: String,
+    pub days: u32,
+    pub from: Option<u64>,
+}
+
+/// For a change that stands at a tie the agreement's tie-breaker can settle.
+fn tie_out(state: &teams::State, known: &BTreeMap<String, u64>, proposal: &teams::Proposal, agreed: &[String]) -> Option<TieOut> {
+    let tie = state.rules.tie_breaker.as_ref()?;
+    if !state.at_a_tie(&proposal.act, agreed) {
+        return None;
+    }
+    let hash = proposal.hash();
+    let from = state.shown.iter().find(|shown| shown.proposal == hash && !shown.entry.is_empty()).and_then(|shown| known.get(&shown.entry)).map(|began| began.saturating_add(u64::from(tie.after_days) * DAY_MS));
+    Some(TieOut { who: tie.who.clone(), days: tie.after_days, from })
 }
 
 /// How a change stands that is shown to the team before it is made.
@@ -3342,6 +3375,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
             held_until: record.as_ref().map(|record| held_until(&record.state.rules)).unwrap_or_default(),
             removal_notice_days: record.as_ref().ok().and_then(|record| record.state.rules.removal_notice),
+            tie_breaker: record.as_ref().ok().and_then(|record| record.state.rules.tie_breaker.as_ref().map(|tie| TieOut { who: tie.who.clone(), days: tie.after_days, from: None })),
             ends: record.as_ref().map(|record| ends_out(&record.state.rules)).unwrap_or_default(),
             look: record.as_ref().ok().and_then(|record| look_out(&record.state, &me)),
             can_give: record.as_ref().map(|record| can_give(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default(),
@@ -3394,7 +3428,13 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                     .map(|(proposal, signatures)| {
                         let signed_by: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
                         let progress = record.state.progress(&proposal.act, &signed_by);
-                        ChangeOut { note: proposal.note.clone(), proposal: proposal.hash(), act: proposal.act.name(), by: proposal.by.clone(), signed_by, have: progress.have, needed: progress.needed, could_sign: progress.could_sign, must_sign: progress.must_sign, steps: steps_out(progress.steps), stage: match &proposal.act {
+                        let tie = tie_out(&record.state, &known, &proposal, &signed_by);
+                        // At a tie, the person who settles it is one more who could sign.
+                        let mut progress = progress;
+                        if let Some(tie) = tie.as_ref().filter(|tie| !signed_by.contains(&tie.who) && !progress.could_sign.contains(&tie.who)) {
+                            progress.could_sign.push(tie.who.clone());
+                        }
+                        ChangeOut { tie, note: proposal.note.clone(), proposal: proposal.hash(), act: proposal.act.name(), by: proposal.by.clone(), signed_by, have: progress.have, needed: progress.needed, could_sign: progress.could_sign, must_sign: progress.must_sign, steps: steps_out(progress.steps), stage: match &proposal.act {
                             teams::Act::Happened { event, .. } => record.state.rules.later.iter().find(|stage| stage.id == *event).map(|stage| stage.says.clone()),
                             _ => None,
                         }, changed: match &proposal.act {
@@ -4290,6 +4330,8 @@ pub(crate) struct ChangedOut {
     /// Who the new version names to take over from a single owner, when
     /// that is someone else than now: the sentence does not name them.
     pub takes_over: Option<String>,
+    /// Who settles a tie under the new version, when that is someone else than before.
+    pub settles_ties: Option<String>,
     /// The new version is not one whose every rule is stated by its
     /// sentences as this Vault writes them: what it changes cannot be
     /// shown, and this Vault does not sign it.
@@ -4340,11 +4382,13 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
             _ => None,
         };
         let takes_over = named(&new).filter(|who| Some(who) != named(&old).as_ref());
+        let settles = |rules: &teams::Rules| rules.tie_breaker.as_ref().map(|tie| tie.who.clone());
+        let settles_ties = settles(&new).filter(|who| Some(who) != settles(&old).as_ref());
         // Rules that differ where no sentence does are not shown as no change.
-        if changed.is_empty() && takes_over.is_none() && !crate::team_rules::same_rules(&old, &new) {
+        if changed.is_empty() && takes_over.is_none() && settles_ties.is_none() && !crate::team_rules::same_rules(&old, &new) {
             return ChangedOut { unreadable: true, ..Default::default() };
         }
-        return ChangedOut { now: changed.iter().filter_map(|change| change.now.clone()).collect(), before: changed.iter().filter_map(|change| change.before.clone()).collect(), takes_over, unreadable: false };
+        return ChangedOut { now: changed.iter().filter_map(|change| change.now.clone()).collect(), before: changed.iter().filter_map(|change| change.before.clone()).collect(), takes_over, settles_ties, unreadable: false };
     };
     // Written by the setup screen, its sentences do not say the team's
     // name: a version that changes it is not shown from them.
@@ -4357,6 +4401,7 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         now: new.iter().filter(|sentence| !old.contains(sentence)).cloned().collect(),
         before: old.iter().filter(|sentence| !new.contains(sentence)).cloned().collect(),
         takes_over: next.setup.successor.filter(|who| Some(who) != named.as_ref()),
+        settles_ties: None,
         unreadable: false,
     }
 }
@@ -7118,7 +7163,7 @@ mod tests {
 
         // Another person named to take over: no sentence names them, so it is said beside the sentences.
         let named = changed_agreement(&document, &state, &me, &Setup { successor: Some(erin.clone()), ..stands.setup.clone() }, &all, T0 + 5000).expect("a new version");
-        assert_eq!(shown_change(&document, Some(&state), &named), ChangedOut { now: vec![], before: vec![], takes_over: Some(erin.clone()), unreadable: false });
+        assert_eq!(shown_change(&document, Some(&state), &named), ChangedOut { now: vec![], before: vec![], takes_over: Some(erin.clone()), settles_ties: None, unreadable: false });
         // Nobody picked: whoever is named now stays, and that is no change.
         assert_eq!(changed_agreement(&document, &state, &me, &Setup { successor: None, ..stands.setup.clone() }, &all, T0 + 5000).unwrap_err(), "Nothing is changed yet.");
         // Only those who run the team change its agreement.

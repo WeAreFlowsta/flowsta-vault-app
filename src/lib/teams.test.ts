@@ -27,6 +27,8 @@ import {
   changeWord,
   lastDay,
   noticeAnswer,
+  tieAnswer,
+  tieLine,
   memberUntilLine,
   heldSentences,
   heldShort,
@@ -583,6 +585,11 @@ test("a role whose time has ended says so beside the person who holds it, and on
   assert.equal(changeWord("renew_member"), "Keep someone in the team longer");
   assert.equal(changeWord("suspend"), "Suspend a member");
   assert.deepEqual([noticeAnswer("none", "7"), noticeAnswer("days", "7"), noticeAnswer("days", "0"), noticeAnswer("days", "soon")], ["none", 7, null, null]);
+  assert.deepEqual([tieAnswer("none", "did:x", "7"), tieAnswer("named", "did:x", "7"), tieAnswer("named", "", "7"), tieAnswer("named", "did:x", "0")], ["none", { who: "did:x", after_days: 7 }, null, null]);
+  const from = Date.UTC(2027, 0, 20, 12);
+  assert.equal(tieLine({ who: "did:x", days: 7, from: null }, "Dana", false, 0), "Exactly half have signed. Dana can settle it once the team has seen it for 7 days.");
+  assert.match(tieLine({ who: "did:x", days: 7, from }, "Dana", false, from - 1), /^Exactly half have signed\. Dana can settle it from /);
+  assert.equal(tieLine({ who: "did:x", days: 7, from }, "Dana", false, from), "Exactly half have signed. Dana can settle it now by signing.");
   assert.equal(pastWord("unsuspend"), "Suspension lifted");
   assert.equal(pastWord("end_member"), "Their time in the team ended");
   const now = Date.UTC(2027, 5, 1, 12);

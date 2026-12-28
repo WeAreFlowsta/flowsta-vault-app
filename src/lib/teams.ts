@@ -123,6 +123,8 @@ export interface Change {
   about: string | null;
   /** What its proposer wrote with it: the reason, for a removal shown to the team. */
   note?: string | null;
+  /** Where it stands at exactly half and the agreement names someone to settle that. */
+  tie?: Tie | null;
   /** The role it gives or takes, or the roles someone joins with. */
   role: string | null;
   /** What people in the team said they think of it. In nobody's count. */
@@ -169,6 +171,7 @@ const RULE_LABELS: Record<string, string> = {
   nobody_left: "If nobody who runs it is left",
   objection: "Before a change",
   removal_notice: "Before a removal",
+  tie_breaker: "A tie",
   another_look: "Another look",
   "pause.ais": "Pausing an AI",
   "pause.tools": "Pausing an app",
@@ -238,6 +241,8 @@ export interface Changed {
   before: string[];
   /** Who the new version names to take over from a single owner, when that is someone else than now. */
   takes_over: string | null;
+  /** Who settles a tie under the new version, when that is someone else than before. */
+  settles_ties?: string | null;
   /** What it changes cannot be shown: the Vault does not sign it. */
   unreadable: boolean;
 }
@@ -323,6 +328,8 @@ export interface Team {
   held_until: { role: string; until: number }[];
   /** The days a removal of a person is shown to the team first, where the agreement says so. */
   removal_notice_days?: number | null;
+  /** Who settles a tie, where the agreement names someone, and after how many days shown. */
+  tie_breaker?: Tie | null;
   /** The rules that hold until a day, soonest first: that moment, and the sentence that says so. */
   ends: RuleEnd[];
   /** Where asking for another look at the agreement stands; null where the agreement has no such sentence. */
@@ -1285,6 +1292,7 @@ export function teamAccessWords(request: TeamAccessRequestInfo): {
 export type RuleAnswer =
   | string
   | number
+  | { who: string; after_days: number }
   | { named: string; after_days: number }
   | { until: string }
   | { until?: string | null; at_least: number | null; at_most: number | null }
@@ -1412,6 +1420,28 @@ export function shownKind(answer: RuleAnswer | undefined): string {
 }
 
 /** The answer the choice and its days make, or nothing while a number is not whole or the hold is the shorter. */
+/** A tie: who settles it, after how many days shown, and from when for a change that stands at one. */
+export interface Tie {
+  who: string;
+  days: number;
+  from: number | null;
+}
+
+/** What a change that stands at exactly half says about who settles it. */
+export function tieLine(tie: Tie, who: string, signed: boolean, now: number): string {
+  if (tie.from === null) return `Exactly half have signed. ${who} can settle it once the team has seen it for ${tie.days} ${tie.days === 1 ? "day" : "days"}.`;
+  const day = new Date(tie.from).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  if (signed) return now >= tie.from ? `Exactly half have signed, and ${who} has settled it. It is made shortly.` : `Exactly half have signed, and ${who} has signed to settle it. It is made on ${day}.`;
+  return now >= tie.from ? `Exactly half have signed. ${who} can settle it now by signing.` : `Exactly half have signed. ${who} can settle it from ${day}.`;
+}
+
+/** The answer for who settles a tie: "none", or the person and the days. Null when it does not read. */
+export function tieAnswer(kind: string, who: string, days: string): RuleAnswer | null {
+  if (kind === "none") return kind;
+  const whole = Number(days);
+  return who && Number.isInteger(whole) && whole >= 1 && whole <= 90 ? { who, after_days: whole } : null;
+}
+
 /** The answer for whether a removal is shown to the team first: "none", or the days. Null when the days do not read. */
 export function noticeAnswer(kind: string, days: string): RuleAnswer | null {
   if (kind === "none") return kind;

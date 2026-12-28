@@ -70,6 +70,9 @@ pub(crate) fn facts(rules: &Rules) -> Vec<Fact> {
             Objection::Holds { notice_days, .. } | Objection::Stops { notice_days } => format!("Shown to the team for {notice_days} {}", if notice_days == 1 { "day" } else { "days" }),
         },
     });
+    if let Some(tie) = &rules.tie_breaker {
+        all.push(Fact { id: "tie_breaker".into(), label: "A tie", short: format!("Settled by one person after {} {}", tie.after_days, if tie.after_days == 1 { "day" } else { "days" }) });
+    }
     if let Some(days) = rules.removal_notice {
         all.push(Fact { id: "removal_notice".into(), label: "Before a removal", short: format!("Shown to the team for {days} {}", if days == 1 { "day" } else { "days" }) });
     }
@@ -525,6 +528,13 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
             Some(notice) => format!("Removing a person is shown to the team with the reason for {} before it is made, and they can answer. It is made at once when every person in the team has signed it, the person included. Suspending someone is not slowed.", days(notice)),
         }),
     );
+    say(
+        "tie_breaker",
+        Some(match &rules.tie_breaker {
+            None => "A change that exactly half have signed is not made.".to_string(),
+            Some(tie) => format!("Where adding or removing a person, giving a role or signing for the team needs more than half, and exactly half have signed it {} after it was shown to the team, the person this agreement names settles it with their signature. They do not settle a change to this agreement, ending the team, or anything about themselves.", days(tie.after_days)),
+        }),
+    );
     say("pause.ais", Some(who_pauses(rules, &rules.pause.ais, "an AI that is in the team")));
     if let Some(tools) = &rules.pause.tools {
         say("pause.tools", Some(who_pauses(rules, tools, "what an app does in the team")));
@@ -961,6 +971,17 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 _ => return Err("Say whether a change is shown to the team first, and for how long.".into()),
             }
         }
+        "tie_breaker" => {
+            rules.tie_breaker = match value {
+                Value::String(none) if none == "none" => None,
+                Value::Object(choice) => {
+                    let who = choice.get("who").and_then(Value::as_str).filter(|did| flowsta_agreements::did_key(did).is_some()).ok_or("Say who settles a tie.")?;
+                    let after_days = choice.get("after_days").and_then(Value::as_u64).filter(|days| (1..=teams::MAX_SHOWN_DAYS).contains(days)).ok_or(format!("Days are a whole number, 1 to {}.", teams::MAX_SHOWN_DAYS))? as u32;
+                    Some(teams::TieBreaker { who: who.to_string(), after_days })
+                }
+                _ => return Err("Say whether someone settles a tie, who, and after how many days.".into()),
+            }
+        }
         "removal_notice" => {
             rules.removal_notice = match value {
                 Value::String(none) if none == "none" => None,
@@ -1203,6 +1224,7 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
         },
     );
     all.insert("removal_notice".into(), rules.removal_notice.map_or(json!("none"), |days| json!(days)));
+    all.insert("tie_breaker".into(), rules.tie_breaker.as_ref().map_or(json!("none"), |tie| json!({ "who": tie.who, "after_days": tie.after_days })));
     all.insert("keeping.added".into(), json!(rules.added.as_str()));
     all.insert("keeping.received".into(), json!(rules.received.as_str()));
     all.insert("keeping.when_ended".into(), json!(rules.when_ended.as_str()));

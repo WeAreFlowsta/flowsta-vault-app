@@ -58,6 +58,7 @@ import {
   signedLine,
   rolesLine,
   memberUntilLine,
+  tieLine,
   lastDay,
   nameOf,
   pauseLine,
@@ -517,6 +518,13 @@ export default component$(() => {
           onSaid$={load}
         />
       );
+    // A change that exactly half signed, where the agreement names someone to settle that.
+    const tiePart = (change: Change) =>
+      change.tie && !change.stale ? (
+        <span class="mt-1 text-[13px] text-fg-2" data-testid="team-change-tie">
+          {tieLine(change.tie, name(change.tie.who), change.signed_by.includes(change.tie.who), Date.now())}
+        </span>
+      ) : null;
     const shownPart = (change: Change) => {
       const shown = change.shown;
       if (!shown || change.stale) return null;
@@ -1461,6 +1469,7 @@ export default component$(() => {
                             changed={past.changed}
                             tense="did"
                             takesOver={past.changed.takes_over ? name(past.changed.takes_over) : null}
+                            settlesTies={past.changed.settles_ties ? name(past.changed.settles_ties) : null}
                           />
                         </div>
                       </details>
@@ -1493,6 +1502,7 @@ export default component$(() => {
                         changed={change.changed}
                         tense="would"
                         takesOver={change.changed.takes_over ? name(change.changed.takes_over) : null}
+                        settlesTies={change.changed.settles_ties ? name(change.changed.settles_ties) : null}
                       />
                     )}
                   </div>
@@ -1507,6 +1517,7 @@ export default component$(() => {
                     <span class="text-[14.5px] text-fg-2">
                       {name(change.by)} suggested it. {signedLine(change)}.
                     </span>
+                    {tiePart(change)}
                     {shownPart(change)}
                   </div>
                   {!change.changed?.unreadable && (
@@ -1556,6 +1567,7 @@ export default component$(() => {
                                   ? name(change.changed.takes_over)
                                   : null
                               }
+                              settlesTies={change.changed.settles_ties ? name(change.changed.settles_ties) : null}
                             />
                           </div>
                         </details>
@@ -1595,6 +1607,7 @@ export default component$(() => {
                           sign.
                         </span>
                       )}
+                      {tiePart(change)}
                       {shownPart(change)}
                       {saidPart(change)}
                     </div>

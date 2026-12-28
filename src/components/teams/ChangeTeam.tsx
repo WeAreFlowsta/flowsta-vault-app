@@ -271,7 +271,9 @@ export const ChangedLines = component$<{
   tense: "would" | "did";
   /** The name of whoever it names to take over, when that changes. */
   takesOver: string | null;
-}>(({ changed, tense, takesOver }) => (
+  /** The name of whoever it names to settle a tie, when that changes. */
+  settlesTies?: string | null;
+}>(({ changed, tense, takesOver, settlesTies }) => (
   <div class="flex flex-col gap-2" data-testid="team-changed-lines">
     {changed.unreadable && (
       <span class="text-sm text-fg">
@@ -285,6 +287,11 @@ export const ChangedLines = component$<{
         {tense === "would"
           ? `${takesOver} would take over if whoever runs the team can no longer take part.`
           : `${takesOver} takes over if whoever runs the team can no longer take part.`}
+      </span>
+    )}
+    {settlesTies && (
+      <span class="text-sm text-fg">
+        {tense === "would" ? `${settlesTies} would settle a tie.` : `${settlesTies} settles a tie.`}
       </span>
     )}
     {changed.now.length > 0 && (
