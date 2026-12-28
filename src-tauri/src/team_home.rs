@@ -384,7 +384,26 @@ fn needs_time(state: &teams::State, proposal: &teams::Proposal, agreed: &[String
         // joining's own are read from the network's time for it.
         teams::Act::ReplaceFinish { .. } | teams::Act::EndTerm { .. } | teams::Act::EndMember { .. } | teams::Act::Ended { .. } | teams::Act::Join { .. } => true,
         teams::Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, teams::When::From(_))),
+        // A leaving on notice rests on the time the notice was given.
+        teams::Act::Leave if leaves_on_notice(state, proposal, agreed) => true,
         act => matches!(state.showing(act, &proposal.hash(), agreed), teams::Showing::Wait { .. }) || tie_signed(state, proposal, agreed),
+    }
+}
+
+/// True for a person's leaving that waits on the notice they gave: the
+/// agreement asks it of them, and the people who could remove them have
+/// not signed their leaving.
+fn leaves_on_notice(state: &teams::State, proposal: &teams::Proposal, agreed: &[String]) -> bool {
+    state.people() > 1 && state.owes_notice(&proposal.by).is_some() && !state.progress(&teams::Act::Remove { member: proposal.by.clone() }, agreed).complete()
+}
+
+/// True where giving this role would bring this member under notice
+/// before leaving: it then takes their own signature too.
+fn brings_notice(state: &teams::State, member: &str, role: &str) -> bool {
+    let (Some(notice), Some(target)) = (state.rules.leave_notice.as_ref(), state.member(member)) else { return false };
+    match notice.roles.is_empty() {
+        true => target.kind == teams::Kind::ByLink,
+        false => matches!(target.kind, teams::Kind::Person | teams::Kind::ByLink) && notice.roles.iter().any(|listed| listed == role) && !target.roles.iter().any(|held| notice.roles.contains(held)),
     }
 }
 
@@ -401,6 +420,8 @@ fn tie_signed(state: &teams::State, proposal: &teams::Proposal, agreed: &[String
 fn has_its_number(state: &teams::State, proposal: &teams::Proposal, agreed: &[String]) -> bool {
     match &proposal.act {
         teams::Act::Join { .. } => agreed.contains(&proposal.by),
+        // A role that brings notice before leaving waits for whoever gets it.
+        teams::Act::GiveRole { member, role, .. } if brings_notice(state, member, role) && !agreed.contains(member) => false,
         act => state.progress(act, agreed).complete() || tie_signed(state, proposal, agreed),
     }
 }
@@ -1836,6 +1857,8 @@ fn due(state: &teams::State, known: &BTreeMap<String, u64>, proposal: &teams::Pr
         teams::Act::Happened { event, agreement } => *agreement == state.rules.hash && state.to_come().first().is_some_and(|stage| stage.id == *event && matches!(stage.when, teams::When::From(moment) if moment <= now)),
         teams::Act::ReplaceFinish { start } => state.replacing.iter().find(|wait| wait.start == *start).and_then(|wait| known.get(&wait.entry).map(|began| began.saturating_add(u64::from(replace_days(state, wait)) * DAY_MS) <= now)).unwrap_or(false),
         teams::Act::EndTerm { .. } => false,
+        // A leaving on notice: once the notice has stood for its days.
+        teams::Act::Leave => state.notice_of(&proposal.by).and_then(|(since, days)| Some(known.get(since)?.saturating_add(u64::from(days) * DAY_MS))).is_some_and(|from| from <= now),
         // The day a person is in the team until.
         teams::Act::EndMember { member, agreement } => *agreement == state.rules.hash && state.person(member).and_then(|person| person.until).is_some_and(|until| until < now),
         // A joining through a link is due at once, while the link is open in the history.
@@ -1933,6 +1956,10 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
         // person's Vault places it, anyone's a little later. Someone who
         // came in through a link places their own leaving and nothing else.
         let own_leaving = proposal.by == me && matches!(proposal.act, teams::Act::Leave);
+        // A person's leaving, and their word that they will leave, are placed by themselves.
+        if proposal.by != me && matches!(proposal.act, teams::Act::Leave | teams::Act::Notice { .. } | teams::Act::NoticeBack { .. }) {
+            continue;
+        }
         if sits_out(&at_state, me) && !own_leaving {
             continue;
         }
@@ -2382,6 +2409,8 @@ fn names(change: &Value) -> Option<(&'static str, &'static str)> {
         "ended" => ("agreement", "ended"),
         "renew_member" => ("agreement", "renew_member"),
         "suspend" => ("agreement", "suspend"),
+        "notice" => ("agreement", "notice"),
+        "notice_back" => ("agreement", "notice_back"),
         "unsuspend" => ("agreement", "unsuspend"),
         "end_member" => ("agreement", "end_member"),
         "ask_again" => ("agreement", "ask_again"),
@@ -2413,6 +2442,11 @@ pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value:
     // The history takes one change from them: their own leaving.
     if sits_out(&record.state, &me) && !matches!(proposal.act, teams::Act::Leave) {
         return Err(sits_out_why(&record.state, &me).into());
+    }
+    // A leaving that waits on notice never given would wait for good.
+    if matches!(proposal.act, teams::Act::Leave) && leaves_on_notice(&record.state, &proposal, std::slice::from_ref(&me)) && record.state.notice_of(&me).is_none() {
+        let days = record.state.owes_notice(&me).unwrap_or(0);
+        return Err(format!("This team's agreement asks for {days} days of notice before you leave. Say you will leave first; you can then leave after {days} days, or sooner if the people who could remove you agree."));
     }
     // A pause by someone who may not make it would wait for good.
     if crate::pause_asks::not_theirs_to_pause(&record.state, &proposal.act, &me) {
@@ -2565,6 +2599,10 @@ pub(crate) struct TeamOut {
     pub tie_breaker: Option<TieOut>,
     /// When the team ends by itself, where the agreement says it does.
     pub team_ends: Option<TeamEndsOut>,
+    /// The days of notice the agreement asks of this identity before leaving, if any.
+    pub i_owe_notice: Option<u32>,
+    /// Who said they will leave, and from when they can (once the network's time for it is known).
+    pub notices: Vec<NoticeOut>,
     /// The rules the agreement gives a day they hold until, soonest first.
     pub ends: Vec<EndOut>,
     /// Asking for the agreement to be looked at again, where it takes asks.
@@ -3110,6 +3148,17 @@ pub(crate) fn steps_out(steps: Vec<teams::StepProgress>) -> Vec<CountStepOut> {
         .collect()
 }
 
+/// Someone who said they will leave.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct NoticeOut {
+    pub who: String,
+    /// The days of notice asked of them now; none if no longer asked.
+    pub days: Option<u32>,
+    /// From when they can leave, and until when that notice can be used.
+    pub from: Option<u64>,
+    pub until: Option<u64>,
+}
+
 /// When a team ends by itself, as its agreement says and as it stands.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct TeamEndsOut {
@@ -3428,6 +3477,12 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
             held_until: record.as_ref().map(|record| held_until(&record.state.rules)).unwrap_or_default(),
             removal_notice_days: record.as_ref().ok().and_then(|record| record.state.rules.removal_notice),
+            i_owe_notice: record.as_ref().ok().and_then(|record| record.state.owes_notice(&me).filter(|_| record.state.people() > 1)),
+            notices: record.as_ref().map(|record| record.state.notices.iter().map(|(who, since)| {
+                let days = record.state.owes_notice(who);
+                let from = days.and_then(|days| Some(known.get(since)?.saturating_add(u64::from(days) * DAY_MS)));
+                NoticeOut { who: who.clone(), days, from, until: from.map(|from| from.saturating_add(teams::NOTICE_KEEPS_DAYS * DAY_MS)) }
+            }).collect()).unwrap_or_default(),
             team_ends: record.as_ref().ok().filter(|record| !record.state.ended && record.state.rules.team_ends != teams::TeamEnds::default()).map(|record| {
                 let ends = &record.state.rules.team_ends;
                 TeamEndsOut {
@@ -3495,6 +3550,12 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                         let tie = tie_out(&record.state, &known, &proposal, &signed_by);
                         // At a tie, the person who settles it is one more who could sign.
                         let mut progress = progress;
+                        // A role that brings notice before leaving waits for whoever gets it.
+                        if let teams::Act::GiveRole { member, role, .. } = &proposal.act {
+                            if brings_notice(&record.state, member, role) && !signed_by.contains(member) && !progress.must_sign.contains(member) {
+                                progress.must_sign.push(member.clone());
+                            }
+                        }
                         if let Some(tie) = tie.as_ref().filter(|tie| !signed_by.contains(&tie.who) && !progress.could_sign.contains(&tie.who)) {
                             progress.could_sign.push(tie.who.clone());
                         }
@@ -5583,6 +5644,8 @@ pub(crate) fn member_change(what: &str, member: Option<&str>, role: Option<&str>
     match (what, member, role) {
         ("leave", None, None) => Some(json!({ "act": "leave" })),
         ("remove", Some(member), None) => Some(json!({ "act": "remove", "member": member })),
+        ("notice", None, None) => Some(json!({ "act": "notice" })),
+        ("notice_back", None, None) => Some(json!({ "act": "notice_back" })),
         ("suspend", Some(member), None) => Some(json!({ "act": "suspend", "member": member })),
         ("unsuspend", Some(member), None) => Some(json!({ "act": "unsuspend", "member": member })),
         ("give_role", Some(member), Some(role)) => Some(json!({ "act": "give_role", "member": member, "role": role })),

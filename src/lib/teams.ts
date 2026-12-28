@@ -173,6 +173,7 @@ const RULE_LABELS: Record<string, string> = {
   removal_notice: "Before a removal",
   tie_breaker: "A tie",
   team_ends: "The team ends",
+  leave_notice: "Before leaving",
   another_look: "Another look",
   "pause.ais": "Pausing an AI",
   "pause.tools": "Pausing an app",
@@ -333,6 +334,10 @@ export interface Team {
   tie_breaker?: Tie | null;
   /** When the team ends by itself, where the agreement says it does. */
   team_ends?: TeamEnds | null;
+  /** The days of notice the agreement asks of me before leaving, if any. */
+  i_owe_notice?: number | null;
+  /** Who said they will leave, and from when they can. */
+  notices?: LeaveNotice[];
   /** The rules that hold until a day, soonest first: that moment, and the sentence that says so. */
   ends: RuleEnd[];
   /** Where asking for another look at the agreement stands; null where the agreement has no such sentence. */
@@ -1296,6 +1301,7 @@ export type RuleAnswer =
   | string
   | number
   | { who: string; after_days: number }
+  | { days: number; roles: string[] }
   | { on: string | null; below: number | null; after_days: number | null }
   | { named: string; after_days: number }
   | { until: string }
@@ -1424,6 +1430,33 @@ export function shownKind(answer: RuleAnswer | undefined): string {
 }
 
 /** The answer the choice and its days make, or nothing while a number is not whole or the hold is the shorter. */
+/** Someone who said they will leave. */
+export interface LeaveNotice {
+  who: string;
+  days: number | null;
+  from: number | null;
+  until: number | null;
+}
+
+const noticeDay = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+
+/** What the page says of someone who said they will leave: "You" for the reader. */
+export function noticeLine(notice: LeaveNotice, who: string, now: number): string {
+  const [said, can] = who === "You" ? ["You said you will leave.", "You can leave"] : [`${who} said they will leave.`, "They can leave"];
+  if (notice.days === null) return said;
+  if (notice.from === null) return `${said} ${can} ${notice.days} ${notice.days === 1 ? "day" : "days"} after that.`;
+  if (notice.until !== null && now > notice.until) return `${said} That was long ago, so it has to be said again.`;
+  return now >= notice.from ? `${said} ${can} now.` : `${said} ${can} from ${noticeDay(notice.from)}.`;
+}
+
+/** The answer for notice before leaving: "none", or the days, for everyone or for one role. Null when it does not read. */
+export function leaveNoticeAnswer(kind: string, role: string, days: string): RuleAnswer | null {
+  if (kind === "none") return kind;
+  const whole = Number(days);
+  if (!(Number.isInteger(whole) && whole >= 1 && whole <= 90) || (kind === "role" && !role)) return null;
+  return { days: whole, roles: kind === "role" ? [role] : [] };
+}
+
 /** When a team ends by itself, as its agreement says and as it stands. */
 export interface TeamEnds {
   on: number | null;

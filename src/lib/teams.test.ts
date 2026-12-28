@@ -31,6 +31,8 @@ import {
   tieLine,
   teamEndsAnswer,
   teamEndsLine,
+  leaveNoticeAnswer,
+  noticeLine,
   memberUntilLine,
   heldSentences,
   heldShort,
@@ -596,6 +598,12 @@ test("a role whose time has ended says so beside the person who holds it, and on
   assert.equal(teamEndsLine({ on: last, below: null, after_days: null, people: 4, too_few: false, too_few_until: null }, last - 86400000), "The team's last day is 30 June 2027. Its agreement can be changed to keep it going.");
   assert.equal(teamEndsLine({ on: null, below: 3, after_days: 14, people: 2, too_few: true, too_few_until: last }, 0), "The team has fewer than 3 people. It ends after 30 June 2027 unless someone joins.");
   assert.equal(teamEndsLine({ on: null, below: 3, after_days: 14, people: 2, too_few: true, too_few_until: null }, 0), "The team has fewer than 3 people. It ends after 14 days like this unless someone joins.");
+  assert.deepEqual([leaveNoticeAnswer("none", "", "30"), leaveNoticeAnswer("everyone", "", "30"), leaveNoticeAnswer("role", "owner", "30"), leaveNoticeAnswer("role", "", "30"), leaveNoticeAnswer("everyone", "", "0")], ["none", { days: 30, roles: [] }, { days: 30, roles: ["owner"] }, null, null]);
+  const canFrom = Date.UTC(2027, 1, 5, 12);
+  assert.equal(noticeLine({ who: "did:x", days: 30, from: null, until: null }, "Dana", 0), "Dana said they will leave. They can leave 30 days after that.");
+  assert.equal(noticeLine({ who: "did:x", days: 30, from: canFrom, until: canFrom + 30 * 86400000 }, "You", canFrom), "You said you will leave. You can leave now.");
+  assert.match(noticeLine({ who: "did:x", days: 30, from: canFrom, until: canFrom + 30 * 86400000 }, "Dana", canFrom - 1), /^Dana said they will leave\. They can leave from /);
+  assert.equal(noticeLine({ who: "did:x", days: 30, from: canFrom, until: canFrom + 1 }, "You", canFrom + 2), "You said you will leave. That was long ago, so it has to be said again.");
   assert.deepEqual([tieAnswer("none", "did:x", "7"), tieAnswer("named", "did:x", "7"), tieAnswer("named", "", "7"), tieAnswer("named", "did:x", "0")], ["none", { who: "did:x", after_days: 7 }, null, null]);
   const from = Date.UTC(2027, 0, 20, 12);
   assert.equal(tieLine({ who: "did:x", days: 7, from: null }, "Dana", false, 0), "Exactly half have signed. Dana can settle it once the team has seen it for 7 days.");

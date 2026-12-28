@@ -70,6 +70,9 @@ pub(crate) fn facts(rules: &Rules) -> Vec<Fact> {
             Objection::Holds { notice_days, .. } | Objection::Stops { notice_days } => format!("Shown to the team for {notice_days} {}", if notice_days == 1 { "day" } else { "days" }),
         },
     });
+    if let Some(notice) = &rules.leave_notice {
+        all.push(Fact { id: "leave_notice".into(), label: "Before leaving", short: format!("{} {} of notice", notice.days, if notice.days == 1 { "day" } else { "days" }) });
+    }
     if rules.team_ends != teams::TeamEnds::default() {
         let on = rules.team_ends.on.map(|on| format!("After {}", moment_words(on)));
         let below = rules.team_ends.below.map(|(people, _)| format!("With fewer than {people} people"));
@@ -534,6 +537,16 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
         }),
     );
     say(
+        "leave_notice",
+        Some(match &rules.leave_notice {
+            None => "Anyone leaves the team whenever they choose.".to_string(),
+            Some(notice) => {
+                let who = if notice.roles.is_empty() { "A person".to_string() } else { format!("A person who holds {}", notice.roles.iter().map(|role| format!("the role {role}")).collect::<Vec<_>>().join(" or ")) };
+                format!("{who} says they will leave {} before they do{}. They leave at once when the people who could remove them sign it, and nobody else is asked for notice. Nobody is given such a role without signing for it themselves.", days(notice.days), if notice.roles.is_empty() { "" } else { ", and the same before giving that role up" })
+            }
+        }),
+    );
+    say(
         "team_ends",
         Some(match (rules.team_ends.on, rules.team_ends.below) {
             (None, None) => "The team goes on until the people who can end it do.".to_string(),
@@ -987,6 +1000,25 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 _ => return Err("Say whether a change is shown to the team first, and for how long.".into()),
             }
         }
+        "leave_notice" => {
+            rules.leave_notice = match value {
+                Value::String(none) if none == "none" => None,
+                Value::Object(choice) => {
+                    let days = choice.get("days").and_then(Value::as_u64).filter(|days| (1..=teams::MAX_SHOWN_DAYS).contains(days)).ok_or(format!("Days are a whole number, 1 to {}.", teams::MAX_SHOWN_DAYS))? as u32;
+                    let mut held: Vec<String> = match choice.get("roles") {
+                        None | Some(Value::Null) => Vec::new(),
+                        Some(list) => list.as_array().map(|list| list.iter().filter_map(|role| role.as_str().map(str::to_string)).collect()).ok_or("Say which roles give notice.")?,
+                    };
+                    held.sort();
+                    held.dedup();
+                    if let Some(role) = held.iter().find(|role| !rules.has_role(role)) {
+                        return Err(format!("The team has no role called {role}."));
+                    }
+                    Some(teams::LeaveNotice { days, roles: held })
+                }
+                _ => return Err("Say whether people give notice before leaving, and how many days.".into()),
+            }
+        }
         "team_ends" => {
             rules.team_ends = match value {
                 Value::String(none) if none == "none" => teams::TeamEnds::default(),
@@ -1264,6 +1296,7 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
         },
     );
     all.insert("removal_notice".into(), rules.removal_notice.map_or(json!("none"), |days| json!(days)));
+    all.insert("leave_notice".into(), rules.leave_notice.as_ref().map_or(json!("none"), |notice| json!({ "days": notice.days, "roles": notice.roles })));
     all.insert(
         "team_ends".into(),
         match (rules.team_ends.on, rules.team_ends.below) {

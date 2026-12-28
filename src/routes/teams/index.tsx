@@ -60,6 +60,7 @@ import {
   memberUntilLine,
   tieLine,
   teamEndsLine,
+  noticeLine,
   lastDay,
   nameOf,
   pauseLine,
@@ -408,7 +409,7 @@ export default component$(() => {
   const change = $(
     (
       team: string,
-      what: "leave" | "remove" | "give_role" | "take_role" | "suspend" | "unsuspend",
+      what: "leave" | "remove" | "give_role" | "take_role" | "suspend" | "unsuspend" | "notice" | "notice_back",
       member: string | null,
       who: string,
       role: string | null = null,
@@ -439,13 +440,18 @@ export default component$(() => {
                 line: "The role changes once the others who must sign have signed.",
               };
         }
+        if (what === "notice" || what === "notice_back") {
+          return what === "notice"
+            ? { title: "You said you will leave", line: "The team can see it. You can take it back." }
+            : { title: "Taken back", line: "You stay in the team." };
+        }
         if (what === "leave") {
           if (placed) open.value = null;
           return placed
             ? { title: "You left the team", line: "" }
             : {
                 title: "Signed",
-                line: "You leave once the team's history has it.",
+                line: "You leave once the team's history has it, or once your notice is up.",
               };
         }
         if (what === "suspend" || what === "unsuspend") {
@@ -492,6 +498,7 @@ export default component$(() => {
     const me = team.me;
     const teamId = team.team;
     const name = (did: string) => nameOf(did, me, known.value);
+    const myNotice = (team.notices ?? []).find((notice) => notice.who === me) ?? null;
     const mine = waitingForMe(team);
     const others = team.changes.filter((change) => !mine.includes(change));
     // One new version at a time: while one waits for signatures, it is signed or left, not written over.
@@ -678,13 +685,34 @@ export default component$(() => {
                 </span>
               ))}
 <span class="text-[15px] text-fg-2">To come back, someone has to invite you again.</span>
+              {team.i_owe_notice != null && !myNotice && (
+                <span class="text-[15px] text-fg" data-testid="team-leave-notice-asked">
+                  {`This team's agreement asks for ${team.i_owe_notice} ${team.i_owe_notice === 1 ? "day" : "days"} of notice before you leave. Say you will leave now, and you can leave after that. You can take it back.`}
+                </span>
+              )}
+              {myNotice && (
+                <span class="text-[15px] text-fg" data-testid="team-leave-notice-given">
+                  {noticeLine(myNotice, "You", Date.now())}
+                </span>
+              )}
             </div>
             <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
               Stay
             </Button>
-            <Button q:slot="actions" kind="danger" disabled={busy.value !== null} data-testid="team-leave" onClick$={() => change(teamId, "leave", null, "")}>
-              Leave
-            </Button>
+            {myNotice && (
+              <Button q:slot="actions" disabled={busy.value !== null} data-testid="team-notice-back" onClick$={() => change(teamId, "notice_back", null, "")}>
+                Take it back
+              </Button>
+            )}
+            {team.i_owe_notice != null && !myNotice ? (
+              <Button q:slot="actions" kind="danger" disabled={busy.value !== null} data-testid="team-notice" onClick$={() => change(teamId, "notice", null, "")}>
+                Say I will leave
+              </Button>
+            ) : (
+              <Button q:slot="actions" kind="danger" disabled={busy.value !== null} data-testid="team-leave" onClick$={() => change(teamId, "leave", null, "")}>
+                Leave
+              </Button>
+            )}
           </Dialog>
         )}
 
@@ -828,6 +856,11 @@ export default component$(() => {
           )}
 
         <div class={at === "team" ? "contents" : "hidden"}>
+          {team.in_team && !team.ended && (team.notices ?? []).length > 0 && (
+            <Alert tone="info" title="Leaving" data-testid="team-notices">
+              {(team.notices ?? []).map((notice) => noticeLine(notice, notice.who === me ? "You" : name(notice.who), Date.now())).join(" ")}
+            </Alert>
+          )}
           {team.in_team && !team.ended && team.team_ends && teamEndsLine(team.team_ends, Date.now()) && (
             <Alert tone="info" title="This team ends by itself" data-testid="team-ends-soon">
               {teamEndsLine(team.team_ends, Date.now())}

@@ -24,6 +24,7 @@ import {
   noticeAnswer,
   tieAnswer,
   teamEndsAnswer,
+  leaveNoticeAnswer,
   shownKind,
   restAnswer,
   restKind,
@@ -189,6 +190,11 @@ export const TeamRules = component$<{
         stands && typeof stands === "object" && "after_days" in stands
           ? String(stands.after_days)
           : "30";
+    } else if (id === "leave_notice") {
+      const asked = stands && typeof stands === "object" && "roles" in stands ? stands : null;
+      kind.value = !asked ? "none" : asked.roles.length > 0 ? "role" : "everyone";
+      who.value = asked?.roles[0] ?? rules.value?.roles[0] ?? "";
+      days.value = asked ? String(asked.days) : "30";
     } else if (id === "team_ends") {
       const ends = stands && typeof stands === "object" && "below" in stands ? stands : null;
       kind.value = !ends ? "none" : ends.on && ends.below ? "both" : ends.on ? "day" : "people";
@@ -506,6 +512,47 @@ export const TeamRules = component$<{
                   );
                 }}
               />
+            )}
+            {sentence.id === "leave_notice" && (
+              <>
+                <Pick
+                  label="Do people give notice before leaving?"
+                  value={kind.value}
+                  choices={[
+                    ["none", "No, anyone leaves whenever they choose"],
+                    ["role", "Yes, people who hold a certain role"],
+                    ["everyone", "Yes, every person"],
+                  ]}
+                  testid="team-rule-pick"
+                  onPick$={(value) => {
+                    kind.value = value;
+                    return look(leaveNoticeAnswer(value, who.value, days.value));
+                  }}
+                />
+                {kind.value === "role" && (
+                  <Pick
+                    label="Which role"
+                    value={who.value}
+                    choices={all.roles.map((role) => [role, role])}
+                    testid="team-rule-role"
+                    onPick$={(value) => {
+                      who.value = value;
+                      return look(leaveNoticeAnswer(kind.value, value, days.value));
+                    }}
+                  />
+                )}
+                {kind.value !== "none" && (
+                  <Field
+                    label="Days of notice"
+                    value={days.value}
+                    data-testid="team-rule-days"
+                    onInput$={(value) => {
+                      days.value = value;
+                      return look(leaveNoticeAnswer(kind.value, who.value, value));
+                    }}
+                  />
+                )}
+              </>
             )}
             {sentence.id === "team_ends" && (
               <>
