@@ -21,6 +21,7 @@ import {
   ruleLabel,
   ruleSteps,
   shownAnswer,
+  noticeAnswer,
   shownKind,
   restAnswer,
   restKind,
@@ -186,6 +187,9 @@ export const TeamRules = component$<{
         stands && typeof stands === "object" && "after_days" in stands
           ? String(stands.after_days)
           : "30";
+    } else if (id === "removal_notice") {
+      kind.value = typeof stands === "number" ? "days" : "none";
+      days.value = typeof stands === "number" ? String(stands) : "7";
     } else if (id === "objection") {
       const set = stands && typeof stands === "object" ? stands : null;
       kind.value = shownKind(stands);
@@ -487,6 +491,34 @@ export const TeamRules = component$<{
                   );
                 }}
               />
+            )}
+            {sentence.id === "removal_notice" && (
+              <>
+                <Pick
+                  label="Is removing a person shown to the team first?"
+                  value={kind.value}
+                  choices={[
+                    ["none", "No, they are removed as soon as enough have signed"],
+                    ["days", "Yes, with the reason, and they can answer"],
+                  ]}
+                  testid="team-rule-pick"
+                  onPick$={(value) => {
+                    kind.value = value;
+                    return look(noticeAnswer(value, days.value));
+                  }}
+                />
+                {kind.value === "days" && (
+                  <Field
+                    label="Days it is shown for"
+                    value={days.value}
+                    data-testid="team-rule-days"
+                    onInput$={(value) => {
+                      days.value = value;
+                      return look(noticeAnswer(kind.value, value));
+                    }}
+                  />
+                )}
+              </>
             )}
             {sentence.id === "objection" && (
               <>

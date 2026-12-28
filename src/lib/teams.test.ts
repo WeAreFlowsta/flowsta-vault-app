@@ -26,6 +26,7 @@ import {
   standingLine,
   changeWord,
   lastDay,
+  noticeAnswer,
   memberUntilLine,
   heldSentences,
   heldShort,
@@ -581,6 +582,7 @@ test("a role whose time has ended says so beside the person who holds it, and on
   assert.equal(pastWord("end_term"), "A role's time ended");
   assert.equal(changeWord("renew_member"), "Keep someone in the team longer");
   assert.equal(changeWord("suspend"), "Suspend a member");
+  assert.deepEqual([noticeAnswer("none", "7"), noticeAnswer("days", "7"), noticeAnswer("days", "0"), noticeAnswer("days", "soon")], ["none", 7, null, null]);
   assert.equal(pastWord("unsuspend"), "Suspension lifted");
   assert.equal(pastWord("end_member"), "Their time in the team ended");
   const now = Date.UTC(2027, 5, 1, 12);

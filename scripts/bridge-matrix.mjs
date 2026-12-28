@@ -44,6 +44,8 @@
  *       both Vaults read the later rules in force (MATRIX_PHASE=stage scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=keeper    # 2.0: a computer that keeps copies for a team: it joins the
  *       team's home from its seed alone and can open nothing (MATRIX_PHASE=keeper scripts/matrix-devices.sh).
+ *   node scripts/bridge-matrix.mjs --phase=members   # 2.0: an owner suspends a member and lifts it, the team sets
+ *       notice before a removal, and a removal then waits with its reason (MATRIX_PHASE=members scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=pause     # 2.0: a member who cannot pause a tool asks the owner, who sees
  *       the ask and pauses (MATRIX_PHASE=pause scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=username  # 2.0: a throwaway staging identity takes a username and a
@@ -7336,6 +7338,233 @@ async function runKeeperLeg() {
     "A removes the computer from the team",
     removed.ok && gone.ok,
     `${removed.why} ${gone.secs} s`,
+  );
+}
+
+async function runMembersLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b)
+    throw new Error(
+      "--phase=members needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)",
+    );
+  const stamp = Date.now();
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-members-${randomHash().slice(0, 12)}!`,
+        email: `matrix-members-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Members ${tag.toUpperCase()}`,
+      },
+    });
+    record(
+      `${tag.toUpperCase()} created on staging`,
+      made.status === 200 && !!made.data?.agent_pub_key,
+      `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`,
+    );
+    if (made.status !== 200) return null;
+    record(
+      `conductor ready after ${tag.toUpperCase()}`,
+      await waitConductorReady(port, 180),
+    );
+    return made.data;
+  };
+  const A = await make(a, "a");
+  const B = await make(b, "b");
+  if (!A || !B) return;
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 260);
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, "/dev/agreement", {
+      method: "POST",
+      body,
+    });
+    return {
+      ok: r.status === 200,
+      data: r.data?.data,
+      why: r.data?.description || "",
+    };
+  };
+  const rowOf = async (port, key) =>
+    ((await ag(port, { do: "list" })).data || []).find(
+      (row) => row.key === key,
+    );
+  const until = async (test, secs = 90) => {
+    const t0 = Date.now();
+    for (;;) {
+      await ag(a, { do: "round" });
+      await ag(b, { do: "round" });
+      const got = await test();
+      if (got)
+        return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  };
+  const started = await ag(a, {
+    do: "team-new",
+    title: "Notice Co",
+    people: [B.did],
+    setup: {
+      kind: "owner",
+      remove: "any_owner",
+      added: "team_keeps_and_copy",
+      successor: null,
+      after_days: 30,
+      pause: "owners",
+    },
+  });
+  record(
+    "A starts a team it owns, with B as a member",
+    started.ok && /^[0-9a-f]{64}$/.test(started.data?.key || ""),
+    `${started.why} ${short(started.data)}`,
+  );
+  const team = started.data?.key;
+  if (!team) return;
+  const arrived = await until(async () => rowOf(b, team));
+  const joined = arrived.ok
+    ? await ag(b, { do: "act", key: team, act: "sign" })
+    : { ok: false, why: "never arrived" };
+  record(
+    "B signs it: the team exists",
+    joined.ok && joined.data?.state === "in_force",
+    `${arrived.secs} s ${joined.why} ${joined.data?.state}`,
+  );
+  const teamOn = async (port) =>
+    ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === team);
+  const personOn = async (port, did) =>
+    ((await teamOn(port))?.people || []).find((p) => p.did === did);
+  const homeA = await until(async () => {
+    const t = await teamOn(a);
+    return t?.home && t.founding_in_home && t.handed_to?.includes(B.did)
+      ? t
+      : null;
+  }, 240);
+  const homeB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 600);
+  record(
+    "both Vaults are in the team's home",
+    homeA.ok && homeB.ok,
+    `${homeA.secs} s ${homeB.secs} s`,
+  );
+  if (!homeA.ok || !homeB.ok) return;
+
+  // Suspending: made at once, read on both sides, and lifted again.
+  const suspended = await ag(a, {
+    do: "team-change",
+    team,
+    change: { act: "suspend", member: B.did },
+  });
+  const seenA = await until(async () => {
+    const p = await personOn(a, B.did);
+    return p?.suspended ? p : null;
+  }, 120);
+  record(
+    "A suspends B: made at once, and A's team page says B is suspended",
+    suspended.ok && suspended.data?.placed === true && seenA.ok,
+    `${suspended.why} ${short(suspended.data)} ${seenA.secs} s`,
+  );
+  const seenB = await until(async () => {
+    const p = await personOn(b, B.did);
+    return p?.suspended ? p : null;
+  }, 600);
+  record(
+    "B's own Vault reads that B is suspended",
+    seenB.ok,
+    `${seenB.secs} s ${short(seenB.got)}`,
+  );
+  const whileOut = await ag(b, {
+    do: "team-change",
+    team,
+    change: { act: "back" },
+  });
+  record(
+    "suspended, B cannot say they are back",
+    !whileOut.ok,
+    `${whileOut.why} ${short(whileOut.data)}`,
+  );
+  const lifted = await ag(a, {
+    do: "team-change",
+    team,
+    change: { act: "unsuspend", member: B.did },
+  });
+  const backB = await until(async () => {
+    const p = await personOn(b, B.did);
+    return p && !p.suspended ? p : null;
+  }, 600);
+  record(
+    "A lifts it: B's Vault reads B as taking part again",
+    lifted.ok && lifted.data?.placed === true && backB.ok,
+    `${lifted.why} ${short(lifted.data)} ${backB.secs} s`,
+  );
+
+  // Notice before a removal: the team sets it, then a removal waits with its reason.
+  const rulesOn = async (port) => (await ag(port, { do: "team-rules", team })).data;
+  const before = await rulesOn(a);
+  const set = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version: before?.version,
+    edits: [{ rule: "removal_notice", value: 7 }],
+  });
+  record("A proposes 7 days of notice before a removal", set.ok, `${set.why} ${short(set.data)}`);
+  if (!set.ok) return;
+  if (set.data?.placed === false) {
+    const waits = await until(async () => (await teamOn(b))?.changes?.find((c) => c.act === "change_agreement"), 600);
+    const signs = waits.ok ? await ag(b, { do: "team-sign", team, proposal: waits.got.proposal }) : { ok: false, why: "never seen" };
+    record("B, who must sign a new version, signs it", signs.ok, signs.why);
+  }
+  const noticeA = await until(async () => {
+    const r = await rulesOn(a);
+    return r?.answers?.removal_notice === 7 ? r : null;
+  }, 600);
+  const noticeB = await until(async () => {
+    const t = await teamOn(b);
+    return t?.removal_notice_days === 7 ? t : null;
+  }, 600);
+  record(
+    "the team's rules say a removal is shown for 7 days first, on both Vaults",
+    noticeA.ok && noticeB.ok,
+    `${noticeA.secs} s ${noticeB.secs} s ${short(noticeA.got?.sentences?.find((s) => s.id === "removal_notice"))}`,
+  );
+  if (!noticeA.ok || !noticeB.ok) return;
+  const reason = "Has not taken part for a year.";
+  const removal = await ag(a, {
+    do: "team-change",
+    team,
+    change: { act: "remove", member: B.did },
+    note: reason,
+  });
+  record(
+    "A removes B with a reason: it is not made at once",
+    removal.ok && removal.data?.placed === false,
+    `${removal.why} ${short(removal.data)}`,
+  );
+  const waiting = await until(async () => {
+    const c = (await teamOn(b))?.changes?.find((c) => c.act === "remove");
+    return c?.shown?.state === "shown" ? c : null;
+  }, 600);
+  record(
+    "B's Vault shows the removal waiting, for 7 days, with A's reason",
+    waiting.ok && waiting.got.shown.days === 7 && waiting.got.note === reason && waiting.got.by === A.did,
+    `${waiting.secs} s ${short(waiting.got)}`,
+  );
+  const stillIn = await teamOn(b);
+  record(
+    "B is in the team meanwhile, on both Vaults",
+    stillIn?.in_team === true && !!(await personOn(a, B.did)),
+    short(stillIn?.in_team),
+  );
+  const objected = waiting.ok
+    ? await ag(b, { do: "team-change-object", team, proposal: waiting.got.proposal })
+    : { ok: true, why: "never shown" };
+  record(
+    "an objection does not hold a removal: it is refused",
+    !objected.ok,
+    `${objected.why} ${short(objected.data)}`,
   );
 }
 
@@ -15036,6 +15265,15 @@ async function hardeningLeg() {
     if (failures)
       for (const r of results.filter((x) => !x.ok))
         console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "members") {
+    await askForRateLimitExemption();
+    await runMembersLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
     process.exit(failures ? 1 : 0);
   }
   if (PHASE === "keeper") {

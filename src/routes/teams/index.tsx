@@ -19,6 +19,7 @@ import { Invited } from "~/components/teams/Invited";
 import { TeamList } from "~/components/teams/TeamList";
 import { Dialog } from "~/components/ui/Dialog";
 import { DateField } from "~/components/ui/DateField";
+import { Field } from "~/components/ui/Field";
 import { MenuItem, MenuRule, MoreMenu } from "~/components/ui/MoreMenu";
 import { Row, RowNote, RowTitle } from "~/components/ui/Row";
 import { Picture } from "~/components/ui/Picture";
@@ -110,6 +111,7 @@ export default component$(() => {
   // Who takes over, where the rest of the team name someone.
   const taker = useSignal("");
   const keepUntil = useSignal("");
+  const reason = useSignal("");
   const me = useSignal("");
   const known = useSignal<KnownPerson[]>([]);
   const loading = useSignal(true);
@@ -408,6 +410,7 @@ export default component$(() => {
       member: string | null,
       who: string,
       role: string | null = null,
+      note: string | null = null,
     ) =>
       act(`member:${what}:${member ?? ""}:${role ?? ""}`, async () => {
         confirming.value = null;
@@ -416,7 +419,9 @@ export default component$(() => {
           what,
           member,
           role,
+          note,
         });
+        if (what === "remove") reason.value = "";
         void invoke("agreements_deliver_now").catch(() => {});
         if (what === "give_role" || what === "take_role") {
           const given = what === "give_role";
@@ -523,6 +528,11 @@ export default component$(() => {
       const open = shown.state === "shown" || shown.state === "stopped";
       return (
         <div class="mt-1 flex flex-col items-start gap-2">
+          {change.act === "remove" && change.note && (
+            <span class="text-[14.5px] text-fg" data-testid="team-change-reason">
+              {`Reason: ${change.note}`}
+            </span>
+          )}
           <span class="text-[13px] text-fg-2" data-testid="team-change-shown">
             {shownLine(shown, shown.objections.map(name))}
           </span>
@@ -535,7 +545,7 @@ export default component$(() => {
               Withdraw your objection
             </Button>
           )}
-          {person && open && !iObject && change.by !== me && (
+          {person && open && !iObject && change.by !== me && change.act !== "remove" && (
             <Button
               disabled={busy.value !== null}
               data-testid="team-change-object"
@@ -1036,11 +1046,19 @@ export default component$(() => {
                                   </span>
                                 ))}
                               <span class="text-[15px] text-fg-2">They are told they were removed, and by whom.</span>
+                              {team.removal_notice_days != null && (
+                                <>
+                                  <span class="text-[15px] text-fg" data-testid="team-remove-notice">
+                                    {`The team is shown this for ${team.removal_notice_days} ${team.removal_notice_days === 1 ? "day" : "days"} first, with your reason, and ${who} can answer. It is made after that, or at once if everyone in the team signs it, ${who} included.`}
+                                  </span>
+                                  <Field label="Why" value={reason.value} data-testid="team-remove-reason" onInput$={(value) => { reason.value = value; }} />
+                                </>
+                              )}
                             </div>
                             <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
                               Cancel
                             </Button>
-                            <Button q:slot="actions" kind="danger-filled" disabled={busy.value !== null} data-testid="team-remove" onClick$={() => change(teamId, "remove", did, who)}>
+                            <Button q:slot="actions" kind="danger-filled" data-testid="team-remove" disabled={busy.value !== null || (team.removal_notice_days != null && !reason.value.trim())} onClick$={() => change(teamId, "remove", did, who, null, team.removal_notice_days != null ? reason.value.trim() : null)}>
                               Remove
                             </Button>
                           </Dialog>

@@ -1946,7 +1946,8 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
 /// have shown at once.
 pub(crate) fn to_show(pieces: &Pieces, record: &teams::Record, cleared: &[String], me: &str, now: u64) -> Vec<teams::Proposal> {
     let state = &record.state;
-    if state.ended || state.person(me).is_none() || state.rules.objection == teams::Objection::Said {
+    // Nothing is shown first where the agreement states neither an objection rule nor notice of a removal.
+    if state.ended || state.person(me).is_none() || (state.rules.objection == teams::Objection::Said && state.rules.removal_notice.is_none()) {
         return Vec::new();
     }
     let waiting = pieces.waiting(record);
@@ -2500,6 +2501,8 @@ pub(crate) struct TeamOut {
     /// The roles the agreement says are held until a date, each with
     /// that moment in milliseconds since 1970.
     pub held_until: Vec<HeldUntilOut>,
+    /// The days a removal of a person is shown to the team first, where the agreement says so.
+    pub removal_notice_days: Option<u32>,
     /// The rules the agreement gives a day they hold until, soonest first.
     pub ends: Vec<EndOut>,
     /// Asking for the agreement to be looked at again, where it takes asks.
@@ -3010,6 +3013,8 @@ pub(crate) struct ChangeOut {
     pub role: Option<String>,
     /// What people in the team said they think of it. In nobody's count.
     pub signals: Vec<SignalOut>,
+    /// What its proposer wrote with it: the reason, for a removal shown to the team.
+    pub note: Option<String>,
 }
 
 /// One step of a change counted by steps, as it stands.
@@ -3322,6 +3327,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             is_a: record.as_ref().ok().and_then(|record| record.state.rules.is_a.clone()),
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
             held_until: record.as_ref().map(|record| held_until(&record.state.rules)).unwrap_or_default(),
+            removal_notice_days: record.as_ref().ok().and_then(|record| record.state.rules.removal_notice),
             ends: record.as_ref().map(|record| ends_out(&record.state.rules)).unwrap_or_default(),
             look: record.as_ref().ok().and_then(|record| look_out(&record.state, &me)),
             can_give: record.as_ref().map(|record| can_give(&record.state, &me, crate::agreements::now_ms())).unwrap_or_default(),
@@ -3374,7 +3380,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                     .map(|(proposal, signatures)| {
                         let signed_by: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
                         let progress = record.state.progress(&proposal.act, &signed_by);
-                        ChangeOut { proposal: proposal.hash(), act: proposal.act.name(), by: proposal.by.clone(), signed_by, have: progress.have, needed: progress.needed, could_sign: progress.could_sign, must_sign: progress.must_sign, steps: steps_out(progress.steps), stage: match &proposal.act {
+                        ChangeOut { note: proposal.note.clone(), proposal: proposal.hash(), act: proposal.act.name(), by: proposal.by.clone(), signed_by, have: progress.have, needed: progress.needed, could_sign: progress.could_sign, must_sign: progress.must_sign, steps: steps_out(progress.steps), stage: match &proposal.act {
                             teams::Act::Happened { event, .. } => record.state.rules.later.iter().find(|stage| stage.id == *event).map(|stage| stage.says.clone()),
                             _ => None,
                         }, changed: match &proposal.act {
@@ -5466,9 +5472,10 @@ pub(crate) fn member_change(what: &str, member: Option<&str>, role: Option<&str>
 /// identity proposes and signs it; where the agreement asks for more
 /// signatures it waits for them. True when it went into the history.
 #[tauri::command]
-pub(crate) async fn team_member_change(team: String, what: String, member: Option<String>, role: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+pub(crate) async fn team_member_change(team: String, what: String, member: Option<String>, role: Option<String>, note: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
     let change = member_change(&what, member.as_deref(), role.as_deref()).ok_or("That is not something that can be done to a team.")?;
-    propose(state.inner(), &team, change, None).await.map(|(_, placed)| placed)
+    // The reason for a removal the team is shown first travels with it.
+    propose(state.inner(), &team, change, note.filter(|_| what == "remove")).await.map(|(_, placed)| placed)
 }
 
 /// Asks that the team's agreement be looked at again: one person's ask, placed at once.

@@ -121,6 +121,8 @@ export interface Change {
   shown: Shown | null;
   /** Who it is about, when it adds or removes someone or changes their roles. */
   about: string | null;
+  /** What its proposer wrote with it: the reason, for a removal shown to the team. */
+  note?: string | null;
   /** The role it gives or takes, or the roles someone joins with. */
   role: string | null;
   /** What people in the team said they think of it. In nobody's count. */
@@ -166,6 +168,7 @@ const RULE_LABELS: Record<string, string> = {
   cannot_act: "If someone can no longer take part",
   nobody_left: "If nobody who runs it is left",
   objection: "Before a change",
+  removal_notice: "Before a removal",
   another_look: "Another look",
   "pause.ais": "Pausing an AI",
   "pause.tools": "Pausing an app",
@@ -318,6 +321,8 @@ export interface Team {
   roles: string[];
   /** The roles the agreement says are held until a date: that moment, in milliseconds. */
   held_until: { role: string; until: number }[];
+  /** The days a removal of a person is shown to the team first, where the agreement says so. */
+  removal_notice_days?: number | null;
   /** The rules that hold until a day, soonest first: that moment, and the sentence that says so. */
   ends: RuleEnd[];
   /** Where asking for another look at the agreement stands; null where the agreement has no such sentence. */
@@ -1407,6 +1412,13 @@ export function shownKind(answer: RuleAnswer | undefined): string {
 }
 
 /** The answer the choice and its days make, or nothing while a number is not whole or the hold is the shorter. */
+/** The answer for whether a removal is shown to the team first: "none", or the days. Null when the days do not read. */
+export function noticeAnswer(kind: string, days: string): RuleAnswer | null {
+  if (kind === "none") return kind;
+  const whole = Number(days);
+  return Number.isInteger(whole) && whole >= 1 && whole <= 90 ? whole : null;
+}
+
 export function shownAnswer(
   kind: string,
   notice: string,

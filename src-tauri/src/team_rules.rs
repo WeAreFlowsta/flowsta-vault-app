@@ -70,6 +70,9 @@ pub(crate) fn facts(rules: &Rules) -> Vec<Fact> {
             Objection::Holds { notice_days, .. } | Objection::Stops { notice_days } => format!("Shown to the team for {notice_days} {}", if notice_days == 1 { "day" } else { "days" }),
         },
     });
+    if let Some(days) = rules.removal_notice {
+        all.push(Fact { id: "removal_notice".into(), label: "Before a removal", short: format!("Shown to the team for {days} {}", if days == 1 { "day" } else { "days" }) });
+    }
     all
 }
 
@@ -515,6 +518,13 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
             Objection::Stops { notice_days } => format!("{SHOWN} for {} before it is made. It is not made while someone in the team objects. {ALL_SIGNED}", days(notice_days)),
         }),
     );
+    say(
+        "removal_notice",
+        Some(match rules.removal_notice {
+            None => "A person is removed as soon as enough have signed it.".to_string(),
+            Some(notice) => format!("Removing a person is shown to the team with the reason for {} before it is made, and they can answer. It is made at once when every person in the team has signed it, the person included. Suspending someone is not slowed.", days(notice)),
+        }),
+    );
     say("pause.ais", Some(who_pauses(rules, &rules.pause.ais, "an AI that is in the team")));
     if let Some(tools) = &rules.pause.tools {
         say("pause.tools", Some(who_pauses(rules, tools, "what an app does in the team")));
@@ -951,6 +961,13 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 _ => return Err("Say whether a change is shown to the team first, and for how long.".into()),
             }
         }
+        "removal_notice" => {
+            rules.removal_notice = match value {
+                Value::String(none) if none == "none" => None,
+                Value::Number(_) => Some(value.as_u64().filter(|days| (1..=teams::MAX_SHOWN_DAYS).contains(days)).map(|days| days as u32).ok_or(format!("Days are a whole number, 1 to {}.", teams::MAX_SHOWN_DAYS))?),
+                _ => return Err("Say whether a removal is shown to the team first, and for how many days.".into()),
+            }
+        }
         "is" => rules.is_a = value.as_str().map(str::trim).filter(|word| !word.is_empty()).map(String::from),
         "title" => {
             let name = word()?.trim();
@@ -1185,6 +1202,7 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
             Objection::Stops { notice_days } => json!({ "notice_days": notice_days, "stops": true }),
         },
     );
+    all.insert("removal_notice".into(), rules.removal_notice.map_or(json!("none"), |days| json!(days)));
     all.insert("keeping.added".into(), json!(rules.added.as_str()));
     all.insert("keeping.received".into(), json!(rules.received.as_str()));
     all.insert("keeping.when_ended".into(), json!(rules.when_ended.as_str()));
