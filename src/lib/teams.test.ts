@@ -580,6 +580,8 @@ test("joining by link: what the Teams list says about an ask, and until when a l
   assert.equal(askedLine({ title: "Riverside Club", state: "declined" }), "Riverside Club did not let you in");
   assert.equal(askedLine({ title: "", state: "declined" }), "The team did not let you in");
   assert.match(askedLine({ title: "Riverside Club", state: "asked" }), /^You asked to join\./);
+  assert.match(askedLine({ title: "Riverside Club", state: "entering" }), /^Joining\. This finishes by itself/);
+  assert.equal(askedLine({ title: "Riverside Club", state: "lapsed" }), "Joining did not go through. Open the link again.");
   assert.match(linkEndsLine(Date.UTC(2027, 2, 15, 12)), /^Works until .*2027/);
 });
 

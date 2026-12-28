@@ -137,12 +137,12 @@ export const TeamList = component$<{
               const team = one.team;
               return (
                 <Row key={`asked:${team}`} wrap data-testid="teams-asked">
-                  {lead(team, one.state === "declined")}
+                  {lead(team, one.state === "declined" || one.state === "lapsed")}
                   <RowTitle>{one.title || "A team"}</RowTitle>
                   <RowNote>
                     <span data-testid="teams-asked-line">{askedLine(one)}</span>
                   </RowNote>
-                  {one.state === "declined" ? (
+                  {one.state === "declined" || one.state === "lapsed" ? (
                     <div q:slot="end">
                       <Button data-testid="teams-asked-dismiss" onClick$={() => onAskedOk$?.(team)}>
                         OK

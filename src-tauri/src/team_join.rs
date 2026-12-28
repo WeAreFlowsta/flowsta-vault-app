@@ -30,6 +30,11 @@ use std::sync::Arc;
 /// The mail an ask travels as, and the mail that says it was declined.
 pub(crate) const KIND: &str = "team-join-ask";
 pub(crate) const NO_KIND: &str = "team-join-no";
+/// The mail a person's own joining travels as, where the team's
+/// agreement lets anyone with the link join.
+pub(crate) const OPEN_KIND: &str = "team-join-open";
+/// A person's own joining is carried into the team's history within this long, or not at all.
+const JOIN_OPEN_MS: u64 = 2 * DAY_MS;
 /// The private records: a link its maker keeps, an ask someone who may
 /// let people in keeps, and an ask the asker keeps.
 const LINK_ENTRY: &str = "team_join_link";
@@ -81,6 +86,11 @@ pub(crate) struct Described {
     pub ends: u64,
     /// The maker's signature over [`link_text`].
     pub signed: Value,
+    /// The team's agreement lets anyone with this link join by
+    /// themselves. The team's own history decides; this only says which
+    /// button the page shows.
+    #[serde(default)]
+    pub anyone: bool,
 }
 
 /// A link as its maker keeps it.
@@ -203,6 +213,19 @@ pub(crate) fn id_and_key(code: &str) -> (String, [u8; 32]) {
     let id = hex::encode(&Sha256::digest(format!("flowsta-team-join:id:{code}").as_bytes())[..20]);
     let key: [u8; 32] = Sha256::digest(format!("flowsta-team-join:key:{code}").as_bytes()).into();
     (id, key)
+}
+
+/// The key of a link anyone joins through, worked out from its code:
+/// whoever has the code signs their own joining with it, and the team's
+/// history holds the other half ([`link_key`]).
+fn link_signer(code: &str) -> ed25519_dalek::SigningKey {
+    let seed: [u8; 32] = Sha256::digest(format!("flowsta-team-join:open:{code}").as_bytes()).into();
+    ed25519_dalek::SigningKey::from_bytes(&seed)
+}
+
+/// The half of a link's key that the team's history holds, as it writes it.
+pub(crate) fn link_key(code: &str) -> String {
+    hex::encode(link_signer(code).verifying_key().to_bytes())
 }
 
 /// The link the operating system opens the Vault with.
@@ -341,9 +364,23 @@ async fn end_one(state: &Arc<AppState>, link: &Link, action_hash: &str) -> Resul
     keep(state, LINK_ENTRY, &format!("{}:{id}", link.team), &Link { ended: true, ..link.clone() }, Some(&action_hash.to_string())).await
 }
 
+/// Ends a link in the team's history, where it is one anyone joins
+/// through and this identity may: from there on nobody joins with it.
+async fn end_in_history(state: &Arc<AppState>, team: &str, link: &Link) {
+    let Ok((_, _, _, _, record)) = crate::team_home::open_team(state, team).await else { return };
+    let key = link_key(&link.code);
+    if !record.state.links.iter().any(|open| open.key == key) {
+        return;
+    }
+    if let Err(why) = crate::team_home::propose(state, team, json!({ "act": "end_link", "key": key }), None).await {
+        log::info!("[team join] a link was not ended in the team's history: {}", why.chars().take(120).collect::<String>());
+    }
+}
+
 /// Ends the links this identity made for a team.
 pub(crate) async fn end(state: &Arc<AppState>, team: &str) -> Result<(), String> {
     for (link, action_hash) in all::<Link>(state, LINK_ENTRY).await?.into_iter().filter(|(link, _)| link.team == team) {
+        end_in_history(state, team, &link).await;
         end_one(state, &link, &action_hash).await?;
     }
     Ok(())
@@ -357,7 +394,9 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
         return Err("Only someone who may add people to this team can make its link.".into());
     }
     let rules = &team_state.rules;
-    let role = joiners_role(rules).ok_or("This team has no role to give.")?;
+    // Where anyone with the link joins by themselves, the role is the one the agreement names for that.
+    let anyone = rules.join_open.is_some();
+    let role = rules.join_open.clone().or_else(|| joiners_role(rules)).ok_or("This team has no role to give.")?;
     let mine = team_state.person(&me).map(|member| member.roles.clone()).unwrap_or_default();
     if !rules.covered(&[role.as_str()], &mine) {
         return Err("You cannot give the role a person who joins would hold.".into());
@@ -378,7 +417,7 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
     let roles = vec![role];
     let said = said_hash(&rules.title, rules.is_a.as_deref(), &sentences);
     let signed = crate::team_home::sign_as(state, &me, &link_text(team, &id, &rules.hash, &roles, ends, &said, &asks_hash(&ask), &me, at), at)?;
-    let described = Described { team: team.to_string(), title: rules.title.clone(), is_a: rules.is_a.clone(), sentences, roles, agreement: rules.hash.clone(), ask, ends, signed: signed.to_value() };
+    let described = Described { team: team.to_string(), title: rules.title.clone(), is_a: rules.is_a.clone(), sentences, roles, agreement: rules.hash.clone(), ask, ends, signed: signed.to_value(), anyone };
     let plain = serde_json::to_vec(&described).map_err(|e| e.to_string())?;
     if plain.len() > MAX_BODY {
         return Err("This team's agreement is too long to describe in a link.".into());
@@ -397,7 +436,13 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
     let link = Link { team: team.to_string(), code, token, agreement: rules.hash.clone(), at, ends, ended: false };
     keep(state, LINK_ENTRY, &format!("{team}:{id}"), &link, None).await?;
     for (old, action_hash) in &earlier {
+        end_in_history(state, team, old).await;
         end_one(state, old, action_hash).await?;
+    }
+    // The team's history is told of the link: counted as adding someone
+    // is, so it may wait for others to sign.
+    if anyone {
+        crate::team_home::propose(state, team, json!({ "act": "open_link", "key": link_key(&link.code), "until": ends }), None).await?;
     }
     Ok(link_out(&link))
 }
@@ -414,6 +459,8 @@ pub(crate) struct LookOut {
     pub ends: u64,
     /// "open", "asked", "joining", "declined" or "member".
     pub state: String,
+    /// Anyone with the link joins by themselves: nobody lets them in.
+    pub anyone: bool,
 }
 
 async fn fetch(code: &str) -> Result<(String, Described, String), String> {
@@ -449,7 +496,7 @@ pub(crate) async fn look(state: &Arc<AppState>, code: &str) -> Result<LookOut, S
         (false, Some(asked)) => asked.state,
         (false, None) => "open".to_string(),
     };
-    Ok(LookOut { team: described.team, title: described.title, is_a: described.is_a, sentences: described.sentences, roles: described.roles, by, ends: described.ends, state: state_now })
+    Ok(LookOut { team: described.team, title: described.title, is_a: described.is_a, sentences: described.sentences, roles: described.roles, by, ends: described.ends, state: state_now, anyone: described.anyone })
 }
 
 /// Asks to join the team a link is for. Gives how many people were asked.
@@ -486,6 +533,100 @@ pub(crate) async fn ask(state: &Arc<AppState>, code: &str) -> Result<usize, Stri
     let asked = Asked { team: described.team.clone(), title: described.title.clone(), agreement: described.agreement.clone(), sentences: described.sentences.clone(), roles: described.roles.clone(), asked: described.ask.clone(), at, state: "asked".into() };
     keep(state, ASKED_ENTRY, &described.team, &asked, held.iter().find(|(have, _)| have.team == described.team).map(|(_, action_hash)| action_hash)).await?;
     Ok(left)
+}
+
+/// Joins the team a link is for, where its agreement lets anyone with
+/// the link join: this identity proposes and signs its own joining,
+/// named by the link's key, and leaves it for the people the link names.
+/// One of their Vaults carries it into the team's history by itself.
+pub(crate) async fn join_now(state: &Arc<AppState>, code: &str) -> Result<usize, String> {
+    use ed25519_dalek::Signer as _;
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let code = plain_code(code).ok_or("That is not a team's code. It is 20 letters and numbers.")?;
+    let (_, described, _) = fetch(&code).await?;
+    if crate::team_home::held_all(state).await?.iter().any(|(held, _)| held.team == described.team) {
+        return Err("You are in this team already.".into());
+    }
+    if described.ask.contains(&me) {
+        return Err("This link is your own.".into());
+    }
+    if !described.anyone {
+        return Err("This team lets people in one by one. Ask to join.".into());
+    }
+    let at = crate::agreements::now_ms();
+    let key = link_key(&code);
+    let named = hex::encode(link_signer(&code).sign(teams::join_text(&described.team, &key, &me, &described.agreement).as_bytes()).to_bytes());
+    let proposal = teams::Proposal::from_value(&json!({
+        "format": teams::CHANGE_FORMAT, "team": described.team, "by": me, "at": at, "open_until": at + JOIN_OPEN_MS,
+        "change": { "act": "join", "key": key, "signed": named, "agreement": described.agreement },
+    }))?;
+    let signature = crate::team_home::sign_as(state, &me, &teams::sign_text(&described.team, &proposal.hash(), &me, at), at)?;
+    let mail = json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": OPEN_KIND, "team": described.team, "proposal": proposal.to_value(), "signature": signature.to_value() }).to_string().into_bytes();
+    let mut left = 0;
+    for person in &described.ask {
+        match crate::delivery::leave(person, &mail).await {
+            Ok(_) => left += 1,
+            Err(why) => log::info!("[team join] a joining was not left in the mailbox: {}", why.chars().take(120).collect::<String>()),
+        }
+    }
+    if left == 0 {
+        return Err("It could not be sent. Try again in a moment.".into());
+    }
+    let held = all::<Asked>(state, ASKED_ENTRY).await?;
+    let asked = Asked { team: described.team.clone(), title: described.title.clone(), agreement: described.agreement.clone(), sentences: described.sentences.clone(), roles: described.roles.clone(), asked: described.ask.clone(), at, state: "entering".into() };
+    keep(state, ASKED_ENTRY, &described.team, &asked, held.iter().find(|(have, _)| have.team == described.team).map(|(_, action_hash)| action_hash)).await?;
+    Ok(left)
+}
+
+/// A person's own joining arrived in the mail: written into the home,
+/// for the round to carry into the history, when the team's history has
+/// that link open, the joining is theirs and holds, and they are not in
+/// the team. It decides nothing: the team's own rules do, when it is placed.
+pub(crate) async fn take_open(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Taken, String> {
+    let (Some(team), Some(proposal), Some(signature)) = (
+        mail.get("team").and_then(Value::as_str),
+        mail.get("proposal").and_then(|proposal| teams::Proposal::from_value(proposal).ok()),
+        mail.get("signature").and_then(|signature| teams::Signature::from_value(signature).ok()),
+    ) else {
+        return Ok(Taken::No);
+    };
+    let teams::Act::Join { key, signed, agreement } = &proposal.act else { return Ok(Taken::No) };
+    let now = crate::agreements::now_ms();
+    if proposal.team != team || signature.signer != proposal.by || proposal.by == me || proposal.at > now + AHEAD_MS || proposal.open_until.is_none_or(|until| now > until || until > proposal.at.saturating_add(JOIN_OPEN_MS)) {
+        return Ok(Taken::No);
+    }
+    if crate::delivery::blocked(state).await?.iter().any(|(did, _)| *did == proposal.by) {
+        return Ok(Taken::No);
+    }
+    let Some(held) = crate::team_home::held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(Taken::No) };
+    let Some(current) = held.current().cloned() else { return Ok(Taken::No) };
+    let Ok(pieces) = crate::team_home::read(state, &held).await else { return Ok(Taken::NotYet) };
+    let Ok(record) = pieces.read(team, &flowsta_certificates::NoRecords) else { return Ok(Taken::NotYet) };
+    let team_state = &record.state;
+    if team_state.ended || team_state.person(me).is_none() || team_state.rules.join_open.is_none() || *agreement != team_state.rules.hash || team_state.member(&proposal.by).is_some() || !team_state.links.iter().any(|open| open.key == *key) {
+        log::info!("[team join] a joining was not taken: the team as it stands here does not take it");
+        return Ok(Taken::No);
+    }
+    let hash = proposal.hash();
+    let (mut link, mut named) = ([0u8; 32], [0u8; 64]);
+    if hex::decode_to_slice(key, &mut link).is_err() || hex::decode_to_slice(signed, &mut named).is_err() || !flowsta_certificates::signed_by(&link, &named, teams::join_text(team, key, &proposal.by, agreement).as_bytes()) {
+        return Ok(Taken::No);
+    }
+    if signature.holds(&teams::sign_text(team, &hash, &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_err() {
+        return Ok(Taken::No);
+    }
+    // So many joinings wait at once, and no more.
+    let waiting = pieces.waiting(&record);
+    if !waiting.iter().any(|(have, _)| *have == proposal) && waiting.iter().filter(|(have, _)| matches!(have.act, teams::Act::Join { .. })).count() >= MAX_HELD {
+        return Ok(Taken::No);
+    }
+    if !pieces.proposals.contains(&proposal) {
+        crate::team_home::write(state, &current, &crate::team_home::Piece::Proposal(proposal.clone())).await?;
+    }
+    if !pieces.signatures.iter().any(|(of, have)| *of == hash && have.signer == signature.signer) {
+        crate::team_home::write(state, &current, &crate::team_home::Piece::Signature { proposal: hash, signature }).await?;
+    }
+    Ok(Taken::Yes)
 }
 
 /// Who asks and when, when the ask's two signatures hold: the asker's
@@ -639,6 +780,8 @@ pub(crate) fn asks_out(kept: &[(Ask, String)], state: &teams::State, me: &str, n
 pub(crate) struct JoiningOut {
     /// This identity may make the team's link and let people in.
     pub may: bool,
+    /// The team's agreement lets anyone with the link join by themselves.
+    pub anyone: bool,
     pub link: Option<LinkOut>,
     pub asks: Vec<AskOut>,
 }
@@ -647,16 +790,17 @@ pub(crate) async fn joining(state: &Arc<AppState>, team: &str) -> Result<Joining
     let (me, _, _, _, record) = crate::team_home::open_team(state, team).await?;
     let may = lets_in(&record.state, &me) && !record.state.ended;
     for (link, action_hash) in all::<Link>(state, LINK_ENTRY).await?.into_iter().filter(|(link, _)| link.team == team && !link.ended && (!may || link.agreement != record.state.rules.hash)) {
+        end_in_history(state, team, &link).await;
         end_one(state, &link, &action_hash).await?;
     }
     if !may {
-        return Ok(JoiningOut { may: false, link: None, asks: Vec::new() });
+        return Ok(JoiningOut { may: false, anyone: false, link: None, asks: Vec::new() });
     }
     let link = live_link(state, team, &record.state.rules.hash).await?.map(|(link, _)| link_out(&link));
     let blocked = crate::delivery::blocked(state).await?;
     let mut asks = asks_out(&all::<Ask>(state, ASK_ENTRY).await?, &record.state, &me, crate::agreements::now_ms());
     asks.retain(|ask| !blocked.iter().any(|(did, _)| *did == ask.by));
-    Ok(JoiningOut { may: true, link, asks })
+    Ok(JoiningOut { may: true, anyone: record.state.rules.join_open.is_some(), link, asks })
 }
 
 async fn drop_ask(state: &Arc<AppState>, team: &str, asker: &str) -> Result<Option<Ask>, String> {
@@ -715,7 +859,8 @@ pub(crate) async fn take_no(state: &Arc<AppState>, me: &str, mail: &Value) -> Re
 pub(crate) struct AskedOut {
     pub team: String,
     pub title: String,
-    /// "asked" or "declined".
+    /// "asked", "declined", "entering" (a joining of this identity's own
+    /// on its way) or "lapsed" (one that was not carried in in time).
     pub state: String,
     pub at: u64,
 }
@@ -730,7 +875,7 @@ pub(crate) async fn asked_list(state: &Arc<AppState>) -> Result<Vec<AskedOut>, S
         .into_iter()
         .map(|(asked, _)| asked)
         .filter(|asked| !in_teams.contains(&asked.team) && asked.state != "joining" && now.saturating_sub(asked.at) <= ASK_OPEN_MS)
-        .map(|asked| AskedOut { team: asked.team, title: asked.title, state: asked.state, at: asked.at })
+        .map(|asked| AskedOut { team: asked.team, title: asked.title, state: if asked.state == "entering" && now.saturating_sub(asked.at) > JOIN_OPEN_MS { "lapsed".into() } else { asked.state }, at: asked.at })
         .collect())
 }
 
@@ -833,6 +978,12 @@ pub(crate) async fn team_join_look(code: String, state: tauri::State<'_, Arc<App
     look(state.inner(), &code).await
 }
 
+/// Joins the team a link or code is for, where anyone with it joins by themselves.
+#[tauri::command]
+pub(crate) async fn team_join_now(code: String, state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
+    join_now(state.inner(), &code).await
+}
+
 /// Asks to join the team a link or code is for.
 #[tauri::command]
 pub(crate) async fn team_join_ask(code: String, state: tauri::State<'_, Arc<AppState>>) -> Result<usize, String> {
@@ -898,7 +1049,7 @@ mod tests {
         let roles = vec![joiners_role(&state.rules).unwrap()];
         let said = said_hash(&state.rules.title, None, &sentences);
         let text = link_text(&state.team, link, &state.rules.hash, &roles, ends, &said, &asks_hash(&[did(maker)]), &did(maker), at);
-        Described { team: state.team.clone(), title: state.rules.title.clone(), is_a: None, sentences, roles, agreement: state.rules.hash.clone(), ask: vec![did(maker)], ends, signed: signed(maker, &text, at) }
+        Described { team: state.team.clone(), title: state.rules.title.clone(), is_a: None, sentences, roles, agreement: state.rules.hash.clone(), ask: vec![did(maker)], ends, signed: signed(maker, &text, at), anyone: false }
     }
 
     fn ask_from(described: &Described, link: &str, asker: u8, at: u64) -> Ask {
@@ -913,6 +1064,14 @@ mod tests {
             link_signed: described.signed.clone(),
             signed: signed(asker, &ask_text(&described.team, link, &did(asker), at), at),
             done: false,
+        }
+    }
+
+    #[test]
+    fn every_kind_of_joining_mail_is_mail_a_team_acts_on() {
+        for kind in [KIND, NO_KIND, OPEN_KIND] {
+            let mail = serde_json::json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": kind }).to_string();
+            assert!(matches!(crate::delivery::read_mail(mail.as_bytes()), crate::delivery::Mail::TeamKey(_)), "{kind}");
         }
     }
 

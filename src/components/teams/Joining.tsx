@@ -147,7 +147,11 @@ export const TeamJoin = component$<{
   return (
     <section class="v-card flex flex-col gap-3 rounded-3xl px-7 pb-[26px] pt-6 max-sm:px-[18px] max-sm:py-5" data-testid="team-join-link">
       <h2 class="m-0 text-[17px] font-semibold text-fg">Or share a link</h2>
-      <span class="text-fg-2">Anyone with it can ask to join. You choose who is let in.</span>
+      <span class="text-fg-2" data-testid="team-join-link-says">
+        {state.anyone
+          ? "Anyone with it joins by themselves, without being let in. They are not counted in the team's decisions. Ending the link stops it."
+          : "Anyone with it can ask to join. You choose who is let in."}
+      </span>
       {failed.value && (
         <Alert tone="warn" title="Not yet" data-testid="team-join-failed">
           {failed.value}
@@ -220,7 +224,7 @@ export const TeamJoin = component$<{
 export const JoinTeam = component$<{
   /** The code from a link that opened the Vault, if one did. */
   code: string | null;
-  onDone$: QRL<(asked: string | null) => void>;
+  onDone$: QRL<(asked: string | null, joining?: boolean) => void>;
 }>(({ code, onDone$ }) => {
   const typed = useSignal(code ?? "");
   const looked = useSignal<JoinLook | null>(null);
@@ -254,10 +258,12 @@ export const JoinTeam = component$<{
     busy.value = true;
     failed.value = null;
     try {
-      await invoke("team_join_ask", { code: typed.value });
+      // Where anyone with the link joins, nobody is asked.
+      const anyone = !!looked.value.anyone;
+      await invoke(anyone ? "team_join_now" : "team_join_ask", { code: typed.value });
       void invoke("agreements_deliver_now").catch(() => {});
       busy.value = false;
-      await onDone$(looked.value.title || "the team");
+      await onDone$(looked.value.title || "the team", anyone);
       return;
     } catch (e) {
       failed.value = String(e);
@@ -377,16 +383,24 @@ export const JoinTeam = component$<{
             <SectionLabel>
               {team.state === "member"
                 ? "You are in this team"
-                : team.state === "asked" || team.state === "joining"
-                  ? "You asked to join"
-                  : "Ask to join?"}
+                : team.state === "entering"
+                  ? "You are joining"
+                  : team.state === "asked" || team.state === "joining"
+                    ? "You asked to join"
+                    : team.anyone
+                      ? "Join this team?"
+                      : "Ask to join?"}
             </SectionLabel>
             {canAsk && (
               <>
                 <span class="text-[15.5px] text-fg-2" data-testid="team-join-as">
                   You would join as <b class="font-semibold text-fg">{listed(team.roles)}</b>.
                 </span>
-                <span class="text-[15.5px] text-fg-2">Those who let people in see your username, name and picture.</span>
+                <span class="text-[15.5px] text-fg-2">
+                  {team.anyone
+                    ? "Nobody has to let you in. People in the team see your username, name and picture."
+                    : "Those who let people in see your username, name and picture."}
+                </span>
               </>
             )}
             {team.state !== "open" && (
@@ -395,12 +409,14 @@ export const JoinTeam = component$<{
                   ? "You are in this team already."
                   : team.state === "declined"
                     ? "This team did not let you in. You can ask again."
-                    : "You are in once someone there lets you in."}
+                    : team.state === "entering"
+                      ? "This finishes by itself when the team's devices are next online."
+                      : "You are in once someone there lets you in."}
               </span>
             )}
             {canAsk ? (
               <Button kind="primary" size={50} wide disabled={busy.value} data-testid="team-join-ask" onClick$={ask}>
-                {busy.value ? "Asking…" : "Ask to join"}
+                {team.anyone ? (busy.value ? "Joining…" : "Join") : busy.value ? "Asking…" : "Ask to join"}
               </Button>
             ) : (
               <Button size={50} wide disabled={busy.value} data-testid="team-join-cancel" onClick$={() => onDone$(null)}>

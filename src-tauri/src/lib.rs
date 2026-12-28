@@ -682,6 +682,7 @@ pub fn run() {
             team_join::team_joining,
             team_join::team_join_look,
             team_join::team_join_ask,
+            team_join::team_join_now,
             team_join::team_join_let_in,
             team_join::team_join_decline,
             team_join::team_joins_asked,

@@ -6604,6 +6604,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "team-link-end" => out(crate::team_join::end(&app, &text("team")).await.map(|_| json!({}))),
         "team-joining" => out(crate::team_join::joining(&app, &text("team")).await.map(|joining| to(&joining))),
         "team-join-look" => out(crate::team_join::look(&app, &text("code")).await.map(|look| to(&look))),
+        "team-join-now" => out(crate::team_join::join_now(&app, &text("code")).await.map(|left| json!({ "left": left }))),
         "team-join-ask" => out(crate::team_join::ask(&app, &text("code")).await.map(|left| json!({ "left": left }))),
         "team-join-let-in" => out(crate::team_join::let_in(&app, &text("team"), &text("asker")).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
         "team-join-decline" => out(crate::team_join::decline(&app, &text("team"), &text("asker")).await.map(|_| json!({}))),

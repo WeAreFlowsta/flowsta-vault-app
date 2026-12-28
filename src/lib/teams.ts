@@ -153,7 +153,7 @@ const RULE_LABELS: Record<string, string> = {
   run: "Who runs it",
   title: "Name",
   is: "Calls itself",
-  join: "Joining with a link",
+  join: "Joining",
   "needed.add_member": "Inviting someone",
   "needed.remove_member": "Removing someone",
   "needed.give_role": "Giving or taking away a role",
@@ -300,6 +300,8 @@ export interface Team {
     roles: string[];
     /** A person the team marked away: not counted until they say they are back. */
     away?: boolean;
+    /** A person who joined by themselves with the team's link and holds no role the team gave: counted in nothing. */
+    by_link?: boolean;
   }[];
   /** What this person may do in the team, as the library names it. */
   i_may: string[];
@@ -657,6 +659,10 @@ export function changeWord(act: string): string {
     standing_yes: "A yes that stands for a while",
     end_standing_yes: "End a standing yes",
     renew_ai: "Keep an AI in the team for longer",
+    open_link: "Open a link anyone can join with",
+    end_link: "End the link to join with",
+    join: "Join with the team's link",
+    back: "Say they are back",
     replace_start: "Replace someone who cannot act",
     replace_cancel: "Stop replacing someone",
     replace_finish: "Finish replacing someone",
@@ -692,6 +698,10 @@ export function pastWord(act: string): string {
     standing_yes: "A yes that stands for a while",
     end_standing_yes: "A standing yes ended",
     renew_ai: "AI kept in the team for longer",
+    open_link: "A link anyone can join with was opened",
+    end_link: "The link to join with was ended",
+    join: "Someone joined with the link",
+    back: "Someone away is back",
     replace_start: "Replacing someone began",
     replace_cancel: "Replacing someone was stopped",
     replace_finish: "Someone was replaced",
@@ -1410,6 +1420,8 @@ export interface JoinAsk {
 /** What a team's page shows about joining by link. */
 export interface TeamJoining {
   may: boolean;
+  /** The team's agreement lets anyone with the link join by themselves. */
+  anyone?: boolean;
   link: TeamJoinLink | null;
   asks: JoinAsk[];
 }
@@ -1423,14 +1435,17 @@ export interface JoinLook {
   roles: string[];
   by: string;
   ends: number;
-  state: "open" | "asked" | "joining" | "declined" | "member";
+  state: "open" | "asked" | "joining" | "declined" | "member" | "entering";
+  /** Anyone with the link joins by themselves: nobody lets them in. */
+  anyone?: boolean;
 }
 
 /** A team this person asked to join. */
 export interface AskedToJoin {
   team: string;
   title: string;
-  state: "asked" | "declined";
+  /** "entering": a joining of their own on its way; "lapsed": one that did not go through in time. */
+  state: "asked" | "declined" | "entering" | "lapsed";
   at: number;
 }
 
@@ -1442,5 +1457,7 @@ export function linkEndsLine(ends: number): string {
 
 /** What the Teams list says about a team this person asked to join. */
 export function askedLine(asked: Pick<AskedToJoin, "title" | "state">): string {
+  if (asked.state === "entering") return "Joining. This finishes by itself when the team's devices are next online.";
+  if (asked.state === "lapsed") return "Joining did not go through. Open the link again.";
   return asked.state === "declined" ? `${asked.title || "The team"} did not let you in` : "You asked to join. You are in once someone there lets you in.";
 }

@@ -425,9 +425,16 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
         say(&format!("role.{role}"), Some(role_words(rules, role)));
     }
     say("needed.add_member", counted_as(rules, "add_member", May::AddMember, rules.needed(May::AddMember), "invite someone", "Inviting someone"));
-    if let Some(let_in) = &rules.join {
-        say("join", Some(format!("Anyone who has the team's link can ask to join. Whoever holds the role {} lets them in.", list(let_in))));
-    }
+    say(
+        "join",
+        match (&rules.join, &rules.join_open) {
+            (Some(_), Some(role)) => Some(format!("Anyone who has the team's link joins by themselves, with the role {role}. They take no part in the team's decisions until the team gives them a role. Anyone who can add or remove people can end the link.")),
+            (Some(let_in), None) => Some(format!("Anyone who has the team's link can ask to join. Whoever holds the role {} lets them in.", list(let_in))),
+            // A row to change it from.
+            (None, _) if page => Some("People join by being invited. The team has no link to join with.".into()),
+            (None, _) => None,
+        },
+    );
     say("needed.remove_member", counted_as(rules, "remove_member", May::RemoveMember, rules.needed(May::RemoveMember), "remove someone", "Removing someone"));
     say("needed.give_role", counted_as(rules, "give_role", May::GiveRole, rules.needed(May::GiveRole), "give or take away a role, up to their own", "Giving or taking away a role"));
     say("needed.change_agreement", counted_as(rules, "change_agreement", May::ChangeAgreement, rules.needed(May::ChangeAgreement), "change this agreement", "Changing this agreement"));
@@ -860,6 +867,30 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 _ => return Err("Say who takes over: the others, a person named, or nobody yet.".into()),
             }
         }
+        "join" => {
+            // Whoever may add members lets in a person who asks.
+            let let_in = || -> Result<Vec<String>, String> {
+                if let Some(have) = &rules.join {
+                    return Ok(have.clone());
+                }
+                let mut roles: Vec<String> = rules.roles.iter().filter(|(_, may)| may.contains(&May::AddMember)).map(|(role, _)| role.clone()).collect();
+                roles.sort();
+                roles.truncate(8);
+                if roles.is_empty() { Err("No role in this team can add people, so nobody could let someone in.".into()) } else { Ok(roles) }
+            };
+            (rules.join, rules.join_open) = match word()? {
+                "invite" => (None, None),
+                "ask" => (Some(let_in()?), None),
+                "anyone" => {
+                    // Only as a role that runs nothing: no say in the team and counted in no step.
+                    let role = crate::team_join::joiners_role(rules)
+                        .filter(|role| !rules.may(role).iter().any(|may| teams::COUNTED.contains(may)) && !rules.all_paths().iter().any(|(_, path)| path.roles().iter().any(|step| step == role)))
+                        .ok_or("Everyone in this team has a say in running it, so nobody joins without being let in. Add a role that only takes part first.")?;
+                    (Some(let_in()?), Some(role))
+                }
+                _ => return Err("Say by invitation, by asking, or anyone with the link.".into()),
+            };
+        }
         "nobody_left" => {
             rules.rest_takes_over = match value {
                 Value::String(nobody) if nobody == "nobody" => None,
@@ -1076,6 +1107,11 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
             Some(_) => None,
         };
     }
+    all.insert("join".into(), json!(match (&rules.join, &rules.join_open) {
+        (Some(_), Some(_)) => "anyone",
+        (Some(_), None) => "ask",
+        (None, _) => "invite",
+    }));
     all.insert("cannot_act".into(), match &rules.if_someone_cannot_act {
         IfSomeoneCannotAct::TheOthers { days } => json!({ "the_others": true, "after_days": days }),
         IfSomeoneCannotAct::Named { who, days } => json!({ "named": who, "after_days": days }),
@@ -1218,6 +1254,40 @@ mod tests {
 
     fn did(n: u8) -> String {
         flowsta_agreements::did_of(&flowsta_certificates::public_key(&[n; 32]))
+    }
+
+    #[test]
+    fn how_people_join_is_one_of_three_choices_and_anyone_joins_only_as_a_role_that_runs_nothing() {
+        let me = did(1);
+        let start = |id: &str| {
+            let template = templates().into_iter().find(|template| template.id == id).unwrap();
+            let (mut document, rules) = from_template(&template, "Riverside Club", &me).unwrap();
+            document["made_by"] = json!(me);
+            document["made_at"] = json!("2027-01-05T09:00:00Z");
+            let hash = flowsta_agreements::check(&document).unwrap().hash;
+            (document, rules, hash)
+        };
+        let edit = |value: &str| [RuleEdit { rule: "join".into(), value: json!(value), until: None }];
+        // A club starts with a link people ask through. Open joining is off in every template.
+        let (club, rules, hash) = start("club");
+        assert_eq!(answers(&rules)["join"], json!("ask"));
+        for template in templates() {
+            assert!(from_template(&template, "A", &me).unwrap().1.join_open.is_none(), "{}", template.id);
+        }
+        let (open, changed) = next_version(&club, &hash, false, &me, &edit("anyone"), "2027-03-01T09:00:00Z").unwrap();
+        let opened = says_what_it_states(&open).unwrap();
+        assert_eq!((opened.join_open.as_deref(), answers(&opened)["join"].clone()), (Some("member"), json!("anyone")));
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].now.as_deref(), Some("Anyone who has the team's link joins by themselves, with the role member. They take no part in the team's decisions until the team gives them a role. Anyone who can add or remove people can end the link."));
+        // Letting anyone in is not only taking powers away; going back is.
+        assert!(!rules.tightened_by(&opened) && opened.tightened_by(&rules));
+        let (closed, _) = next_version(&club, &hash, false, &me, &edit("invite"), "2027-03-01T09:00:00Z").unwrap();
+        let closed = says_what_it_states(&closed).unwrap();
+        assert_eq!((closed.join.clone(), closed.join_open.clone(), answers(&closed)["join"].clone()), (None, None, json!("invite")));
+        // Where every member has a say in running the team, nobody joins without being let in.
+        let (cooperative, _, hash) = start("cooperative");
+        assert!(next_version(&cooperative, &hash, false, &me, &edit("anyone"), "2027-03-01T09:00:00Z").unwrap_err().contains("has a say in running it"));
+        assert!(next_version(&cooperative, &hash, false, &me, &edit("ask"), "2027-03-01T09:00:00Z").is_ok());
     }
 
     #[test]

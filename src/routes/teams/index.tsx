@@ -472,7 +472,7 @@ export default component$(() => {
     // A change the agreement says is shown to the team first: where that
     // stands, and the one thing this person can do about it.
     const iAmPerson = team.people.some(
-      (p) => p.did === me && !p.ai && !p.keeper,
+      (p) => p.did === me && !p.ai && !p.keeper && !p.by_link,
     );
     // What people said they think of a waiting change, and the way to say it.
     const saidPart = (change: Change) =>
@@ -493,7 +493,7 @@ export default component$(() => {
       if (!shown || change.stale) return null;
       const proposal = change.proposal;
       const person = team.people.some(
-        (p) => p.did === me && !p.ai && !p.keeper,
+        (p) => p.did === me && !p.ai && !p.keeper && !p.by_link,
       );
       const iObject = shown.objections.includes(me);
       const open = shown.state === "shown" || shown.state === "stopped";
@@ -634,7 +634,11 @@ export default component$(() => {
                   {sentence}
                 </span>
               ))}
-              <span class="text-[15px] text-fg-2">To come back, someone has to invite you again.</span>
+              <span class="text-[15px] text-fg-2">
+                {team.people.some((p) => p.did === me && p.by_link)
+                  ? "To come back, join with the team's link again while it is open."
+                  : "To come back, someone has to invite you again."}
+              </span>
             </div>
             <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
               Stay
@@ -830,6 +834,8 @@ export default component$(() => {
                           <RowNote>
                             {person.away ? (
                               <span data-testid="team-away">{did === me ? "Away · Not counted in the team's decisions until you are back" : "Away · Not counted in the team's decisions until they are back"}</span>
+                            ) : person.by_link ? (
+                              <span data-testid="team-by-link">Joined with the link · Not counted in the team's decisions</span>
                             ) : (
                               rolesLine(person.roles, team.held_until, Date.now()) || "In the team"
                             )}
@@ -1169,7 +1175,7 @@ export default component$(() => {
                   key={`${teamId}-${team.number}`}
                   team={teamId}
                   people={team.people
-                    .filter((p) => !p.ai && !p.keeper && p.did !== me)
+                    .filter((p) => !p.ai && !p.keeper && !p.by_link && p.did !== me)
                     .map((p) => ({
                       did: p.did,
                       name: nameOf(p.did, me, known.value),
@@ -1533,14 +1539,16 @@ export default component$(() => {
       <JoinTeam
           key={joinWith.value.code ?? "typed"}
           code={joinWith.value.code}
-          onDone$={async (askedTitle) => {
+          onDone$={async (askedTitle, joining) => {
             joinWith.value = null;
             if (!askedTitle) return;
-            said.value = {
-              tone: "ok",
-              title: `You asked to join ${askedTitle}`,
-              line: "You are in once someone there lets you in.",
-            };
+            said.value = joining
+              ? { tone: "ok", title: `You are joining ${askedTitle}`, line: "This finishes by itself when the team's devices are next online." }
+              : {
+                  tone: "ok",
+                  title: `You asked to join ${askedTitle}`,
+                  line: "You are in once someone there lets you in.",
+                };
             await load();
           }}
         />

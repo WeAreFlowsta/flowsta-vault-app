@@ -173,6 +173,8 @@ export const TeamRules = component$<{
         stands && typeof stands === "object" && "after_days" in stands
           ? String(stands.after_days)
           : "30";
+    } else if (id === "join") {
+      kind.value = typeof stands === "string" ? stands : "invite";
     } else if (id === "nobody_left") {
       kind.value = restKind(stands);
       days.value =
@@ -549,6 +551,22 @@ export const TeamRules = component$<{
                   />
                 )}
               </>
+            )}
+            {sentence.id === "join" && (
+              <Pick
+                label="How people join"
+                value={kind.value}
+                choices={[
+                  ["invite", "By invitation only"],
+                  ["ask", "Anyone with the link asks to join"],
+                  ["anyone", "Anyone with the link joins"],
+                ]}
+                testid="team-rule-join"
+                onPick$={(value) => {
+                  kind.value = value;
+                  return look(value);
+                }}
+              />
             )}
             {sentence.id === "nobody_left" && (
               <>

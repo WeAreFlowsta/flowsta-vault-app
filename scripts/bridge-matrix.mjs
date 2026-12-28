@@ -10592,6 +10592,9 @@ async function runJoinLeg() {
       await new Promise((r) => setTimeout(r, every));
     }
   };
+  // Open joining runs as a phase of its own: one identity's free
+  // signatures for the month do not cover both.
+  if (PHASE === "openjoin") return openJoining();
   const started = await ag(a, { do: "team-new", title: "Riverside Club", people: [], template: "simple" });
   const team = started.data?.key;
   record(
@@ -10909,6 +10912,81 @@ async function runJoinLeg() {
       (await ag(a, { do: "team-rules", team })).data?.answers?.["needed.remove_member"] === "all",
     `${plainA.secs} s ${plainB.secs} s ${short([plainA.got, plainB.got])} ${short([(await teamOn(a))?.ends, (await teamOn(b))?.ends])}`,
   );
+  return;
+  // Open joining: a club of A's own lets anyone with its link join by themselves.
+  async function openJoining() {
+  const open = await ag(a, { do: "team-new", title: "Open Door", people: [], template: "club" });
+  const openTeam = open.data?.key;
+  record("A starts another club", open.ok && /^[0-9a-f]{64}$/.test(openTeam || ""), `${open.why} ${short(open.data)}`);
+  if (!openTeam) return;
+  const openOn = async (port) => ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === openTeam);
+  const openHome = await until(async () => {
+    const t = await openOn(a);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 300);
+  const openRules = (await ag(a, { do: "team-rules", team: openTeam })).data;
+  const turned = openHome.ok
+    ? await ag(a, { do: "team-rule-change", team: openTeam, version: openRules?.version, edits: [{ rule: "join", value: "anyone" }] })
+    : { ok: false, why: "no home" };
+  const openSays = await until(async () => {
+    const r = (await ag(a, { do: "team-rules", team: openTeam })).data;
+    return r?.answers?.join === "anyone" ? r.sentences.find((s) => s.id === "join")?.says : null;
+  }, 300);
+  record(
+    "A turns on 'Anyone with the link joins' by the team's own count, and the agreement says so",
+    turned.ok && openSays.ok && /joins by themselves, with the role member/.test(openSays.got),
+    `${turned.why} ${short(turned.data)} ${openSays.secs} s ${short(openSays.got)}`,
+  );
+  if (!openSays.ok) return;
+  const openLink = await ag(a, { do: "team-link-make", team: openTeam });
+  const openMade = await until(async () => {
+    const j = (await ag(a, { do: "team-joining", team: openTeam })).data;
+    const t = await openOn(a);
+    return j?.anyone && j.link && (t?.history || []).some((h) => h.act === "open_link") ? j : null;
+  }, 300);
+  const openLook = openLink.ok ? await ag(b, { do: "team-join-look", code: openLink.data.code }) : { ok: false, why: openLink.why };
+  record(
+    "A makes the link: the team's history holds it, and it reads to B as one anyone joins with, as a member",
+    openLink.ok && openMade.ok && openLook.ok && openLook.data?.anyone === true && openLook.data?.roles?.join() === "member",
+    `${openLink.why} ${openMade.secs} s ${openLook.why} ${short(openLook.data)} ${short((await openOn(a))?.history)}`,
+  );
+  if (!(openLink.ok && openLook.ok)) return;
+  const joinNow = await ag(b, { do: "team-join-now", code: openLink.data.code });
+  const entering = ((await ag(b, { do: "team-joins-asked" })).data || []).find((x) => x.team === openTeam);
+  record("B joins with one press, and B's Teams list says it is on its way", joinNow.ok && entering?.state === "entering", `${joinNow.why} ${short(entering)}`);
+  const openB = await until(async () => {
+    const t = await openOn(b);
+    return t?.in_team && t.members?.length === 2 ? t : null;
+  }, 1500);
+  const bRowOnA = (await openOn(a))?.people?.find?.((p) => p.did === B.did);
+  record(
+    "nobody presses anything on A: B is in the club, shown on both Vaults as joined with the link, and can do nothing that is counted",
+    openB.ok && bRowOnA?.by_link === true && openB.got?.people?.find?.((p) => p.did === B.did)?.by_link === true && (openB.got?.i_may || []).length === 0,
+    `${openB.secs} s ${short(bRowOnA)} ${short(openB.got?.i_may)} ${short((await openOn(a))?.changes)}`,
+  );
+  if (!openB.ok) return;
+  const openNotB = await ag(b, { do: "team-change", team: openTeam, change: { act: "add", member: A.did, kind: "person", roles: ["member"] } });
+  record("B cannot propose a change, in words", !openNotB.ok && openNotB.why.length > 0, openNotB.why);
+  const openEnd = await ag(a, { do: "team-link-end", team: openTeam });
+  const openEnded = await until(async () => ((await openOn(a))?.history || []).some((h) => h.act === "end_link") || null, 300);
+  const openAfter = await ag(b, { do: "team-join-look", code: openLink.data.code });
+  record(
+    "A ends the link: the team's history says so, the link no longer opens, and B is still in the club",
+    openEnd.ok && openEnded.ok && !openAfter.ok && (await openOn(a))?.members?.length === 2,
+    `${openEnd.why} ${openEnded.secs} s ${openAfter.why}`,
+  );
+  const given = await ag(a, { do: "team-change", team: openTeam, change: { act: "give_role", member: B.did, role: "committee" } });
+  const openPerson = await until(async () => {
+    const t = await openOn(b);
+    const row = t?.people?.find?.((p) => p.did === B.did);
+    return row && !row.by_link && row.roles.includes("committee") ? t : null;
+  }, 900);
+  record(
+    "A gives B a role: from then on B is a person in the club like any other",
+    given.ok && openPerson.ok && (openPerson.got?.i_may || []).includes("add_member"),
+    `${given.why} ${short(given.data)} ${openPerson.secs} s ${short(openPerson.got?.i_may)}`,
+  );
+  }
 }
 
 // A company: started from the Company template, where a change is counted
@@ -15023,7 +15101,7 @@ async function hardeningLeg() {
         console.log(`  ✗ ${r.name} ${r.detail}`);
     process.exit(failures ? 1 : 0);
   }
-  if (PHASE === "join") {
+  if (PHASE === "join" || PHASE === "openjoin") {
     await askForRateLimitExemption();
     await runJoinLeg();
     const passedN = results.filter((r) => r.ok).length;
