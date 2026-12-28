@@ -1,4 +1,5 @@
 import { $, component$, Slot, useStore, useSignal, type QRL } from "@builder.io/qwik";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
@@ -117,6 +118,7 @@ export const InviteToTeam = component$<{
         </button>
         <h1 class="m-0 text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">Invite people</h1>
       </div>
+      <StillWorking when={busy.value} />
       {failed.value && (
         <Alert tone="warn" title="Not yet" data-testid="team-invite-failed">
           {failed.value}

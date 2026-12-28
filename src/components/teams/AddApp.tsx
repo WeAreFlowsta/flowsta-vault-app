@@ -6,6 +6,7 @@ import {
   useVisibleTask$,
   type QRL,
 } from "@builder.io/qwik";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
@@ -122,6 +123,7 @@ export const AddApp = component$<{
   const offer = list.apps.find((one) => one.setup.app === picked?.app);
   return (
     <div class="flex flex-col gap-3" data-testid="team-app">
+      <StillWorking when={busy.value} />
       {failed.value && (
         <Alert tone="warn" title="Not yet" data-testid="team-app-failed">
           {failed.value}

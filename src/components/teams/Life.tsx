@@ -1,4 +1,5 @@
 import { $, component$, useSignal, type QRL } from "@builder.io/qwik";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
@@ -156,6 +157,7 @@ export const TeamLife = component$<{
           </Row>
         </Card>
       )}
+      <StillWorking when={busy.value !== null} />
       {failed.value && (
         <Alert tone="warn" title="Not yet" data-testid="team-life-problem">
           {failed.value}

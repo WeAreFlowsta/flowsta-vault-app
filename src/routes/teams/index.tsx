@@ -6,6 +6,7 @@ import {
   useVisibleTask$,
   type QRL,
 } from "@builder.io/qwik";
+import { StillWorking } from "~/components/ui/StillWorking";
 import type { DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openLink } from "@tauri-apps/plugin-shell";
@@ -656,6 +657,7 @@ export default component$(() => {
           />
         )}
 
+        <StillWorking when={busy.value !== null} />
         {said.value && (
           <Alert
             tone={said.value.tone}
@@ -1601,6 +1603,7 @@ export default component$(() => {
           {failed.value}
         </Alert>
       )}
+      <StillWorking when={busy.value !== null} />
       {said.value && (
         <Alert
           tone={said.value.tone}

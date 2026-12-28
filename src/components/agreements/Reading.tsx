@@ -15,6 +15,7 @@ import {
   useVisibleTask$,
   type QRL,
 } from "@builder.io/qwik";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
@@ -773,6 +774,7 @@ export const Reading = component$<{
           )}
 
           <div class="v-read-side flex min-w-0 flex-col gap-4" id="agreement-do">
+            <StillWorking when={busy.value} />
             {failed.value && (
               <Alert tone="warn" title="That did not work" data-testid="agreement-failed">
                 {failed.value}

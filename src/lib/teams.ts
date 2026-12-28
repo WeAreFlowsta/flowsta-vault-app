@@ -366,7 +366,7 @@ export interface Replacing {
 }
 
 /** What a change says while the network has not confirmed its time. */
-export const TIME_WAIT = "Waiting for the network to confirm the time. This usually takes 10 to 30 minutes.";
+export const TIME_WAIT = "Waiting for the network to confirm the time. This usually takes several minutes, sometimes longer, and finishes by itself. You can close this page.";
 
 const dayText = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
 
@@ -486,7 +486,7 @@ export function joinsWhen(invite: Pick<TeamInvite, "shown_days">): string {
 
 /** What a person who accepted an invite reads while they are not in the team yet. */
 export function joiningLine(invite: Pick<TeamInvite, "shown_days">): string {
-  return invite.shown_days === null ? "You accepted. The team shows up here once the person who invited you is next online." : `You accepted. ${joinsWhen(invite)}`;
+  return invite.shown_days === null ? "You accepted. The team shows up here by itself once the person who invited you is next online. You can close this page." : `You accepted. ${joinsWhen(invite)}`;
 }
 
 /** A person as the page names them: "You", their username, or their identity in short. */

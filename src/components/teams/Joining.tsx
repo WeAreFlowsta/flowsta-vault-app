@@ -5,6 +5,7 @@ import {
   useTask$,
   type QRL,
 } from "@builder.io/qwik";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
@@ -96,6 +97,7 @@ export const TeamJoin = component$<{
     return state.asks.length > 0 ? (
       <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="team-join-asks">
         <SectionLabel class="mx-3.5">Asking to join</SectionLabel>
+        <StillWorking when={busy.value !== null} />
         {failed.value && (
           <Alert tone="warn" title="Not yet" data-testid="team-join-failed">
             {failed.value}
@@ -152,6 +154,7 @@ export const TeamJoin = component$<{
           ? "Anyone with it joins by themselves, without being let in. They are not counted in the team's decisions. Ending the link stops it."
           : "Anyone with it can ask to join. You choose who is let in."}
       </span>
+      <StillWorking when={busy.value !== null} />
       {failed.value && (
         <Alert tone="warn" title="Not yet" data-testid="team-join-failed">
           {failed.value}

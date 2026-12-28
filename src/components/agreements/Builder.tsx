@@ -18,6 +18,7 @@ import {
   useTask$,
   type QRL,
 } from "@builder.io/qwik";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Steps } from "./Steps";
@@ -718,6 +719,7 @@ export const Builder = component$<{
             {broughtLine(detail.brought_from)}
           </Alert>
         )}
+        <StillWorking when={busy.value} />
         {failed.value && (
           <Alert
             tone="warn"

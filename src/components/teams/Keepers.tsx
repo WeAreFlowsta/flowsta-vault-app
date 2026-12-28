@@ -1,4 +1,5 @@
 import { PersonField } from "~/components/ui/PersonField";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { identityOf } from "~/lib/builder";
 import {
   $,
@@ -83,6 +84,7 @@ export const TeamKeepers = component$<{
   if (keepers.length === 0 && !canAdd) return null;
   return (
     <div class="flex flex-col gap-2.5" data-testid="team-keepers">
+      <StillWorking when={busy.value} />
       {failed.value && (
         <Alert tone="warn" title="Not done" data-testid="team-keeper-failed">
           {failed.value}

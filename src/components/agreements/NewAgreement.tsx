@@ -10,6 +10,7 @@ import {
   useVisibleTask$,
   type QRL,
 } from "@builder.io/qwik";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
@@ -159,6 +160,7 @@ export const NewAgreement = component$<{
         </h1>
         <Steps at={1} />
       </div>
+      <StillWorking when={busy.value} />
       {failed.value && (
         <Alert tone="warn" title="Not yet" data-testid="agreement-new-failed">
           {failed.value}
