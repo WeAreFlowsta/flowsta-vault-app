@@ -1652,6 +1652,17 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             Err(why) => log::info!("[team home] a rule's day that has come was not said this round: {}", why),
         }
     }
+    // The team's own last day, or too few people for long enough, the same way.
+    if let Some(rule) = team_end_to_say(&pieces, &record, &known, me, crate::agreements::now_ms()) {
+        match propose(state, &held.team, json!({ "act": "ended", "rule": rule }), None).await {
+            Ok(_) => {
+                pieces = read(state, held).await?;
+                (record, known) = pieces.read_timed(&held.team, &records)?;
+                changed = true;
+            }
+            Err(why) => log::info!("[team home] the team's end was not said this round: {}", why),
+        }
+    }
     // The day a person is in the team until, the same way.
     if let Some(member) = member_to_end(&pieces, &record, &known, me, crate::agreements::now_ms()) {
         match propose(state, &held.team, json!({ "act": "end_member", "member": member }), None).await {
@@ -1830,6 +1841,8 @@ fn due(state: &teams::State, known: &BTreeMap<String, u64>, proposal: &teams::Pr
         // A joining through a link is due at once, while the link is open in the history.
         teams::Act::Join { key, agreement, .. } => *agreement == state.rules.hash && state.links.iter().any(|link| link.key == *key && now <= link.until) && state.member(&proposal.by).is_none(),
         // The day a rule holds until.
+        // The team's own last day, or too few people for the agreement's days.
+        teams::Act::Ended { rule, agreement } if rule == teams::TEAM_ENDS_ON || rule == teams::TEAM_ENDS_BELOW => *agreement == state.rules.hash && team_end(state, known).is_some_and(|(of, at)| of == rule && at <= now),
         teams::Act::Ended { rule, agreement } => *agreement == state.rules.hash && state.rules.life_of(rule).and_then(|life| life.ends).is_some_and(|end| end.at <= now),
         // Shown to the team for its days.
         _ => shown_from(state, known, proposal, agreed).is_some_and(|ready| ready <= now),
@@ -2085,6 +2098,28 @@ pub(crate) fn end_to_say(pieces: &Pieces, record: &teams::Record, known: &BTreeM
     let (rule, at) = state.rules.life.iter().filter_map(|(rule, life)| life.ends.map(|end| (rule, end.at))).min_by_key(|(_, at)| *at)?;
     let says_it = |act: &teams::Act| matches!(act, teams::Act::Ended { rule: of, agreement } if of == rule && *agreement == state.rules.hash);
     worth_saying(pieces, record, known, me, now, at, &format!("ends:{rule}"), &says_it).then(|| rule.clone())
+}
+
+/// When the team ends by itself as things stand, and by which rule: its
+/// last day, or the day it will have had too few people for long enough
+/// (known once the network's time for the change that left it so is),
+/// whichever comes first.
+pub(crate) fn team_end(state: &teams::State, known: &BTreeMap<String, u64>) -> Option<(&'static str, u64)> {
+    let on = state.rules.team_ends.on.map(|on| (teams::TEAM_ENDS_ON, on));
+    let below = state.rules.team_ends.below.and_then(|(_, days)| Some((teams::TEAM_ENDS_BELOW, known.get(state.below_since.as_ref()?)?.saturating_add(u64::from(days) * DAY_MS))));
+    [on, below].into_iter().flatten().min_by_key(|(_, at)| *at)
+}
+
+/// The way the team has ended by itself that this Vault should say so of
+/// now, as [`end_to_say`] does for a rule.
+pub(crate) fn team_end_to_say(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, me: &str, now: u64) -> Option<&'static str> {
+    let state = &record.state;
+    if state.ended || state.person(me).is_none() || sits_out(state, me) || pieces.holders.is_none() {
+        return None;
+    }
+    let (rule, at) = team_end(state, known)?;
+    let says_it = |act: &teams::Act| matches!(act, teams::Act::Ended { rule: of, agreement } if of == rule && *agreement == state.rules.hash);
+    worth_saying(pieces, record, known, me, now, at, &format!("ends:{rule}"), &says_it).then_some(rule)
 }
 
 /// The person whose day in the team has come and that this Vault should
@@ -2528,6 +2563,8 @@ pub(crate) struct TeamOut {
     pub removal_notice_days: Option<u32>,
     /// Who settles a tie, where the agreement names someone, and after how many days shown.
     pub tie_breaker: Option<TieOut>,
+    /// When the team ends by itself, where the agreement says it does.
+    pub team_ends: Option<TeamEndsOut>,
     /// The rules the agreement gives a day they hold until, soonest first.
     pub ends: Vec<EndOut>,
     /// Asking for the agreement to be looked at again, where it takes asks.
@@ -3073,6 +3110,22 @@ pub(crate) fn steps_out(steps: Vec<teams::StepProgress>) -> Vec<CountStepOut> {
         .collect()
 }
 
+/// When a team ends by itself, as its agreement says and as it stands.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct TeamEndsOut {
+    /// The moment it ends at: the end of its last day.
+    pub on: Option<u64>,
+    /// It ends once it has had fewer people than this for `after_days`.
+    pub below: Option<u32>,
+    pub after_days: Option<u32>,
+    /// The people counted now.
+    pub people: usize,
+    /// It has fewer than `below` now.
+    pub too_few: bool,
+    /// When it then ends, once the network's time for the change that left it so is known.
+    pub too_few_until: Option<u64>,
+}
+
 /// A tie: who settles it, after how many days shown, and for a change
 /// that stands at one, from when (once its showing's time is known).
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -3375,6 +3428,17 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
             held_until: record.as_ref().map(|record| held_until(&record.state.rules)).unwrap_or_default(),
             removal_notice_days: record.as_ref().ok().and_then(|record| record.state.rules.removal_notice),
+            team_ends: record.as_ref().ok().filter(|record| !record.state.ended && record.state.rules.team_ends != teams::TeamEnds::default()).map(|record| {
+                let ends = &record.state.rules.team_ends;
+                TeamEndsOut {
+                    on: ends.on,
+                    below: ends.below.map(|(people, _)| people),
+                    after_days: ends.below.map(|(_, days)| days),
+                    people: record.state.people(),
+                    too_few: record.state.below_since.is_some(),
+                    too_few_until: ends.below.and_then(|(_, days)| Some(known.get(record.state.below_since.as_ref()?)?.saturating_add(u64::from(days) * DAY_MS))),
+                }
+            }),
             tie_breaker: record.as_ref().ok().and_then(|record| record.state.rules.tie_breaker.as_ref().map(|tie| TieOut { who: tie.who.clone(), days: tie.after_days, from: None })),
             ends: record.as_ref().map(|record| ends_out(&record.state.rules)).unwrap_or_default(),
             look: record.as_ref().ok().and_then(|record| look_out(&record.state, &me)),

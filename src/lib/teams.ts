@@ -172,6 +172,7 @@ const RULE_LABELS: Record<string, string> = {
   objection: "Before a change",
   removal_notice: "Before a removal",
   tie_breaker: "A tie",
+  team_ends: "The team ends",
   another_look: "Another look",
   "pause.ais": "Pausing an AI",
   "pause.tools": "Pausing an app",
@@ -330,6 +331,8 @@ export interface Team {
   removal_notice_days?: number | null;
   /** Who settles a tie, where the agreement names someone, and after how many days shown. */
   tie_breaker?: Tie | null;
+  /** When the team ends by itself, where the agreement says it does. */
+  team_ends?: TeamEnds | null;
   /** The rules that hold until a day, soonest first: that moment, and the sentence that says so. */
   ends: RuleEnd[];
   /** Where asking for another look at the agreement stands; null where the agreement has no such sentence. */
@@ -1293,6 +1296,7 @@ export type RuleAnswer =
   | string
   | number
   | { who: string; after_days: number }
+  | { on: string | null; below: number | null; after_days: number | null }
   | { named: string; after_days: number }
   | { until: string }
   | { until?: string | null; at_least: number | null; at_most: number | null }
@@ -1420,6 +1424,45 @@ export function shownKind(answer: RuleAnswer | undefined): string {
 }
 
 /** The answer the choice and its days make, or nothing while a number is not whole or the hold is the shorter. */
+/** When a team ends by itself, as its agreement says and as it stands. */
+export interface TeamEnds {
+  on: number | null;
+  below: number | null;
+  after_days: number | null;
+  people: number;
+  too_few: boolean;
+  too_few_until: number | null;
+}
+
+const endDay = (at: number) => new Date(at - 1).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+
+/** What a team's page says about its ending by itself: nothing while that is far off and it has enough people. */
+export function teamEndsLine(ends: TeamEnds, now: number): string | null {
+  const parts: string[] = [];
+  if (ends.too_few && ends.below !== null) {
+    parts.push(
+      ends.too_few_until !== null
+        ? `The team has fewer than ${ends.below} people. It ends after ${endDay(ends.too_few_until)} unless someone joins.`
+        : `The team has fewer than ${ends.below} people. It ends after ${ends.after_days} ${ends.after_days === 1 ? "day" : "days"} like this unless someone joins.`,
+    );
+  }
+  if (ends.on !== null && ends.on - now <= 30 * 86400000) {
+    parts.push(now < ends.on ? `The team's last day is ${endDay(ends.on)}. Its agreement can be changed to keep it going.` : `The team's last day was ${endDay(ends.on)}. It ends shortly.`);
+  }
+  return parts.length > 0 ? parts.join(" ") : null;
+}
+
+/** The answer for when a team ends by itself: "none", or a last day, a number of people with days, or both. Null when it does not read. */
+export function teamEndsAnswer(kind: string, day: string, people: string, days: string): RuleAnswer | null {
+  if (kind === "none") return kind;
+  const withDay = kind === "day" || kind === "both";
+  const withPeople = kind === "people" || kind === "both";
+  const [count, whole] = [Number(people), Number(days)];
+  if (withDay && !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  if (withPeople && !(Number.isInteger(count) && count >= 2 && count <= 500 && Number.isInteger(whole) && whole >= 1 && whole <= 365)) return null;
+  return { on: withDay ? day : null, below: withPeople ? count : null, after_days: withPeople ? whole : null };
+}
+
 /** A tie: who settles it, after how many days shown, and from when for a change that stands at one. */
 export interface Tie {
   who: string;

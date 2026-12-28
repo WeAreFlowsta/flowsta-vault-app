@@ -23,6 +23,7 @@ import {
   shownAnswer,
   noticeAnswer,
   tieAnswer,
+  teamEndsAnswer,
   shownKind,
   restAnswer,
   restKind,
@@ -188,6 +189,12 @@ export const TeamRules = component$<{
         stands && typeof stands === "object" && "after_days" in stands
           ? String(stands.after_days)
           : "30";
+    } else if (id === "team_ends") {
+      const ends = stands && typeof stands === "object" && "below" in stands ? stands : null;
+      kind.value = !ends ? "none" : ends.on && ends.below ? "both" : ends.on ? "day" : "people";
+      words.value = ends?.on ?? "";
+      least.value = ends?.below ? String(ends.below) : "3";
+      days.value = ends?.after_days ? String(ends.after_days) : "30";
     } else if (id === "tie_breaker") {
       const named = stands && typeof stands === "object" && "who" in stands ? stands : null;
       kind.value = named ? "named" : "none";
@@ -499,6 +506,58 @@ export const TeamRules = component$<{
                   );
                 }}
               />
+            )}
+            {sentence.id === "team_ends" && (
+              <>
+                <Pick
+                  label="Does the team end by itself?"
+                  value={kind.value}
+                  choices={[
+                    ["none", "No, it goes on until the people who can end it do"],
+                    ["day", "Yes, after a last day"],
+                    ["people", "Yes, when it has too few people"],
+                    ["both", "Yes, whichever of the two comes first"],
+                  ]}
+                  testid="team-rule-pick"
+                  onPick$={(value) => {
+                    kind.value = value;
+                    return look(teamEndsAnswer(value, words.value, least.value, days.value));
+                  }}
+                />
+                {(kind.value === "day" || kind.value === "both") && (
+                  <DateField
+                    label="The team's last day (UTC)"
+                    value={words.value}
+                    data-testid="team-rule-until"
+                    onPick$={(value) => {
+                      words.value = value;
+                      return look(teamEndsAnswer(kind.value, value, least.value, days.value));
+                    }}
+                  />
+                )}
+                {(kind.value === "people" || kind.value === "both") && (
+                  <>
+                    <Field
+                      label="It ends with fewer people than"
+                      value={least.value}
+                      data-testid="team-rule-people"
+                      onInput$={(value) => {
+                        least.value = value;
+                        return look(teamEndsAnswer(kind.value, words.value, value, days.value));
+                      }}
+                    />
+                    <Field
+                      label="After this many days like that"
+                      value={days.value}
+                      data-testid="team-rule-days"
+                      onInput$={(value) => {
+                        days.value = value;
+                        return look(teamEndsAnswer(kind.value, words.value, least.value, value));
+                      }}
+                    />
+                  </>
+                )}
+              </>
             )}
             {sentence.id === "tie_breaker" && (
               <>

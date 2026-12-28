@@ -59,6 +59,7 @@ import {
   rolesLine,
   memberUntilLine,
   tieLine,
+  teamEndsLine,
   lastDay,
   nameOf,
   pauseLine,
@@ -827,6 +828,11 @@ export default component$(() => {
           )}
 
         <div class={at === "team" ? "contents" : "hidden"}>
+          {team.in_team && !team.ended && team.team_ends && teamEndsLine(team.team_ends, Date.now()) && (
+            <Alert tone="info" title="This team ends by itself" data-testid="team-ends-soon">
+              {teamEndsLine(team.team_ends, Date.now())}
+            </Alert>
+          )}
           {team.in_team && !team.ended && (team.short ?? []).length > 0 && (
             <Alert tone="info" title="A role is short of people" data-testid="team-short">
               {(team.short ?? []).map(shortLine).join(" ")}

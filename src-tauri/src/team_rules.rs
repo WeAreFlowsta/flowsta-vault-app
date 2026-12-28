@@ -70,6 +70,11 @@ pub(crate) fn facts(rules: &Rules) -> Vec<Fact> {
             Objection::Holds { notice_days, .. } | Objection::Stops { notice_days } => format!("Shown to the team for {notice_days} {}", if notice_days == 1 { "day" } else { "days" }),
         },
     });
+    if rules.team_ends != teams::TeamEnds::default() {
+        let on = rules.team_ends.on.map(|on| format!("After {}", moment_words(on)));
+        let below = rules.team_ends.below.map(|(people, _)| format!("With fewer than {people} people"));
+        all.push(Fact { id: "team_ends".into(), label: "The team ends", short: [on, below].into_iter().flatten().collect::<Vec<_>>().join(", or ") });
+    }
     if let Some(tie) = &rules.tie_breaker {
         all.push(Fact { id: "tie_breaker".into(), label: "A tie", short: format!("Settled by one person after {} {}", tie.after_days, if tie.after_days == 1 { "day" } else { "days" }) });
     }
@@ -529,6 +534,17 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
         }),
     );
     say(
+        "team_ends",
+        Some(match (rules.team_ends.on, rules.team_ends.below) {
+            (None, None) => "The team goes on until the people who can end it do.".to_string(),
+            (on, below) => {
+                let on = on.map(|on| format!("after {}", moment_words(on)));
+                let below = below.map(|(people, after)| format!("once it has had fewer than {people} people for {}", days(after)));
+                format!("The team ends by itself {}. Until then this agreement can be changed to say otherwise.{}", [on, below].into_iter().flatten().collect::<Vec<_>>().join(", or "), if rules.team_ends.below.is_some() { " People who joined with a link and AIs are not counted." } else { "" })
+            }
+        }),
+    );
+    say(
         "tie_breaker",
         Some(match &rules.tie_breaker {
             None => "A change that exactly half have signed is not made.".to_string(),
@@ -971,6 +987,30 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 _ => return Err("Say whether a change is shown to the team first, and for how long.".into()),
             }
         }
+        "team_ends" => {
+            rules.team_ends = match value {
+                Value::String(none) if none == "none" => teams::TeamEnds::default(),
+                Value::Object(choice) if !choice.is_empty() => {
+                    let on = match choice.get("on") {
+                        None | Some(Value::Null) => None,
+                        Some(day) => Some(day.as_str().and_then(days_to).and_then(|days| (days + 1).checked_mul(teams::DAY_MS)).filter(|at| (teams::MIN_TERM_MOMENT..=teams::MAX_MOMENT).contains(at)).ok_or("Say the team's last day, a day that is still to come.")?),
+                    };
+                    let below = match choice.get("below") {
+                        None | Some(Value::Null) => None,
+                        Some(people) => {
+                            let people = people.as_u64().filter(|people| (2..=teams::MAX_MEMBERS as u64).contains(people)).ok_or(format!("The number of people is a whole number, 2 to {}.", teams::MAX_MEMBERS))? as u32;
+                            let after = choice.get("after_days").and_then(Value::as_u64).filter(|days| (1..=teams::MAX_BELOW_DAYS).contains(days)).ok_or(format!("Days are a whole number, 1 to {}.", teams::MAX_BELOW_DAYS))? as u32;
+                            Some((people, after))
+                        }
+                    };
+                    if on.is_none() && below.is_none() {
+                        return Err("Say a last day, a number of people, or both.".into());
+                    }
+                    teams::TeamEnds { on, below }
+                }
+                _ => return Err("Say whether the team ends by itself, and when.".into()),
+            }
+        }
         "tie_breaker" => {
             rules.tie_breaker = match value {
                 Value::String(none) if none == "none" => None,
@@ -1224,6 +1264,13 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
         },
     );
     all.insert("removal_notice".into(), rules.removal_notice.map_or(json!("none"), |days| json!(days)));
+    all.insert(
+        "team_ends".into(),
+        match (rules.team_ends.on, rules.team_ends.below) {
+            (None, None) => json!("none"),
+            (on, below) => json!({ "on": on.map(last_day), "below": below.map(|(people, _)| people), "after_days": below.map(|(_, days)| days) }),
+        },
+    );
     all.insert("tie_breaker".into(), rules.tie_breaker.as_ref().map_or(json!("none"), |tie| json!({ "who": tie.who, "after_days": tie.after_days })));
     all.insert("keeping.added".into(), json!(rules.added.as_str()));
     all.insert("keeping.received".into(), json!(rules.received.as_str()));
