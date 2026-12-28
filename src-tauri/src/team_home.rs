@@ -386,6 +386,8 @@ fn needs_time(state: &teams::State, proposal: &teams::Proposal, agreed: &[String
         teams::Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, teams::When::From(_))),
         // A leaving on notice rests on the time the notice was given.
         teams::Act::Leave if leaves_on_notice(state, proposal, agreed) => true,
+        // So does giving up a role that carries notice.
+        teams::Act::TakeRole { member, role } if gives_up_on_notice(state, proposal, member, role, agreed) => true,
         act => matches!(state.showing(act, &proposal.hash(), agreed), teams::Showing::Wait { .. }) || tie_signed(state, proposal, agreed),
     }
 }
@@ -395,6 +397,13 @@ fn needs_time(state: &teams::State, proposal: &teams::Proposal, agreed: &[String
 /// not signed their leaving.
 fn leaves_on_notice(state: &teams::State, proposal: &teams::Proposal, agreed: &[String]) -> bool {
     state.people() > 1 && state.owes_notice(&proposal.by).is_some() && !state.progress(&teams::Act::Remove { member: proposal.by.clone() }, agreed).complete()
+}
+
+/// True for a person giving up a role of their own that carries notice
+/// before leaving, where the people who could remove them have not
+/// signed it: it waits on the notice they gave, as a leaving does.
+fn gives_up_on_notice(state: &teams::State, proposal: &teams::Proposal, member: &str, role: &str, agreed: &[String]) -> bool {
+    member == proposal.by && state.rules.leave_notice.as_ref().is_some_and(|notice| notice.roles.iter().any(|listed| listed == role)) && leaves_on_notice(state, proposal, agreed)
 }
 
 /// True where giving this role would bring this member under notice
@@ -754,26 +763,39 @@ impl Pieces {
     /// saying they will leave, or the change that took the team below the
     /// number of people its agreement asks for.
     ///
-    /// As a wait does ([`Pieces::began`]): not before the nodes held the
-    /// change as it stands in the history, and not before the Vault of a
-    /// person in the team other than whoever proposed or placed it had
-    /// seen it. So nobody has a change timed alone and uses that time
-    /// later. With nobody else in the team, the nodes' time on it stands.
+    /// Not before the nodes held the change as it stands in the history,
+    /// and not before the Vaults of two different people in the team had
+    /// seen it: the later of the nodes' time on the change and the second
+    /// earliest of each person's first note that follows it. Whoever made
+    /// the change can write a note of their own, so this asks for at
+    /// least one person besides them, whoever proposed or placed it; and
+    /// nobody has a change timed alone and uses that time later. A team
+    /// of one person has nobody else: the nodes' time on it stands.
+    ///
+    /// Known limits, as for a wait ([`Pieces::began`]): two people acting
+    /// together can start the days with nobody else having seen it, and a
+    /// note's time released late can move a start earlier. Where the only
+    /// other person never opens their Vault again, the days never start.
     fn since(&self, chain: &Chain, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, crate::node_time::Times>, records: &impl flowsta_certificates::Records) -> Option<u64> {
         let hash = start.hash();
         let held = times.get(&hash)?.from;
-        let others: Vec<&str> = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != start.proposal.by && member.did != start.placed.signer).map(|member| member.did.as_str()).collect();
-        if others.is_empty() {
+        let people: Vec<&str> = state.members.iter().filter(|member| member.kind == teams::Kind::Person).map(|member| member.did.as_str()).collect();
+        if people.len() <= 1 {
             return Some(held);
         }
-        let seen = self
-            .heads
+        let mut firsts: Vec<u64> = people
             .iter()
-            .filter(|head| head.team == state.team && others.contains(&head.signed.signer.as_str()) && self.follows(chain, head, &hash, start.number))
-            .filter(|head| head.signed.holds(&teams::head_text(&head.team, head.number, &head.head, &head.signed.signer, head.signed.at), records).is_ok())
-            .filter_map(|head| times.get(&head_about(head)).map(|times| times.from))
-            .min()?;
-        Some(held.max(seen))
+            .filter_map(|person| {
+                self.heads
+                    .iter()
+                    .filter(|head| head.team == state.team && head.signed.signer == *person && self.follows(chain, head, &hash, start.number))
+                    .filter(|head| head.signed.holds(&teams::head_text(&head.team, head.number, &head.head, &head.signed.signer, head.signed.at), records).is_ok())
+                    .filter_map(|head| times.get(&head_about(head)).map(|times| times.from))
+                    .min()
+            })
+            .collect();
+        firsts.sort_unstable();
+        Some(held.max(*firsts.get(1)?))
     }
 
     /// The team's history as the library reads it: who is in the team now,
@@ -805,7 +827,8 @@ impl Pieces {
             let record = teams::read(document, &self.founding_signed, &self.entries, &self.heads, records, &sealed)?;
             // Nothing to find where no wait, showing or notice is in the
             // history and the team is not below its number of people.
-            if times.is_empty() || (starts.is_empty() && record.state.below_since.is_none()) {
+            let says_too_few = |entry: &teams::Entry| matches!(&entry.proposal.act, teams::Act::Ended { rule, .. } if rule == teams::TEAM_ENDS_BELOW);
+            if times.is_empty() || (starts.is_empty() && record.state.below_since.is_none() && !self.entries.iter().any(says_too_few)) {
                 break record;
             }
             // When each wait in this history began is read with the team as
@@ -1898,6 +1921,8 @@ fn due(state: &teams::State, known: &BTreeMap<String, u64>, proposal: &teams::Pr
         teams::Act::EndTerm { .. } => false,
         // A leaving on notice: once the notice has stood for its days.
         teams::Act::Leave => state.notice_of(&proposal.by).and_then(|(since, days)| Some(known.get(since)?.saturating_add(u64::from(days) * DAY_MS))).is_some_and(|from| from <= now),
+        // Giving up a role that carries notice, the same.
+        teams::Act::TakeRole { member, role } if gives_up_on_notice(state, proposal, member, role, agreed) => state.notice_of(&proposal.by).and_then(|(since, days)| Some(known.get(since)?.saturating_add(u64::from(days) * DAY_MS))).is_some_and(|from| from <= now),
         // The day a person is in the team until.
         teams::Act::EndMember { member, agreement } => *agreement == state.rules.hash && state.person(member).and_then(|person| person.until).is_some_and(|until| until < now),
         // A joining through a link is due at once, while the link is open in the history.
@@ -1996,7 +2021,7 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
         // came in through a link places their own leaving and nothing else.
         let own_leaving = proposal.by == me && matches!(proposal.act, teams::Act::Leave);
         // A person's leaving, and their word that they will leave, are placed by themselves.
-        if proposal.by != me && matches!(proposal.act, teams::Act::Leave | teams::Act::Notice { .. } | teams::Act::NoticeBack { .. }) {
+        if proposal.by != me && (matches!(proposal.act, teams::Act::Leave | teams::Act::Notice { .. } | teams::Act::NoticeBack { .. }) || matches!(&proposal.act, teams::Act::TakeRole { member, .. } if *member == proposal.by)) {
             continue;
         }
         if sits_out(&at_state, me) && !own_leaving {
@@ -2298,8 +2323,9 @@ pub(crate) fn times_wanted(pieces: &Pieces, record: &teams::Record, known: &BTre
     let too_few = state.below_since.iter().filter(|since| !known.contains_key(&teams::since_key(since)));
     for began in waits.chain(shows).chain(notices).chain(too_few) {
         let Some(start) = pieces.entries.iter().find(|entry| entry.hash() == *began) else { continue };
-        // Whoever proposed or placed it is not the one whose note counts.
-        if !matches!(start.proposal.act, teams::Act::ReplaceStart { .. } | teams::Act::Open { .. }) && (start.proposal.by == me || start.placed.signer == me) {
+        // For these two every person's note counts, their own included;
+        // nobody else's does.
+        if !matches!(start.proposal.act, teams::Act::ReplaceStart { .. } | teams::Act::Open { .. }) && state.person(me).is_none() {
             continue;
         }
         let mine: Vec<&teams::Head> = pieces.heads.iter().filter(|head| head.signed.signer == me && head.team == state.team && pieces.follows(&chain, head, began, start.number)).collect();
@@ -2491,6 +2517,11 @@ pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value:
         return Err(sits_out_why(&record.state, &me).into());
     }
     // A leaving that waits on notice never given would wait for good.
+    let gives_up = matches!(&proposal.act, teams::Act::TakeRole { member, role } if gives_up_on_notice(&record.state, &proposal, member, role, std::slice::from_ref(&me)));
+    if gives_up && record.state.notice_of(&me).is_none() {
+        let days = record.state.owes_notice(&me).unwrap_or(0);
+        return Err(format!("This team's agreement asks for {days} days of notice before you give up this role. Say you will leave first; you can then give it up after {days} days, or sooner if the people who could remove you agree."));
+    }
     if matches!(proposal.act, teams::Act::Leave) && leaves_on_notice(&record.state, &proposal, std::slice::from_ref(&me)) && record.state.notice_of(&me).is_none() {
         let days = record.state.owes_notice(&me).unwrap_or(0);
         return Err(format!("This team's agreement asks for {days} days of notice before you leave. Say you will leave first; you can then leave after {days} days, or sooner if the people who could remove you agree."));
@@ -6197,8 +6228,15 @@ mod tests {
         ends.timed.push(held_at(&left.hash(), HELD));
         let (record, known) = ends.read_timed(&team, &none).unwrap();
         assert_eq!(team_end(&record.state, &known), Some((teams::TEAM_ENDS_ON, on)));
-        // Someone who stays saw it two days later: the ten days count from then, not from when the leaving was held.
-        let seen = note(&ends, 1, left.number, &left.hash());
+        // One of the two who stay saw it at once; one person's word is not enough.
+        let first = note(&ends, 1, left.number, &left.hash());
+        ends.timed.push(held_at(&head_about(&first), HELD));
+        ends.heads.push(first);
+        let (record, known) = ends.read_timed(&team, &none).unwrap();
+        assert_eq!(team_end(&record.state, &known), Some((teams::TEAM_ENDS_ON, on)));
+        assert!(times_wanted(&ends, &record, &known, &did(9), T0 + DAY).is_empty(), "nobody outside the team looks for a time");
+        // The other saw it two days later: the ten days count from then, not from when the leaving was held.
+        let seen = note(&ends, 2, left.number, &left.hash());
         ends.timed.push(held_at(&head_about(&seen), HELD + 2 * DAY as i64));
         ends.heads.push(seen);
         let (record, known) = ends.read_timed(&team, &none).unwrap();
