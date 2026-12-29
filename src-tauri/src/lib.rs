@@ -710,6 +710,7 @@ pub fn run() {
             team_home::team_rule_keep,
             team_home::team_change_clear,
             team_home::team_change_object,
+            team_home::team_change_take_back,
             team_home::team_change_signal,
             team_home::team_app_preview,
             team_home::team_app_add,

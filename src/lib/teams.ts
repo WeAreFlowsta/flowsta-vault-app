@@ -396,7 +396,7 @@ export interface Replacing {
 /** What a change says while the network has not confirmed its time. */
 export const TIME_WAIT = "Waiting for the network to confirm the time. This usually takes several minutes, sometimes longer, and finishes by itself. You can close this page.";
 
-const dayText = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+const dayText = (at: number) => localDay(at);
 
 /** A wait to replace an owner, in sentences: who began it, and what happens when. */
 export function replacingLines(wait: Replacing, me: string, known: KnownPerson[], now: number, ending: boolean, onlyTwo = false): string[] {
@@ -444,6 +444,11 @@ export function parseDay(text: string, now: number): number | null {
   const back = new Date(at);
   if (back.getUTCMonth() !== Number(m[2]) - 1 || back.getUTCDate() !== Number(m[3])) return null;
   return at > now ? at : null;
+}
+
+/** The day a moment falls on where this person is, written as an agreement writes days, so one page never shows two ways. */
+export function localDay(at: number): string {
+  return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 }
 
 /** A day as an agreement writes it: 5 January 2028. */
@@ -843,7 +848,7 @@ export function pastTeamLine(team: Team, known: KnownPerson[]): string {
   if (team.in_team || team.waiting) return "";
   const how = team.history.find((past) => (past.act === "remove" && past.about === team.me) || (past.act === "leave" && past.by === team.me));
   if (!how) return "";
-  const day = new Date(how.at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const day = localDay(how.at);
   const title = team.title || "the team";
   return how.act === "leave" ? `You left ${title} on ${day}.` : `You were removed from ${title} on ${day} by ${nameOf(how.by, team.me, known)}.`;
 }
@@ -1438,7 +1443,7 @@ export interface LeaveNotice {
   until: number | null;
 }
 
-const noticeDay = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+const noticeDay = (at: number) => localDay(at);
 
 /** What the page says of someone who said they will leave: "You" for the reader. */
 export function noticeLine(notice: LeaveNotice, who: string, now: number): string {
@@ -1506,7 +1511,7 @@ export interface Tie {
 /** What a change that stands at exactly half says about who settles it. */
 export function tieLine(tie: Tie, who: string, signed: boolean, now: number): string {
   if (tie.from === null) return `Exactly half have signed. ${who} can settle it once the team has seen it for ${tie.days} ${tie.days === 1 ? "day" : "days"}.`;
-  const day = new Date(tie.from).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const day = localDay(tie.from);
   if (signed) return now >= tie.from ? `Exactly half have signed, and ${who} has settled it. It is made shortly.` : `Exactly half have signed, and ${who} has signed to settle it. It is made on ${day}.`;
   return now >= tie.from ? `Exactly half have signed. ${who} can settle it now by signing.` : `Exactly half have signed. ${who} can settle it from ${day}.`;
 }
@@ -1632,7 +1637,7 @@ export interface AskedToJoin {
 
 /** Until when a team's link works. */
 export function linkEndsLine(ends: number): string {
-  const day = new Date(ends).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+  const day = localDay(ends);
   return `Works until ${day}`;
 }
 
