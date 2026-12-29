@@ -7568,8 +7568,14 @@ async function runMembersLeg() {
   const says = await ag(b, { do: "team-change", team, change: { act: "notice" } });
   record("B says they will leave", says.ok && says.data?.placed !== false, `${says.why} ${short(says.data)}`);
   const noticeOf = async (port) => ((await teamOn(port))?.notices || []).find((n) => n.who === B.did);
-  const seenA = await until(async () => noticeOf(a), 600);
-  const seenB = await until(async () => noticeOf(b), 600);
+  // The day shows once the Vaults of two people have seen the notice
+  // and the nodes have timed what each wrote, so it takes a few rounds.
+  const dated = async (port) => {
+    const n = await noticeOf(port);
+    return n?.from ? n : null;
+  };
+  const seenA = await until(async () => dated(a), 900);
+  const seenB = await until(async () => dated(b), 900);
   const week = 7 * 86400000;
   record(
     "both Vaults show B's notice, with the day B can leave from, 7 days on",
