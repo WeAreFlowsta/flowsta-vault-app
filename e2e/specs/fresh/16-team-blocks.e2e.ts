@@ -113,7 +113,13 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
     await change("team_ends");
     await pick("team-rule-pick", "none");
     await shown("The team goes on until the people who can end it do.");
+    // Off the short list, so its row is under "Show everything"; the page
+    // is drawn anew for the new version, so wait for that before leaving.
     await click("team-rule-sign");
+    await browser.waitUntil(async () => {
+      const row = await byId("team-rule-team_ends");
+      return !(await (await byId("team-rule-sign")).isExisting()) && (await row.isExisting()) && (await text("team-rule-team_ends")).includes("The team goes on until");
+    }, { timeout: 300_000, timeoutMsg: "the agreement still says the team ends by itself" });
     await part("People");
     await (await byId("team-ends-soon")).waitForDisplayed({ reverse: true, timeout: 300_000, timeoutMsg: "the team still says it ends by itself" });
   });
@@ -145,6 +151,8 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
     await pick("team-rule-pick", "named");
     await type("team-rule-days", "4");
     await shown("exactly half have signed it 4 days after it was shown to the team");
+    // The one making the change can be named, as anyone in the team can.
+    expect(await text("team-rule-preview")).toContain("That is you.");
     await shot("blocks-tie-preview");
     await note("tie, preview");
     await signed("tie_breaker", "Settled by one person after 4 days");

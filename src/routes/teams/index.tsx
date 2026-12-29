@@ -1321,6 +1321,7 @@ export default component$(() => {
                       did: p.did,
                       name: nameOf(p.did, me, known.value),
                     }))}
+                  me={{ did: me, name: nameOf(me, me, known.value) }}
                   onDone$={async (inForce) => {
                     said.value = {
                       tone: "ok",
