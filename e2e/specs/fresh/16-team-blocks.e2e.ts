@@ -69,12 +69,28 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
     await link.waitForDisplayed({ timeout: 30_000 });
     await link.click();
     await click("team-new-open", 120_000);
+    await (await byId("team-new")).waitForDisplayed({ timeout: 30_000 });
     await browser.waitUntil(async () => (await $$('[data-testid="team-new-templates"] button')).length === 4, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
     await (await $$('[data-testid="team-new-templates"] button'))[1].click();
     await browser.waitUntil(async () => (await text("rule-fact-run")).includes("committee"), { timeout: 15_000, timeoutMsg: "the rows did not change to the club's" });
     await fill('[data-testid="team-new-title"]', TITLE);
     await click("team-new-start");
-    await (await byId("team-page")).waitForDisplayed({ timeout: 600_000, timeoutMsg: "the club's page never opened after Create" });
+    // What the window shows while the team is made, each time it changes: a
+    // Create that ends anywhere but on the team's page is the finding.
+    const seen: string[] = [];
+    const from = Date.now();
+    await browser
+      .waitUntil(async () => {
+        const now = await browser.execute(() => {
+          const has = (id: string) => !!document.querySelector(`[data-testid="${id}"]`);
+          return `${location.pathname} loaded ${new Date(performance.timeOrigin).toISOString().slice(11, 19)}${has("team-new") ? " form" : ""}${has("team-new-starting") ? " starting" : ""}${has("team-new-failed") ? " failed" : ""}${has("team-page") ? " team" : ""}`;
+        });
+        if (!seen.at(-1)?.endsWith(now)) seen.push(`${Math.round((Date.now() - from) / 1000)} s: ${now}`);
+        return now.endsWith(" team") || (!now.startsWith("/teams/") && Date.now() - from > 120_000);
+      }, { timeout: 600_000, interval: 500 })
+      .catch(() => undefined);
+    console.log("CREATE: " + seen.join(" | "));
+    if (!(await (await byId("team-page")).isDisplayed())) throw new Error(`the club's page never opened after Create: ${seen.join(" | ")}`);
   });
 
   it("the team ends with too few people: shown before signing, then said on the People part", async () => {
