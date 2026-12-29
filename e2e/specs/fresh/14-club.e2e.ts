@@ -116,11 +116,22 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
     await click("team-rule-ends");
     const calendar = await byId("team-rule-ends-calendar");
     await calendar.waitForDisplayed({ timeout: 10_000, timeoutMsg: "the calendar did not open" });
+    // The 15th of the month after: the first cell of a month's grid is a
+    // day of the month before, which is past in a month's last days.
+    const first = await calendar.$('[data-testid="team-rule-ends-day"]');
+    const shown = String(await first.getAttribute("data-day"));
     await click("team-rule-ends-after");
-    const day = await calendar.$('[data-testid="team-rule-ends-day"]');
+    await browser.waitUntil(async () => String(await (await calendar.$('[data-testid="team-rule-ends-day"]')).getAttribute("data-day")) !== shown, { timeout: 10_000, timeoutMsg: "the calendar did not move a month on" });
+    const day = await calendar.$('[data-testid="team-rule-ends-day"][data-day$="-15"]');
     until = String(await day.getAttribute("data-day"));
     await day.click();
-    await browser.waitUntil(async () => (await text("team-rule-preview")).includes(`Until the end of ${inWords(until)}, UTC, this holds:`), { timeout: 60_000, timeoutMsg: "the day was not shown before signing" });
+    await browser
+      .waitUntil(async () => (await text("team-rule-preview")).includes(`Until the end of ${inWords(until)}, UTC, this holds:`), { timeout: 60_000 })
+      .catch(async () => {
+        // Say what the page showed in its place: the reason is the finding.
+        const problem = await byId("team-rule-problem");
+        throw new Error(`the day ${until} was not shown before signing: ${(await problem.isExisting()) ? await problem.getText() : "no reason on the page"}`);
+      });
     expect(await text("team-rule-preview")).toContain("After that:");
     await shot("club-rule-until-preview");
     await note("rule until a day, preview");
@@ -144,6 +155,8 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
       await part("How it works");
       await (await byId("team-rules")).waitForDisplayed({ timeout: 120_000 });
     } else {
+      // Further off: its line is with the rest, under "Show everything".
+      if (!(await (await byId("team-rule-change-ends.needed.remove_member")).isDisplayed())) await click("team-rules-more");
       await click("team-rule-change-ends.needed.remove_member");
       await (await byId("team-rule-preview")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "keeping it was not shown before signing" });
       await click("team-rule-sign");
