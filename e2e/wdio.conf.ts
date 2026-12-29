@@ -133,7 +133,12 @@ function screenLocked(): boolean {
   // libwebkit2gtk in four of seven specs under Xvfb (the short specs passed);
   // the real display is the reliable run. Kept for a try with software
   // rendering (WEBKIT_DISABLE_COMPOSITING_MODE=1, LIBGL_ALWAYS_SOFTWARE=1).
-  if (process.env.VAULT_E2E_VIRTUAL_DISPLAY === "1") return false;
+  if (process.env.VAULT_E2E_VIRTUAL_DISPLAY === "1") {
+    // The setting only says so; xvfb-run makes the display. Without it the
+    // windows open on the person's own screen and take their keystrokes.
+    if (!/xvfb-run/.test(process.env.XAUTHORITY ?? "")) throw new SevereServiceError("VAULT_E2E_VIRTUAL_DISPLAY=1 without xvfb-run: start this under `xvfb-run -a`, or leave the setting out to run on the real screen.");
+    return false;
+  }
   try {
     const out = execFileSync("gdbus", ["call", "--session", "--dest", "org.gnome.ScreenSaver", "--object-path", "/org/gnome/ScreenSaver", "--method", "org.gnome.ScreenSaver.GetActive"], { encoding: "utf8", timeout: 5_000 });
     return out.includes("true");
