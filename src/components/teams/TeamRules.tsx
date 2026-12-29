@@ -113,8 +113,10 @@ export const TeamRules = component$<{
   team: string;
   /** The people in the team who can be named to take over, with their names. */
   people: { did: string; name: string }[];
+  /** The reader, who can be named to settle a tie as anyone in the team can. */
+  me: { did: string; name: string };
   onDone$: QRL<(inForce: boolean) => void>;
-}>(({ team, people, onDone$ }) => {
+}>(({ team, people, me, onDone$ }) => {
   const rules = useSignal<Rules | null>(null);
   const open = useSignal<string | null>(null);
   const answer = useSignal<Answer | null>(null);
@@ -204,7 +206,7 @@ export const TeamRules = component$<{
     } else if (id === "tie_breaker") {
       const named = stands && typeof stands === "object" && "who" in stands ? stands : null;
       kind.value = named ? "named" : "none";
-      who.value = named ? named.who : (people[0]?.did ?? "");
+      who.value = named ? named.who : (people[0]?.did ?? me.did);
       days.value = named ? String(named.after_days) : "7";
     } else if (id === "removal_notice") {
       kind.value = typeof stands === "number" ? "days" : "none";
@@ -626,7 +628,7 @@ export const TeamRules = component$<{
                     <Pick
                       label="Who"
                       value={who.value}
-                      choices={people.map((person) => [person.did, person.name])}
+                      choices={[...people, me].map((person) => [person.did, person.name])}
                       testid="team-rule-who"
                       onPick$={(value) => {
                         who.value = value;
@@ -843,7 +845,7 @@ export const TeamRules = component$<{
                       {change.now}
                       {(change.id === "cannot_act" || change.id === "tie_breaker") &&
                         chosen &&
-                        ` That is ${people.find((person) => person.did === chosen)?.name ?? "the person chosen"}.`}
+                        ` That is ${chosen === me.did ? "you" : (people.find((person) => person.did === chosen)?.name ?? "the person chosen")}.`}
                     </span>
                   ))}
                 {gone.length > 0 && (
