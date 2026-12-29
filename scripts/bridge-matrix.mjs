@@ -7591,6 +7591,49 @@ async function runMembersLeg() {
     goneA.ok && goneB.ok && (await teamOn(b))?.in_team === true,
     `${goneA.secs} s ${goneB.secs} s`,
   );
+  // A rule that takes the other person's signature, signed by B.
+  const ruled = async (what, edits) => {
+    const asks = await ag(a, { do: "team-rule-change", team, version: (await rulesOn(a))?.version, edits });
+    record(`A proposes ${what}`, asks.ok, `${asks.why} ${short(asks.data)}`);
+    if (!asks.ok) return false;
+    if (asks.data?.placed === false) {
+      const seen = await until(async () => (await teamOn(b))?.changes?.find((c) => c.act === "change_agreement"), 600);
+      const signs = seen.ok ? await ag(b, { do: "team-sign", team, proposal: seen.got.proposal }) : { ok: false, why: "never seen" };
+      record(`B signs ${what}`, signs.ok, `${seen.secs} s ${signs.why}`);
+      if (!signs.ok) return false;
+    }
+    return true;
+  };
+  // The team ends by itself: on a day, or after 5 days with fewer than 3
+  // people. There are two, so the days start with the rule.
+  const lastDay = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
+  if ((await ruled("an end for the team: a last day, or 5 days below 3 people", [{ rule: "team_ends", value: { on: lastDay, below: 3, after_days: 5 } }])) === false) return;
+  const endsOn = async (port) => {
+    const e = (await teamOn(port))?.team_ends;
+    return e?.too_few_until ? e : null;
+  };
+  const endA = await until(async () => endsOn(a), 900);
+  const endB = await until(async () => endsOn(b), 900);
+  const fiveDays = 5 * 86400000;
+  record(
+    "both Vaults say the team has too few people, and the same day it ends, 5 days on",
+    endA.ok && endB.ok && endA.got.too_few === true && endA.got.below === 3 && endA.got.people === 2 && endA.got.too_few_until === endB.got.too_few_until && Math.abs(endA.got.too_few_until - Date.now() - fiveDays) < 3600000 && endA.got.on > endA.got.too_few_until,
+    `${endA.secs} s ${endB.secs} s ${short(endA.got)} ${short(endB.got)}`,
+  );
+  // Taken out again: the team goes on.
+  if ((await ruled("no end for the team", [{ rule: "team_ends", value: "none" }])) === false) return;
+  const onA = await until(async () => { const t = await teamOn(a); return t && !t.team_ends ? t : null; }, 600);
+  const onB = await until(async () => { const t = await teamOn(b); return t && !t.team_ends ? t : null; }, 600);
+  record("neither Vault shows an end for the team, and it has not ended", onA.ok && onB.ok && onA.got.in_team === true && onB.got.in_team === true, `${onA.secs} s ${onB.secs} s`);
+  // Someone to settle a tie, picked from inside the team.
+  if ((await ruled("A settles a tie after 3 days", [{ rule: "tie_breaker", value: { who: A.did, after_days: 3 } }])) === false) return;
+  const tieOn = async (port) => {
+    const t = (await teamOn(port))?.tie_breaker;
+    return t?.who === A.did ? t : null;
+  };
+  const tieA = await until(async () => tieOn(a), 600);
+  const tieB = await until(async () => tieOn(b), 600);
+  record("both Vaults name A as the one who settles a tie, after 3 days", tieA.ok && tieB.ok && tieA.got.days === 3 && tieB.got.days === 3, `${tieA.secs} s ${tieB.secs} s ${short(tieA.got)}`);
 }
 
 async function runPauseLeg() {
