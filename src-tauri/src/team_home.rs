@@ -6350,6 +6350,53 @@ mod tests {
     }
 
     #[test]
+    fn giving_up_a_role_that_carries_notice_waits_on_the_notice_as_a_leaving_does() {
+        let none = flowsta_certificates::NoRecords;
+        let proposed = |team: &str, act: teams::Act, by: u8| teams::Proposal { team: team.to_string(), act, by: did(by), at: T0 + 20_000, open_until: None, note: None, using: None, rests_on: None };
+        // Three members; the third is also the steward, and stewards give 7 days of notice.
+        let mut pieces = group_with(&[1, 2, 3], &[], &|document| {
+            let may = document["blocks"][1]["custom"]["roles"]["member"].clone();
+            document["blocks"][1]["custom"]["roles"]["steward"] = may;
+            document["blocks"][0]["roles"]["steward"] = json!([did(3)]);
+            document["blocks"][2]["custom"]["leave_notice"] = json!({ "days": 7, "roles": ["steward"] });
+        });
+        pieces.holders = Some(nodes(2));
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let (record, known) = pieces.read_timed(&team, &none).unwrap();
+        let state = &record.state;
+        assert_eq!(state.member(&did(3)).map(|steward| steward.roles.len()), Some(2));
+        assert_eq!((state.owes_notice(&did(3)), state.owes_notice(&did(1))), (Some(7), None));
+        // Their own signature: it waits on their notice, is counted by nobody, and is never due with no notice said.
+        let gives = proposed(&team, teams::Act::TakeRole { member: did(3), role: "steward".into() }, 3);
+        assert!(gives_up_on_notice(state, &gives, &did(3), "steward", &[did(3)]));
+        assert!(needs_time(state, &gives, &[did(3)]) && has_its_number(state, &gives, &[did(3)]));
+        assert!(!due(state, &known, &gives, &[did(3)], T0 + 400 * DAY));
+        // With the two who could remove them, at once.
+        assert!(!gives_up_on_notice(state, &gives, &did(3), "steward", &[did(1), did(2), did(3)]));
+        // Their other role carries none, and a role someone else takes from them is not theirs to give notice for.
+        let plain = proposed(&team, teams::Act::TakeRole { member: did(3), role: "member".into() }, 3);
+        assert!(!gives_up_on_notice(state, &plain, &did(3), "member", &[did(3)]) && !needs_time(state, &plain, &[did(3)]));
+        let taken = proposed(&team, teams::Act::TakeRole { member: did(3), role: "steward".into() }, 1);
+        assert!(!gives_up_on_notice(state, &taken, &did(3), "steward", &[did(1)]));
+        // The role brings notice to someone who does not owe it yet.
+        assert!(brings_notice(state, &did(2), "steward") && !brings_notice(state, &did(3), "steward"));
+        // Notice said and seen by someone else's Vault a day later: due 7 days from then, for 30 days.
+        change(&mut pieces, teams::Act::Notice { agreement: state.rules.hash.clone() }, 3, &[3], 3);
+        let said = pieces.entries.last().unwrap().clone();
+        pieces.timed.push(held_at(&said.hash(), HELD));
+        for (by, at) in [(3, HELD), (1, HELD + DAY as i64)] {
+            let seen = note(&pieces, by, said.number, &said.hash());
+            pieces.timed.push(held_at(&head_about(&seen), at));
+            pieces.heads.push(seen);
+        }
+        let (record, known) = pieces.read_timed(&team, &none).unwrap();
+        assert_eq!(record.state.notice_of(&did(3)), Some((said.hash().as_str(), 7)), "{:?}", record.set_aside.iter().map(|aside| aside.why.clone()).collect::<Vec<_>>());
+        let from = HELD as u64 + 8 * DAY;
+        assert!(!due(&record.state, &known, &gives, &[did(3)], from - 1) && due(&record.state, &known, &gives, &[did(3)], from));
+        assert!(!due(&record.state, &known, &gives, &[did(3)], from + 30 * DAY + 1));
+    }
+
+    #[test]
     fn someone_the_team_suspended_shows_as_suspended_and_sits_out() {
         let none = flowsta_certificates::NoRecords;
         let mut pieces = group_with(&[1, 2, 3], &[], &|_| ());
