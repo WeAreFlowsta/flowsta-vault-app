@@ -99,6 +99,21 @@ jobs:
           if ($run.ExitCode -ne 3) { throw "expected the held file to refuse the write when nothing waits" }
           Get-Job | Wait-Job | Remove-Job
 
+      # The build of libsodium-sys-stable downloads this file with one try, so
+      # one dropped connection fails the whole build. Fetched here with
+      # several; the build checks its signature either way. The name is the
+      # one that crate's build.rs asks for: a new version may ask for another.
+      - name: Fetch libsodium (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/libsodium"; mkdir -p "$dir"
+          for file in libsodium-1.0.21-stable-msvc.zip libsodium-1.0.21-stable-msvc.zip.minisig; do
+            curl -fsSL --retry 8 --retry-all-errors --retry-delay 10 --connect-timeout 20 --max-time 300 \
+              -o "$dir/$file" "https://download.libsodium.org/libsodium/releases/$file"
+          done
+          echo "SODIUM_DIST_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
+
       - name: Run unit tests
         working-directory: src-tauri
         run: cargo test --lib
