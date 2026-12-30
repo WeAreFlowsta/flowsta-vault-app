@@ -2798,6 +2798,10 @@ pub(crate) struct TeamOut {
     /// The roles the agreement says are held until a date, each with
     /// that moment in milliseconds since 1970.
     pub held_until: Vec<HeldUntilOut>,
+    /// How many days one renewal keeps an AI in the team.
+    pub ai_days: u32,
+    /// How many days before a rule's or a role's day those who can change the agreement are reminded.
+    pub remind_days: u32,
     /// The days a removal of a person is shown to the team first, where the agreement says so.
     pub removal_notice_days: Option<u32>,
     /// Who settles a tie, where the agreement names someone, and after how many days shown.
@@ -3682,6 +3686,8 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             is_a: record.as_ref().ok().and_then(|record| record.state.rules.is_a.clone()),
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
             held_until: record.as_ref().map(|record| held_until(&record.state.rules)).unwrap_or_default(),
+            ai_days: record.as_ref().map(|record| record.state.rules.lengths).unwrap_or_default().ai_days(),
+            remind_days: record.as_ref().map(|record| record.state.rules.lengths).unwrap_or_default().remind_days(),
             removal_notice_days: record.as_ref().ok().and_then(|record| record.state.rules.removal_notice),
             i_owe_notice: record.as_ref().ok().and_then(|record| record.state.owes_notice(&me).filter(|_| record.state.people() > 1)),
             notices: record.as_ref().map(|record| record.state.notices.iter().map(|(who, since)| {
@@ -4928,7 +4934,7 @@ pub(crate) async fn team_named(state: &Arc<AppState>, word: &str) -> Result<Stri
 
 /// A secret opened for one use by this identity: the secret as it stands
 /// and its value. Refused unless the agreement lets them use it now.
-pub(crate) async fn secret_for_use(state: &Arc<AppState>, team: &str, name: &str) -> Result<(String, crate::team_secrets::Secret, crate::team_secrets::Opened), String> {
+pub(crate) async fn secret_for_use(state: &Arc<AppState>, team: &str, name: &str) -> Result<(String, crate::team_secrets::Secret, crate::team_secrets::Opened, u32), String> {
     let (me, _, _, pieces, record) = open_team(state, team).await?;
     let now = crate::agreements::now_ms();
     if !crate::team_secrets::may(&record.state, &me, &crate::team_secrets::use_power(name), now) {
@@ -4937,7 +4943,7 @@ pub(crate) async fn secret_for_use(state: &Arc<AppState>, team: &str, name: &str
     let seed = crate::delivery::identity_seed(state).ok_or("Unlock your Vault first.")?;
     let secret = crate::team_secrets::read(&record.state, &pieces.secrets, &pieces.secrets_shared, now, &flowsta_certificates::NoRecords).into_iter().find(|secret| secret.name == name).ok_or("Nobody has set this secret yet.")?;
     let opened = secret.open(&me, &seed).ok_or("This secret has not been handed to you yet. It arrives once the Vault of someone who holds it has been open.")?;
-    Ok((record.state.rules.title.clone(), secret, opened))
+    Ok((record.state.rules.title.clone(), secret, opened, record.state.rules.lengths.secret_yes_minutes()))
 }
 
 /// Writes down one use of a secret: who, when, and the command as approved.
@@ -6079,23 +6085,24 @@ pub(crate) fn pause_change(what: &str, resume: bool) -> Value {
     }
 }
 
-/// How much longer one renewal keeps an AI in a team.
-pub(crate) const RENEW_DAYS: u64 = 90;
-
-/// The change that keeps an AI in a team for longer: 90 days on from the
-/// end date it has, or from now when that has passed or it has none.
+/// The change that keeps an AI in a team for longer: as many days as the
+/// team's agreement renews one for, on from the end date it has, or from now when that has passed or it has none.
 /// `until` is the end date the person was shown, so what they sign is
 /// what they read; the library refuses a date that is not later.
-pub(crate) fn renew_change(ai: &str, until: Option<u64>, now: u64) -> Value {
-    json!({ "act": "renew_ai", "ai": ai, "until": until.unwrap_or(now).max(now) + RENEW_DAYS * 24 * 60 * 60 * 1000 })
+pub(crate) fn renew_change(ai: &str, until: Option<u64>, days: u32, now: u64) -> Value {
+    json!({ "act": "renew_ai", "ai": ai, "until": until.unwrap_or(now).max(now) + u64::from(days) * 24 * 60 * 60 * 1000 })
 }
 
-/// Keeps an AI in a team for 90 more days. For a person who answers for
-/// it, or an owner; the library refuses anyone else. True when it went
-/// into the history.
+/// Keeps an AI in a team for the days the team's agreement says, which
+/// are the ones the person was shown. For a person who answers for it, or
+/// an owner; the library refuses anyone else. True when it went into the
+/// history.
 #[tauri::command]
-pub(crate) async fn team_ai_renew(team: String, ai: String, until: Option<u64>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
-    propose(state.inner(), &team, renew_change(&ai, until, crate::agreements::now_ms()), None).await.map(|(_, placed)| placed)
+pub(crate) async fn team_ai_renew(team: String, ai: String, until: Option<u64>, days: u32, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    if open_team(state.inner(), &team).await?.4.state.rules.lengths.ai_days() != days {
+        return Err("The team's agreement now says another number of days. Look again before you renew.".into());
+    }
+    propose(state.inner(), &team, renew_change(&ai, until, days, crate::agreements::now_ms()), None).await.map(|(_, placed)| placed)
 }
 
 /// Pauses or resumes a tool or an AI in a team. One person's signature is
@@ -7215,9 +7222,9 @@ mod tests {
         assert_eq!(record.applied.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
         // A renewal runs on from the end date shown, or from now once that has passed.
         const DAY: u64 = 24 * 60 * 60 * 1000;
-        assert_eq!(renew_change(&did(9), Some(T0 + DAY), T0), json!({ "act": "renew_ai", "ai": did(9), "until": T0 + 91 * DAY }));
-        assert_eq!(renew_change(&did(9), Some(T0 - DAY), T0)["until"], json!(T0 + 90 * DAY));
-        assert_eq!(renew_change(&did(9), None, T0)["until"], json!(T0 + 90 * DAY));
+        assert_eq!(renew_change(&did(9), Some(T0 + DAY), 90, T0), json!({ "act": "renew_ai", "ai": did(9), "until": T0 + 91 * DAY }));
+        assert_eq!(renew_change(&did(9), Some(T0 - DAY), 90, T0)["until"], json!(T0 + 90 * DAY));
+        assert_eq!(renew_change(&did(9), None, 30, T0)["until"], json!(T0 + 30 * DAY));
         // The record of changes: what was done, by whom, to what.
         let history = history_out(&record, None);
         assert_eq!(history.len(), 1);

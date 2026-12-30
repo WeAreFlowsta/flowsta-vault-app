@@ -1835,14 +1835,14 @@ export default component$(() => {
   });
 
   const handleSecretUseResponse = $(
-    async (approved: boolean, forAnHour?: boolean) => {
+    async (approved: boolean, again?: boolean) => {
       if (await yesTooSoon(approved)) return;
       const id = pendingSecretUse.value?.id;
       try {
         await invoke("respond_secret_use_request", {
           approved,
           id,
-          forAnHour: forAnHour === true,
+          again: again === true,
         });
       } catch (e) {
         console.error("Failed to respond to secret-use request:", e);

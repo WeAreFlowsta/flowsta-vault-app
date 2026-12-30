@@ -304,15 +304,16 @@ export default component$(() => {
     }),
   );
   const renew = $(
-    (team: string, ai: string, name: string, until: number | null) =>
+    (team: string, ai: string, name: string, until: number | null, days: number) =>
       act(`renew:${ai}`, async () => {
         const placed = await invoke<boolean>("team_ai_renew", {
           team,
           ai,
           until,
+          days,
         });
         return placed
-          ? { title: `${name} stays in the team for 90 more days`, line: "" }
+          ? { title: `${name} stays in the team for ${days} more ${days === 1 ? "day" : "days"}`, line: "" }
           : {
               title: "Signed",
               line: "It takes effect once the team's history has it.",
@@ -1179,15 +1180,17 @@ export default component$(() => {
                   );
                 })}
               {(team.works?.ais ?? []).map((ai) => {
-                const [aiId, aiName, aiUntil] = [
+                const [aiId, aiName, aiUntil, aiDays] = [
                   ai.did,
                   name(ai.did),
                   ai.until,
+                  team.ai_days,
                 ];
                 return (
                   <div key={ai.did} class="v-row relative flex flex-col">
                     <AiRow
                       ai={ai}
+                      days={aiDays}
                       name={aiName}
                       answers={
                         ai.answers_to
@@ -1202,7 +1205,7 @@ export default component$(() => {
                       onPause$={(resume) => pause(teamId, aiId, aiName, resume)}
                       canAsk={canAskToPause(ai, me)}
                       onAsk$={(why) => ask(teamId, aiId, aiName, why)}
-                      onRenew$={() => renew(teamId, aiId, aiName, aiUntil)}
+                      onRenew$={() => renew(teamId, aiId, aiName, aiUntil, aiDays)}
                       canRemove={
                         team.i_may.includes("remove_member") &&
                         confirming.value !== `remove:${aiId}`
@@ -1857,6 +1860,8 @@ export default component$(() => {
 
 const AiRow = component$<{
   ai: Ai;
+  /** How many days one renewal keeps it in the team. */
+  days: number;
   name: string;
   answers: string;
   line: string;
@@ -1871,6 +1876,7 @@ const AiRow = component$<{
 }>(
   ({
     ai,
+    days,
     name,
     answers,
     line,
@@ -1912,7 +1918,7 @@ const AiRow = component$<{
               )}
               {ai.i_can_renew && ai.until !== null && (
                 <MenuItem disabled={busy !== null} data-testid="team-ai-renew" onClick$={() => onRenew$()}>
-                  Renew for 90 days
+                  {`Renew for ${days} ${days === 1 ? "day" : "days"}`}
                 </MenuItem>
               )}
               {canRemove && (

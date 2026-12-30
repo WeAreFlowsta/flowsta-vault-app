@@ -152,6 +152,20 @@ export interface RuleFact {
   short: string;
 }
 
+/** A number of minutes in words: whole hours as hours. */
+export function minutesWords(minutes: number): string {
+  if (minutes === 1) return "1 minute";
+  if (minutes === 60) return "an hour";
+  return minutes > 0 && minutes % 60 === 0 ? `${minutes / 60} hours` : `${minutes} minutes`;
+}
+
+/** How long a yes to use a secret can stand, to choose from: with what the team has now, where that is another. */
+export function secretYesChoices(now: number): [string, string][] {
+  const all = [0, 15, 60, 480, 1440];
+  if (!all.includes(now)) all.push(now);
+  return all.sort((one, other) => one - other).map((minutes) => [String(minutes), minutes === 0 ? "Each time" : `Once, and then not for ${minutesWords(minutes)}`]);
+}
+
 /** The label a rule's row carries, from the id of its sentence. */
 const RULE_LABELS: Record<string, string> = {
   run: "Who runs it",
@@ -175,6 +189,11 @@ const RULE_LABELS: Record<string, string> = {
   team_ends: "The team ends",
   leave_notice: "Before leaving",
   another_look: "Another look",
+  "lengths.join_link_days": "A link to join",
+  "lengths.join_ask_days": "An ask to join",
+  "lengths.ai_days": "Renewing an AI",
+  "lengths.remind_days": "Reminders",
+  "lengths.secret_yes_minutes": "Asking to use a secret",
   "pause.ais": "Pausing an AI",
   "pause.tools": "Pausing an app",
   "keeping.added": "What someone added",
@@ -210,7 +229,7 @@ export function firstRules<S extends { id: string; says: string }>(sentences: S[
 /** The sentences of a team's agreement under a few headings, in the order a person reads them. A heading with nothing under it is left out. */
 export function ruleGroups<S extends { id: string }>(sentences: S[]): { heading: string; sentences: S[] }[] {
   const of = (id: string) =>
-    id === "title" || id === "is" ? 0 : id === "run" || id.startsWith("role.") ? 1 : id.startsWith("keeping.") ? 3 : id.startsWith("pause.") ? 4 : id.startsWith("later.") ? 5 : 2;
+    id === "title" || id === "is" ? 0 : id === "run" || id.startsWith("role.") ? 1 : id.startsWith("keeping.") ? 3 : id.startsWith("pause.") || id === "lengths.ai_days" || id === "lengths.secret_yes_minutes" ? 4 : id.startsWith("later.") ? 5 : 2;
   return ["Name", "Who does what", "Deciding", "Leaving and ending", "AIs and apps", "What changes later"]
     .map((heading, index) => ({ heading, sentences: sentences.filter((sentence) => of(sentence.id) === index) }))
     .filter((group) => group.sentences.length > 0);
@@ -344,6 +363,10 @@ export interface Team {
   held_until: { role: string; until: number }[];
   /** The days a removal of a person is shown to the team first, where the agreement says so. */
   removal_notice_days?: number | null;
+  /** How many days one renewal keeps an AI in the team. */
+  ai_days: number;
+  /** How many days before a rule's or a role's day those who can act on it are reminded. */
+  remind_days: number;
   /** Who settles a tie, where the agreement names someone, and after how many days shown. */
   tie_breaker?: Tie | null;
   /** When the team ends by itself, where the agreement says it does. */
@@ -1246,9 +1269,11 @@ export interface SecretStanding {
 }
 
 /** Said above a command that runs without asking. */
-export function standingLine(standing: SecretStanding): string {
-  const until = new Date(standing.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return `${standing.app_name} runs this without asking until ${until}`;
+export function standingLine(standing: SecretStanding, now = Date.now()): string {
+  const until = new Date(standing.until);
+  const time = until.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const today = until.toDateString() === new Date(now).toDateString();
+  return `${standing.app_name} runs this without asking until ${time}${today ? "" : ` on ${dayText(standing.until)}`}`;
 }
 
 /** A program on this computer asks the person to supply one of a team's secrets. */
@@ -1386,9 +1411,8 @@ export interface AnotherLook {
   i_may_answer: boolean;
 }
 
-/** How long before a day those who can act on it are reminded. */
-export const REMIND_DAYS = 14;
-const REMIND_MS = REMIND_DAYS * 24 * 60 * 60 * 1000;
+/** How long before a day those who can act on it are reminded: the team's agreement says. */
+const remindMs = (team: Pick<Team, "remind_days">) => team.remind_days * 24 * 60 * 60 * 1000;
 
 /** How many ask for another look, and what that means so far. */
 export function lookLine(look: AnotherLook): string {
@@ -1398,16 +1422,16 @@ export function lookLine(look: AnotherLook): string {
 }
 
 /** The rules whose day comes within the reminder time, for someone who can change the agreement. */
-export function endsSoon(team: Pick<Team, "ends" | "i_may" | "ended">, now: number): RuleEnd[] {
+export function endsSoon(team: Pick<Team, "ends" | "i_may" | "ended" | "remind_days">, now: number): RuleEnd[] {
   if (team.ended || !team.i_may.includes("change_agreement")) return [];
-  return team.ends.filter((end) => end.at > now && end.at - now <= REMIND_MS);
+  return team.ends.filter((end) => end.at > now && end.at - now <= remindMs(team));
 }
 
 /** The roles someone holds whose day comes within the reminder time or has come, for someone who can change the agreement. */
-export function rolesEndingSoon(team: Pick<Team, "held_until" | "people" | "i_may" | "ended">, now: number): { role: string; until: number; line: string }[] {
+export function rolesEndingSoon(team: Pick<Team, "held_until" | "people" | "i_may" | "ended" | "remind_days">, now: number): { role: string; until: number; line: string }[] {
   if (team.ended || !team.i_may.includes("change_agreement")) return [];
   return team.held_until
-    .filter((held) => held.until - now <= REMIND_MS && team.people.some((person) => person.roles.includes(held.role)))
+    .filter((held) => held.until - now <= remindMs(team) && team.people.some((person) => person.roles.includes(held.role)))
     .map((held) => ({ ...held, line: `The time for the role ${held.role} ${held.until <= now ? "ended" : "ends"} on ${dayWords(held.until - 1)}.` }));
 }
 

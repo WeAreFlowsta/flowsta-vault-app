@@ -7,6 +7,8 @@ import {
   endsSoon,
   lookLine,
   rolesEndingSoon,
+  minutesWords,
+  secretYesChoices,
   ruleGroups,
   ruleLabel,
   firstRules,
@@ -95,7 +97,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, share: null, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], held_until: [], ends: [], look: null, can_give: [], is_a: null, history: [], later: [], pause_asks: [], timing: [], replacing: [], can_replace: [], replace_after_days: 30, replace_takes: null, ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], held_until: [], ai_days: 90, remind_days: 14, ends: [], look: null, can_give: [], is_a: null, history: [], later: [], pause_asks: [], timing: [], replacing: [], can_replace: [], replace_after_days: 30, replace_takes: null, ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");
@@ -712,4 +714,23 @@ test("an emailed invite says the role, the last day when there is one, and that 
   const one = { code: "c", email: "dana@acme.example", roles: ["member"], until: null };
   assert.equal(emailedLine(one), "Invited by email as member. They have not opened it yet.");
   assert.equal(emailedLine({ ...one, until: Date.UTC(2027, 6, 1) - 1 }), "Invited by email as member until 30 June 2027. They have not opened it yet.");
+});
+
+test("how long things last: the words of minutes, the choices of a secret's yes, and where each rule stands", () => {
+  assert.deepEqual([0, 1, 15, 60, 480, 1440].map((minutes) => minutesWords(minutes)), ["0 minutes", "1 minute", "15 minutes", "an hour", "8 hours", "24 hours"]);
+  assert.deepEqual(secretYesChoices(60).map(([key]) => key), ["0", "15", "60", "480", "1440"]);
+  assert.equal(secretYesChoices(60)[0][1], "Each time");
+  assert.equal(secretYesChoices(60)[2][1], "Once, and then not for an hour");
+  // What the team has now is a choice even where it is none of the usual ones.
+  assert.deepEqual(secretYesChoices(30).map(([key]) => key), ["0", "15", "30", "60", "480", "1440"]);
+  const groups = ruleGroups(["lengths.ai_days", "lengths.join_link_days", "lengths.secret_yes_minutes"].map((id) => ({ id })));
+  assert.deepEqual(groups.map((group) => [group.heading, group.sentences.length]), [["Deciding", 1], ["AIs and apps", 2]]);
+  for (const id of ["join_link_days", "join_ask_days", "ai_days", "remind_days", "secret_yes_minutes"]) assert.notEqual(ruleLabel(`lengths.${id}`), "");
+});
+
+test("someone is reminded as many days before as the team's agreement says", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const team = (remind_days: number) => ({ ended: false, i_may: ["change_agreement"], remind_days, ends: [{ rule: "objection", at: 20 * day, says: "x" }] });
+  assert.equal(endsSoon(team(14), 0).length, 0);
+  assert.equal(endsSoon(team(30), 0).length, 1);
 });

@@ -427,6 +427,36 @@ pub(crate) fn shown(rules: &Rules) -> Vec<Sentence> {
     written(rules, true, true)
 }
 
+/// What a length is: as stated, or what holds where nothing is.
+fn length_of(rules: &Rules, length: &teams::Length) -> u32 {
+    rules.lengths.stated(length.name).unwrap_or(length.unstated)
+}
+
+/// A number of minutes in words: whole hours as hours.
+pub(crate) fn minutes_words(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (_, _) if minutes == 1 => "1 minute".into(),
+        (1, 0) => "1 hour".into(),
+        (hours, 0) if hours > 0 => format!("{hours} hours"),
+        _ => format!("{minutes} minutes"),
+    }
+}
+
+/// The sentence of a length, by its name in the agreement. `None` for a
+/// length this Vault has no sentence for.
+fn length_words(name: &str, length: u32) -> Option<String> {
+    let days = if length == 1 { "1 day".to_string() } else { format!("{length} days") };
+    Some(match name {
+        "join_link_days" => format!("A link to join the team works for {days}."),
+        "join_ask_days" => format!("Someone's ask to join waits for an answer for {days}."),
+        "ai_days" => format!("An AI's time in the team is renewed for {days} at a time."),
+        "remind_days" => format!("When a rule or a role is held until a day, those who can change this agreement are reminded {days} before it."),
+        "secret_yes_minutes" if length == 0 => "A person says yes each time an app runs a command with one of the team's secrets.".into(),
+        "secret_yes_minutes" => format!("A person can let an app run the same command again with one of the team's secrets, without being asked, for {}.", minutes_words(length)),
+        _ => return None,
+    })
+}
+
 const RENAME: (&str, &str) = ("change the team's name or what it calls itself", "Changing the team's name or what it calls itself");
 
 fn written(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
@@ -564,6 +594,15 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
             Some(tie) => format!("Where adding or removing a person, giving a role or signing for the team needs more than half, and exactly half have signed it {} after it was shown to the team, the person this agreement names settles it with their signature. They do not settle a change to this agreement, ending the team, or anything about themselves.", days(tie.after_days)),
         }),
     );
+    // How long things last: in the agreement's words where it states one,
+    // on a page always, with what holds where nothing is stated.
+    for length in &teams::LENGTHS {
+        // How long a link and an ask last is said where the team has a link.
+        let has = !length.name.starts_with("join_") || rules.join.is_some();
+        if rules.lengths.stated(length.name).is_some() || (page && has) {
+            say(&format!("lengths.{}", length.name), length_words(length.name, length_of(rules, length)));
+        }
+    }
     say("pause.ais", Some(who_pauses(rules, &rules.pause.ais, "an AI that is in the team")));
     if let Some(tools) = &rules.pause.tools {
         say("pause.tools", Some(who_pauses(rules, tools, "what an app does in the team")));
@@ -722,6 +761,7 @@ fn shown_in_full(rules: &Rules) -> bool {
     let held = |may: May| rules.roles.iter().any(|(_, can)| can.contains(&may));
     let counted = |kind: &str| if kind == "tighten" || kind == "name" { held(May::ChangeAgreement) } else { teams::COUNTED.iter().any(|may| may.as_str() == kind && held(*may)) };
     rules.later.is_empty()
+        && teams::LENGTHS.iter().all(|length| rules.lengths.stated(length.name).is_none() || length_words(length.name, 1).is_some())
         && rules.life.iter().all(|(rule, life)| life.ends.as_ref().is_none_or(|end| plain_end(end) && end_sides(rules, rule).is_some()))
         && rules.terms.iter().all(|(_, term)| plain_term(term))
         && rules.all_needed().iter().all(|(kind, _)| counted(kind))
@@ -1061,6 +1101,17 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 _ => return Err("Say whether a removal is shown to the team first, and for how many days.".into()),
             }
         }
+        rule if rule.strip_prefix("lengths.").is_some_and(|name| teams::LENGTHS.iter().any(|length| length.name == name)) => {
+            let name = &rule["lengths.".len()..];
+            let length = teams::LENGTHS.iter().find(|length| length.name == name).ok_or("That rule cannot be changed from here yet.")?;
+            // Flowsta keeps a link for so long and no longer.
+            let most = if name == "join_link_days" { length.most.min(crate::team_join::LINK_DAYS_MOST as u32) } else { length.most };
+            let chosen = value.as_u64().and_then(|chosen| u32::try_from(chosen).ok()).filter(|chosen| (length.least..=most).contains(chosen)).ok_or_else(|| {
+                if name.ends_with("_minutes") { format!("Minutes are a whole number, {} to {most}.", length.least) } else { format!("Days are a whole number, {} to {most}.", length.least) }
+            })?;
+            // What holds where nothing is stated is not stated.
+            rules.lengths.set(name, Some(chosen).filter(|chosen| *chosen != length.unstated));
+        }
         "is" => rules.is_a = value.as_str().map(str::trim).filter(|word| !word.is_empty()).map(String::from),
         "title" => {
             let name = word()?.trim();
@@ -1296,6 +1347,9 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
         },
     );
     all.insert("removal_notice".into(), rules.removal_notice.map_or(json!("none"), |days| json!(days)));
+    for length in teams::LENGTHS.iter().filter(|length| shown.contains(&format!("lengths.{}", length.name))) {
+        all.insert(format!("lengths.{}", length.name), json!(length_of(rules, length)));
+    }
     all.insert("leave_notice".into(), rules.leave_notice.as_ref().map_or(json!("none"), |notice| json!({ "days": notice.days, "roles": notice.roles })));
     all.insert(
         "team_ends".into(),
@@ -1943,6 +1997,50 @@ mod tests {
         assert!(says_what_it_states(&document).is_some());
         assert_eq!(next(&[edit("tie_breaker", json!({ "who": "someone", "after_days": 5 }))]).unwrap_err(), "Say who settles a tie.");
         assert!(next(&[edit("tie_breaker", json!({ "who": me, "after_days": 0 }))]).unwrap_err().contains("whole number"));
+    }
+
+    #[test]
+    fn how_long_things_last_is_shown_with_what_holds_and_changed_as_a_rule() {
+        let club = templates().into_iter().find(|template| template.id == "club").unwrap();
+        let (document, rules) = from_template(&club, "Orchard", &did(1)).unwrap();
+        let says = |rules: &Rules, id: &str| shown(rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says);
+        // The agreement states none, so its own words hold none: a page says what holds.
+        assert!(!sentences(&rules).iter().any(|sentence| sentence.id.starts_with("lengths.")));
+        assert_eq!(says(&rules, "lengths.join_link_days").unwrap(), "A link to join the team works for 90 days.");
+        assert_eq!(says(&rules, "lengths.secret_yes_minutes").unwrap(), "A person can let an app run the same command again with one of the team's secrets, without being asked, for 1 hour.");
+        assert_eq!((answers(&rules)["lengths.ai_days"].clone(), answers(&rules)["lengths.remind_days"].clone()), (json!(90), json!(14)));
+        // Every length the library knows has a sentence, a label's worth of its own.
+        for length in &teams::LENGTHS {
+            for value in [length.least, length.most, length.unstated] {
+                assert!(length_words(length.name, value).is_some_and(|says| says.ends_with('.')), "{}", length.name);
+            }
+        }
+        // Changed, it is a sentence of the agreement and the only change shown.
+        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value, until: None };
+        let mut changed = rules.clone();
+        edited(&mut changed, &edit("lengths.join_ask_days", json!(7))).unwrap();
+        assert_eq!(sentences(&changed).into_iter().filter(|sentence| sentence.id.starts_with("lengths.")).map(|sentence| sentence.says).collect::<Vec<_>>(), ["Someone's ask to join waits for an answer for 7 days."]);
+        assert!(block_text(&changed, "who_may").contains("waits for an answer for 7 days"));
+        let mut written = document.clone();
+        for (block, now) in written["blocks"].as_array_mut().unwrap().iter_mut().skip(1).zip(changed.blocks(&block_text)) {
+            *block = now;
+        }
+        assert_eq!(says_what_it_states(&written).unwrap().lengths.join_ask_days(), 7);
+        // Back to what holds where nothing is stated: nothing is stated again.
+        edited(&mut changed, &edit("lengths.join_ask_days", json!(30))).unwrap();
+        assert!(same_rules(&changed, &rules));
+        edited(&mut changed, &edit("lengths.secret_yes_minutes", json!(0))).unwrap();
+        assert!(says(&changed, "lengths.secret_yes_minutes").unwrap().starts_with("A person says yes each time"));
+        // Outside what a length can be, or what Flowsta keeps a link for.
+        assert_eq!(edited(&mut changed, &edit("lengths.join_link_days", json!(91))).unwrap_err(), "Days are a whole number, 1 to 90.");
+        assert_eq!(edited(&mut changed, &edit("lengths.ai_days", json!(0))).unwrap_err(), "Days are a whole number, 1 to 365.");
+        assert_eq!(edited(&mut changed, &edit("lengths.secret_yes_minutes", json!(1441))).unwrap_err(), "Minutes are a whole number, 0 to 1440.");
+        assert!(edited(&mut changed, &edit("lengths.nothing_days", json!(3))).is_err());
+        // A team nobody can ask to join has no such rows.
+        edited(&mut changed, &edit("join", json!("invite"))).unwrap();
+        assert!(says(&changed, "lengths.join_link_days").is_none() && !answers(&changed).contains_key("lengths.join_link_days") && says(&changed, "lengths.ai_days").is_some());
+        // The words of minutes.
+        assert_eq!([1, 15, 60, 90, 480].map(minutes_words), ["1 minute", "15 minutes", "1 hour", "90 minutes", "8 hours"]);
     }
 
     #[test]

@@ -3401,8 +3401,8 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
         Err(why) => return agreements_error(StatusCode::FORBIDDEN, "secret_not_usable", &why),
     };
     // What the agreement says first: someone who may not use it is not asked anything.
-    let (title, written) = match crate::team_home::secret_for_use(&state.app_state, &team, &secret).await {
-        Ok((title, secret, _)) => (title, secret.commit),
+    let (title, written, stand_minutes) = match crate::team_home::secret_for_use(&state.app_state, &team, &secret).await {
+        Ok((title, secret, _, minutes)) => (title, secret.commit, minutes),
         Err(why) => return agreements_error(StatusCode::FORBIDDEN, "secret_not_usable", &why),
     };
     // The mark of this exact ask, files and all: a yes that stands covers this and nothing else.
@@ -3412,7 +3412,7 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
         async move { tokio::task::spawn_blocking(move || run.mark(&me, &team, &secret, &written, &client_id, &origin)).await.ok().flatten().map(hex::encode) }
     };
     let mark = marked(written).await;
-    let stands = !me.is_empty() && mark.as_deref().is_some_and(crate::team_secrets::standing_covers);
+    let stands = !me.is_empty() && mark.as_deref().is_some_and(|mark| crate::team_secrets::standing_covers(mark, stand_minutes));
     let mut wish = false;
     let headless = auto_approve_enabled() && !test_dialog_requested(&headers);
     let approved = if stands {
@@ -3426,7 +3426,7 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
         !test_deny_requested(&headers)
     } else {
         let prior = raise_window(&state.app_handle);
-        let payload = serde_json::json!({ "app_name": app_name, "origin": origin, "team": title, "secret": secret, "command": run.line(), "cwd": run.cwd.to_string_lossy(), "env_name": run.env_name, "minutes": run.secs.div_ceil(60), "can_stand": mark.is_some() });
+        let payload = serde_json::json!({ "app_name": app_name, "origin": origin, "team": title, "secret": secret, "command": run.line(), "cwd": run.cwd.to_string_lossy(), "env_name": run.env_name, "minutes": run.secs.div_ceil(60), "stand_minutes": if mark.is_some() { stand_minutes } else { 0 } });
         let pushed = ask_person(&state, RequestKind::SecretUse, &app_name, &origin, payload, None);
         let (asked, rx) = (pushed.id, pushed.answer);
         let answered = tokio::time::timeout(std::time::Duration::from_secs(120), rx).await;
@@ -3449,8 +3449,8 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
         return agreements_error(StatusCode::FORBIDDEN, "user_denied", "The person did not let this command run with the secret.");
     }
     // Read again after the yes: the agreement may have changed while the question stood.
-    let (secret_now, opened) = match crate::team_home::secret_for_use(&state.app_state, &team, &secret).await {
-        Ok((_, secret_now, opened)) => (secret_now, opened),
+    let (secret_now, opened, minutes_now) = match crate::team_home::secret_for_use(&state.app_state, &team, &secret).await {
+        Ok((_, secret_now, opened, minutes)) => (secret_now, opened, minutes),
         Err(why) => return agreements_error(StatusCode::FORBIDDEN, "secret_not_usable", &why),
     };
     // On the record before the program starts: a use that cannot be written down does not happen.
@@ -3466,10 +3466,12 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
     if stands && !same {
         return agreements_error(StatusCode::CONFLICT, "changed", "The command's files, or the secret, changed while this was being run. Nothing was run. Ask again.");
     }
-    if approved && wish && same {
+    // For as long as the person was shown, or less where the agreement now says less.
+    let lasts = crate::team_secrets::minutes_of(stand_minutes.min(minutes_now));
+    if approved && wish && same && !lasts.is_zero() {
         if let Some(id) = mark {
             let now = crate::agreements::now_ms();
-            crate::team_secrets::standing_add(crate::team_secrets::Standing { id, identity: me, team: team.clone(), secret: secret.clone(), app_name: app_name.clone(), command: run.line(), cwd: run.cwd.to_string_lossy().to_string(), until: now + crate::team_secrets::STANDING_MS, given: std::time::Instant::now() });
+            crate::team_secrets::standing_add(crate::team_secrets::Standing { id, identity: me, team: team.clone(), secret: secret.clone(), app_name: app_name.clone(), command: run.line(), cwd: run.cwd.to_string_lossy().to_string(), until: now + lasts.as_millis() as u64, given: std::time::Instant::now(), lasts });
         }
     }
     match crate::team_secrets::run(&run, &opened.value).await {

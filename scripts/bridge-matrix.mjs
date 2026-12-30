@@ -32,7 +32,7 @@
  *   node scripts/bridge-matrix.mjs --phase=agreement # 2.0: two throwaway staging identities send, sign, decline,
  *       withdraw, block, link, save and prove agreements through the real mailbox, and reach the end of
  *       the month's signatures (MATRIX_PHASE=agreement scripts/matrix-devices.sh). It calls the staging
- *       test door eight times, and the door takes 10 calls in 15 minutes: leave 15 minutes between runs.
+ *       test door nine times, and the door takes 10 calls in 15 minutes: leave 15 minutes between runs.
  *   node scripts/bridge-matrix.mjs --phase=solo      # 2.0: a team started with a name alone, then an invite,
  *       between two fresh instances (MATRIX_PHASE=solo scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=blocks    # 2.0: agreements as the builder writes them, between two
@@ -11184,9 +11184,9 @@ async function runJoinLeg() {
     do: "team-rule-change",
     team,
     version: simple?.version,
-    edits: [{ rule: "needed.remove_member", value: "all", until: inTen }],
+    edits: [{ rule: "needed.remove_member", value: "all", until: inTen }, { rule: "lengths.ai_days", value: 30 }],
   });
-  record("A changes how many it takes to remove someone, until a day", timed.ok, `${timed.why} ${short(timed.data)}`);
+  record("A changes how many it takes to remove someone, until a day, and how long an AI is renewed for", timed.ok, `${timed.why} ${short(timed.data)}`);
   if (!timed.ok) return;
   if (timed.data?.placed === false) {
     const waits = await until(async () => (await teamOn(b))?.changes?.find((c) => c.act === "change_agreement"), 600);
@@ -11210,6 +11210,16 @@ async function runJoinLeg() {
     `${endA.secs} s ${endB.secs} s ${short([endA.got, endB.got, endDay])}`,
   );
   if (!endA.ok) return;
+  const lengthOn = async (port) => {
+    const rules = (await ag(port, { do: "team-rules", team })).data;
+    return [rules?.answers?.["lengths.ai_days"], rules?.sentences?.find((s) => s.id === "lengths.ai_days")?.says, (await teamOn(port))?.ai_days];
+  };
+  const lengths = [await lengthOn(a), await lengthOn(b)];
+  record(
+    "both Vaults renew an AI for the 30 days the team set",
+    lengths.every(([answer, says, days]) => answer === 30 && days === 30 && says === "An AI's time in the team is renewed for 30 days at a time."),
+    short(lengths),
+  );
   const stale = await ag(a, { do: "team-rule-keep", team, rule: "needed.remove_member", says: "Something it never said." });
   record("keeping a sentence other than the one in force is refused, in words", !stale.ok && /changed since/.test(stale.why), stale.why);
   const kept = await ag(a, { do: "team-rule-keep", team, rule: "needed.remove_member", says: endA.got.says });
@@ -11247,7 +11257,7 @@ async function runJoinLeg() {
   }, 300);
   const openRules = (await ag(a, { do: "team-rules", team: openTeam })).data;
   const turned = openHome.ok
-    ? await ag(a, { do: "team-rule-change", team: openTeam, version: openRules?.version, edits: [{ rule: "join", value: "anyone" }] })
+    ? await ag(a, { do: "team-rule-change", team: openTeam, version: openRules?.version, edits: [{ rule: "join", value: "anyone" }, { rule: "lengths.join_link_days", value: 30 }] })
     : { ok: false, why: "no home" };
   const openSays = await until(async () => {
     const r = (await ag(a, { do: "team-rules", team: openTeam })).data;
@@ -11260,6 +11270,8 @@ async function runJoinLeg() {
   );
   if (!openSays.ok) return;
   const openLink = await ag(a, { do: "team-link-make", team: openTeam });
+  const openDays = openLink.data?.ends ? (openLink.data.ends - Date.now()) / 86400000 : null;
+  record("the link works for the 30 days the team set", openDays !== null && openDays > 29.9 && openDays <= 30, `${openDays} days`);
   const openMade = await until(async () => {
     const j = (await ag(a, { do: "team-joining", team: openTeam })).data;
     const t = await openOn(a);

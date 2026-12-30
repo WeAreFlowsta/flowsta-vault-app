@@ -20,6 +20,7 @@ import {
   MAX_RULE_STEPS,
   ruleGroups,
   ruleLabel,
+  secretYesChoices,
   ruleSteps,
   shownAnswer,
   noticeAnswer,
@@ -77,6 +78,14 @@ const edit = (rule: string, value: Answer, until: string) =>
 /** The rules that can be changed until a day and then go back. */
 const timed = (rule: string) =>
   rule.startsWith("needed.") || rule === "objection";
+
+/** The label of each length that is a number of days. */
+const LENGTH_DAYS: Record<string, string> = {
+  "lengths.join_link_days": "Days a link to join works (90 at most)",
+  "lengths.join_ask_days": "Days an ask to join waits (90 at most)",
+  "lengths.ai_days": "Days each renewal gives an AI",
+  "lengths.remind_days": "Days before, to be reminded (90 at most)",
+};
 
 /** The choices of a rule that is one word. */
 const WORDS: Record<string, { label: string; choices: [string, string][] }> = {
@@ -217,6 +226,8 @@ export const TeamRules = component$<{
       kind.value = shownKind(stands);
       days.value = set && "notice_days" in set ? String(set.notice_days) : "2";
       holds.value = set && "holds_days" in set ? String(set.holds_days) : "7";
+    } else if (id.startsWith("lengths.")) {
+      days.value = typeof stands === "number" ? String(stands) : "";
     } else if (id === "keeping.keep_days") {
       days.value = typeof stands === "number" ? String(stands) : "";
     } else if (id === "title" || id === "is") {
@@ -514,6 +525,29 @@ export const TeamRules = component$<{
                         ? count
                         : null,
                   );
+                }}
+              />
+            )}
+            {sentence.id === "lengths.secret_yes_minutes" && (
+              <Pick
+                label="How often a person is asked for the same command"
+                value={days.value}
+                choices={secretYesChoices(Number(stands))}
+                testid="team-rule-pick"
+                onPick$={(value) => {
+                  days.value = value;
+                  return look(Number(value));
+                }}
+              />
+            )}
+            {LENGTH_DAYS[sentence.id] && (
+              <Field
+                label={LENGTH_DAYS[sentence.id]}
+                value={days.value}
+                data-testid="team-rule-days"
+                onInput$={(value) => {
+                  days.value = value;
+                  return look(/^\d{1,4}$/.test(value.trim()) ? Number(value) : null);
                 }}
               />
             )}

@@ -5156,9 +5156,9 @@ pub fn get_pending_secret_use(state: State<'_, Arc<AppState>>) -> Option<serde_j
 
 /// Answers a request to run a program with one of a team's secrets.
 #[tauri::command]
-pub fn respond_secret_use_request(approved: bool, id: Option<String>, for_an_hour: Option<bool>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+pub fn respond_secret_use_request(approved: bool, id: Option<String>, again: Option<bool>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     // "Don't ask for an hour" is a yes, noted for the route that asked.
-    if approved && for_an_hour == Some(true) {
+    if approved && again == Some(true) {
         // Noted only for the request this dialog showed, while it waits.
         if let Some(shown) = state.requests.shown(crate::requests::RequestKind::SecretUse, id.as_deref(), crate::devices::now_ms()) {
             crate::team_secrets::standing_wish(&shown.id);

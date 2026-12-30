@@ -7,6 +7,7 @@ import { ToneIcon } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Inset } from "~/components/ui/Card";
 import { Dialog } from "~/components/ui/Dialog";
+import { minutesWords } from "~/lib/teams";
 import { Fact } from "./Row";
 
 export interface SecretUseRequestInfo {
@@ -18,13 +19,13 @@ export interface SecretUseRequestInfo {
   command: string;
   cwd: string;
   env_name: string;
-  /** The Vault can hold a yes for this exact command for an hour. */
-  can_stand?: boolean;
+  /** How many minutes a yes for this exact command can stand, as the team's agreement says; 0 where it cannot. */
+  stand_minutes?: number;
 }
 
 export const SecretUseRequest = component$<{
   request: SecretUseRequestInfo;
-  onAnswer$: QRL<(approved: boolean, forAnHour?: boolean) => void>;
+  onAnswer$: QRL<(approved: boolean, again?: boolean) => void>;
 }>(({ request, onAnswer$ }) => (
   <Dialog
     data-testid="secret-use-dialog"
@@ -48,13 +49,13 @@ export const SecretUseRequest = component$<{
       <Button data-testid="secret-use-deny" onClick$={() => onAnswer$(false)}>
         Not now
       </Button>
-      {request.can_stand && (
+      {!!request.stand_minutes && (
         <Button
           data-testid="secret-use-stand"
           kind="secondary"
           onClick$={() => onAnswer$(true, true)}
         >
-          Don't ask for an hour
+          {`Don't ask for ${minutesWords(request.stand_minutes)}`}
         </Button>
       )}
       <Button
