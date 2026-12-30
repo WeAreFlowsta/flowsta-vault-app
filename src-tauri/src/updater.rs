@@ -312,22 +312,12 @@ async fn check_once(app: &tauri::AppHandle, data_dir: &Path) -> Result<String, S
         // the new version opens, or it keeps the local-API port (seen in
         // the field: the new Vault on 27778, then 27779).
         .on_before_exit(end_this_process_soon);
-    // The plugin finds the app's own file through a canonicalized path, and
-    // on some Windows installs (a drive Windows cannot resolve to a final
-    // path: the same installs where `resource_dir()` fails) that lookup
-    // errors with "cannot find the file" and the updater never starts. The
-    // path the system reports for the running program is given instead.
-    #[cfg(windows)]
-    let builder = match std::env::current_exe() {
-        Ok(exe) => builder.executable_path(exe),
-        Err(_) => builder,
-    };
     let updater = match builder.endpoints(vec![endpoint]).and_then(|b| b.build()) {
         Ok(updater) => updater,
         Err(e) => {
             // A newer release is out and this copy cannot fetch it: say so,
             // as an MSI install does, so the person is not left waiting.
-            *NOTICE.lock().unwrap() = Some(format!("Flowsta Vault {} is out. This copy cannot update itself on this computer: get it from flowsta.com.", release.version));
+            *NOTICE.lock().unwrap() = Some(format!("Flowsta Vault {} is out. This copy cannot update itself on this device: get it from flowsta.com.", release.version));
             return Err(format!("the updater did not start: {}", e));
         }
     };
@@ -564,6 +554,26 @@ fn shows_after_restart(noted_ms: Option<u64>, now_ms: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tauri's lookup of the app's own file is ours (vendor/README.md): with
+    /// the published one, a copy on a Windows drive the system does not list
+    /// never updates. A Tauri update that moves to another version would
+    /// leave the copy unused without a word.
+    #[test]
+    fn the_app_is_built_with_our_copy_of_the_lookup_of_its_own_file() {
+        let lock = include_str!("../Cargo.lock").replace("\r\n", "\n");
+        let entries: Vec<&str> = lock.split("[[package]]").filter(|p| p.contains("name = \"tauri-utils\"\n")).collect();
+        assert_eq!(entries.len(), 1, "more than one tauri-utils: some of Tauri does not use our copy");
+        assert!(!entries[0].contains("source = "), "tauri-utils comes from the registry again: see src-tauri/vendor/README.md");
+    }
+
+    /// Run once more on Windows from a drive the system does not list
+    /// (.github/workflows/test.yml), where the published lookup fails.
+    #[test]
+    fn tauri_finds_the_running_program() {
+        let found = tauri::utils::platform::current_exe().expect("Tauri did not find the running program");
+        assert!(found.is_file(), "{} is not a file", found.display());
+    }
 
     #[test]
     fn a_release_found_while_updates_are_off_is_said_and_names_both_ways_to_get_it() {
