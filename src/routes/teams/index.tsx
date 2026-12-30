@@ -50,6 +50,7 @@ import {
   laterLine,
   replacingLines,
   TIME_WAIT,
+  JOINING_TAKES,
   shortLine,
   pauseAskTitle,
   pastSentence,
@@ -1716,7 +1717,7 @@ export default component$(() => {
             joinWith.value = null;
             if (!askedTitle) return;
             said.value = joining
-              ? { tone: "ok", title: `You are joining ${askedTitle}`, line: "This usually takes a few minutes once someone in the team is online, and finishes by itself. You can close this page." }
+              ? { tone: "ok", title: `You are joining ${askedTitle}`, line: `${JOINING_TAKES} You can close this page.` }
               : {
                   tone: "ok",
                   title: `You asked to join ${askedTitle}`,

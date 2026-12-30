@@ -355,9 +355,9 @@ test("a wait to replace an owner says who began it and what happens when", () =>
   const wait = { start: "s", owner: SAM, takes: DANA, by: DANA, days: 30, began: null as number | null, over_at: null as number | null, i_may_finish: false, i_may_cancel: false };
   const sam = nameOf(SAM, ME, []);
   const dana = nameOf(DANA, ME, []);
-  assert.deepEqual(replacingLines(wait, ME, [], 0, false), [`${dana} says ${sam} can no longer take part.`, "The wait of 30 days starts once the network has confirmed when this began."]);
-  assert.equal(replacingLines(wait, ME, [], 0, false, true)[1], `The wait of 30 days starts once ${sam}'s own Vault has seen this and the network has confirmed when.`);
-  assert.equal(replacingLines({ ...wait, owner: ME }, ME, [], 0, false, true)[1], "The wait of 30 days starts once the network has confirmed when this began.");
+  assert.deepEqual(replacingLines(wait, ME, [], 0, false), [`${dana} says ${sam} can no longer take part.`, "The wait of 30 days starts once the network has confirmed when this began. The day shows here by itself, usually after several minutes, sometimes longer."]);
+  assert.equal(replacingLines(wait, ME, [], 0, false, true)[1], `The wait of 30 days starts once ${sam}'s own Vault has seen this. The day shows here by itself, usually several minutes after they are online.`);
+  assert.equal(replacingLines({ ...wait, owner: ME }, ME, [], 0, false, true)[1], "The wait of 30 days starts once the network has confirmed when this began. The day shows here by itself, usually after several minutes, sometimes longer.");
   assert.equal(replacingLines({ ...wait, by: ME }, ME, [], 0, false)[0], `You say ${sam} can no longer take part.`);
   const began = Date.UTC(2027, 0, 5);
   const over = began + 30 * 86400000;
@@ -541,7 +541,7 @@ test("whether a change is shown first is read from its answer and written back a
 
 test("a change shown to the team first says where it stands", () => {
   const shown = { state: "shown" as const, days: 2, from: null, objections: [] };
-  assert.equal(shownLine(shown, []), "It is shown to the team for 2 days before it is made, counted from when someone else's Vault has seen it. It is made at once if every person in the team signs.");
+  assert.equal(shownLine(shown, []), "It is shown to the team for 2 days before it is made. The day shows here by itself, usually several minutes after someone else in the team is online. It is made at once if every person in the team signs.");
   assert.match(shownLine({ ...shown, days: 1 }, []), /for 1 day before/);
   const at = Date.UTC(2027, 0, 9, 12);
   const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
@@ -598,17 +598,17 @@ test("a role whose time has ended says so beside the person who holds it, and on
   assert.equal(teamEndsLine({ on: last, below: null, after_days: null, people: 4, too_few: false, too_few_until: null }, last - 60 * 86400000), null);
   assert.equal(teamEndsLine({ on: last, below: null, after_days: null, people: 4, too_few: false, too_few_until: null }, last - 86400000), "The team's last day is 30 June 2027. Its agreement can be changed to keep it going.");
   assert.equal(teamEndsLine({ on: null, below: 3, after_days: 14, people: 2, too_few: true, too_few_until: last }, 0), "The team has fewer than 3 people. It ends after 30 June 2027 unless someone joins.");
-  assert.equal(teamEndsLine({ on: null, below: 3, after_days: 14, people: 2, too_few: true, too_few_until: null }, 0), "The team has fewer than 3 people. It ends after 14 days like this unless someone joins.");
+  assert.equal(teamEndsLine({ on: null, below: 3, after_days: 14, people: 2, too_few: true, too_few_until: null }, 0), "The team has fewer than 3 people. It ends after 14 days like this unless someone joins. The day shows here by itself.");
   assert.deepEqual([leaveNoticeAnswer("none", "", "30"), leaveNoticeAnswer("everyone", "", "30"), leaveNoticeAnswer("role", "owner", "30"), leaveNoticeAnswer("role", "", "30"), leaveNoticeAnswer("everyone", "", "0")], ["none", { days: 30, roles: [] }, { days: 30, roles: ["owner"] }, null, null]);
   const canFrom = Date.UTC(2027, 1, 5, 12);
-  assert.equal(noticeLine({ who: "did:x", days: 30, from: null, until: null }, "Dana", 0), "Dana said they will leave. They can leave 30 days after that.");
+  assert.equal(noticeLine({ who: "did:x", days: 30, from: null, until: null }, "Dana", 0), "Dana said they will leave. They can leave 30 days after someone else's Vault has seen that. The day shows here by itself, usually several minutes after someone else in the team is online.");
   assert.equal(noticeLine({ who: "did:x", days: 30, from: canFrom, until: canFrom + 30 * 86400000 }, "You", canFrom), "You said you will leave. You can leave now.");
   assert.match(noticeLine({ who: "did:x", days: 30, from: canFrom, until: canFrom + 30 * 86400000 }, "Dana", canFrom - 1), /^Dana said they will leave\. They can leave from /);
   assert.equal(noticeLine({ who: "did:x", days: 30, from: canFrom, until: canFrom + 1 }, "You", canFrom + 2), "You said you will leave. That was long ago, so it has to be said again.");
   assert.deepEqual([tieAnswer("none", "did:x", "7"), tieAnswer("named", "did:x", "7"), tieAnswer("named", "", "7"), tieAnswer("named", "did:x", "0")], ["none", { who: "did:x", after_days: 7 }, null, null]);
   const from = Date.UTC(2027, 0, 20, 12);
   assert.match(tieLine({ who: "did:x", days: 3, from: 5 }, "You", true, 9), /and you have settled it/);
-  assert.equal(tieLine({ who: "did:x", days: 7, from: null }, "Dana", false, 0), "Exactly half have signed. Dana can settle it once the team has seen it for 7 days.");
+  assert.equal(tieLine({ who: "did:x", days: 7, from: null }, "Dana", false, 0), "Exactly half have signed. Dana can settle it once the team has seen it for 7 days. The day shows here by itself, usually several minutes after someone else in the team is online.");
   assert.match(tieLine({ who: "did:x", days: 7, from }, "Dana", false, from - 1), /^Exactly half have signed\. Dana can settle it from /);
   assert.equal(tieLine({ who: "did:x", days: 7, from }, "Dana", false, from), "Exactly half have signed. Dana can settle it now by signing.");
   assert.equal(pastWord("unsuspend"), "Suspension lifted");
@@ -628,7 +628,7 @@ test("joining by link: what the Teams list says about an ask, and until when a l
   assert.equal(askedLine({ title: "Riverside Club", state: "declined" }), "Riverside Club did not let you in");
   assert.equal(askedLine({ title: "", state: "declined" }), "The team did not let you in");
   assert.match(askedLine({ title: "Riverside Club", state: "asked" }), /^You asked to join\./);
-  assert.match(askedLine({ title: "Riverside Club", state: "entering" }), /^Joining\. This usually takes a few minutes .* finishes by itself\.$/);
+  assert.match(askedLine({ title: "Riverside Club", state: "entering" }), /^Joining\. This usually takes several minutes .* finishes by itself\.$/);
   assert.equal(askedLine({ title: "Riverside Club", state: "lapsed" }), "Joining did not go through. Open the link again.");
   assert.match(linkEndsLine(Date.UTC(2027, 2, 15, 12)), /^Works until .*2027/);
 });

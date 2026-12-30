@@ -234,7 +234,7 @@ export function shownLine(shown: Shown, objected: string[]): string {
   if (shown.state === "stopped") return `${who}The team's agreement says it is not made while someone objects.`;
   const at_once = "at once if every person in the team signs";
   if (shown.from !== null) return `${who}Shown to the team. It can be made from ${dayText(shown.from)}, or ${at_once}.`;
-  return `${who}It is shown to the team for ${shown.days} ${shown.days === 1 ? "day" : "days"} before it is made, counted from when someone else's Vault has seen it. It is made ${at_once}.`;
+  return `${who}It is shown to the team for ${shown.days} ${shown.days === 1 ? "day" : "days"} before it is made. ${DAY_TO_COME} It is made ${at_once}.`;
 }
 
 /** What a new version of an agreement says that the one before did not, and what it no longer says. */
@@ -393,6 +393,12 @@ export interface Replacing {
   i_may_cancel: boolean;
 }
 
+/** What a day still to be counted says: it needs someone else's Vault, then the network's time. */
+export const DAY_TO_COME = "The day shows here by itself, usually several minutes after someone else in the team is online.";
+
+/** How long joining takes once it is under way. */
+export const JOINING_TAKES = "This usually takes several minutes once someone in the team is online, sometimes longer, and finishes by itself.";
+
 /** What a change says while the network has not confirmed its time. */
 export const TIME_WAIT = "Waiting for the network to confirm the time. This usually takes several minutes, sometimes longer, and finishes by itself. You can close this page.";
 
@@ -409,8 +415,8 @@ export function replacingLines(wait: Replacing, me: string, known: KnownPerson[]
     return [
       first,
       onlyTwo && !mine
-        ? `The wait of ${wait.days} days starts once ${owner}'s own Vault has seen this and the network has confirmed when.`
-        : `The wait of ${wait.days} days starts once the network has confirmed when this began.`,
+        ? `The wait of ${wait.days} days starts once ${owner}'s own Vault has seen this. The day shows here by itself, usually several minutes after they are online.`
+        : `The wait of ${wait.days} days starts once the network has confirmed when this began. The day shows here by itself, usually after several minutes, sometimes longer.`,
     ];
   }
   const leaves = mine ? "you are away, not counted until you say you are back" : `${owner} is away, not counted until they say they are back`;
@@ -1449,7 +1455,7 @@ const noticeDay = (at: number) => localDay(at);
 export function noticeLine(notice: LeaveNotice, who: string, now: number): string {
   const [said, can] = who === "You" ? ["You said you will leave.", "You can leave"] : [`${who} said they will leave.`, "They can leave"];
   if (notice.days === null) return said;
-  if (notice.from === null) return `${said} ${can} ${notice.days} ${notice.days === 1 ? "day" : "days"} after that.`;
+  if (notice.from === null) return `${said} ${can} ${notice.days} ${notice.days === 1 ? "day" : "days"} after someone else's Vault has seen that. ${DAY_TO_COME}`;
   if (notice.until !== null && now > notice.until) return `${said} That was long ago, so it has to be said again.`;
   return now >= notice.from ? `${said} ${can} now.` : `${said} ${can} from ${noticeDay(notice.from)}.`;
 }
@@ -1481,7 +1487,7 @@ export function teamEndsLine(ends: TeamEnds, now: number): string | null {
     parts.push(
       ends.too_few_until !== null
         ? `The team has fewer than ${ends.below} people. It ends after ${endDay(ends.too_few_until)} unless someone joins.`
-        : `The team has fewer than ${ends.below} people. It ends after ${ends.after_days} ${ends.after_days === 1 ? "day" : "days"} like this unless someone joins.`,
+        : `The team has fewer than ${ends.below} people. It ends after ${ends.after_days} ${ends.after_days === 1 ? "day" : "days"} like this unless someone joins. The day shows here by itself.`,
     );
   }
   if (ends.on !== null && ends.on - now <= 30 * 86400000) {
@@ -1510,7 +1516,7 @@ export interface Tie {
 
 /** What a change that stands at exactly half says about who settles it. */
 export function tieLine(tie: Tie, who: string, signed: boolean, now: number): string {
-  if (tie.from === null) return `Exactly half have signed. ${who} can settle it once the team has seen it for ${tie.days} ${tie.days === 1 ? "day" : "days"}.`;
+  if (tie.from === null) return `Exactly half have signed. ${who} can settle it once the team has seen it for ${tie.days} ${tie.days === 1 ? "day" : "days"}. ${DAY_TO_COME}`;
   const day = localDay(tie.from);
   const has = who === "You" ? "you have" : `${who} has`;
   if (signed) return now >= tie.from ? `Exactly half have signed, and ${has} settled it. It is made shortly.` : `Exactly half have signed, and ${has} signed to settle it. It is made on ${day}.`;
@@ -1644,7 +1650,7 @@ export function linkEndsLine(ends: number): string {
 
 /** What the Teams list says about a team this person asked to join. */
 export function askedLine(asked: Pick<AskedToJoin, "title" | "state">): string {
-  if (asked.state === "entering") return "Joining. This usually takes a few minutes once someone in the team is online, and finishes by itself.";
+  if (asked.state === "entering") return `Joining. ${JOINING_TAKES}`;
   if (asked.state === "lapsed") return "Joining did not go through. Open the link again.";
   return asked.state === "declined" ? `${asked.title || "The team"} did not let you in` : "You asked to join. You are in once someone there lets you in.";
 }
