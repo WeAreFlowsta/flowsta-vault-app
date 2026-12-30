@@ -13,6 +13,8 @@ interface SwitchProps {
   on: boolean;
   onFlip$: QRL<(on: boolean) => void>;
   disabled?: boolean;
+  /** It is being changed: it dims, and stays where the keyboard is. */
+  busy?: boolean;
   /** What it is about, for a row of a list. */
   icon?: keyof typeof LINES;
   class?: string;
@@ -25,6 +27,7 @@ export const Switch = component$<SwitchProps>((props) => (
     role="switch"
     aria-checked={props.on}
     disabled={props.disabled ?? false}
+    aria-busy={props.busy || undefined}
     data-testid={props["data-testid"]}
     onClick$={() => props.onFlip$(!props.on)}
     class={`v-focus flex min-h-[50px] w-full items-center rounded-2xl text-left disabled:opacity-45 ${props.icon ? "v-row relative gap-[15px] px-3.5 py-[13px] hover:bg-hover" : "gap-4 py-2"} ${props.class ?? ""}`}
@@ -36,7 +39,7 @@ export const Switch = component$<SwitchProps>((props) => (
     </span>
     <span
       aria-hidden="true"
-      class={`h-[31px] w-[52px] flex-none rounded-full p-[3px] motion-safe:transition-colors ${props.on ? "bg-accent" : "bg-control-line"}`}
+      class={`h-[31px] w-[52px] flex-none rounded-full p-[3px] motion-safe:transition ${props.busy ? "opacity-50" : ""} ${props.on ? "bg-accent" : "bg-control-line"}`}
     >
       <span
         class={`block h-[25px] w-[25px] rounded-full bg-knob motion-safe:transition-transform ${props.on ? "translate-x-[21px]" : ""}`}

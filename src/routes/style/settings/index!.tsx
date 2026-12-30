@@ -79,7 +79,7 @@ export default component$(() => {
             email="sam@example.com"
             pendingEmail={state === "pending" ? "sam.rivera@example.com" : null}
             problem={problem ? "Flowsta could not be reached. Check your connection and try again." : ""}
-            busy={false}
+            going={{}}
             onEmail$={never}
             onEmailAgain$={none}
             onEmailKeep$={none}
@@ -88,12 +88,13 @@ export default component$(() => {
             findable
             onFindable$={none}
             messages={{ on: !one, possible: !one }}
+            messagesUnread={state === "old"}
             onMessages$={none}
             autoLock={15}
             onAutoLock$={none}
             hidden={true}
             onHidden$={none}
-            knocks={one ? [] : [{ origin: "https://oldforum.example", last_request: (NOW - 6 * DAY) / 1000, request_count: 3, trusted: false }, { origin: "https://quizfun.example", last_request: (NOW - 10 * DAY) / 1000, request_count: 1, trusted: false }]}
+            knocks={one ? [] : [{ origin: "https://oldforum.example", last_request: (NOW - 6 * DAY) / 1000, request_count: 3, trusted: false, has_authenticated: false }, { origin: "https://quizfun.example", last_request: (NOW - 10 * DAY) / 1000, request_count: 1, trusted: false, has_authenticated: false }]}
             onClear$={none}
             look="dark"
             onLook$={none}
@@ -101,6 +102,7 @@ export default component$(() => {
             onAutostart$={none}
             updates={{ auto: true, version: "2.0.0", ready: null, notice: null, can_update: state !== "old" }}
             onUpdates$={none}
+            onQuit
             identities={one ? 1 : 3}
             name="Sam Rivera"
             asking={ask === "leave" ? "remove" : ask === "erase" ? "erase" : null}

@@ -1,19 +1,19 @@
-import { $, component$, useContext, useSignal, useVisibleTask$, type QRL } from "@builder.io/qwik";
+import { $, component$, useContext, useSignal, useStore, useVisibleTask$, type QRL } from "@builder.io/qwik";
 import type { DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openLink } from "@tauri-apps/plugin-shell";
 import { About } from "~/components/settings/About";
 import { Devices, type DeviceAsking } from "~/components/settings/Devices";
-import { General, type SettingsPart } from "~/components/settings/General";
+import { General, type Going, type SettingsPart } from "~/components/settings/General";
 import { Alert, type Tone } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Tabs } from "~/components/ui/Tabs";
 import { dayWords } from "~/lib/activity";
 import { autoLockContext } from "~/lib/context";
-import { claimError, wordsError, type DeviceRow, type DevicesProgress, type MoveStatus, type NewDevice, type Standing } from "~/lib/devices-list";
+import { claimError, removeError, wordsError, type DeviceRow, type DevicesProgress, type MoveStatus, type NewDevice, type Standing } from "~/lib/devices-list";
 import { normalizeEmail } from "~/lib/email";
-import { knocked, settingsError, versionSaid, type KnockingSite, type Updates } from "~/lib/settings";
+import { knocked, REMOVE_FAILED, settingsError, versionSaid, type KnockingSite, type Updates } from "~/lib/settings";
 import { clearSignaturesCache } from "~/lib/signatures-cache";
 import { chooseTheme, readTheme, type ThemeChoice } from "~/lib/theme";
 
@@ -53,12 +53,13 @@ export default component$(() => {
   const me = useSignal<Me | null>(null);
   const said = useSignal<{ tone: Tone; title: string; more?: string } | null>(null);
   const problem = useSignal("");
-  const busy = useSignal(false);
+  const going = useStore<Going & { devices?: boolean }>({});
 
   // General.
   const open = useSignal<SettingsPart | null>(null);
   const findable = useSignal<Findable>({ name: null, on: true });
   const messages = useSignal<Messages | null>(null);
+  const messagesUnread = useSignal(false);
   const hidden = useSignal<boolean | null>(null);
   const knocks = useSignal<KnockingSite[]>([]);
   const look = useSignal<ThemeChoice>("dark");
@@ -80,6 +81,8 @@ export default component$(() => {
   const waiting = useSignal<{ install_id: string; name: string; long: boolean } | null>(null);
   const confirm = useSignal<{ code: string; heard: boolean } | null>(null);
   const renaming = useSignal(false);
+  /** Counts the codes given: one the person turned away from says nothing any more. */
+  const given = useSignal(0);
 
   // About.
   const developers = useSignal(false);
@@ -91,7 +94,7 @@ export default component$(() => {
   });
   const loadKnocks = $(async () => {
     const sites = await invoke<KnockingSite[]>("get_connected_sites").catch(() => null);
-    if (sites) knocks.value = sites.filter((site) => !site.trusted && knocked(site.origin)).sort((a, b) => b.last_request - a.last_request);
+    if (sites) knocks.value = sites.filter(knocked).sort((a, b) => b.last_request - a.last_request);
   });
   const loadDevices = $(async () => {
     const list = await invoke<DeviceRow[]>("devices_list").catch(() => null);
@@ -116,6 +119,11 @@ export default component$(() => {
       said.value = { tone: "ok", title: `${here.name || "The new device"} is one of your devices now` };
     }
   });
+  const loadMessages = $(async () => {
+    const answer = await invoke<Messages>("get_contact_preference", { apiUrl: __API_URL__ }).catch(() => null);
+    messagesUnread.value = !answer;
+    if (answer) messages.value = answer;
+  });
   /** What became of an email change: also one made on the web, or a link opened while the Vault was closed. */
   const checkEmail = $(async () => {
     const pending = me.value?.pending_email;
@@ -126,6 +134,15 @@ export default component$(() => {
     await loadMe();
   });
 
+  const ask = $((what: DeviceAsking) => {
+    [asking.value, problem.value] = [what, ""];
+  });
+  const add = $(async () => {
+    // Asked again: this page may have opened this moment.
+    canAdd.value = await invoke<boolean>("can_hand_over").catch(() => canAdd.value);
+    await ask(canAdd.value ? { what: "code" } : { what: "words", why: "first" });
+  });
+
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ cleanup }) => {
     now.value = Date.now();
@@ -133,9 +150,11 @@ export default component$(() => {
     // The devices light, Home and Your Data open this page at Devices.
     const toDevices = () => {
       try {
-        if (sessionStorage.getItem("settings-tab") !== "devices") return;
+        const wanted = sessionStorage.getItem("settings-tab");
+        if (!wanted) return;
         sessionStorage.removeItem("settings-tab");
-        tab.value = DEVICES;
+        [tab.value, open.value, problem.value, said.value] = [DEVICES, null, "", null];
+        if (wanted === "add-device") void add();
       } catch { /* no storage: the page opens at its start */ }
     };
     toDevices();
@@ -151,13 +170,15 @@ export default component$(() => {
     void loadMe().then(() => {
       if (me.value?.hosting_model !== "device-hosted") return;
       void checkEmail();
-      void invoke<Messages>("get_contact_preference", { apiUrl: __API_URL__ }).then((answer) => (messages.value = answer)).catch(() => {});
+      void loadMessages();
     });
     let round = 0;
     const again = setInterval(() => {
       void (tab.value === DEVICES || waiting.value ? loadDevices() : loadKnocks());
       // Once a minute: signing in for it is limited at Flowsta's side.
-      if (++round % 12 === 0 && me.value?.hosting_model === "device-hosted" && me.value.pending_email) void checkEmail();
+      if (++round % 12 !== 0 || me.value?.hosting_model !== "device-hosted") return;
+      if (me.value.pending_email) void checkEmail();
+      if (!messages.value) void loadMessages();
     }, 5000);
     cleanup(() => {
       clearInterval(again);
@@ -165,49 +186,61 @@ export default component$(() => {
     });
   });
 
-  /** One thing the person asked for: what went wrong is said where it was asked. */
-  const act = $(async (what: QRL<() => Promise<unknown>>, words: "settings" | "claim" | "words" = "settings"): Promise<boolean> => {
-    if (busy.value) return false;
-    [busy.value, problem.value, said.value] = [true, "", null];
+  /**
+   * One thing the person asked for. What went wrong is said where it was
+   * asked, and at the top of the page once they have moved on from there.
+   */
+  const act = $(async (where: keyof typeof going, what: QRL<() => Promise<unknown>>, words: (e: unknown) => string = settingsError): Promise<boolean> => {
+    if (going[where]) return false;
+    [going[where], problem.value, said.value] = [true, "", null];
     try {
       await what();
       return true;
     } catch (e) {
-      console.error("Settings:", e);
-      problem.value = words === "claim" ? claimError(e) : words === "words" ? wordsError(e) : settingsError(e);
+      console.error(`Settings, ${where}:`, e);
+      const there = where === "devices" ? tab.value === DEVICES : where === "leave" ? leaving.value !== null : tab.value === GENERAL && open.value === where && where !== "knocks";
+      if (there) problem.value = words(e);
+      else said.value = { tone: "bad", title: where === "password" ? "Your password was not changed" : where === "email" ? "Your email was not changed" : "That was not changed", more: words(e) };
       return false;
     } finally {
-      busy.value = false;
+      going[where] = false;
     }
-  });
-  /** A switch acts at once; when it cannot, it stays as it was and the page says so. */
-  const flip = $(async (what: QRL<() => Promise<unknown>>) => {
-    if (await act(what)) return;
-    if (problem.value) [said.value, problem.value] = [{ tone: "bad", title: "That was not changed", more: problem.value }, ""];
-  });
-  const ask = $((what: DeviceAsking) => {
-    [asking.value, problem.value] = [what, ""];
   });
   const changeEmail = $((next: string) =>
     act(
+      "email",
       $(async () => {
         await invoke<EmailChange>("request_email_change", { apiUrl: __API_URL__, newEmail: normalizeEmail(next) });
         await loadMe();
       }),
     ),
   );
+  /** Takes identities off this device. However it ends, the Vault is locked by then: a fresh page shows what is there. */
+  const leave = $(async (command: "reset_vault" | "erase_device") => {
+    if (going.leave) return;
+    going.leave = true;
+    clearSignaturesCache();
+    try {
+      await invoke(command);
+    } catch (e) {
+      console.error(`${command} did not finish:`, e);
+      sessionStorage.setItem(REMOVE_FAILED, "1");
+    }
+    window.location.reload();
+  });
 
   return (
     <div class="flex flex-col gap-5">
       <div class="flex min-h-[50px] flex-wrap items-center justify-between gap-3">
         <h1 class="m-0 font-display text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">Settings</h1>
         {tab.value === DEVICES && (
-          <Button size={50} kind="primary" data-testid="device-add" onClick$={() => ask(canAdd.value ? { what: "code" } : { what: "words", why: "first" })}>
+          <Button size={50} kind="primary" data-testid="device-add" onClick$={add}>
             Add a device
           </Button>
         )}
       </div>
       <Tabs
+        label="What to show"
         data-testid="settings-tabs"
         items={TABS}
         active={tab.value}
@@ -233,13 +266,14 @@ export default component$(() => {
           email={me.value.web_email ?? ""}
           pendingEmail={me.value.pending_email}
           problem={problem.value}
-          busy={busy.value}
+          going={going}
           onEmail$={changeEmail}
           onEmailAgain$={async () => {
             if (me.value?.pending_email && (await changeEmail(me.value.pending_email))) said.value = { tone: "ok", title: "Sent again" };
           }}
           onEmailKeep$={() =>
             act(
+              "email",
               $(async () => {
                 await invoke("cancel_email_change", { apiUrl: __API_URL__ });
                 await loadMe();
@@ -248,18 +282,22 @@ export default component$(() => {
           }
           onPassword$={async (current, next) => {
             const args = { currentPassword: current, newPassword: next };
-            const done = await act($(() => invoke("change_vault_password", args)));
-            if (done) [open.value, said.value] = [null, { tone: "ok", title: "Your password is changed on this device" }];
+            const done = await act("password", $(() => invoke("change_vault_password", args)));
+            if (!done) return false;
+            if (open.value === "password") open.value = null;
+            said.value = { tone: "ok", title: "Your password is changed on this device", more: identities.value > 1 ? "Your other identities here keep theirs." : undefined };
             return done;
           }}
           username={findable.value.name}
           findable={findable.value.on}
-          onFindable$={(on) => flip($(async () => (findable.value = await invoke<Findable>("name_set_findable", { on }))))}
+          onFindable$={(on) => act("findable", $(async () => (findable.value = await invoke<Findable>("name_set_findable", { on }))))}
           messages={messages.value && { on: messages.value.enabled, possible: messages.value.deliverable }}
-          onMessages$={(on) => flip($(async () => (messages.value = await invoke<Messages>("set_contact_preference", { apiUrl: __API_URL__, enabled: on }))))}
+          messagesUnread={messagesUnread.value}
+          onMessages$={(on) => act("messages", $(async () => (messages.value = await invoke<Messages>("set_contact_preference", { apiUrl: __API_URL__, enabled: on }))))}
           autoLock={autoLock.value}
           onAutoLock$={(minutes) =>
-            flip(
+            act(
+              "lock",
               $(async () => {
                 await invoke("set_auto_lock_minutes", { minutes });
                 autoLock.value = minutes;
@@ -267,10 +305,10 @@ export default component$(() => {
             )
           }
           hidden={hidden.value}
-          onHidden$={(on) => flip($(async () => (hidden.value = await invoke<boolean | null>("set_hide_from_capture", { on }))))}
+          onHidden$={(on) => act("hidden", $(async () => (hidden.value = await invoke<boolean | null>("set_hide_from_capture", { on }))))}
           knocks={knocks.value}
           onClear$={async (origin) => {
-            await flip($(() => invoke("revoke_site", { origin })));
+            await act("knocks", $(() => invoke("revoke_site", { origin })));
             await loadKnocks();
           }}
           look={look.value}
@@ -280,7 +318,8 @@ export default component$(() => {
           }}
           autostart={autostart.value}
           onAutostart$={(on) =>
-            flip(
+            act(
+              "start",
               $(async () => {
                 await invoke("set_autostart_enabled", { enabled: on });
                 autostart.value = on;
@@ -288,22 +327,16 @@ export default component$(() => {
             )
           }
           updates={updates.value}
-          onUpdates$={(auto) => flip($(async () => (updates.value = await invoke<Updates>("set_update_prefs", { auto }))))}
+          onUpdates$={(auto) => act("updates", $(async () => (updates.value = await invoke<Updates>("set_update_prefs", { auto }))))}
+          onQuit={!/Linux/.test(navigator.userAgent)}
           identities={identities.value}
           name={me.value.display_name || (me.value.web_username ? `@${me.value.web_username}` : "this identity")}
           asking={leaving.value}
           onAsk$={(what) => {
             [leaving.value, problem.value] = [what, ""];
           }}
-          onRemove$={async () => {
-            // The Vault locks on one of the identities that stay: a fresh page shows its unlock screen.
-            clearSignaturesCache();
-            if (await act($(() => invoke("reset_vault")))) window.location.reload();
-          }}
-          onErase$={async () => {
-            clearSignaturesCache();
-            if (await act($(() => invoke("erase_device")))) window.location.reload();
-          }}
+          onRemove$={() => leave("reset_vault")}
+          onErase$={() => leave("erase_device")}
         />
       )}
 
@@ -323,6 +356,7 @@ export default component$(() => {
           confirm={confirm.value}
           onConfirm$={() =>
             act(
+              "devices",
               $(async () => {
                 const end = await listen<{ state: string; reason?: string }>("pair-status", (event) => {
                   if (event.payload.state === "waiting_for_approval") {
@@ -343,7 +377,7 @@ export default component$(() => {
                   throw e;
                 }
               }),
-              "claim",
+              claimError,
             )
           }
           renaming={renaming.value}
@@ -352,6 +386,7 @@ export default component$(() => {
           }}
           onRename$={(name) =>
             act(
+              "devices",
               $(async () => {
                 await invoke("rename_this_device", { name });
                 renaming.value = false;
@@ -360,30 +395,38 @@ export default component$(() => {
             )
           }
           asking={asking.value}
-          onAsk$={ask}
-          busy={busy.value}
+          onAsk$={async (what) => {
+            // Turned away while the new device was being looked for.
+            if (asking.value?.what === "code") [given.value, going.devices] = [given.value + 1, false];
+            await ask(what);
+          }}
+          busy={!!going.devices}
           problem={problem.value}
           onTyped$={() => {
             problem.value = "";
           }}
-          onCode$={(code) =>
-            act(
-              $(async () => {
-                try {
-                  asking.value = { what: "yes", device: await invoke<NewDevice>("pair_claim", { apiUrl: __API_URL__, code }) };
-                } catch (e) {
-                  // Set up before it kept what a new device needs: the words fill that in.
-                  if (!String(e).includes("needs_phrase_once")) throw e;
-                  asking.value = { what: "words", why: "first" };
-                }
-              }),
-              "claim",
-            )
-          }
+          onCode$={async (code) => {
+            const mine = ++given.value;
+            [going.devices, problem.value] = [true, ""];
+            try {
+              const device = await invoke<NewDevice>("pair_claim", { apiUrl: __API_URL__, code });
+              if (given.value === mine) asking.value = { what: "yes", device };
+              else if (asking.value?.what !== "yes") await invoke("pair_decline").catch(() => {});
+            } catch (e) {
+              console.error("The new device was not found:", e);
+              if (given.value !== mine) return;
+              // Set up before it kept what a new device needs: the words fill that in.
+              if (String(e).includes("needs_phrase_once")) asking.value = { what: "words", why: "first" };
+              else problem.value = claimError(e);
+            } finally {
+              if (given.value === mine) going.devices = false;
+            }
+          }}
           onYes$={async () => {
             const device = asking.value?.what === "yes" ? asking.value.device : null;
             if (!device) return;
             await act(
+              "devices",
               $(async () => {
                 await invoke("pair_approve");
                 window.dispatchEvent(new Event("devices-changed-here"));
@@ -394,7 +437,7 @@ export default component$(() => {
                   if (waiting.value?.install_id === device.install_id) waiting.value = { ...waiting.value, long: true };
                 }, 120_000);
               }),
-              "claim",
+              claimError,
             );
             asking.value = null;
             await loadDevices();
@@ -405,10 +448,12 @@ export default component$(() => {
           }}
           onRemove$={async (device) => {
             const done = await act(
+              "devices",
               $(async () => {
                 await invoke("device_remove", { apiUrl: __API_URL__, installId: device.install_id });
                 window.dispatchEvent(new Event("devices-changed-here"));
               }),
+              removeError,
             );
             if (done) asking.value = null;
             await loadDevices();
@@ -416,16 +461,17 @@ export default component$(() => {
           onWords$={async (words) => {
             const why = asking.value?.what === "words" ? asking.value.why : null;
             const done = await act(
+              "devices",
               $(async () => {
                 const answer = await invoke<{ standing: Standing }>("use_recovery_phrase_once", { apiUrl: __API_URL__, mnemonic: words });
                 [standing.value, canAdd.value] = [answer.standing, true];
               }),
-              "words",
+              wordsError,
             );
             if (!done) return;
             asking.value = why === "first" ? { what: "code" } : null;
             if (why === "confirm") said.value = { tone: "ok", title: "This device is confirmed" };
-            else if (why === "guard" && standing.value.enrollment === "in_force") said.value = { tone: "ok", title: "Only you can add devices now" };
+            else if (why === "guard") said.value = { tone: "ok", title: standing.value.enrollment === "waiting" ? "Done. In 7 days, only you can add devices" : "Only you can add devices now" };
           }}
         />
       )}

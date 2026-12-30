@@ -5,7 +5,7 @@
  * What may be said of a device is decided in ~/lib/devices-list; the page
  * (routes/settings) reads and does.
  */
-import { component$, useSignal, useVisibleTask$, type QRL } from "@builder.io/qwik";
+import { $, component$, useSignal, useVisibleTask$, type QRL } from "@builder.io/qwik";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
@@ -77,7 +77,7 @@ export const Devices = component$<DevicesProps>((props) => {
           )}
         </Alert>
       )}
-      {!props.asking && props.problem && <Alert tone="bad" title={props.problem} data-testid="devices-problem" />}
+      {!props.asking && !props.renaming && props.problem && <Alert tone="bad" title={props.problem} data-testid="devices-problem" />}
 
       {device === "needs_confirming" && !props.confirm && (
         <Alert tone="warn" title="Confirm this device" data-testid="device-confirm">
@@ -116,26 +116,13 @@ export const Devices = component$<DevicesProps>((props) => {
               if (mine && props.renaming)
                 return (
                   <Row key={`${d.install_id}-name`} wrap>
-                    <LineIcon q:slot="lead" of="device" />
-                    <form
-                      preventdefault:submit
-                      class="flex flex-wrap items-center gap-2.5"
-                      onSubmit$={(_, form) => props.onRename$((form.elements.namedItem("name") as HTMLInputElement).value)}
-                      onKeyDown$={(event) => {
-                        if (event.key === "Escape") return props.onRenaming$(false);
-                      }}
-                    >
-                      <input name="name" type="text" maxLength={40} value={d.name} autoFocus aria-label="Device name" data-testid="device-rename-input" class={`${INPUT} min-h-11 min-w-0 flex-1 basis-[180px] rounded-full px-[18px]`} />
-                      <Button onClick$={() => props.onRenaming$(false)}>Cancel</Button>
-                      <Button type="submit" kind="primary" busy={props.busy} data-testid="device-rename-save">
-                        Save
-                      </Button>
-                    </form>
+                    <LineIcon q:slot="lead" of={d.platform === "macos" ? "mac" : "device"} />
+                    <NameForm name={d.name} busy={props.busy} problem={props.problem} onTyped$={props.onTyped$} onCancel$={() => props.onRenaming$(false)} onName$={props.onRename$} />
                   </Row>
                 );
               return (
                 <Row key={d.install_id} wrap data-testid="device-row">
-                  <LineIcon q:slot="lead" of="device" />
+                  <LineIcon q:slot="lead" of={d.platform === "macos" ? "mac" : "device"} />
                   <RowTitle class={d.state === "removed" ? "!text-fg-2" : ""}>{d.name}</RowTitle>
                   <RowNote>{more}</RowNote>
                   {(saves || getting) && <RowNote>{saves ? saves.says : getting}</RowNote>}
@@ -177,7 +164,7 @@ export const Devices = component$<DevicesProps>((props) => {
           Looking for your other devices. After opening, this can take a few minutes.
         </p>
       )}
-      <p class="m-0 text-[15px] text-fg-2">Each device has all your data, and keeps syncing while its Vault is locked.</p>
+      <p class="m-0 text-[15px] text-fg-2">Your data is kept on every device. Once you have unlocked one, it goes on syncing after it locks.</p>
 
       {device === "registered" && (enrollment === "none" || enrollment === "waiting") && (
         <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="who-can-add">
@@ -239,6 +226,44 @@ const RemoveDialog = component$<{ device: DeviceRow; busy: boolean; problem: str
   </Dialog>
 ));
 
+const NameForm = component$<TypedDialog & { name: string; onName$: QRL<(name: string) => void> }>((props) => {
+  const box = useSignal<HTMLInputElement>();
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ cleanup }) => {
+    box.value?.focus();
+    box.value?.select();
+    // The keyboard goes back to where it was: this device's menu.
+    cleanup(() => setTimeout(() => document.querySelector<HTMLButtonElement>('[data-testid="device-state"][data-mine] ~ div button')?.focus()));
+  });
+  const leave = $((event: KeyboardEvent) => {
+    if (event.key === "Escape") return props.onCancel$();
+  });
+  return (
+    <form preventdefault:submit class="flex flex-wrap items-center gap-2.5" onKeyDown$={leave} onSubmit$={() => props.onName$(box.value?.value ?? "")}>
+      <input
+        ref={box}
+        type="text"
+        maxLength={40}
+        value={props.name}
+        aria-label="Device name"
+        aria-invalid={props.problem ? true : undefined}
+        data-testid="device-rename-input"
+        class={`${INPUT} min-h-11 min-w-0 flex-1 basis-[180px] rounded-full px-[18px]`}
+        onInput$={props.onTyped$}
+      />
+      <Button onClick$={props.onCancel$}>Cancel</Button>
+      <Button type="submit" kind="primary" busy={props.busy} data-testid="device-rename-save">
+        Save
+      </Button>
+      {props.problem && (
+        <span class="w-full">
+          <Wrong text={props.problem} />
+        </span>
+      )}
+    </form>
+  );
+});
+
 const Wrong = component$<{ text: string }>(({ text }) => (
   <p role="alert" class="m-0 text-sm font-medium text-bad" data-testid="devices-wrong">
     {text}
@@ -288,8 +313,8 @@ const CodeDialog = component$<TypedDialog & { onCode$: QRL<(code: string) => voi
           }}
         />
         {props.problem && <Wrong text={props.problem} />}
-        <p class="m-0 text-[14.5px] text-fg-2">{props.busy ? "Finding the new device. This can take up to a minute." : "With your 24 words, the new device does not need this one."}</p>
-        <Button q:slot="actions" size={50} disabled={props.busy} onClick$={props.onCancel$}>
+        <p class="m-0 text-[14.5px] text-fg-2">{props.busy ? "Finding the new device. This can take a minute or so." : "With your 24 words, the new device does not need this one."}</p>
+        <Button q:slot="actions" size={50} onClick$={props.onCancel$}>
           Cancel
         </Button>
         <Button q:slot="actions" size={50} type="submit" kind="primary" busy={props.busy} disabled={!codeWhole(code.value)} data-testid="device-code-submit">

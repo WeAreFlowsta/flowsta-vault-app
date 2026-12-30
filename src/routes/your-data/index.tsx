@@ -231,7 +231,7 @@ export default component$(() => {
       onAgain$={loadHeld}
       onGo$={async (to) => {
         try {
-          if (to === "devices") sessionStorage.setItem("settings-tab", "devices");
+          if (to === "devices") sessionStorage.setItem("settings-tab", "add-device");
           if (to === "websites") sessionStorage.setItem(OPEN_CONNECTION, "websites");
         } catch { /* no storage: the page opens at its start */ }
         await nav(to === "devices" ? "/settings/" : to === "websites" ? WHERE.connections : WHERE[to]);

@@ -24,6 +24,9 @@ import { THEME_CHOICES, THEME_LABEL, type ThemeChoice } from "~/lib/theme";
 
 export type SettingsPart = "email" | "password" | "knocks";
 
+/** Each thing of its own: one that takes a while never holds up another. */
+export type Going = Partial<Record<SettingsPart | "leave" | "findable" | "messages" | "lock" | "hidden" | "start" | "updates", boolean>>;
+
 export interface GeneralProps {
   now: number;
   /** The row that is open. */
@@ -34,9 +37,10 @@ export interface GeneralProps {
   email: string;
   /** The address waiting for its link to be opened. */
   pendingEmail: string | null;
-  /** What went wrong with the row that is open. */
+  /** What went wrong with the row that is open, or the dialog. */
   problem: string;
-  busy: boolean;
+  /** What is being changed right now, each by its own name. */
+  going: Going;
   /** Resolves true once it is done, and the form is emptied. */
   onEmail$: QRL<(next: string) => Promise<boolean>>;
   onEmailAgain$: QRL<() => void>;
@@ -46,8 +50,9 @@ export interface GeneralProps {
   username: string | null;
   findable: boolean;
   onFindable$: QRL<(on: boolean) => void>;
-  /** Null while it is not known. */
+  /** Null while it is not known; `messagesUnread` once reading it failed. */
   messages: { on: boolean; possible: boolean } | null;
+  messagesUnread: boolean;
   onMessages$: QRL<(on: boolean) => void>;
   autoLock: number;
   onAutoLock$: QRL<(minutes: number) => void>;
@@ -62,6 +67,8 @@ export interface GeneralProps {
   onAutostart$: QRL<(on: boolean) => void>;
   updates: Updates | null;
   onUpdates$: QRL<(on: boolean) => void>;
+  /** A new version also installs when the Vault is quit (not on Linux). */
+  onQuit: boolean;
   /** How many identities this device holds. */
   identities: number;
   /** What this person is called, for "Remove". */
@@ -105,10 +112,10 @@ export const General = component$<GeneralProps>((props) => {
                   <p class="m-0 text-fg-2">Open the link we sent to {props.pendingEmail}. It works for 72 hours. Your Vault sees it within a minute.</p>
                   {props.problem && <Alert tone="bad" title={props.problem} data-testid="settings-problem" />}
                   <Acts>
-                    <Button disabled={props.busy} data-testid="settings-email-keep" onClick$={props.onEmailKeep$}>
+                    <Button disabled={props.going.email} data-testid="settings-email-keep" onClick$={props.onEmailKeep$}>
                       Keep the old one
                     </Button>
-                    <Button disabled={props.busy} data-testid="settings-email-again" onClick$={props.onEmailAgain$}>
+                    <Button disabled={props.going.email} data-testid="settings-email-again" onClick$={props.onEmailAgain$}>
                       Send again
                     </Button>
                   </Acts>
@@ -135,7 +142,7 @@ export const General = component$<GeneralProps>((props) => {
                     data-testid="settings-email-new"
                   />
                   <Acts>
-                    <Button type="submit" kind="primary" busy={props.busy} disabled={!nextEmail.value} data-testid="settings-email-send">
+                    <Button type="submit" kind="primary" busy={props.going.email} disabled={!nextEmail.value} data-testid="settings-email-send">
                       Send link
                     </Button>
                   </Acts>
@@ -150,6 +157,7 @@ export const General = component$<GeneralProps>((props) => {
               label="People can find me by my username"
               note={`Someone who types @${props.username} in their Vault finds you. A name that has been public cannot be erased everywhere`}
               on={props.findable}
+              busy={props.going.findable}
               onFlip$={props.onFindable$}
               data-testid="settings-findable"
             />
@@ -159,8 +167,9 @@ export const General = component$<GeneralProps>((props) => {
               key="messages"
               icon="email"
               label="Messages through your public profile"
-              note={props.messages && !props.messages.possible ? "Share your email address with flowsta.com first, so messages have somewhere to go" : "They reach you by email. Nobody sees your address"}
+              note={props.messagesUnread ? "Flowsta could not be reached, so this is not known now. It is tried again" : props.messages && !props.messages.possible ? "Share your email address with flowsta.com first, so messages have somewhere to go" : "They reach you by email. Nobody sees your address"}
               on={!!props.messages?.on}
+              busy={props.going.messages || !props.messages}
               disabled={!props.messages || (!props.messages.on && !props.messages.possible)}
               onFlip$={props.onMessages$}
               data-testid="settings-messages"
@@ -172,7 +181,7 @@ export const General = component$<GeneralProps>((props) => {
       <Card class={LIST} data-testid="settings-privacy">
         <SectionLabel class="mx-3.5">Unlocking and privacy</SectionLabel>
         <Rows>
-          <OpenRow key="password" name="Password" line="Unlocks the Vault on this device" open={props.open === "password"} onFlip$={() => flip("password")} data-testid="settings-password">
+          <OpenRow key="password" name="Password" line={many ? `Unlocks ${props.name} on this device` : "Unlocks the Vault on this device"} open={props.open === "password"} onFlip$={() => flip("password")} data-testid="settings-password">
             <LineIcon q:slot="lead" of="key" />
             <form
               preventdefault:submit
@@ -190,7 +199,7 @@ export const General = component$<GeneralProps>((props) => {
                   id="settings-password-now"
                   testId="settings-password-now"
                   autocomplete="current-password"
-                  disabled={props.busy}
+                  disabled={props.going.password}
                   value={passwordNow.value}
                   onInput$={(value) => {
                     [passwordNow.value, wrong.value] = [value, ""];
@@ -205,7 +214,7 @@ export const General = component$<GeneralProps>((props) => {
                   id="settings-password-new"
                   testId="settings-password-new"
                   autocomplete="new-password"
-                  disabled={props.busy}
+                  disabled={props.going.password}
                   value={passwordNext.value}
                   onInput$={(value) => {
                     [passwordNext.value, wrong.value] = [value, ""];
@@ -219,10 +228,10 @@ export const General = component$<GeneralProps>((props) => {
                 </p>
               )}
               <p class="m-0 text-fg-2">
-                {props.busy ? "Changing it. Your Vault starts again with the new one, which can take a minute." : "Your 24 words stay the same. Your other devices keep their own passwords."}
+                {props.going.password ? "Changing it. Your Vault starts again with the new one, which can take a minute." : `Your 24 words stay the same. Your other devices${many ? " and identities" : ""} keep their own passwords.`}
               </p>
               <Acts>
-                <Button type="submit" kind="primary" busy={props.busy} disabled={!passwordNow.value || !passwordNext.value} data-testid="settings-password-change">
+                <Button type="submit" kind="primary" busy={props.going.password} disabled={!passwordNow.value || !passwordNext.value} data-testid="settings-password-change">
                   Change password
                 </Button>
               </Acts>
@@ -250,6 +259,7 @@ export const General = component$<GeneralProps>((props) => {
               label="Hide the Vault from screenshots"
               note="And from screen sharing. Some programs on a Mac can still see it"
               on={props.hidden}
+              busy={props.going.hidden}
               onFlip$={props.onHidden$}
               data-testid="settings-hidden"
             />
@@ -263,7 +273,7 @@ export const General = component$<GeneralProps>((props) => {
             data-testid="settings-knocks"
           >
             <LineIcon q:slot="lead" of="link" />
-            <p class="m-0 text-fg-2">Any page open in your browser can knock. Nothing is answered unless you say yes.</p>
+            <p class="m-0 text-fg-2">Any page open in your browser can see that a Vault is here. Who you are is told only when you say yes.</p>
             {props.knocks.length > 0 && (
               <div class="flex flex-col divide-y divide-inset-line">
                 {props.knocks.map((site) => (
@@ -272,7 +282,9 @@ export const General = component$<GeneralProps>((props) => {
                       <span class="[overflow-wrap:anywhere]">{hostOf(site.origin)}</span>
                       <span class="text-[14.5px] text-fg-2">{knockLine(site, props.now)}</span>
                     </span>
-                    <Button onClick$={() => props.onClear$(site.origin)}>Clear</Button>
+                    <Button disabled={props.going.knocks} onClick$={() => props.onClear$(site.origin)}>
+                      Clear
+                    </Button>
                   </div>
                 ))}
               </div>
@@ -288,7 +300,7 @@ export const General = component$<GeneralProps>((props) => {
             <LineIcon q:slot="lead" of="look" />
             <RowTitle>Look</RowTitle>
             <RowNote>Dark, light, or the same as your device</RowNote>
-            <Tabs q:slot="end" data-testid="theme-choice" items={THEME_CHOICES.map((choice) => THEME_LABEL[choice])} active={THEME_CHOICES.indexOf(props.look)} onPick$={(i) => props.onLook$(THEME_CHOICES[i] ?? "dark")} />
+            <Tabs q:slot="end" label="Look" data-testid="theme-choice" items={THEME_CHOICES.map((choice) => THEME_LABEL[choice])} active={THEME_CHOICES.indexOf(props.look)} onPick$={(i) => props.onLook$(THEME_CHOICES[i] ?? "dark")} />
           </Row>
           <Switch
             key="start"
@@ -296,6 +308,7 @@ export const General = component$<GeneralProps>((props) => {
             label="Open when your device starts"
             note="In the background and locked, so it is ready when an app needs it"
             on={props.autostart}
+            busy={props.going.start}
             onFlip$={props.onAutostart$}
             data-testid="settings-autostart"
           />
@@ -304,8 +317,9 @@ export const General = component$<GeneralProps>((props) => {
               key="updates"
               icon="saved"
               label="Update by itself"
-              note={`New versions install when you restart the Vault. This is ${props.updates.version}`}
+              note={`New versions install when you restart the Vault${props.onQuit ? " or quit it" : ""}. This is ${props.updates.version}`}
               on={props.updates.auto}
+              busy={props.going.updates}
               onFlip$={props.onUpdates$}
               data-testid="settings-updates"
             />
@@ -346,26 +360,22 @@ export const General = component$<GeneralProps>((props) => {
 
       {props.asking && (
         <Dialog title={props.asking === "remove" ? `Remove ${props.name} from this device?` : "Erase everything on this device?"} data-testid="settings-ask">
-          {props.asking === "remove" ? (
-            <p class="m-0 text-fg-2">Your 24 words bring the identity back. Your private data comes back from your other devices, or from an export.</p>
-          ) : (
-            <>
-              <p class="m-0 text-fg-2">
-                {many ? `All ${props.identities} identities go from this device, with all their data.` : "Your identity goes from this device, with all its data."} This cannot be undone.
-              </p>
-              <Alert tone="warn" title="Have these first">
-                Your 24 words bring back who you are. An export brings back your private data.
-              </Alert>
-              <a href="/your-data/" class="v-focus self-start rounded-full text-[15px] font-semibold text-link hover:text-link-hover">
-                Go to Export
-              </a>
-            </>
-          )}
+          <p class="m-0 text-fg-2">
+            {props.asking === "remove"
+              ? "It goes from this device with all its data, and with what its apps saved here."
+              : `${many ? `All ${props.identities} identities go from this device, with all their data` : "Your identity goes from this device, with all its data"}, and with what your apps saved here. This cannot be undone.`}
+          </p>
+          <Alert tone="warn" title="Have these first">
+            Your 24 words bring back who you are. Your private data comes back only from your other devices or an export.
+          </Alert>
+          <a href="/your-data/" class="v-focus self-start rounded-full text-[15px] font-semibold text-link hover:text-link-hover">
+            Go to Export
+          </a>
           {props.problem && <Alert tone="bad" title={props.problem} />}
-          <Button q:slot="actions" size={50} disabled={props.busy} data-testid="settings-ask-cancel" onClick$={() => props.onAsk$(null)}>
+          <Button q:slot="actions" size={50} disabled={props.going.leave} data-testid="settings-ask-cancel" onClick$={() => props.onAsk$(null)}>
             Cancel
           </Button>
-          <Button q:slot="actions" size={50} kind="danger-filled" busy={props.busy} data-testid="settings-ask-yes" onClick$={() => (props.asking === "remove" ? props.onRemove$() : props.onErase$())}>
+          <Button q:slot="actions" size={50} kind="danger-filled" busy={props.going.leave} data-testid="settings-ask-yes" onClick$={() => (props.asking === "remove" ? props.onRemove$() : props.onErase$())}>
             {props.asking === "remove" ? "Remove" : "Erase"}
           </Button>
         </Dialog>

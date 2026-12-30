@@ -158,8 +158,9 @@ export function deviceSaid(d: DeviceRow, said: SaidHolds[], mine: number, now: n
   }
   const apart = known.holds === null ? 0 : mine - known.holds;
   if (on) {
-    if (known.holds === null) return { mark: "ok", says: "On now", more: null };
-    if (apart === 0) return { mark: "ok", says: "In sync", more: null };
+    const locked = known.locked ? "Its Vault is locked" : null;
+    if (known.holds === null) return { mark: "ok", says: "On now", more: locked };
+    if (apart === 0) return { mark: "ok", says: "In sync", more: locked };
     return { mark: "wait", says: "Syncing", more: apart > 0 ? `Getting ${records(apart)} from this device` : `This device is getting ${records(-apart)} from it` };
   }
   const last = known.heardAt ?? known.recordAt;
@@ -216,6 +217,9 @@ export function devicesCounted(list: DeviceRow[]): string {
   const count = list.filter((d) => d.state !== "removed").length;
   return `${count.toLocaleString()} ${count === 1 ? "device" : "devices"}`;
 }
+
+/** Why a device was not removed. */
+export const removeError = (e: unknown): string => (String(e).includes("api_unreachable") ? "Flowsta could not be reached. Removing a device needs a connection." : "That device could not be removed. Try again.");
 
 /** A code as it is shown: twelve letters. */
 export const codeWhole = (code: string): boolean => code.replace(/[^a-zA-Z]/g, "").length === 12;

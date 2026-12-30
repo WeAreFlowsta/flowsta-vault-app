@@ -20,10 +20,13 @@ export interface KnockingSite {
   last_request: number;
   request_count: number;
   trusted: boolean;
+  /** The person signed in to it: it learned who they are, with their yes. */
+  has_authenticated: boolean;
 }
 
-/** Flowsta's own pages and this device's own programs never count as knocking. */
-export function knocked(origin: string): boolean {
+/** Sites that asked and were never told who this person is. Flowsta's own pages and this device's own programs never count. */
+export function knocked({ origin, trusted, has_authenticated }: Pick<KnockingSite, "origin" | "trusted" | "has_authenticated">): boolean {
+  if (trusted || has_authenticated) return false;
   try {
     const host = new URL(origin).hostname;
     return !(host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "flowsta.com" || host.endsWith(".flowsta.com"));
@@ -40,7 +43,7 @@ export function knockLine(site: KnockingSite, now: number): string {
 }
 
 /** The line of the row the sites are in, closed. */
-export const knocksLine = (count: number): string => (count === 0 ? "None so far" : `${count.toLocaleString()}, and none got an answer`);
+export const knocksLine = (count: number): string => (count === 0 ? "None so far" : `${count.toLocaleString()}, and none learned who you are`);
 
 /** Why this address cannot be sent a link, or null. */
 export function emailProblem(next: string, now: string): string | null {
@@ -62,12 +65,13 @@ export function passwordProblem(now: string, next: string): string | null {
 /** What the Vault answered, in the person's words; its own words when they are not known here. */
 export function settingsError(why: unknown): string {
   const text = String(why).replace(/^Error:\s*/, "");
-  if (/incorrect|wrong password|invalid password|decrypt/i.test(text)) return "That is not the password you use now.";
-  if (/api_unreachable|failed to reach flowsta|network|timed? ?out|error sending/i.test(text)) return "Flowsta could not be reached. Check your connection and try again.";
+  if (/password is incorrect|wrong password|invalid password/i.test(text)) return "That is not the password you use now.";
+  if (/api_unreachable|failed to reach flowsta|error sending request|timed out/i.test(text)) return "Flowsta could not be reached. Check your connection and try again.";
   if (/email_taken|already (in use|registered)/i.test(text)) return "That address is used by another identity.";
-  if (/too_many|rate/i.test(text)) return "That was tried too often. Wait a while and try again.";
+  if (/too_many|too many|rate_limited/i.test(text)) return "That was tried too often. Wait a while and try again.";
   if (/^sign-in for the email change failed/i.test(text)) return "Flowsta did not let this Vault sign in for the change. Try again in a moment.";
-  return /^[a-z_]+$/.test(text) ? "That did not work. Try again in a moment." : text;
+  // A code, a status number or the system's own error is never shown.
+  return /[a-z]_[a-z]|\[\d{3}\]|os error|^[a-z]+$/.test(text) ? "That did not work. Try again in a moment." : text;
 }
 
 /** What the Vault knows of its own updates (update_status). */
@@ -89,4 +93,16 @@ export function versionSaid(u: Updates | null): string | null {
   if (u.notice) return u.notice;
   if (!u.can_update) return "This copy does not update itself";
   return u.auto ? "Updates by itself" : "Does not update by itself";
+}
+
+/** Set for the unlock screen when Settings could not take everything off this device. */
+export const REMOVE_FAILED = "vault-remove-failed";
+export const NOT_ALL_REMOVED = "Some of what was on this device could not be removed. Restart your device and try again.";
+
+/** Why the Vault did not open. */
+export function unlockError(why: unknown): string {
+  const text = String(why);
+  if (/wrong password|incorrect/i.test(text)) return "That is not the password. Try again.";
+  if (text.includes("device_removed")) return "This device was removed from this identity.";
+  return "Your Vault could not be opened. Close it, open it again and try once more.";
 }

@@ -11,6 +11,7 @@ export const LINES = {
   activity: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2",
   signin: "M10 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4M10 12h10M16 8l4 4-4 4",
   device: "M4 5h16v10H4zM9 19h6M12 15v4",
+  mac: "M6 6h12v9H6zM4 18h16",
   key: "M14 10a4 4 0 1 0-3.500 4L13 16.500h2v2h2v2h3v-3L14 11.500zM9 9h.01",
   saved: "M12 4v11M7.500 10.500L12 15l4.500-4.500M5 19h14",
   hidden: "M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6zM5 4l14 16",

@@ -8,13 +8,15 @@ import { component$, type QRL } from "@builder.io/qwik";
 interface TabsProps {
   items: string[];
   active: number;
+  /** What is being picked, for a screen reader. */
+  label?: string;
   onPick$?: QRL<(index: number) => void>;
   class?: string;
   "data-testid"?: string;
 }
 
-export const Tabs = component$<TabsProps>(({ items, active, onPick$, class: extra = "", ...rest }) => (
-  <div data-testid={rest["data-testid"]} class={`inline-flex max-w-full self-start overflow-x-auto rounded-full bg-inset p-1 ${extra}`}>
+export const Tabs = component$<TabsProps>(({ items, active, label, onPick$, class: extra = "", ...rest }) => (
+  <div data-testid={rest["data-testid"]} role={label ? "group" : undefined} aria-label={label} class={`inline-flex max-w-full self-start overflow-x-auto rounded-full bg-inset p-1 ${extra}`}>
     {items.map((item, i) => (
       <button
         key={item}
