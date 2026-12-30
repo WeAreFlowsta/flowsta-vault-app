@@ -1300,7 +1300,8 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         Some(held) => {
             let Ok(pieces) = read(state, held).await else { return Ok(Taken::NotYet) };
             let Ok(record) = pieces.read(&held.team, &records) else { return Ok(Taken::NotYet) };
-            match (secrets.generation as usize).checked_sub(1).and_then(|at| pieces.makers(&record, &records).get(at).cloned()) {
+            let carried = mail.get("history").and_then(|history| serde_json::from_value::<History>(history.clone()).ok());
+            match held_maker(&pieces, &record, carried.as_ref(), &secrets, me, &records) {
                 Some(maker) => maker,
                 None => return Ok(Taken::NotYet),
             }
@@ -1330,6 +1331,29 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     }
     keep_held(state, &held).await?;
     Ok(Taken::Yes)
+}
+
+/// For someone who holds the team already: who made the generation being
+/// handed over, by the history in their home. `None` when that history
+/// gives no reason for the generation yet.
+///
+/// Someone who left and is in the team again cannot read what happened
+/// while they were away: the home they hold ends with their leaving. For
+/// them, and for nobody who is in the team by their own history, the
+/// history the hand-over carries is read as it is for anyone who joins.
+fn held_maker(pieces: &Pieces, record: &teams::Record, carried: Option<&History>, secrets: &Secrets, me: &str, records: &impl flowsta_certificates::Records) -> Option<Option<String>> {
+    let own = (secrets.generation as usize).checked_sub(1).and_then(|at| pieces.makers(record, records).get(at).cloned());
+    own.or_else(|| carried.filter(|_| record.state.member(me).is_none()).and_then(|history| joiner_maker(history, secrets, me, records)).map(Some))
+}
+
+/// True when this identity is in the team now, as its history reads here.
+/// A team someone left stays in their Vault, so holding it is not being
+/// in it. One that cannot be read just now counts as one they are in.
+pub(crate) async fn is_in(state: &Arc<AppState>, me: &str, team: &str) -> Result<bool, String> {
+    let Some(held) = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(false) };
+    let Ok(pieces) = read(state, &held).await else { return Ok(true) };
+    let Ok(record) = pieces.read(team, &flowsta_certificates::NoRecords) else { return Ok(true) };
+    Ok(record.state.member(me).is_some())
 }
 
 /// For someone who was not in the team when it was founded: who made the
@@ -8077,5 +8101,23 @@ mod tests {
         // A history cut short before the join does not show them in it.
         let short = History { entries: Vec::new(), ..history };
         assert_eq!(joiner_maker(&short, &home, &did(3), &none), None);
+
+        // They leave, someone else leaves while they are away, and they
+        // are let in again: the home they hold ends with their leaving,
+        // so the third home's maker is read from what the mail carries.
+        let read = |pieces: &Pieces| pieces.read(&team, &none).unwrap();
+        let before = pieces.clone();
+        change(&mut pieces, teams::Act::Leave, 3, &[3], 3);
+        let own = pieces.clone();
+        change(&mut pieces, teams::Act::Leave, 2, &[2], 2);
+        change(&mut pieces, add(3), 1, &[1, 3], 1);
+        let now = History::of(&pieces, &read(&pieces)).unwrap();
+        let third = Secrets::new(&team, 3);
+        assert_eq!(read(&pieces).state.members.len(), 2);
+        assert_eq!(held_maker(&own, &read(&own), Some(&now), &third, &did(3), &none), Some(Some(did(1))));
+        assert_eq!(held_maker(&own, &read(&own), None, &third, &did(3), &none), None, "nothing says who made it");
+        assert_eq!(held_maker(&own, &read(&own), Some(&now), &Secrets::new(&team, 4), &did(3), &none), None);
+        // Someone who is in the team by their own history waits for that history instead.
+        assert_eq!(held_maker(&before, &read(&before), Some(&now), &third, &did(3), &none), None);
     }
 }

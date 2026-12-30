@@ -507,7 +507,7 @@ export default component$(() => {
     (invite) =>
       invite.state === "accepted" &&
       !invite.problem &&
-      !teams.value.some((t) => t.team === invite.team),
+      !teams.value.some((t) => t.team === invite.team && t.in_team),
   );
 
   if (team) {
@@ -818,25 +818,22 @@ export default component$(() => {
             (change) => change.start === wait.start,
           );
           const over = wait.over_at !== null && Date.now() >= wait.over_at;
+          const [first, ...rest] = replacingLines(
+            wait,
+            me,
+            known.value,
+            Date.now(),
+            ending,
+            team.people.filter((person) => !person.ai).length <= 2,
+          );
           return (
             <Alert
               key={wait.start}
               tone={wait.i_may_cancel ? "warn" : "info"}
-              title={
-                wait.i_may_cancel
-                  ? `${name(wait.by)} says you can no longer take part`
-                  : `${name(wait.by)} says ${owner} can no longer take part`
-              }
+              title={first.replace(/\.$/, "")}
               data-testid="team-replacing"
             >
-              {replacingLines(
-                wait,
-                me,
-                known.value,
-                Date.now(),
-                ending,
-                team.people.filter((person) => !person.ai).length <= 2,
-              ).join(" ")}
+              {rest.join(" ")}
               {(wait.i_may_cancel ||
                 (wait.i_may_finish && over && !ending)) && (
                 <div class="mt-3 flex flex-wrap justify-end gap-2.5">

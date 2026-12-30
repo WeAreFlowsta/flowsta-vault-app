@@ -358,6 +358,7 @@ test("a wait to replace an owner says who began it and what happens when", () =>
   assert.deepEqual(replacingLines(wait, ME, [], 0, false), [`${dana} says ${sam} can no longer take part.`, "The wait of 30 days starts once the network has confirmed when this began."]);
   assert.equal(replacingLines(wait, ME, [], 0, false, true)[1], `The wait of 30 days starts once ${sam}'s own Vault has seen this and the network has confirmed when.`);
   assert.equal(replacingLines({ ...wait, owner: ME }, ME, [], 0, false, true)[1], "The wait of 30 days starts once the network has confirmed when this began.");
+  assert.equal(replacingLines({ ...wait, by: ME }, ME, [], 0, false)[0], `You say ${sam} can no longer take part.`);
   const began = Date.UTC(2027, 0, 5);
   const over = began + 30 * 86400000;
   const timed = { ...wait, began, over_at: over };
@@ -606,6 +607,7 @@ test("a role whose time has ended says so beside the person who holds it, and on
   assert.equal(noticeLine({ who: "did:x", days: 30, from: canFrom, until: canFrom + 1 }, "You", canFrom + 2), "You said you will leave. That was long ago, so it has to be said again.");
   assert.deepEqual([tieAnswer("none", "did:x", "7"), tieAnswer("named", "did:x", "7"), tieAnswer("named", "", "7"), tieAnswer("named", "did:x", "0")], ["none", { who: "did:x", after_days: 7 }, null, null]);
   const from = Date.UTC(2027, 0, 20, 12);
+  assert.match(tieLine({ who: "did:x", days: 3, from: 5 }, "You", true, 9), /and you have settled it/);
   assert.equal(tieLine({ who: "did:x", days: 7, from: null }, "Dana", false, 0), "Exactly half have signed. Dana can settle it once the team has seen it for 7 days.");
   assert.match(tieLine({ who: "did:x", days: 7, from }, "Dana", false, from - 1), /^Exactly half have signed\. Dana can settle it from /);
   assert.equal(tieLine({ who: "did:x", days: 7, from }, "Dana", false, from), "Exactly half have signed. Dana can settle it now by signing.");

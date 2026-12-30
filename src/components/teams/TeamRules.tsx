@@ -775,7 +775,7 @@ export const TeamRules = component$<{
                   ["ask", "Anyone with the link asks to join"],
                   ["anyone", "Anyone with the link joins"],
                 ]}
-                testid="team-rule-join"
+                testid="team-rule-pick"
                 onPick$={(value) => {
                   kind.value = value;
                   return look(value);
