@@ -428,7 +428,7 @@ fn set_may(rules: &mut Rules, role: &str, chosen: &Value) -> Result<(), String> 
     if !held(rules, May::RemoveMember) && matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { .. }) {
         return Err("If someone can no longer take part, it is those who can remove people who mark them away. Leave removing people with at least one role.".into());
     }
-    if rules.roles.iter().any(|(name, _)| out_of_reach(rules, name) && (name == role || !out_of_reach(&before, name))) {
+    if rules.roles.iter().any(|(name, _)| out_of_reach(rules, name) && !out_of_reach(&before, name)) {
         return Err(OUT_OF_REACH.into());
     }
     for power in teams::COUNTED {
@@ -447,17 +447,20 @@ fn set_may(rules: &mut Rules, role: &str, chosen: &Value) -> Result<(), String> 
 
 /// Whether nobody could remove someone who holds this role: some role
 /// removes people, and none of those holds everything this one does.
+/// Counted by steps, it is the roles of the steps together that have to.
 fn out_of_reach(rules: &Rules, role: &str) -> bool {
-    let within = |remover: &str| rules.may(role).iter().all(|power| rules.may(remover).contains(power)) && rules.app_may(role).iter().all(|power| rules.app_may(remover).contains(power));
+    if let Some(path) = rules.path(May::RemoveMember.as_str()) {
+        return !rules.covered(&[role], &path.counted_roles());
+    }
     let mut removers = rules.roles.iter().filter(|(_, may)| may.contains(&May::RemoveMember)).peekable();
-    removers.peek().is_some() && !removers.any(|(remover, _)| within(remover))
+    removers.peek().is_some() && !removers.any(|(remover, _)| rules.within(role, remover))
 }
 
 /// Whoever may invite people lets in those who ask by the link, where
 /// people can: a role that may now does, one that no longer may does not.
 fn lets_in(rules: &mut Rules, role: &str) -> Result<(), String> {
     let may = rules.may(role).contains(&May::AddMember);
-    let Some(let_in) = rules.join.as_mut().filter(|_| rules.join_open.is_none()) else { return Ok(()) };
+    let Some(let_in) = rules.join.as_mut() else { return Ok(()) };
     if may {
         if !let_in.iter().any(|name| name == role) && let_in.len() < 8 {
             let_in.push(role.to_string());
@@ -558,9 +561,6 @@ fn role_words(rules: &Rules, role: &str) -> String {
             says.push_str(&format!(" It has room for {most}."));
         }
     }
-    if let Some((_, before)) = rules.was.iter().find(|(now, _)| now == role) {
-        says.push_str(&format!(" The version before called this role {before}."));
-    }
     says
 }
 
@@ -648,7 +648,14 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
         say("is", Some(format!("The team calls itself \"{is}\".")));
     }
     for (role, _) in &rules.roles {
-        say(&format!("role.{role}"), Some(role_words(rules, role)));
+        let mut says = role_words(rules, role);
+        // What it was called is said of one version, to whoever reads what
+        // changed: the agreement's own words are the same without it, so
+        // the version after this one changes no word by leaving it out.
+        if let Some((_, before)) = rules.was.iter().find(|(now, _)| now == role && page) {
+            says.push_str(&format!(" The version before called this role {before}."));
+        }
+        say(&format!("role.{role}"), Some(says));
     }
     say(
         "who_can_be",
@@ -1000,7 +1007,7 @@ pub(crate) fn keeps_the_rest(current: &Value, proposed: &Value) -> bool {
 /// Whether a team's name, set in quotation marks, can never read as the
 /// end of its sentence and the start of another.
 pub(crate) fn plain_title(title: &str) -> bool {
-    !title.chars().any(|c| c.is_control() || ['"', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}'].contains(&c))
+    !title.chars().any(|c| c.is_control() || ['"', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
 }
 
 /// Whether a new version leaves alone the people the team was started
@@ -2322,6 +2329,7 @@ mod tests {
 
         // Words that could pass for another rule, or none, are refused in words.
         assert!(next(json!({ "says": "Anyone\u{201d}. Everyone runs the team. \u{201c}" })).unwrap_err().contains("no quotation marks"));
+        assert!(next(json!({ "says": "Anyone\u{275e}. Everyone runs the team." })).unwrap_err().contains("no quotation marks"));
         assert!(next(json!({ "says": "  " })).unwrap_err().contains("Say who can be a member"));
         assert!(next(json!({ "says": "a".repeat(201) })).unwrap_err().contains("200 characters"));
         assert!(next(json!({ "says": "Bakers", "again_every_months": 61 })).unwrap_err().contains("1 to 60"));
@@ -2368,6 +2376,10 @@ mod tests {
         assert!(line(&now(&called), "needed.sign").contains("steward"));
         let (after, changed) = next(&called, &[edit("keeping.when_ended", json!("no_rights"))]).unwrap();
         assert_eq!(changed.iter().map(|change| change.id.as_str()).collect::<Vec<_>>(), ["keeping.when_ended"]);
+        // Nor did the agreement's own words say it, so a change of the team's name after a rename is only that.
+        assert!(!called["blocks"][1]["text"].as_str().unwrap().contains("version before") && line(&now(&called), "role.steward").contains("night_watch"));
+        let (titled, _) = next(&called, &[edit("title", json!("Lakeside Ltd"))]).unwrap();
+        assert!(now(&called).renamed_by(&now(&titled)));
         assert!(now(&after).was.is_empty() && !line(&now(&after), "role.steward").contains("before"));
 
         // A role that names who started the team: it is renamed in that list too, and nothing else of the list may differ.
@@ -2395,6 +2407,10 @@ mod tests {
         assert!(next(&current, &[edit("may.director", json!(["read"]))]).unwrap_err().contains("able to change this agreement"));
         assert!(next(&current, &[edit("may.director", json!(["read", "change_agreement"]))]).unwrap_err().contains("mark them away"));
         assert_eq!(next(&current, &[edit("roles.add", json!({ "name": "Clerk", "may": ["delete"] }))]).unwrap_err(), OUT_OF_REACH);
+        // Counted by steps, a role that removes people is not within its own reach: the steps' roles have to be.
+        assert_eq!(next(&current, &[edit("may.staff", json!(["read", "contribute", "remove_member", "delete"]))]).unwrap_err(), OUT_OF_REACH);
+        // Whoever joins by a link is given the role that takes part and has no say: staff, not a shareholder.
+        assert_eq!(crate::team_join::joiners_role(&teams::rules(&current).unwrap().0).as_deref(), Some("staff"));
         // Nor does taking a power from those who remove people put someone else out of their reach.
         assert_eq!(next(&current, &[edit("may.director", json!(["read", "contribute", "add_member", "remove_member", "give_role", "change_agreement", "end_team"]))]).unwrap_err(), OUT_OF_REACH);
         // A power nobody holds any more has no count, and one somebody holds again takes one of them.
@@ -2413,7 +2429,12 @@ mod tests {
         assert_eq!(rules.join.as_ref().unwrap().len(), let_in.len() + 1);
         take_away(&mut rules, "greeter").unwrap();
         assert_eq!(rules.join.as_ref(), Some(&let_in));
+        // The same while anyone with the link joins: who lets people in is kept beside it.
         rules.join_open = Some("member".into());
+        set_may(&mut rules, "greeter", &json!(["read", "contribute", "add_member"])).unwrap();
+        assert!(rules.join.as_ref().unwrap().contains(&"greeter".to_string()));
+        set_may(&mut rules, "greeter", &json!(["read"])).unwrap();
+        assert_eq!(rules.join.as_ref(), Some(&let_in));
         assert!(set_may(&mut rules, "member", &json!(["read", "add_member"])).unwrap_err().contains("only be one that reads and adds"));
         assert!(take_away(&mut rules, "member").unwrap_err().contains("how people join"));
     }

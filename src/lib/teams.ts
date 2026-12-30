@@ -1511,7 +1511,8 @@ export const MORE_POWERS: [string, string][] = [
 export function roleEdit(role: string, until: string, least: string, most: string, name: string, may: string[]): RuleAnswer | null {
   const base = roleAnswer(until, least, most);
   if (!base || !name.trim()) return null;
-  const called = roleNameOf(name, "") === role ? {} : { name: name.trim() };
+  // The label the page shows of the role, given back as it was, is no new name.
+  const called = roleNameOf(name, "") === roleNameOf(ruleLabel(`role.${role}`), "") ? {} : { name: name.trim() };
   return { ...(base as { at_least: number | null; at_most: number | null }), ...called, may };
 }
 

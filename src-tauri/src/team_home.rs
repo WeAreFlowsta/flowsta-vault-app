@@ -5731,10 +5731,56 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
     // The team refuses a version that names, to take over, someone who
     // can change the agreement themselves. Said here, before anything is
     // signed: signed, it would wait and never be made.
-    if teams::rules(&next.0).is_ok_and(|(new, _)| named_can_change(&record.state, &new)) {
+    would_hold(&record.state, &teams::rules(&next.0).map_err(|_| "The new version does not read.")?.0)?;
+    Ok(next)
+}
+
+/// Whether the team, with the people it has, could go on under these
+/// rules: what it would refuse once everyone had signed is said before
+/// anyone does. Each person holds their roles by the names the new
+/// version gives them.
+fn would_hold(state: &teams::State, new: &teams::Rules) -> Result<(), String> {
+    let called = |role: &String| new.was.iter().find(|(_, before)| before == role).map(|(now, _)| now.clone()).unwrap_or_else(|| role.clone());
+    let mut next = teams::State { rules: new.clone(), ..state.clone() };
+    for member in &mut next.members {
+        member.roles = member.roles.iter().map(called).collect();
+        member.answers_to_role = member.answers_to_role.as_ref().map(called);
+    }
+    let here: Vec<&teams::Member> = next.members.iter().filter(|member| member.kind == teams::Kind::Person && member.away.is_none() && !next.is_suspended(&member.did)).collect();
+    let may = |power: teams::May| here.iter().filter(|member| new.may_of(&member.roles).contains(&power)).count();
+    let enough = |kind: &str, power: teams::May| match new.path(kind) {
+        Some(path) => path.steps.iter().all(|step| match &step.of {
+            teams::StepOf::Role(role) => here.iter().filter(|member| member.roles.contains(role)).count() >= if let teams::Needed::Count(count) = step.needed { count as usize } else { 1 },
+            teams::StepOf::Confirmed(_) => true,
+        }),
+        None => may(power) > 0,
+    };
+    if !enough("change_agreement", teams::May::ChangeAgreement) || may(teams::May::ChangeAgreement) == 0 {
+        return Err("Then nobody in the team could change its agreement. Give someone a role that can first.".into());
+    }
+    if !enough("add_member", teams::May::AddMember) {
+        return Err("Then nobody in the team could invite people. Give someone a role that can first.".into());
+    }
+    if new.if_someone_cannot_act == teams::IfSomeoneCannotAct::NobodyYet && may(teams::May::ChangeAgreement) > 1 {
+        return Err("Then more than one person could change this agreement, so it has to say who takes over if one of them can no longer take part. Choose that first.".into());
+    }
+    if named_can_change(&next, new) {
         return Err(NAMED_CAN_CHANGE.into());
     }
-    Ok(next)
+    for ai in next.members.iter().filter(|member| member.kind == teams::Kind::Ai) {
+        if !ai.roles.iter().all(|role| new.open_to_an_ai(role)) {
+            return Err("An AI in the team holds that role, and an AI can only read, add, pool and train. Take the role from it first.".into());
+        }
+        let theirs = match (ai.answers_to.as_deref().and_then(|did| next.person(did)), &ai.answers_to_role) {
+            (Some(person), _) => person.roles.clone(),
+            (None, Some(role)) => vec![role.clone()],
+            (None, None) => Vec::new(),
+        };
+        if !new.covered(&ai.roles, &theirs) {
+            return Err("Then an AI in the team could do more than whoever answers for it.".into());
+        }
+    }
+    Ok(())
 }
 
 /// Whether anyone in the team holds a role, or an AI answers to it.
@@ -6557,6 +6603,53 @@ mod tests {
         // Taken back: no notice stands.
         change(&mut asks, teams::Act::NoticeBack { agreement: record.state.rules.hash.clone() }, 3, &[3], 3);
         assert_eq!(asks.read(&team, &none).unwrap().state.notice_of(&did(3)), None);
+    }
+
+    #[test]
+    fn a_version_the_team_could_not_go_on_under_is_refused_before_anyone_signs() {
+        let none = flowsta_certificates::NoRecords;
+        let pieces = group(&[1, 2]);
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let state = pieces.read(&team, &none).unwrap().state;
+        let role = state.members[0].roles[0].clone();
+        assert_eq!(would_hold(&state, &state.rules), Ok(()));
+        let with = |change: &dyn Fn(&mut teams::Rules)| {
+            let mut new = state.rules.clone();
+            change(&mut new);
+            would_hold(&state, &new)
+        };
+        let held = |new: &mut teams::Rules, power: teams::May| new.roles.iter_mut().find(|(name, _)| *name == role).unwrap().1.retain(|have| *have != power);
+        // A role with the power is not enough: somebody has to hold it.
+        for (power, why) in [(teams::May::AddMember, "invite people"), (teams::May::ChangeAgreement, "change its agreement")] {
+            assert!(with(&|new| {
+                held(new, power);
+                new.roles.push(("steward".into(), vec![power]));
+            })
+            .unwrap_err()
+            .contains(why));
+        }
+        // Two could change it, and it says nobody takes over.
+        assert!(with(&|new| new.if_someone_cannot_act = teams::IfSomeoneCannotAct::NobodyYet).unwrap_err().contains("more than one person"));
+        // A rename alone holds; and the one named to take over is found under the new name.
+        assert_eq!(with(&|new| assert!(new.rename_role(&role, "keeper"))), Ok(()));
+        assert_eq!(
+            with(&|new| {
+                assert!(new.rename_role(&role, "keeper"));
+                new.if_someone_cannot_act = teams::IfSomeoneCannotAct::Named { who: did(2), days: 30 };
+            }),
+            Err(NAMED_CAN_CHANGE.into())
+        );
+        // An AI holds a role that now lets its holders invite.
+        let mut with_ai = state.clone();
+        let ai = teams::Member { did: did(9), kind: teams::Kind::Ai, roles: vec!["helper".into()], answers_to: Some(did(1)), ..with_ai.members[0].clone() };
+        with_ai.members.push(ai);
+        let helper = |powers: &[teams::May]| {
+            let mut new = state.rules.clone();
+            new.roles.push(("helper".into(), powers.to_vec()));
+            would_hold(&with_ai, &new)
+        };
+        assert_eq!(helper(&[teams::May::Read]), Ok(()));
+        assert!(helper(&[teams::May::Read, teams::May::AddMember]).unwrap_err().contains("An AI in the team holds that role"));
     }
 
     #[test]

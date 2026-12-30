@@ -282,12 +282,14 @@ pub(crate) fn lets_in(state: &teams::State, did: &str) -> bool {
 }
 
 /// The role a person who joins by asking is given: "member" where the
-/// team has one, or else the role that may do the least.
+/// team has one, or else the role that may do the least, one with no say
+/// in running the team before one that has.
 pub(crate) fn joiners_role(rules: &teams::Rules) -> Option<String> {
     if rules.has_role("member") {
         return Some("member".into());
     }
-    rules.roles.iter().min_by_key(|(role, may)| (may.len() + rules.app_may(role).len(), role.clone())).map(|(role, _)| role.clone())
+    let has_a_say = |role: &String, may: &[teams::May]| may.iter().any(|power| teams::COUNTED.contains(power)) || rules.all_paths().iter().any(|(_, path)| path.roles().contains(role));
+    rules.roles.iter().min_by_key(|(role, may)| (has_a_say(role, may), may.len() + rules.app_may(role).len(), role.clone())).map(|(role, _)| role.clone())
 }
 
 fn valid_did(did: &str) -> bool {

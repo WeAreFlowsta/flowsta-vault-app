@@ -742,6 +742,7 @@ test("someone is reminded as many days before as the team's agreement says", () 
 test("a role's answer carries what it can do, and its name only where that changes", () => {
   assert.deepEqual(roleEdit("night_watch", "", "", "", "Night watch", ["read"]), { until: null, at_least: null, at_most: null, may: ["read"] });
   assert.deepEqual(roleEdit("night_watch", "", "1", "", " Officer ", ["read", "sign"]), { until: null, at_least: 1, at_most: null, name: "Officer", may: ["read", "sign"] });
+  assert.deepEqual(roleEdit("night_", "", "", "", "Night ", ["read"]), { until: null, at_least: null, at_most: null, may: ["read"] });
   assert.equal(roleEdit("night_watch", "", "x", "", "Officer", []), null);
   assert.equal(roleEdit("night_watch", "", "", "", "  ", []), null);
   assert.equal(newRole(" ", ["read"]), null);

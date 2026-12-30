@@ -1036,7 +1036,7 @@ export default component$(() => {
                                   {did !== me && team.i_may.includes("remove_member") && (
                                     <>
                                       <MenuRule />
-                                      <MenuItem danger disabled={busy.value !== null} data-testid="team-remove-open" onClick$={() => (confirming.value = `remove:${did}`)}>
+                                      <MenuItem danger disabled={busy.value !== null} data-testid="team-remove-open" onClick$={() => ((reason.value = ""), (confirming.value = `remove:${did}`))}>
                                         Remove from the team
                                       </MenuItem>
                                     </>
