@@ -71,8 +71,19 @@ const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString(
 export const holding = (devices: { state: string }[]): number =>
   Math.max(1, devices.filter((d) => !["removed", "setting_up", "this_device", "this_device_setting_up"].includes(d.state)).length + 1);
 
+/** "all": every device has the newest. "behind": one or more may not. "arriving": this one is still being filled. */
+export type AllHaveIt = "all" | "behind" | "arriving";
+
+/** A person may erase a device going by this, so only what is known to be there counts as there. */
+export function allHaveIt(devices: { state: string }[]): AllHaveIt {
+  if (devices.some((d) => d.state === "this_device_setting_up")) return "arriving";
+  return devices.every((d) => ["this_device", "up_to_date", "removed", "setting_up"].includes(d.state)) ? "all" : "behind";
+}
+
 /** The band: where the data is kept. `devices` counts this one; null while it is not known. */
-export function keptWords(devices: number | null): { title: string; says: string } {
+export function keptWords(devices: number | null, all: AllHaveIt | null = "all"): { title: string; says: string } {
+  if (all === "arriving" && devices !== 1) return { title: "Still arriving on this device", says: "It comes from your other devices. Keep one of them on, with its Vault open, until it is all here." };
+  if (devices && devices > 1 && all !== "all") return { title: `Kept on your ${devices} devices`, says: "Not all of them have the newest yet. Locked with your keys: nobody else can open it, Flowsta included." };
   if (devices === null) return { title: "Kept on your devices", says: "Locked with your keys. Nobody else can open it, Flowsta included." };
   if (devices > 1) return { title: `Kept on your ${devices} devices`, says: "Each has the same data, locked with your keys. Nobody else can open it, Flowsta included." };
   return { title: "Kept only on this device", says: "If you lose it, your 24 words bring back your identity, but not all of this. Export it, or add a second device." };
@@ -101,19 +112,21 @@ export interface AppRow {
   moved: boolean;
 }
 
+/** The Vault's own copy of a moved account is kept beside the apps' saves, under this name. */
+export const MOVED = "flowsta";
+
 /** What each app saved here, a row an app; copies from other devices are rows of their own. */
 export function savedRows(apps: BackupAppSummary[], devices: Record<string, string>, now: number): AppRow[] {
   return apps.map((app) => {
     const day = whenWords(app.last_backup_at * 1000, now);
     const from = app.from_device ? devices[app.from_device] || "another device" : null;
-    // The Vault's own copy of a moved account is kept beside the apps' saves.
-    const moved = app.client_id === "flowsta";
+    const moved = app.client_id === MOVED;
     const what = app.has_manifest ? count(app.conversation_count ?? 0, "conversation") : formatSummary(app.latest_summary);
     return {
       key: `${app.client_id}:${app.from_device ?? "here"}`,
       client_id: app.client_id,
       name: moved ? "Your account, as it arrived" : app.app_name,
-      line: from ? `Made on ${from}, last saved ${day}` : moved ? `From flowsta.com, ${day}` : `${what ?? count(app.backup_count, "save")} · saved ${day}`,
+      line: from ? `Made on ${from} · saved ${day}` : moved ? `From flowsta.com, ${day}` : `${what ?? count(app.backup_count, "save")} · saved ${day}`,
       from,
       moved,
     };
@@ -130,8 +143,9 @@ export function saveWords(save: BackupMeta, now: number): { title: string; line:
   const part = save.label?.match(/^conv-[0-9a-f]+?(?:\.p(\d+))?$/);
   if (part) return { title: part[1] === undefined ? "Conversation" : `Conversation, part ${Number(part[1]) + 1}`, line: `${when} · ${size}` };
   if (save.label === "manifest") return { title: "Settings and memory", line: `${when} · ${size}` };
-  const inside = formatSummary(save.summary);
-  return { title: when, line: inside ? `${inside} · ${size}` : size };
+  // A save the app gave a name says it; one named by its time does not.
+  const named = save.label && !/^(backup-\d+|latest)$/.test(save.label) ? `“${save.label.replace(/[-_]+/g, " ")}”` : null;
+  return { title: when, line: [named, formatSummary(save.summary), size].filter(Boolean).join(" · ") };
 }
 
 /** What is not a conversation first, then the newest. */
@@ -146,8 +160,9 @@ export function howFar(progress: Progress | null): number | null {
   return Math.min(100, Math.round((progress.current / progress.total) * 100));
 }
 
-export function exportSaid(bytes: number, signatures: boolean, records = true): Said {
+export function exportSaid(bytes: number, signatures: boolean, records = true, savesLeftOut = 0): Said {
   if (!records) return { tone: "warn", title: "Exported without your private data", more: "Your agreements, teams and other private records could not be read just now. Export again in a few minutes to have them in the file." };
+  if (savesLeftOut > 0) return { tone: "warn", title: `Exported without ${count(savesLeftOut, "save")} of your apps`, more: `${savesLeftOut === 1 ? "It" : "They"} could not be opened. Everything else is in the file. Keep it somewhere safe.` };
   const title = `Exported, ${sizeOf(bytes)}. Keep it somewhere safe.`;
   return signatures ? { tone: "ok", title } : { tone: "ok", title, more: "Your signatures are not in it. They stay safe on the network, and a later export can have them." };
 }

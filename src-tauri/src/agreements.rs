@@ -1441,6 +1441,8 @@ pub struct ActivityOut {
     pub what: HappenedOut,
     /// True for the signature that brought it into force.
     pub in_force: bool,
+    /// Who this person signed for, as the agreement says it.
+    pub signed_for: Option<String>,
 }
 
 /// What has happened to one agreement, as Activity takes it. A draft and a
@@ -1454,7 +1456,11 @@ pub(crate) fn activity_lines(kept: &Kept, me: Option<&str>, labels: &std::collec
     // The state it reached is read from the last signature: nothing is
     // signed after an agreement is in force.
     let last = lines.iter().rposition(|one| one.kind == "sign").filter(|_| matches!(this.state, "in_force" | "ending" | "ended"));
-    lines.into_iter().enumerate().map(|(i, what)| ActivityOut { key: kept.key.clone(), title: this.title.clone(), what, in_force: last == Some(i) }).collect()
+    let for_whom = |what: &HappenedOut| {
+        let mine = this.parties.iter().find(|party| what.mine && what.kind == "sign" && party.is_me)?;
+        mine.signs_for.first().map(|one| one.for_whom.clone())
+    };
+    lines.into_iter().enumerate().map(|(i, what)| ActivityOut { key: kept.key.clone(), title: this.title.clone(), signed_for: for_whom(&what), what, in_force: last == Some(i) }).collect()
 }
 
 /// What has happened to every agreement this identity holds, newest first.
@@ -2190,8 +2196,8 @@ mod tests {
     fn activity_names_the_signature_that_brought_an_agreement_into_force() {
         let (me, dana) = (did(&ME), did(&DANA));
         let labels = std::collections::HashMap::from([(dana, "@dana".to_string())]);
-        let mut held = kept(vec![sign(&ME, format::Act::Sign, NOW - 2000)]);
-        let lines = |held: &Kept| activity_lines(held, Some(&me), &labels, NOW).into_iter().map(|line| (line.what.kind, line.what.mine, line.in_force)).collect::<Vec<_>>();
+        let mut held = kept(vec![sign(&ME, format::Act::Made, NOW - 3000), sign(&ME, format::Act::Sign, NOW - 2000)]);
+        let lines = |held: &Kept| activity_lines(held, Some(&me), &labels, NOW).into_iter().filter(|line| line.what.kind == "sign").map(|line| (line.what.kind, line.what.mine, line.in_force)).collect::<Vec<_>>();
         assert_eq!(lines(&held), vec![("sign".to_string(), true, false)], "it still waits on Dana");
         held.signed.push(sign(&DANA, format::Act::Sign, NOW - 1000));
         assert_eq!(lines(&held), vec![("sign".to_string(), true, false), ("sign".to_string(), false, true)]);

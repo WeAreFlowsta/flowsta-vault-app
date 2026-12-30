@@ -7,10 +7,10 @@ import { YourData, type Asking, type Counts, type Place } from "~/components/you
 import type { ActivityLogEntry } from "~/lib/activity";
 import type { AgreementRow } from "~/lib/agreements";
 import { OPEN_CONNECTION } from "~/lib/connections";
-import { signaturesContext } from "~/lib/context";
+import { dataWorkContext, signaturesContext } from "~/lib/context";
 import { shown, type Creation } from "~/lib/creations";
 import type { Team } from "~/lib/teams";
-import { exportSaid, holding, importFailed, importSaid, OPEN_SAVED, savedRows, type AppRow, type BackupAppSummary, type BackupMeta, type ImportResult, type Progress, type Said } from "~/lib/your-data";
+import { allHaveIt, exportSaid, holding, importFailed, importSaid, OPEN_SAVED, savedRows, type AppRow, type BackupAppSummary, type BackupMeta, type ImportResult, type Progress, type Said } from "~/lib/your-data";
 
 declare const __API_URL__: string;
 
@@ -44,9 +44,8 @@ export default component$(() => {
   const stats = useSignal<BackupAppSummary[] | null>(null);
   const open = useSignal<string | null>(null);
   const saves = useSignal<BackupMeta[] | null>(null);
-  const working = useSignal<"export" | "import" | null>(null);
-  const progress = useSignal<Progress | null>(null);
-  const said = useSignal<Said | null>(null);
+  const savesUnread = useSignal(false);
+  const long = useContext(dataWorkContext);
   const asking = useSignal<Asking>(null);
   const busy = useSignal(false);
 
@@ -69,18 +68,25 @@ export default component$(() => {
   });
   const loadExported = $(async () => {
     const [here, log] = await Promise.all([invoke<number | null>("last_export").catch(() => null), invoke<ActivityLogEntry[]>("get_activity", { limit: 1000 }).catch(() => [])]);
-    // Exported on another device counts too: it is the same data.
+    // Exported on another device counts too: it is the same data. One that
+    // could not have all of it is of another kind and does not count.
     exportedAt.value = Math.max(here ?? 0, ...log.filter((line) => line.kind === "exported").map((line) => line.at)) || null;
+  });
+  const readSaves = $(async (app: { key: string; client_id: string; from?: string | null }) => {
+    [saves.value, savesUnread.value] = [null, false];
+    if (app.from) return;
+    const list = await invoke<BackupMeta[]>("list_app_backup_details", { clientId: app.client_id }).catch(() => null);
+    // Another one may have been opened meanwhile.
+    if (open.value !== app.key) return;
+    [saves.value, savesUnread.value] = [list, list === null];
   });
   const openApp = $(async (app: AppRow) => {
     if (open.value === app.key) {
       open.value = null;
       return;
     }
-    [open.value, saves.value] = [app.key, null];
-    if (app.from) return;
-    const list = await invoke<BackupMeta[]>("list_app_backup_details", { clientId: app.client_id }).catch(() => []);
-    if (open.value === app.key) saves.value = list;
+    open.value = app.key;
+    await readSaves(app);
   });
 
   // eslint-disable-next-line qwik/no-use-visible-task
@@ -90,6 +96,8 @@ export default component$(() => {
     cleanup(() => {
       gone = true;
       stop.forEach((end) => end());
+      // Read by now; what is still going says how it ended when they come back.
+      if (!long.working) long.said = null;
     });
     now.value = Date.now();
     me.value = await invoke<{ did: string; agent_pub_key: string; web_email: string | null }>("get_identity").catch(() => null);
@@ -109,7 +117,10 @@ export default component$(() => {
     if (wanted) {
       sessionStorage.removeItem(OPEN_SAVED);
       const row = savedRows(stats.value ?? [], {}, now.value).find((app) => app.client_id === wanted && !app.from);
-      if (row) await openApp(row);
+      if (row) {
+        await openApp(row);
+        requestAnimationFrame(() => document.querySelector(`[data-testid="saved-app"][data-open]`)?.scrollIntoView({ block: "center" }));
+      }
     }
     const end = await listen("agreements-changed", loadHeld);
     let round = 0;
@@ -125,30 +136,30 @@ export default component$(() => {
 
   /** A long piece of work, with what it says of itself on the way. */
   const work = $(async (what: "export" | "import", run: QRL<() => Promise<Said>>) => {
-    if (working.value) return;
-    [working.value, progress.value, said.value] = [what, null, null];
+    if (long.working) return;
+    [long.working, long.progress, long.said] = [what, null, null];
     const end = await listen<Progress>("your-data-progress", (event) => {
-      if (event.payload.op === what) progress.value = event.payload;
+      if (event.payload.op === what) long.progress = event.payload;
     });
     try {
-      said.value = await run();
+      long.said = await run();
     } catch (e) {
       console.error(`The ${what} failed:`, e);
-      said.value = what === "import" ? importFailed(String(e)) : { tone: "bad", title: "The export did not finish", more: String(e) };
+      long.said = what === "import" ? importFailed(String(e)) : { tone: "bad", title: "The export did not finish", more: String(e) };
     } finally {
       end();
-      working.value = null;
-      progress.value = null;
+      long.working = null;
+      long.progress = null;
     }
   });
   const remove = $(async (what: QRL<() => Promise<unknown>>, done: string) => {
     busy.value = true;
     try {
       await what();
-      said.value = { tone: "ok", title: done };
+      long.said = { tone: "ok", title: done };
     } catch (e) {
       console.error("A save could not be deleted:", e);
-      said.value = { tone: "bad", title: "That could not be deleted. Try again in a moment." };
+      long.said = { tone: "bad", title: "That could not be deleted. Try again in a moment." };
     } finally {
       await loadSaved();
       busy.value = false;
@@ -166,11 +177,12 @@ export default component$(() => {
     <YourData
       did={me.value.did}
       devices={devices.value ? holding(devices.value) : null}
+      all={devices.value ? allHaveIt(devices.value) : null}
       exportedAt={exportedAt.value}
       now={now.value}
-      working={working.value}
-      progress={progress.value}
-      said={said.value}
+      working={long.working}
+      progress={long.progress}
+      said={long.said}
       hasEmail={!!me.value.web_email}
       emailWith={emailWith.value}
       counts={{ ...held.value, creations: sigs.loaded.value ? shown(sigs.signatures.value as Creation[]).length : null }}
@@ -178,6 +190,7 @@ export default component$(() => {
       apps={rows}
       open={open.value}
       saves={saves.value}
+      savesUnread={savesUnread.value}
       busy={busy.value}
       asking={asking.value}
       onAsk$={(what) => {
@@ -190,10 +203,10 @@ export default component$(() => {
         await work(
           "export",
           $(async () => {
-            const done = await invoke<{ bytes: number; signatures_included: boolean; records_included: boolean }>("export_all_data_to_file", { path });
+            const done = await invoke<{ bytes: number; signatures_included: boolean; records_included: boolean; saves_left_out: number }>("export_all_data_to_file", { path });
             await loadExported();
             now.value = Date.now();
-            return exportSaid(done.bytes, done.signatures_included, done.records_included);
+            return exportSaid(done.bytes, done.signatures_included, done.records_included, done.saves_left_out);
           }),
         );
       }}
@@ -206,6 +219,9 @@ export default component$(() => {
           $(async () => {
             const done = await invoke<ImportResult>("import_vault_export", { path, overwrite: replace, apiUrl: __API_URL__ });
             open.value = null;
+            // The file can bring back the email address too.
+            const mine = await invoke<{ did: string; agent_pub_key: string; web_email: string | null }>("get_identity").catch(() => null);
+            if (mine) me.value = mine;
             await Promise.all([loadSaved(), loadHeld()]);
             return importSaid(done);
           }),
@@ -227,17 +243,18 @@ export default component$(() => {
         if (!path) return;
         try {
           await invoke("export_single_backup_to_file", { clientId: save.client_id, label: save.label, path });
-          said.value = { tone: "ok", title: "Exported." };
+          long.said = { tone: "ok", title: "Exported. Keep it somewhere safe." };
         } catch (e) {
           console.error("A save could not be exported:", e);
-          said.value = { tone: "bad", title: "That could not be exported", more: String(e) };
+          long.said = { tone: "bad", title: "That could not be exported", more: String(e) };
         }
       }}
       onDeleteOne$={async (save) => {
         await remove($(() => invoke("delete_single_backup", { clientId: save.client_id, label: save.label })), "Deleted.");
-        const list = await invoke<BackupMeta[]>("list_app_backup_details", { clientId: save.client_id }).catch(() => []);
-        saves.value = list;
-        if (list.length === 0) open.value = null;
+        const key = `${save.client_id}:here`;
+        if (open.value !== key) return;
+        await readSaves({ key, client_id: save.client_id });
+        if (open.value === key && saves.value?.length === 0) open.value = null;
       }}
       onDeleteAll$={async (app) => {
         open.value = null;

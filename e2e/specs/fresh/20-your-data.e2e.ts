@@ -133,6 +133,19 @@ describe("Your Data and Activity", () => {
     await note("exported");
   });
 
+  it("one save alone warns about the keys too, and its file is written", async function () {
+    this.timeout(60_000);
+    const one = resolve(FOLDER, "one.json");
+    rmSync(one, { force: true });
+    await picker(one);
+    await click("saved-more");
+    await click("saved-export");
+    expect(await (await byId("your-data-ask")).getText()).toContain("Anyone who has it can sign as you.");
+    await click("your-data-yes");
+    await said(/^Exported\./, 30_000);
+    expect(existsSync(one)).toBe(true);
+  });
+
   it("deletes all an app saved, and the file brings it back", async function () {
     this.timeout(600_000);
     if (!(await (await byId("saved-delete-all")).isExisting())) await openSaved();

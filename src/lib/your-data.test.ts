@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { exportSaid, holding, howFar, importFailed, importSaid, keptWords, lastExported, namesInLine, savedRows, savesInOrder, saveWords, type BackupMeta, type ImportResult } from "./your-data";
+import { allHaveIt, exportSaid, holding, howFar, importFailed, importSaid, keptWords, lastExported, namesInLine, savedRows, savesInOrder, saveWords, type BackupMeta, type ImportResult } from "./your-data";
 
 const NOW = new Date(2026, 11, 30, 15).getTime();
 const secs = (year: number, month: number, day: number, hour = 0, minute = 0) => new Date(year, month, day, hour, minute).getTime() / 1000;
@@ -14,6 +14,12 @@ test("the band says where the data is, and warns when it is in one place", () =>
   assert.equal(holding([{ state: "this_device" }, { state: "up_to_date" }, { state: "last_synced" }, { state: "setting_up" }, { state: "removed" }]), 3);
   assert.equal(holding([]), 1);
   assert.deepEqual([namesInLine(["A"]), namesInLine(["A", "B", "C"]), namesInLine(["A", "B", "C", "D"])], ["A", "A, B and C", "A, B and 2 more"]);
+  assert.equal(allHaveIt([{ state: "this_device" }, { state: "up_to_date" }, { state: "removed" }]), "all");
+  for (const state of ["last_synced", "not_seen_since", "needs_update"]) assert.equal(allHaveIt([{ state: "this_device" }, { state }]), "behind", state);
+  assert.equal(allHaveIt([{ state: "this_device_setting_up" }, { state: "up_to_date" }]), "arriving");
+  assert.match(keptWords(2, "all").says, /^Each has the same data/);
+  assert.match(keptWords(2, "behind").says, /^Not all of them have the newest yet/);
+  assert.equal(keptWords(2, "arriving").title, "Still arriving on this device");
   assert.equal(keptWords(null).title, "Kept on your devices", "not known yet is never said as one device");
 });
 
@@ -30,7 +36,7 @@ test("each app is a row; a copy from another device names it, and a moved accoun
     { x: "Office desktop" },
     NOW,
   );
-  assert.deepEqual(rows.map((r) => r.line), ["12 polls, 1 vote · saved today", "48 conversations · saved today", "Made on Office desktop, last saved today", "Made on another device, last saved today", "From flowsta.com, today", "3 saves · saved today"]);
+  assert.deepEqual(rows.map((r) => r.line), ["12 polls and 1 vote · saved today", "48 conversations · saved today", "Made on Office desktop · saved today", "Made on another device · saved today", "From flowsta.com, today", "3 saves · saved today"]);
   assert.equal(new Set(rows.map((r) => r.key)).size, rows.length);
   assert.equal(rows[4].name, "Your account, as it arrived");
 });
@@ -39,6 +45,8 @@ test("saves: what is not a conversation first, then the newest, each named for w
   const list = savesInOrder([save("conv-0a1b", secs(2026, 11, 28)), save("conv-0a1c.p1", secs(2026, 11, 29)), save("manifest", secs(2026, 11, 27)), save(null, secs(2026, 11, 30, 9, 40))]);
   assert.deepEqual(list.map((s) => saveWords(s, NOW).title.replace(/\u202f/g, " ")), ["Today, 9:40 AM", "Settings and memory", "Conversation, part 2", "Conversation"]);
   assert.equal(saveWords(list[0], NOW).line, "310 KB");
+  assert.equal(saveWords(save("backup-1798610557", secs(2026, 11, 30)), NOW).line, "310 KB");
+  assert.equal(saveWords(save("before-update", secs(2026, 11, 30)), NOW).line, "“before update” · 310 KB");
 });
 
 test("an import says how it ended, and nothing found is never all done", () => {
@@ -60,5 +68,6 @@ test("why an import did not start, and how far one is", () => {
   assert.equal(howFar({ op: "export", stage: "", current: 1, total: 4, can_skip: false }), 25);
   assert.equal(howFar({ op: "export", stage: "", current: null, total: null, can_skip: true }), null);
   assert.equal(exportSaid(1, true, false).tone, "warn", "a file without the private records is never said to be everything");
+  assert.deepEqual([exportSaid(1, true, true, 2).tone, exportSaid(1, true, true, 2).title], ["warn", "Exported without 2 saves of your apps"]);
   assert.match(exportSaid(4_400_000, false).more!, /signatures are not in it/);
 });

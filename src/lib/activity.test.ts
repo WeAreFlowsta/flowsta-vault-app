@@ -15,6 +15,24 @@ test("a sign-in is said to the person, with whether it asked and what it got", (
   assert.deepEqual(said(feed({ log: [log("relay_approved", "Approved a sign-in to Openboard from another device", { app_name: "Openboard", detail: "Your email was shared" })] })), [["You approved a sign-in on another device", "Openboard, it got your email address"]]);
 });
 
+test("a sign-in through Flowsta's own page leads to the website it was for", () => {
+  const goes = (label: string, origin: string) => feed({ log: [log("sign_in", label, { origin })] })[0].goes;
+  assert.deepEqual(goes("Signed in to Openboard", "https://login.flowsta.com"), { to: "site", name: "Openboard" });
+  assert.deepEqual(goes("Signed in to Flowsta", "https://www.flowsta.com"), { to: "site", name: "www.flowsta.com" });
+  assert.deepEqual(goes("Signed in to Openboard", "https://openboard.example"), { to: "site", name: "openboard.example" });
+});
+
+test("an email address shared with a sign-in is said once, in its own line", () => {
+  const lines = said(feed({ log: [log("sign_in", "Signed in to Openboard", { app_name: "Openboard", detail: "Your email was shared" }), log("email_shared", "x", { app_name: "Openboard", at: 101 })] }));
+  assert.deepEqual(lines, [["You shared your email address with Openboard", null], ["You signed in to Openboard", null]]);
+});
+
+test("a device just added says so once, and an export that could not have all of it is not everything", () => {
+  assert.deepEqual(said(feed({ log: [log("device_added", "Added Tablet as one of your devices", { device: "Laptop" }), log("device_joined", "x", { at: 160 })] })), [["You added this device", null]]);
+  assert.deepEqual(said(feed({ log: [log("exported_part", "x", { detail: "Without your private data" })] })), [["You exported what could be read", "Without your private data"]]);
+  assert.deepEqual(said(feed({ agreements: [agreed("sign", { signed_for: "Garden Club" })] })), [["You signed “Shared tools”", "For Garden Club"]]);
+});
+
 test("a kind that is not known keeps the words it was written with", () => {
   assert.deepEqual(said(feed({ log: [log("something_new", "Something new happened", { detail: "more" })] })), [["Something new happened", "more"]]);
 });

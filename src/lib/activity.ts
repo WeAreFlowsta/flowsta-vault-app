@@ -13,7 +13,7 @@
  */
 
 import { OPEN_AGREEMENT } from "./agreements";
-import { OPEN_CONNECTION } from "./connections";
+import { isFlowsta, OPEN_CONNECTION } from "./connections";
 import { OPEN_CREATION } from "./creations";
 import { OPEN_SAVED } from "./your-data";
 
@@ -67,6 +67,8 @@ export interface AgreementActivity {
   at: number; // unix milliseconds
   /** The signature that brought it into force. */
   in_force: boolean;
+  /** Who the person signed for, as the agreement says it. */
+  signed_for?: string | null;
 }
 
 /** The three kinds a person can ask for: signed, sign-ins and devices, apps. */
@@ -96,7 +98,7 @@ export interface FeedItem {
   goes: Goes | null;
 }
 
-/** "12 polls, 38 votes" or null if nothing to show. */
+/** "12 polls and 38 votes" or null if nothing to show. */
 export function formatSummary(s: BackupRecordSummary | null | undefined): string | null {
   if (!s || s.total_records === 0) return null;
   const parts = Object.entries(s.counts_by_entry_type)
@@ -106,7 +108,7 @@ export function formatSummary(s: BackupRecordSummary | null | undefined): string
       const plural = n === 1 ? lower : `${lower}s`;
       return `${n} ${plural}`;
     });
-  return parts.length > 0 ? parts.join(", ") : null;
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : (parts[0] ?? null);
 }
 
 export function timeAgo(unixSecs: number): string {
@@ -128,6 +130,16 @@ const host = (origin: string) => origin.replace(/^https?:\/\//, "");
 const EMAIL_WENT = "It got your email address";
 
 /**
+ * The website a sign-in was for. Flowsta's own page signs in for many
+ * others: then the address is Flowsta's, and the name is the website's.
+ */
+function siteOf(e: ActivityLogEntry): Goes | null {
+  const named = e.label.startsWith("Signed in to ") ? e.label.slice(13) : e.app_name;
+  if (e.origin && !(isFlowsta(e.origin) && named && !named.toLowerCase().includes("flowsta"))) return { to: "site", name: host(e.origin) };
+  return named ? { to: "site", name: named } : null;
+}
+
+/**
  * How each kind the Vault's own log keeps is said here. A kind that is not
  * listed is shown in the words it was written with.
  */
@@ -137,7 +149,7 @@ const LOG: Record<string, (e: ActivityLogEntry) => Partial<FeedItem>> = {
     // "Signed in to Openboard": named as the page that asked named it.
     says: `You signed in to ${e.label.startsWith("Signed in to ") ? e.label.slice(13) : (e.app_name ?? "a website")}`,
     detail: e.detail?.startsWith("Remembered") ? "Without asking, as you chose" : e.detail ? EMAIL_WENT : null,
-    goes: e.origin ? { to: "site", name: host(e.origin) } : e.app_name ? { to: "site", name: e.app_name } : null,
+    goes: siteOf(e),
   }),
   relay_approved: (e) => ({
     icon: "device",
@@ -164,6 +176,7 @@ const LOG: Record<string, (e: ActivityLogEntry) => Partial<FeedItem>> = {
   device_removed: (e) => ({ icon: "device", says: "You removed a device", detail: e.label.replace(/^Removed /, "").replace(/ from your devices$/, ""), goes: { to: "devices" } }),
   device_own_key: () => ({ icon: "device", goes: { to: "devices" } }),
   exported: () => ({ icon: "saved", says: "You exported everything", goes: { to: "data" } }),
+  exported_part: () => ({ icon: "saved", says: "You exported what could be read", goes: { to: "data" } }),
 };
 
 /** A device is named the way it would be said: "On Office desktop". */
@@ -171,6 +184,9 @@ const onDevice = (detail: string | null, device: string | null | undefined, says
   device
     ? [says.replace(/ on this device$/, ""), [detail, detail ? `on ${device}` : `On ${device}`].filter(Boolean).join(" · ")]
     : [says, detail];
+
+/** Two devices write one thing down within this long of each other, in seconds. */
+const ONE_EVENT = 600;
 
 /**
  * One thing can be written down by each device that saw it. The device that
@@ -180,6 +196,8 @@ const onDevice = (detail: string | null, device: string | null | undefined, says
 function toldTwice(e: ActivityLogEntry, log: ActivityLogEntry[]): boolean {
   if (e.kind === "app_unlinked_elsewhere" || e.kind === "device_removed_elsewhere") return true;
   if (!e.device) return false;
+  // This device wrote down that it was added; the one that added it did too.
+  if (e.kind === "device_added" && log.some((other) => !other.device && other.kind === "device_joined" && Math.abs(other.at - e.at) < ONE_EVENT)) return true;
   if (["device_added_elsewhere", "device_joined", "device_own_key"].includes(e.kind)) return true;
   return e.kind === "device_added" && log.some((other) => !other.device && other.kind === "device_added_elsewhere" && e.label.includes(other.label.replace(/ was added to your identity$/, "")));
 }
@@ -209,7 +227,7 @@ function agreementItems(lines: AgreementActivity[]): FeedItem[] {
         icon: "agreement" as const,
         timestamp: Math.floor(one.at / 1000),
         says,
-        detail: one.in_force ? (one.mine ? "It is in force" : `${who} signed`) : null,
+        detail: one.in_force ? (one.mine ? "It is in force" : `${who} signed`) : one.mine && one.signed_for && !one.signed_for.includes(":") ? `For ${one.signed_for}` : null,
         goes: { to: "agreement" as const, key: one.key },
       };
     });
@@ -228,6 +246,8 @@ export function buildFeed(input: {
     if (!(e.at > 0)) return;
     const said = { kind: "in" as Kind, icon: "key" as FeedIcon, says: e.label, detail: e.detail ?? null, goes: null, ...LOG[e.kind]?.(e) };
     if (toldTwice(e, input.log)) return;
+    // An email address shared with a sign-in has a line of its own.
+    if (said.detail === EMAIL_WENT && input.log.some((other) => other.kind === "email_shared" && !!e.app_name && other.app_name === e.app_name && Math.abs(other.at - e.at) < 60)) said.detail = null;
     const [says, detail] = onDevice(said.detail, e.device, said.says);
     items.push({ ...said, key: `a${e.at}-${i}`, timestamp: e.at, says, detail });
   });

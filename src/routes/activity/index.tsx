@@ -60,10 +60,8 @@ export default component$(() => {
     await on("agreements-changed", loadAgreements);
     const again = setInterval(() => {
       // The Vault's own records can take a while right after unlocking.
-      if (!agreements.value) {
-        slow.value = true;
-        void loadAgreements();
-      }
+      if (!agreements.value) void loadAgreements();
+      slow.value = !agreements.value || !sigs.loaded.value;
     }, 5000);
     if (gone) clearInterval(again);
     else stop.push(() => clearInterval(again));
@@ -83,6 +81,7 @@ export default component$(() => {
       items={items}
       loading={loading.value}
       missing={slow.value && (agreements.value === null || !sigs.loaded.value)}
+      settled={agreements.value !== null && sigs.loaded.value}
       now={now.value}
       onGo$={async (goes) => {
         await nav(goTo(goes));

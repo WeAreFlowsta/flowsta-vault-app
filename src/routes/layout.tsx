@@ -55,6 +55,8 @@ import {
   pendingSignPathsContext,
   devicesLightContext,
   planContext,
+  dataWorkContext,
+  type DataWork,
 } from "~/lib/context";
 import {
   dropCarriedOriginals,
@@ -367,6 +369,13 @@ export default component$(() => {
   // intentionally NOT cleared here: signature metadata is public by design
   // and verified on the DHT, so keeping it across a lock gives the same
   // person an instant Overview and Sign It view on the next unlock.
+  const dataWork = useStore<DataWork>({ working: null, progress: null, said: null });
+  useContextProvider(dataWorkContext, dataWork);
+  // What one identity's export or import said is not for the next one.
+  useTask$(({ track }) => {
+    const [now, said] = [track(() => screen.value), track(() => dataWork.said)];
+    if (now === "unlock" && said) dataWork.said = null;
+  });
   const lockVault = $(async () => {
     await invoke("lock_vault");
     screen.value = "unlock";

@@ -31,9 +31,11 @@ export const ActivityList = component$<{
   loading: boolean;
   /** A part of the list could not be read: agreements, or signatures. */
   missing: boolean;
+  /** All of it has been read: only then can it say that there is nothing. */
+  settled: boolean;
   now: number;
   onGo$: QRL<(goes: Goes) => void>;
-}>(({ items, loading, missing, now, onGo$ }) => {
+}>(({ items, loading, missing, settled, now, onGo$ }) => {
   const choice = useSignal(0);
   const words = useSignal("");
   const upTo = useSignal(STEP);
@@ -72,7 +74,7 @@ export const ActivityList = component$<{
           Your agreements and signatures show up here once your Vault has them.
         </Alert>
       )}
-      {loading ? (
+      {loading || (!settled && choice.value < 2 && found.length === 0) ? (
         <Card class="!p-3">
           <Loading words="Getting your activity" rows={5} />
         </Card>

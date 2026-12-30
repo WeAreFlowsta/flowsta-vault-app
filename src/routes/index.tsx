@@ -197,7 +197,11 @@ export default component$(() => {
     const readAgreed = async () => {
       const lines = await invoke<AgreementActivity[]>("agreements_activity").catch(() => null);
       if (lines) agreed.value = lines;
+      return !!lines;
     };
+    // Right after unlocking the Vault's own records can take a while.
+    const untilRead = setInterval(async () => { if (await readAgreed()) clearInterval(untilRead); }, 5000);
+    cleanup(() => clearInterval(untilRead));
     void readAgreed();
     const unlistenAgreed = await listen("agreements-changed", readAgreed);
     cleanup(unlistenAgreed);

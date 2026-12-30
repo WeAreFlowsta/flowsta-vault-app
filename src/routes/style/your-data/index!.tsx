@@ -50,6 +50,8 @@ export default component$(() => {
         <YourData
           did="did:flowsta:uhCAk7mQ2vXh9TzR4cLwN8sJpEo3KdYb"
           devices={none || state.value === "one" ? 1 : state.value === "five" ? 5 : 2}
+          all={state.value === "behind" ? "behind" : state.value === "arriving" ? "arriving" : "all"}
+          savesUnread={false}
           exportedAt={none ? null : at(1, 9, 0)}
           now={NOW}
           working={state.value === "export" ? "export" : null}

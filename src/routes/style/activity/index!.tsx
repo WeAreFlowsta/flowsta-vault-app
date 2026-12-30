@@ -53,7 +53,7 @@ export default component$(() => {
   return (
     <div class="v-page min-h-screen">
       <div class="mx-auto max-w-[1120px] p-[clamp(16px,3vw,44px)]">
-        <ActivityList items={items} loading={state.value === "loading"} missing={state.value === "missing"} now={NOW} onGo$={$(() => {})} />
+        <ActivityList items={items} loading={state.value === "loading"} missing={state.value === "missing"} settled now={NOW} onGo$={$(() => {})} />
       </div>
     </div>
   );

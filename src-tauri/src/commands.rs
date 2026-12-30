@@ -1346,7 +1346,9 @@ pub(crate) fn unlock_vault_inner(
             .or(config.web_email.clone())
             .unwrap_or_else(|| "another identity".to_string());
         log::info!("Identity switch on unlock: {} → {}", from, to);
-        state.activity.record("identity_switched", format!("Switched to {}", to), Some(format!("from {}", from)), None, None);
+        // Not which one it was before: this line is kept with, and exported
+        // by, the identity switched to, and goes to its other devices.
+        state.activity.record("identity_switched", format!("Switched to {}", to), None, None, None);
     }
     result.switched_from = switched_from;
 
@@ -5633,7 +5635,7 @@ async fn wait_for_conductor_ready(
             emit_your_data_progress(
                 app_handle,
                 op,
-                "Warming up - the first start after a restore takes a little longer...".into(),
+                "Your Vault is still starting. The first time takes a few minutes".into(),
                 None,
                 None,
             );
@@ -5708,9 +5710,9 @@ async fn export_fetch_signatures_waiting(
             return None;
         }
         let stage = if first_attempt {
-            "Gathering your signature history...".to_string()
+            "Getting your signatures from the network".to_string()
         } else {
-            "Waiting for your signature history - the network warms up for a few minutes after the Vault starts...".to_string()
+            "Still getting your signatures. This can take a few minutes after your Vault starts".to_string()
         };
         let _ = app_handle.emit(
             "your-data-progress",
@@ -5719,7 +5721,7 @@ async fn export_fetch_signatures_waiting(
                 stage,
                 current: None,
                 total: None,
-                can_skip: !first_attempt,
+                can_skip: true,
             },
         );
 
@@ -5772,7 +5774,7 @@ pub async fn export_all_data_to_file(
     emit_your_data_progress(
         &app_handle,
         "export",
-        "Decrypting your private records...".into(),
+        "Adding your private data".into(),
         None,
         None,
     );
@@ -5786,7 +5788,7 @@ pub async fn export_all_data_to_file(
     let records_included = sealed.is_some();
     let sealed_count = sealed.as_ref().map(|v| v.len()).unwrap_or(0);
 
-    let export = crate::backup::export_all_data_with_progress(
+    let (export, saves_left_out) = crate::backup::export_all_data_with_progress(
         &state,
         signatures,
         sealed,
@@ -5794,23 +5796,30 @@ pub async fn export_all_data_to_file(
             emit_your_data_progress(
                 &app_handle,
                 "export",
-                format!("Packing {} backups...", app_name),
+                format!("Adding what {} saved", app_name),
                 Some(current),
                 Some(total),
             );
         },
     )?;
 
-    emit_your_data_progress(&app_handle, "export", "Writing file...".into(), None, None);
+    emit_your_data_progress(&app_handle, "export", "Writing the file".into(), None, None);
     let content = serde_json::to_string_pretty(&export)
         .map_err(|e| format!("Failed to serialize export: {}", e))?;
     let bytes = content.len();
     std::fs::write(&path, &content).map_err(|e| format!("Failed to write file: {}", e))?;
-    let at = crate::ipc_server::unix_now();
-    if let Err(e) = crate::vault::write_atomic(&crate::paths::last_export_path(&state.identity_root()), at.to_string().as_bytes()) {
-        log::warn!("the date of the export was not kept: {}", e);
+    // Only a file with all of it moves the date of the last export: the
+    // date is what a person goes by before they erase a device. Signatures
+    // are on the network either way.
+    if records_included && saves_left_out == 0 {
+        let at = crate::ipc_server::unix_now();
+        if let Err(e) = crate::vault::write_atomic(&crate::paths::last_export_path(&state.identity_root()), at.to_string().as_bytes()) {
+            log::warn!("the date of the export was not kept: {}", e);
+        }
+        state.activity.record("exported", "Exported everything", (!signatures_included).then(|| "Without your signatures".to_string()), None, None);
+    } else {
+        state.activity.record("exported_part", "Exported what could be read", Some(if records_included { "Some saves could not be opened" } else { "Without your private data" }.to_string()), None, None);
     }
-    state.activity.record("exported", "Exported everything", None, None, None);
 
     Ok(serde_json::json!({
         "bytes": bytes,
@@ -5818,6 +5827,8 @@ pub async fn export_all_data_to_file(
         // False when the private records could not be read just then: the
         // person is told, since a file without them looks the same.
         "records_included": records_included,
+        // Saves that did not open, and so are not in the file.
+        "saves_left_out": saves_left_out,
         "sealed_records": sealed_count,
     }))
 }
@@ -5889,7 +5900,7 @@ pub async fn import_vault_export(
     api_url: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let overwrite = overwrite.unwrap_or(false);
-    emit_your_data_progress(&app_handle, "import", "Reading the export file...".into(), None, None);
+    emit_your_data_progress(&app_handle, "import", "Reading the file".into(), None, None);
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| format!("Could not read the export file: {}", e))?;
     let export: serde_json::Value = serde_json::from_str(&raw)
@@ -5904,7 +5915,7 @@ pub async fn import_vault_export(
         .get("you")
         .and_then(|y| y.get("agent_pub_key"))
         .and_then(|v| v.as_str())
-        .ok_or("Export is missing its identity (you.agent_pub_key)")?;
+        .ok_or("That file is not a valid Flowsta export")?;
     if export_agent != my_agent {
         return Err(format!(
             "This export belongs to a different identity ({}…) than this vault ({}…). Restore the matching recovery phrase first.",
@@ -5927,25 +5938,24 @@ pub async fn import_vault_export(
         emit_your_data_progress(
             &app_handle,
             "import",
-            "Restoring the app backup...".into(),
+            "Adding what is missing here".into(),
             None,
             None,
         );
         let client_id = export["app"]["client_id"]
             .as_str()
-            .ok_or("This single-app export is missing its app.client_id")?;
+            .ok_or("That file is not a valid Flowsta export")?;
         let app_name = export["app"]["name"].as_str().unwrap_or(client_id);
         let backup = &export["backup"];
         let raw_b64 = backup
             .get("restore_base64")
             .and_then(|v| v.as_str())
             .ok_or(
-                "This single-app export file is from an older Vault version and can't be \
-                 re-imported (it is still fully readable). To restore, use your full Vault \
-                 export (Download Export), or re-export this app on a current Vault.",
+                "That file is from an older Vault and cannot be brought back. You can still read it. \
+                 Use a file with everything in it, or export this save again.",
             )?;
         let bytes = base64_standard_decode(raw_b64)
-            .map_err(|_| "This export's restore data is corrupted".to_string())?;
+            .map_err(|_| "The save in that file is damaged".to_string())?;
         let label = backup.get("label").and_then(|v| v.as_str());
         let content_type = backup.get("content_type").and_then(|v| v.as_str());
 
@@ -5963,7 +5973,7 @@ pub async fn import_vault_export(
         let (backups_restored, backups_skipped) = if already_here {
             (0, 1)
         } else {
-            crate::backup::save_backup_with_time(
+            crate::backup::restore_backup(
                 state.inner(),
                 client_id,
                 app_name,
@@ -6015,7 +6025,7 @@ pub async fn import_vault_export(
         emit_your_data_progress(
             &app_handle,
             "import",
-            "Restoring private records...".into(),
+            "Adding what is missing here".into(),
             Some(rec_index + 1),
             Some(sealed_total),
         );
@@ -6087,7 +6097,7 @@ pub async fn import_vault_export(
             emit_your_data_progress(
                 &app_handle,
                 "import",
-                format!("Restoring {} backups...", app_name),
+                format!("Adding what {} saved", app_name),
                 Some(app_index + 1),
                 Some(apps_total),
             );
@@ -6127,16 +6137,13 @@ pub async fn import_vault_export(
                         Err(_) => {
                             backups_failed += 1;
                             first_failure.get_or_insert_with(|| {
-                                format!(
-                                    "{}: snapshot data is corrupted (bad base64)",
-                                    app_name
-                                )
+                                format!("a save of {} is damaged in the file", app_name)
                             });
                             continue;
                         }
                     };
                     let content_type = snap.get("content_type").and_then(|v| v.as_str());
-                    match crate::backup::save_backup_with_time(
+                    match crate::backup::restore_backup(
                         state.inner(),
                         client_id,
                         app_name,
@@ -6247,7 +6254,7 @@ async fn restore_email_from_export(
     emit_your_data_progress(
         app_handle,
         "import",
-        "Confirming your email with Flowsta...".into(),
+        "Confirming your email address with Flowsta".into(),
         None,
         None,
     );
@@ -6369,7 +6376,7 @@ pub fn export_single_backup(
             "license_clause": "§4.2.1 No Withholding User Data",
         },
         "you": {
-            "_readme": "Your Flowsta identity. The DID is your decentralised identifier; the agent_pub_key is your Holochain network address.",
+            "_readme": "Your Flowsta identity. The DID is your decentralized identifier; the agent_pub_key is your Holochain network address.",
             "display_name": config.display_name,
             "did": config.did,
             "agent_pub_key": config.agent_pub_key,

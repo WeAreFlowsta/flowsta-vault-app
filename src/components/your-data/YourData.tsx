@@ -16,7 +16,7 @@ import { MenuItem, MoreMenu } from "~/components/ui/MoreMenu";
 import { Acts, Letter, OpenRow } from "~/components/ui/OpenRow";
 import { Loading, Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
 import { Switch } from "~/components/ui/Switch";
-import { howFar, keptWords, lastExported, namesInLine, savesInOrder, saveWords, type AppRow, type BackupMeta, type Progress, type Said } from "~/lib/your-data";
+import { howFar, keptWords, type AllHaveIt, lastExported, namesInLine, savesInOrder, saveWords, MOVED, type AppRow, type BackupMeta, type Progress, type Said } from "~/lib/your-data";
 
 /** How many of each there are; null while it is not known. */
 export interface Counts {
@@ -31,6 +31,8 @@ interface YourDataProps {
   did: string;
   /** How many devices hold all of it, this one among them; null while it is not known. */
   devices: number | null;
+  /** Whether every one of them has the newest, or this one is still being filled; null while it is not known. */
+  all: AllHaveIt | null;
   /** Unix seconds; null for never. */
   exportedAt: number | null;
   now: number;
@@ -48,6 +50,8 @@ interface YourDataProps {
   /** The app that is open, and what it saved; null while that is read. */
   open: string | null;
   saves: BackupMeta[] | null;
+  /** What the open app saved could not be read. */
+  savesUnread: boolean;
   busy: boolean;
   /** Which question is open: asked here, or by the page that sent the person here. */
   asking: Asking;
@@ -64,17 +68,23 @@ interface YourDataProps {
   onDocument$: QRL<() => void>;
 }
 
-export type Asking = null | { what: "export" } | { what: "import" } | { what: "all"; app: AppRow } | { what: "one"; save: BackupMeta };
+export type Asking = null | { what: "export" } | { what: "import" } | { what: "all"; app: AppRow } | { what: "one"; save: BackupMeta } | { what: "file"; save: BackupMeta };
 
 const IN_THE_FILE = ["Your keys", "Your private data, agreements and teams", "Your signatures", "Your connections, and what your apps saved"];
 /** The most saves shown at first; an app that keeps each conversation has hundreds. */
 const FIRST = 20;
 
+const KeysInFile = component$(() => (
+  <Alert tone="warn" title="The file holds your keys">
+    Anyone who has it can sign as you. Keep it somewhere safe.
+  </Alert>
+));
+
 export const YourData = component$<YourDataProps>((props) => {
   const replace = useSignal(false);
   const shown = useSignal(FIRST);
   const { now, working, progress, asking } = props;
-  const kept = keptWords(props.devices);
+  const kept = keptWords(props.devices, props.all);
   const far = howFar(progress);
   const seen: { icon: keyof typeof LINES; name: string; who: string; to: Place; count?: number | null }[] = [
     { icon: "person", name: "Your name, username and picture", who: "Anyone who opens your public profile, and the apps you connect", to: "home" },
@@ -205,6 +215,8 @@ export const YourData = component$<YourDataProps>((props) => {
                   <p class="m-0 text-fg-2">
                     This is a copy of what {app.name} saved on {app.from}. It follows the one there, so that is where to delete it. An export made here has it too.
                   </p>
+                ) : props.savesUnread ? (
+                  <p class="m-0 text-fg-2">What it saved could not be read just now. Close this and open it again in a moment.</p>
                 ) : saves === null ? (
                   <Loading words="Getting what it saved" rows={2} />
                 ) : (
@@ -220,7 +232,7 @@ export const YourData = component$<YourDataProps>((props) => {
                               <span class="text-[14.5px] text-fg-2">{said.line}</span>
                             </span>
                             <MoreMenu dots label="More about this save" data-testid="saved-more">
-                              <MenuItem data-testid="saved-export" onClick$={() => props.onExportOne$(save)}>
+                              <MenuItem data-testid="saved-export" onClick$={() => props.onAsk$({ what: "file", save })}>
                                 Export
                               </MenuItem>
                               <MenuItem danger data-testid="saved-delete" onClick$={() => props.onAsk$({ what: "one", save })}>
@@ -265,7 +277,7 @@ export const YourData = component$<YourDataProps>((props) => {
 
       {asking && (
         <Dialog
-          title={asking.what === "export" ? "Export everything" : asking.what === "import" ? "Import" : asking.what === "one" ? "Delete this save?" : asking.app.moved ? "Delete this copy of your account?" : `Delete everything ${asking.app.name} saved here?`}
+          title={asking.what === "export" ? "Export everything" : asking.what === "import" ? "Import" : asking.what === "file" ? "Export this save" : asking.what === "one" ? "Delete this save?" : asking.app.moved ? "Delete this copy of your account?" : `Delete everything ${asking.app.name} saved here?`}
           data-testid="your-data-ask"
         >
           {asking.what === "export" ? (
@@ -279,10 +291,10 @@ export const YourData = component$<YourDataProps>((props) => {
                   </li>
                 ))}
               </ul>
-              <Alert tone="warn" title="The file holds your keys">
-                Anyone who has it can sign as you. Keep it somewhere safe.
-              </Alert>
+              <KeysInFile />
             </>
+          ) : asking.what === "file" ? (
+            <KeysInFile />
           ) : asking.what === "import" ? (
             <>
               <p class="m-0 text-fg-2">
@@ -298,9 +310,11 @@ export const YourData = component$<YourDataProps>((props) => {
                 data-testid="your-data-replace"
               />
             </>
-          ) : asking.what === "one" ? (
-            <p class="m-0 text-fg-2">{asking.save.app_name} keeps its own data. The other saves stay.</p>
-          ) : asking.app.moved ? (
+          ) : asking.what === "one" && asking.save.client_id !== MOVED ? (
+            <p class="m-0 text-fg-2">
+              {asking.save.app_name} keeps its own data.{(saves?.length ?? 0) > 1 ? " The other saves stay." : ""}
+            </p>
+          ) : asking.what === "one" || asking.app.moved ? (
             <p class="m-0 text-fg-2">Your account stays as it is. Only this copy of how it arrived goes.</p>
           ) : (
             <p class="m-0 text-fg-2">{asking.app.name} keeps its own data. Only the copies in your Vault go.</p>
@@ -311,18 +325,19 @@ export const YourData = component$<YourDataProps>((props) => {
           <Button
             q:slot="actions"
             size={50}
-            kind={asking.what === "export" || asking.what === "import" ? "primary" : "danger-filled"}
+            kind={asking.what === "one" || asking.what === "all" ? "danger-filled" : "primary"}
             data-testid="your-data-yes"
             onClick$={async () => {
               const it = asking;
               await props.onAsk$(null);
               if (it.what === "export") await props.onExport$();
               else if (it.what === "import") await props.onImport$(replace.value);
+              else if (it.what === "file") await props.onExportOne$(it.save);
               else if (it.what === "one") await props.onDeleteOne$(it.save);
               else await props.onDeleteAll$(it.app);
             }}
           >
-            {asking.what === "export" ? "Export" : asking.what === "import" ? "Choose file" : "Delete"}
+            {asking.what === "export" || asking.what === "file" ? "Export" : asking.what === "import" ? "Choose file" : "Delete"}
           </Button>
         </Dialog>
       )}
