@@ -330,7 +330,10 @@ mod tests {
         // On disk it is sealed: nothing of it reads without the identity's key.
         let bytes = std::fs::read(path(dir.path())).unwrap();
         let text = String::from_utf8_lossy(&bytes);
-        assert!(!text.contains("did:x") && !text.contains("commented") && !text.contains("\"d\""));
+        // Only words too long to come up by chance: sealed bytes read as anything, a few letters among them.
+        for word in ["did:x", "commented", "\"kind\""] {
+            assert!(!text.contains(word), "{word} reads in the sealed file");
+        }
         assert!(read(&Place::new(dir.path(), [8; 32])).is_empty(), "another key opens nothing");
         assert_eq!(read(root)["d"].len(), PER_AGREEMENT, "and a failed read loses nothing");
         // A plain file from an earlier build is removed, not read.
