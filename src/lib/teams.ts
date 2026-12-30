@@ -210,7 +210,7 @@ const RULE_LABELS: Record<string, string> = {
 export function ruleLabel(id: string): string {
   if (RULE_LABELS[id]) return RULE_LABELS[id];
   if (id.startsWith("role.")) {
-    const role = id.slice(5).replace(/_/g, " ");
+    const role = roleSays(id.slice(5));
     return role ? role[0].toUpperCase() + role.slice(1) : "A role";
   }
   if (id.startsWith("ends.")) return "Until a day";
@@ -329,9 +329,14 @@ export interface Emailed {
   until: number | null;
 }
 
+/** A role's name as it is read, not as the agreement's rules spell it: "night watch". */
+export function roleSays(role: string): string {
+  return role.replace(/_/g, " ");
+}
+
 /** What the page says under the address of an emailed invite. */
 export function emailedLine(one: Emailed): string {
-  const role = listed(one.roles);
+  const role = listed(one.roles.map(roleSays));
   return `Invited by email${role ? ` as ${role}` : ""}${one.until === null ? "" : ` until ${dayWords(one.until)}`}. They have not opened it yet.`;
 }
 
@@ -645,7 +650,7 @@ export function signedLine(change: Pick<Change, "have" | "needed" | "steps">): s
   return steps
     .map((step) => {
       const who = [
-        step.roles.length > 0 ? `with the role ${step.roles.join(" or ")}` : "",
+        step.roles.length > 0 ? `with the role ${step.roles.map(roleSays).join(" or ")}` : "",
         step.named > 0 ? `named in the agreement` : "",
       ].filter(Boolean).join(" or ");
       return `${step.have} of ${step.needed} ${who}${step.confirms === null ? "" : " to confirm"}`;
@@ -670,7 +675,7 @@ export function hoursText(hours: number): string {
 
 /** The roles whose people say yes, in words: "an owner", "an owner or an editor". */
 const anyOf = (roles: string[]) =>
-  roles.map((role) => `${/^[aeiou]/.test(role) ? "an" : "a"} ${role}`).join(" or ");
+  roles.map((role) => `${/^[aeiou]/.test(role) ? "an" : "a"} ${roleSays(role)}`).join(" or ");
 
 /** How a role holds one part of a tool, in a few words for the row. */
 export function heldShort(held: Held): string {
@@ -684,7 +689,7 @@ export function heldShort(held: Held): string {
  * the short line, one step away.
  */
 export function heldSentences(held: Held): string[] {
-  const role = held.role;
+  const role = roleSays(held.role);
   if (held.how === "do" || !held.ask) {
     return [`Whoever holds the role ${role} does this on their own. The app records each time.`];
   }
@@ -725,7 +730,7 @@ export function heldSentences(held: Held): string[] {
 /** Who may pause, as the agreement states it. */
 export function whoText(who: Who, me: string, known: KnownPerson[]): string {
   if (who.every_person) return "Every person in the team";
-  const roles = who.roles.map((role) => `whoever holds the role ${role}`);
+  const roles = who.roles.map((role) => `whoever holds the role ${roleSays(role)}`);
   const people = who.people.map((did) => nameOf(did, me, known));
   return listed([...roles, ...people]);
 }
@@ -838,7 +843,7 @@ export function pastLine(past: Past, me: string, known: KnownPerson[]): string {
   const name = (did: string) => nameOf(did, me, known);
   const parts: string[] = [];
   if (past.act === "happened" && past.brought) parts.push(past.brought);
-  const role = past.roles.length > 0 ? listed(past.roles) : "";
+  const role = past.roles.length > 0 ? listed(past.roles.map(roleSays)) : "";
   if (past.act === "leave") parts.push(name(past.by));
   else if (past.about && (past.act === "standing_yes" || past.act === "end_standing_yes")) parts.push(`${name(past.about)}, for ${toolName(past.tool ?? "")}`);
   else if (past.about) parts.push(role ? `${name(past.about)}, ${role}` : name(past.about));
@@ -857,7 +862,7 @@ export function pastLine(past: Past, me: string, known: KnownPerson[]): string {
  */
 export function pastSentence(past: Past, me: string, known: KnownPerson[]): [string, string] {
   const who = past.act === "leave" ? past.by : past.about;
-  const role = listed(past.roles);
+  const role = listed(past.roles.map(roleSays));
   const said: Record<string, [string, string]> = {
     add: ["joined", "joined"],
     remove: ["was removed", "were removed"],
@@ -1100,7 +1105,7 @@ export function setupSentences(setup: Setup, people: { did: string; name: string
       "Someone who leaves or is removed keeps a copy of what they added.",
     ];
   }
-  const [owner, member] = [roleNameOf(setup.owner_name, "owner"), roleNameOf(setup.member_name, "member")];
+  const [owner, member] = [roleSays(roleNameOf(setup.owner_name, "owner")), roleSays(roleNameOf(setup.member_name, "member"))];
   const also = setup.kind === "owners" ? people.filter((person) => setup.owners.includes(person.did)) : [];
   const several = also.length > 0;
   const takes = people.find((person) => person.did === setup.successor) ?? people[0];
@@ -1448,12 +1453,12 @@ export function rolesEndingSoon(team: Pick<Team, "held_until" | "people" | "i_ma
   if (team.ended || !team.i_may.includes("change_agreement")) return [];
   return team.held_until
     .filter((held) => held.until - now <= remindMs(team) && team.people.some((person) => person.roles.includes(held.role)))
-    .map((held) => ({ ...held, line: `The time for the role ${held.role} ${held.until <= now ? "ended" : "ends"} on ${dayWords(held.until - 1)}.` }));
+    .map((held) => ({ ...held, line: `The time for the role ${roleSays(held.role)} ${held.until <= now ? "ended" : "ends"} on ${dayWords(held.until - 1)}.` }));
 }
 
 /** The roles someone holds, as a line: one whose time has ended says so. */
 export function rolesLine(roles: string[], heldUntil: { role: string; until: number }[], now: number): string {
-  return listed(roles.map((role) => (heldUntil.some((held) => held.role === role && held.until <= now) ? `${role} (time ended)` : role)));
+  return listed(roles.map((role) => (heldUntil.some((held) => held.role === role && held.until <= now) ? `${roleSays(role)} (time ended)` : roleSays(role))));
 }
 
 /** The last day a role is held, "2027-06-30", from its answer; "" where it has no end date. */
@@ -1530,7 +1535,7 @@ export const NOT_A_MEMBER_ANY_MORE = "No longer meets who can be a member.";
 
 /** What a team's page says of a role with fewer holders than the agreement says it needs. */
 export function shortLine(short: { role: string; more: number }): string {
-  return `The role ${short.role} needs ${short.more} more ${short.more === 1 ? "person" : "people"}.`;
+  return `The role ${roleSays(short.role)} needs ${short.more} more ${short.more === 1 ? "person" : "people"}.`;
 }
 
 /** Which answer "is a change shown to the team first" is: said, holds or stops. */

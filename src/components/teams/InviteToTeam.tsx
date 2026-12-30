@@ -12,7 +12,7 @@ import { fullDid, type KnownPerson, type Person } from "~/lib/agreements";
 import { identityOf } from "~/lib/builder";
 import { isValidEmail } from "~/lib/email";
 import { nameOfFound } from "~/lib/people";
-import { lastDay } from "~/lib/teams";
+import { lastDay, ruleLabel } from "~/lib/teams";
 
 /** Someone on the list to invite: where the invite goes, and how the page names them. */
 interface Invited {
@@ -159,7 +159,7 @@ export const InviteToTeam = component$<{
                     label={`Role for ${one.name}`}
                     shape="pill"
                     value={one.role}
-                    choices={roles.map((role) => ({ value: role, label: role[0].toUpperCase() + role.slice(1) }))}
+                    choices={roles.map((role) => ({ value: role, label: ruleLabel(`role.${role}`) }))}
                     onPick$={(value) => {
                       list.all = list.all.map((other) => (other.to === to ? { ...other, role: value } : other));
                     }}

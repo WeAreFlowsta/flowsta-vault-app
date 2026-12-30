@@ -21,6 +21,7 @@ import {
   firstRules,
   linkEndsLine,
   listed,
+  roleSays,
   JOINING_TAKES,
   type JoinLook,
   type TeamJoining,
@@ -420,7 +421,7 @@ export const JoinTeam = component$<{
             {canAsk && (
               <>
                 <span class="text-[15.5px] text-fg-2" data-testid="team-join-as">
-                  You would join as <b class="font-semibold text-fg">{listed(team.roles)}</b>.
+                  You would join as <b class="font-semibold text-fg">{listed(team.roles.map(roleSays))}</b>.
                 </span>
                 <span class="text-[15.5px] text-fg-2">
                   {team.anyone

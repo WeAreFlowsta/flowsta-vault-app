@@ -41,6 +41,7 @@ import {
   type RuleAnswer as Answer,
   type RuleFact,
   type RuleStep,
+  roleSays,
 } from "~/lib/teams";
 
 interface Sentence {
@@ -409,7 +410,7 @@ export const TeamRules = component$<{
                               role === step.of ||
                               !steps.value.some((one) => one.of === role),
                           )
-                          .map((role) => [role, role])}
+                          .map((role) => [role, roleSays(role)])}
                         testid={`team-rule-step-role-${index}`}
                         onPick$={(value) => {
                           steps.value = steps.value.map((one, at) =>
@@ -676,7 +677,7 @@ export const TeamRules = component$<{
                   <Pick
                     label="Which role"
                     value={who.value}
-                    choices={all.roles.map((role) => [role, role])}
+                    choices={all.roles.map((role) => [role, roleSays(role)])}
                     testid="team-rule-role"
                     onPick$={(value) => {
                       who.value = value;

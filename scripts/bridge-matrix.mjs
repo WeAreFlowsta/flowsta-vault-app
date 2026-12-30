@@ -11695,7 +11695,7 @@ async function runCompanyLeg() {
   const told = JSON.stringify(owned.got?.changed || {});
   record(
     "B's Vault says what changes: the words, the new role, the renamed one with what it was called",
-    owned.ok && !owned.got.changed?.unreadable && /People who work at Riverside/.test(told) && /night_watch/.test(told) && /The version before called this role director/.test(told),
+    owned.ok && !owned.got.changed?.unreadable && /People who work at Riverside/.test(told) && /night watch/.test(told) && /The version before called this role director/.test(told),
     `${owned.secs} s ${short(owned.got?.changed)}`,
   );
   const agreed = owned.ok ? await ag(b, { do: "team-sign", team, proposal: owned.got.proposal }) : { ok: false, why: "never seen" };

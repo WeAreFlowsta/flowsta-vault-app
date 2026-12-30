@@ -58,6 +58,7 @@ import {
   pastSentence,
   roleChoices,
   listed,
+  roleSays,
   signedLine,
   rolesLine,
   memberUntilLine,
@@ -467,8 +468,8 @@ export default component$(() => {
           return placed
             ? {
                 title: given
-                  ? `${who} now ${who === "You" ? "hold" : "holds"} the role ${role}`
-                  : `${who} no longer ${who === "You" ? "hold" : "holds"} the role ${role}`,
+                  ? `${who} now ${who === "You" ? "hold" : "holds"} the role ${roleSays(role ?? "")}`
+                  : `${who} no longer ${who === "You" ? "hold" : "holds"} the role ${roleSays(role ?? "")}`,
                 line: "",
               }
             : {
@@ -1137,7 +1138,7 @@ export default component$(() => {
                                 return (
                                   <div key={role} class="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-inset px-4 py-3">
                                     <span class="flex min-w-0 flex-col">
-                                      <b class="font-semibold text-fg [overflow-wrap:anywhere]">{role}</b>
+                                      <b class="font-semibold text-fg [overflow-wrap:anywhere]">{roleSays(role)}</b>
                                       <span class="text-[14px] text-fg-2">{has ? "Has this role" : "Does not have it"}</span>
                                     </span>
                                     <Button
@@ -1146,7 +1147,7 @@ export default component$(() => {
                                       data-testid={has ? "team-role-take" : "team-role-give"}
                                       onClick$={() => change(teamId, has ? "take_role" : "give_role", did, who, role)}
                                     >
-                                      {has ? `Take ${role} away` : `Give the role ${role}`}
+                                      {has ? `Take ${roleSays(role)} away` : `Give the role ${roleSays(role)}`}
                                     </Button>
                                   </div>
                                 );
@@ -1218,7 +1219,7 @@ export default component$(() => {
                         ai.answers_to
                           ? name(ai.answers_to)
                           : ai.answers_to_role
-                            ? `whoever holds the role ${ai.answers_to_role}`
+                            ? `whoever holds the role ${roleSays(ai.answers_to_role)}`
                             : ""
                       }
                       line={pauseLine(ai, me, known.value)}
@@ -1621,7 +1622,7 @@ export default component$(() => {
                   <div class="flex flex-col gap-1.5">
                     <span class="text-base font-semibold text-fg">
                       {changeWord(change.act)}
-                      {change.about ? `: ${name(change.about)}${change.role ? `, ${change.role}` : ""}` : ""}
+                      {change.about ? `: ${name(change.about)}${change.role ? `, ${roleSays(change.role)}` : ""}` : ""}
                     </span>
                     {change.stage && <span class="text-[15px] text-fg">{change.stage}</span>}
                     {change.changed && (
@@ -1675,7 +1676,7 @@ export default component$(() => {
                       {change.about && (
                         <span class="text-sm text-fg">
                           {name(change.about)}
-                          {change.role ? ` · ${change.role}` : ""}
+                          {change.role ? ` · ${roleSays(change.role)}` : ""}
                         </span>
                       )}
                       {change.stage && (
@@ -1924,7 +1925,7 @@ const AiRow = component$<{
         </span>
         <RowTitle>{name}</RowTitle>
         <RowNote>
-          An AI{answers ? `, answering to ${answers}` : ""} · {listed(ai.roles)}
+          An AI{answers ? `, answering to ${answers}` : ""} · {listed(ai.roles.map(roleSays))}
           {line ? ` · ${line}` : ""}
           {until && (
             <>

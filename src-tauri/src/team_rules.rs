@@ -94,9 +94,35 @@ pub(crate) fn facts(rules: &Rules) -> Vec<Fact> {
 fn list(words: &[String]) -> String {
     match words {
         [] => String::new(),
-        [one] => one.clone(),
-        [most @ .., last] => format!("{} or {last}", most.join(", ")),
+        [one] => role_says(one),
+        [most @ .., last] => format!("{} or {}", most.iter().map(|word| role_says(word)).collect::<Vec<_>>().join(", "), role_says(last)),
     }
+}
+
+/// A role's name as a sentence says it: "night watch" for `night_watch`.
+/// A name never holds a space, so no two roles read the same.
+pub(crate) fn role_says(role: &str) -> String {
+    role.replace('_', " ")
+}
+
+/// The agreement with its roles named as [`role_says`] does in the words of
+/// its blocks. An earlier build wrote a name there as the rules spell it,
+/// and an agreement written that way still reads. `None` where no role's
+/// name is spelled differently.
+pub(crate) fn roles_said(document: &Value) -> Option<Value> {
+    let mut names: Vec<String> = document["blocks"].as_array()?.iter().find(|block| block["block"] == "roles")?["custom"]["roles"].as_object()?.keys().filter(|name| name.contains('_')).cloned().collect();
+    if names.is_empty() {
+        return None;
+    }
+    // The longest first: one name can be part of another.
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let mut said = document.clone();
+    for block in said["blocks"].as_array_mut()? {
+        if let Some(text) = block["text"].as_str() {
+            block["text"] = names.iter().fold(text.to_string(), |text, name| text.replace(name.as_str(), &role_says(name))).into();
+        }
+    }
+    Some(said)
 }
 
 /// The roles that hold a power, and whether that is every role.
@@ -353,7 +379,7 @@ fn end_sides(rules: &Rules, rule: &str) -> Option<(String, String)> {
 fn look_words(look: &Look) -> String {
     let from = match &look.from {
         None => "the people in the team".to_string(),
-        Some(role) => format!("those who hold the role {role}"),
+        Some(role) => format!("those who hold the role {}", role_says(role)),
     };
     let many = match look.needed {
         Asking::OneIn(parts) => format!("one in {parts} of {from} ask"),
@@ -533,6 +559,7 @@ fn who_words(who: &teams::WhoCanBe) -> String {
 }
 
 fn role_words(rules: &Rules, role: &str) -> String {
+    let name = role_says(role);
     let may = rules.may(role);
     let mut can: Vec<&str> = Vec::new();
     for (power, words) in POWERS {
@@ -542,9 +569,9 @@ fn role_words(rules: &Rules, role: &str) -> String {
     }
     let apps = rules.app_may(role).len();
     let mut says = match can.as_slice() {
-        [] => format!("Whoever holds the role {role} is in the team and holds nothing else."),
-        [one] => format!("Whoever holds the role {role} can {one}."),
-        [most @ .., last] => format!("Whoever holds the role {role} can {} and {last}.", most.join(", ")),
+        [] => format!("Whoever holds the role {name} is in the team and holds nothing else."),
+        [one] => format!("Whoever holds the role {name} can {one}."),
+        [most @ .., last] => format!("Whoever holds the role {name} can {} and {last}.", most.join(", ")),
     };
     if apps > 0 {
         says.push_str(&format!(" They hold {apps} {} in the team's apps.", if apps == 1 { "power" } else { "powers" }));
@@ -653,7 +680,7 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
         // changed: the agreement's own words are the same without it, so
         // the version after this one changes no word by leaving it out.
         if let Some((_, before)) = rules.was.iter().find(|(now, _)| now == role && page) {
-            says.push_str(&format!(" The version before called this role {before}."));
+            says.push_str(&format!(" The version before called this role {}.", role_says(before)));
         }
         say(&format!("role.{role}"), Some(says));
     }
@@ -669,7 +696,7 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
     say(
         "join",
         match (&rules.join, &rules.join_open) {
-            (Some(_), Some(role)) => Some(format!("Anyone who has the team's link joins by themselves, with the role {role}. They take no part in the team's decisions until the team gives them a role. Anyone who can add or remove people can end the link.")),
+            (Some(_), Some(role)) => Some(format!("Anyone who has the team's link joins by themselves, with the role {}. They take no part in the team's decisions until the team gives them a role. Anyone who can add or remove people can end the link.", role_says(role))),
             (Some(let_in), None) => Some(format!("Anyone who has the team's link can ask to join. Whoever holds the role {} lets them in.", list(let_in))),
             // A row to change it from.
             (None, _) if page => Some("People join by being invited. The team has no link to join with.".into()),
@@ -739,7 +766,7 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
         Some(match &rules.leave_notice {
             None => "Anyone leaves the team whenever they choose.".to_string(),
             Some(notice) => {
-                let who = if notice.roles.is_empty() { "A person".to_string() } else { format!("A person who holds {}", notice.roles.iter().map(|role| format!("the role {role}")).collect::<Vec<_>>().join(" or ")) };
+                let who = if notice.roles.is_empty() { "A person".to_string() } else { format!("A person who holds {}", notice.roles.iter().map(|role| format!("the role {}", role_says(role))).collect::<Vec<_>>().join(" or ")) };
                 format!("{who} says they will leave {} before they do{}. They leave at once when the people who could remove them sign it, and nobody else is asked for notice.{}", days(notice.days), if notice.roles.is_empty() { "" } else { ", and the same before giving that role up" }, if notice.roles.is_empty() { "" } else { " Nobody is given such a role without signing for it themselves." })
             }
         }),
@@ -969,6 +996,10 @@ pub(crate) fn only_known_members(document: &Value) -> bool {
 /// writes from the rules it reads as. `None` for any other, whose words
 /// cannot be taken to state all it holds.
 pub(crate) fn says_what_it_states(document: &Value) -> Option<Rules> {
+    words_are_rules(document).or_else(|| words_are_rules(&roles_said(document)?))
+}
+
+fn words_are_rules(document: &Value) -> Option<Rules> {
     if !only_known_members(document) {
         return None;
     }
@@ -1239,7 +1270,7 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                     held.sort();
                     held.dedup();
                     if let Some(role) = held.iter().find(|role| !rules.has_role(role)) {
-                        return Err(format!("The team has no role called {role}."));
+                        return Err(format!("The team has no role called {}.", role_says(&role)));
                     }
                     Some(teams::LeaveNotice { days, roles: held })
                 }
@@ -1451,7 +1482,7 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                     for step in steps {
                         let role = step.get("of").and_then(Value::as_str).filter(|role| rules.roles.iter().any(|(name, _)| name == role)).ok_or(SAY)?;
                         if read.iter().any(|have| have.of == StepOf::Role(role.to_string())) {
-                            return Err(format!("The role {role} is in two steps. Each role has one."));
+                            return Err(format!("The role {} is in two steps. Each role has one.", role_says(role)));
                         }
                         read.push(teams::Step { of: StepOf::Role(role.to_string()), needed: step.get("needed").and_then(needed_of).ok_or(SAY)?, says: None });
                     }
@@ -2355,7 +2386,7 @@ mod tests {
 
         // A role of its own, by the name a person types.
         let (added, changed) = next(&current, &[edit("roles.add", json!({ "name": " Night  Watch ", "may": ["contribute", "read"] }))]).unwrap();
-        assert_eq!(changed, [RuleChange { id: "role.night_watch".into(), before: None, now: Some("Whoever holds the role night_watch can read what the team shares and add to it.".into()) }]);
+        assert_eq!(changed, [RuleChange { id: "role.night_watch".into(), before: None, now: Some("Whoever holds the role night watch can read what the team shares and add to it.".into()) }]);
         assert_eq!(answers(&now(&added))["may.night_watch"], json!(["read", "contribute"]));
         assert!(keeps_the_people(&current, &added));
         for (name, why) in [("Director", "already"), ("every person", "letters a to z"), ("9th", "letters a to z"), ("Tr\u{e9}sorier", "letters a to z"), ("", "letters a to z")] {
@@ -2365,19 +2396,29 @@ mod tests {
 
         // Told it can sign too: the count for signing stays, and its people are among those counted.
         let (signs, changed) = next(&added, &[edit("role.night_watch", json!({ "may": ["read", "contribute", "sign"] }))]).unwrap();
-        assert!(changed.iter().any(|change| change.id == "needed.sign" && change.now.as_deref().unwrap().contains("night_watch")), "{changed:?}");
+        assert!(changed.iter().any(|change| change.id == "needed.sign" && change.now.as_deref().unwrap().contains("night watch")), "{changed:?}");
         assert_eq!(now(&signs).needed(May::Sign), Some(Needed::Count(1)));
+
+        // Its words name the role as it is read. An agreement whose words spell it as its rules do still reads and can be changed; other words do not.
+        assert!(signs["blocks"][1]["text"].as_str().unwrap().contains("the role night watch") && !signs["blocks"][2]["text"].as_str().unwrap().contains("night_watch"));
+        let mut spelled = signs.clone();
+        for block in 1..4 {
+            spelled["blocks"][block]["text"] = json!(signs["blocks"][block]["text"].as_str().unwrap().replace("night watch", "night_watch"));
+        }
+        assert!(spelled != signs && says_what_it_states(&spelled) == says_what_it_states(&signs) && could_change(&spelled));
+        spelled["blocks"][1]["text"] = json!(spelled["blocks"][1]["text"].as_str().unwrap().replace("night_watch", "night_shift"));
+        assert!(says_what_it_states(&spelled).is_none());
 
         // Called something else: one role, before and after; everything that names it follows; said once.
         let (called, changed) = next(&signs, &[edit("role.night_watch", json!({ "name": "Steward", "until": null }))]).unwrap();
         let role = changed.iter().find(|change| change.id == "role.steward").expect("the role under its new name");
-        assert!(role.before.as_deref().unwrap().contains("night_watch") && role.now.as_deref().unwrap().ends_with("The version before called this role night_watch."));
+        assert!(role.before.as_deref().unwrap().contains("night watch") && role.now.as_deref().unwrap().ends_with("The version before called this role night watch."));
         assert!(!changed.iter().any(|change| change.id == "role.night_watch"));
         assert!(line(&now(&called), "needed.sign").contains("steward"));
         let (after, changed) = next(&called, &[edit("keeping.when_ended", json!("no_rights"))]).unwrap();
         assert_eq!(changed.iter().map(|change| change.id.as_str()).collect::<Vec<_>>(), ["keeping.when_ended"]);
         // Nor did the agreement's own words say it, so a change of the team's name after a rename is only that.
-        assert!(!called["blocks"][1]["text"].as_str().unwrap().contains("version before") && line(&now(&called), "role.steward").contains("night_watch"));
+        assert!(!called["blocks"][1]["text"].as_str().unwrap().contains("version before") && line(&now(&called), "role.steward").contains("night watch"));
         let (titled, _) = next(&called, &[edit("title", json!("Lakeside Ltd"))]).unwrap();
         assert!(now(&called).renamed_by(&now(&titled)));
         assert!(now(&after).was.is_empty() && !line(&now(&after), "role.steward").contains("before"));

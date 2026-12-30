@@ -21,6 +21,7 @@
 //! through, the pieces a home holds, and reading a home's pieces into the
 //! team's history.
 
+use crate::team_rules::role_says;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use flowsta_teams as teams;
 use lair_keystore_api::dependencies::sodoken;
@@ -4098,9 +4099,10 @@ const RUN: [&str; 7] = ["add_member", "remove_member", "give_role", "change_agre
 
 /// A count of those who decide, as the agreement's sentence says it.
 fn decide_words(decide: &str, everyone: bool, owner: &str) -> Result<(String, String), String> {
+    let owner_says = role_says(owner);
     match (decide, flowsta_agreements::Share::parse(decide)) {
-        ("all", _) => Ok(("all".into(), if everyone { "everyone".into() } else { format!("every holder of the role {owner}") })),
-        (_, Some(share)) => Ok((share.as_str().into(), if everyone { format!("{} of the people in the team, counted as they are that day", share_words(share)) } else { format!("{} of those who hold the role {owner}, counted as they are that day", share_words(share)) })),
+        ("all", _) => Ok(("all".into(), if everyone { "everyone".into() } else { format!("every holder of the role {owner_says}") })),
+        (_, Some(share)) => Ok((share.as_str().into(), if everyone { format!("{} of the people in the team, counted as they are that day", share_words(share)) } else { format!("{} of those who hold the role {owner_says}, counted as they are that day", share_words(share)) })),
         _ => Err("Say what changing the agreement takes: all of those who decide, or a share of them.".into()),
     }
 }
@@ -4109,6 +4111,7 @@ fn decide_words(decide: &str, everyone: bool, owner: &str) -> Result<(String, St
 /// beside the rule it states.
 fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &str) -> Result<Vec<Value>, String> {
     let (owner, member) = (shared.owner, shared.member);
+    let (owner_says, member_says) = (role_says(owner), role_says(member));
     let (remove, remove_says) = match (holds.remove.as_str(), holds.everyone) {
         ("any_owner", _) => (json!(1), "Any one of them can remove a member."),
         ("every_owner", _) => (json!("all"), "Removing a member takes all of them."),
@@ -4146,7 +4149,7 @@ fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &st
     }
     if holds.everyone {
         return Ok(vec![
-            json!({ "block": "roles", "text": format!("Everyone in the team runs it: those who hold the role {owner} and those who hold the role {member} alike invite and remove people, give roles, and can change this agreement or end the team.{apps_say}"), "custom": roles_custom }),
+            json!({ "block": "roles", "text": format!("Everyone in the team runs it: those who hold the role {owner_says} and those who hold the role {member_says} alike invite and remove people, give roles, and can change this agreement or end the team.{apps_say}"), "custom": roles_custom }),
             json!({ "block": "who_may", "text": format!("Any one person in the team can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}. If one of them cannot act, the others can replace them after {} days. {}{tools_say}{tail}", shared.after_days, shared.pause_says),
                 "custom": { "needed": needed, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": shared.after_days }, "pause": pause } }),
             keeping,
@@ -4160,8 +4163,8 @@ fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &st
         ""
     };
     Ok(vec![
-        json!({ "block": "roles", "text": format!("Those who hold the role {owner} run the team: they invite and remove people, give roles, and can change this agreement or end the team. Those who hold the role {member} read and add to what the team shares.{apps_say}"), "custom": roles_custom }),
-        json!({ "block": "who_may", "text": format!("Any one holder of the role {owner} can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}.{signs} {} {}{tools_say}{tail}", shared.cannot_act.1, shared.pause_says), "custom": who_may }),
+        json!({ "block": "roles", "text": format!("Those who hold the role {owner_says} run the team: they invite and remove people, give roles, and can change this agreement or end the team. Those who hold the role {member_says} read and add to what the team shares.{apps_say}"), "custom": roles_custom }),
+        json!({ "block": "who_may", "text": format!("Any one holder of the role {owner_says} can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}.{signs} {} {}{tools_say}{tail}", shared.cannot_act.1, shared.pause_says), "custom": who_may }),
         keeping,
     ])
 }
@@ -4210,6 +4213,7 @@ struct StepIn {
 /// A step of the setup's answers, checked. `people` is how many the team
 /// has now.
 fn step_in(owner: &str, step: &LaterSetup, people: usize) -> Result<StepIn, String> {
+    let owner_says = role_says(owner);
     let (when, opens) = match step.when.as_str() {
         "people" => {
             let count = step.people.filter(|count| *count as usize > people && *count as usize <= teams::MAX_MEMBERS).ok_or(format!("Say how many people the team has when that changes: more than it has now, {} at most.", teams::MAX_MEMBERS))?;
@@ -4223,7 +4227,7 @@ fn step_in(owner: &str, step: &LaterSetup, people: usize) -> Result<StepIn, Stri
                 .map(|what| what.trim().trim_end_matches('.'))
                 .filter(|what| !what.is_empty() && what.chars().count() <= MAX_WHAT && !what.contains('\n') && ![". ", "! ", "? "].iter().any(|end| what.contains(end)))
                 .ok_or(format!("Say in a few words what happens, {MAX_WHAT} characters at most and not a sentence of its own: \"the cooperative is registered\"."))?;
-            (json!({ "confirmed_by": { "roles": [owner] }, "needed": "all" }), format!("Once every holder of the role {owner} confirms that {what}"))
+            (json!({ "confirmed_by": { "roles": [owner] }, "needed": "all" }), format!("Once every holder of the role {owner_says} confirms that {what}"))
         }
         "date" => {
             let moment = step.date.filter(|moment| moment % DAY_MS == 0 && *moment > 0).ok_or("Pick the day the change comes.")?;
@@ -4359,6 +4363,7 @@ fn share_words(share: flowsta_agreements::Share) -> &'static str {
 
 fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> Result<Value, String> {
     let (owner, member) = (role_name(setup.owner_name.as_deref(), "owner")?, role_name(setup.member_name.as_deref(), "member")?);
+    let owner_says = role_says(&owner);
     if owner == member {
         return Err("The two roles need different names.".into());
     }
@@ -4418,7 +4423,7 @@ fn shared_answers(setup: &Setup, owner: &str, several: bool, people: &[String]) 
     };
     let pause = match setup.pause.as_str() {
         "every_person" => (json!({ "ais": "every_person" }), "Any person in the team can pause an AI that is in it.".to_string()),
-        "owners" => (json!({ "ais": { "roles": [owner] } }), format!("Whoever holds the role {owner} can pause an AI that is in the team.")),
+        "owners" => (json!({ "ais": { "roles": [owner] } }), format!("Whoever holds the role {owner_says} can pause an AI that is in the team.")),
         _ => return Err("Say who can pause an AI: any person in the team, or its owners.".into()),
     };
     Ok((added, pause, cannot_act))
@@ -4525,6 +4530,10 @@ fn write_rules(setup: &Setup, owner: &str, member: &str, successors: &[String], 
 /// state, in its steps too, and it holds nothing this module would lose
 /// (other sections, a third role, tools).
 fn read_document(document: &Value) -> Option<Written> {
+    read_words(document).or_else(|| read_words(&crate::team_rules::roles_said(document)?))
+}
+
+fn read_words(document: &Value) -> Option<Written> {
     let blocks = document.get("blocks")?.as_array()?;
     if blocks.iter().map(|block| block["block"].as_str().unwrap_or_default()).collect::<Vec<_>>() != ["parties", "roles", "who_may", "keeping"] {
         return None;
@@ -5323,7 +5332,7 @@ pub(crate) struct Standing<'a> {
 /// all, whoever it is about: said before anyone is looked up.
 fn may_ask_in(team: &Standing, what: &str, role: &str) -> Result<(), String> {
     if !team.roles.iter().any(|r| r == role) {
-        return Err(format!("This team has no role by that name. Its roles: {}.", team.roles.join(", ")));
+        return Err(format!("This team has no role by that name. Its roles: {}.", team.roles.iter().map(|role| role_says(role)).collect::<Vec<_>>().join(", ")));
     }
     match what {
         "invite" if team.can_invite_as.iter().any(|r| r == role) => Ok(()),
@@ -5362,7 +5371,7 @@ fn asked_in(team: &Standing, what: &str, who: &str, shown: &str, role: &str) -> 
             }
             let email = !who.starts_with("did:");
             let then = if email { " An email is sent to them." } else { "" };
-            Ok((Asked::Invite { who: who.into(), email, role: role.into() }, format!("Invite {shown} to {title} as {role}.{then}")))
+            Ok((Asked::Invite { who: who.into(), email, role: role.into() }, format!("Invite {shown} to {title} as {}.{then}", role_says(role))))
         }
         _ => {
             let take = what == "take_role";
@@ -5370,7 +5379,7 @@ fn asked_in(team: &Standing, what: &str, who: &str, shown: &str, role: &str) -> 
             if member.roles.iter().any(|r| r == role) != take {
                 return Err(NOT_TO_THEM.into());
             }
-            let sentence = if take { format!("Take the role {role} from {shown} in {title}.") } else { format!("Give {shown} the role {role} in {title}.") };
+            let sentence = if take { format!("Take the role {} from {shown} in {title}.", role_says(role)) } else { format!("Give {shown} the role {} in {title}.", role_says(role)) };
             Ok((Asked::Role { who: who.into(), role: role.into(), take }, sentence))
         }
     }

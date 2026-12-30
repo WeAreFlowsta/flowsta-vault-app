@@ -203,7 +203,7 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
     await click("team-rule-role-add");
     await type("team-rule-role-name", "Boat keeper");
     await click("team-rule-power-sign");
-    await shown("Whoever holds the role boat_keeper can read what the team shares, add to it and sign for the team.");
+    await shown("Whoever holds the role boat keeper can read what the team shares, add to it and sign for the team.");
     await shot("blocks-role-new");
     await note("a new role");
     await signed("role.boat_keeper", "sign for the team");
@@ -217,7 +217,7 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
     await shot("blocks-role-refused");
     await click("team-rule-power-delete");
     await type("team-rule-role-name", "Boat house");
-    await shown("The version before called this role boat_keeper.");
+    await shown("The version before called this role boat keeper.");
     await signed("role.boat_house", "sign for the team");
     expect(await (await byId("team-rule-role.boat_keeper")).isExisting()).toBe(false);
 
