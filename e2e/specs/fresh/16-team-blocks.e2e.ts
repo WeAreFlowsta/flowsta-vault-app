@@ -32,7 +32,8 @@ const part = async (label: string) => {
 /** Opens a rule to change it: the first few are on the page, the rest under "Show everything". */
 const change = async (rule: string) => {
   await part("How it works");
-  await (await byId("team-rules")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "How it works shows no rules" });
+  // Looked up afresh each time: a change that was just signed draws the page again.
+  await browser.waitUntil(async () => (await byId("team-rules")).isDisplayed().catch(() => false), { timeout: 120_000, timeoutMsg: "How it works shows no rules" });
   const button = `team-rule-change-${rule}`;
   if (!(await (await byId(button)).isDisplayed())) await click("team-rules-more");
   await click(button);

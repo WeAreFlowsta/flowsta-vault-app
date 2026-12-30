@@ -5841,6 +5841,32 @@ async fn export_fetch_signatures_waiting(
     }
 }
 
+/// How long the export waits for the private records, which start a moment
+/// after the Vault opens.
+const EXPORT_RECORDS_MAX_WAIT_SECS: u64 = 180;
+
+/// The private records for the export. Finishing without signatures is not
+/// finishing without these: they may be nowhere else, so they are waited for
+/// on their own. None once they could not be read in time.
+async fn export_private_records_waiting(state: &Arc<AppState>, app_handle: &tauri::AppHandle) -> Option<Vec<serde_json::Value>> {
+    let started = std::time::Instant::now();
+    loop {
+        let why = match tokio::time::timeout(std::time::Duration::from_secs(60), crate::sealed::sealed_export_records(state)).await {
+            Ok(Ok(records)) => return Some(records),
+            Ok(Err(why)) => why,
+            Err(_) => "not read in a minute".to_string(),
+        };
+        let locked = state.vault_config.lock().unwrap().is_none();
+        if locked || started.elapsed().as_secs() >= EXPORT_RECORDS_MAX_WAIT_SECS {
+            log::warn!("export: the private records were not read: {}", why);
+            return None;
+        }
+        log::info!("export: the private records are not ready yet ({}), trying again", why);
+        emit_your_data_progress(app_handle, "export", "Waiting for your private data. This can take a minute after your Vault opens".into(), None, None);
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+}
+
 /// Export all vault data straight to `path`, narrating progress via
 /// `your-data-progress` events. The payload never crosses IPC to the
 /// webview (a large export used to make the round trip TWICE and get
@@ -5862,13 +5888,7 @@ pub async fn export_all_data_to_file(
         None,
         None,
     );
-    let sealed = match crate::sealed::sealed_export_records(state.inner()).await {
-        Ok(records) => Some(records),
-        Err(e) => {
-            log::warn!("export_all_data_to_file: failed to list sealed records: {}", e);
-            None
-        }
-    };
+    let sealed = export_private_records_waiting(state.inner(), &app_handle).await;
     let records_included = sealed.is_some();
     let sealed_count = sealed.as_ref().map(|v| v.len()).unwrap_or(0);
 

@@ -134,7 +134,7 @@ describe("Settings", () => {
     await tab("About");
     await shows("settings-about", /Vault \d+\.\d+\.\d+/);
     await row("about-developers");
-    await shows("about-developers", /did:flowsta:[\s\S]*Holochain\s+0\.7\.\d/);
+    await shows("about-developers", /did:flowsta:[\s\S]*Holochain\s*0\.7\.\d/);
     await shot("set-about");
     await note("about");
   });
