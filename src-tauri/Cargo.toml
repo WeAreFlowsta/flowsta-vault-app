@@ -193,3 +193,6 @@ windows-sys = { version = "0.59", features = [
 # 0.4.0 crate locally in vendor/core2 to keep fresh cargo resolves succeeding.
 [patch.crates-io]
 core2 = { path = "vendor/core2" }
+# tauri-utils with one change: the app finds its own file on a Windows drive
+# the system does not list (vendor/README.md has the why).
+tauri-utils = { path = "vendor/tauri-utils" }

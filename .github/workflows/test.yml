@@ -125,6 +125,23 @@ jobs:
         working-directory: src-tauri
         run: cargo test --lib
 
+      # A drive can have a letter and open files as usual while Windows does
+      # not list it. The published Tauri does not find the app's own file
+      # there, so the app never updates itself (src-tauri/vendor/README.md).
+      - name: Tauri finds the program on a drive Windows does not list
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          ../.github/scripts/unlisted-drive.ps1 -letter X
+          $built = cargo test --lib --no-run --message-format=json | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test } | Select-Object -Last 1
+          if (-not $built) { throw 'the test program was not found' }
+          Copy-Item $built.executable X:\vault-tests.exe
+          $said = & X:\vault-tests.exe --exact updater::tests::tauri_finds_the_running_program 2>&1 | Out-String
+          $said
+          if ($LASTEXITCODE -ne 0 -or $said -notmatch '1 passed') { throw 'Tauri did not find the program there' }
+
       # Debug builds skip every #[cfg(not(debug_assertions))] arm; code used
       # only there rots invisibly and once failed all four release builds at
       # the tag. Compile those arms on every push instead.
