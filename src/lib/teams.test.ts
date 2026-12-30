@@ -86,6 +86,10 @@ import {
   TIME_WAIT,
   holdersOf,
   roleAnswer,
+  roleEdit,
+  newRole,
+  whoAnswer,
+  besideLabel,
   shortLine,
 } from "./teams";
 
@@ -733,4 +737,27 @@ test("someone is reminded as many days before as the team's agreement says", () 
   const team = (remind_days: number) => ({ ended: false, i_may: ["change_agreement"], remind_days, ends: [{ rule: "objection", at: 20 * day, says: "x" }] });
   assert.equal(endsSoon(team(14), 0).length, 0);
   assert.equal(endsSoon(team(30), 0).length, 1);
+});
+
+test("a role's answer carries what it can do, and its name only where that changes", () => {
+  assert.deepEqual(roleEdit("night_watch", "", "", "", "Night watch", ["read"]), { until: null, at_least: null, at_most: null, may: ["read"] });
+  assert.deepEqual(roleEdit("night_watch", "", "1", "", " Officer ", ["read", "sign"]), { until: null, at_least: 1, at_most: null, name: "Officer", may: ["read", "sign"] });
+  assert.equal(roleEdit("night_watch", "", "x", "", "Officer", []), null);
+  assert.equal(roleEdit("night_watch", "", "", "", "  ", []), null);
+  assert.equal(newRole(" ", ["read"]), null);
+  assert.deepEqual(newRole(" Clerk ", ["read"]), { name: "Clerk", may: ["read"] });
+});
+
+test("who can be a member is the team's words, with the months until it looks again", () => {
+  assert.equal(whoAnswer("  ", "12"), "none");
+  assert.deepEqual(whoAnswer(" People who work here ", ""), { says: "People who work here", again_every_months: null });
+  assert.deepEqual(whoAnswer("Bakers", "12"), { says: "Bakers", again_every_months: 12 });
+  assert.equal(whoAnswer("Bakers", "a year"), null);
+  const said = { id: "who_can_be", says: "Who can be a member: \u201cBakers\u201d." };
+  assert.equal(besideLabel(said), "\u201cBakers\u201d.");
+  // First on a link's page where the team says it, and not where it does not.
+  assert.deepEqual(firstRules([{ id: "run", says: "x" }, said]).facts.map((fact) => fact.id), ["run", "who_can_be"]);
+  const unsaid = { id: "who_can_be", says: "This agreement does not say who can be a member." };
+  assert.deepEqual(firstRules([{ id: "run", says: "x" }, unsaid]).facts.map((fact) => fact.id), ["run"]);
+  assert.equal(besideLabel(unsaid), unsaid.says);
 });

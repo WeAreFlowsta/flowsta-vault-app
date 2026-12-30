@@ -76,6 +76,8 @@ export const SAMPLE_TEAMS: Team[] = [
     held_until: [],
     ai_days: 90,
     remind_days: 14,
+    who_can_be: "People who work in the shop",
+    look_at_members: true,
     ends: [{ rule: "invite", at: NOW + 9 * DAY, says: "Until the end of January 5, 2027, UTC: any one person can invite someone." }],
     look: { asked: [NOOR], needed: 2, of: 4, marked: false, i_may_ask: true, i_may_answer: true },
     can_give: [],
@@ -100,6 +102,7 @@ export const SAMPLE_TEAMS: Team[] = [
 const fact = (id: string, label: string, short: string) => ({ id, label, short });
 const FACTS = [
   fact("run", "Who runs it", "Everyone in the team"),
+  fact("who_can_be", "Who can be a member", "People who work in the shop (looked at again every year)"),
   fact("needed.add_member", "Inviting someone", "Any one person"),
   fact("needed.remove_member", "Removing someone", "Two thirds of everyone"),
   fact("needed.change_agreement", "Changing how it works", "Two thirds of everyone"),
@@ -118,15 +121,18 @@ export const SAMPLE_RULES = {
     { id: "lengths.secret_yes_minutes", says: "A person can let an app run the same command again with one of the team's secrets, without being asked, for 1 hour." },
     { id: "keeping.added", says: "What someone added stays with the team, and they keep a copy." },
     { id: "keeping.received", says: "They keep what they received from the others." },
+    { id: "role.member", says: "Whoever holds the role member can read what the team shares, add to it, invite people, remove people and change this agreement." },
+    { id: "role.officer", says: "Whoever holds the role officer can read what the team shares, add to it and sign for the team." },
     { id: "title", says: "The team is called Tool Co." },
     { id: "is", says: "It calls itself a cooperative." },
   ],
   facts: FACTS,
   i_may_change: true,
   version: "7",
-  answers: { ...Object.fromEntries(FACTS.slice(1).map((one) => [one.id, "x"])), "lengths.join_link_days": 90, "lengths.join_ask_days": 30, "lengths.ai_days": 90, "lengths.remind_days": 14, "lengths.secret_yes_minutes": 60 },
+  answers: { ...Object.fromEntries(FACTS.slice(1).map((one) => [one.id, "x"])), "lengths.join_link_days": 90, "lengths.join_ask_days": 30, "lengths.ai_days": 90, "lengths.remind_days": 14, "lengths.secret_yes_minutes": 60, who_can_be: { says: "People who work in the shop", again_every_months: 12 }, "role.member": "no_end", "may.member": ["read", "contribute", "add_member", "remove_member", "change_agreement"], "role.officer": "no_end", "may.officer": ["read", "contribute", "sign"] },
   ask_who_takes_over: false,
-  roles: ["member"],
+  roles: ["member", "officer"],
+  free_roles: ["officer"],
   step_starts: {},
 };
 

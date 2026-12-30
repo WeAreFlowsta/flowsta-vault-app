@@ -171,6 +171,8 @@ const RULE_LABELS: Record<string, string> = {
   run: "Who runs it",
   title: "Name",
   is: "Calls itself",
+  who_can_be: "Who can be a member",
+  "roles.add": "A new role",
   join: "Joining",
   "needed.add_member": "Inviting someone",
   "needed.remove_member": "Removing someone",
@@ -214,14 +216,23 @@ export function ruleLabel(id: string): string {
   return "";
 }
 
+const WHO_CAN_BE = "Who can be a member: ";
+
+/** What a sentence says beside its row's label: the one that starts with the label's own words, without them. */
+export function besideLabel(sentence: { id: string; says: string }): string {
+  return sentence.id === "who_can_be" && sentence.says.startsWith(WHO_CAN_BE) ? sentence.says.slice(WHO_CAN_BE.length) : sentence.says;
+}
+
 /** The few rules a page shows first. */
-const FIRST_RULES = ["run", "needed.add_member", "needed.remove_member", "needed.change_agreement", "objection"];
+const FIRST_RULES = ["run", "who_can_be", "needed.add_member", "needed.remove_member", "needed.change_agreement", "objection"];
 
 /** The first rules of a team known only by its sentences, each a label and its sentence; and the sentences left. */
 export function firstRules<S extends { id: string; says: string }>(sentences: S[]): { facts: RuleFact[]; rest: S[] } {
   const facts = FIRST_RULES.flatMap((id) => {
     const found = sentences.find((sentence) => sentence.id === id);
-    return found ? [{ id, label: ruleLabel(id), short: found.says }] : [];
+    // Who can be a member comes first only where the team says it.
+    if (!found || (id === "who_can_be" && !found.says.startsWith(WHO_CAN_BE))) return [];
+    return [{ id, label: ruleLabel(id), short: besideLabel(found) }];
   });
   return { facts, rest: sentences.filter((sentence) => !facts.some((fact) => fact.id === sentence.id)) };
 }
@@ -363,6 +374,10 @@ export interface Team {
   held_until: { role: string; until: number }[];
   /** The days a removal of a person is shown to the team first, where the agreement says so. */
   removal_notice_days?: number | null;
+  /** Who can be a member, in the team's own words, where the agreement says. */
+  who_can_be?: string | null;
+  /** It is time for this person, who can remove people, to look again at who meets that. */
+  look_at_members?: boolean;
   /** How many days one renewal keeps an AI in the team. */
   ai_days: number;
   /** How many days before a rule's or a role's day those who can act on it are reminded. */
@@ -1351,13 +1366,16 @@ export function teamAccessWords(request: TeamAccessRequestInfo): {
 /** A rule's answer, as a change gives it: a word, a number, or who takes over. */
 export type RuleAnswer =
   | string
+  | string[]
+  | { says: string; again_every_months: number | null }
+  | { name: string; may: string[] }
   | number
   | { who: string; after_days: number }
   | { days: number; roles: string[] }
   | { on: string | null; below: number | null; after_days: number | null }
   | { named: string; after_days: number }
   | { until: string }
-  | { until?: string | null; at_least: number | null; at_most: number | null }
+  | { until?: string | null; at_least: number | null; at_most: number | null; name?: string; may?: string[] }
   | { the_others: true; after_days: number }
   | { the_rest: string; after_days: number }
   | { notice_days: number; holds_days: number }
@@ -1467,6 +1485,49 @@ export function roleAnswer(until: string, least: string, most: string): RuleAnsw
   if (at_least !== null && at_most !== null && at_least > at_most) return null;
   return { until: until || null, at_least, at_most };
 }
+
+/** What a role can let someone do, as a page lists it to tick: the usual ones, and the rest on asking. */
+export const POWERS: [string, string][] = [
+  ["read", "Read what the team shares"],
+  ["contribute", "Add to it"],
+  ["add_member", "Invite people"],
+  ["remove_member", "Remove people"],
+  ["give_role", "Give and take away roles"],
+  ["change_agreement", "Change this agreement"],
+  ["end_team", "End the team"],
+  ["sign", "Sign for the team"],
+];
+export const MORE_POWERS: [string, string][] = [
+  ["pool", "Pool what they learn"],
+  ["train", "Train on what the team shares"],
+  ["set_keeping", "Set how long things are kept"],
+  ["delete", "Delete what the team holds"],
+  ["delegate", "Let someone act for the team"],
+];
+
+/** The answer for a role: when it ends, how many hold it, what it is called where that is changed, and what it lets someone do. Null while something in it does not read. */
+export function roleEdit(role: string, until: string, least: string, most: string, name: string, may: string[]): RuleAnswer | null {
+  const base = roleAnswer(until, least, most);
+  if (!base || !name.trim()) return null;
+  const called = roleNameOf(name, "") === role ? {} : { name: name.trim() };
+  return { ...(base as { at_least: number | null; at_most: number | null }), ...called, may };
+}
+
+/** The answer for a new role, once it has a name. */
+export function newRole(name: string, may: string[]): RuleAnswer | null {
+  return name.trim() ? { name: name.trim(), may } : null;
+}
+
+/** The answer for who can be a member: nothing said, or the team's words and the months until it looks again. Null while the months do not read. */
+export function whoAnswer(says: string, months: string): RuleAnswer | null {
+  if (!says.trim()) return "none";
+  const every = months.trim();
+  if (every && !/^[0-9]{1,2}$/.test(every)) return null;
+  return { says: says.trim(), again_every_months: every ? Number(every) : null };
+}
+
+/** The reason that names what the agreement says of who can be a member. */
+export const NOT_A_MEMBER_ANY_MORE = "No longer meets who can be a member.";
 
 /** What a team's page says of a role with fewer holders than the agreement says it needs. */
 export function shortLine(short: { role: string; more: number }): string {

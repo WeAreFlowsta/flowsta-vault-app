@@ -313,6 +313,10 @@ pub(crate) struct Held {
     /// made and that it took off its list.
     #[serde(default)]
     pub cleared: Vec<String>,
+    /// When this person last said they had looked at who can be a member,
+    /// where the agreement has the team look again every so often.
+    #[serde(default)]
+    pub looked_at: Option<u64>,
 }
 
 /// One hand-over left in the mailbox.
@@ -2708,6 +2712,35 @@ pub(crate) async fn clear_change(state: &Arc<AppState>, team: &str, proposal: &s
     Ok(())
 }
 
+/// Notes that this person has looked at who can be a member. Theirs alone:
+/// nothing in the team changes, and each person who removes people has
+/// their own reminder.
+pub(crate) async fn looked(state: &Arc<AppState>, team: &str) -> Result<(), String> {
+    let (_, mut held, _, _, _) = open_team(state, team).await?;
+    held.looked_at = Some(crate::agreements::now_ms());
+    keep_held(state, &held).await
+}
+
+/// A month, near enough for a reminder.
+const MONTH_MS: u64 = 365 * DAY_MS / 12;
+
+/// Whether the months the agreement says have gone by since it came to
+/// say who can be a member, or since this person last looked.
+fn time_to_look(pieces: &Pieces, record: &teams::Record, looked: Option<u64>, now: u64) -> bool {
+    let Some(months) = record.state.rules.who_can_be.as_ref().and_then(|who| who.again_every_months) else { return false };
+    let says = |document: &Value| teams::rules(document).ok().and_then(|(rules, _)| rules.who_can_be);
+    let (mut stands, mut since) = pieces.founding.as_ref().map(|founding| (says(founding), founding["made_at"].as_str().and_then(crate::team_rules::day_start).unwrap_or(now))).unwrap_or((None, now));
+    for applied in &record.applied {
+        if let teams::Act::ChangeAgreement { document } = &applied.entry.proposal.act {
+            let then = says(document);
+            if then != stands {
+                (stands, since) = (then, applied.entry.proposal.at);
+            }
+        }
+    }
+    now >= looked.unwrap_or(0).max(since).saturating_add(u64::from(months) * MONTH_MS)
+}
+
 /// True for a change `me` proposed that the agreement has moved on from.
 fn may_clear(proposal: &teams::Proposal, state: &teams::State, me: &str) -> bool {
     proposal.by == me && made_under_another(&proposal.act, state)
@@ -2804,6 +2837,10 @@ pub(crate) struct TeamOut {
     pub remind_days: u32,
     /// The days a removal of a person is shown to the team first, where the agreement says so.
     pub removal_notice_days: Option<u32>,
+    /// Who can be a member, in the team's own words, where the agreement says.
+    pub who_can_be: Option<String>,
+    /// It is time for this person, who can remove people, to look again at who meets that.
+    pub look_at_members: bool,
     /// Who settles a tie, where the agreement names someone, and after how many days shown.
     pub tie_breaker: Option<TieOut>,
     /// When the team ends by itself, where the agreement says it does.
@@ -3689,6 +3726,11 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             ai_days: record.as_ref().map(|record| record.state.rules.lengths).unwrap_or_default().ai_days(),
             remind_days: record.as_ref().map(|record| record.state.rules.lengths).unwrap_or_default().remind_days(),
             removal_notice_days: record.as_ref().ok().and_then(|record| record.state.rules.removal_notice),
+            who_can_be: record.as_ref().ok().and_then(|record| record.state.rules.who_can_be.as_ref()).map(|who| who.says.clone()),
+            look_at_members: match (&pieces, &record) {
+                (Ok(pieces), Ok(record)) => i_may.contains(&"remove_member") && record.state.people() > 1 && time_to_look(pieces, record, held.looked_at, crate::agreements::now_ms()),
+                _ => false,
+            },
             i_owe_notice: record.as_ref().ok().and_then(|record| record.state.owes_notice(&me).filter(|_| record.state.people() > 1)),
             notices: record.as_ref().map(|record| record.state.notices.iter().map(|(who, since)| {
                 let days = record.state.owes_notice(who);
@@ -4709,7 +4751,8 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         // rules themselves. Any other is not shown and not signed.
         let Some(new) = crate::team_rules::says_what_it_states(proposed) else { return ChangedOut { unreadable: true, ..Default::default() } };
         let old = state.map(|state| state.rules.clone()).or_else(|| teams::rules(current).ok().map(|(rules, _)| rules));
-        let Some(old) = old else { return ChangedOut { unreadable: true, ..Default::default() } };
+        // What a role was called before this version is no part of what changes.
+        let Some(old) = old.map(|old| old.for_the_next_version()) else { return ChangedOut { unreadable: true, ..Default::default() } };
         // A new name that could read as more than a name is not shown.
         if new.title != old.title && !crate::team_rules::plain_title(&new.title) {
             return ChangedOut { unreadable: true, ..Default::default() };
@@ -5611,6 +5654,9 @@ pub(crate) struct RulesOut {
     pub ask_who_takes_over: bool,
     /// The team's roles, for a step to be of.
     pub roles: Vec<String>,
+    /// Those of them that can be taken away: nobody holds them, and they
+    /// name nobody who started the team.
+    pub free_roles: Vec<String>,
     /// For each count that can become steps: the role its first step would be of.
     pub step_starts: serde_json::Map<String, Value>,
 }
@@ -5622,7 +5668,10 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
     // Changed from here only where the agreement in force is one a new version of it could be shown in full.
     let here = i_may_change && record.state.happened.is_empty() && current_agreement(&pieces, &record).is_some_and(|current| changed_by_sentence(&current));
     let people = record.state.members.iter().filter(|member| member.kind == teams::Kind::Person).count();
+    let founders = current_agreement(&pieces, &record).map(|current| crate::team_rules::founders_roles(&current)).unwrap_or_default();
+    let free_roles = if here && rules.roles.len() > 1 { rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| !founders.contains(role) && !role_is_held(&record.state, role)).collect() } else { Vec::new() };
     Ok(RulesOut {
+        free_roles,
         sentences: crate::team_rules::shown(rules),
         facts: crate::team_rules::facts(rules),
         i_may_change,
@@ -5658,6 +5707,9 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
         return Err("This team's agreement holds more than can be changed from here yet.".into());
     }
     names_people_in_the_team(&record.state, edits)?;
+    if edits.iter().any(|edit| edit.value == "take_away" && edit.rule.strip_prefix("role.").is_some_and(|role| role_is_held(&record.state, role))) {
+        return Err("Someone holds this role. Take it from them first.".into());
+    }
     let ended: Vec<String> = record.state.rules_ended.iter().map(|(rule, _)| rule.clone()).collect();
     let next = crate::team_rules::next_version_after(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &ended, &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))?;
     // The team refuses a version that names, to take over, someone who
@@ -5667,6 +5719,11 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
         return Err(NAMED_CAN_CHANGE.into());
     }
     Ok(next)
+}
+
+/// Whether anyone in the team holds a role, or an AI answers to it.
+fn role_is_held(state: &teams::State, role: &str) -> bool {
+    state.members.iter().any(|member| member.roles.iter().any(|held| held == role) || member.answers_to_role.as_deref() == Some(role))
 }
 
 /// Whoever a rule names, to take over or to settle a tie, is a person in the team.
@@ -5880,6 +5937,12 @@ pub(crate) async fn team_member_change(team: String, what: String, member: Optio
     let change = member_change(&what, member.as_deref(), role.as_deref()).ok_or("That is not something that can be done to a team.")?;
     // The reason for a removal the team is shown first travels with it.
     propose(state.inner(), &team, change, note.filter(|_| what == "remove")).await.map(|(_, placed)| placed)
+}
+
+/// This person has looked at who can be a member: the reminder goes until it is time again.
+#[tauri::command]
+pub(crate) async fn team_members_looked(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    looked(state.inner(), &team).await
 }
 
 /// Asks that the team's agreement be looked at again: one person's ask, placed at once.

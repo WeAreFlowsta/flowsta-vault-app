@@ -16,7 +16,12 @@ import { Pick } from "~/components/teams/Pick";
 import {
   heldUntilDay,
   holdersOf,
-  roleAnswer,
+  besideLabel,
+  MORE_POWERS,
+  newRole,
+  POWERS,
+  roleEdit,
+  whoAnswer,
   MAX_RULE_STEPS,
   ruleGroups,
   ruleLabel,
@@ -53,6 +58,8 @@ interface Rules {
   ask_who_takes_over: boolean;
   /** The team's roles, for a step to be of. */
   roles: string[];
+  /** Those of them that can be taken away. */
+  free_roles?: string[];
   /** For each count that can become steps: the role its first step would be of. */
   step_starts: Record<string, string>;
 }
@@ -139,6 +146,10 @@ export const TeamRules = component$<{
   const least = useSignal("");
   const most = useSignal("");
   const until = useSignal("");
+  // A role's name and what it can do, as they are being changed.
+  const called = useSignal("");
+  const may = useSignal<string[]>([]);
+  const allPowers = useSignal(false);
   const steps = useSignal<RuleStep[]>([]);
   const preview = useSignal<RuleChange[] | null>(null);
   const problem = useSignal<string | null>(null);
@@ -232,7 +243,19 @@ export const TeamRules = component$<{
       days.value = typeof stands === "number" ? String(stands) : "";
     } else if (id === "title" || id === "is") {
       words.value = typeof stands === "string" ? stands : "";
+    } else if (id === "who_can_be") {
+      const said = stands && typeof stands === "object" && "says" in stands ? stands : null;
+      words.value = said?.says ?? "";
+      days.value = said?.again_every_months ? String(said.again_every_months) : "";
+    } else if (id === "roles.add") {
+      called.value = "";
+      may.value = ["read", "contribute"];
+      allPowers.value = false;
     } else if (id.startsWith("role.")) {
+      const can = rules.value?.answers[`may.${id.slice(5)}`];
+      called.value = ruleLabel(id);
+      may.value = Array.isArray(can) ? can : [];
+      allPowers.value = MORE_POWERS.some(([power]) => may.value.includes(power));
       words.value = heldUntilDay(stands);
       [least.value, most.value] = holdersOf(rules.value?.answers[`holders.${id.slice(5)}`]);
     }
@@ -301,7 +324,7 @@ export const TeamRules = component$<{
           ) : ruleLabel(sentence.id) ? (
             <span class="flex min-w-0 flex-1 flex-col gap-0.5 min-[900px]:flex-row min-[900px]:items-baseline min-[900px]:gap-4">
               <span class="text-[14.5px] text-fg-2 min-[900px]:w-[230px] min-[900px]:shrink-0 min-[900px]:text-[15.5px]">{ruleLabel(sentence.id)}</span>
-              <span class="text-[15.5px] text-fg [overflow-wrap:anywhere]">{sentence.says}</span>
+              <span class="text-[15.5px] text-fg [overflow-wrap:anywhere]">{besideLabel(sentence)}</span>
             </span>
           ) : (
             <span class="text-[15.5px] text-fg [overflow-wrap:anywhere]">{sentence.says}</span>
@@ -464,6 +487,67 @@ export const TeamRules = component$<{
                 }}
               />
             )}
+            {sentence.id === "who_can_be" && (
+              <>
+                <Field
+                  label="Who can be a member (empty to say nothing)"
+                  help="In the team's own words, like: People who work here"
+                  value={words.value}
+                  data-testid="team-rule-words"
+                  onInput$={(value) => {
+                    words.value = value;
+                    return look(whoAnswer(value, days.value));
+                  }}
+                />
+                {words.value.trim() !== "" && (
+                  <Field
+                    label="Months until the team looks at it again (empty for never)"
+                    value={days.value}
+                    data-testid="team-rule-months"
+                    onInput$={(value) => {
+                      days.value = value;
+                      return look(whoAnswer(words.value, value));
+                    }}
+                  />
+                )}
+              </>
+            )}
+            {(sentence.id.startsWith("role.") || sentence.id === "roles.add") && (
+              <>
+                <Field
+                  label="What the role is called"
+                  value={called.value}
+                  data-testid="team-rule-role-name"
+                  onInput$={(value) => {
+                    called.value = value;
+                    return look(sentence.id === "roles.add" ? newRole(value, may.value) : roleEdit(sentence.id.slice(5), words.value, least.value, most.value, value, may.value));
+                  }}
+                />
+                <fieldset class="m-0 flex flex-col gap-2 border-0 p-0" data-testid="team-rule-powers">
+                  <legend class="mb-2 p-0 text-[15px] font-semibold text-fg">What it can do</legend>
+                  {[...POWERS, ...(allPowers.value ? MORE_POWERS : [])].map(([power, label]) => (
+                    <label key={power} class="flex min-h-8 cursor-pointer items-center gap-2.5 text-[15.5px] text-fg">
+                      <input
+                        type="checkbox"
+                        class="v-focus h-[18px] w-[18px]"
+                        checked={may.value.includes(power)}
+                        data-testid={`team-rule-power-${power}`}
+                        onChange$={(_, el) => {
+                          may.value = el.checked ? [...may.value, power] : may.value.filter((one) => one !== power);
+                          return look(sentence.id === "roles.add" ? newRole(called.value, may.value) : roleEdit(sentence.id.slice(5), words.value, least.value, most.value, called.value, may.value));
+                        }}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                  {!allPowers.value && (
+                    <button type="button" class="v-focus inline-flex min-h-9 cursor-pointer items-center self-start rounded-xl text-[15px] font-semibold text-link" data-testid="team-rule-powers-more" onClick$={() => (allPowers.value = true)}>
+                      More it can do
+                    </button>
+                  )}
+                </fieldset>
+              </>
+            )}
             {sentence.id.startsWith("role.") && (
               <>
                 <DateField
@@ -473,7 +557,7 @@ export const TeamRules = component$<{
                   data-testid="team-rule-until"
                   onPick$={(value) => {
                     words.value = value;
-                    return look(roleAnswer(value, least.value, most.value));
+                    return look(roleEdit(sentence.id.slice(5), value, least.value, most.value, called.value, may.value));
                   }}
                 />
                 {words.value !== "" && (
@@ -482,7 +566,7 @@ export const TeamRules = component$<{
                     data-testid="team-rule-no-end"
                     onClick$={() => {
                       words.value = "";
-                      return look(roleAnswer("", least.value, most.value));
+                      return look(roleEdit(sentence.id.slice(5), "", least.value, most.value, called.value, may.value));
                     }}
                   >
                     No end date
@@ -495,7 +579,7 @@ export const TeamRules = component$<{
                     data-testid="team-rule-least"
                     onInput$={(value) => {
                       least.value = value;
-                      return look(roleAnswer(words.value, value, most.value));
+                      return look(roleEdit(sentence.id.slice(5), words.value, value, most.value, called.value, may.value));
                     }}
                   />
                   <Field
@@ -504,10 +588,17 @@ export const TeamRules = component$<{
                     data-testid="team-rule-most"
                     onInput$={(value) => {
                       most.value = value;
-                      return look(roleAnswer(words.value, least.value, value));
+                      return look(roleEdit(sentence.id.slice(5), words.value, least.value, value, called.value, may.value));
                     }}
                   />
                 </div>
+                {all.free_roles?.includes(sentence.id.slice(5)) && (
+                  <div>
+                    <Button kind="quiet" data-testid="team-rule-role-gone" onClick$={() => look("take_away")}>
+                      Take this role away
+                    </Button>
+                  </div>
+                )}
               </>
             )}
             {sentence.id === "keeping.keep_days" && (
@@ -943,7 +1034,17 @@ export const TeamRules = component$<{
                 <span class="mx-3.5 mt-2 text-[14px] font-semibold uppercase tracking-[0.04em] text-fg-2">
                   {group.heading}
                 </span>
-                <div class="v-rows flex flex-col">{group.sentences.map(row)}</div>
+                <div class="v-rows flex flex-col">
+                  {group.sentences.map(row)}
+                  {group.heading === "What each role can do" && open.value === "roles.add" && row({ id: "roles.add", says: "" })}
+                </div>
+                {group.heading === "What each role can do" && open.value !== "roles.add" && Object.keys(all.answers).length > 0 && (
+                  <div class="mx-3.5 mt-1">
+                    <Button kind="quiet" disabled={busy.value} data-testid="team-rule-role-add" onClick$={() => start("roles.add")}>
+                      Add a role
+                    </Button>
+                  </div>
+                )}
               </div>
             ))}
           </div>

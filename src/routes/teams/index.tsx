@@ -47,6 +47,7 @@ import {
 import {
   canAskToPause,
   changeWord,
+  NOT_A_MEMBER_ANY_MORE,
   inviteLater,
   laterLine,
   replacingLines,
@@ -497,7 +498,7 @@ export default component$(() => {
               until_gone: member ?? undefined,
               // A reason is asked for only where the team is shown a removal first.
               line:
-                what === "remove" && note
+                what === "remove" && teams.value.find((one) => one.team === team)?.removal_notice_days != null
                   ? `The team is shown this first, with your reason. ${who} is removed when its days are up, or at once if everyone signs it.`
                   : `${who} is removed once the others who must sign have signed.`,
             };
@@ -674,6 +675,7 @@ export default component$(() => {
         <InviteToTeam
           team={teamId}
           title={team.title}
+          whoCanBe={team.who_can_be ?? null}
           roles={team.can_invite_as}
           known={known.value}
           inTeam={team.people.map((p) => p.did)}
@@ -1165,11 +1167,23 @@ export default component$(() => {
                                   <Field label="Why" value={reason.value} data-testid="team-remove-reason" onInput$={(value) => { reason.value = value; }} />
                                 </>
                               )}
+                              {team.who_can_be && (
+                                <>
+                                  {team.removal_notice_days == null && (
+                                    <Field label="Why (you can leave this empty)" value={reason.value} data-testid="team-remove-reason" onInput$={(value) => { reason.value = value; }} />
+                                  )}
+                                  <div>
+                                    <Button kind="quiet" data-testid="team-remove-not-a-member" onClick$={() => { reason.value = NOT_A_MEMBER_ANY_MORE; }}>
+                                      They no longer meet who can be a member
+                                    </Button>
+                                  </div>
+                                </>
+                              )}
                             </div>
                             <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
                               Cancel
                             </Button>
-                            <Button q:slot="actions" kind="danger-filled" data-testid="team-remove" disabled={busy.value !== null || (team.removal_notice_days != null && !reason.value.trim())} onClick$={() => change(teamId, "remove", did, who, null, team.removal_notice_days != null ? reason.value.trim() : null)}>
+                            <Button q:slot="actions" kind="danger-filled" data-testid="team-remove" disabled={busy.value !== null || (team.removal_notice_days != null && !reason.value.trim())} onClick$={() => change(teamId, "remove", did, who, null, team.removal_notice_days != null || team.who_can_be ? reason.value.trim() || null : null)}>
                               Remove
                             </Button>
                           </Dialog>
@@ -1430,7 +1444,9 @@ export default component$(() => {
             }
             onChanged$={async (what, placed) => {
               said.value =
-                what === "asked"
+                what === "members"
+                  ? null
+                  : what === "asked"
                   ? {
                       tone: "ok",
                       title: "You asked for another look",
