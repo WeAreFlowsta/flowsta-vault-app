@@ -410,6 +410,7 @@ fn set_may(rules: &mut Rules, role: &str, chosen: &Value) -> Result<(), String> 
     if same {
         return Ok(());
     }
+    let before = rules.clone();
     if rules.join_open.as_deref() == Some(role) && may.iter().any(|power| teams::COUNTED.contains(power)) {
         return Err("Anyone with the link joins with this role, so it can only be one that reads and adds. Change how people join first.".into());
     }
@@ -427,6 +428,9 @@ fn set_may(rules: &mut Rules, role: &str, chosen: &Value) -> Result<(), String> 
     if !held(rules, May::RemoveMember) && matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { .. }) {
         return Err("If someone can no longer take part, it is those who can remove people who mark them away. Leave removing people with at least one role.".into());
     }
+    if rules.roles.iter().any(|(name, _)| out_of_reach(rules, name) && (name == role || !out_of_reach(&before, name))) {
+        return Err(OUT_OF_REACH.into());
+    }
     for power in teams::COUNTED {
         let kind = power.as_str();
         match (held(rules, power), rules.needed(power).is_some() || rules.path(kind).is_some()) {
@@ -439,6 +443,14 @@ fn set_may(rules: &mut Rules, role: &str, chosen: &Value) -> Result<(), String> 
         }
     }
     lets_in(rules, role)
+}
+
+/// Whether nobody could remove someone who holds this role: some role
+/// removes people, and none of those holds everything this one does.
+fn out_of_reach(rules: &Rules, role: &str) -> bool {
+    let within = |remover: &str| rules.may(role).iter().all(|power| rules.may(remover).contains(power)) && rules.app_may(role).iter().all(|power| rules.app_may(remover).contains(power));
+    let mut removers = rules.roles.iter().filter(|(_, may)| may.contains(&May::RemoveMember)).peekable();
+    removers.peek().is_some() && !removers.any(|(remover, _)| within(remover))
 }
 
 /// Whoever may invite people lets in those who ask by the link, where
@@ -1365,7 +1377,7 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 let days = day.as_str().and_then(days_to).ok_or(SAY)?;
                 Ok((days + 1).checked_mul(teams::DAY_MS).filter(|until| (teams::MIN_TERM_MOMENT..=teams::MAX_MOMENT).contains(until)).ok_or(SAY)?)
             };
-            let mut set_term = |rules: &mut Rules, until: Option<u64>| {
+            let set_term = |rules: &mut Rules, until: Option<u64>| {
                 rules.terms.retain(|(name, _)| *name != role);
                 if let Some(until) = until {
                     rules.terms.push((role.clone(), Term { length: TermLength::Until(until), lapses: false }));
@@ -1619,7 +1631,7 @@ pub(crate) fn changes(before: &Rules, now: &Rules) -> Vec<RuleChange> {
 }
 
 /// A role that can do more than anyone who removes people.
-const OUT_OF_REACH: &str = "Then nobody could remove someone who holds this role: people remove only those who can do no more than they can. Give those who remove people the same, or leave it out here.";
+const OUT_OF_REACH: &str = "Then nobody could remove someone who holds one of the roles: people remove only those who can do no more than they can. Those who remove people need everything the other roles have.";
 
 /// The next version of a team's agreement with these rules changed: the
 /// document, and what changes in sentences. `current` is the agreement
@@ -2349,14 +2361,14 @@ mod tests {
         assert_eq!(now(&signs).needed(May::Sign), Some(Needed::Count(1)));
 
         // Called something else: one role, before and after; everything that names it follows; said once.
-        let (called, changed) = next(&signs, &[edit("role.night_watch", json!({ "name": "Officer", "until": null }))]).unwrap();
-        let role = changed.iter().find(|change| change.id == "role.officer").expect("the role under its new name");
+        let (called, changed) = next(&signs, &[edit("role.night_watch", json!({ "name": "Steward", "until": null }))]).unwrap();
+        let role = changed.iter().find(|change| change.id == "role.steward").expect("the role under its new name");
         assert!(role.before.as_deref().unwrap().contains("night_watch") && role.now.as_deref().unwrap().ends_with("The version before called this role night_watch."));
         assert!(!changed.iter().any(|change| change.id == "role.night_watch"));
-        assert!(line(&now(&called), "needed.sign").contains("officer"));
+        assert!(line(&now(&called), "needed.sign").contains("steward"));
         let (after, changed) = next(&called, &[edit("keeping.when_ended", json!("no_rights"))]).unwrap();
         assert_eq!(changed.iter().map(|change| change.id.as_str()).collect::<Vec<_>>(), ["keeping.when_ended"]);
-        assert!(now(&after).was.is_empty() && !line(&now(&after), "role.officer").contains("before"));
+        assert!(now(&after).was.is_empty() && !line(&now(&after), "role.steward").contains("before"));
 
         // A role that names who started the team: it is renamed in that list too, and nothing else of the list may differ.
         let (boss, _) = next(&current, &[edit("role.director", json!({ "name": "Trustee" }))]).unwrap();
@@ -2371,9 +2383,9 @@ mod tests {
         assert!(next(&current, &[edit("role.director", json!({ "name": "shareholder" }))]).unwrap_err().contains("already"));
 
         // Taken away: one no rule names; not one that names who started the team.
-        let (gone, changed) = next(&after, &[edit("role.officer", json!("take_away"))]).unwrap();
-        assert!(now(&gone).roles.iter().all(|(role, _)| role != "officer"));
-        assert!(changed.iter().any(|change| change.id == "role.officer" && change.now.is_none()));
+        let (gone, changed) = next(&after, &[edit("role.steward", json!("take_away"))]).unwrap();
+        assert!(now(&gone).roles.iter().all(|(role, _)| role != "steward"));
+        assert!(changed.iter().any(|change| change.id == "role.steward" && change.now.is_none()));
         assert!(next(&current, &[edit("role.shareholder", json!("take_away"))]).unwrap_err().contains("started the team"));
         assert_eq!(founders_roles(&current), ["director", "shareholder"]);
         let mut named = teams::rules(&current).unwrap().0;
@@ -2383,8 +2395,10 @@ mod tests {
         assert!(next(&current, &[edit("may.director", json!(["read"]))]).unwrap_err().contains("able to change this agreement"));
         assert!(next(&current, &[edit("may.director", json!(["read", "change_agreement"]))]).unwrap_err().contains("mark them away"));
         assert_eq!(next(&current, &[edit("roles.add", json!({ "name": "Clerk", "may": ["delete"] }))]).unwrap_err(), OUT_OF_REACH);
+        // Nor does taking a power from those who remove people put someone else out of their reach.
+        assert_eq!(next(&current, &[edit("may.director", json!(["read", "contribute", "add_member", "remove_member", "give_role", "change_agreement", "end_team"]))]).unwrap_err(), OUT_OF_REACH);
         // A power nobody holds any more has no count, and one somebody holds again takes one of them.
-        let (unsigned, _) = next(&current, &[edit("may.director", json!(["read", "contribute", "add_member", "remove_member", "give_role", "change_agreement", "end_team"]))]).unwrap();
+        let (unsigned, _) = next(&current, &[edit("role.officer", json!("take_away")), edit("may.director", json!(["read", "contribute", "add_member", "remove_member", "give_role", "change_agreement", "end_team"]))]).unwrap();
         assert_eq!(now(&unsigned).needed(May::Sign), None);
         let (signed, _) = next(&unsigned, &[edit("may.director", answers(&teams::rules(&current).unwrap().0)["may.director"].clone())]).unwrap();
         assert_eq!(now(&signed).needed(May::Sign), Some(Needed::Count(1)));

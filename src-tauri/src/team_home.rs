@@ -2715,7 +2715,7 @@ pub(crate) async fn clear_change(state: &Arc<AppState>, team: &str, proposal: &s
 /// Notes that this person has looked at who can be a member. Theirs alone:
 /// nothing in the team changes, and each person who removes people has
 /// their own reminder.
-pub(crate) async fn looked(state: &Arc<AppState>, team: &str) -> Result<(), String> {
+pub(crate) async fn members_looked(state: &Arc<AppState>, team: &str) -> Result<(), String> {
     let (_, mut held, _, _, _) = open_team(state, team).await?;
     held.looked_at = Some(crate::agreements::now_ms());
     keep_held(state, &held).await
@@ -5942,7 +5942,7 @@ pub(crate) async fn team_member_change(team: String, what: String, member: Optio
 /// This person has looked at who can be a member: the reminder goes until it is time again.
 #[tauri::command]
 pub(crate) async fn team_members_looked(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
-    looked(state.inner(), &team).await
+    members_looked(state.inner(), &team).await
 }
 
 /// Asks that the team's agreement be looked at again: one person's ask, placed at once.
