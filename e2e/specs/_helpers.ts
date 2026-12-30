@@ -1,6 +1,6 @@
 // Shared helpers for the UI specs.
 import { resolve } from "node:path";
-import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { remote } from "webdriverio";
 import { SHOTS } from "../wdio.conf";
@@ -127,6 +127,8 @@ export const waitAwake = (cond: () => Promise<boolean>, opts: Parameters<typeof 
   browser.waitUntil(async () => { await nudge(); return cond(); }, opts);
 export const PORT_A = 27777;
 export const PORT_B = 27778;
+/** A third person's, for a team that needs three (startThirdDevice). */
+export const PORT_C = 27779;
 const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 export async function vault(port: number, path: string, body?: unknown, more: Record<string, string> = {}) {
@@ -158,21 +160,23 @@ export async function signOn(port: number, fileHash: string, dialog = false) {
   return last;
 }
 
-let second: ChildProcess | null = null;
 /** Start a second copy of the test build on its own data folder: device B. */
-export async function startSecondDevice(dataDir: string) {
-  second = spawn(resolve(import.meta.dirname ?? ".", "..", "launch-app.sh"), [], {
-    env: { ...process.env, VAULT_E2E_DATA_DIR: dataDir, TAURI_WEBDRIVER_PORT: "4470" },
+export const startSecondDevice = (dataDir: string) => startCopy(dataDir, PORT_B, "4470");
+/** And a third, once the second has answered: the ports are taken in order. */
+export const startThirdDevice = (dataDir: string) => startCopy(dataDir, PORT_C, "4480");
+async function startCopy(dataDir: string, port: number, webdriver: string) {
+  spawn(resolve(import.meta.dirname ?? ".", "..", "launch-app.sh"), [], {
+    env: { ...process.env, VAULT_E2E_DATA_DIR: dataDir, TAURI_WEBDRIVER_PORT: webdriver },
     stdio: "ignore",
     detached: true,
   });
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
-    const st = await vault(PORT_B, "/status").catch(() => null);
+    const st = await vault(port, "/status").catch(() => null);
     if (st?.status === 200) return;
     await new Promise((r) => setTimeout(r, 2000));
   }
-  throw new Error("the second device never answered on its port");
+  throw new Error(`the copy for port ${port} never answered on it`);
 }
 /** The e2e build of device B serves WebDriver on this port (startSecondDevice sets it). */
 export const WEBDRIVER_PORT_B = 4470;
@@ -201,9 +205,11 @@ export function activateSecondWindow() {
   } catch { /* not mapped yet */ }
 }
 /** Stop device B: every copy of the test build that listens on B's port. */
-export function stopSecondDevice() {
+export const stopSecondDevice = () => stopCopy(PORT_B);
+export const stopThirdDevice = () => stopCopy(PORT_C);
+function stopCopy(port: number) {
   try {
-    const out = execFileSync("ss", ["-ltnpH", "sport", "=", `:${PORT_B}`], { encoding: "utf8" });
+    const out = execFileSync("ss", ["-ltnpH", "sport", "=", `:${port}`], { encoding: "utf8" });
     for (const m of out.matchAll(/pid=(\d+)/g)) {
       const pid = Number(m[1]);
       try { process.kill(pid, "SIGTERM"); } catch { /* gone */ }
@@ -211,7 +217,6 @@ export function stopSecondDevice() {
       try { process.kill(pid, 0); process.kill(pid, "SIGKILL"); } catch { /* it left */ }
     }
   } catch { /* nothing listening */ }
-  second = null;
 }
 
 /** The wizard's create path, from its first screen to "Your Vault is ready". */

@@ -1,23 +1,26 @@
 // A team with two people in it, for the specs that need one: the window's
 // Vault is the first person, and a second copy of the test build on its
 // own data folder is the second, driven through its port, not its window.
+// A third person is a third copy, started the same way (thirdPerson).
 import { resolve } from "node:path";
-import { API, byId, chip, click, createIdentityInWizard, fill, nudge, PASSWORD, PORT_A, PORT_B, startSecondDevice, vault } from "./_helpers";
+import { API, byId, chip, click, createIdentityInWizard, fill, nudge, PASSWORD, PORT_A, PORT_B, PORT_C, startSecondDevice, startThirdDevice, vault } from "./_helpers";
 
-/** The team the page and both Vaults are asked about, and the second person's identity. */
-export const two = { team: "", other: "" };
+/** The team the page and the Vaults are asked about, and the other people's identities. */
+export const two = { team: "", other: "", third: "" };
+/** The Vaults that send and fetch while a test waits. */
+const ports = [PORT_A, PORT_B];
 
 export const ag = async (port: number, body: Record<string, unknown>) => {
   const r = await vault(port, "/dev/agreement", body);
   return { ok: r.status === 200, data: r.data?.data, why: String(r.data?.description ?? "") };
 };
 export const teamOn = async (port: number) => ((await ag(port, { do: "teams" })).data ?? []).find((t: any) => t.team === two.team);
-/** Both Vaults send and fetch, until this holds. */
+/** The Vaults send and fetch, until this holds. */
 export const until = async (what: string, test: () => Promise<unknown>, secs = 600) => {
   const from = Date.now();
   while (Date.now() - from < secs * 1000) {
     await nudge();
-    await Promise.all([ag(PORT_A, { do: "round" }), ag(PORT_B, { do: "round" })]);
+    await Promise.all(ports.map((port) => ag(port, { do: "round" })));
     if (await test()) {
       console.log(`[timed] ${what}: ${Math.round((Date.now() - from) / 1000)}s`);
       return;
@@ -28,6 +31,12 @@ export const until = async (what: string, test: () => Promise<unknown>, secs = 6
 };
 export const text = async (id: string) => String((await (await byId(id)).getProperty("textContent")) ?? "");
 export const there = async (id: string) => (await byId(id)).isExisting();
+/** Every row of someone else on the People part. */
+export const others = async () => {
+  const rows = [];
+  for (const one of await $$('[data-testid="team-member"]')) if (!String(await one.getProperty("textContent")).startsWith("You")) rows.push(one);
+  return rows;
+};
 /** The row of the other person, or of this one, on the People part. */
 export const row = async (mine: boolean) => {
   for (const one of await $$('[data-testid="team-member"]')) {
@@ -50,9 +59,20 @@ export async function twoPeople(name: string) {
   await click("wizard-finish");
   await chip(300_000);
   await startSecondDevice(resolve(import.meta.dirname ?? ".", "..", "profile", "two-b"));
-  const made = await vault(PORT_B, "/dev/setup-identity", { api_url: API, password: PASSWORD, email: `ui-two-b-${Date.now()}@example.com`, display_name: `UI ${name} B` });
-  if (made.status !== 200) throw new Error(`the second person was not made: ${made.status} ${JSON.stringify(made.data)}`);
-  two.other = String(made.data.did);
+  two.other = await person(PORT_B, "b", `UI ${name} B`);
+}
+
+/** Makes a third person, once both are there. */
+export async function thirdPerson(name: string) {
+  await startThirdDevice(resolve(import.meta.dirname ?? ".", "..", "profile", "two-c"));
+  two.third = await person(PORT_C, "c", `UI ${name} C`);
+  ports.push(PORT_C);
+}
+
+async function person(port: number, letter: string, display_name: string) {
+  const made = await vault(port, "/dev/setup-identity", { api_url: API, password: PASSWORD, email: `ui-two-${letter}-${Date.now()}@example.com`, display_name });
+  if (made.status !== 200) throw new Error(`person ${letter} was not made: ${made.status} ${JSON.stringify(made.data)}`);
+  return String(made.data.did);
 }
 
 /** Starts a club in the window from its name alone, and leaves its page open. */
