@@ -1393,8 +1393,9 @@ export default component$(() => {
               <>
                 <SectionLabel class="mx-3.5">How this team works</SectionLabel>
                 <TeamRules
-                  key={`${teamId}-${team.number}`}
+                  key={teamId}
                   team={teamId}
+                  number={team.number}
                   people={team.people
                     .filter((p) => !p.ai && !p.keeper && !p.by_link && p.did !== me)
                     .map((p) => ({

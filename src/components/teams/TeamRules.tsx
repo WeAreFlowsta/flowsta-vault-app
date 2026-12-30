@@ -132,8 +132,10 @@ export const TeamRules = component$<{
   people: { did: string; name: string }[];
   /** The reader, who can be named to settle a tie as anyone in the team can. */
   me: { did: string; name: string };
+  /** How many changes the team's history holds: the rules are read again with each. */
+  number: number;
   onDone$: QRL<(inForce: boolean) => void>;
-}>(({ team, people, me, onDone$ }) => {
+}>(({ team, people, me, number, onDone$ }) => {
   const rules = useSignal<Rules | null>(null);
   const open = useSignal<string | null>(null);
   const answer = useSignal<Answer | null>(null);
@@ -156,15 +158,26 @@ export const TeamRules = component$<{
   const more = useSignal(false);
   const busy = useSignal(false);
   const asked = useSignal(0);
+  // The agreement changed under a rule that was being changed.
+  const moved = useSignal(false);
 
   // eslint-disable-next-line qwik/no-use-visible-task
-  useVisibleTask$(async () => {
+  useVisibleTask$(async ({ track }) => {
+    track(() => number);
     // A development build can show an example team: /style/team/
     if (import.meta.env.DEV && location.pathname.startsWith("/style/")) {
       rules.value = (await import("~/lib/team-sample")).SAMPLE_RULES as unknown as Rules;
       return;
     }
-    rules.value = await invoke<Rules>("team_rules", { team }).catch(() => null);
+    const read = await invoke<Rules>("team_rules", { team }).catch(() => null);
+    // What someone else did in the team leaves a rule being changed open. A
+    // new version of the agreement closes it, and says so.
+    if (open.value && !busy.value && read && read.version !== rules.value?.version) {
+      asked.value++;
+      open.value = null;
+      moved.value = true;
+    }
+    rules.value = read;
   });
 
   const look = $(async (next: Answer | null) => {
@@ -189,6 +202,7 @@ export const TeamRules = component$<{
   const start = $((id: string) => {
     const stands = rules.value?.answers[id];
     open.value = id;
+    moved.value = false;
     asked.value++;
     until.value = "";
     steps.value = ruleSteps(stands);
@@ -1025,6 +1039,11 @@ export const TeamRules = component$<{
 
   return (
     <div class="flex flex-col" data-testid="team-rules">
+      {moved.value && (
+        <Alert tone="info" title="The agreement changed" data-testid="team-rules-moved" class="mx-3.5 mb-2">
+          It changed while you were changing a rule, so nothing was signed. This is how it stands now.
+        </Alert>
+      )}
       <div class="v-rows flex flex-col">{first.map(row)}</div>
       {rest.length > 0 && (
         <>
