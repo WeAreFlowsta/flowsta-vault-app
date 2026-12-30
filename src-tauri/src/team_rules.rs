@@ -38,6 +38,10 @@ pub(crate) fn facts(rules: &Rules) -> Vec<Fact> {
     let mut all = Vec::new();
     let (run, everyone) = holders(rules, May::ChangeAgreement);
     all.push(Fact { id: "run".into(), label: "Who runs it", short: if run.is_empty() { "Nobody".into() } else if everyone { "Everyone in the team".into() } else { format!("Whoever holds the role {}", list(&run)) } });
+    if let Some(who) = &rules.who_can_be {
+        let again = who.again_every_months.map(|months| format!(" (looked at again every {})", months_words(months))).unwrap_or_default();
+        all.push(Fact { id: "who_can_be".into(), label: "Who can be a member", short: format!("{}{again}", who.says) });
+    }
     for (id, label, may) in [("needed.add_member", "Inviting someone", May::AddMember), ("needed.remove_member", "Removing someone", May::RemoveMember), ("needed.change_agreement", "Changing this agreement", May::ChangeAgreement)] {
         let (held, everyone) = holders(rules, may);
         if let Some(path) = rules.path(may.as_str()) {
@@ -90,9 +94,35 @@ pub(crate) fn facts(rules: &Rules) -> Vec<Fact> {
 fn list(words: &[String]) -> String {
     match words {
         [] => String::new(),
-        [one] => one.clone(),
-        [most @ .., last] => format!("{} or {last}", most.join(", ")),
+        [one] => role_says(one),
+        [most @ .., last] => format!("{} or {}", most.iter().map(|word| role_says(word)).collect::<Vec<_>>().join(", "), role_says(last)),
     }
+}
+
+/// A role's name as a sentence says it: "night watch" for `night_watch`.
+/// A name never holds a space, so no two roles read the same.
+pub(crate) fn role_says(role: &str) -> String {
+    role.replace('_', " ")
+}
+
+/// The agreement with its roles named as [`role_says`] does in the words of
+/// its blocks. An earlier build wrote a name there as the rules spell it,
+/// and an agreement written that way still reads. `None` where no role's
+/// name is spelled differently.
+pub(crate) fn roles_said(document: &Value) -> Option<Value> {
+    let mut names: Vec<String> = document["blocks"].as_array()?.iter().find(|block| block["block"] == "roles")?["custom"]["roles"].as_object()?.keys().filter(|name| name.contains('_')).cloned().collect();
+    if names.is_empty() {
+        return None;
+    }
+    // The longest first: one name can be part of another.
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let mut said = document.clone();
+    for block in said["blocks"].as_array_mut()? {
+        if let Some(text) = block["text"].as_str() {
+            block["text"] = names.iter().fold(text.to_string(), |text, name| text.replace(name.as_str(), &role_says(name))).into();
+        }
+    }
+    Some(said)
 }
 
 /// The roles that hold a power, and whether that is every role.
@@ -269,6 +299,11 @@ fn days_to(date: &str) -> Option<u64> {
     (day_of(days) == (year, month, day)).then_some(days)
 }
 
+/// The start of the day a moment written in an agreement is on.
+pub(crate) fn day_start(written: &str) -> Option<u64> {
+    written.get(..10).and_then(days_to)?.checked_mul(teams::DAY_MS)
+}
+
 /// The last whole day before a moment, as "2027-06-30", by the clock
 /// every Vault shares (UTC): the day a role held until that moment is
 /// last held on.
@@ -289,7 +324,7 @@ fn term_words(term: &Term) -> String {
     let held = match term.length {
         TermLength::Until(until) => {
             let (year, month, day) = day_of(until.saturating_sub(1) / teams::DAY_MS);
-            let on = format!("{day} {} {year}", MONTHS[(month - 1) as usize]);
+            let on = format!("{} {day}, {year}", MONTHS[(month - 1) as usize]);
             let into = until % teams::DAY_MS;
             match (into, into % 60_000) {
                 (0, _) => format!("It is held until the end of {on}, UTC."),
@@ -311,7 +346,7 @@ fn term_words(term: &Term) -> String {
 /// A moment as a sentence says it: the end of a day, or a time on one.
 fn moment_words(at: u64) -> String {
     let (year, month, day) = day_of(at.saturating_sub(1) / teams::DAY_MS);
-    let on = format!("{day} {} {year}", MONTHS[(month - 1) as usize]);
+    let on = format!("{} {day}, {year}", MONTHS[(month - 1) as usize]);
     match at % teams::DAY_MS {
         0 => format!("the end of {on}, UTC"),
         into => format!("{on} at {:02}:{:02} UTC", into / 3_600_000, into / 60_000 % 60),
@@ -344,7 +379,7 @@ fn end_sides(rules: &Rules, rule: &str) -> Option<(String, String)> {
 fn look_words(look: &Look) -> String {
     let from = match &look.from {
         None => "the people in the team".to_string(),
-        Some(role) => format!("those who hold the role {role}"),
+        Some(role) => format!("those who hold the role {}", role_says(role)),
     };
     let many = match look.needed {
         Asking::OneIn(parts) => format!("one in {parts} of {from} ask"),
@@ -379,19 +414,164 @@ fn set_holders(rules: &mut Rules, role: &str, choice: &serde_json::Map<String, V
     Ok(())
 }
 
+/// The powers of a role that a page lets a team tick, each with what it
+/// lets someone do, in the order a sentence says them.
+const POWERS: [(May, &str); 13] = [(May::Read, "read what the team shares"), (May::Contribute, "add to it"), (May::AddMember, "invite people"), (May::RemoveMember, "remove people"), (May::GiveRole, "give and take away roles"), (May::ChangeAgreement, "change this agreement"), (May::EndTeam, "end the team"), (May::Sign, "sign for the team"), (May::Pool, "pool what they learn"), (May::Train, "train on what the team shares"), (May::SetKeeping, "set how long things are kept"), (May::Delete, "delete what the team holds"), (May::Delegate, "let someone act for the team")];
+
+/// Sets what a role lets its holders do, and has the counts follow: a
+/// kind of change that nobody could make any more has no count, and one
+/// that somebody can make now takes any one of them until the team says
+/// otherwise.
+fn set_may(rules: &mut Rules, role: &str, chosen: &Value) -> Result<(), String> {
+    let mut may: Vec<May> = Vec::new();
+    for power in chosen.as_array().ok_or("Say what the role lets someone do.")? {
+        let power = power.as_str().and_then(May::parse).ok_or("Say what the role lets someone do.")?;
+        if !may.contains(&power) {
+            may.push(power);
+        }
+    }
+    may.sort_by_key(|power| May::ALL.iter().position(|one| one == power));
+    // The same powers again, in whatever order they are written, are no change.
+    let same = rules.roles.iter().any(|(name, held)| name == role && held.len() == may.len() && held.iter().all(|power| may.contains(power)));
+    if same {
+        return Ok(());
+    }
+    let before = rules.clone();
+    if rules.join_open.as_deref() == Some(role) && may.iter().any(|power| teams::COUNTED.contains(power)) {
+        return Err("Anyone with the link joins with this role, so it can only be one that reads and adds. Change how people join first.".into());
+    }
+    match rules.roles.iter_mut().find(|(name, _)| name == role) {
+        Some((_, held)) => *held = may,
+        None => {
+            rules.roles.push((role.to_string(), may));
+            rules.roles.sort_by(|one, other| one.0.cmp(&other.0));
+        }
+    }
+    let held = |rules: &Rules, power: May| rules.roles.iter().any(|(_, may)| may.contains(&power));
+    if !held(rules, May::ChangeAgreement) {
+        return Err("Someone has to be able to change this agreement. Leave that with at least one role.".into());
+    }
+    if !held(rules, May::RemoveMember) && matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { .. }) {
+        return Err("If someone can no longer take part, it is those who can remove people who mark them away. Leave removing people with at least one role.".into());
+    }
+    if rules.roles.iter().any(|(name, _)| out_of_reach(rules, name) && !out_of_reach(&before, name)) {
+        return Err(OUT_OF_REACH.into());
+    }
+    for power in teams::COUNTED {
+        let kind = power.as_str();
+        match (held(rules, power), rules.needed(power).is_some() || rules.path(kind).is_some()) {
+            (false, true) => {
+                rules.set_needed(kind, None);
+                set_end(rules, &format!("needed.{kind}"), None);
+            }
+            (true, false) => rules.set_needed(kind, Some(Needed::Count(1))),
+            _ => {}
+        }
+    }
+    lets_in(rules, role)
+}
+
+/// Whether nobody could remove someone who holds this role: some role
+/// removes people, and none of those holds everything this one does.
+/// Counted by steps, it is the roles of the steps together that have to.
+fn out_of_reach(rules: &Rules, role: &str) -> bool {
+    if let Some(path) = rules.path(May::RemoveMember.as_str()) {
+        return !rules.covered(&[role], &path.counted_roles());
+    }
+    let mut removers = rules.roles.iter().filter(|(_, may)| may.contains(&May::RemoveMember)).peekable();
+    removers.peek().is_some() && !removers.any(|(remover, _)| rules.within(role, remover))
+}
+
+/// Whoever may invite people lets in those who ask by the link, where
+/// people can: a role that may now does, one that no longer may does not.
+fn lets_in(rules: &mut Rules, role: &str) -> Result<(), String> {
+    let may = rules.may(role).contains(&May::AddMember);
+    let Some(let_in) = rules.join.as_mut() else { return Ok(()) };
+    if may {
+        if !let_in.iter().any(|name| name == role) && let_in.len() < 8 {
+            let_in.push(role.to_string());
+            let_in.sort();
+        }
+        return Ok(());
+    }
+    let_in.retain(|name| name != role);
+    if let_in.is_empty() {
+        return Err("Nobody else could let in someone who asks to join with the link. Change how people join first.".into());
+    }
+    Ok(())
+}
+
+/// Takes a role out of the rules. One that another rule names stays,
+/// until that rule is changed.
+fn take_away(rules: &mut Rules, role: &str) -> Result<(), String> {
+    let named = |who: &WhoMayPause| matches!(who, WhoMayPause::Named { roles, .. } if roles.iter().any(|name| name == role));
+    let by = if rules.all_paths().iter().any(|(_, path)| path.steps.iter().any(|step| match &step.of {
+        StepOf::Role(name) => name == role,
+        StepOf::Confirmed(who) => named(who),
+    })) {
+        Some("how a change is counted")
+    } else if rules.join_open.as_deref() == Some(role) {
+        Some("how people join")
+    } else if rules.leave_notice.as_ref().is_some_and(|notice| notice.roles.iter().any(|name| name == role)) {
+        Some("notice before leaving")
+    } else if named(&rules.pause.ais) || rules.pause.tools.as_ref().is_some_and(named) {
+        Some("who can pause an AI or an app")
+    } else if rules.life.iter().any(|(_, life)| life.another_look.as_ref().and_then(|look| look.from.as_deref()) == Some(role)) {
+        Some("who asks for another look")
+    } else {
+        None
+    };
+    if let Some(by) = by {
+        return Err(format!("The rule for {by} names this role. Change that first."));
+    }
+    // Without its powers first, so that what follows from them follows.
+    set_may(rules, role, &json!([]))?;
+    rules.roles.retain(|(name, _)| name != role);
+    rules.terms.retain(|(name, _)| name != role);
+    rules.holders.retain(|(name, _)| name != role);
+    rules.app_powers.retain(|(name, _)| name != role);
+    Ok(())
+}
+
+const ROLE_NAME: &str = "A role's name is letters a to z, numbers and spaces, 40 characters at most, and starts with a letter.";
+
+/// A name for a role as a person types it, as an agreement holds one.
+fn role_name(typed: &Value) -> Result<String, String> {
+    let name = typed.as_str().ok_or(ROLE_NAME)?.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join("_");
+    let plain = name.len() <= 40 && name.bytes().next().is_some_and(|first| first.is_ascii_lowercase()) && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') && name != "every_person";
+    if plain { Ok(name) } else { Err(ROLE_NAME.into()) }
+}
+
+fn months_words(months: u32) -> String {
+    match (months / 12, months % 12) {
+        (0, 1) => "month".into(),
+        (1, 0) => "year".into(),
+        (years, 0) => format!("{years} years"),
+        _ => format!("{months} months"),
+    }
+}
+
+/// Who can be a member, as a sentence: the team's own words in quotation
+/// marks, which they cannot hold themselves.
+fn who_words(who: &teams::WhoCanBe) -> String {
+    let again = who.again_every_months.map(|months| format!(" The team looks at who meets this again every {}.", months_words(months))).unwrap_or_default();
+    format!("Who can be a member: \u{201c}{}\u{201d}.{again}", who.says)
+}
+
 fn role_words(rules: &Rules, role: &str) -> String {
+    let name = role_says(role);
     let may = rules.may(role);
     let mut can: Vec<&str> = Vec::new();
-    for (power, words) in [(May::Read, "read what the team shares"), (May::Contribute, "add to it"), (May::AddMember, "invite people"), (May::RemoveMember, "remove people"), (May::GiveRole, "give and take away roles"), (May::ChangeAgreement, "change this agreement"), (May::EndTeam, "end the team"), (May::Sign, "sign for the team"), (May::Pool, "pool what they learn"), (May::Train, "train on what the team shares"), (May::SetKeeping, "set how long things are kept"), (May::Delete, "delete what the team holds"), (May::Delegate, "let someone act for the team")] {
+    for (power, words) in POWERS {
         if may.contains(&power) {
             can.push(words);
         }
     }
     let apps = rules.app_may(role).len();
     let mut says = match can.as_slice() {
-        [] => format!("Whoever holds the role {role} is in the team and holds nothing else."),
-        [one] => format!("Whoever holds the role {role} can {one}."),
-        [most @ .., last] => format!("Whoever holds the role {role} can {} and {last}.", most.join(", ")),
+        [] => format!("Whoever holds the role {name} is in the team and holds nothing else."),
+        [one] => format!("Whoever holds the role {name} can {one}."),
+        [most @ .., last] => format!("Whoever holds the role {name} can {} and {last}.", most.join(", ")),
     };
     if apps > 0 {
         says.push_str(&format!(" They hold {apps} {} in the team's apps.", if apps == 1 { "power" } else { "powers" }));
@@ -425,6 +605,36 @@ pub(crate) fn sentences(rules: &Rules) -> Vec<Sentence> {
 /// counted where the agreement states no count of its own for it.
 pub(crate) fn shown(rules: &Rules) -> Vec<Sentence> {
     written(rules, true, true)
+}
+
+/// What a length is: as stated, or what holds where nothing is.
+fn length_of(rules: &Rules, length: &teams::Length) -> u32 {
+    rules.lengths.stated(length.name).unwrap_or(length.unstated)
+}
+
+/// A number of minutes in words: whole hours as hours.
+pub(crate) fn minutes_words(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (_, _) if minutes == 1 => "1 minute".into(),
+        (1, 0) => "1 hour".into(),
+        (hours, 0) if hours > 0 => format!("{hours} hours"),
+        _ => format!("{minutes} minutes"),
+    }
+}
+
+/// The sentence of a length, by its name in the agreement. `None` for a
+/// length this Vault has no sentence for.
+fn length_words(name: &str, length: u32) -> Option<String> {
+    let days = if length == 1 { "1 day".to_string() } else { format!("{length} days") };
+    Some(match name {
+        "join_link_days" => format!("A link to join the team works for {days}."),
+        "join_ask_days" => format!("Someone's ask to join waits for an answer for {days}."),
+        "ai_days" => format!("An AI's time in the team is renewed for {days} at a time."),
+        "remind_days" => format!("When a rule or a role is held until a day, those who can change this agreement are reminded {days} before it."),
+        "secret_yes_minutes" if length == 0 => "A person says yes each time an app runs a command with one of the team's secrets.".into(),
+        "secret_yes_minutes" => format!("A person can let an app run the same command again with one of the team's secrets, without being asked, for {}.", minutes_words(length)),
+        _ => return None,
+    })
 }
 
 const RENAME: (&str, &str) = ("change the team's name or what it calls itself", "Changing the team's name or what it calls itself");
@@ -465,13 +675,28 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
         say("is", Some(format!("The team calls itself \"{is}\".")));
     }
     for (role, _) in &rules.roles {
-        say(&format!("role.{role}"), Some(role_words(rules, role)));
+        let mut says = role_words(rules, role);
+        // What it was called is said of one version, to whoever reads what
+        // changed: the agreement's own words are the same without it, so
+        // the version after this one changes no word by leaving it out.
+        if let Some((_, before)) = rules.was.iter().find(|(now, _)| now == role && page) {
+            says.push_str(&format!(" The version before called this role {}.", role_says(before)));
+        }
+        say(&format!("role.{role}"), Some(says));
     }
+    say(
+        "who_can_be",
+        match &rules.who_can_be {
+            Some(who) => Some(who_words(who)),
+            // A row to change it from.
+            None => page.then(|| "This agreement does not say who can be a member.".into()),
+        },
+    );
     say("needed.add_member", counted_as(rules, "add_member", May::AddMember, rules.needed(May::AddMember), "invite someone", "Inviting someone"));
     say(
         "join",
         match (&rules.join, &rules.join_open) {
-            (Some(_), Some(role)) => Some(format!("Anyone who has the team's link joins by themselves, with the role {role}. They take no part in the team's decisions until the team gives them a role. Anyone who can add or remove people can end the link.")),
+            (Some(_), Some(role)) => Some(format!("Anyone who has the team's link joins by themselves, with the role {}. They take no part in the team's decisions until the team gives them a role. Anyone who can add or remove people can end the link.", role_says(role))),
             (Some(let_in), None) => Some(format!("Anyone who has the team's link can ask to join. Whoever holds the role {} lets them in.", list(let_in))),
             // A row to change it from.
             (None, _) if page => Some("People join by being invited. The team has no link to join with.".into()),
@@ -541,7 +766,7 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
         Some(match &rules.leave_notice {
             None => "Anyone leaves the team whenever they choose.".to_string(),
             Some(notice) => {
-                let who = if notice.roles.is_empty() { "A person".to_string() } else { format!("A person who holds {}", notice.roles.iter().map(|role| format!("the role {role}")).collect::<Vec<_>>().join(" or ")) };
+                let who = if notice.roles.is_empty() { "A person".to_string() } else { format!("A person who holds {}", notice.roles.iter().map(|role| format!("the role {}", role_says(role))).collect::<Vec<_>>().join(" or ")) };
                 format!("{who} says they will leave {} before they do{}. They leave at once when the people who could remove them sign it, and nobody else is asked for notice.{}", days(notice.days), if notice.roles.is_empty() { "" } else { ", and the same before giving that role up" }, if notice.roles.is_empty() { "" } else { " Nobody is given such a role without signing for it themselves." })
             }
         }),
@@ -564,6 +789,15 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
             Some(tie) => format!("Where adding or removing a person, giving a role or signing for the team needs more than half, and exactly half have signed it {} after it was shown to the team, the person this agreement names settles it with their signature. They do not settle a change to this agreement, ending the team, or anything about themselves.", days(tie.after_days)),
         }),
     );
+    // How long things last: in the agreement's words where it states one,
+    // on a page always, with what holds where nothing is stated.
+    for length in &teams::LENGTHS {
+        // How long a link and an ask last is said where the team has a link.
+        let has = !length.name.starts_with("join_") || rules.join.is_some();
+        if rules.lengths.stated(length.name).is_some() || (page && has) {
+            say(&format!("lengths.{}", length.name), length_words(length.name, length_of(rules, length)));
+        }
+    }
     say("pause.ais", Some(who_pauses(rules, &rules.pause.ais, "an AI that is in the team")));
     if let Some(tools) = &rules.pause.tools {
         say("pause.tools", Some(who_pauses(rules, tools, "what an app does in the team")));
@@ -722,6 +956,7 @@ fn shown_in_full(rules: &Rules) -> bool {
     let held = |may: May| rules.roles.iter().any(|(_, can)| can.contains(&may));
     let counted = |kind: &str| if kind == "tighten" || kind == "name" { held(May::ChangeAgreement) } else { teams::COUNTED.iter().any(|may| may.as_str() == kind && held(*may)) };
     rules.later.is_empty()
+        && teams::LENGTHS.iter().all(|length| rules.lengths.stated(length.name).is_none() || length_words(length.name, 1).is_some())
         && rules.life.iter().all(|(rule, life)| life.ends.as_ref().is_none_or(|end| plain_end(end) && end_sides(rules, rule).is_some()))
         && rules.terms.iter().all(|(_, term)| plain_term(term))
         && rules.all_needed().iter().all(|(kind, _)| counted(kind))
@@ -731,6 +966,8 @@ fn shown_in_full(rules: &Rules) -> bool {
             StepOf::Confirmed(who) => no_people(who),
         }))
         && rules.roles.iter().all(|(role, _)| plain_name(role))
+        && rules.was.iter().all(|(_, before)| plain_name(before))
+        && rules.who_can_be.as_ref().is_none_or(|who| plain_title(&who.says))
         && rules.app_powers.iter().all(|(_, powers)| powers.is_empty())
         && rules.open_to_ais.is_empty()
         && rules.says.is_empty()
@@ -759,6 +996,10 @@ pub(crate) fn only_known_members(document: &Value) -> bool {
 /// writes from the rules it reads as. `None` for any other, whose words
 /// cannot be taken to state all it holds.
 pub(crate) fn says_what_it_states(document: &Value) -> Option<Rules> {
+    words_are_rules(document).or_else(|| words_are_rules(&roles_said(document)?))
+}
+
+fn words_are_rules(document: &Value) -> Option<Rules> {
     if !only_known_members(document) {
         return None;
     }
@@ -797,15 +1038,32 @@ pub(crate) fn keeps_the_rest(current: &Value, proposed: &Value) -> bool {
 /// Whether a team's name, set in quotation marks, can never read as the
 /// end of its sentence and the start of another.
 pub(crate) fn plain_title(title: &str) -> bool {
-    !title.chars().any(|c| c.is_control() || ['"', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}'].contains(&c))
+    !title.chars().any(|c| c.is_control() || ['"', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
 }
 
 /// Whether a new version leaves alone the people the team was started
-/// by, which no sentence covers. Its name is covered by one where the
-/// change is shown from the rules themselves.
+/// by, which no sentence covers: the same people under the same roles,
+/// each called as the new version says it calls it. Its name is covered
+/// by one where the change is shown from the rules themselves.
 pub(crate) fn keeps_the_people(current: &Value, proposed: &Value) -> bool {
     let parties = |document: &Value| document["blocks"].as_array().and_then(|blocks| blocks.iter().find(|block| block["block"] == "parties")).cloned();
-    parties(current).is_some() && parties(current) == parties(proposed)
+    let was = teams::rules(proposed).map(|(rules, _)| rules.was).unwrap_or_default();
+    parties(current).map(|parties| called_as(parties, &was)).is_some_and(|expected| Some(expected) == parties(proposed))
+}
+
+/// The parties block with its roles called as a new version calls them
+/// (`was`: each new name with the one before).
+fn called_as(mut parties: Value, was: &[(String, String)]) -> Value {
+    if let Some(roles) = parties["roles"].as_object_mut() {
+        *roles = std::mem::take(roles).into_iter().map(|(role, who)| (was.iter().find(|(_, before)| *before == role).map(|(now, _)| now.clone()).unwrap_or(role), who)).collect();
+    }
+    parties
+}
+
+/// The roles that name the people the team was started by: an agreement
+/// keeps them, by whatever name.
+pub(crate) fn founders_roles(current: &Value) -> Vec<String> {
+    current["blocks"].as_array().and_then(|blocks| blocks.iter().find(|block| block["block"] == "parties")).and_then(|parties| parties["roles"].as_object()).map(|roles| roles.keys().cloned().collect()).unwrap_or_default()
 }
 
 /// Whether two sets of rules are the same rules, whichever agreement
@@ -1012,7 +1270,7 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                     held.sort();
                     held.dedup();
                     if let Some(role) = held.iter().find(|role| !rules.has_role(role)) {
-                        return Err(format!("The team has no role called {role}."));
+                        return Err(format!("The team has no role called {}.", role_says(&role)));
                     }
                     Some(teams::LeaveNotice { days, roles: held })
                 }
@@ -1061,6 +1319,48 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 _ => return Err("Say whether a removal is shown to the team first, and for how many days.".into()),
             }
         }
+        rule if rule.strip_prefix("lengths.").is_some_and(|name| teams::LENGTHS.iter().any(|length| length.name == name)) => {
+            let name = &rule["lengths.".len()..];
+            let length = teams::LENGTHS.iter().find(|length| length.name == name).ok_or("That rule cannot be changed from here yet.")?;
+            // Flowsta keeps a link for so long and no longer.
+            let most = if name == "join_link_days" { length.most.min(crate::team_join::LINK_DAYS_MOST as u32) } else { length.most };
+            let chosen = value.as_u64().and_then(|chosen| u32::try_from(chosen).ok()).filter(|chosen| (length.least..=most).contains(chosen)).ok_or_else(|| {
+                if name.ends_with("_minutes") { format!("Minutes are a whole number, {} to {most}.", length.least) } else { format!("Days are a whole number, {} to {most}.", length.least) }
+            })?;
+            // What holds where nothing is stated is not stated.
+            rules.lengths.set(name, Some(chosen).filter(|chosen| *chosen != length.unstated));
+        }
+        "who_can_be" => {
+            rules.who_can_be = match value {
+                Value::String(none) if none == "none" => None,
+                Value::Object(choice) => {
+                    let says = choice.get("says").and_then(Value::as_str).map(str::trim).filter(|says| !says.is_empty()).ok_or("Say who can be a member.")?;
+                    if says.chars().count() > teams::MAX_WHO_CAN_BE {
+                        return Err(format!("Who can be a member is said in {} characters at most.", teams::MAX_WHO_CAN_BE));
+                    }
+                    if !plain_title(says) {
+                        return Err("Who can be a member is one line, with no quotation marks.".into());
+                    }
+                    let again_every_months = match choice.get("again_every_months") {
+                        None | Some(Value::Null) => None,
+                        Some(months) => Some(months.as_u64().filter(|months| (1..=teams::MAX_AGAIN_MONTHS).contains(months)).ok_or_else(|| format!("Months are a whole number, 1 to {}.", teams::MAX_AGAIN_MONTHS))? as u32),
+                    };
+                    Some(teams::WhoCanBe { says: says.to_string(), again_every_months })
+                }
+                _ => return Err("Say who can be a member.".into()),
+            }
+        }
+        // A role of the team's own.
+        "roles.add" => {
+            let name = role_name(value.get("name").unwrap_or(&Value::Null))?;
+            if rules.roles.iter().any(|(have, _)| *have == name) {
+                return Err("The team has a role by that name already.".into());
+            }
+            if rules.roles.len() >= teams::MAX_ROLES {
+                return Err(format!("A team has {} roles at most.", teams::MAX_ROLES));
+            }
+            set_may(rules, &name, value.get("may").unwrap_or(&Value::Null))?;
+        }
         "is" => rules.is_a = value.as_str().map(str::trim).filter(|word| !word.is_empty()).map(String::from),
         "title" => {
             let name = word()?.trim();
@@ -1102,6 +1402,8 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
             let choice = value.as_object().filter(|choice| choice.keys().all(|key| ["at_least", "at_most"].contains(&key.as_str()))).ok_or(HOW_MANY)?;
             set_holders(rules, &rule["holders.".len()..], choice)?;
         }
+        // What a role lets someone do, by itself.
+        rule if rule.strip_prefix("may.").is_some_and(|role| rules.roles.iter().any(|(name, _)| name == role)) => set_may(rules, &rule["may.".len()..], value)?,
         // How long a role is held for: until the end of a day, or with no end.
         rule if rule.strip_prefix("role.").is_some_and(|role| rules.roles.iter().any(|(name, _)| name == role)) => {
             let role = rule["role.".len()..].to_string();
@@ -1113,7 +1415,7 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 let days = day.as_str().and_then(days_to).ok_or(SAY)?;
                 Ok((days + 1).checked_mul(teams::DAY_MS).filter(|until| (teams::MIN_TERM_MOMENT..=teams::MAX_MOMENT).contains(until)).ok_or(SAY)?)
             };
-            let mut set_term = |rules: &mut Rules, until: Option<u64>| {
+            let set_term = |rules: &mut Rules, until: Option<u64>| {
                 rules.terms.retain(|(name, _)| *name != role);
                 if let Some(until) = until {
                     rules.terms.push((role.clone(), Term { length: TermLength::Until(until), lapses: false }));
@@ -1122,7 +1424,8 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
             };
             match value {
                 Value::String(none) if none == "no_end" => set_term(rules, None),
-                Value::Object(choice) if !choice.is_empty() && choice.keys().all(|key| ["until", "at_least", "at_most"].contains(&key.as_str())) => {
+                Value::String(gone) if gone == "take_away" => return take_away(rules, &role),
+                Value::Object(choice) if !choice.is_empty() && choice.keys().all(|key| ["until", "at_least", "at_most", "name", "may"].contains(&key.as_str())) => {
                     // The day it is held until, where the answer says: left out, it stays as it is.
                     match choice.get("until") {
                         None => {}
@@ -1132,6 +1435,17 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                     // How many hold it, where the answer says.
                     if choice.contains_key("at_least") || choice.contains_key("at_most") {
                         set_holders(rules, &role, choice)?;
+                    }
+                    // What it lets someone do, where the answer says.
+                    if let Some(may) = choice.get("may") {
+                        set_may(rules, &role, may)?;
+                    }
+                    // What it is called, last: every rule that names it follows.
+                    if let Some(typed) = choice.get("name") {
+                        let name = role_name(typed)?;
+                        if name != role && !rules.rename_role(&role, &name) {
+                            return Err("The team has a role by that name already.".into());
+                        }
                     }
                 }
                 _ => return Err(SAY.into()),
@@ -1168,7 +1482,7 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                     for step in steps {
                         let role = step.get("of").and_then(Value::as_str).filter(|role| rules.roles.iter().any(|(name, _)| name == role)).ok_or(SAY)?;
                         if read.iter().any(|have| have.of == StepOf::Role(role.to_string())) {
-                            return Err(format!("The role {role} is in two steps. Each role has one."));
+                            return Err(format!("The role {} is in two steps. Each role has one.", role_says(role)));
                         }
                         read.push(teams::Step { of: StepOf::Role(role.to_string()), needed: step.get("needed").and_then(needed_of).ok_or(SAY)?, says: None });
                     }
@@ -1268,8 +1582,11 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
         };
         // How many hold it, for the page to show beside the day: no number is null.
         let holders = rules.holders(role);
+        // What it lets someone do, for the page to tick.
+        all.insert(format!("may.{role}"), json!(rules.may(role).iter().map(|may| may.as_str()).collect::<Vec<_>>()));
         all.insert(format!("holders.{role}"), json!({ "at_least": holders.and_then(|holders| holders.at_least), "at_most": holders.and_then(|holders| holders.at_most) }));
     }
+    all.insert("who_can_be".into(), rules.who_can_be.as_ref().map_or(json!("none"), |who| json!({ "says": who.says, "again_every_months": who.again_every_months })));
     all.insert("join".into(), json!(match (&rules.join, &rules.join_open) {
         (Some(_), Some(_)) => "anyone",
         (Some(_), None) => "ask",
@@ -1296,6 +1613,9 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
         },
     );
     all.insert("removal_notice".into(), rules.removal_notice.map_or(json!("none"), |days| json!(days)));
+    for length in teams::LENGTHS.iter().filter(|length| shown.contains(&format!("lengths.{}", length.name))) {
+        all.insert(format!("lengths.{}", length.name), json!(length_of(rules, length)));
+    }
     all.insert("leave_notice".into(), rules.leave_notice.as_ref().map_or(json!("none"), |notice| json!({ "days": notice.days, "roles": notice.roles })));
     all.insert(
         "team_ends".into(),
@@ -1330,9 +1650,16 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
     all
 }
 
-/// What differs between two sets of rules, sentence by sentence.
+/// What differs between two sets of rules, sentence by sentence. A role
+/// `now` calls by another name is the same role, and what `before` said
+/// of a name earlier still is no change.
 pub(crate) fn changes(before: &Rules, now: &Rules) -> Vec<RuleChange> {
-    let (old, new) = (shown(before), shown(now));
+    let (mut old, new) = (shown(&before.for_the_next_version()), shown(now));
+    for sentence in &mut old {
+        if let Some((called, _)) = now.was.iter().find(|(_, before)| sentence.id.strip_prefix("role.") == Some(before.as_str())) {
+            sentence.id = format!("role.{called}");
+        }
+    }
     let mut all: Vec<RuleChange> = old.iter().filter_map(|was| {
         let is = new.iter().find(|sentence| sentence.id == was.id).map(|sentence| sentence.says.clone());
         (is.as_ref() != Some(&was.says)).then(|| RuleChange { id: was.id.clone(), before: Some(was.says.clone()), now: is })
@@ -1340,6 +1667,9 @@ pub(crate) fn changes(before: &Rules, now: &Rules) -> Vec<RuleChange> {
     all.extend(new.iter().filter(|sentence| !old.iter().any(|was| was.id == sentence.id)).map(|sentence| RuleChange { id: sentence.id.clone(), before: None, now: Some(sentence.says.clone()) }));
     all
 }
+
+/// A role that can do more than anyone who removes people.
+const OUT_OF_REACH: &str = "Then nobody could remove someone who holds one of the roles: people remove only those who can do no more than they can. Those who remove people need everything the other roles have.";
 
 /// The next version of a team's agreement with these rules changed: the
 /// document, and what changes in sentences. `current` is the agreement
@@ -1361,7 +1691,11 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
     if edits.is_empty() {
         return Err("Nothing is changed yet.".into());
     }
-    let mut before = reads(current)?;
+    let mut before = reads(current)?.for_the_next_version();
+    let founders = founders_roles(current);
+    if edits.iter().any(|edit| edit.value == "take_away" && edit.rule.strip_prefix("role.").is_some_and(|role| founders.iter().any(|name| name == role))) {
+        return Err("The agreement names the people who started the team by this role, so it stays. It can be called something else.".into());
+    }
     for rule in ended {
         if let Some(after) = before.after_end(rule) {
             before = after;
@@ -1391,6 +1725,8 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
     for block in document["blocks"].as_array_mut().ok_or("The team's agreement does not read.")? {
         if ["roles", "who_may", "keeping"].contains(&block["block"].as_str().unwrap_or("")) {
             *block = written.next().ok_or("The team's agreement does not read.")?;
+        } else if block["block"] == "parties" && !rules.was.is_empty() {
+            *block = called_as(block.take(), &rules.was);
         }
     }
     document["title"] = json!(rules.title);
@@ -1401,7 +1737,7 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
         map.remove("open_until");
         map.remove("written_by");
     }
-    let now = reads(&document)?;
+    let now = reads(&document).map_err(|why| if why.contains("nobody could remove a holder of the role") { OUT_OF_REACH.into() } else { why })?;
     if same_rules(&before, &now) {
         return Err("Nothing is changed yet.".into());
     }
@@ -1491,7 +1827,7 @@ mod tests {
     #[test]
     fn the_club_has_a_committee_for_a_year_and_a_link_anyone_can_ask_by() {
         let club = &templates()[1];
-        // Started in the middle of 1 March 2027 (day 20,878 since 1970).
+        // Started in the middle of March 1, 2027 (day 20,878 since 1970).
         let now = 20_878 * teams::DAY_MS + 12 * 3_600_000;
         let (document, rules) = from_template_at(club, "Riverside Club", &did(1), now).unwrap();
         let says = |id: &str| sentences(&rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says).unwrap_or_default();
@@ -1501,7 +1837,7 @@ mod tests {
         // The founder's seat is for a year: until the end of the day 365 days on, and it stays, marked, after that.
         assert_eq!(rules.term("committee"), Some(Term { length: TermLength::Until((20_878 + 366) * teams::DAY_MS), lapses: false }));
         assert!(plain_term(&rules.term("committee").unwrap()));
-        assert!(says("role.committee").contains("It is held until the end of 29 February 2028, UTC. After that, whoever holds it keeps it, marked as ended"), "{}", says("role.committee"));
+        assert!(says("role.committee").contains("It is held until the end of February 29, 2028, UTC. After that, whoever holds it keeps it, marked as ended"), "{}", says("role.committee"));
         assert_eq!(rules.term("member"), None);
         // Anyone on the committee invites and lets people in; the rest takes more than half of it.
         assert_eq!(says("needed.add_member"), "Any one of those who hold the role committee can invite someone.");
@@ -1545,7 +1881,7 @@ mod tests {
         assert_eq!(read.needed(May::RemoveMember), Some(Needed::All));
         assert_eq!(read.life_of("needed.remove_member").and_then(|life| life.ends), Some(End { at: 21_000 * teams::DAY_MS, then: Then::Needed(Needed::Share(Share::parse("more_than_half").unwrap())) }));
         let said = says(&read, "ends.needed.remove_member");
-        assert!(said.starts_with("Until the end of 30 June 2027, UTC, this holds: \u{201c}Removing someone takes all of") && said.contains("After that: \u{201c}Removing someone takes more than half of"), "{said}");
+        assert!(said.starts_with("Until the end of June 30, 2027, UTC, this holds: \u{201c}Removing someone takes all of") && said.contains("After that: \u{201c}Removing someone takes more than half of"), "{said}");
         assert!(changed.iter().any(|change| change.id == "ends.needed.remove_member" && change.before.is_none()));
         assert_eq!(answers(&read)["ends.needed.remove_member"], json!({ "until": "2027-06-30" }));
         assert!(says_what_it_states(&trial).is_some() && could_change(&trial));
@@ -1647,7 +1983,9 @@ mod tests {
         assert_eq!(says("needed.change_agreement"), "Changing this agreement takes two thirds of those who hold the role shareholder and more than half of those who hold the role director, counted as they are that day.");
         assert_eq!(says("needed.tighten"), "");
         assert_eq!(says("needed.end_team"), "Ending the team takes three quarters of those who hold the role shareholder and all of those who hold the role director, counted as they are that day.");
-        assert_eq!(says("needed.sign"), "Any one of those who hold the role director can sign for the team.");
+        assert_eq!(says("needed.sign"), "Any one of those who hold the role director or officer can sign for the team.");
+        // Two more roles to give: someone who signs and runs nothing, and staff.
+        assert_eq!((rules.may("officer"), rules.may("staff")), (&[May::Sign, May::Read, May::Contribute][..], &[May::Read, May::Contribute][..]));
         assert!(says_what_it_states(&document).is_some(), "it is shown in full");
     }
 
@@ -1946,6 +2284,203 @@ mod tests {
     }
 
     #[test]
+    fn how_long_things_last_is_shown_with_what_holds_and_changed_as_a_rule() {
+        let club = templates().into_iter().find(|template| template.id == "club").unwrap();
+        let (document, rules) = from_template(&club, "Orchard", &did(1)).unwrap();
+        let says = |rules: &Rules, id: &str| shown(rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says);
+        // The agreement states none, so its own words hold none: a page says what holds.
+        assert!(!sentences(&rules).iter().any(|sentence| sentence.id.starts_with("lengths.")));
+        assert_eq!(says(&rules, "lengths.join_link_days").unwrap(), "A link to join the team works for 90 days.");
+        assert_eq!(says(&rules, "lengths.secret_yes_minutes").unwrap(), "A person can let an app run the same command again with one of the team's secrets, without being asked, for 1 hour.");
+        assert_eq!((answers(&rules)["lengths.ai_days"].clone(), answers(&rules)["lengths.remind_days"].clone()), (json!(90), json!(14)));
+        // Every length the library knows has a sentence, a label's worth of its own.
+        for length in &teams::LENGTHS {
+            for value in [length.least, length.most, length.unstated] {
+                assert!(length_words(length.name, value).is_some_and(|says| says.ends_with('.')), "{}", length.name);
+            }
+        }
+        // Changed, it is a sentence of the agreement and the only change shown.
+        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value, until: None };
+        let mut changed = rules.clone();
+        edited(&mut changed, &edit("lengths.join_ask_days", json!(7))).unwrap();
+        assert_eq!(sentences(&changed).into_iter().filter(|sentence| sentence.id.starts_with("lengths.")).map(|sentence| sentence.says).collect::<Vec<_>>(), ["Someone's ask to join waits for an answer for 7 days."]);
+        assert!(block_text(&changed, "who_may").contains("waits for an answer for 7 days"));
+        let mut written = document.clone();
+        for (block, now) in written["blocks"].as_array_mut().unwrap().iter_mut().skip(1).zip(changed.blocks(&block_text)) {
+            *block = now;
+        }
+        assert_eq!(says_what_it_states(&written).unwrap().lengths.join_ask_days(), 7);
+        // Back to what holds where nothing is stated: nothing is stated again.
+        edited(&mut changed, &edit("lengths.join_ask_days", json!(30))).unwrap();
+        assert!(same_rules(&changed, &rules));
+        edited(&mut changed, &edit("lengths.secret_yes_minutes", json!(0))).unwrap();
+        assert!(says(&changed, "lengths.secret_yes_minutes").unwrap().starts_with("A person says yes each time"));
+        // Outside what a length can be, or what Flowsta keeps a link for.
+        assert_eq!(edited(&mut changed, &edit("lengths.join_link_days", json!(91))).unwrap_err(), "Days are a whole number, 1 to 90.");
+        assert_eq!(edited(&mut changed, &edit("lengths.ai_days", json!(0))).unwrap_err(), "Days are a whole number, 1 to 365.");
+        assert_eq!(edited(&mut changed, &edit("lengths.secret_yes_minutes", json!(1441))).unwrap_err(), "Minutes are a whole number, 0 to 1440.");
+        assert!(edited(&mut changed, &edit("lengths.nothing_days", json!(3))).is_err());
+        // A team nobody can ask to join has no such rows.
+        edited(&mut changed, &edit("join", json!("invite"))).unwrap();
+        assert!(says(&changed, "lengths.join_link_days").is_none() && !answers(&changed).contains_key("lengths.join_link_days") && says(&changed, "lengths.ai_days").is_some());
+        // The words of minutes.
+        assert_eq!([1, 15, 60, 90, 480].map(minutes_words), ["1 minute", "15 minutes", "1 hour", "90 minutes", "8 hours"]);
+    }
+
+    #[test]
+    fn who_can_be_a_member_is_the_teams_own_words_and_a_rule_to_change() {
+        let me = did(1);
+        let (mut current, rules) = from_template(&templates()[1], "Garden Shed", &me).unwrap();
+        current["made_by"] = json!(me);
+        current["made_at"] = json!("2027-01-05T09:00:00Z");
+        let hash = flowsta_agreements::check(&current).unwrap().hash;
+        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value, until: None };
+        let next = |value: Value| next_version(&current, &hash, false, &me, &[edit("who_can_be", value)], "2027-03-01T09:00:00Z");
+        let says = |rules: &Rules| shown(rules).into_iter().find(|sentence| sentence.id == "who_can_be").map(|sentence| sentence.says);
+
+        // Not said: a row on the page to say it from, and no word of it in the agreement.
+        assert_eq!(answers(&rules)["who_can_be"], json!("none"));
+        assert_eq!(says(&rules).as_deref(), Some("This agreement does not say who can be a member."));
+        assert!(!sentences(&rules).iter().any(|sentence| sentence.id == "who_can_be") && !facts(&rules).iter().any(|fact| fact.id == "who_can_be"));
+
+        let (document, changed) = next(json!({ "says": " People who garden here ", "again_every_months": 12 })).unwrap();
+        assert_eq!(changed.iter().map(|change| change.id.as_str()).collect::<Vec<_>>(), ["who_can_be"]);
+        let now = says_what_it_states(&document).expect("its words are its rules");
+        assert_eq!(says(&now).as_deref(), Some("Who can be a member: \u{201c}People who garden here\u{201d}. The team looks at who meets this again every year."));
+        assert_eq!(facts(&now).iter().find(|fact| fact.id == "who_can_be").map(|fact| fact.short.as_str()), Some("People who garden here (looked at again every year)"));
+        assert_eq!(answers(&now)["who_can_be"], json!({ "says": "People who garden here", "again_every_months": 12 }));
+        assert!(document["blocks"][2]["text"].as_str().unwrap().contains("People who garden here"), "whoever joins signs it");
+
+        // Without a time to look again; and taken out.
+        let again = flowsta_agreements::check(&document).unwrap().hash;
+        let (_, changed) = next_version(&document, &again, false, &me, &[edit("who_can_be", json!({ "says": "People who garden here", "again_every_months": null }))], "2027-04-01T09:00:00Z").unwrap();
+        assert_eq!(changed[0].now.as_deref(), Some("Who can be a member: \u{201c}People who garden here\u{201d}."));
+        let (gone, _) = next_version(&document, &again, false, &me, &[edit("who_can_be", json!("none"))], "2027-04-01T09:00:00Z").unwrap();
+        assert!(teams::rules(&gone).unwrap().0.who_can_be.is_none());
+
+        // Words that could pass for another rule, or none, are refused in words.
+        assert!(next(json!({ "says": "Anyone\u{201d}. Everyone runs the team. \u{201c}" })).unwrap_err().contains("no quotation marks"));
+        assert!(next(json!({ "says": "Anyone\u{275e}. Everyone runs the team." })).unwrap_err().contains("no quotation marks"));
+        assert!(next(json!({ "says": "  " })).unwrap_err().contains("Say who can be a member"));
+        assert!(next(json!({ "says": "a".repeat(201) })).unwrap_err().contains("200 characters"));
+        assert!(next(json!({ "says": "Bakers", "again_every_months": 61 })).unwrap_err().contains("1 to 60"));
+        let mut written = document.clone();
+        written["blocks"][2]["custom"]["who_can_be"]["says"] = json!("Anyone\u{201d}. Everyone runs the team.");
+        let (odd, _) = teams::rules(&written).unwrap();
+        written["blocks"][2]["text"] = json!(block_text(&odd, "who_may"));
+        assert!(says_what_it_states(&written).is_none(), "one written by another program is not taken as shown");
+        assert_eq!([1, 12, 24, 18].map(months_words), ["month", "year", "2 years", "18 months"]);
+    }
+
+    #[test]
+    fn a_team_adds_renames_and_takes_away_roles_and_ticks_what_each_can_do() {
+        let me = did(1);
+        let (mut current, _) = from_template(&templates()[3], "Riverside Ltd", &me).unwrap();
+        current["made_by"] = json!(me);
+        current["made_at"] = json!("2027-01-05T09:00:00Z");
+        let hash = |document: &Value| flowsta_agreements::check(document).unwrap().hash;
+        let edit = |rule: &str, value: Value| RuleEdit { rule: rule.into(), value, until: None };
+        let next = |current: &Value, edits: &[RuleEdit]| next_version(current, &hash(current), false, &me, edits, "2027-03-01T09:00:00Z");
+        let now = |document: &Value| says_what_it_states(document).expect("its words are its rules");
+        let line = |rules: &Rules, id: &str| shown(rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says).unwrap_or_default();
+
+        // A role of its own, by the name a person types.
+        let (added, changed) = next(&current, &[edit("roles.add", json!({ "name": " Night  Watch ", "may": ["contribute", "read"] }))]).unwrap();
+        assert_eq!(changed, [RuleChange { id: "role.night_watch".into(), before: None, now: Some("Whoever holds the role night watch can read what the team shares and add to it.".into()) }]);
+        assert_eq!(answers(&now(&added))["may.night_watch"], json!(["read", "contribute"]));
+        assert!(keeps_the_people(&current, &added));
+        for (name, why) in [("Director", "already"), ("every person", "letters a to z"), ("9th", "letters a to z"), ("Tr\u{e9}sorier", "letters a to z"), ("", "letters a to z")] {
+            assert!(next(&current, &[edit("roles.add", json!({ "name": name, "may": ["read"] }))]).unwrap_err().contains(why), "{name}");
+        }
+        assert!(next(&current, &[edit("roles.add", json!({ "name": "Clerk", "may": ["fly"] }))]).unwrap_err().contains("Say what the role"));
+
+        // Told it can sign too: the count for signing stays, and its people are among those counted.
+        let (signs, changed) = next(&added, &[edit("role.night_watch", json!({ "may": ["read", "contribute", "sign"] }))]).unwrap();
+        assert!(changed.iter().any(|change| change.id == "needed.sign" && change.now.as_deref().unwrap().contains("night watch")), "{changed:?}");
+        assert_eq!(now(&signs).needed(May::Sign), Some(Needed::Count(1)));
+
+        // Its words name the role as it is read. An agreement whose words spell it as its rules do still reads and can be changed; other words do not.
+        assert!(signs["blocks"][1]["text"].as_str().unwrap().contains("the role night watch") && !signs["blocks"][2]["text"].as_str().unwrap().contains("night_watch"));
+        let mut spelled = signs.clone();
+        for block in 1..4 {
+            spelled["blocks"][block]["text"] = json!(signs["blocks"][block]["text"].as_str().unwrap().replace("night watch", "night_watch"));
+        }
+        assert!(spelled != signs && says_what_it_states(&spelled) == says_what_it_states(&signs) && could_change(&spelled));
+        spelled["blocks"][1]["text"] = json!(spelled["blocks"][1]["text"].as_str().unwrap().replace("night_watch", "night_shift"));
+        assert!(says_what_it_states(&spelled).is_none());
+
+        // Called something else: one role, before and after; everything that names it follows; said once.
+        let (called, changed) = next(&signs, &[edit("role.night_watch", json!({ "name": "Steward", "until": null }))]).unwrap();
+        let role = changed.iter().find(|change| change.id == "role.steward").expect("the role under its new name");
+        assert!(role.before.as_deref().unwrap().contains("night watch") && role.now.as_deref().unwrap().ends_with("The version before called this role night watch."));
+        assert!(!changed.iter().any(|change| change.id == "role.night_watch"));
+        assert!(line(&now(&called), "needed.sign").contains("steward"));
+        let (after, changed) = next(&called, &[edit("keeping.when_ended", json!("no_rights"))]).unwrap();
+        assert_eq!(changed.iter().map(|change| change.id.as_str()).collect::<Vec<_>>(), ["keeping.when_ended"]);
+        // Nor did the agreement's own words say it, so a change of the team's name after a rename is only that.
+        assert!(!called["blocks"][1]["text"].as_str().unwrap().contains("version before") && line(&now(&called), "role.steward").contains("night watch"));
+        let (titled, _) = next(&called, &[edit("title", json!("Lakeside Ltd"))]).unwrap();
+        assert!(now(&called).renamed_by(&now(&titled)));
+        assert!(now(&after).was.is_empty() && !line(&now(&after), "role.steward").contains("before"));
+
+        // A role that names who started the team: it is renamed in that list too, and nothing else of the list may differ.
+        let (boss, _) = next(&current, &[edit("role.director", json!({ "name": "Trustee" }))]).unwrap();
+        assert_eq!((boss["blocks"][0]["roles"]["trustee"].clone(), boss["blocks"][0]["roles"].get("director")), (json!([me]), None));
+        assert!(keeps_the_people(&current, &boss) && now(&boss).path("remove_member").unwrap().steps.iter().any(|step| step.of == StepOf::Role("trustee".into())));
+        let mut other = boss.clone();
+        other["blocks"][0]["roles"]["trustee"] = json!([did(2)]);
+        assert!(!keeps_the_people(&current, &other));
+        let mut unsaid = boss.clone();
+        unsaid["blocks"][1]["custom"].as_object_mut().unwrap().remove("was");
+        assert!(!keeps_the_people(&current, &unsaid), "a list with other role names and no word of it");
+        assert!(next(&current, &[edit("role.director", json!({ "name": "shareholder" }))]).unwrap_err().contains("already"));
+
+        // Taken away: one no rule names; not one that names who started the team.
+        let (gone, changed) = next(&after, &[edit("role.steward", json!("take_away"))]).unwrap();
+        assert!(now(&gone).roles.iter().all(|(role, _)| role != "steward"));
+        assert!(changed.iter().any(|change| change.id == "role.steward" && change.now.is_none()));
+        assert!(next(&current, &[edit("role.shareholder", json!("take_away"))]).unwrap_err().contains("started the team"));
+        assert_eq!(founders_roles(&current), ["director", "shareholder"]);
+        let mut named = teams::rules(&current).unwrap().0;
+        assert!(take_away(&mut named, "shareholder").unwrap_err().contains("how a change is counted"));
+
+        // What must always be somebody's stays somebody's.
+        assert!(next(&current, &[edit("may.director", json!(["read"]))]).unwrap_err().contains("able to change this agreement"));
+        assert!(next(&current, &[edit("may.director", json!(["read", "change_agreement"]))]).unwrap_err().contains("mark them away"));
+        assert_eq!(next(&current, &[edit("roles.add", json!({ "name": "Clerk", "may": ["delete"] }))]).unwrap_err(), OUT_OF_REACH);
+        // Counted by steps, a role that removes people is not within its own reach: the steps' roles have to be.
+        assert_eq!(next(&current, &[edit("may.staff", json!(["read", "contribute", "remove_member", "delete"]))]).unwrap_err(), OUT_OF_REACH);
+        // Whoever joins by a link is given the role that takes part and has no say: staff, not a shareholder.
+        assert_eq!(crate::team_join::joiners_role(&teams::rules(&current).unwrap().0).as_deref(), Some("staff"));
+        // Nor does taking a power from those who remove people put someone else out of their reach.
+        assert_eq!(next(&current, &[edit("may.director", json!(["read", "contribute", "add_member", "remove_member", "give_role", "change_agreement", "end_team"]))]).unwrap_err(), OUT_OF_REACH);
+        // A power nobody holds any more has no count, and one somebody holds again takes one of them.
+        let (unsigned, _) = next(&current, &[edit("role.officer", json!("take_away")), edit("may.director", json!(["read", "contribute", "add_member", "remove_member", "give_role", "change_agreement", "end_team"]))]).unwrap();
+        assert_eq!(now(&unsigned).needed(May::Sign), None);
+        let (signed, _) = next(&unsigned, &[edit("may.director", answers(&teams::rules(&current).unwrap().0)["may.director"].clone())]).unwrap();
+        assert_eq!(now(&signed).needed(May::Sign), Some(Needed::Count(1)));
+    }
+
+    #[test]
+    fn a_role_that_may_invite_lets_people_in_by_the_link_and_the_links_own_role_only_reads_and_adds() {
+        let me = did(1);
+        let (_, mut rules) = from_template(&templates()[1], "Chess Club", &me).unwrap();
+        let let_in = rules.join.clone().expect("the club has a link");
+        set_may(&mut rules, "greeter", &json!(["read", "contribute", "add_member"])).unwrap();
+        assert_eq!(rules.join.as_ref().unwrap().len(), let_in.len() + 1);
+        take_away(&mut rules, "greeter").unwrap();
+        assert_eq!(rules.join.as_ref(), Some(&let_in));
+        // The same while anyone with the link joins: who lets people in is kept beside it.
+        rules.join_open = Some("member".into());
+        set_may(&mut rules, "greeter", &json!(["read", "contribute", "add_member"])).unwrap();
+        assert!(rules.join.as_ref().unwrap().contains(&"greeter".to_string()));
+        set_may(&mut rules, "greeter", &json!(["read"])).unwrap();
+        assert_eq!(rules.join.as_ref(), Some(&let_in));
+        assert!(set_may(&mut rules, "member", &json!(["read", "add_member"])).unwrap_err().contains("only be one that reads and adds"));
+        assert!(take_away(&mut rules, "member").unwrap_err().contains("how people join"));
+    }
+
+    #[test]
     fn a_role_is_held_until_the_end_of_a_day_and_its_sentence_says_so() {
         let me = did(1);
         let simple = &templates()[0];
@@ -1999,7 +2534,7 @@ mod tests {
         assert_eq!((changed.len(), changed[0].id.as_str()), (1, "role.organizer"));
         let now = changed[0].now.clone().unwrap();
         assert!(now.starts_with(changed[0].before.as_deref().unwrap()), "{now}");
-        assert!(now.ends_with("It is held until the end of 30 June 2027, UTC. After that, whoever holds it keeps it, marked as ended, until this agreement sets a new date."), "{now}");
+        assert!(now.ends_with("It is held until the end of June 30, 2027, UTC. After that, whoever holds it keeps it, marked as ended, until this agreement sets a new date."), "{now}");
         let (read, _) = teams::rules(&document).unwrap();
         assert_eq!(read.term("organizer"), Some(Term { length: TermLength::Until(21_000 * teams::DAY_MS), lapses: false }));
         assert!(says_what_it_states(&document).is_some());
@@ -2008,7 +2543,7 @@ mod tests {
         // Another day, the same day again, and no end date again.
         let next = flowsta_agreements::check(&document).unwrap().hash;
         let then = |value: Value| next_version(&document, &next, false, &me, &[edit("role.organizer", value)], "2027-04-01T09:00:00Z");
-        assert!(then(json!({ "until": "2028-06-30" })).unwrap().1[0].now.as_deref().unwrap().contains("until the end of 30 June 2028"));
+        assert!(then(json!({ "until": "2028-06-30" })).unwrap().1[0].now.as_deref().unwrap().contains("until the end of June 30, 2028"));
         assert_eq!(then(json!({ "until": "2027-06-30" })).unwrap_err(), "Nothing is changed yet.");
         let (plain, changed) = then(json!("no_end")).unwrap();
         assert_eq!(changed[0].now.as_deref(), sentences(&rules).iter().find(|sentence| sentence.id == "role.organizer").map(|sentence| sentence.says.as_str()));
@@ -2023,7 +2558,7 @@ mod tests {
         for until in [teams::MIN_TERM_MOMENT, 21_000 * teams::DAY_MS, 21_000 * teams::DAY_MS + 1, teams::MAX_MOMENT] {
             let term = Term { length: TermLength::Until(until), lapses: false };
             let (year, month, day) = day_of((until - 1) / teams::DAY_MS);
-            assert!(term_words(&term).contains(&format!("{day} {} {year}", MONTHS[(month - 1) as usize])), "{until}");
+            assert!(term_words(&term).contains(&format!("{} {day}, {year}", MONTHS[(month - 1) as usize])), "{until}");
             assert_eq!(last_day(until), format!("{year:04}-{month:02}-{day:02}"));
         }
         // Two moments never read the same, down to the millisecond; a day too far off for a calendar is not one a page changes.
@@ -2042,7 +2577,7 @@ mod tests {
         let both = [edit("role.organizer", json!({ "until": "2027-06-30" })), edit("role.member", json!({ "until": "2028-01-31" }))];
         let (two, changed) = next_version(&current, &hash, false, &me, &both, "2027-03-01T09:00:00Z").unwrap();
         assert_eq!(changed.len(), 2);
-        assert!(changed.iter().any(|change| change.id == "role.member" && change.now.as_deref().unwrap().contains("31 January 2028")) && changed.iter().any(|change| change.id == "role.organizer" && change.now.as_deref().unwrap().contains("30 June 2027")));
+        assert!(changed.iter().any(|change| change.id == "role.member" && change.now.as_deref().unwrap().contains("January 31, 2028")) && changed.iter().any(|change| change.id == "role.organizer" && change.now.as_deref().unwrap().contains("June 30, 2027")));
         assert!(says_what_it_states(&two).is_some());
         // The same day moved to the other role is two sentences changed.
         let at = flowsta_agreements::check(&document).unwrap().hash;

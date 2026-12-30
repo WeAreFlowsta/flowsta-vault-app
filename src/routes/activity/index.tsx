@@ -1,95 +1,92 @@
-import { component$, useContext, useSignal, useVisibleTask$ } from "@builder.io/qwik";
-import type { DocumentHead } from "@builder.io/qwik-city";
+import { component$, useContext, useSignal, useVisibleTask$, $ } from "@builder.io/qwik";
+import { useNavigate, type DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { ActivityList } from "~/components/activity/ActivityList";
+import { buildFeed, goTo, type ActivityLogEntry, type AgreementActivity, type BackupStatsLike, type LinkedAppLike } from "~/lib/activity";
 import { signaturesContext } from "~/lib/context";
-import { dedupeLinkedApps } from "~/lib/linked-apps";
-import { ActivityRow } from "~/components/vault/ActivityRow";
-import { Card, SectionLabel } from "~/components/ui/Card";
-import { buildFeed, dayLabel, timeOfDay, type ActivityLogEntry, type BackupStatsLike, type LinkedAppLike } from "~/lib/activity";
+import { dedupeLinkedApps, type RawLinkedApp } from "~/lib/linked-apps";
 
 /**
- * Everything that happened in this Vault, newest first, grouped by day:
- * sign-ins and what they shared, email grants, remembered sites, app
- * links, signatures, backups, the email and password changes. All of it
- * is read from this device - nothing here is fetched from Flowsta.
+ * Everything that happened, on all the person's devices, newest first. All
+ * of it is read from this device; nothing here is fetched from Flowsta.
  */
 export default component$(() => {
-  const sigStore = useContext(signaturesContext);
+  const nav = useNavigate();
+  const sigs = useContext(signaturesContext);
   const log = useSignal<ActivityLogEntry[]>([]);
   const stats = useSignal<BackupStatsLike | null>(null);
-  const linkedApps = useSignal<LinkedAppLike[]>([]);
+  const apps = useSignal<LinkedAppLike[]>([]);
+  const agreements = useSignal<AgreementActivity[] | null>(null);
   const loading = useSignal(true);
+  const slow = useSignal(false);
+  const now = useSignal(0);
+
+  const load = $(async () => {
+    const [entries, saved, linked] = await Promise.all([
+      invoke<ActivityLogEntry[]>("get_activity", { limit: 1000 }).catch(() => null),
+      invoke<BackupStatsLike>("get_backup_stats").catch(() => null),
+      invoke<RawLinkedApp[]>("get_linked_third_party_apps").catch(() => null),
+    ]);
+    if (entries) log.value = entries;
+    if (saved) stats.value = saved;
+    if (linked) apps.value = dedupeLinkedApps(linked);
+    now.value = Date.now();
+    loading.value = false;
+  });
+  const loadAgreements = $(async () => {
+    const lines = await invoke<AgreementActivity[]>("agreements_activity").catch(() => null);
+    if (lines) agreements.value = lines;
+  });
 
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async ({ cleanup }) => {
-    const load = async () => {
-      const [entries, s, apps] = await Promise.all([
-        invoke<ActivityLogEntry[]>("get_activity", { limit: 500 }).catch(() => []),
-        invoke<BackupStatsLike>("get_backup_stats").catch(() => null),
-        invoke<any[]>("get_linked_third_party_apps").catch(() => []),
-      ]);
-      log.value = entries;
-      stats.value = s;
-      linkedApps.value = dedupeLinkedApps(apps as any) as any;
-      loading.value = false;
-    };
-    await load();
-    const unlisten = await listen("activity-recorded", load);
-    const unlistenLinked = await listen("linked-app-revoked", load);
+    const stop: (() => void)[] = [];
+    let gone = false;
     cleanup(() => {
-      unlisten();
-      unlistenLinked();
+      gone = true;
+      stop.forEach((end) => end());
     });
+    const on = async (event: string, run: () => unknown) => {
+      const end = await listen(event, run);
+      if (gone) end();
+      else stop.push(end);
+    };
+    void loadAgreements();
+    await load();
+    await on("activity-recorded", load);
+    await on("linked-app-added", load);
+    await on("linked-app-revoked", load);
+    await on("agreements-changed", loadAgreements);
+    const again = setInterval(() => {
+      // The Vault's own records can take a while right after unlocking.
+      if (!agreements.value) void loadAgreements();
+      slow.value = !agreements.value || !sigs.loaded.value;
+    }, 5000);
+    if (gone) clearInterval(again);
+    else stop.push(() => clearInterval(again));
   });
 
-  const feed = buildFeed({
+  const items = buildFeed({
     log: log.value,
-    sigs: sigStore.signatures.value.filter((s: any) => !(s as any).superseded_by),
-    sigsLoaded: sigStore.loaded.value,
+    sigs: sigs.signatures.value.filter((s: any) => !s.superseded_by),
+    sigsLoaded: sigs.loaded.value,
     stats: stats.value,
-    linkedApps: linkedApps.value,
+    linkedApps: apps.value,
+    agreements: agreements.value ?? [],
   });
-  const groups: { day: string; items: typeof feed }[] = [];
-  for (const item of feed) {
-    const day = dayLabel(item.timestamp);
-    const last = groups[groups.length - 1];
-    if (last && last.day === day) last.items.push(item);
-    else groups.push({ day, items: [item] });
-  }
 
   return (
-    <div class="flex flex-col gap-5">
-      <div class="flex flex-col gap-1.5">
-        <h1 class="text-[32px] font-extrabold leading-tight text-fg">Activity</h1>
-        <p class="text-[15px] text-fg-2">
-          What has happened in your Vault on any of your devices: sign-ins, what you shared, signatures, backups and changes. Kept on your devices only.
-        </p>
-      </div>
-
-      {loading.value ? (
-        <Card>
-          <span class="text-sm text-fg-2">Loading…</span>
-        </Card>
-      ) : feed.length === 0 ? (
-        <Card>
-          <span class="text-center text-sm text-fg-2">
-            Nothing yet - sign in to an app, sign a file or connect an app and it shows up here.
-          </span>
-        </Card>
-      ) : (
-        groups.map((g) => (
-          <Card key={g.day}>
-            <SectionLabel>{g.day}</SectionLabel>
-            <div class="flex flex-col gap-3.5">
-              {g.items.map((item) => (
-                <ActivityRow key={item.key} item={item} when={timeOfDay(item.timestamp)} />
-              ))}
-            </div>
-          </Card>
-        ))
-      )}
-    </div>
+    <ActivityList
+      items={items}
+      loading={loading.value}
+      missing={slow.value && (agreements.value === null || !sigs.loaded.value)}
+      settled={agreements.value !== null && sigs.loaded.value}
+      now={now.value}
+      onGo$={async (goes) => {
+        await nav(goTo(goes));
+      }}
+    />
   );
 });
 

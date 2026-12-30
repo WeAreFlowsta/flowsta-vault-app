@@ -4,6 +4,7 @@
  */
 import type { Mark } from "~/components/ui/StateMark";
 import type { Keeping, Later, Tool, Who } from "./teams";
+import { dayOfYear, localDay } from "./dates";
 
 export interface PartyRow {
   role: string;
@@ -516,7 +517,7 @@ export function outLine(
 ): { title: string; says: string } | null {
   if (cost?.kind !== "out") return null;
   const from = cost.period_end
-    ? ` or sign from ${new Date(cost.period_end).toLocaleDateString(undefined, { day: "numeric", month: "long" })}`
+    ? ` or sign from ${dayOfYear(new Date(cost.period_end).getTime())}`
     : "";
   if ((cost.held ?? 0) > 0) {
     return {
@@ -610,7 +611,7 @@ export function proofTitle(
 
 export const DAY = 24 * 60 * 60 * 1000;
 
-const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+const day = localDay;
 
 /** The state of an agreement in a few words, and the mark beside it. */
 export function stateOf(row: AgreementRow, now: number): { mark: Mark; label: string } {

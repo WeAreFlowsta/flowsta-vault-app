@@ -15,21 +15,9 @@ import { LoadingSignatures } from "~/components/sign-it/LoadingSignatures";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { PillButton } from "~/components/ui/PillButton";
-import { ActivityRow } from "~/components/vault/ActivityRow";
 import { PasswordStrength } from "~/components/vault/PasswordStrength";
-import { ScopeChips } from "~/components/vault/ScopeChips";
-import type { FeedItem } from "~/lib/activity";
 
 const SHOWN = import.meta.env.DEV || import.meta.env.VITE_STYLE_GUIDE === "1";
-
-const ROWS: FeedItem[] = [
-  { key: "a", icon: "signature", timestamp: 0, text: "You signed ", strong: "Lease 2027.pdf", detail: "Signatures" },
-  { key: "b", icon: "signin", timestamp: 0, text: "Signed in to ", strong: "ProofPoll", detail: "proofpoll.app" },
-  { key: "c", icon: "backup", timestamp: 0, text: "Backup saved", detail: "3 files" },
-  { key: "d", icon: "link", timestamp: 0, text: "Linked ", strong: "Your Own AI", detail: "desktop app" },
-  { key: "e", icon: "password", timestamp: 0, text: "Password changed", device: "Laptop" },
-  { key: "f", icon: "device", timestamp: 0, text: "Added a device: ", strong: "Phone" },
-];
 
 export default component$(() => {
   const weak = useSignal("abc");
@@ -127,15 +115,6 @@ export default component$(() => {
             <PasswordField value={strong.value} onInput$={setStrong} placeholder="Password" variant="blue" />
             <PasswordStrength password={strong.value} />
             <PasswordField value="" onInput$={nothing} placeholder="Empty, with its hint text" />
-          </div>
-          <SectionLabel>What an app can see</SectionLabel>
-          <ScopeChips scopes={["openid", "profile", "email"]} emailShared onStopSharing$={nothing} />
-          <ScopeChips scopes={["openid", "profile"]} />
-          <SectionLabel>Activity rows</SectionLabel>
-          <div class="flex flex-col gap-3.5">
-            {ROWS.map((item) => (
-              <ActivityRow key={item.key} item={item} when="2:14 PM" />
-            ))}
           </div>
           <SectionLabel>Loading signatures</SectionLabel>
           <LoadingSignatures />

@@ -55,6 +55,8 @@ export default component$(() => {
   const now = useSignal(0);
   const reading = useSignal<Detail | null>(null);
   const making = useSignal(false);
+  // Who the agreement being started is with, when another page said.
+  const withWhom = useSignal<string | null>(null);
   const editing = useSignal(false);
   // A draft "New agreement" just made, until it is first saved: leaving it
   // before then leaves nothing behind.
@@ -103,9 +105,14 @@ export default component$(() => {
       }).catch(() => null);
     }
     // Home's "Create and sign agreements" starts a new one.
-    if (sessionStorage.getItem(NEW_AGREEMENT)) {
+    // Connections' "New agreement" says who it is with.
+    const starting = sessionStorage.getItem(NEW_AGREEMENT);
+    if (starting) {
       sessionStorage.removeItem(NEW_AGREEMENT);
-      if (!asked) making.value = true;
+      if (!asked) {
+        withWhom.value = starting.startsWith("did:") ? starting : null;
+        making.value = true;
+      }
     }
     // "Upgrade" opens the browser. When the person comes back to the Vault
     // with an agreement open that they had no signature for, the allowance
@@ -322,6 +329,7 @@ export default component$(() => {
   if (making.value)
     return (
       <NewAgreement
+        other={withWhom.value}
         onCancel$={() => (making.value = false)}
         onMade$={async (key, template) => {
           await open(key);
@@ -402,7 +410,10 @@ export default component$(() => {
           kind="primary"
           size={50}
           data-testid="agreement-new-open"
-          onClick$={() => (making.value = true)}
+          onClick$={() => {
+            withWhom.value = null;
+            making.value = true;
+          }}
         >
           <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" class="-ml-1 mr-2">
             <path d="M12 5v14M5 12h14" />

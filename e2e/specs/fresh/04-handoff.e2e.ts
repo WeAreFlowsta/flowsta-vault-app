@@ -4,7 +4,7 @@
 // has to reach this Vault. Any other client, or an unlinked origin, is
 // refused as before. Driven over the IPC with the dev link op; the dev build
 // resolves dialogs headlessly, so this leg proves the gate, not the dialog.
-import { byId, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
+import { byId, chooseIdentity, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const DESKTOP = "flowsta_app_" + "de5c".repeat(16);
 const WEB = "flowsta_app_" + "7e57".repeat(16); // real length: "flowsta_app_" + 64 hex
@@ -32,8 +32,7 @@ describe("the desktop-to-web hand-off", () => {
     const status = (await vault(PORT_A, "/status")).data || {};
     if (!status.unlocked) {
       await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
-      const row = await $('[data-testid="identity-row"]');
-      if (await row.isExisting()) await row.click();
+      await chooseIdentity();
       await fill('[data-testid="unlock-password"]', PASSWORD);
       await click("unlock-submit");
       await chip(300_000);

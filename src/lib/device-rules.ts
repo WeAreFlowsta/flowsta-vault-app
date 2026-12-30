@@ -1,3 +1,4 @@
+import { shortDayOfYear } from "./dates";
 // What the Vault says about the identity's devices, as rules that can be
 // tested. One principle: nothing is said that this device does not know.
 //
@@ -197,7 +198,7 @@ const ago = (ms: number) => {
   const min = Math.max(1, Math.round(ms / 60000));
   return min < 60 ? `${min} min` : `${Math.round(min / 60)} h`;
 };
-const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+const day = shortDayOfYear;
 
 export type RowColor = "green" | "grey" | "amber";
 

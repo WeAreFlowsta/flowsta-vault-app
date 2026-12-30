@@ -59,6 +59,21 @@ describe("coming into a team by its link: asking, joining, leaving and coming ba
     await note("let in");
   });
 
+  it("Connections lists them with the team they are both in, and opens it", async () => {
+    await (await $('a[href="/identities/"]')).click();
+    const person = async () => $('[data-testid="connection-person"]');
+    await browser.waitUntil(async () => (await (await person()).isExisting()) && (await (await person()).getText()).includes(TITLE), { timeout: 120_000, timeoutMsg: "nobody is listed on Connections with the team" });
+    expect((await $$('[data-testid="connection-person"]')).length).toBe(1);
+    await (await (await person()).$("button")).click();
+    const team = await (await person()).$('[data-testid="connection-team"]');
+    await team.waitForDisplayed({ timeout: 10_000 });
+    await shot("connections-person");
+    await note("someone on Connections");
+    await team.click();
+    await (await byId("team-page")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "the team did not open from Connections" });
+    await until("their row is on the team's page", async () => !!(await row(false)), 120);
+  });
+
   it("said to be unable to take part, they are told and cancel it", async () => {
     await menu(false, "team-replace-open");
     await (await byId("team-replace-confirm")).waitForDisplayed({ timeout: 15_000 });

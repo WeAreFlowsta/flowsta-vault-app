@@ -155,16 +155,16 @@ test("a changing rule a program wrote keeps what the builder does not show", () 
 test("each block reads as one sentence while the agreement is made", () => {
   const name = (who: string) => (who === DANA ? "Dana" : who);
   const none = { date: "", moment: null };
-  assert.equal(dayText("2027-03-01"), "1 March 2027");
+  assert.equal(dayText("2027-03-01"), "March 1, 2027");
   assert.equal(dayText("soon"), "");
   assert.equal(sentenceOf({ kind: "words", heading: "", text: "" }, name), "Nothing written here yet.");
   assert.equal(sentenceOf({ kind: "words", heading: "Scope", text: " A logo. " }, name), "Scope: A logo.");
   assert.equal(sentenceOf({ kind: "dates", from: none, until: none }, name), "No dates are chosen yet.");
   assert.equal(
     sentenceOf({ kind: "dates", from: { date: "2027-01-10", moment: null }, until: { date: "2027-03-01", moment: null } }, name),
-    "It starts on 10 January 2027 and ends on 1 March 2027.",
+    "It starts on January 10, 2027 and ends on March 1, 2027.",
   );
-  assert.equal(sentenceOf({ kind: "dates", from: none, until: { date: "2027-03-01", moment: null } }, name), "It ends on 1 March 2027.");
+  assert.equal(sentenceOf({ kind: "dates", from: none, until: { date: "2027-03-01", moment: null } }, name), "It ends on March 1, 2027.");
   assert.equal(sentenceOf({ kind: "review", everyDays: "365" }, name), "Everyone looks at it again every year.");
   assert.equal(sentenceOf({ kind: "review", everyDays: "90" }, name), "Everyone looks at it again every 90 days.");
   assert.equal(sentenceOf({ kind: "review", everyDays: "" }, name), "How often it is looked at again is not set yet.");
@@ -200,7 +200,7 @@ test("a promise: its sentence, its name in the document, and there and back", ()
   const name = (who: string) => who;
   const none = { date: "", moment: null };
   const logo = { kind: "promise" as const, id: "", who: "contractor", to: "client", what: "Deliver the logo as a vector file.", by: { date: "2027-02-01", moment: null } };
-  assert.equal(sentenceOf(logo, name), "The contractor is to: Deliver the logo as a vector file, for the client, by 1 February 2027.");
+  assert.equal(sentenceOf(logo, name), "The contractor is to: Deliver the logo as a vector file, for the client, by February 1, 2027.");
   assert.equal(sentenceOf({ ...logo, to: "", by: none }, name), "The contractor is to: Deliver the logo as a vector file.");
   assert.equal(sentenceOf({ ...logo, what: " " }, name), "What is promised is not said yet.");
   assert.equal(promiseId("Deliver the logo!", []), "deliver_the_logo");

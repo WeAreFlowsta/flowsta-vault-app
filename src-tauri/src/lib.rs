@@ -4,6 +4,7 @@ mod backup;
 mod backup_lane;
 mod backup_sync;
 mod bundles;
+mod agreement_days;
 mod agreements;
 mod promises;
 mod allowance;
@@ -584,6 +585,7 @@ pub fn run() {
             // "Restart to update" starts the new version with this process's
             // arguments, the login one included: a restart the person asked
             // for shows the window.
+            commands::apply_hide_from_capture(app.handle(), &app_state);
             let restarted_to_update = updater::take_show_after_restart(&app_state.data_dir);
             if restarted_to_update {
                 show_main_window(app.handle());
@@ -645,6 +647,7 @@ pub fn run() {
             agreements::agreement_save_draft,
             agreements::agreement_bring_in,
             agreements::agreement_signatures,
+            agreements::agreements_activity,
             email_invites::invites_waiting,
             email_invites::agreement_email_places,
             email_invites::agreement_email_note,
@@ -663,6 +666,7 @@ pub fn run() {
             delivery::agreement_link,
             delivery::find_person,
             agreements::people_known,
+            agreements::people_names,
             team_home::teams_list,
             team_home::team_new,
             team_home::team_templates,
@@ -705,8 +709,10 @@ pub fn run() {
             team_home::team_invites_list,
             team_home::team_invite_accept,
             team_home::team_invite_decline,
+            team_home::team_invite_clear,
             team_home::team_change_sign,
             team_home::team_look_ask,
+            team_home::team_members_looked,
             team_home::team_looked,
             team_home::team_rule_keep,
             team_home::team_change_clear,
@@ -769,6 +775,9 @@ pub fn run() {
             commands::check_api_connectivity,
             commands::get_auto_lock_minutes,
             commands::set_auto_lock_minutes,
+            commands::get_hide_from_capture,
+            commands::set_hide_from_capture,
+            commands::holochain_version,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
             commands::change_vault_password,
@@ -825,10 +834,14 @@ pub fn run() {
             commands::refresh_email_verified,
             commands::get_contact_preference,
             commands::set_contact_preference,
+            agreement_days::agreement_days,
+            agreement_days::set_agreement_days,
             commands::set_web_email,
             commands::get_email_grants,
             commands::get_activity,
+            commands::last_export,
             commands::confirm_account_email,
+            commands::add_account_email,
             commands::revoke_email_grant_command,
             commands::request_email_change,
             commands::check_email_change,

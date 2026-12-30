@@ -52,6 +52,7 @@ import { Parties } from "./Parties";
 import { asksAgain, doNow, happenedLines, restCard, subLine, writtenBy, type Asking } from "~/lib/agreement-reading";
 import { ToolRow } from "~/components/teams/ToolRow";
 import { endingSentences, leavingSentences, whoText } from "~/lib/teams";
+import { localDay } from "~/lib/dates";
 
 /** The states in which a new version can be suggested. */
 const SUGGEST_IN = ["waiting", "partly_signed", "in_force", "ending"];
@@ -602,7 +603,7 @@ export const Reading = component$<{
 
         {row.second_use_at !== null && (
           <Alert tone="warn" title="This invite was used a second time" data-testid="agreement-second-use">
-            On {new Date(row.second_use_at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })} the
+            On {localDay(row.second_use_at)} the
             link you emailed was opened again, by someone else. It already made an agreement with the first person who opened
             it. You have signed nothing with this one.
             <div class="mt-3 flex flex-wrap justify-end gap-2.5">

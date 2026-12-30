@@ -23,7 +23,7 @@ export const TeamLife = component$<{
   team: Team;
   /** Each person who asks, by the name the page shows for them. */
   names: string[];
-  onChanged$: QRL<(what: "asked" | "looked" | "kept", placed: boolean) => void>;
+  onChanged$: QRL<(what: "asked" | "looked" | "kept" | "members", placed: boolean) => void>;
   /** Opens where the agreement's rules are changed. */
   onRules$: QRL<() => void>;
 }>(({ team, names, onChanged$, onRules$ }) => {
@@ -33,7 +33,7 @@ export const TeamLife = component$<{
 
   const act = $(
     async (
-      what: "asked" | "looked" | "kept",
+      what: "asked" | "looked" | "kept" | "members",
       command: string,
       rule?: string,
       says?: string,
@@ -65,10 +65,10 @@ export const TeamLife = component$<{
   );
   const showLook =
     !!look && (look.i_may_ask || look.asked.length > 0 || look.marked);
-  if (ends.length === 0 && roles.length === 0 && !showLook) return null;
+  if (ends.length === 0 && roles.length === 0 && !team.look_at_members && !showLook) return null;
   return (
     <>
-      {(ends.length > 0 || roles.length > 0) && (
+      {(ends.length > 0 || roles.length > 0 || team.look_at_members) && (
         <Card class="!gap-2 !px-3.5 !pb-3 !pt-[18px]" data-testid="team-life-soon">
           <div class="mx-3.5 flex min-h-9 items-center">
             <SectionLabel>Coming up</SectionLabel>
@@ -97,6 +97,21 @@ export const TeamLife = component$<{
                 </Row>
               );
             })}
+            {team.look_at_members && (
+              <Row wrap data-testid="team-life-members">
+                <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
+                  <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="9" cy="8" r="3.5" /><path d="M2.500 20c.5-4 3-6 6.500-6s6 2 6.500 6M15.500 11.500l2 2 4-4" />
+                  </svg>
+                </span>
+                <span class="text-[15.5px] text-fg">{`Time to look again at who can be a member: \u201c${team.who_can_be}\u201d.`}</span>
+                <div q:slot="end">
+                  <Button kind="secondary" disabled={busy.value !== null} data-testid="team-life-members-done" onClick$={() => act("members", "team_members_looked")}>
+                    {busy.value === "members" ? "One moment…" : "Done"}
+                  </Button>
+                </div>
+              </Row>
+            )}
             {roles.map((role) => (
               <Row key={role.role} wrap data-testid="team-life-role">
                 <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">

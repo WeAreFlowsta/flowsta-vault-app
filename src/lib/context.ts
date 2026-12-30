@@ -1,4 +1,5 @@
 import { createContextId, type QRL, type Signal } from "@builder.io/qwik";
+import type { Progress, Said } from "./your-data";
 import type { ConnectionStatus } from "~/components/vault/StatusIndicator";
 
 export const connectionStatusContext =
@@ -46,3 +47,15 @@ export const devicesLightContext =
  */
 export const planContext =
   createContextId<Signal<{ tier: string; used: number; limit: number; resetsAt?: string | null } | null>>("app.plan");
+
+/**
+ * An export or an import that is going, and how the last one ended. The
+ * layout keeps it, so a person can look at other pages meanwhile and still
+ * finds it, and what it says, on Your Data.
+ */
+export interface DataWork {
+  working: "export" | "import" | null;
+  progress: Progress | null;
+  said: Said | null;
+}
+export const dataWorkContext = createContextId<DataWork>("app.dataWork");

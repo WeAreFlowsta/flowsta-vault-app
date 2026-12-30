@@ -12,7 +12,7 @@ import { fullDid, type KnownPerson, type Person } from "~/lib/agreements";
 import { identityOf } from "~/lib/builder";
 import { isValidEmail } from "~/lib/email";
 import { nameOfFound } from "~/lib/people";
-import { lastDay } from "~/lib/teams";
+import { lastDay, ruleLabel } from "~/lib/teams";
 
 /** Someone on the list to invite: where the invite goes, and how the page names them. */
 interface Invited {
@@ -34,6 +34,8 @@ interface Invited {
 export const InviteToTeam = component$<{
   team: string;
   title: string;
+  /** Who can be a member, in the team's own words, where its agreement says. */
+  whoCanBe: string | null;
   roles: string[];
   /** The people this person knows, offered to add with one press. */
   known: KnownPerson[];
@@ -41,7 +43,7 @@ export const InviteToTeam = component$<{
   inTeam: string[];
   /** The names the invites went to; null when nothing was sent. */
   onDone$: QRL<(sent: string[] | null, emailed: number) => void>;
-}>(({ team, title, roles, known, inTeam, onDone$ }) => {
+}>(({ team, title, whoCanBe, roles, known, inTeam, onDone$ }) => {
   const typed = useSignal("");
   const list = useStore<{ all: Invited[] }>({ all: [] });
   const busy = useSignal(false);
@@ -123,6 +125,9 @@ export const InviteToTeam = component$<{
           {title || "The team"}
         </button>
         <h1 class="m-0 text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">Invite people</h1>
+        {whoCanBe && (
+          <span class="text-[15.5px] text-fg-2 [overflow-wrap:anywhere]" data-testid="team-invite-who-can-be">{`Who can be a member: \u201c${whoCanBe}\u201d.`}</span>
+        )}
       </div>
       <StillWorking when={busy.value} />
       {failed.value && (
@@ -154,7 +159,7 @@ export const InviteToTeam = component$<{
                     label={`Role for ${one.name}`}
                     shape="pill"
                     value={one.role}
-                    choices={roles.map((role) => ({ value: role, label: role[0].toUpperCase() + role.slice(1) }))}
+                    choices={roles.map((role) => ({ value: role, label: ruleLabel(`role.${role}`) }))}
                     onPick$={(value) => {
                       list.all = list.all.map((other) => (other.to === to ? { ...other, role: value } : other));
                     }}

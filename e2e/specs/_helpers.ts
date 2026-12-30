@@ -37,6 +37,30 @@ export async function click(id: string, timeout = 30_000) {
   await el.click();
 }
 
+/** On the lock screen: the identity by this name, or without one always the
+ *  same of them (the first by its folder), so one spec after another works
+ *  on the same identity. The one chosen already stands as the heading. */
+export async function chooseIdentity(name?: string) {
+  const now = await $('[data-testid="identity-now"][data-key]');
+  await now.waitForDisplayed({ timeout: 90_000 });
+  // With more than fit beside the password, all of them are in a list.
+  const rows = (await (await byId("identity-all")).isExisting()) ? "identity-listed" : "identity-row";
+  if (rows === "identity-listed") await click("identity-all");
+  const all: { key: string; name: string }[] = await browser.execute(
+    (id: string) => [...document.querySelectorAll<HTMLElement>(`[data-testid="identity-now"], [data-testid="${id}"]`)].map((el) => ({ key: el.dataset.key ?? "", name: el.dataset.name ?? "" })),
+    rows,
+  );
+  const named = [...new Set(all.filter((e) => name === undefined || e.name === name).map((e) => e.key))].sort();
+  if (named.length === 0) throw new Error(`no identity called "${name}" on the lock screen`);
+  if (name !== undefined && named.length > 1) throw new Error(`${named.length} identities called "${name}" on the lock screen`);
+  if (named[0] !== (await now.getAttribute("data-key"))) {
+    await (await $(`[data-testid="${rows}"][data-key="${named[0]}"]`)).click();
+    await browser.waitUntil(async () => (await (await byId("identity-now")).getAttribute("data-key")) === named[0], { timeout: 30_000, timeoutMsg: "the identity was not chosen" });
+  } else if (rows === "identity-listed") await click("unlock-ask-cancel");
+  // Choosing takes a moment; a field that is off takes no text.
+  await browser.waitUntil(async () => (await (await byId("unlock-password")).isEnabled()) || (await (await byId("unlock-removed")).isExisting()), { timeout: 60_000, timeoutMsg: "the password could not be typed" });
+}
+
 /** The devices light. It sits behind the menu's one status line, so the
  *  line is pressed open first (it closes again whenever the menu is drawn
  *  anew: after an unlock, say). The long wait is for the unlocked Vault. */
@@ -219,15 +243,18 @@ function stopCopy(port: number) {
   } catch { /* nothing listening */ }
 }
 
-/** The wizard's create path, from its first screen to "Your Vault is ready". */
-export async function createIdentityInWizard(name: string, email: string) {
+/** Setting up a new identity, from the first screen to its own picture and name. No email: "Not now". */
+export async function createIdentityInWizard(name: string, email?: string) {
   await click("wizard-create");
-  await fill('[data-testid="create-email"]', email);
-  await fill('[data-testid="create-email2"]', email);
   await fill('[data-testid="create-name"]', name);
   await fill('[data-testid="create-password"]', PASSWORD);
-  await fill('[data-testid="create-password2"]', PASSWORD);
   await click("create-continue");
+  if (email) {
+    await fill('[data-testid="create-email"]', email);
+    await click("email-add");
+  } else {
+    await click("email-skip");
+  }
   await browser.waitUntil(async () => (await $$('[data-testid="phrase-word"]')).length === 24, { timeout: 60_000, timeoutMsg: "the phrase never appeared" });
   const words: string[] = await browser.execute(() => [...document.querySelectorAll('[data-testid="phrase-word"]')].map((e) => (e as HTMLElement).innerText.trim()));
   await click("phrase-saved");
@@ -273,11 +300,16 @@ export async function shownNow(b: WebdriverIO.Browser = browser): Promise<Shown>
       out.card = null;
     }
     const SYNC = /(In sync|Finishing setup|Receiving your private data.*|Setup not finished.*|Getting \d.*|Missing \d.*|This device is getting.*|Holds \d.*)$/;
-    const listed = Array.from(document.querySelectorAll("li")).filter((li) => q(li, "device-presence"));
+    // Settings, Devices: one mark for each device, and what more is said of it.
+    const listed = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="device-state"]'));
     if (listed.length > 0) {
       out.rows = listed
-        .map((li) => ({ name: (li.querySelector("p")?.childNodes[0]?.textContent || "").trim(), presence: text(q(li, "device-presence")), sync: text(q(li, "device-sync")) || null }))
-        .filter((r) => !/^This device/.test(r.presence));
+        .filter((el) => el.dataset.mine === undefined)
+        .map((el) => {
+          const says = text(el);
+          const on = /^(In sync|On now|Syncing)$/.test(says);
+          return { name: (el.dataset.name || "").trim(), presence: on ? "Online" : says, sync: says === "In sync" ? says : el.dataset.more || null };
+        });
     } else if (chip) {
       // No list on this page: the sidebar's tooltip holds the same rows.
       const lines = (chip.getAttribute("title") || "").split("\n").filter((l) => /^[^:]+: /.test(l));

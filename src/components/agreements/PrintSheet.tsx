@@ -13,6 +13,7 @@ import {
   type PartyRow,
 } from "~/lib/agreements";
 import { LineWords } from "./ClauseList";
+import { localDay } from "~/lib/dates";
 
 const SIGNED: Record<PartyRow["state"], string> = {
   waiting: "Not signed yet",
@@ -21,12 +22,7 @@ const SIGNED: Record<PartyRow["state"], string> = {
   held_open: "Not named yet",
 };
 
-const day = (ms: number) =>
-  new Date(ms).toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
+const day = localDay;
 
 /** A part's name as it is read in a sentence: "the Client". */
 const part = (role: string) => {

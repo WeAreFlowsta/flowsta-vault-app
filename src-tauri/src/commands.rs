@@ -53,8 +53,11 @@ pub struct ConnectedSite {
     pub last_request: i64,
     pub request_count: u64,
     pub last_action: String,
-    /// Whether this origin has ever used the /authenticate endpoint.
+    /// Whether this origin was given a sign-in since the Vault started.
     pub has_authenticated: bool,
+    /// When it last was, in unix seconds.
+    #[serde(default)]
+    pub last_sign_in: Option<i64>,
     /// Whether this origin is auto-approved for /authenticate (populated at query time).
     pub trusted: bool,
     /// The app this origin belongs to, once a link or link-status call
@@ -85,6 +88,21 @@ pub struct AuthRequestInfo {
     /// nothing will be shared (the dialog says so).
     #[serde(default)]
     pub email_unverified: bool,
+    /// `email` was requested and the Vault holds none: the window asks for
+    /// one first.
+    #[serde(default)]
+    pub email_missing: bool,
+    /// The registered app's own name, where this origin is known to be
+    /// that app's. `app_name` is what the caller calls itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_name: Option<String>,
+    /// This origin speaks for the app `client_id` names: what is shared
+    /// with it stands among the person's connections.
+    #[serde(default)]
+    pub bound: bool,
+    /// "Without asking me" would be kept to for this caller.
+    #[serde(default)]
+    pub can_remember: bool,
 }
 
 /// One app's email grant, filed when the user allowed `email` in a Vault
@@ -1343,7 +1361,9 @@ pub(crate) fn unlock_vault_inner(
             .or(config.web_email.clone())
             .unwrap_or_else(|| "another identity".to_string());
         log::info!("Identity switch on unlock: {} → {}", from, to);
-        state.activity.record("identity_switched", format!("Switched to {}", to), Some(format!("from {}", from)), None, None);
+        // Not which one it was before: this line is kept with, and exported
+        // by, the identity switched to, and goes to its other devices.
+        state.activity.record("identity_switched", format!("Switched to {}", to), None, None, None);
     }
     result.switched_from = switched_from;
 
@@ -2683,6 +2703,9 @@ async fn devices_round(devices_state: &Arc<AppState>, devices_app: &tauri::AppHa
         Ok(false) => {}
         Err(e) => log::info!("[seals] nothing sealed this round: {}", e),
     }
+    // The days shown on the public profile, for someone who switched that on.
+    round_step("the days on the public profile");
+    crate::agreement_days::round(devices_state, option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com")).await;
     // A signature on an agreement counts once the agreement is in force.
     round_step("the allowance");
     match crate::allowance::round(devices_state).await {
@@ -4497,6 +4520,56 @@ pub fn set_auto_lock_minutes(
     Ok(())
 }
 
+/// Whether this system can keep a window out of screenshots. Linux has no
+/// such thing, so there the switch is not shown.
+const CAN_HIDE_FROM_CAPTURE: bool = cfg!(any(target_os = "windows", target_os = "macos"));
+
+/// The person's choice, on until they turn it off.
+fn hidden_from_capture(settings: &serde_json::Value) -> bool {
+    settings.get("hide_from_capture").and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+fn read_settings(state: &AppState) -> serde_json::Value {
+    std::fs::read_to_string(crate::paths::settings_path(&state.data_dir)).ok().and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok()).filter(|value| value.is_object()).unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Keeps the window out of screenshots and screen sharing, as the person
+/// chose. Called at the start and when the switch is pressed.
+pub(crate) fn apply_hide_from_capture(app: &tauri::AppHandle, state: &AppState) {
+    use tauri::Manager;
+    if !CAN_HIDE_FROM_CAPTURE {
+        return;
+    }
+    let on = hidden_from_capture(&read_settings(state));
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(e) = window.set_content_protected(on) {
+            log::warn!("the window could not be {} screenshots: {}", if on { "hidden from" } else { "shown in" }, e);
+        }
+    }
+}
+
+/// `None` where the system cannot do it.
+#[tauri::command]
+pub fn get_hide_from_capture(state: State<'_, Arc<AppState>>) -> Option<bool> {
+    CAN_HIDE_FROM_CAPTURE.then(|| hidden_from_capture(&read_settings(&state)))
+}
+
+#[tauri::command]
+pub fn set_hide_from_capture(on: bool, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<Option<bool>, String> {
+    let mut settings = read_settings(&state);
+    settings["hide_from_capture"] = serde_json::json!(on);
+    let data = serde_json::to_string_pretty(&settings).map_err(|e| format!("Serialization failed: {}", e))?;
+    crate::vault::write_atomic(&crate::paths::settings_path(&state.data_dir), data.as_bytes()).map_err(|e| format!("Failed to save settings: {}", e))?;
+    apply_hide_from_capture(&app, &state);
+    Ok(get_hide_from_capture(state))
+}
+
+/// The version of Holochain this Vault runs, for the About page.
+#[tauri::command]
+pub fn holochain_version() -> &'static str {
+    crate::dna::KIT_07.conductor.version
+}
+
 /// Whether Flowsta Vault is registered to start at login.
 #[tauri::command]
 pub fn get_autostart_enabled(app: tauri::AppHandle) -> Result<bool, String> {
@@ -4941,24 +5014,30 @@ pub async fn get_linked_agents(
 
 // ── Connected Sites + Auth Commands ─────────────────────────────────
 
-/// Get all sites that have connected to the IPC server.
-/// Populates the `trusted` field from the approved_apps list.
+/// The addresses seen since the Vault started, and with them every address
+/// allowed to sign in without asking: those are kept, so each can be turned
+/// off again whether or not it has been in touch since.
+pub(crate) fn sites_with_approved(seen: &HashMap<String, ConnectedSite>, approved: &[String]) -> Vec<ConnectedSite> {
+    let mut list: Vec<ConnectedSite> = seen
+        .values()
+        .map(|s| ConnectedSite { trusted: approved.contains(&s.origin), ..s.clone() })
+        .collect();
+    for origin in approved.iter().filter(|origin| !seen.contains_key(*origin)) {
+        list.push(ConnectedSite { origin: origin.clone(), first_seen: 0, last_request: 0, request_count: 0, last_action: String::new(), has_authenticated: false, last_sign_in: None, trusted: true, client_id: None });
+    }
+    list.sort_by(|a, b| b.last_request.cmp(&a.last_request).then_with(|| a.origin.cmp(&b.origin)));
+    list
+}
+
+/// Get all sites that have connected to the IPC server, and those kept as
+/// allowed to sign in without asking.
 #[tauri::command]
 pub fn get_connected_sites(
     state: State<'_, Arc<AppState>>,
 ) -> Vec<ConnectedSite> {
     let sites = state.connected_sites.lock().unwrap();
     let approved = state.approved_apps.lock().unwrap();
-    let mut list: Vec<ConnectedSite> = sites
-        .values()
-        .map(|s| {
-            let mut site = s.clone();
-            site.trusted = approved.contains(&s.origin);
-            site
-        })
-        .collect();
-    list.sort_by(|a, b| b.last_request.cmp(&a.last_request));
-    list
+    sites_with_approved(&sites, &approved)
 }
 
 /// Remove a connected site from the tracking list.
@@ -5083,14 +5162,20 @@ pub fn respond_auth_request(
     approved: bool,
     remember: bool,
     id: Option<String>,
+    email_first: Option<bool>,
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
+    if let (Some(id), false, true) = (id.as_ref(), approved, email_first == Some(true)) {
+        let mut waiting = EMAIL_FIRST.lock().unwrap();
+        waiting.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(60));
+        waiting.push((id.clone(), std::time::Instant::now()));
+    }
     let answered = answer_shown(&app, &state, crate::requests::RequestKind::SignIn, id, approved)
         .and_then(|payload| serde_json::from_value::<AuthRequestInfo>(payload).ok());
 
     // If user chose to remember and approved, save the origin
-    if let (Some(info), true) = (answered.as_ref(), approved && remember) {
+    if let Some(info) = answered.as_ref().filter(|info| approved && remember && info.can_remember) {
         let mut newly = None;
         if let Some(ref origin) = info.origin {
             let mut apps = state.approved_apps.lock().unwrap();
@@ -5105,6 +5190,16 @@ pub fn respond_auth_request(
         }
     }
     answered.map(|_| ()).ok_or_else(|| "No pending auth request".to_string())
+}
+
+/// Sign-ins the person did not refuse: they were sent a link to confirm
+/// the email the app asked for, and sign in again after.
+static EMAIL_FIRST: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// Whether that is what became of this request. Several askers can wait on
+/// one, so it is not taken off the list by the first.
+pub(crate) fn email_comes_first(id: &str) -> bool {
+    EMAIL_FIRST.lock().unwrap().iter().any(|(one, _)| one == id)
 }
 
 /// The Vault's activity log, newest first.
@@ -5156,9 +5251,9 @@ pub fn get_pending_secret_use(state: State<'_, Arc<AppState>>) -> Option<serde_j
 
 /// Answers a request to run a program with one of a team's secrets.
 #[tauri::command]
-pub fn respond_secret_use_request(approved: bool, id: Option<String>, for_an_hour: Option<bool>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+pub fn respond_secret_use_request(approved: bool, id: Option<String>, again: Option<bool>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     // "Don't ask for an hour" is a yes, noted for the route that asked.
-    if approved && for_an_hour == Some(true) {
+    if approved && again == Some(true) {
         // Noted only for the request this dialog showed, while it waits.
         if let Some(shown) = state.requests.shown(crate::requests::RequestKind::SecretUse, id.as_deref(), crate::devices::now_ms()) {
             crate::team_secrets::standing_wish(&shown.id);
@@ -5313,7 +5408,8 @@ pub fn revoke_linked_third_party_app(
         let before = apps.len();
         apps.retain(|a| a.app_agent_pub_key != app_agent_pub_key);
         if apps.len() == before {
-            return Err("No linked app found with that agent key".into());
+            // Already gone, such as when it was disconnected on another device.
+            return Ok(());
         }
     }
     state.save_linked_apps();
@@ -5335,14 +5431,55 @@ pub(crate) fn revoke_email_grant(state: &Arc<AppState>, client_id: &str) {
         return;
     };
     state.save_email_grants();
+    // Owed until Flowsta has it too: its own copy is what a website reads.
+    owe_email_stop(&state.identity_root(), client_id, true);
     state.activity.record("email_unshared", format!("Stopped sharing your email with {}", grant.app_name), None, None, Some(grant.app_name.clone()));
     let st = state.clone();
     let cid = client_id.to_string();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = file_email_grant_on_server(&st, &cid, true).await {
-            log::warn!("email grant revoke not mirrored to the server ({}): {}", cid, e);
-        }
+        stop_email_on_server(&st, &cid).await;
     });
+}
+
+/// The apps Flowsta is still to be told no longer get the email address.
+fn email_stops_owed(root: &std::path::Path) -> Vec<String> {
+    crate::vault::load_json_or_quarantine(&crate::paths::email_stops_owed_path(root))
+}
+
+fn owe_email_stop(root: &std::path::Path, client_id: &str, owed: bool) {
+    // One change to the file at a time: several can be stopped at once.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut list = email_stops_owed(root);
+    let had = list.iter().any(|c| c == client_id);
+    if had == owed {
+        return;
+    }
+    list.retain(|c| c != client_id);
+    if owed {
+        list.push(client_id.to_string());
+    }
+    if let Ok(json) = serde_json::to_string(&list) {
+        if let Err(e) = crate::vault::write_atomic(&crate::paths::email_stops_owed_path(root), json.as_bytes()) {
+            log::warn!("which apps to stop sharing the email with was not kept: {}", e);
+        }
+    }
+}
+
+async fn stop_email_on_server(state: &Arc<AppState>, client_id: &str) {
+    let root = state.identity_root();
+    // Shared again in the meantime: there is nothing to stop.
+    if state.email_grants.lock().unwrap().contains_key(client_id) {
+        owe_email_stop(&root, client_id, false);
+        return;
+    }
+    match file_email_grant_on_server(state, client_id, true).await {
+        Ok(()) if state.identity_root() == root => owe_email_stop(&root, client_id, false),
+        Ok(()) => {}
+        // An account whose email Flowsta holds itself has no copy filed here to take back.
+        Err(e) if e == "not device-hosted" => owe_email_stop(&root, client_id, false),
+        Err(e) => log::warn!("Flowsta was not told yet to stop sharing the email with {}: {}", client_id, e),
+    }
 }
 
 /// Record that the user allowed `client_id` to receive their email, then
@@ -5358,6 +5495,7 @@ pub(crate) async fn record_email_grant(state: &Arc<AppState>, client_id: &str, a
         );
     }
     state.save_email_grants();
+    owe_email_stop(&state.identity_root(), client_id, false);
     state.activity.record("email_shared", format!("Shared your email with {}", app_name), Some("Only this app; revoke it any time in Connections".into()), None, Some(app_name.to_string()));
     match file_email_grant_on_server(state, client_id, false).await {
         Ok(()) => {
@@ -5370,8 +5508,12 @@ pub(crate) async fn record_email_grant(state: &Arc<AppState>, client_id: &str, a
     }
 }
 
-/// Retry server filing for grants recorded while offline.
+/// Tell Flowsta what it could not be told at the time: grants made and
+/// sharing stopped while it was out of reach.
 pub(crate) async fn sync_unsynced_email_grants(state: &Arc<AppState>) {
+    for client_id in email_stops_owed(&state.identity_root()) {
+        stop_email_on_server(state, &client_id).await;
+    }
     let pending: Vec<String> = state
         .email_grants
         .lock()
@@ -5478,7 +5620,7 @@ pub fn toggle_site_trust(
     {
         let mut apps = state.approved_apps.lock().unwrap();
         if trusted {
-            if !apps.contains(&origin) {
+            if !apps.contains(&origin) && !crate::ipc_server::hides_its_address(&origin) {
                 apps.push(origin);
             }
         } else {
@@ -5577,7 +5719,7 @@ async fn wait_for_conductor_ready(
             emit_your_data_progress(
                 app_handle,
                 op,
-                "Warming up - the first start after a restore takes a little longer...".into(),
+                "Your Vault is still starting. The first time takes a few minutes".into(),
                 None,
                 None,
             );
@@ -5652,9 +5794,9 @@ async fn export_fetch_signatures_waiting(
             return None;
         }
         let stage = if first_attempt {
-            "Gathering your signature history...".to_string()
+            "Getting your signatures from the network".to_string()
         } else {
-            "Waiting for your signature history - the network warms up for a few minutes after the Vault starts...".to_string()
+            "Still getting your signatures. This can take a few minutes after your Vault starts".to_string()
         };
         let _ = app_handle.emit(
             "your-data-progress",
@@ -5663,7 +5805,7 @@ async fn export_fetch_signatures_waiting(
                 stage,
                 current: None,
                 total: None,
-                can_skip: !first_attempt,
+                can_skip: true,
             },
         );
 
@@ -5699,6 +5841,32 @@ async fn export_fetch_signatures_waiting(
     }
 }
 
+/// How long the export waits for the private records, which start a moment
+/// after the Vault opens.
+const EXPORT_RECORDS_MAX_WAIT_SECS: u64 = 180;
+
+/// The private records for the export. Finishing without signatures is not
+/// finishing without these: they may be nowhere else, so they are waited for
+/// on their own. None once they could not be read in time.
+async fn export_private_records_waiting(state: &Arc<AppState>, app_handle: &tauri::AppHandle) -> Option<Vec<serde_json::Value>> {
+    let started = std::time::Instant::now();
+    loop {
+        let why = match tokio::time::timeout(std::time::Duration::from_secs(60), crate::sealed::sealed_export_records(state)).await {
+            Ok(Ok(records)) => return Some(records),
+            Ok(Err(why)) => why,
+            Err(_) => "not read in a minute".to_string(),
+        };
+        let locked = state.vault_config.lock().unwrap().is_none();
+        if locked || started.elapsed().as_secs() >= EXPORT_RECORDS_MAX_WAIT_SECS {
+            log::warn!("export: the private records were not read: {}", why);
+            return None;
+        }
+        log::info!("export: the private records are not ready yet ({}), trying again", why);
+        emit_your_data_progress(app_handle, "export", "Waiting for your private data. This can take a minute after your Vault opens".into(), None, None);
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+}
+
 /// Export all vault data straight to `path`, narrating progress via
 /// `your-data-progress` events. The payload never crosses IPC to the
 /// webview (a large export used to make the round trip TWICE and get
@@ -5716,20 +5884,15 @@ pub async fn export_all_data_to_file(
     emit_your_data_progress(
         &app_handle,
         "export",
-        "Decrypting your private records...".into(),
+        "Adding your private data".into(),
         None,
         None,
     );
-    let sealed = match crate::sealed::sealed_export_records(state.inner()).await {
-        Ok(records) => Some(records),
-        Err(e) => {
-            log::warn!("export_all_data_to_file: failed to list sealed records: {}", e);
-            None
-        }
-    };
+    let sealed = export_private_records_waiting(state.inner(), &app_handle).await;
+    let records_included = sealed.is_some();
     let sealed_count = sealed.as_ref().map(|v| v.len()).unwrap_or(0);
 
-    let export = crate::backup::export_all_data_with_progress(
+    let (export, saves_left_out) = crate::backup::export_all_data_with_progress(
         &state,
         signatures,
         sealed,
@@ -5737,24 +5900,47 @@ pub async fn export_all_data_to_file(
             emit_your_data_progress(
                 &app_handle,
                 "export",
-                format!("Packing {} backups...", app_name),
+                format!("Adding what {} saved", app_name),
                 Some(current),
                 Some(total),
             );
         },
     )?;
 
-    emit_your_data_progress(&app_handle, "export", "Writing file...".into(), None, None);
+    emit_your_data_progress(&app_handle, "export", "Writing the file".into(), None, None);
     let content = serde_json::to_string_pretty(&export)
         .map_err(|e| format!("Failed to serialize export: {}", e))?;
     let bytes = content.len();
     std::fs::write(&path, &content).map_err(|e| format!("Failed to write file: {}", e))?;
+    // Only a file with all of it moves the date of the last export: the
+    // date is what a person goes by before they erase a device. Signatures
+    // are on the network either way.
+    if records_included && saves_left_out == 0 {
+        let at = crate::ipc_server::unix_now();
+        if let Err(e) = crate::vault::write_atomic(&crate::paths::last_export_path(&state.identity_root()), at.to_string().as_bytes()) {
+            log::warn!("the date of the export was not kept: {}", e);
+        }
+        state.activity.record("exported", "Exported everything", (!signatures_included).then(|| "Without your signatures".to_string()), None, None);
+    } else {
+        state.activity.record("exported_part", "Exported what could be read", Some(if records_included { "Some saves could not be opened" } else { "Without your private data" }.to_string()), None, None);
+    }
 
     Ok(serde_json::json!({
         "bytes": bytes,
         "signatures_included": signatures_included,
+        // False when the private records could not be read just then: the
+        // person is told, since a file without them looks the same.
+        "records_included": records_included,
+        // Saves that did not open, and so are not in the file.
+        "saves_left_out": saves_left_out,
         "sealed_records": sealed_count,
     }))
+}
+
+/// When everything was last exported from this device, in unix seconds.
+#[tauri::command]
+pub fn last_export(state: State<'_, Arc<AppState>>) -> Option<u64> {
+    std::fs::read_to_string(crate::paths::last_export_path(&state.identity_root())).ok()?.trim().parse().ok()
 }
 
 /// Export (decrypt) one app's backup straight to `path` - the file-writing
@@ -5818,7 +6004,7 @@ pub async fn import_vault_export(
     api_url: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let overwrite = overwrite.unwrap_or(false);
-    emit_your_data_progress(&app_handle, "import", "Reading the export file...".into(), None, None);
+    emit_your_data_progress(&app_handle, "import", "Reading the file".into(), None, None);
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| format!("Could not read the export file: {}", e))?;
     let export: serde_json::Value = serde_json::from_str(&raw)
@@ -5833,7 +6019,7 @@ pub async fn import_vault_export(
         .get("you")
         .and_then(|y| y.get("agent_pub_key"))
         .and_then(|v| v.as_str())
-        .ok_or("Export is missing its identity (you.agent_pub_key)")?;
+        .ok_or("That file is not a valid Flowsta export")?;
     if export_agent != my_agent {
         return Err(format!(
             "This export belongs to a different identity ({}…) than this vault ({}…). Restore the matching recovery phrase first.",
@@ -5856,25 +6042,24 @@ pub async fn import_vault_export(
         emit_your_data_progress(
             &app_handle,
             "import",
-            "Restoring the app backup...".into(),
+            "Adding what is missing here".into(),
             None,
             None,
         );
         let client_id = export["app"]["client_id"]
             .as_str()
-            .ok_or("This single-app export is missing its app.client_id")?;
+            .ok_or("That file is not a valid Flowsta export")?;
         let app_name = export["app"]["name"].as_str().unwrap_or(client_id);
         let backup = &export["backup"];
         let raw_b64 = backup
             .get("restore_base64")
             .and_then(|v| v.as_str())
             .ok_or(
-                "This single-app export file is from an older Vault version and can't be \
-                 re-imported (it is still fully readable). To restore, use your full Vault \
-                 export (Download Export), or re-export this app on a current Vault.",
+                "That file is from an older Vault and cannot be brought back. You can still read it. \
+                 Use a file with everything in it, or export this save again.",
             )?;
         let bytes = base64_standard_decode(raw_b64)
-            .map_err(|_| "This export's restore data is corrupted".to_string())?;
+            .map_err(|_| "The save in that file is damaged".to_string())?;
         let label = backup.get("label").and_then(|v| v.as_str());
         let content_type = backup.get("content_type").and_then(|v| v.as_str());
 
@@ -5892,7 +6077,7 @@ pub async fn import_vault_export(
         let (backups_restored, backups_skipped) = if already_here {
             (0, 1)
         } else {
-            crate::backup::save_backup_with_time(
+            crate::backup::restore_backup(
                 state.inner(),
                 client_id,
                 app_name,
@@ -5944,7 +6129,7 @@ pub async fn import_vault_export(
         emit_your_data_progress(
             &app_handle,
             "import",
-            "Restoring private records...".into(),
+            "Adding what is missing here".into(),
             Some(rec_index + 1),
             Some(sealed_total),
         );
@@ -6016,7 +6201,7 @@ pub async fn import_vault_export(
             emit_your_data_progress(
                 &app_handle,
                 "import",
-                format!("Restoring {} backups...", app_name),
+                format!("Adding what {} saved", app_name),
                 Some(app_index + 1),
                 Some(apps_total),
             );
@@ -6056,16 +6241,13 @@ pub async fn import_vault_export(
                         Err(_) => {
                             backups_failed += 1;
                             first_failure.get_or_insert_with(|| {
-                                format!(
-                                    "{}: snapshot data is corrupted (bad base64)",
-                                    app_name
-                                )
+                                format!("a save of {} is damaged in the file", app_name)
                             });
                             continue;
                         }
                     };
                     let content_type = snap.get("content_type").and_then(|v| v.as_str());
-                    match crate::backup::save_backup_with_time(
+                    match crate::backup::restore_backup(
                         state.inner(),
                         client_id,
                         app_name,
@@ -6176,7 +6358,7 @@ async fn restore_email_from_export(
     emit_your_data_progress(
         app_handle,
         "import",
-        "Confirming your email with Flowsta...".into(),
+        "Confirming your email address with Flowsta".into(),
         None,
         None,
     );
@@ -6298,7 +6480,7 @@ pub fn export_single_backup(
             "license_clause": "§4.2.1 No Withholding User Data",
         },
         "you": {
-            "_readme": "Your Flowsta identity. The DID is your decentralised identifier; the agent_pub_key is your Holochain network address.",
+            "_readme": "Your Flowsta identity. The DID is your decentralized identifier; the agent_pub_key is your Holochain network address.",
             "display_name": config.display_name,
             "did": config.did,
             "agent_pub_key": config.agent_pub_key,
@@ -8783,7 +8965,9 @@ pub(crate) async fn confirm_account_email_inner(state: &Arc<AppState>, api_url: 
     let status = resp.status();
     let data: serde_json::Value = resp.json().await.unwrap_or_default();
     if status.as_u16() == 403 {
-        return Err("email_mismatch".into());
+        // An account made without an email has none to compare it with.
+        let none = data.get("error").and_then(|e| e.as_str()) == Some("no_email");
+        return Err(if none { "no_email" } else { "email_mismatch" }.into());
     }
     if status.as_u16() == 429 {
         return Err("rate_limited".into());
@@ -8816,9 +9000,25 @@ pub async fn confirm_account_email(api_url: String, email: String, state: State<
     confirm_account_email_inner(state.inner(), &api_url, &email).await
 }
 
+/// The person types their email on Home. The account has one already (this
+/// device was set up from the phrase, and Flowsta keeps only its hash): it
+/// is compared, "confirmed". The account has none: a link goes to the
+/// address and nothing changes until it is opened, "sent".
+#[tauri::command(async)]
+pub async fn add_account_email(api_url: String, email: String, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let done = match confirm_account_email_inner(state.inner(), &api_url, &email).await {
+        Ok(_) => "confirmed",
+        Err(why) if why == "no_email" => request_email_change(api_url, email, state).await.map(|_| "sent")?,
+        Err(why) => return Err(why),
+    };
+    // Home may be open behind the window that asked: it reads this again.
+    let _ = app.emit("profile-updated", serde_json::json!({}));
+    Ok(done.into())
+}
+
 /// One vault-grant token for the account endpoints the Overview calls
 /// directly (contact preference). Same material as the username claim.
-async fn account_grant_token(api_url: &str, state: &Arc<AppState>) -> Result<String, String> {
+pub(crate) async fn account_grant_token(api_url: &str, state: &Arc<AppState>) -> Result<String, String> {
     let (seed, agent_b64, _) = device_hosted_grant_material(state)?;
     let grant = crate::device_identity::vault_grant_with_seed(api_url, &seed, &agent_b64)
         .await
@@ -9163,11 +9363,40 @@ pub async fn check_email_change(
     app_handle: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<EmailChangeState, String> {
-    let (_, _, current_email) = device_hosted_grant_material(state.inner())?;
+    check_email_change_inner(&api_url, &app_handle, state.inner()).await
+}
+
+/// An app asks for the email and none is confirmed here: the person may
+/// have opened the link a moment ago, on any device. A few seconds at most;
+/// what is known stands when Flowsta cannot be reached.
+pub(crate) async fn learn_of_email(state: &Arc<AppState>, app: &tauri::AppHandle) {
+    let (held, pending, verified) = match state.vault_config.lock().unwrap().as_ref() {
+        Some(cfg) => (cfg.web_email.is_some(), cfg.pending_email.is_some(), cfg.email_verified),
+        None => return,
+    };
+    let api_url = option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com");
+    let look = async {
+        if pending {
+            if let Err(why) = check_email_change_inner(api_url, app, state).await {
+                log::info!("[email] whether the link was opened is not known: {why}");
+            }
+        } else if held && verified == Some(false) {
+            if let Ok((seed, agent_b64, _)) = device_hosted_grant_material(state) {
+                if let Ok(grant) = crate::device_identity::vault_grant_with_seed(api_url, &seed, &agent_b64).await {
+                    cache_email_verified(state, grant.email_verified);
+                }
+            }
+        }
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(8), look).await;
+}
+
+async fn check_email_change_inner(api_url: &str, app_handle: &tauri::AppHandle, state: &Arc<AppState>) -> Result<EmailChangeState, String> {
+    let (_, _, current_email) = device_hosted_grant_material(state)?;
     // A fresh grant every ~20 min (cached_grant_token) keeps the verified
     // flag current; also the moment to file any offline email grants.
-    let token = cached_grant_token(state.inner(), &api_url).await?;
-    sync_unsynced_email_grants(state.inner()).await;
+    let token = cached_grant_token(state, api_url).await?;
+    sync_unsynced_email_grants(state).await;
     let resp = reqwest::Client::new()
         .get(format!("{}/auth/pending-email-change", api_url.trim_end_matches('/')))
         .bearer_auth(&token)
@@ -9202,7 +9431,7 @@ pub async fn check_email_change(
                 }
             };
             if stale {
-                let _ = persist_config_now(state.inner());
+                let _ = persist_config_now(state);
             }
             return Ok(EmailChangeState { status: "current".into(), email: current_email, expires_at: None });
         }
@@ -9211,11 +9440,17 @@ pub async fn check_email_change(
             let mut config = state.vault_config.lock().unwrap();
             if let Some(cfg) = config.as_mut() {
                 cfg.web_email = Some(verified_email.clone());
+                // Its link was opened: that is what confirms an address.
+                cfg.email_verified = Some(true);
                 cfg.pending_email = None;
             }
         }
-        persist_config_now(state.inner())?;
-        state.activity.record("email_changed", "Changed your email", None, None, None);
+        persist_config_now(state)?;
+        if current_email.is_some() {
+            state.activity.record("email_changed", "Changed your email", None, None, None);
+        } else {
+            state.activity.record("email_added", "Added your email", None, None, None);
+        }
         // The address is stored here now: the server can drop the plaintext
         // from its request row (best effort; the daily sweep covers a miss).
         {
@@ -9230,7 +9465,7 @@ pub async fn check_email_change(
                     .await;
             });
         }
-        let sealed_state = state.inner().clone();
+        let sealed_state = state.clone();
         let sealed_email = verified_email.clone();
         tokio::spawn(async move {
             if let Err(e) = mirror_email_into_sealed_profile(&sealed_state, &sealed_email).await {
@@ -9262,7 +9497,7 @@ pub async fn check_email_change(
         }
     };
     if had_marker {
-        let _ = persist_config_now(state.inner());
+        let _ = persist_config_now(state);
     }
     let status = if flag("cancelled") {
         "cancelled"
@@ -10255,3 +10490,40 @@ mod page_problem_tests {
     }
 }
 
+#[cfg(test)]
+mod settings_tests {
+    #[test]
+    fn the_vault_is_hidden_from_screenshots_until_the_person_says_otherwise() {
+        let read = |text: &str| super::hidden_from_capture(&serde_json::from_str(text).unwrap());
+        assert!(read("{}"));
+        assert!(read(r#"{"auto_lock_minutes":5}"#));
+        assert!(!read(r#"{"hide_from_capture":false}"#));
+        assert!(read(r#"{"hide_from_capture":true}"#));
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn an_address_allowed_to_sign_in_without_asking_is_listed_before_it_has_been_seen() {
+        let site = |origin: &str| ConnectedSite { origin: origin.into(), first_seen: 1, last_request: 9, request_count: 1, last_action: "status".into(), has_authenticated: false, last_sign_in: None, trusted: false, client_id: None };
+        let seen = HashMap::from([("https://a".to_string(), site("https://a")), ("https://b".to_string(), site("https://b"))]);
+        let list = sites_with_approved(&seen, &["https://b".into(), "https://kept".into()]);
+        assert_eq!(list.iter().map(|s| (s.origin.as_str(), s.trusted)).collect::<Vec<_>>(), vec![("https://a", false), ("https://b", true), ("https://kept", true)]);
+        assert_eq!(list[2].last_request, 0, "nothing is claimed about when it was last used");
+    }
+
+    #[test]
+    fn an_email_stop_is_owed_until_it_is_told_and_each_app_once() {
+        let dir = tempfile::tempdir().unwrap();
+        owe_email_stop(dir.path(), "a", true);
+        owe_email_stop(dir.path(), "b", true);
+        owe_email_stop(dir.path(), "a", true);
+        assert_eq!(email_stops_owed(dir.path()), vec!["a".to_string(), "b".to_string()]);
+        owe_email_stop(dir.path(), "a", false);
+        owe_email_stop(dir.path(), "never", false);
+        assert_eq!(email_stops_owed(dir.path()), vec!["b".to_string()]);
+    }
+}

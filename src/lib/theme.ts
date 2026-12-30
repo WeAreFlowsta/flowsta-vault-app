@@ -11,7 +11,7 @@ export const THEME_CHOICES: ThemeChoice[] = ["dark", "light", "system"];
 export const THEME_LABEL: Record<ThemeChoice, string> = {
   dark: "Dark",
   light: "Light",
-  system: "Match system",
+  system: "Device",
 };
 
 export function asThemeChoice(stored: string | null | undefined): ThemeChoice {

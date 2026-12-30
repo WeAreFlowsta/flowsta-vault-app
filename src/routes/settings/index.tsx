@@ -1,852 +1,503 @@
-import { component$, useSignal, useContext, useVisibleTask$, $ } from "@builder.io/qwik";
-import Callout from "~/components/dashboard/Callout";
-import { ContactCard } from "~/components/vault/ContactCard";
-import { FindableCard } from "~/components/vault/FindableCard";
-import { DevicesTab } from "~/components/vault/DevicesTab";
+import { $, component$, useContext, useSignal, useStore, useVisibleTask$, type QRL } from "@builder.io/qwik";
 import type { DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
-import { GlassButton } from "~/components/common/GlassButton";
+import { listen } from "@tauri-apps/api/event";
+import { open as openLink } from "@tauri-apps/plugin-shell";
+import { About } from "~/components/settings/About";
+import { Devices, type DeviceAsking } from "~/components/settings/Devices";
+import { General, type Going, type SettingsPart } from "~/components/settings/General";
+import { Alert, type Tone } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
-import { DropDown } from "~/components/ui/DropDown";
-import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Tabs } from "~/components/ui/Tabs";
-import { timeAgo } from "~/lib/activity";
-import { THEME_CHOICES, THEME_LABEL, chooseTheme, readTheme, type ThemeChoice } from "~/lib/theme";
-import { PasswordField } from "~/components/common/PasswordField";
+import { dayWords } from "~/lib/activity";
 import { autoLockContext } from "~/lib/context";
+import { claimError, removeError, wordsError, type DeviceRow, type DevicesProgress, type MoveStatus, type NewDevice, type Standing } from "~/lib/devices-list";
+import { normalizeEmail } from "~/lib/email";
+import { knocked, REMOVE_FAILED, settingsError, versionSaid, type KnockingSite, type Updates } from "~/lib/settings";
 import { clearSignaturesCache } from "~/lib/signatures-cache";
-import { PasswordStrength } from "~/components/vault/PasswordStrength";
-import { checkVaultPassword } from "~/lib/password-strength";
-import { normalizeEmail, isValidEmail, emailsMatch, EMAIL_INVALID, EMAIL_MISMATCH } from "~/lib/email";
+import { chooseTheme, readTheme, type ThemeChoice } from "~/lib/theme";
 
 declare const __API_URL__: string;
-
-/** Flowsta's own pages and loopback callers never count as "knocking". */
-function isFlowstaOrLocal(origin: string): boolean {
-  try {
-    const host = new URL(origin).hostname;
-    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith("flowsta.com");
-  } catch { return false; }
-}
-
-interface EmailChangeState {
-  status: "pending" | "applied" | "current" | "expired" | "cancelled";
-  email: string | null;
-  expires_at: string | null;
-}
-
 declare const __APP_VERSION__: string;
 
-const TABS = ["general", "devices", "about"] as const;
+const CODE = "https://github.com/WeAreFlowsta/flowsta-vault-app";
+const TABS = ["General", "Devices", "About"];
+const [GENERAL, DEVICES] = [0, 1];
 
-// Whole class strings: Tailwind only emits the classes it can read literally.
-const CARD_TITLE = "text-xl font-extrabold leading-tight text-fg";
-const CARD_TEXT = "text-[15px] leading-normal text-fg-2";
-const FIELD_LABEL = "mb-1.5 block text-[13px] font-bold text-fg-2";
-const HINT = "mt-1.5 text-xs text-fg-2";
-const INPUT =
-  "v-focus min-h-12 w-full rounded-full border border-control-line bg-field px-[18px] text-base text-fg placeholder:text-fg-2 placeholder:opacity-60 disabled:opacity-50";
-const DANGER_CARD = "border-bad-line! bg-bad-soft!";
-const SWITCH = "v-focus relative mt-1 inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full p-0 transition-colors";
-const SWITCH_KNOB = "inline-block h-4 w-4 transform rounded-full transition-transform";
+interface Me {
+  did: string;
+  agent_pub_key: string;
+  created_at: number;
+  display_name: string | null;
+  web_username: string | null;
+  web_email: string | null;
+  pending_email: string | null;
+  hosting_model: string | null;
+}
+interface EmailChange {
+  status: "pending" | "applied" | "current" | "expired" | "cancelled";
+  email: string | null;
+}
+type Findable = { name: string | null; on: boolean };
+type Messages = { enabled: boolean; deliverable: boolean };
 
+/**
+ * Settings: this page reads and does; what is shown is in
+ * ~/components/settings and the rules behind it in ~/lib/settings and
+ * ~/lib/devices-list.
+ */
 export default component$(() => {
-  const autoLockMinutes = useContext(autoLockContext);
+  const autoLock = useContext(autoLockContext);
+  const tab = useSignal(GENERAL);
+  const now = useSignal(0);
+  const me = useSignal<Me | null>(null);
+  const said = useSignal<{ tone: Tone; title: string; more?: string } | null>(null);
+  const problem = useSignal("");
+  const going = useStore<Going & { devices?: boolean }>({});
 
-  const activeTab = useSignal<"general" | "devices" | "about">("general");
-  const theme = useSignal<ThemeChoice>("dark");
-  // eslint-disable-next-line qwik/no-use-visible-task
-  useVisibleTask$(() => { theme.value = readTheme(); });
-  const pickTheme = $((index: number) => {
-    const choice = THEME_CHOICES[index] ?? "dark";
-    theme.value = choice;
-    chooseTheme(choice);
+  // General.
+  const open = useSignal<SettingsPart | null>(null);
+  const findable = useSignal<Findable>({ name: null, on: true });
+  const messages = useSignal<Messages | null>(null);
+  const messagesUnread = useSignal(false);
+  const days = useSignal<{ on: boolean; waiting: boolean } | null>(null);
+  const hidden = useSignal<boolean | null>(null);
+  const knocks = useSignal<KnockingSite[]>([]);
+  const look = useSignal<ThemeChoice>("dark");
+  const autostart = useSignal(true);
+  const updates = useSignal<Updates | null>(null);
+  const identities = useSignal(1);
+  const leaving = useSignal<"remove" | "erase" | null>(null);
+
+  // Devices.
+  const devices = useSignal<DeviceRow[] | null>(null);
+  const starting = useSignal(false);
+  const reaching = useSignal(false);
+  const progress = useSignal<DevicesProgress | null>(null);
+  const move = useSignal<MoveStatus | null>(null);
+  const standing = useSignal<Standing>({ device: "unknown", enrollment: null });
+  /** False on an identity set up before devices could be added, until the 24 words are typed once. */
+  const canAdd = useSignal(true);
+  const asking = useSignal<DeviceAsking>(null);
+  const waiting = useSignal<{ install_id: string; name: string; long: boolean } | null>(null);
+  const confirm = useSignal<{ code: string; heard: boolean } | null>(null);
+  const renaming = useSignal(false);
+  /** Counts the codes given: one the person turned away from says nothing any more. */
+  const given = useSignal(0);
+
+  // About.
+  const developers = useSignal(false);
+  const holochain = useSignal("");
+
+  const loadMe = $(async () => {
+    const answer = await invoke<Me>("get_identity").catch(() => null);
+    if (answer) me.value = answer;
   });
-  // The devices chip in the sidebar opens this page on its Devices tab.
+  const loadKnocks = $(async () => {
+    const sites = await invoke<KnockingSite[]>("get_connected_sites").catch(() => null);
+    if (sites) knocks.value = sites.filter(knocked).sort((a, b) => b.last_request - a.last_request);
+  });
+  const loadDevices = $(async () => {
+    const list = await invoke<DeviceRow[]>("devices_list").catch(() => null);
+    // The Vault's own records are still starting (minutes after opening).
+    starting.value = !list;
+    [move.value, reaching.value, progress.value] = await Promise.all([
+      invoke<MoveStatus>("move_status").catch(() => null),
+      invoke<boolean>("devices_checking").catch(() => false),
+      invoke<DevicesProgress>("devices_progress").catch(() => null),
+    ]);
+    const [stands, can] = await Promise.all([invoke<Standing>("device_standing").catch(() => null), invoke<boolean>("can_hand_over").catch(() => null)]);
+    if (stands) standing.value = stands;
+    if (can !== null) canAdd.value = can;
+    now.value = Date.now();
+    if (!list) return;
+    devices.value = list;
+    // The devices light in the menu shows the same list at the same moment.
+    window.dispatchEvent(new CustomEvent("devices-listed", { detail: list }));
+    const here = waiting.value && list.find((d) => d.install_id === waiting.value!.install_id && d.state !== "removed");
+    if (here) {
+      waiting.value = null;
+      said.value = { tone: "ok", title: `${here.name || "The new device"} is one of your devices now` };
+    }
+  });
+  const loadMessages = $(async () => {
+    const answer = await invoke<Messages>("get_contact_preference", { apiUrl: __API_URL__ }).catch(() => null);
+    messagesUnread.value = !answer;
+    if (answer) messages.value = answer;
+  });
+  const loadDays = $(async () => {
+    const answer = await invoke<{ on: boolean; waiting: boolean }>("agreement_days").catch(() => null);
+    if (answer) days.value = answer;
+  });
+  /** What became of an email change: also one made on the web, or a link opened while the Vault was closed. */
+  const checkEmail = $(async () => {
+    const pending = me.value?.pending_email;
+    const answer = await invoke<EmailChange>("check_email_change", { apiUrl: __API_URL__ }).catch(() => null);
+    if (answer?.status === "applied") said.value = { tone: "ok", title: `Your email is now ${answer.email}` };
+    else if (pending && answer?.status === "expired") said.value = { tone: "warn", title: "The link was not opened in time", more: "Your email is as it was. You can start again." };
+    else if (pending && answer?.status === "cancelled") said.value = { tone: "info", title: "The change was stopped. Your email is as it was" };
+    await loadMe();
+  });
+
+  const ask = $((what: DeviceAsking) => {
+    [asking.value, problem.value] = [what, ""];
+  });
+  const add = $(async () => {
+    // Asked again: this page may have opened this moment.
+    canAdd.value = await invoke<boolean>("can_hand_over").catch(() => canAdd.value);
+    await ask(canAdd.value ? { what: "code" } : { what: "words", why: "first" });
+  });
+
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ cleanup }) => {
-    const open = () => {
+    now.value = Date.now();
+    look.value = readTheme();
+    // The devices light, Home and Your Data open this page at Devices.
+    const toDevices = () => {
       try {
-        if (sessionStorage.getItem("settings-tab") === "devices") {
-          sessionStorage.removeItem("settings-tab");
-          activeTab.value = "devices";
-        }
-      } catch { /* no storage */ }
+        const wanted = sessionStorage.getItem("settings-tab");
+        if (!wanted) return;
+        sessionStorage.removeItem("settings-tab");
+        [tab.value, open.value, problem.value, said.value] = [DEVICES, null, "", null];
+        if (wanted === "add-device") void add();
+      } catch { /* no storage: the page opens at its start */ }
     };
-    open();
-    // Already on this page when the chip is clicked.
-    window.addEventListener("open-devices-tab", open);
-    cleanup(() => window.removeEventListener("open-devices-tab", open));
+    toDevices();
+    window.addEventListener("open-devices-tab", toDevices);
+    void loadDevices();
+    void loadKnocks();
+    void invoke<Findable>("name_findable").then((answer) => (findable.value = answer)).catch(() => {});
+    void invoke<boolean | null>("get_hide_from_capture").then((answer) => (hidden.value = answer)).catch(() => {});
+    void invoke<boolean>("get_autostart_enabled").then((answer) => (autostart.value = answer)).catch(() => {});
+    void invoke<Updates>("update_status").then((answer) => (updates.value = answer)).catch(() => {});
+    void invoke<unknown[]>("list_identities").then((list) => (identities.value = Math.max(1, list.length))).catch(() => {});
+    void invoke<string>("holochain_version").then((answer) => (holochain.value = answer)).catch(() => {});
+    void loadMe().then(() => {
+      if (me.value?.hosting_model !== "device-hosted") return;
+      void checkEmail();
+      void loadMessages();
+      void loadDays();
+    });
+    let round = 0;
+    const again = setInterval(() => {
+      void (tab.value === DEVICES || waiting.value ? loadDevices() : loadKnocks());
+      // Once a minute: signing in for it is limited at Flowsta's side.
+      if (++round % 12 !== 0 || me.value?.hosting_model !== "device-hosted") return;
+      if (me.value.pending_email) void checkEmail();
+      if (!messages.value) void loadMessages();
+      if (!days.value || days.value.waiting) void loadDays();
+    }, 5000);
+    cleanup(() => {
+      clearInterval(again);
+      window.removeEventListener("open-devices-tab", toDevices);
+    });
   });
 
-  // Privacy: sites that reached this Vault's local port without holding any
-  // permission. Traffic, not access - kept so nothing can talk to the Vault
-  // without leaving a trace. Flowsta's own pages and trusted sites are
-  // listed on Connections instead.
-  interface KnockingSite { origin: string; last_request: number; request_count: number; last_action: string; has_authenticated: boolean; trusted: boolean }
-  const knockingSites = useSignal<KnockingSite[]>([]);
-  const loadKnocking = $(async () => {
+  /**
+   * One thing the person asked for. What went wrong is said where it was
+   * asked, and at the top of the page once they have moved on from there.
+   */
+  const act = $(async (where: keyof typeof going, what: QRL<() => Promise<unknown>>, words: (e: unknown) => string = settingsError): Promise<boolean> => {
+    if (going[where]) return false;
+    [going[where], problem.value, said.value] = [true, "", null];
     try {
-      const sites = await invoke<KnockingSite[]>("get_connected_sites");
-      knockingSites.value = sites.filter((s) => !s.trusted && !isFlowstaOrLocal(s.origin));
-    } catch { /* locked */ }
-  });
-  // eslint-disable-next-line qwik/no-use-visible-task
-  useVisibleTask$(({ cleanup }) => {
-    loadKnocking();
-    const id = setInterval(loadKnocking, 5_000);
-    cleanup(() => clearInterval(id));
-  });
-  const trustKnocking = $(async (origin: string) => {
-    try { await invoke("toggle_site_trust", { origin, trusted: true }); await loadKnocking(); } catch (e) { console.error(e); }
-  });
-  const clearKnocking = $(async (origin: string) => {
-    try { await invoke("revoke_site", { origin }); await loadKnocking(); } catch (e) { console.error(e); }
-  });
-
-  // Change password state
-  const currentPassword = useSignal("");
-  const newPassword = useSignal("");
-  const confirmPassword = useSignal("");
-  const changing = useSignal(false);
-  const changeError = useSignal("");
-  const changeSuccess = useSignal("");
-
-  const showResetConfirm = useSignal(false);
-  const resetting = useSignal(false);
-  // How many identities this device holds: two or more offers "Remove this
-  // identity" beside "Erase everything".
-  const identityCount = useSignal(1);
-  const showRemoveConfirm = useSignal(false);
-  const removing = useSignal(false);
-  const handleRemoveIdentity = $(async () => {
-    removing.value = true;
-    try {
-      clearSignaturesCache();
-      await invoke("reset_vault");
-      // The Vault is locked and pointed at one of the remaining identities:
-      // a reload lands on the unlock picker.
-      window.location.reload();
+      await what();
+      return true;
     } catch (e) {
-      removing.value = false;
-      console.error("Failed to remove the identity:", e);
-    }
-  });
-
-  // Change email (device-hosted identities only - the Vault IS the account).
-  const identityHosting = useSignal<string | null>(null);
-  const currentEmail = useSignal("");
-  const pendingEmail = useSignal<string | null>(null);
-  const newEmail = useSignal("");
-  const newEmail2 = useSignal("");
-  const emailBusy = useSignal(false);
-  const emailError = useSignal("");
-  const emailNotice = useSignal("");
-  // eslint-disable-next-line qwik/no-use-visible-task
-  useVisibleTask$(async () => {
-    try {
-      const list = await invoke<unknown[]>("list_identities");
-      identityCount.value = Array.isArray(list) ? list.length : 1;
-    } catch { /* keep 1 */ }
-  });
-  const loadEmailState = $(async () => {
-    try {
-      const id = await invoke<{ hosting_model: string | null; web_email: string | null; pending_email: string | null }>("get_identity");
-      identityHosting.value = id.hosting_model;
-      currentEmail.value = id.web_email ?? "";
-      pendingEmail.value = id.pending_email;
-    } catch (err) {
-      console.error("Failed to read identity:", err);
-    }
-  });
-  const checkEmailChange = $(async (quiet: boolean) => {
-    try {
-      const r = await invoke<EmailChangeState>("check_email_change", { apiUrl: __API_URL__ });
-      if (r.status === "applied") {
-        emailNotice.value = `Done - your account email is now ${r.email}. Apps you've shared your email with get the new address the next time they ask.`;
-        emailError.value = "";
-      } else if (r.status === "expired" && pendingEmail.value) {
-        emailError.value = "The verification link expired. Start the change again.";
-      } else if (r.status === "cancelled" && pendingEmail.value) {
-        emailNotice.value = "The email change was cancelled.";
-      } else if (r.status === "pending" && !quiet) {
-        emailNotice.value = "Not confirmed yet - click the link in the email we sent to the new address.";
-      }
-      await loadEmailState();
-    } catch (err) {
-      if (!quiet) emailError.value = String(err);
-    }
-  });
-  // eslint-disable-next-line qwik/no-use-visible-task
-  useVisibleTask$(async ({ cleanup }) => {
-    // Interval + cleanup registered BEFORE the first await: a cleanup added
-    // after the component unmounted never runs, and the interval would
-    // outlive the page. The tick is a no-op until a change is pending.
-    // 60 s: every check reuses a cached session, but the challenge
-    // endpoint behind a fresh one is rate-limited per IP.
-    const timer = setInterval(() => {
-      if (identityHosting.value === "device-hosted" && pendingEmail.value) checkEmailChange(true);
-    }, 60_000);
-    cleanup(() => clearInterval(timer));
-    await loadEmailState();
-    if (identityHosting.value !== "device-hosted") return;
-    // One check on open (catches a link clicked while the Vault was closed
-    // or a change made from the web).
-    await checkEmailChange(true);
-  });
-  const emailValid = isValidEmail(newEmail.value);
-  const emailsAgree = newEmail2.value.length > 0 && emailsMatch(newEmail.value, newEmail2.value);
-  const emailDiffers = normalizeEmail(newEmail.value) !== normalizeEmail(currentEmail.value);
-  const canRequestEmail = !emailBusy.value && emailValid && emailsAgree && emailDiffers;
-  const handleRequestEmailChange = $(async () => {
-    emailError.value = "";
-    emailNotice.value = "";
-    if (!isValidEmail(newEmail.value)) { emailError.value = EMAIL_INVALID; return; }
-    if (!emailsMatch(newEmail.value, newEmail2.value)) { emailError.value = EMAIL_MISMATCH; return; }
-    emailBusy.value = true;
-    try {
-      const r = await invoke<EmailChangeState>("request_email_change", { apiUrl: __API_URL__, newEmail: normalizeEmail(newEmail.value) });
-      emailNotice.value = `We've emailed ${r.email ?? "the new address"}. Click the link there to confirm - your Vault notices on its own within a minute while it's open, or the next time you unlock it.`;
-      newEmail.value = "";
-      newEmail2.value = "";
-      await loadEmailState();
-    } catch (err) {
-      emailError.value = String(err);
+      console.error(`Settings, ${where}:`, e);
+      const there = where === "devices" ? tab.value === DEVICES : where === "leave" ? leaving.value !== null : tab.value === GENERAL && open.value === where && where !== "knocks";
+      if (there) problem.value = words(e);
+      else said.value = { tone: "bad", title: where === "password" ? "Your password was not changed" : where === "email" ? "Your email was not changed" : "That was not changed", more: words(e) };
+      return false;
     } finally {
-      emailBusy.value = false;
+      going[where] = false;
     }
   });
-  const handleCancelEmailChange = $(async () => {
-    emailBusy.value = true;
-    emailError.value = "";
+  const changeEmail = $((next: string) =>
+    act(
+      "email",
+      $(async () => {
+        await invoke<EmailChange>("request_email_change", { apiUrl: __API_URL__, newEmail: normalizeEmail(next) });
+        await loadMe();
+      }),
+    ),
+  );
+  /** Takes identities off this device. However it ends, the Vault is locked by then: a fresh page shows what is there. */
+  const leave = $(async (command: "reset_vault" | "erase_device") => {
+    if (going.leave) return;
+    going.leave = true;
+    clearSignaturesCache();
     try {
-      await invoke("cancel_email_change", { apiUrl: __API_URL__ });
-      emailNotice.value = "The email change was cancelled.";
-      await loadEmailState();
-    } catch (err) {
-      emailError.value = String(err);
-    } finally {
-      emailBusy.value = false;
-    }
-  });
-
-  // Start-at-login (default on for new installs). Optimistic default while
-  // the real state loads.
-  const autostartEnabled = useSignal(true);
-  const autostartBusy = useSignal(false);
-  // eslint-disable-next-line qwik/no-use-visible-task
-  useVisibleTask$(async () => {
-    try {
-      autostartEnabled.value = await invoke<boolean>("get_autostart_enabled");
-    } catch (err) {
-      console.error("Failed to read autostart state:", err);
-    }
-  });
-  const toggleAutostart = $(async () => {
-    autostartBusy.value = true;
-    const next = !autostartEnabled.value;
-    try {
-      await invoke("set_autostart_enabled", { enabled: next });
-      autostartEnabled.value = next;
-    } catch (err) {
-      console.error("Failed to change autostart:", err);
-    } finally {
-      autostartBusy.value = false;
-    }
-  });
-
-  // The Vault's own updates: automatic (default) or off.
-  const updates = useSignal<{ auto: boolean; version: string; notice: string | null; can_update: boolean } | null>(null);
-  const updatesBusy = useSignal(false);
-  // eslint-disable-next-line qwik/no-use-visible-task
-  useVisibleTask$(async () => {
-    try {
-      updates.value = await invoke("update_status");
-    } catch (err) {
-      console.error("Failed to read update settings:", err);
-    }
-  });
-  const setUpdates = $(async (auto: boolean) => {
-    updatesBusy.value = true;
-    try {
-      updates.value = await invoke("set_update_prefs", { auto });
-    } catch (err) {
-      console.error("Failed to change update settings:", err);
-    } finally {
-      updatesBusy.value = false;
-    }
-  });
-
-  const passwordValid = checkVaultPassword(newPassword.value).valid;
-  const passwordsMatch =
-    newPassword.value.length > 0 &&
-    newPassword.value === confirmPassword.value;
-  const notSameAsOld =
-    newPassword.value.length > 0 &&
-    newPassword.value !== currentPassword.value;
-  const canSubmit =
-    !changing.value &&
-    currentPassword.value.length > 0 &&
-    passwordValid &&
-    passwordsMatch &&
-    notSameAsOld;
-
-  const handleChangePassword = $(async () => {
-    changeError.value = "";
-    changeSuccess.value = "";
-    changing.value = true;
-
-    try {
-      await invoke("change_vault_password", {
-        currentPassword: currentPassword.value,
-        newPassword: newPassword.value,
-      });
-
-      changeSuccess.value =
-        "Password changed and your Vault reconnected with the new password.";
-      currentPassword.value = "";
-      newPassword.value = "";
-      confirmPassword.value = "";
+      await invoke(command);
     } catch (e) {
-      changeError.value = String(e);
-    } finally {
-      changing.value = false;
+      console.error(`${command} did not finish:`, e);
+      sessionStorage.setItem(REMOVE_FAILED, me.value?.display_name || (me.value?.web_username ? `@${me.value.web_username}` : "") || "your identity");
     }
-  });
-
-  const handleResetVault = $(async () => {
-    resetting.value = true;
-    try {
-      // Wipe the localStorage signatures cache before deleting the vault.
-      // Reset Vault means "wipe everything" from the user's perspective -
-      // and the next identity that unlocks must not see the previous
-      // user's signatures (the per-agent cache key would catch this even
-      // without the explicit clear, but reset is the right moment to be
-      // belt-and-suspenders).
-      clearSignaturesCache();
-      await invoke("erase_device");
-      window.location.reload();
-    } catch (e) {
-      resetting.value = false;
-      console.error("Failed to erase the device:", e);
-    }
+    window.location.reload();
   });
 
   return (
     <div class="flex flex-col gap-5">
-      <h1 class="text-[28px] font-extrabold leading-tight text-fg sm:text-4xl">Settings</h1>
-
+      <div class="flex min-h-[50px] flex-wrap items-center justify-between gap-3">
+        <h1 class="m-0 font-display text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">Settings</h1>
+        {tab.value === DEVICES && (
+          <Button size={50} kind="primary" data-testid="device-add" onClick$={add}>
+            Add a device
+          </Button>
+        )}
+      </div>
       <Tabs
-        items={["General", "Devices", "About"]}
-        active={TABS.indexOf(activeTab.value)}
+        label="What to show"
+        data-testid="settings-tabs"
+        items={TABS}
+        active={tab.value}
         onPick$={(i) => {
-          activeTab.value = TABS[i] ?? "general";
+          [tab.value, said.value, problem.value, open.value] = [i, null, "", null];
+          if (i === DEVICES) void loadDevices();
         }}
       />
-
-      {/* General tab */}
-      {activeTab.value === "general" && (
-        <div class="flex flex-col gap-5">
-          {/* Change password */}
-          <Card>
-            <h3 class={CARD_TITLE}>
-              Change Password
-            </h3>
-            <p class={CARD_TEXT}>
-              Your password protects this vault on this device. Changing it
-              happens entirely locally - no server is involved - and your
-              Vault briefly restarts its network connection to apply it.
-            </p>
-
-            <div class="flex max-w-md flex-col gap-4">
-              <div>
-                <label class={FIELD_LABEL}>
-                  Current password
-                </label>
-                <PasswordField
-                  placeholder="Your current password"
-                  autocomplete="current-password"
-                  value={currentPassword.value}
-                  onInput$={(v) => {
-                    currentPassword.value = v;
-                    changeError.value = "";
-                  }}
-                />
-              </div>
-              <div>
-                <label class={FIELD_LABEL}>
-                  New password
-                </label>
-                <PasswordField
-                  class="mb-2"
-                  placeholder="At least 10 characters"
-                  autocomplete="new-password"
-                  value={newPassword.value}
-                  onInput$={(v) => {
-                    newPassword.value = v;
-                    changeError.value = "";
-                  }}
-                />
-                <PasswordStrength password={newPassword.value} />
-                {newPassword.value.length > 0 && !notSameAsOld && (
-                  <p class={HINT}>
-                    Must be different from your current password.
-                  </p>
-                )}
-              </div>
-              <div>
-                <label class={FIELD_LABEL}>
-                  Confirm new password
-                </label>
-                <PasswordField
-                  placeholder="Repeat your new password"
-                  autocomplete="new-password"
-                  value={confirmPassword.value}
-                  onInput$={(v) => {
-                    confirmPassword.value = v;
-                    changeError.value = "";
-                  }}
-                />
-                {confirmPassword.value.length > 0 && !passwordsMatch && (
-                  <p class={HINT}>
-                    Passwords don't match.
-                  </p>
-                )}
-              </div>
-
-              {changeError.value && (
-                <Callout intent="danger">{changeError.value}</Callout>
-              )}
-              {changeSuccess.value && (
-                <Callout intent="success">{changeSuccess.value}</Callout>
-              )}
-
-              <div class="flex justify-end">
-                <Button
-                  kind="primary"
-                  disabled={!canSubmit}
-                  onClick$={handleChangePassword}
-                >
-                  {changing.value ? "Changing..." : "Change Password"}
-                </Button>
-              </div>
-
-              <p class="text-xs text-fg-2">
-                Your recovery phrase is unaffected - it can always restore
-                this identity, whatever the password.
-              </p>
-            </div>
-          </Card>
-
-          {/* Change email - device-hosted identities only */}
-          {identityHosting.value === "device-hosted" && (
-            <Card>
-              <h3 class={CARD_TITLE}>Change Email</h3>
-              <p class={CARD_TEXT}>
-                Flowsta keeps only a fingerprint of your email; this Vault holds
-                the address itself. Changing it asks Flowsta to send a link to
-                the new address - the change takes effect when you click it,
-                and apps you've shared your email with get the new address the
-                next time they ask.
-              </p>
-
-              <div class="flex max-w-md flex-col gap-4">
-                {currentEmail.value && (
-                  <p class="text-sm text-fg-2">
-                    Current email: <span class="font-bold text-fg">{currentEmail.value}</span>
-                  </p>
-                )}
-
-                {pendingEmail.value ? (
-                  <div class="flex flex-col gap-3">
-                    <Callout intent="info">
-                      Waiting for you to confirm <span class="font-medium">{pendingEmail.value}</span> -
-                      click the link in the email we sent there. Links last 72 hours.
-                    </Callout>
-                    <div class="flex flex-wrap justify-end gap-2">
-                      <Button disabled={emailBusy.value} onClick$={handleCancelEmailChange}>
-                        Cancel change
-                      </Button>
-                      <Button disabled={emailBusy.value} onClick$={() => checkEmailChange(false)}>
-                        Check now
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <div>
-                      <label class={FIELD_LABEL}>New email</label>
-                      <input
-                        type="email"
-                        autocomplete="email"
-                        class={INPUT}
-                        placeholder="you@example.com"
-                        value={newEmail.value}
-                        onInput$={(e) => { newEmail.value = (e.target as HTMLInputElement).value; emailError.value = ""; }}
-                      />
-                      {newEmail.value.length > 0 && !emailDiffers && (
-                        <p class={HINT}>That is already the email on this account.</p>
-                      )}
-                    </div>
-                    <div>
-                      <label class={FIELD_LABEL}>Confirm new email</label>
-                      <input
-                        type="email"
-                        autocomplete="off"
-                        class={INPUT}
-                        placeholder="Repeat your new email"
-                        value={newEmail2.value}
-                        onInput$={(e) => { newEmail2.value = (e.target as HTMLInputElement).value; emailError.value = ""; }}
-                        onPaste$={(e) => e.preventDefault()}
-                      />
-                      {newEmail2.value.length > 0 && !emailsAgree && (
-                        <p class={HINT}>Email addresses don't match.</p>
-                      )}
-                    </div>
-                    <div class="flex justify-end">
-                      <Button kind="primary" disabled={!canRequestEmail} onClick$={handleRequestEmailChange}>
-                        {emailBusy.value ? "Sending..." : "Send Confirmation Link"}
-                      </Button>
-                    </div>
-                  </>
-                )}
-
-                {emailError.value && <Callout intent="danger">{emailError.value}</Callout>}
-                {emailNotice.value && <Callout intent="success">{emailNotice.value}</Callout>}
-
-                <p class="text-xs text-fg-2">
-                  Your username, recovery phrase and everything in this Vault stay
-                  the same. Only your email changes: the address Flowsta reaches
-                  you at, and the one you share with apps when you choose to.
-                </p>
-              </div>
-            </Card>
-          )}
-
-          {/* Messages through the public profile page - device-hosted only */}
-          {identityHosting.value === "device-hosted" && <ContactCard />}
-
-          {/* Being found by username on the public identity network */}
-          <FindableCard />
-
-          {/* Privacy: who knocked */}
-          <Card>
-            <h3 class={CARD_TITLE}>Sites that tried to reach this Vault</h3>
-            <p class={CARD_TEXT}>
-              Your Vault listens on this device, so any page open in your browser can knock on its door. Nothing is
-              answered without your approval. This is who knocked without holding any permission - Flowsta's own pages
-              and the sites you connected are not listed here.
-            </p>
-            {knockingSites.value.length === 0 ? (
-              <p class="text-sm text-fg-2">No one, so far.</p>
-            ) : (
-              <div class="flex flex-col gap-2.5">
-                {knockingSites.value.map((site) => (
-                  <Inset key={site.origin} class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                    <div class="min-w-0 flex-1">
-                      <span class="block truncate text-[15px] font-bold text-fg">{site.origin}</span>
-                      <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fg-2">
-                        <span>{site.request_count} request{site.request_count !== 1 ? "s" : ""}</span>
-                        <span>Last: {timeAgo(site.last_request)}</span>
-                        <span class="rounded-full border border-line px-2 py-0.5 text-[11px] text-fg-2">{site.last_action}</span>
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      {site.has_authenticated && (
-                        <Button title="Trust this site to sign you in without asking" onClick$={() => trustKnocking(site.origin)}>
-                          Trust
-                        </Button>
-                      )}
-                      <Button title="Forget this site" onClick$={() => clearKnocking(site.origin)}>
-                        Clear
-                      </Button>
-                    </div>
-                  </Inset>
-                ))}
-              </div>
-            )}
-          </Card>
-
-          {/* Auto-lock */}
-          <Card>
-            <h3 class={CARD_TITLE}>Auto-Lock</h3>
-            <p class={CARD_TEXT}>
-              Automatically lock the vault after a period of inactivity.
-            </p>
-
-            <DropDown
-              bare
-              label="Lock the Vault after"
-              class="w-full max-w-[280px]"
-              value={String(autoLockMinutes.value)}
-              choices={[
-                { value: "5", label: "5 minutes" },
-                { value: "15", label: "15 minutes" },
-                { value: "30", label: "30 minutes" },
-                { value: "60", label: "1 hour" },
-                { value: "0", label: "Never" },
-              ]}
-              onPick$={async (value) => {
-                const val = Number(value);
-                autoLockMinutes.value = val;
-                try {
-                  await invoke("set_auto_lock_minutes", { minutes: val });
-                } catch (err) {
-                  console.error("Failed to save auto-lock setting:", err);
-                }
-              }}
-              data-testid="settings-auto-lock"
-            />
-          </Card>
-
-          {/* The look: dark, light, or the system's */}
-          <Card>
-            <div class="flex flex-wrap items-center justify-between gap-4">
-              <h3 class={CARD_TITLE}>Appearance</h3>
-              <Tabs
-                data-testid="theme-choice"
-                items={THEME_CHOICES.map((c) => THEME_LABEL[c])}
-                active={THEME_CHOICES.indexOf(theme.value)}
-                onPick$={pickTheme}
-              />
-            </div>
-          </Card>
-
-          {/* Start at login */}
-          <Card>
-            <div class="flex items-start justify-between gap-4">
-              <div class="flex flex-col gap-2">
-                <h3 class={CARD_TITLE}>Start at Login</h3>
-                <p class={CARD_TEXT}>
-                  Open Flowsta Vault automatically when you sign in to this
-                  device, so it's ready the moment a Flowsta app or website
-                  needs it. It starts in the background, locked - nothing
-                  unlocks until you enter your password.
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-label="Start at Login"
-                aria-checked={autostartEnabled.value}
-                disabled={autostartBusy.value}
-                onClick$={toggleAutostart}
-                class={{
-                  [SWITCH]: true,
-                  "bg-accent": autostartEnabled.value,
-                  "bg-track": !autostartEnabled.value,
-                  "opacity-60": autostartBusy.value,
-                }}
-              >
-                <span
-                  class={{
-                    [SWITCH_KNOB]: true,
-                    "translate-x-6 bg-on-accent": autostartEnabled.value,
-                    "translate-x-1 bg-fg": !autostartEnabled.value,
-                  }}
-                />
-              </button>
-            </div>
-          </Card>
-
-          {/* Updates */}
-          {updates.value && (
-            <Card>
-              <div class="flex items-start justify-between gap-4">
-                <div class="flex flex-col gap-2">
-                  <h3 class={CARD_TITLE}>Updates</h3>
-                  <p class={CARD_TEXT}>
-                    Keep Flowsta Vault up to date automatically. A new version
-                    downloads in the background and installs when you restart
-                    the Vault or quit it.
-                  </p>
-                  <p class="text-xs text-fg-2">This is version {updates.value.version}.</p>
-                  {!updates.value.can_update && !updates.value.notice && (
-                    <p class="text-sm text-warn">
-                      This copy was not installed from a package the Vault can replace, so it does not update itself. New versions are at flowsta.com.
-                    </p>
-                  )}
-                  {updates.value.notice && <p class="text-sm text-warn">{updates.value.notice}</p>}
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-label="Updates"
-                  aria-checked={updates.value.auto}
-                  disabled={updatesBusy.value}
-                  onClick$={() => setUpdates(!updates.value!.auto)}
-                  class={{
-                    [SWITCH]: true,
-                    "bg-accent": updates.value.auto,
-                    "bg-track": !updates.value.auto,
-                    "opacity-60": updatesBusy.value,
-                  }}
-                >
-                  <span
-                    class={{
-                      [SWITCH_KNOB]: true,
-                      "translate-x-6 bg-on-accent": updates.value.auto,
-                      "translate-x-1 bg-fg": !updates.value.auto,
-                    }}
-                  />
-                </button>
-              </div>
-            </Card>
-          )}
-
-          {/* Remove this identity - only when others remain on the device */}
-          {identityCount.value > 1 && (
-            <Card class={DANGER_CARD}>
-              <h3 class={CARD_TITLE}>Remove this identity from this device</h3>
-              <p class={CARD_TEXT}>
-                Removes this identity's keys, private data, app links and saved backups
-                from this device. Your other {identityCount.value - 1 === 1 ? "identity stays" : `${identityCount.value - 1} identities stay`}, and the Vault opens on the unlock screen
-                with them. Its recovery phrase brings this identity back; its private data and
-                app backups come back only from a data export.
-              </p>
-              {!showRemoveConfirm.value ? (
-                <div class="flex justify-end">
-                  <GlassButton variant="danger" onClick$={() => { showRemoveConfirm.value = true; }}>
-                    Remove this identity
-                  </GlassButton>
-                </div>
-              ) : (
-                <div class="flex flex-col gap-3">
-                  <p class="text-sm font-bold text-bad">
-                    This removes the identity you are signed in as from this device. It cannot be
-                    undone here; the recovery phrase and a data export bring it back.
-                  </p>
-                  <div class="flex flex-wrap justify-end gap-2">
-                    <Button onClick$={() => { showRemoveConfirm.value = false; }}>
-                      Cancel
-                    </Button>
-                    <GlassButton variant="danger" disabled={removing.value} onClick$={handleRemoveIdentity}>
-                      {removing.value ? "Removing..." : "Yes, remove this identity"}
-                    </GlassButton>
-                  </div>
-                </div>
-              )}
-            </Card>
-          )}
-
-          {/* Erase everything on this device */}
-          <Card class={DANGER_CARD}>
-            <h3 class={CARD_TITLE}>Erase everything on this device</h3>
-            <p class={CARD_TEXT}>
-              Erases {identityCount.value > 1 ? `all ${identityCount.value} identities` : "everything"} stored on this device - identity keys,
-              network data, private data, and every connected app's
-              links and saved backups. Your Flowsta account is not affected.
-            </p>
-            <p class={CARD_TEXT}>
-              Two things bring your account back afterward:
-              <span class="font-bold text-fg"> your recovery phrase</span> restores
-              your identity and signatures, and
-              <span class="font-bold text-fg"> a data export</span> restores your
-              private data and your apps' backups. Before you reset, make sure
-              you have your recovery phrase, and export your data from
-              <a href="/your-data/" class="font-bold text-link hover:text-link-hover"> Your Data → Export All Data</a>
-              (save the file somewhere outside this app). Without both, your
-              private data and app backups can't be recovered.
-            </p>
-
-            {!showResetConfirm.value ? (
-              <div class="flex justify-end">
-                <GlassButton
-                  variant="danger"
-                  onClick$={() => {
-                    showResetConfirm.value = true;
-                  }}
-                >
-                  Erase everything
-                </GlassButton>
-              </div>
-            ) : (
-              <div class="flex flex-col gap-3">
-                <p class="text-sm font-bold text-bad">
-                  This permanently erases {identityCount.value > 1 ? `all ${identityCount.value} identities on this device` : "this device"} - private data,
-                  connected apps, and their backups - and cannot be undone.
-                  Your recovery phrase restores your identity and signatures;
-                  your private data and app backups come back only from a data
-                  export. Make sure you have both before you continue.
-                </p>
-                <div class="flex flex-wrap justify-end gap-2">
-                  <Button
-                    onClick$={() => {
-                      showResetConfirm.value = false;
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <GlassButton
-                    variant="danger"
-                    disabled={resetting.value}
-                    onClick$={handleResetVault}
-                  >
-                    {resetting.value ? "Erasing..." : "Yes, erase everything"}
-                  </GlassButton>
-                </div>
-              </div>
-            )}
-          </Card>
-        </div>
+      {said.value && (
+        <Alert key={said.value.title} tone={said.value.tone} title={said.value.title} data-testid="settings-said">
+          {said.value.more ?? null}
+        </Alert>
       )}
 
-      {activeTab.value === "devices" && <DevicesTab />}
+      {tab.value === GENERAL && me.value && (
+        <General
+          now={now.value}
+          open={open.value}
+          onOpen$={(part) => {
+            [open.value, problem.value, said.value] = [open.value === part ? null : part, "", null];
+          }}
+          own={me.value.hosting_model === "device-hosted"}
+          email={me.value.web_email ?? ""}
+          pendingEmail={me.value.pending_email}
+          problem={problem.value}
+          going={going}
+          onEmail$={changeEmail}
+          onEmailAgain$={async () => {
+            if (me.value?.pending_email && (await changeEmail(me.value.pending_email))) said.value = { tone: "ok", title: "Sent again" };
+          }}
+          onEmailKeep$={() =>
+            act(
+              "email",
+              $(async () => {
+                await invoke("cancel_email_change", { apiUrl: __API_URL__ });
+                await loadMe();
+              }),
+            )
+          }
+          onPassword$={async (current, next) => {
+            const args = { currentPassword: current, newPassword: next };
+            const done = await act("password", $(() => invoke("change_vault_password", args)));
+            if (!done) return false;
+            if (open.value === "password") open.value = null;
+            said.value = { tone: "ok", title: "Your password is changed on this device", more: identities.value > 1 ? "Your other identities here keep theirs." : undefined };
+            return done;
+          }}
+          username={findable.value.name}
+          findable={findable.value.on}
+          onFindable$={(on) => act("findable", $(async () => (findable.value = await invoke<Findable>("name_set_findable", { on }))))}
+          messages={messages.value && { on: messages.value.enabled, possible: messages.value.deliverable }}
+          messagesUnread={messagesUnread.value}
+          onMessages$={(on) => act("messages", $(async () => (messages.value = await invoke<Messages>("set_contact_preference", { apiUrl: __API_URL__, enabled: on }))))}
+          days={days.value}
+          onDays$={(on) => act("days", $(async () => (days.value = await invoke<{ on: boolean; waiting: boolean }>("set_agreement_days", { apiUrl: __API_URL__, on }))))}
+          autoLock={autoLock.value}
+          onAutoLock$={(minutes) =>
+            act(
+              "lock",
+              $(async () => {
+                await invoke("set_auto_lock_minutes", { minutes });
+                autoLock.value = minutes;
+              }),
+            )
+          }
+          hidden={hidden.value}
+          onHidden$={(on) => act("hidden", $(async () => (hidden.value = await invoke<boolean | null>("set_hide_from_capture", { on }))))}
+          knocks={knocks.value}
+          onClear$={async (origin) => {
+            await act("knocks", $(() => invoke("revoke_site", { origin })));
+            await loadKnocks();
+          }}
+          look={look.value}
+          onLook$={(choice) => {
+            look.value = choice;
+            chooseTheme(choice);
+          }}
+          autostart={autostart.value}
+          onAutostart$={(on) =>
+            act(
+              "start",
+              $(async () => {
+                await invoke("set_autostart_enabled", { enabled: on });
+                autostart.value = on;
+              }),
+            )
+          }
+          updates={updates.value}
+          onUpdates$={(auto) => act("updates", $(async () => (updates.value = await invoke<Updates>("set_update_prefs", { auto }))))}
+          onQuit={!/Linux/.test(navigator.userAgent)}
+          identities={identities.value}
+          name={me.value.display_name || (me.value.web_username ? `@${me.value.web_username}` : "this identity")}
+          asking={leaving.value}
+          onAsk$={(what) => {
+            [leaving.value, problem.value] = [what, ""];
+          }}
+          onRemove$={() => leave("reset_vault")}
+          onErase$={() => leave("erase_device")}
+        />
+      )}
 
-      {/* About tab */}
-      {activeTab.value === "about" && (
-        <Card>
-          <h3 class={CARD_TITLE}>
-            About Flowsta Vault
-          </h3>
+      {tab.value === DEVICES && (
+        <Devices
+          devices={devices.value}
+          starting={starting.value}
+          reaching={reaching.value}
+          progress={progress.value}
+          move={move.value}
+          standing={standing.value}
+          now={now.value}
+          waiting={waiting.value}
+          onStopWaiting$={() => {
+            waiting.value = null;
+          }}
+          confirm={confirm.value}
+          onConfirm$={() =>
+            act(
+              "devices",
+              $(async () => {
+                const end = await listen<{ state: string; reason?: string }>("pair-status", (event) => {
+                  if (event.payload.state === "waiting_for_approval") {
+                    if (confirm.value) confirm.value = { ...confirm.value, heard: true };
+                    return;
+                  }
+                  end();
+                  confirm.value = null;
+                  if (event.payload.state === "done") {
+                    said.value = { tone: "ok", title: "This device is confirmed" };
+                    void loadDevices();
+                  } else problem.value = claimError(event.payload.reason || "");
+                });
+                try {
+                  confirm.value = { code: await invoke<string>("pair_confirm_begin", { apiUrl: __API_URL__ }), heard: false };
+                } catch (e) {
+                  end();
+                  throw e;
+                }
+              }),
+              claimError,
+            )
+          }
+          renaming={renaming.value}
+          onRenaming$={(on) => {
+            [renaming.value, problem.value] = [on, ""];
+          }}
+          onRename$={(name) =>
+            act(
+              "devices",
+              $(async () => {
+                await invoke("rename_this_device", { name });
+                renaming.value = false;
+                await loadDevices();
+              }),
+            )
+          }
+          asking={asking.value}
+          onAsk$={async (what) => {
+            // Turned away while the new device was being looked for.
+            if (asking.value?.what === "code") [given.value, going.devices] = [given.value + 1, false];
+            await ask(what);
+          }}
+          busy={!!going.devices}
+          problem={problem.value}
+          onTyped$={() => {
+            problem.value = "";
+          }}
+          onCode$={async (code) => {
+            const mine = ++given.value;
+            [going.devices, problem.value] = [true, ""];
+            try {
+              const device = await invoke<NewDevice>("pair_claim", { apiUrl: __API_URL__, code });
+              if (given.value === mine) asking.value = { what: "yes", device };
+              else if (asking.value?.what !== "yes") await invoke("pair_decline").catch(() => {});
+            } catch (e) {
+              console.error("The new device was not found:", e);
+              if (given.value !== mine) return;
+              // Set up before it kept what a new device needs: the words fill that in.
+              if (String(e).includes("needs_phrase_once")) asking.value = { what: "words", why: "first" };
+              else problem.value = claimError(e);
+            } finally {
+              if (given.value === mine) going.devices = false;
+            }
+          }}
+          onYes$={async () => {
+            const device = asking.value?.what === "yes" ? asking.value.device : null;
+            if (!device) return;
+            await act(
+              "devices",
+              $(async () => {
+                await invoke("pair_approve");
+                window.dispatchEvent(new Event("devices-changed-here"));
+                waiting.value = { ...device, name: device.name || "the new device", long: false };
+                // The time changes the sentence, never the state: the wait goes
+                // on until the device is listed or the person closes it.
+                setTimeout(() => {
+                  if (waiting.value?.install_id === device.install_id) waiting.value = { ...waiting.value, long: true };
+                }, 120_000);
+              }),
+              claimError,
+            );
+            asking.value = null;
+            await loadDevices();
+          }}
+          onNo$={async () => {
+            asking.value = null;
+            await invoke("pair_decline").catch(() => {});
+          }}
+          onRemove$={async (device) => {
+            const done = await act(
+              "devices",
+              $(async () => {
+                await invoke("device_remove", { apiUrl: __API_URL__, installId: device.install_id });
+                window.dispatchEvent(new Event("devices-changed-here"));
+              }),
+              removeError,
+            );
+            if (done) asking.value = null;
+            await loadDevices();
+          }}
+          onWords$={async (words) => {
+            const why = asking.value?.what === "words" ? asking.value.why : null;
+            const done = await act(
+              "devices",
+              $(async () => {
+                const answer = await invoke<{ standing: Standing }>("use_recovery_phrase_once", { apiUrl: __API_URL__, mnemonic: words });
+                [standing.value, canAdd.value] = [answer.standing, true];
+              }),
+              wordsError,
+            );
+            if (!done) return;
+            asking.value = why === "first" ? { what: "code" } : null;
+            if (why === "confirm") said.value = { tone: "ok", title: "This device is confirmed" };
+            else if (why === "guard") said.value = { tone: "ok", title: standing.value.enrollment === "waiting" ? "Done. In 7 days, only you can add devices" : "Only you can add devices now" };
+          }}
+        />
+      )}
 
-          <div class="flex flex-col gap-2.5 text-[15px]">
-            <div class="flex justify-between gap-4">
-              <span class="text-fg-2">Version</span>
-              <span class="font-bold text-fg">{__APP_VERSION__}</span>
-            </div>
-            <div class="flex justify-between gap-4">
-              <span class="text-fg-2">Framework</span>
-              <span class="font-bold text-fg">Tauri v2</span>
-            </div>
-            <div class="flex justify-between gap-4">
-              <span class="text-fg-2">Network</span>
-              <span class="font-bold text-fg">Holochain 0.6.1</span>
-            </div>
-            <div class="flex justify-between gap-4">
-              <span class="text-fg-2">Encryption</span>
-              <span class="font-bold text-fg">AES-256-GCM + Argon2id</span>
-            </div>
-          </div>
-
-          <Inset class="flex flex-col gap-3">
-            <h4>
-              <SectionLabel>How your identity stays safe</SectionLabel>
-            </h4>
-            <p class="text-sm leading-relaxed text-fg-2">
-              Your <span class="font-bold text-fg">recovery phrase</span> is
-              the root of your identity. During setup, your Vault used it to
-              derive your{" "}
-              <span class="font-bold text-fg">device key</span> - the
-              cryptographic identity that signs as you - along with the keys
-              that encrypt your data. The same phrase always re-creates the
-              same identity, which is how it can restore you on another device.
-            </p>
-            <p class="text-sm leading-relaxed text-fg-2">
-              The phrase itself is never saved - not to disk, and not kept
-              after setup. Only the keys it derived stay on this device, locked
-              behind your password with strong encryption.
-            </p>
-            <p class="text-sm leading-relaxed text-fg-2">
-              So even if someone reached this device, they would still need
-              your password to unlock anything - and they would never find your
-              recovery phrase, because it isn't here. That is also why the
-              phrase is yours to keep safe: it is the only way to recover your
-              identity, and no one, including Flowsta, can bring it back for
-              you.
-            </p>
-          </Inset>
-        </Card>
+      {tab.value !== GENERAL && tab.value !== DEVICES && me.value && (
+        <About
+          version={updates.value?.version ?? __APP_VERSION__}
+          versionSaid={versionSaid(updates.value)}
+          holochain={holochain.value}
+          did={me.value.did}
+          since={dayWords(me.value.created_at)}
+          open={developers.value}
+          onFlip$={() => {
+            developers.value = !developers.value;
+          }}
+          onLink$={(to) => openLink(to === "code" ? CODE : to === "news" ? `${CODE}/releases` : `${__API_URL__}/did/${me.value!.agent_pub_key}`)}
+        />
       )}
     </div>
   );

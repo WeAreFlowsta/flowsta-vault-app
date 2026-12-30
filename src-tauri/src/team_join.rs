@@ -41,15 +41,17 @@ const LINK_ENTRY: &str = "team_join_link";
 const ASK_ENTRY: &str = "team_join_ask";
 const ASKED_ENTRY: &str = "team_join_asked";
 
-/// How long a link works.
-const LINK_DAYS: u64 = 90;
+/// The longest a link works, whatever the agreement says: Flowsta keeps
+/// one for this many days and no more.
+pub(crate) const LINK_DAYS_MOST: u64 = 90;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// The most people a link names to ask.
 const MAX_ASKED: usize = 5;
 /// The most asks kept for one team.
 const MAX_HELD: usize = 50;
-/// An ask is shown, and can be answered, for this long.
-const ASK_OPEN_MS: u64 = 30 * DAY_MS;
+/// The longest an ask is shown and can be answered, whatever the
+/// agreement says. How long it is in a team is [`ask_open_ms`].
+const ASK_OPEN_MOST_MS: u64 = 90 * DAY_MS;
 /// How far ahead of this device's clock a time may be.
 const AHEAD_MS: u64 = 10 * 60 * 1000;
 /// A person's ask is not replaced by a newer one sooner than this.
@@ -91,6 +93,11 @@ pub(crate) struct Described {
     /// button the page shows.
     #[serde(default)]
     pub anyone: bool,
+    /// How many days the team's agreement has an ask wait for an answer.
+    /// The people asked go by the agreement itself; this tells the asker
+    /// when theirs is over.
+    #[serde(default)]
+    pub ask_days: Option<u32>,
 }
 
 /// A link as its maker keeps it.
@@ -143,6 +150,22 @@ struct Asked {
     at: u64,
     /// "asked", "joining" or "declined".
     state: String,
+    /// How many days the link said an ask waits for an answer.
+    #[serde(default)]
+    ask_days: Option<u32>,
+}
+
+/// How long an ask is shown and can be answered under these rules.
+fn ask_open_ms(rules: &teams::Rules) -> u64 {
+    (u64::from(rules.lengths.join_ask_days()) * DAY_MS).min(ASK_OPEN_MOST_MS)
+}
+
+impl Asked {
+    /// True once the ask has waited as long as the link said one does.
+    fn over(&self, now: u64) -> bool {
+        let days = self.ask_days.unwrap_or_else(|| teams::Lengths::default().join_ask_days());
+        now.saturating_sub(self.at) > (u64::from(days) * DAY_MS).min(ASK_OPEN_MOST_MS)
+    }
 }
 
 /// What a link's maker signs: the team, the link, what it gives, when it
@@ -259,12 +282,14 @@ pub(crate) fn lets_in(state: &teams::State, did: &str) -> bool {
 }
 
 /// The role a person who joins by asking is given: "member" where the
-/// team has one, or else the role that may do the least.
+/// team has one, or else the role that may do the least, one with no say
+/// in running the team before one that has.
 pub(crate) fn joiners_role(rules: &teams::Rules) -> Option<String> {
     if rules.has_role("member") {
         return Some("member".into());
     }
-    rules.roles.iter().min_by_key(|(role, may)| (may.len() + rules.app_may(role).len(), role.clone())).map(|(role, _)| role.clone())
+    let has_a_say = |role: &String, may: &[teams::May]| may.iter().any(|power| teams::COUNTED.contains(power)) || rules.all_paths().iter().any(|(_, path)| path.roles().contains(role));
+    rules.roles.iter().min_by_key(|(role, may)| (has_a_say(role, may), may.len() + rules.app_may(role).len(), role.clone())).map(|(role, _)| role.clone())
 }
 
 fn valid_did(did: &str) -> bool {
@@ -292,7 +317,7 @@ pub(crate) fn reads(described: &Described, link: &str, now: u64) -> Result<(Stri
     if !described.ask.contains(&by) {
         return Err("This link does not read.".into());
     }
-    if at > now + AHEAD_MS || described.ends > at.saturating_add(LINK_DAYS * DAY_MS) || now >= described.ends {
+    if at > now + AHEAD_MS || described.ends > at.saturating_add(LINK_DAYS_MOST * DAY_MS) || now >= described.ends {
         return Err("This link is no longer open.".into());
     }
     let said = said_hash(&described.title, described.is_a.as_deref(), &described.sentences);
@@ -435,11 +460,12 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
     let code = new_code();
     let (id, key) = id_and_key(&code);
     let at = crate::agreements::now_ms();
-    let ends = at + LINK_DAYS * DAY_MS;
+    let days = u64::from(rules.lengths.join_link_days()).min(LINK_DAYS_MOST);
+    let ends = at + days * DAY_MS;
     let roles = vec![role];
     let said = said_hash(&rules.title, rules.is_a.as_deref(), &sentences);
     let signed = crate::team_home::sign_as(state, &me, &link_text(team, &id, &rules.hash, &roles, ends, &said, &asks_hash(&ask), &me, at), at)?;
-    let described = Described { team: team.to_string(), title: rules.title.clone(), is_a: rules.is_a.clone(), sentences, roles, agreement: rules.hash.clone(), ask, ends, signed: signed.to_value(), anyone };
+    let described = Described { team: team.to_string(), title: rules.title.clone(), is_a: rules.is_a.clone(), sentences, roles, agreement: rules.hash.clone(), ask, ends, signed: signed.to_value(), anyone, ask_days: Some(rules.lengths.join_ask_days()) };
     let plain = serde_json::to_vec(&described).map_err(|e| e.to_string())?;
     if plain.len() > MAX_BODY {
         return Err("This team's agreement is too long to describe in a link.".into());
@@ -452,7 +478,7 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
     let token = hex::encode(token);
     use base64::Engine as _;
     let body = base64::engine::general_purpose::STANDARD.encode(seal(&key, &plain)?);
-    crate::delivery::post_mail("link", json!({ "body": body, "id": id, "days": LINK_DAYS, "end": hex::encode(Sha256::digest(token.as_bytes())) }))
+    crate::delivery::post_mail("link", json!({ "body": body, "id": id, "days": days, "end": hex::encode(Sha256::digest(token.as_bytes())) }))
         .await
         .map_err(|why| if why.starts_with("api_unreachable") { "The link could not be made: Flowsta could not be reached. Try again when you are online.".to_string() } else { format!("The link could not be made ({}).", why.chars().take(80).collect::<String>()) })?;
     let link = Link { team: team.to_string(), code, token, agreement: rules.hash.clone(), at, ends, ended: false };
@@ -560,7 +586,7 @@ pub(crate) async fn ask(state: &Arc<AppState>, code: &str) -> Result<usize, Stri
         return Err("It could not be sent. Try again in a moment.".into());
     }
     let held = all::<Asked>(state, ASKED_ENTRY).await?;
-    let asked = Asked { team: described.team.clone(), title: described.title.clone(), agreement: described.agreement.clone(), sentences: described.sentences.clone(), roles: described.roles.clone(), asked: described.ask.clone(), at, state: "asked".into() };
+    let asked = Asked { team: described.team.clone(), title: described.title.clone(), agreement: described.agreement.clone(), sentences: described.sentences.clone(), roles: described.roles.clone(), asked: described.ask.clone(), at, state: "asked".into(), ask_days: described.ask_days };
     keep(state, ASKED_ENTRY, &described.team, &asked, held.iter().find(|(have, _)| have.team == described.team).map(|(_, action_hash)| action_hash)).await?;
     Ok(left)
 }
@@ -606,7 +632,7 @@ pub(crate) async fn join_now(state: &Arc<AppState>, code: &str) -> Result<usize,
         return Err("It could not be sent. Try again in a moment.".into());
     }
     let held = all::<Asked>(state, ASKED_ENTRY).await?;
-    let asked = Asked { team: described.team.clone(), title: described.title.clone(), agreement: described.agreement.clone(), sentences: described.sentences.clone(), roles: described.roles.clone(), asked: described.ask.clone(), at, state: "entering".into() };
+    let asked = Asked { team: described.team.clone(), title: described.title.clone(), agreement: described.agreement.clone(), sentences: described.sentences.clone(), roles: described.roles.clone(), asked: described.ask.clone(), at, state: "entering".into(), ask_days: described.ask_days };
     keep(state, ASKED_ENTRY, &described.team, &asked, held.iter().find(|(have, _)| have.team == described.team).map(|(_, action_hash)| action_hash)).await?;
     Ok(left)
 }
@@ -696,12 +722,12 @@ pub(crate) fn signed_by(ask: &Ask, me: &str, now: u64) -> Result<(String, u64, S
     if by == me {
         return Err("The asker is this identity.".into());
     }
-    if now.saturating_sub(at) > ASK_OPEN_MS || at > now + AHEAD_MS {
-        return Err("The ask is not from this month.".into());
+    if now.saturating_sub(at) > ASK_OPEN_MOST_MS || at > now + AHEAD_MS {
+        return Err("The ask is too old.".into());
     }
     signature.holds(&ask_text(&ask.team, &ask.link, &by, at), &flowsta_certificates::NoRecords)?;
     let made = teams::Signature::from_value(&ask.link_signed)?;
-    if made.at > now + AHEAD_MS || ask.ends > made.at.saturating_add(LINK_DAYS * DAY_MS) || now >= ask.ends || at < made.at.saturating_sub(AHEAD_MS) {
+    if made.at > now + AHEAD_MS || ask.ends > made.at.saturating_add(LINK_DAYS_MOST * DAY_MS) || now >= ask.ends || at < made.at.saturating_sub(AHEAD_MS) {
         return Err("The link is no longer open.".into());
     }
     made.holds(&link_text(&ask.team, &ask.link, &ask.agreement, &ask.roles, ask.ends, &ask.said, &ask.asks, &made.signer, made.at), &flowsta_certificates::NoRecords)?;
@@ -714,6 +740,9 @@ pub(crate) fn signed_by(ask: &Ask, me: &str, now: u64) -> Result<(String, u64, S
 /// gives, and the asker is not in the team.
 pub(crate) fn holds(ask: &Ask, state: &teams::State, me: &str, now: u64) -> Result<(String, u64), String> {
     let (by, at, maker) = signed_by(ask, me, now)?;
+    if now.saturating_sub(at) > ask_open_ms(&state.rules) {
+        return Err("The ask has waited longer than the team's agreement has one wait.".into());
+    }
     if state.ended || ask.team != state.team {
         return Err("The team has ended.".into());
     }
@@ -788,10 +817,11 @@ pub(crate) async fn take(state: &Arc<AppState>, me: &str, mail: &Value) -> Resul
     }
     let mut kept = all::<Ask>(state, ASK_ENTRY).await?;
     // An ask past its time can never be shown again: it goes.
-    for (_, action_hash) in kept.iter().filter(|(have, _)| have.team == ask.team && now.saturating_sub(at_of(have)) > ASK_OPEN_MS) {
+    let open_ms = ask_open_ms(&record.state.rules);
+    for (_, action_hash) in kept.iter().filter(|(have, _)| have.team == ask.team && now.saturating_sub(at_of(have)) > open_ms) {
         let _ = crate::sealed::sealed_delete_inner(state, action_hash).await;
     }
-    kept.retain(|(have, _)| !(have.team == ask.team && now.saturating_sub(at_of(have)) > ASK_OPEN_MS));
+    kept.retain(|(have, _)| !(have.team == ask.team && now.saturating_sub(at_of(have)) > open_ms));
     let again = kept.iter().find(|(have, _)| have.team == ask.team && asker_of(have).as_deref() == Some(by.as_str()));
     // Only a newer ask takes the place of the one held: after an answer
     // any newer one (the same ask sent again is not), before it not within the hour.
@@ -947,7 +977,7 @@ pub(crate) async fn asked_list(state: &Arc<AppState>) -> Result<Vec<AskedOut>, S
     Ok(held
         .into_iter()
         .map(|(asked, _)| asked)
-        .filter(|asked| !in_teams.contains(&asked.team) && asked.state != "joining" && now.saturating_sub(asked.at) <= ASK_OPEN_MS)
+        .filter(|asked| !in_teams.contains(&asked.team) && asked.state != "joining" && !asked.over(now))
         .map(|asked| AskedOut { team: asked.team, title: asked.title, state: if asked.state == "entering" && now.saturating_sub(asked.at) > JOIN_OPEN_MS { "lapsed".into() } else { asked.state }, at: asked.at })
         .collect())
 }
@@ -1002,7 +1032,7 @@ pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {
     let invites = crate::team_home::invites_all(state).await?;
     let mut changed = false;
     for (asked, action_hash) in &held {
-        if in_teams.contains(&asked.team) || now.saturating_sub(asked.at) > ASK_OPEN_MS {
+        if in_teams.contains(&asked.team) || asked.over(now) {
             crate::sealed::sealed_delete_inner(state, action_hash).await?;
             changed = true;
             continue;
@@ -1124,7 +1154,7 @@ mod tests {
         let roles = vec![joiners_role(&state.rules).unwrap()];
         let said = said_hash(&state.rules.title, None, &sentences);
         let text = link_text(&state.team, link, &state.rules.hash, &roles, ends, &said, &asks_hash(&[did(maker)]), &did(maker), at);
-        Described { team: state.team.clone(), title: state.rules.title.clone(), is_a: None, sentences, roles, agreement: state.rules.hash.clone(), ask: vec![did(maker)], ends, signed: signed(maker, &text, at), anyone: false }
+        Described { team: state.team.clone(), title: state.rules.title.clone(), is_a: None, sentences, roles, agreement: state.rules.hash.clone(), ask: vec![did(maker)], ends, signed: signed(maker, &text, at), anyone: false, ask_days: None }
     }
 
     fn ask_from(described: &Described, link: &str, asker: u8, at: u64) -> Ask {
@@ -1173,7 +1203,7 @@ mod tests {
     #[test]
     fn a_description_reads_only_as_its_maker_signed_it_and_while_it_is_open() {
         let state = team();
-        let ends = T0 + LINK_DAYS * DAY_MS;
+        let ends = T0 + LINK_DAYS_MOST * DAY_MS;
         let link = "a".repeat(40);
         let good = described(&state, &link, 1, T0, ends);
         assert_eq!(reads(&good, &link, T0 + 1000).unwrap(), (did(1), T0));
@@ -1207,7 +1237,7 @@ mod tests {
     fn an_ask_holds_only_through_a_live_link_of_someone_who_may_let_people_in() {
         let state = team();
         let (sam, dana) = (did(1), did(2));
-        let ends = T0 + LINK_DAYS * DAY_MS;
+        let ends = T0 + LINK_DAYS_MOST * DAY_MS;
         let link = "a".repeat(40);
         let now = T0 + 60_000;
         assert!(lets_in(&state, &sam) && !lets_in(&state, &dana) && !lets_in(&state, &did(3)));
@@ -1237,7 +1267,14 @@ mod tests {
         assert!(holds(&moved, &state, &sam, now).is_err());
         assert!(holds(&good, &state, &sam, ends).is_err());
         let short = ask_from(&described(&state, &link, 1, T0, T0 + 40 * DAY_MS), &link, 3, T0 + 1000);
-        assert!(holds(&short, &state, &sam, T0 + ASK_OPEN_MS + 2000).is_err());
+        let month = 30 * DAY_MS;
+        assert!(holds(&short, &state, &sam, T0 + month).is_ok() && holds(&short, &state, &sam, T0 + month + 2000).is_err());
+        // As long as the agreement says one waits, where it says.
+        let mut quick = state.clone();
+        assert!(quick.rules.lengths.set("join_ask_days", Some(7)));
+        assert!(holds(&short, &quick, &sam, T0 + 7 * DAY_MS).is_ok() && holds(&short, &quick, &sam, T0 + 7 * DAY_MS + 2000).is_err());
+        assert!(quick.rules.lengths.set("join_ask_days", Some(35)));
+        assert!(holds(&short, &quick, &sam, T0 + month + 2000).is_ok());
         // A team that ended takes nobody.
         let mut ended = state.clone();
         ended.ended = true;
@@ -1247,7 +1284,7 @@ mod tests {
     #[test]
     fn asks_are_listed_newest_first_for_whoever_may_let_people_in() {
         let state = team();
-        let ends = T0 + LINK_DAYS * DAY_MS;
+        let ends = T0 + LINK_DAYS_MOST * DAY_MS;
         let link = "a".repeat(40);
         let made = described(&state, &link, 1, T0, ends);
         let kept = vec![(ask_from(&made, &link, 3, T0 + 1000), "x".to_string()), (ask_from(&made, &link, 4, T0 + 2000), "y".to_string()), (ask_from(&made, &link, 2, T0 + 3000), "z".to_string())];
@@ -1259,7 +1296,7 @@ mod tests {
     #[test]
     fn only_the_invite_an_ask_was_for_is_signed_without_being_read() {
         let (sam, me, other) = (did(1), did(3), did(4));
-        let asked = Asked { team: "t".into(), title: "Acme".into(), agreement: "h".into(), sentences: Vec::new(), roles: vec!["member".into()], asked: vec![sam.clone()], at: T0, state: "asked".into() };
+        let asked = Asked { team: "t".into(), title: "Acme".into(), agreement: "h".into(), sentences: Vec::new(), roles: vec!["member".into()], asked: vec![sam.clone()], at: T0, state: "asked".into(), ask_days: None };
         let add = |by: &str, roles: &[&str], until: Option<u64>, answers_to: Option<&str>, at: u64| teams::Proposal {
             team: "t".into(),
             act: teams::Act::Add { member: me.clone(), kind: teams::Kind::Person, roles: roles.iter().map(|role| role.to_string()).collect(), answers_to: answers_to.map(str::to_string), answers_to_role: None, until, agreement: "h".into() },
@@ -1280,6 +1317,10 @@ mod tests {
         assert!(!follows(&asked, &add(&other, &["member"], None, None, T0 + 1000), &me));
         assert!(!follows(&asked, &add(&sam, &["member"], None, None, T0 - AHEAD_MS - 1), &me));
         assert!(!follows(&asked, &add(&sam, &["member"], None, None, T0 + 1000), &other));
+        // Over for the asker when the link said an ask is, or after 30 days where it said nothing.
+        assert!(!asked.over(T0 + 30 * DAY_MS) && asked.over(T0 + 30 * DAY_MS + 1));
+        let quick = Asked { ask_days: Some(7), ..asked.clone() };
+        assert!(!quick.over(T0 + 7 * DAY_MS) && quick.over(T0 + 7 * DAY_MS + 1));
         assert!(!follows(&Asked { team: "u".into(), ..asked.clone() }, &add(&sam, &["member"], None, None, T0 + 1000), &me));
         // An ask kept before roles were kept is never signed for.
         assert!(!follows(&Asked { roles: Vec::new(), ..asked.clone() }, &add(&sam, &[], None, None, T0 + 1000), &me));

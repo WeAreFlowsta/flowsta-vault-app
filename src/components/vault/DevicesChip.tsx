@@ -7,7 +7,7 @@ import { component$, useSignal, useTask$, useVisibleTask$, type Signal } from "@
 import type { DevicesLight } from "~/lib/status-line";
 import { useNavigate } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
-import type { DeviceRow, DevicesProgress } from "~/components/vault/DevicesTab";
+import type { DeviceRow, DevicesProgress } from "~/lib/devices-list";
 import { chip, knownDevices, type OtherDevice, type RowColor } from "~/lib/device-rules";
 
 const DOT: Record<RowColor, string> = { green: "bg-menu-ok", grey: "bg-menu-off", amber: "bg-menu-warn" };

@@ -4,6 +4,8 @@
  * page decides nothing.
  */
 import { shortDid, type KnownPerson } from "./agreements";
+export { agreedDay as dayWords, localDay } from "./dates";
+import { agreedDay as dayWords, localDay, shortDay } from "./dates";
 
 export interface Who {
   every_person: boolean;
@@ -77,7 +79,7 @@ export interface Ai {
 /** Until when an AI is in the team, in words; empty when it has no end date. */
 export function untilText(until: number | null, now: number): string {
   if (until === null) return "";
-  const day = new Date(until).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const day = shortDay(until);
   return until <= now ? `Its time in the team ended ${day}` : `In the team until ${day}`;
 }
 
@@ -152,11 +154,27 @@ export interface RuleFact {
   short: string;
 }
 
+/** A number of minutes in words: whole hours as hours. */
+export function minutesWords(minutes: number): string {
+  if (minutes === 1) return "1 minute";
+  if (minutes === 60) return "an hour";
+  return minutes > 0 && minutes % 60 === 0 ? `${minutes / 60} hours` : `${minutes} minutes`;
+}
+
+/** How long a yes to use a secret can stand, to choose from: with what the team has now, where that is another. */
+export function secretYesChoices(now: number): [string, string][] {
+  const all = [0, 15, 60, 480, 1440];
+  if (!all.includes(now)) all.push(now);
+  return all.sort((one, other) => one - other).map((minutes) => [String(minutes), minutes === 0 ? "Each time" : `Once, and then not for ${minutesWords(minutes)}`]);
+}
+
 /** The label a rule's row carries, from the id of its sentence. */
 const RULE_LABELS: Record<string, string> = {
   run: "Who runs it",
   title: "Name",
   is: "Calls itself",
+  who_can_be: "Who can be a member",
+  "roles.add": "A new role",
   join: "Joining",
   "needed.add_member": "Inviting someone",
   "needed.remove_member": "Removing someone",
@@ -175,6 +193,11 @@ const RULE_LABELS: Record<string, string> = {
   team_ends: "The team ends",
   leave_notice: "Before leaving",
   another_look: "Another look",
+  "lengths.join_link_days": "A link to join",
+  "lengths.join_ask_days": "An ask to join",
+  "lengths.ai_days": "Renewing an AI",
+  "lengths.remind_days": "Reminders",
+  "lengths.secret_yes_minutes": "Asking to use a secret",
   "pause.ais": "Pausing an AI",
   "pause.tools": "Pausing an app",
   "keeping.added": "What someone added",
@@ -187,7 +210,7 @@ const RULE_LABELS: Record<string, string> = {
 export function ruleLabel(id: string): string {
   if (RULE_LABELS[id]) return RULE_LABELS[id];
   if (id.startsWith("role.")) {
-    const role = id.slice(5).replace(/_/g, " ");
+    const role = roleSays(id.slice(5));
     return role ? role[0].toUpperCase() + role.slice(1) : "A role";
   }
   if (id.startsWith("ends.")) return "Until a day";
@@ -195,14 +218,23 @@ export function ruleLabel(id: string): string {
   return "";
 }
 
+const WHO_CAN_BE = "Who can be a member: ";
+
+/** What a sentence says beside its row's label: the one that starts with the label's own words, without them. */
+export function besideLabel(sentence: { id: string; says: string }): string {
+  return sentence.id === "who_can_be" && sentence.says.startsWith(WHO_CAN_BE) ? sentence.says.slice(WHO_CAN_BE.length) : sentence.says;
+}
+
 /** The few rules a page shows first. */
-const FIRST_RULES = ["run", "needed.add_member", "needed.remove_member", "needed.change_agreement", "objection"];
+const FIRST_RULES = ["run", "who_can_be", "needed.add_member", "needed.remove_member", "needed.change_agreement", "objection"];
 
 /** The first rules of a team known only by its sentences, each a label and its sentence; and the sentences left. */
 export function firstRules<S extends { id: string; says: string }>(sentences: S[]): { facts: RuleFact[]; rest: S[] } {
   const facts = FIRST_RULES.flatMap((id) => {
     const found = sentences.find((sentence) => sentence.id === id);
-    return found ? [{ id, label: ruleLabel(id), short: found.says }] : [];
+    // Who can be a member comes first only where the team says it.
+    if (!found || (id === "who_can_be" && !found.says.startsWith(WHO_CAN_BE))) return [];
+    return [{ id, label: ruleLabel(id), short: besideLabel(found) }];
   });
   return { facts, rest: sentences.filter((sentence) => !facts.some((fact) => fact.id === sentence.id)) };
 }
@@ -210,7 +242,7 @@ export function firstRules<S extends { id: string; says: string }>(sentences: S[
 /** The sentences of a team's agreement under a few headings, in the order a person reads them. A heading with nothing under it is left out. */
 export function ruleGroups<S extends { id: string }>(sentences: S[]): { heading: string; sentences: S[] }[] {
   const of = (id: string) =>
-    id === "title" || id === "is" ? 0 : id === "run" || id.startsWith("role.") ? 1 : id.startsWith("keeping.") ? 3 : id.startsWith("pause.") ? 4 : id.startsWith("later.") ? 5 : 2;
+    id === "title" || id === "is" ? 0 : id === "run" || id.startsWith("role.") ? 1 : id.startsWith("keeping.") ? 3 : id.startsWith("pause.") || id === "lengths.ai_days" || id === "lengths.secret_yes_minutes" ? 4 : id.startsWith("later.") ? 5 : 2;
   return ["Name", "Who does what", "Deciding", "Leaving and ending", "AIs and apps", "What changes later"]
     .map((heading, index) => ({ heading, sentences: sentences.filter((sentence) => of(sentence.id) === index) }))
     .filter((group) => group.sentences.length > 0);
@@ -297,9 +329,14 @@ export interface Emailed {
   until: number | null;
 }
 
+/** A role's name as it is read, not as the agreement's rules spell it: "night watch". */
+export function roleSays(role: string): string {
+  return role.replace(/_/g, " ");
+}
+
 /** What the page says under the address of an emailed invite. */
 export function emailedLine(one: Emailed): string {
-  const role = listed(one.roles);
+  const role = listed(one.roles.map(roleSays));
   return `Invited by email${role ? ` as ${role}` : ""}${one.until === null ? "" : ` until ${dayWords(one.until)}`}. They have not opened it yet.`;
 }
 
@@ -344,6 +381,14 @@ export interface Team {
   held_until: { role: string; until: number }[];
   /** The days a removal of a person is shown to the team first, where the agreement says so. */
   removal_notice_days?: number | null;
+  /** Who can be a member, in the team's own words, where the agreement says. */
+  who_can_be?: string | null;
+  /** It is time for this person, who can remove people, to look again at who meets that. */
+  look_at_members?: boolean;
+  /** How many days one renewal keeps an AI in the team. */
+  ai_days: number;
+  /** How many days before a rule's or a role's day those who can act on it are reminded. */
+  remind_days: number;
   /** Who settles a tie, where the agreement names someone, and after how many days shown. */
   tie_breaker?: Tie | null;
   /** When the team ends by itself, where the agreement says it does. */
@@ -468,15 +513,6 @@ export function parseDay(text: string, now: number): number | null {
   return at > now ? at : null;
 }
 
-/** The day a moment falls on where this person is, written as an agreement writes days, so one page never shows two ways. */
-export function localDay(at: number): string {
-  return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-}
-
-/** A day as an agreement writes it: 5 January 2028. */
-export function dayWords(at: number): string {
-  return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-}
 
 /** Someone who may not pause a tool or an AI asks this person, who may. */
 export interface PauseAsk {
@@ -537,6 +573,8 @@ export interface TeamInvite {
   members: string[];
   state: "waiting" | "accepted" | "declined";
   problem: string | null;
+  /** Whoever sent it took it back: said once, until this person has read it. */
+  taken_back?: boolean;
   keeping: Keeping | null;
   works: Works | null;
   is_a: string | null;
@@ -559,6 +597,9 @@ export function joinsWhen(invite: Pick<TeamInvite, "shown_days">): string {
 export function joiningLine(invite: Pick<TeamInvite, "shown_days">): string {
   return invite.shown_days === null ? "You accepted. The team shows up here by itself once the person who invited you is next online. You can close this page." : `You accepted. ${joinsWhen(invite)}`;
 }
+
+/** Where another page leaves the team it asks the Teams page to open. */
+export const OPEN_TEAM = "vault.teams.open";
 
 /** A person as the page names them: "You", their username, or their identity in short. */
 export function nameOf(did: string, me: string, known: KnownPerson[]): string {
@@ -609,7 +650,7 @@ export function signedLine(change: Pick<Change, "have" | "needed" | "steps">): s
   return steps
     .map((step) => {
       const who = [
-        step.roles.length > 0 ? `with the role ${step.roles.join(" or ")}` : "",
+        step.roles.length > 0 ? `with the role ${step.roles.map(roleSays).join(" or ")}` : "",
         step.named > 0 ? `named in the agreement` : "",
       ].filter(Boolean).join(" or ");
       return `${step.have} of ${step.needed} ${who}${step.confirms === null ? "" : " to confirm"}`;
@@ -634,7 +675,7 @@ export function hoursText(hours: number): string {
 
 /** The roles whose people say yes, in words: "an owner", "an owner or an editor". */
 const anyOf = (roles: string[]) =>
-  roles.map((role) => `${/^[aeiou]/.test(role) ? "an" : "a"} ${role}`).join(" or ");
+  roles.map((role) => `${/^[aeiou]/.test(role) ? "an" : "a"} ${roleSays(role)}`).join(" or ");
 
 /** How a role holds one part of a tool, in a few words for the row. */
 export function heldShort(held: Held): string {
@@ -648,7 +689,7 @@ export function heldShort(held: Held): string {
  * the short line, one step away.
  */
 export function heldSentences(held: Held): string[] {
-  const role = held.role;
+  const role = roleSays(held.role);
   if (held.how === "do" || !held.ask) {
     return [`Whoever holds the role ${role} does this on their own. The app records each time.`];
   }
@@ -689,7 +730,7 @@ export function heldSentences(held: Held): string[] {
 /** Who may pause, as the agreement states it. */
 export function whoText(who: Who, me: string, known: KnownPerson[]): string {
   if (who.every_person) return "Every person in the team";
-  const roles = who.roles.map((role) => `whoever holds the role ${role}`);
+  const roles = who.roles.map((role) => `whoever holds the role ${roleSays(role)}`);
   const people = who.people.map((did) => nameOf(did, me, known));
   return listed([...roles, ...people]);
 }
@@ -802,7 +843,7 @@ export function pastLine(past: Past, me: string, known: KnownPerson[]): string {
   const name = (did: string) => nameOf(did, me, known);
   const parts: string[] = [];
   if (past.act === "happened" && past.brought) parts.push(past.brought);
-  const role = past.roles.length > 0 ? listed(past.roles) : "";
+  const role = past.roles.length > 0 ? listed(past.roles.map(roleSays)) : "";
   if (past.act === "leave") parts.push(name(past.by));
   else if (past.about && (past.act === "standing_yes" || past.act === "end_standing_yes")) parts.push(`${name(past.about)}, for ${toolName(past.tool ?? "")}`);
   else if (past.about) parts.push(role ? `${name(past.about)}, ${role}` : name(past.about));
@@ -821,7 +862,7 @@ export function pastLine(past: Past, me: string, known: KnownPerson[]): string {
  */
 export function pastSentence(past: Past, me: string, known: KnownPerson[]): [string, string] {
   const who = past.act === "leave" ? past.by : past.about;
-  const role = listed(past.roles);
+  const role = listed(past.roles.map(roleSays));
   const said: Record<string, [string, string]> = {
     add: ["joined", "joined"],
     remove: ["was removed", "were removed"],
@@ -1064,7 +1105,7 @@ export function setupSentences(setup: Setup, people: { did: string; name: string
       "Someone who leaves or is removed keeps a copy of what they added.",
     ];
   }
-  const [owner, member] = [roleNameOf(setup.owner_name, "owner"), roleNameOf(setup.member_name, "member")];
+  const [owner, member] = [roleSays(roleNameOf(setup.owner_name, "owner")), roleSays(roleNameOf(setup.member_name, "member"))];
   const also = setup.kind === "owners" ? people.filter((person) => setup.owners.includes(person.did)) : [];
   const several = also.length > 0;
   const takes = people.find((person) => person.did === setup.successor) ?? people[0];
@@ -1246,9 +1287,11 @@ export interface SecretStanding {
 }
 
 /** Said above a command that runs without asking. */
-export function standingLine(standing: SecretStanding): string {
-  const until = new Date(standing.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return `${standing.app_name} runs this without asking until ${until}`;
+export function standingLine(standing: SecretStanding, now = Date.now()): string {
+  const until = new Date(standing.until);
+  const time = until.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const today = until.toDateString() === new Date(now).toDateString();
+  return `${standing.app_name} runs this without asking until ${time}${today ? "" : ` on ${dayText(standing.until)}`}`;
 }
 
 /** A program on this computer asks the person to supply one of a team's secrets. */
@@ -1326,13 +1369,16 @@ export function teamAccessWords(request: TeamAccessRequestInfo): {
 /** A rule's answer, as a change gives it: a word, a number, or who takes over. */
 export type RuleAnswer =
   | string
+  | string[]
+  | { says: string; again_every_months: number | null }
+  | { name: string; may: string[] }
   | number
   | { who: string; after_days: number }
   | { days: number; roles: string[] }
   | { on: string | null; below: number | null; after_days: number | null }
   | { named: string; after_days: number }
   | { until: string }
-  | { until?: string | null; at_least: number | null; at_most: number | null }
+  | { until?: string | null; at_least: number | null; at_most: number | null; name?: string; may?: string[] }
   | { the_others: true; after_days: number }
   | { the_rest: string; after_days: number }
   | { notice_days: number; holds_days: number }
@@ -1386,9 +1432,8 @@ export interface AnotherLook {
   i_may_answer: boolean;
 }
 
-/** How long before a day those who can act on it are reminded. */
-export const REMIND_DAYS = 14;
-const REMIND_MS = REMIND_DAYS * 24 * 60 * 60 * 1000;
+/** How long before a day those who can act on it are reminded: the team's agreement says. */
+const remindMs = (team: Pick<Team, "remind_days">) => team.remind_days * 24 * 60 * 60 * 1000;
 
 /** How many ask for another look, and what that means so far. */
 export function lookLine(look: AnotherLook): string {
@@ -1398,22 +1443,22 @@ export function lookLine(look: AnotherLook): string {
 }
 
 /** The rules whose day comes within the reminder time, for someone who can change the agreement. */
-export function endsSoon(team: Pick<Team, "ends" | "i_may" | "ended">, now: number): RuleEnd[] {
+export function endsSoon(team: Pick<Team, "ends" | "i_may" | "ended" | "remind_days">, now: number): RuleEnd[] {
   if (team.ended || !team.i_may.includes("change_agreement")) return [];
-  return team.ends.filter((end) => end.at > now && end.at - now <= REMIND_MS);
+  return team.ends.filter((end) => end.at > now && end.at - now <= remindMs(team));
 }
 
 /** The roles someone holds whose day comes within the reminder time or has come, for someone who can change the agreement. */
-export function rolesEndingSoon(team: Pick<Team, "held_until" | "people" | "i_may" | "ended">, now: number): { role: string; until: number; line: string }[] {
+export function rolesEndingSoon(team: Pick<Team, "held_until" | "people" | "i_may" | "ended" | "remind_days">, now: number): { role: string; until: number; line: string }[] {
   if (team.ended || !team.i_may.includes("change_agreement")) return [];
   return team.held_until
-    .filter((held) => held.until - now <= REMIND_MS && team.people.some((person) => person.roles.includes(held.role)))
-    .map((held) => ({ ...held, line: `The time for the role ${held.role} ${held.until <= now ? "ended" : "ends"} on ${dayWords(held.until - 1)}.` }));
+    .filter((held) => held.until - now <= remindMs(team) && team.people.some((person) => person.roles.includes(held.role)))
+    .map((held) => ({ ...held, line: `The time for the role ${roleSays(held.role)} ${held.until <= now ? "ended" : "ends"} on ${dayWords(held.until - 1)}.` }));
 }
 
 /** The roles someone holds, as a line: one whose time has ended says so. */
 export function rolesLine(roles: string[], heldUntil: { role: string; until: number }[], now: number): string {
-  return listed(roles.map((role) => (heldUntil.some((held) => held.role === role && held.until <= now) ? `${role} (time ended)` : role)));
+  return listed(roles.map((role) => (heldUntil.some((held) => held.role === role && held.until <= now) ? `${roleSays(role)} (time ended)` : roleSays(role))));
 }
 
 /** The last day a role is held, "2027-06-30", from its answer; "" where it has no end date. */
@@ -1444,9 +1489,53 @@ export function roleAnswer(until: string, least: string, most: string): RuleAnsw
   return { until: until || null, at_least, at_most };
 }
 
+/** What a role can let someone do, as a page lists it to tick: the usual ones, and the rest on asking. */
+export const POWERS: [string, string][] = [
+  ["read", "Read what the team shares"],
+  ["contribute", "Add to it"],
+  ["add_member", "Invite people"],
+  ["remove_member", "Remove people"],
+  ["give_role", "Give and take away roles"],
+  ["change_agreement", "Change this agreement"],
+  ["end_team", "End the team"],
+  ["sign", "Sign for the team"],
+];
+export const MORE_POWERS: [string, string][] = [
+  ["pool", "Pool what they learn"],
+  ["train", "Train on what the team shares"],
+  ["set_keeping", "Set how long things are kept"],
+  ["delete", "Delete what the team holds"],
+  ["delegate", "Let someone act for the team"],
+];
+
+/** The answer for a role: when it ends, how many hold it, what it is called where that is changed, and what it lets someone do. Null while something in it does not read. */
+export function roleEdit(role: string, until: string, least: string, most: string, name: string, may: string[]): RuleAnswer | null {
+  const base = roleAnswer(until, least, most);
+  if (!base || !name.trim()) return null;
+  // The label the page shows of the role, given back as it was, is no new name.
+  const called = roleNameOf(name, "") === roleNameOf(ruleLabel(`role.${role}`), "") ? {} : { name: name.trim() };
+  return { ...(base as { at_least: number | null; at_most: number | null }), ...called, may };
+}
+
+/** The answer for a new role, once it has a name. */
+export function newRole(name: string, may: string[]): RuleAnswer | null {
+  return name.trim() ? { name: name.trim(), may } : null;
+}
+
+/** The answer for who can be a member: nothing said, or the team's words and the months until it looks again. Null while the months do not read. */
+export function whoAnswer(says: string, months: string): RuleAnswer | null {
+  if (!says.trim()) return "none";
+  const every = months.trim();
+  if (every && !/^[0-9]{1,2}$/.test(every)) return null;
+  return { says: says.trim(), again_every_months: every ? Number(every) : null };
+}
+
+/** The reason that names what the agreement says of who can be a member. */
+export const NOT_A_MEMBER_ANY_MORE = "No longer meets who can be a member.";
+
 /** What a team's page says of a role with fewer holders than the agreement says it needs. */
 export function shortLine(short: { role: string; more: number }): string {
-  return `The role ${short.role} needs ${short.more} more ${short.more === 1 ? "person" : "people"}.`;
+  return `The role ${roleSays(short.role)} needs ${short.more} more ${short.more === 1 ? "person" : "people"}.`;
 }
 
 /** Which answer "is a change shown to the team first" is: said, holds or stops. */
@@ -1494,7 +1583,7 @@ export interface TeamEnds {
   too_few_until: number | null;
 }
 
-const endDay = (at: number) => new Date(at - 1).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+const endDay = (at: number) => dayWords(at - 1);
 
 /** What a team's page says about its ending by itself: nothing while that is far off and it has enough people. */
 export function teamEndsLine(ends: TeamEnds, now: number): string | null {

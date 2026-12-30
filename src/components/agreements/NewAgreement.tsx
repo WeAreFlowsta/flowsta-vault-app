@@ -63,12 +63,14 @@ const STARTS: Record<string, { name: string; facts: [string, string][] }> = {
 const DOCUMENT = "a-document";
 
 export const NewAgreement = component$<{
+  /** Who it is with, where that is known already: they are in it from the start. */
+  other?: string | null;
   onCancel$: QRL<() => void>;
   /** A draft was made: it opens to be filled in. */
   onMade$: QRL<(key: string, template: string) => void>;
   /** A document was picked to start from. */
   onFile$: QRL<(event: Event, input: HTMLInputElement) => void>;
-}>(({ onCancel$, onMade$, onFile$ }) => {
+}>(({ other = null, onCancel$, onMade$, onFile$ }) => {
   const templates = useSignal<Template[]>([]);
   const picked = useSignal("blank");
   const title = useSignal("");
@@ -103,7 +105,7 @@ export const NewAgreement = component$<{
         const key = await invoke<string>("agreement_new", {
           template: picked.value,
           title: title.value.trim(),
-          other: "",
+          other: other ?? "",
           text: "",
         });
         starting.value = false;

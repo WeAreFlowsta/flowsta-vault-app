@@ -59,3 +59,35 @@ export const Band = component$<{ id: string; class?: string; "data-testid"?: str
     </div>
   </section>
 ));
+
+/** Where each screen stands in the picture, for one, two, and three or more: x, y, width, height. */
+const SCREENS: [number, number, number, number][][] = [
+  [[76, 24, 148, 102]],
+  [[8, 40, 122, 84], [172, 40, 122, 84]],
+  [[98, 8, 104, 74], [4, 96, 104, 70], [192, 96, 104, 70]],
+];
+const BETWEEN = ["", "M134 82h34", "M96 128L120 104M204 128L180 104"];
+
+/** The person's devices with their picture on each, for the band of Your Data. */
+export const DevicesPicture = component$<{ id: string; devices: number }>(({ id, devices }) => {
+  const at = Math.min(Math.max(devices, 1), 3) - 1;
+  const parts = pictureParts(id);
+  return (
+    <svg aria-hidden="true" viewBox="0 0 300 190" fill="none" class="v-band-devices">
+      {BETWEEN[at] && <path d={BETWEEN[at]} stroke="#7fe3ff" stroke-width="3" stroke-linecap="round" stroke-dasharray="1 9" />}
+      {SCREENS[at].map(([x, y, w, h]) => (
+        <g key={x} transform={`translate(${x} ${y})`}>
+          <rect width={w} height={h} rx="12" fill="#061a33" stroke="#ffffff" stroke-opacity=".75" stroke-width="2.5" />
+          <g transform={`translate(${w / 2 - 24} ${h / 2 - 24}) scale(.4)`}>
+            <circle cx="60" cy="60" r="59" fill={parts.ground} />
+            <g dangerouslySetInnerHTML={parts.outer} />
+            <g dangerouslySetInnerHTML={parts.middle} />
+            <g dangerouslySetInnerHTML={parts.inner} />
+            <g dangerouslySetInnerHTML={parts.center} />
+          </g>
+          <path d={`M${w / 2 - 22} ${h + 16}h44M${w / 2} ${h}v16`} stroke="#ffffff" stroke-opacity=".75" stroke-width="2.5" stroke-linecap="round" />
+        </g>
+      ))}
+    </svg>
+  );
+});

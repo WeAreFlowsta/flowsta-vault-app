@@ -8,7 +8,9 @@
     "is": "a company",
     "roles": {
       "director": ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute"],
-      "shareholder": ["read", "contribute"]
+      "shareholder": ["read", "contribute"],
+      "officer": ["sign", "read", "contribute"],
+      "staff": ["read", "contribute"]
     }
   },
   "who_may": {

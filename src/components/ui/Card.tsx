@@ -27,7 +27,7 @@ export const Inset = component$<{ selected?: boolean; class?: string; "data-test
 );
 
 export const SectionLabel = component$<{ class?: string }>(({ class: extra = "" }) => (
-  <span class={`text-[17px] font-semibold leading-snug text-fg ${extra}`}>
+  <h2 class={`m-0 text-[17px] font-semibold leading-snug text-fg ${extra}`}>
     <Slot />
-  </span>
+  </h2>
 ));

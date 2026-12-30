@@ -21,6 +21,7 @@
 //! through, the pieces a home holds, and reading a home's pieces into the
 //! team's history.
 
+use crate::team_rules::role_says;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use flowsta_teams as teams;
 use lair_keystore_api::dependencies::sodoken;
@@ -313,6 +314,10 @@ pub(crate) struct Held {
     /// made and that it took off its list.
     #[serde(default)]
     pub cleared: Vec<String>,
+    /// When this person last said they had looked at who can be a member,
+    /// where the agreement has the team look again every so often.
+    #[serde(default)]
+    pub looked_at: Option<u64>,
 }
 
 /// One hand-over left in the mailbox.
@@ -1521,6 +1526,15 @@ pub(crate) async fn decline(state: &Arc<AppState>, proposal: &str) -> Result<(),
     keep_invite(state, &invite).await
 }
 
+/// Puts away an invite its sender took back, once this person has read that.
+pub(crate) async fn clear_invite(state: &Arc<AppState>, proposal: &str) -> Result<(), String> {
+    let (invite, action_hash) = invites_all(state).await?.into_iter().find(|(invite, _)| invite_hash(invite).as_deref() == Some(proposal)).ok_or("This Vault holds no invite by that id.")?;
+    if !invite.says_taken_back() {
+        return Err("This invite was not taken back.".into());
+    }
+    crate::sealed::sealed_delete_inner(state, &action_hash).await
+}
+
 /// An invite as a page or a test sees it.
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct InviteOut {
@@ -1537,6 +1551,8 @@ pub(crate) struct InviteOut {
     pub answer_sent_to: Vec<String>,
     /// Why it no longer reads, when it does not.
     pub problem: Option<String>,
+    /// Whoever sent it took it back: said once, until this person has read it.
+    pub taken_back: bool,
     /// What the team's agreement says about leaving, being removed and the
     /// team ending, for the person to read before they accept.
     pub keeping: Option<KeepingOut>,
@@ -1564,6 +1580,10 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
         .filter(|(invite, _)| !invite.used)
         .map(|(invite, _)| {
             let read = invite.reads(&me, &flowsta_certificates::NoRecords);
+            // One taken back does not read as an invite any more: what it was to, and from whom, is still said.
+            let taken_back = !invite.declined && invite.says_taken_back();
+            let was_to = if taken_back { invite.history.pieces().read(&invite.team, &flowsta_certificates::NoRecords).ok().map(|record| record.state.rules.title) } else { None };
+            let was_by = if taken_back { teams::Proposal::from_value(&invite.proposal).ok().map(|proposal| proposal.by) } else { None };
             let (roles, until) = match read.as_ref().map(|(proposal, _)| &proposal.act) {
                 Ok(teams::Act::Add { roles, until, .. }) => (roles.clone(), *until),
                 _ => (Vec::new(), None),
@@ -1571,8 +1591,9 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
             InviteOut {
                 proposal: invite_hash(&invite).unwrap_or_default(),
                 team: invite.team.clone(),
-                title: read.as_ref().map(|(_, team)| team.rules.title.clone()).unwrap_or_default(),
-                by: read.as_ref().map(|(proposal, _)| proposal.by.clone()).unwrap_or_default(),
+                title: read.as_ref().ok().map(|(_, team)| team.rules.title.clone()).or(was_to).unwrap_or_default(),
+                by: read.as_ref().ok().map(|(proposal, _)| proposal.by.clone()).or(was_by).unwrap_or_default(),
+                taken_back,
                 roles,
                 until,
                 members: read.as_ref().map(|(_, team)| team.members.iter().map(|member| member.did.clone()).collect()).unwrap_or_default(),
@@ -2708,6 +2729,35 @@ pub(crate) async fn clear_change(state: &Arc<AppState>, team: &str, proposal: &s
     Ok(())
 }
 
+/// Notes that this person has looked at who can be a member. Theirs alone:
+/// nothing in the team changes, and each person who removes people has
+/// their own reminder.
+pub(crate) async fn members_looked(state: &Arc<AppState>, team: &str) -> Result<(), String> {
+    let (_, mut held, _, _, _) = open_team(state, team).await?;
+    held.looked_at = Some(crate::agreements::now_ms());
+    keep_held(state, &held).await
+}
+
+/// A month, near enough for a reminder.
+const MONTH_MS: u64 = 365 * DAY_MS / 12;
+
+/// Whether the months the agreement says have gone by since it came to
+/// say who can be a member, or since this person last looked.
+fn time_to_look(pieces: &Pieces, record: &teams::Record, looked: Option<u64>, now: u64) -> bool {
+    let Some(months) = record.state.rules.who_can_be.as_ref().and_then(|who| who.again_every_months) else { return false };
+    let says = |document: &Value| teams::rules(document).ok().and_then(|(rules, _)| rules.who_can_be);
+    let (mut stands, mut since) = pieces.founding.as_ref().map(|founding| (says(founding), founding["made_at"].as_str().and_then(crate::team_rules::day_start).unwrap_or(now))).unwrap_or((None, now));
+    for applied in &record.applied {
+        if let teams::Act::ChangeAgreement { document } = &applied.entry.proposal.act {
+            let then = says(document);
+            if then != stands {
+                (stands, since) = (then, applied.entry.proposal.at);
+            }
+        }
+    }
+    now >= looked.unwrap_or(0).max(since).saturating_add(u64::from(months) * MONTH_MS)
+}
+
 /// True for a change `me` proposed that the agreement has moved on from.
 fn may_clear(proposal: &teams::Proposal, state: &teams::State, me: &str) -> bool {
     proposal.by == me && made_under_another(&proposal.act, state)
@@ -2798,8 +2848,16 @@ pub(crate) struct TeamOut {
     /// The roles the agreement says are held until a date, each with
     /// that moment in milliseconds since 1970.
     pub held_until: Vec<HeldUntilOut>,
+    /// How many days one renewal keeps an AI in the team.
+    pub ai_days: u32,
+    /// How many days before a rule's or a role's day those who can change the agreement are reminded.
+    pub remind_days: u32,
     /// The days a removal of a person is shown to the team first, where the agreement says so.
     pub removal_notice_days: Option<u32>,
+    /// Who can be a member, in the team's own words, where the agreement says.
+    pub who_can_be: Option<String>,
+    /// It is time for this person, who can remove people, to look again at who meets that.
+    pub look_at_members: bool,
     /// Who settles a tie, where the agreement names someone, and after how many days shown.
     pub tie_breaker: Option<TieOut>,
     /// When the team ends by itself, where the agreement says it does.
@@ -3682,7 +3740,14 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             is_a: record.as_ref().ok().and_then(|record| record.state.rules.is_a.clone()),
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
             held_until: record.as_ref().map(|record| held_until(&record.state.rules)).unwrap_or_default(),
+            ai_days: record.as_ref().map(|record| record.state.rules.lengths).unwrap_or_default().ai_days(),
+            remind_days: record.as_ref().map(|record| record.state.rules.lengths).unwrap_or_default().remind_days(),
             removal_notice_days: record.as_ref().ok().and_then(|record| record.state.rules.removal_notice),
+            who_can_be: record.as_ref().ok().and_then(|record| record.state.rules.who_can_be.as_ref()).map(|who| who.says.clone()),
+            look_at_members: match (&pieces, &record) {
+                (Ok(pieces), Ok(record)) => i_may.contains(&"remove_member") && record.state.people() > 1 && time_to_look(pieces, record, held.looked_at, crate::agreements::now_ms()),
+                _ => false,
+            },
             i_owe_notice: record.as_ref().ok().and_then(|record| record.state.owes_notice(&me).filter(|_| record.state.people() > 1)),
             notices: record.as_ref().map(|record| record.state.notices.iter().map(|(who, since)| {
                 let days = record.state.owes_notice(who);
@@ -4034,9 +4099,10 @@ const RUN: [&str; 7] = ["add_member", "remove_member", "give_role", "change_agre
 
 /// A count of those who decide, as the agreement's sentence says it.
 fn decide_words(decide: &str, everyone: bool, owner: &str) -> Result<(String, String), String> {
+    let owner_says = role_says(owner);
     match (decide, flowsta_agreements::Share::parse(decide)) {
-        ("all", _) => Ok(("all".into(), if everyone { "everyone".into() } else { format!("every holder of the role {owner}") })),
-        (_, Some(share)) => Ok((share.as_str().into(), if everyone { format!("{} of the people in the team, counted as they are that day", share_words(share)) } else { format!("{} of those who hold the role {owner}, counted as they are that day", share_words(share)) })),
+        ("all", _) => Ok(("all".into(), if everyone { "everyone".into() } else { format!("every holder of the role {owner_says}") })),
+        (_, Some(share)) => Ok((share.as_str().into(), if everyone { format!("{} of the people in the team, counted as they are that day", share_words(share)) } else { format!("{} of those who hold the role {owner_says}, counted as they are that day", share_words(share)) })),
         _ => Err("Say what changing the agreement takes: all of those who decide, or a share of them.".into()),
     }
 }
@@ -4045,6 +4111,7 @@ fn decide_words(decide: &str, everyone: bool, owner: &str) -> Result<(String, St
 /// beside the rule it states.
 fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &str) -> Result<Vec<Value>, String> {
     let (owner, member) = (shared.owner, shared.member);
+    let (owner_says, member_says) = (role_says(owner), role_says(member));
     let (remove, remove_says) = match (holds.remove.as_str(), holds.everyone) {
         ("any_owner", _) => (json!(1), "Any one of them can remove a member."),
         ("every_owner", _) => (json!("all"), "Removing a member takes all of them."),
@@ -4082,7 +4149,7 @@ fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &st
     }
     if holds.everyone {
         return Ok(vec![
-            json!({ "block": "roles", "text": format!("Everyone in the team runs it: those who hold the role {owner} and those who hold the role {member} alike invite and remove people, give roles, and can change this agreement or end the team.{apps_say}"), "custom": roles_custom }),
+            json!({ "block": "roles", "text": format!("Everyone in the team runs it: those who hold the role {owner_says} and those who hold the role {member_says} alike invite and remove people, give roles, and can change this agreement or end the team.{apps_say}"), "custom": roles_custom }),
             json!({ "block": "who_may", "text": format!("Any one person in the team can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}. If one of them cannot act, the others can replace them after {} days. {}{tools_say}{tail}", shared.after_days, shared.pause_says),
                 "custom": { "needed": needed, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": shared.after_days }, "pause": pause } }),
             keeping,
@@ -4096,8 +4163,8 @@ fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &st
         ""
     };
     Ok(vec![
-        json!({ "block": "roles", "text": format!("Those who hold the role {owner} run the team: they invite and remove people, give roles, and can change this agreement or end the team. Those who hold the role {member} read and add to what the team shares.{apps_say}"), "custom": roles_custom }),
-        json!({ "block": "who_may", "text": format!("Any one holder of the role {owner} can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}.{signs} {} {}{tools_say}{tail}", shared.cannot_act.1, shared.pause_says), "custom": who_may }),
+        json!({ "block": "roles", "text": format!("Those who hold the role {owner_says} run the team: they invite and remove people, give roles, and can change this agreement or end the team. Those who hold the role {member_says} read and add to what the team shares.{apps_say}"), "custom": roles_custom }),
+        json!({ "block": "who_may", "text": format!("Any one holder of the role {owner_says} can invite someone or give a role. {remove_says} Changing this agreement in any way, or ending the team, takes {takes}.{signs} {} {}{tools_say}{tail}", shared.cannot_act.1, shared.pause_says), "custom": who_may }),
         keeping,
     ])
 }
@@ -4146,6 +4213,7 @@ struct StepIn {
 /// A step of the setup's answers, checked. `people` is how many the team
 /// has now.
 fn step_in(owner: &str, step: &LaterSetup, people: usize) -> Result<StepIn, String> {
+    let owner_says = role_says(owner);
     let (when, opens) = match step.when.as_str() {
         "people" => {
             let count = step.people.filter(|count| *count as usize > people && *count as usize <= teams::MAX_MEMBERS).ok_or(format!("Say how many people the team has when that changes: more than it has now, {} at most.", teams::MAX_MEMBERS))?;
@@ -4159,7 +4227,7 @@ fn step_in(owner: &str, step: &LaterSetup, people: usize) -> Result<StepIn, Stri
                 .map(|what| what.trim().trim_end_matches('.'))
                 .filter(|what| !what.is_empty() && what.chars().count() <= MAX_WHAT && !what.contains('\n') && ![". ", "! ", "? "].iter().any(|end| what.contains(end)))
                 .ok_or(format!("Say in a few words what happens, {MAX_WHAT} characters at most and not a sentence of its own: \"the cooperative is registered\"."))?;
-            (json!({ "confirmed_by": { "roles": [owner] }, "needed": "all" }), format!("Once every holder of the role {owner} confirms that {what}"))
+            (json!({ "confirmed_by": { "roles": [owner] }, "needed": "all" }), format!("Once every holder of the role {owner_says} confirms that {what}"))
         }
         "date" => {
             let moment = step.date.filter(|moment| moment % DAY_MS == 0 && *moment > 0).ok_or("Pick the day the change comes.")?;
@@ -4229,7 +4297,7 @@ fn steps_tail(says: &[String]) -> String {
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// A day as an agreement writes it: "5 January 2028".
+/// A day as an agreement writes it: "January 5, 2028".
 pub(crate) fn day_words(moment: u64) -> String {
     // Days since 1970 to a calendar date (the proleptic Gregorian calendar).
     let z = (moment / DAY_MS) as i64 + 719_468;
@@ -4242,7 +4310,7 @@ pub(crate) fn day_words(moment: u64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    format!("{day} {} {year}", MONTHS[(month - 1) as usize])
+    format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
 }
 
 /// The most characters of the thing owners confirm, so the sentence it
@@ -4337,6 +4405,7 @@ fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> R
 /// cannot act while the owners run the team.
 #[allow(clippy::type_complexity)]
 fn shared_answers(setup: &Setup, owner: &str, several: bool, people: &[String]) -> Result<(&'static str, (Value, String), (Value, String)), String> {
+    let owner_says = role_says(owner);
     let added = match setup.added.as_str() {
         "team_keeps_and_copy" => "What someone added stays with the team when they leave or are removed, and they may keep and use a copy of it.",
         "team_keeps" => "What someone added stays with the team when they leave or are removed, and they have no rights to it any more.",
@@ -4354,7 +4423,7 @@ fn shared_answers(setup: &Setup, owner: &str, several: bool, people: &[String]) 
     };
     let pause = match setup.pause.as_str() {
         "every_person" => (json!({ "ais": "every_person" }), "Any person in the team can pause an AI that is in it.".to_string()),
-        "owners" => (json!({ "ais": { "roles": [owner] } }), format!("Whoever holds the role {owner} can pause an AI that is in the team.")),
+        "owners" => (json!({ "ais": { "roles": [owner] } }), format!("Whoever holds the role {owner_says} can pause an AI that is in the team.")),
         _ => return Err("Say who can pause an AI: any person in the team, or its owners.".into()),
     };
     Ok((added, pause, cannot_act))
@@ -4461,6 +4530,10 @@ fn write_rules(setup: &Setup, owner: &str, member: &str, successors: &[String], 
 /// state, in its steps too, and it holds nothing this module would lose
 /// (other sections, a third role, tools).
 fn read_document(document: &Value) -> Option<Written> {
+    read_words(document).or_else(|| read_words(&crate::team_rules::roles_said(document)?))
+}
+
+fn read_words(document: &Value) -> Option<Written> {
     let blocks = document.get("blocks")?.as_array()?;
     if blocks.iter().map(|block| block["block"].as_str().unwrap_or_default()).collect::<Vec<_>>() != ["parties", "roles", "who_may", "keeping"] {
         return None;
@@ -4703,7 +4776,8 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         // rules themselves. Any other is not shown and not signed.
         let Some(new) = crate::team_rules::says_what_it_states(proposed) else { return ChangedOut { unreadable: true, ..Default::default() } };
         let old = state.map(|state| state.rules.clone()).or_else(|| teams::rules(current).ok().map(|(rules, _)| rules));
-        let Some(old) = old else { return ChangedOut { unreadable: true, ..Default::default() } };
+        // What a role was called before this version is no part of what changes.
+        let Some(old) = old.map(|old| old.for_the_next_version()) else { return ChangedOut { unreadable: true, ..Default::default() } };
         // A new name that could read as more than a name is not shown.
         if new.title != old.title && !crate::team_rules::plain_title(&new.title) {
             return ChangedOut { unreadable: true, ..Default::default() };
@@ -4928,7 +5002,7 @@ pub(crate) async fn team_named(state: &Arc<AppState>, word: &str) -> Result<Stri
 
 /// A secret opened for one use by this identity: the secret as it stands
 /// and its value. Refused unless the agreement lets them use it now.
-pub(crate) async fn secret_for_use(state: &Arc<AppState>, team: &str, name: &str) -> Result<(String, crate::team_secrets::Secret, crate::team_secrets::Opened), String> {
+pub(crate) async fn secret_for_use(state: &Arc<AppState>, team: &str, name: &str) -> Result<(String, crate::team_secrets::Secret, crate::team_secrets::Opened, u32), String> {
     let (me, _, _, pieces, record) = open_team(state, team).await?;
     let now = crate::agreements::now_ms();
     if !crate::team_secrets::may(&record.state, &me, &crate::team_secrets::use_power(name), now) {
@@ -4937,7 +5011,7 @@ pub(crate) async fn secret_for_use(state: &Arc<AppState>, team: &str, name: &str
     let seed = crate::delivery::identity_seed(state).ok_or("Unlock your Vault first.")?;
     let secret = crate::team_secrets::read(&record.state, &pieces.secrets, &pieces.secrets_shared, now, &flowsta_certificates::NoRecords).into_iter().find(|secret| secret.name == name).ok_or("Nobody has set this secret yet.")?;
     let opened = secret.open(&me, &seed).ok_or("This secret has not been handed to you yet. It arrives once the Vault of someone who holds it has been open.")?;
-    Ok((record.state.rules.title.clone(), secret, opened))
+    Ok((record.state.rules.title.clone(), secret, opened, record.state.rules.lengths.secret_yes_minutes()))
 }
 
 /// Writes down one use of a secret: who, when, and the command as approved.
@@ -5258,7 +5332,7 @@ pub(crate) struct Standing<'a> {
 /// all, whoever it is about: said before anyone is looked up.
 fn may_ask_in(team: &Standing, what: &str, role: &str) -> Result<(), String> {
     if !team.roles.iter().any(|r| r == role) {
-        return Err(format!("This team has no role by that name. Its roles: {}.", team.roles.join(", ")));
+        return Err(format!("This team has no role by that name. Its roles: {}.", team.roles.iter().map(|role| role_says(role)).collect::<Vec<_>>().join(", ")));
     }
     match what {
         "invite" if team.can_invite_as.iter().any(|r| r == role) => Ok(()),
@@ -5297,7 +5371,7 @@ fn asked_in(team: &Standing, what: &str, who: &str, shown: &str, role: &str) -> 
             }
             let email = !who.starts_with("did:");
             let then = if email { " An email is sent to them." } else { "" };
-            Ok((Asked::Invite { who: who.into(), email, role: role.into() }, format!("Invite {shown} to {title} as {role}.{then}")))
+            Ok((Asked::Invite { who: who.into(), email, role: role.into() }, format!("Invite {shown} to {title} as {}.{then}", role_says(role))))
         }
         _ => {
             let take = what == "take_role";
@@ -5305,7 +5379,7 @@ fn asked_in(team: &Standing, what: &str, who: &str, shown: &str, role: &str) -> 
             if member.roles.iter().any(|r| r == role) != take {
                 return Err(NOT_TO_THEM.into());
             }
-            let sentence = if take { format!("Take the role {role} from {shown} in {title}.") } else { format!("Give {shown} the role {role} in {title}.") };
+            let sentence = if take { format!("Take the role {} from {shown} in {title}.", role_says(role)) } else { format!("Give {shown} the role {} in {title}.", role_says(role)) };
             Ok((Asked::Role { who: who.into(), role: role.into(), take }, sentence))
         }
     }
@@ -5605,6 +5679,9 @@ pub(crate) struct RulesOut {
     pub ask_who_takes_over: bool,
     /// The team's roles, for a step to be of.
     pub roles: Vec<String>,
+    /// Those of them that can be taken away: nobody holds them, and they
+    /// name nobody who started the team.
+    pub free_roles: Vec<String>,
     /// For each count that can become steps: the role its first step would be of.
     pub step_starts: serde_json::Map<String, Value>,
 }
@@ -5616,7 +5693,10 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
     // Changed from here only where the agreement in force is one a new version of it could be shown in full.
     let here = i_may_change && record.state.happened.is_empty() && current_agreement(&pieces, &record).is_some_and(|current| changed_by_sentence(&current));
     let people = record.state.members.iter().filter(|member| member.kind == teams::Kind::Person).count();
+    let founders = current_agreement(&pieces, &record).map(|current| crate::team_rules::founders_roles(&current)).unwrap_or_default();
+    let free_roles = if here && rules.roles.len() > 1 { rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| !founders.contains(role) && !role_is_held(&record.state, role)).collect() } else { Vec::new() };
     Ok(RulesOut {
+        free_roles,
         sentences: crate::team_rules::shown(rules),
         facts: crate::team_rules::facts(rules),
         i_may_change,
@@ -5654,13 +5734,70 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
     names_people_in_the_team(&record.state, edits)?;
     let ended: Vec<String> = record.state.rules_ended.iter().map(|(rule, _)| rule.clone()).collect();
     let next = crate::team_rules::next_version_after(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &ended, &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))?;
+    // Said after what can never be: a role that names who started the team
+    // stays, and nobody is asked to take it from people first.
+    if edits.iter().any(|edit| edit.value == "take_away" && edit.rule.strip_prefix("role.").is_some_and(|role| role_is_held(&record.state, role))) {
+        return Err("Someone holds this role. Take it from them first.".into());
+    }
     // The team refuses a version that names, to take over, someone who
     // can change the agreement themselves. Said here, before anything is
     // signed: signed, it would wait and never be made.
-    if teams::rules(&next.0).is_ok_and(|(new, _)| named_can_change(&record.state, &new)) {
+    would_hold(&record.state, &teams::rules(&next.0).map_err(|_| "The new version does not read.")?.0)?;
+    Ok(next)
+}
+
+/// Whether the team, with the people it has, could go on under these
+/// rules: what it would refuse once everyone had signed is said before
+/// anyone does. Each person holds their roles by the names the new
+/// version gives them.
+fn would_hold(state: &teams::State, new: &teams::Rules) -> Result<(), String> {
+    let called = |role: &String| new.was.iter().find(|(_, before)| before == role).map(|(now, _)| now.clone()).unwrap_or_else(|| role.clone());
+    let mut next = state.clone();
+    next.rules = new.clone();
+    for member in &mut next.members {
+        member.roles = member.roles.iter().map(called).collect();
+        member.answers_to_role = member.answers_to_role.as_ref().map(called);
+    }
+    let here: Vec<&teams::Member> = next.members.iter().filter(|member| member.kind == teams::Kind::Person && member.away.is_none() && !next.is_suspended(&member.did)).collect();
+    let may = |power: teams::May| here.iter().filter(|member| new.may_of(&member.roles).contains(&power)).count();
+    let enough = |kind: &str, power: teams::May| match new.path(kind) {
+        Some(path) => path.steps.iter().all(|step| match &step.of {
+            teams::StepOf::Role(role) => here.iter().filter(|member| member.roles.contains(role)).count() >= if let flowsta_agreements::Needed::Count(count) = step.needed { count as usize } else { 1 },
+            teams::StepOf::Confirmed(_) => true,
+        }),
+        None => may(power) > 0,
+    };
+    if !enough("change_agreement", teams::May::ChangeAgreement) || may(teams::May::ChangeAgreement) == 0 {
+        return Err("Then nobody in the team could change its agreement. Give someone a role that can first.".into());
+    }
+    if !enough("add_member", teams::May::AddMember) {
+        return Err("Then nobody in the team could invite people. Give someone a role that can first.".into());
+    }
+    if new.if_someone_cannot_act == teams::IfSomeoneCannotAct::NobodyYet && may(teams::May::ChangeAgreement) > 1 {
+        return Err("Then more than one person could change this agreement, so it has to say who takes over if one of them can no longer take part. Choose that first.".into());
+    }
+    if named_can_change(&next, new) {
         return Err(NAMED_CAN_CHANGE.into());
     }
-    Ok(next)
+    for ai in next.members.iter().filter(|member| member.kind == teams::Kind::Ai) {
+        if !ai.roles.iter().all(|role| new.open_to_an_ai(role)) {
+            return Err("An AI in the team holds that role, and an AI can only read, add, pool and train. Take the role from it first.".into());
+        }
+        let theirs = match (ai.answers_to.as_deref().and_then(|did| next.person(did)), &ai.answers_to_role) {
+            (Some(person), _) => person.roles.clone(),
+            (None, Some(role)) => vec![role.clone()],
+            (None, None) => Vec::new(),
+        };
+        if !new.covered(&ai.roles, &theirs) {
+            return Err("Then an AI in the team could do more than whoever answers for it.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether anyone in the team holds a role, or an AI answers to it.
+fn role_is_held(state: &teams::State, role: &str) -> bool {
+    state.members.iter().any(|member| member.roles.iter().any(|held| held == role) || member.answers_to_role.as_deref() == Some(role))
 }
 
 /// Whoever a rule names, to take over or to settle a tie, is a person in the team.
@@ -5876,6 +6013,12 @@ pub(crate) async fn team_member_change(team: String, what: String, member: Optio
     propose(state.inner(), &team, change, note.filter(|_| what == "remove")).await.map(|(_, placed)| placed)
 }
 
+/// This person has looked at who can be a member: the reminder goes until it is time again.
+#[tauri::command]
+pub(crate) async fn team_members_looked(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    members_looked(state.inner(), &team).await
+}
+
 /// Asks that the team's agreement be looked at again: one person's ask, placed at once.
 #[tauri::command]
 pub(crate) async fn team_look_ask(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
@@ -6023,6 +6166,11 @@ pub(crate) async fn team_invites_list(state: tauri::State<'_, Arc<AppState>>) ->
 }
 
 #[tauri::command]
+pub(crate) async fn team_invite_clear(proposal: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    clear_invite(state.inner(), &proposal).await
+}
+
+#[tauri::command]
 pub(crate) async fn team_invite_accept(proposal: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
     accept(state.inner(), &proposal).await
 }
@@ -6079,23 +6227,24 @@ pub(crate) fn pause_change(what: &str, resume: bool) -> Value {
     }
 }
 
-/// How much longer one renewal keeps an AI in a team.
-pub(crate) const RENEW_DAYS: u64 = 90;
-
-/// The change that keeps an AI in a team for longer: 90 days on from the
-/// end date it has, or from now when that has passed or it has none.
+/// The change that keeps an AI in a team for longer: as many days as the
+/// team's agreement renews one for, on from the end date it has, or from now when that has passed or it has none.
 /// `until` is the end date the person was shown, so what they sign is
 /// what they read; the library refuses a date that is not later.
-pub(crate) fn renew_change(ai: &str, until: Option<u64>, now: u64) -> Value {
-    json!({ "act": "renew_ai", "ai": ai, "until": until.unwrap_or(now).max(now) + RENEW_DAYS * 24 * 60 * 60 * 1000 })
+pub(crate) fn renew_change(ai: &str, until: Option<u64>, days: u32, now: u64) -> Value {
+    json!({ "act": "renew_ai", "ai": ai, "until": until.unwrap_or(now).max(now) + u64::from(days) * 24 * 60 * 60 * 1000 })
 }
 
-/// Keeps an AI in a team for 90 more days. For a person who answers for
-/// it, or an owner; the library refuses anyone else. True when it went
-/// into the history.
+/// Keeps an AI in a team for the days the team's agreement says, which
+/// are the ones the person was shown. For a person who answers for it, or
+/// an owner; the library refuses anyone else. True when it went into the
+/// history.
 #[tauri::command]
-pub(crate) async fn team_ai_renew(team: String, ai: String, until: Option<u64>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
-    propose(state.inner(), &team, renew_change(&ai, until, crate::agreements::now_ms()), None).await.map(|(_, placed)| placed)
+pub(crate) async fn team_ai_renew(team: String, ai: String, until: Option<u64>, days: u32, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    if open_team(state.inner(), &team).await?.4.state.rules.lengths.ai_days() != days {
+        return Err("The team's agreement now says another number of days. Look again before you renew.".into());
+    }
+    propose(state.inner(), &team, renew_change(&ai, until, days, crate::agreements::now_ms()), None).await.map(|(_, placed)| placed)
 }
 
 /// Pauses or resumes a tool or an AI in a team. One person's signature is
@@ -6466,6 +6615,83 @@ mod tests {
         // Taken back: no notice stands.
         change(&mut asks, teams::Act::NoticeBack { agreement: record.state.rules.hash.clone() }, 3, &[3], 3);
         assert_eq!(asks.read(&team, &none).unwrap().state.notice_of(&did(3)), None);
+    }
+
+    #[test]
+    fn a_version_the_team_could_not_go_on_under_is_refused_before_anyone_signs() {
+        let none = flowsta_certificates::NoRecords;
+        let pieces = group(&[1, 2]);
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let state = pieces.read(&team, &none).unwrap().state;
+        let role = state.members[0].roles[0].clone();
+        assert_eq!(would_hold(&state, &state.rules), Ok(()));
+        let with = |change: &dyn Fn(&mut teams::Rules)| {
+            let mut new = state.rules.clone();
+            change(&mut new);
+            would_hold(&state, &new)
+        };
+        let held = |new: &mut teams::Rules, power: teams::May| new.roles.iter_mut().find(|(name, _)| *name == role).unwrap().1.retain(|have| *have != power);
+        // A role with the power is not enough: somebody has to hold it.
+        for (power, why) in [(teams::May::AddMember, "invite people"), (teams::May::ChangeAgreement, "change its agreement")] {
+            assert!(with(&|new| {
+                held(new, power);
+                new.roles.push(("steward".into(), vec![power]));
+            })
+            .unwrap_err()
+            .contains(why));
+        }
+        // Two could change it, and it says nobody takes over.
+        assert!(with(&|new| new.if_someone_cannot_act = teams::IfSomeoneCannotAct::NobodyYet).unwrap_err().contains("more than one person"));
+        // A rename alone holds; and the one named to take over is found under the new name.
+        assert_eq!(with(&|new| assert!(new.rename_role(&role, "keeper"))), Ok(()));
+        assert_eq!(
+            with(&|new| {
+                assert!(new.rename_role(&role, "keeper"));
+                new.if_someone_cannot_act = teams::IfSomeoneCannotAct::Named { who: did(2), days: 30 };
+            }),
+            Err(NAMED_CAN_CHANGE.into())
+        );
+        // An AI holds a role that now lets its holders invite.
+        let mut with_ai = state.clone();
+        let ai = teams::Member { did: did(9), kind: teams::Kind::Ai, roles: vec!["helper".into()], answers_to: Some(did(1)), ..with_ai.members[0].clone() };
+        with_ai.members.push(ai);
+        let helper = |powers: &[teams::May]| {
+            let mut new = state.rules.clone();
+            new.roles.push(("helper".into(), powers.to_vec()));
+            would_hold(&with_ai, &new)
+        };
+        assert_eq!(helper(&[teams::May::Read]), Ok(()));
+        assert!(helper(&[teams::May::Read, teams::May::AddMember]).unwrap_err().contains("An AI in the team holds that role"));
+    }
+
+    #[test]
+    fn who_can_be_a_member_is_looked_at_again_after_its_months_and_not_before() {
+        let none = flowsta_certificates::NoRecords;
+        let says = |months: Option<u32>| {
+            group_with(&[1, 2], &[], &move |document| {
+                let mut said = json!({ "says": "People who bake" });
+                if let Some(months) = months {
+                    said["again_every_months"] = json!(months);
+                }
+                document["blocks"][2]["custom"]["who_can_be"] = said;
+            })
+        };
+        let pieces = says(Some(6));
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let record = pieces.read(&team, &none).unwrap();
+        // From the day the agreement was made: 2027-01-05.
+        let made = crate::team_rules::day_start("2027-01-05T09:00:00Z").unwrap();
+        assert!(!time_to_look(&pieces, &record, None, made + 6 * MONTH_MS - 1));
+        assert!(time_to_look(&pieces, &record, None, made + 6 * MONTH_MS));
+        // Once this person has looked, six months from then.
+        let looked = made + 7 * MONTH_MS;
+        assert!(!time_to_look(&pieces, &record, Some(looked), looked + 1) && time_to_look(&pieces, &record, Some(looked), looked + 6 * MONTH_MS));
+        // Never, where the team says no months.
+        let pieces = says(None);
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        assert!(!time_to_look(&pieces, &pieces.read(&team, &none).unwrap(), None, made + 600 * MONTH_MS));
+        let kept: Held = serde_json::from_value(json!({ "team": team, "generations": [] })).expect("what was kept before reads");
+        assert_eq!(kept.looked_at, None);
     }
 
     #[test]
@@ -6866,11 +7092,11 @@ mod tests {
     fn a_date_has_come_when_enough_nodes_held_the_change_that_says_so_past_it() {
         let (me, dana) = (did(1), did(2));
         let date = 1_830_000_000_000 / DAY_MS * DAY_MS;
-        assert_eq!(day_words(date), "28 December 2027");
-        assert_eq!((day_words(0), day_words(951_782_400_000), day_words(1_709_164_800_000)), ("1 January 1970".into(), "29 February 2000".into(), "29 February 2024".into()));
+        assert_eq!(day_words(date), "December 28, 2027");
+        assert_eq!((day_words(0), day_words(951_782_400_000), day_words(1_709_164_800_000)), ("January 1, 1970".into(), "February 29, 2000".into(), "February 29, 2024".into()));
         let setup = Setup { kind: "owner".into(), later: vec![LaterSetup { when: "date".into(), date: Some(date), people: None, what: None, decide: None, ..Default::default() }], ..Setup::equals() };
         let draft = new_team_draft("Acme", &me, std::slice::from_ref(&dana), &setup).unwrap();
-        assert!(draft.to_string().contains("From 28 December 2027 (the start of that day, UTC), everyone in the team runs it together."));
+        assert!(draft.to_string().contains("From December 28, 2027 (the start of that day, UTC), everyone in the team runs it together."));
         let refused = |date| new_team_draft("Acme", &me, std::slice::from_ref(&dana), &Setup { later: vec![LaterSetup { when: "date".into(), date, people: None, what: None, decide: None, ..Default::default() }], ..setup.clone() }).unwrap_err();
         assert!(refused(None).contains("Pick the day") && refused(Some(date + 5)).contains("Pick the day"));
         let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
@@ -7215,9 +7441,9 @@ mod tests {
         assert_eq!(record.applied.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
         // A renewal runs on from the end date shown, or from now once that has passed.
         const DAY: u64 = 24 * 60 * 60 * 1000;
-        assert_eq!(renew_change(&did(9), Some(T0 + DAY), T0), json!({ "act": "renew_ai", "ai": did(9), "until": T0 + 91 * DAY }));
-        assert_eq!(renew_change(&did(9), Some(T0 - DAY), T0)["until"], json!(T0 + 90 * DAY));
-        assert_eq!(renew_change(&did(9), None, T0)["until"], json!(T0 + 90 * DAY));
+        assert_eq!(renew_change(&did(9), Some(T0 + DAY), 90, T0), json!({ "act": "renew_ai", "ai": did(9), "until": T0 + 91 * DAY }));
+        assert_eq!(renew_change(&did(9), Some(T0 - DAY), 90, T0)["until"], json!(T0 + 90 * DAY));
+        assert_eq!(renew_change(&did(9), None, 30, T0)["until"], json!(T0 + 30 * DAY));
         // The record of changes: what was done, by whom, to what.
         let history = history_out(&record, None);
         assert_eq!(history.len(), 1);

@@ -47,6 +47,7 @@ import {
 import {
   canAskToPause,
   changeWord,
+  NOT_A_MEMBER_ANY_MORE,
   inviteLater,
   laterLine,
   replacingLines,
@@ -57,6 +58,7 @@ import {
   pastSentence,
   roleChoices,
   listed,
+  roleSays,
   signedLine,
   rolesLine,
   memberUntilLine,
@@ -65,6 +67,7 @@ import {
   noticeLine,
   lastDay,
   nameOf,
+  OPEN_TEAM,
   pauseLine,
   teamLine,
   toolName,
@@ -91,6 +94,7 @@ import {
   type Team,
   type TeamInvite,
 } from "~/lib/teams";
+import { shortDay } from "~/lib/dates";
 
 /**
  * The teams this identity is in, and one team at a time: who is in it,
@@ -233,6 +237,12 @@ export default component$(() => {
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async ({ cleanup }) => {
     await load();
+    // Another page (Connections) asked for one team.
+    const wanted = sessionStorage.getItem(OPEN_TEAM);
+    if (wanted) {
+      sessionStorage.removeItem(OPEN_TEAM);
+      if (teams.value.some((one) => one.team === wanted)) open.value = wanted;
+    }
     await followLink();
     cleanup(await listen("team-link-received", followLink));
     // The menu's Teams, pressed while in here: back to the list.
@@ -304,15 +314,16 @@ export default component$(() => {
     }),
   );
   const renew = $(
-    (team: string, ai: string, name: string, until: number | null) =>
+    (team: string, ai: string, name: string, until: number | null, days: number) =>
       act(`renew:${ai}`, async () => {
         const placed = await invoke<boolean>("team_ai_renew", {
           team,
           ai,
           until,
+          days,
         });
         return placed
-          ? { title: `${name} stays in the team for 90 more days`, line: "" }
+          ? { title: `${name} stays in the team for ${days} more ${days === 1 ? "day" : "days"}`, line: "" }
           : {
               title: "Signed",
               line: "It takes effect once the team's history has it.",
@@ -457,8 +468,8 @@ export default component$(() => {
           return placed
             ? {
                 title: given
-                  ? `${who} now ${who === "You" ? "hold" : "holds"} the role ${role}`
-                  : `${who} no longer ${who === "You" ? "hold" : "holds"} the role ${role}`,
+                  ? `${who} now ${who === "You" ? "hold" : "holds"} the role ${roleSays(role ?? "")}`
+                  : `${who} no longer ${who === "You" ? "hold" : "holds"} the role ${roleSays(role ?? "")}`,
                 line: "",
               }
             : {
@@ -496,7 +507,7 @@ export default component$(() => {
               until_gone: member ?? undefined,
               // A reason is asked for only where the team is shown a removal first.
               line:
-                what === "remove" && note
+                what === "remove" && teams.value.find((one) => one.team === team)?.removal_notice_days != null
                   ? `The team is shown this first, with your reason. ${who} is removed when its days are up, or at once if everyone signs it.`
                   : `${who} is removed once the others who must sign have signed.`,
             };
@@ -673,6 +684,7 @@ export default component$(() => {
         <InviteToTeam
           team={teamId}
           title={team.title}
+          whoCanBe={team.who_can_be ?? null}
           roles={team.can_invite_as}
           known={known.value}
           inTeam={team.people.map((p) => p.did)}
@@ -1033,7 +1045,7 @@ export default component$(() => {
                                   {did !== me && team.i_may.includes("remove_member") && (
                                     <>
                                       <MenuRule />
-                                      <MenuItem danger disabled={busy.value !== null} data-testid="team-remove-open" onClick$={() => (confirming.value = `remove:${did}`)}>
+                                      <MenuItem danger disabled={busy.value !== null} data-testid="team-remove-open" onClick$={() => ((reason.value = ""), (confirming.value = `remove:${did}`))}>
                                         Remove from the team
                                       </MenuItem>
                                     </>
@@ -1126,7 +1138,7 @@ export default component$(() => {
                                 return (
                                   <div key={role} class="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-inset px-4 py-3">
                                     <span class="flex min-w-0 flex-col">
-                                      <b class="font-semibold text-fg [overflow-wrap:anywhere]">{role}</b>
+                                      <b class="font-semibold text-fg [overflow-wrap:anywhere]">{roleSays(role)}</b>
                                       <span class="text-[14px] text-fg-2">{has ? "Has this role" : "Does not have it"}</span>
                                     </span>
                                     <Button
@@ -1135,7 +1147,7 @@ export default component$(() => {
                                       data-testid={has ? "team-role-take" : "team-role-give"}
                                       onClick$={() => change(teamId, has ? "take_role" : "give_role", did, who, role)}
                                     >
-                                      {has ? `Take ${role} away` : `Give the role ${role}`}
+                                      {has ? `Take ${roleSays(role)} away` : `Give the role ${roleSays(role)}`}
                                     </Button>
                                   </div>
                                 );
@@ -1164,11 +1176,23 @@ export default component$(() => {
                                   <Field label="Why" value={reason.value} data-testid="team-remove-reason" onInput$={(value) => { reason.value = value; }} />
                                 </>
                               )}
+                              {team.who_can_be && (
+                                <>
+                                  {team.removal_notice_days == null && (
+                                    <Field label="Why (you can leave this empty)" value={reason.value} data-testid="team-remove-reason" onInput$={(value) => { reason.value = value; }} />
+                                  )}
+                                  <div>
+                                    <Button kind="quiet" data-testid="team-remove-not-a-member" onClick$={() => { reason.value = NOT_A_MEMBER_ANY_MORE; }}>
+                                      They no longer meet who can be a member
+                                    </Button>
+                                  </div>
+                                </>
+                              )}
                             </div>
                             <Button q:slot="actions" disabled={busy.value !== null} onClick$={() => (confirming.value = null)}>
                               Cancel
                             </Button>
-                            <Button q:slot="actions" kind="danger-filled" data-testid="team-remove" disabled={busy.value !== null || (team.removal_notice_days != null && !reason.value.trim())} onClick$={() => change(teamId, "remove", did, who, null, team.removal_notice_days != null ? reason.value.trim() : null)}>
+                            <Button q:slot="actions" kind="danger-filled" data-testid="team-remove" disabled={busy.value !== null || (team.removal_notice_days != null && !reason.value.trim())} onClick$={() => change(teamId, "remove", did, who, null, team.removal_notice_days != null || team.who_can_be ? reason.value.trim() || null : null)}>
                               Remove
                             </Button>
                           </Dialog>
@@ -1179,21 +1203,23 @@ export default component$(() => {
                   );
                 })}
               {(team.works?.ais ?? []).map((ai) => {
-                const [aiId, aiName, aiUntil] = [
+                const [aiId, aiName, aiUntil, aiDays] = [
                   ai.did,
                   name(ai.did),
                   ai.until,
+                  team.ai_days,
                 ];
                 return (
                   <div key={ai.did} class="v-row relative flex flex-col">
                     <AiRow
                       ai={ai}
+                      days={aiDays}
                       name={aiName}
                       answers={
                         ai.answers_to
                           ? name(ai.answers_to)
                           : ai.answers_to_role
-                            ? `whoever holds the role ${ai.answers_to_role}`
+                            ? `whoever holds the role ${roleSays(ai.answers_to_role)}`
                             : ""
                       }
                       line={pauseLine(ai, me, known.value)}
@@ -1202,7 +1228,7 @@ export default component$(() => {
                       onPause$={(resume) => pause(teamId, aiId, aiName, resume)}
                       canAsk={canAskToPause(ai, me)}
                       onAsk$={(why) => ask(teamId, aiId, aiName, why)}
-                      onRenew$={() => renew(teamId, aiId, aiName, aiUntil)}
+                      onRenew$={() => renew(teamId, aiId, aiName, aiUntil, aiDays)}
                       canRemove={
                         team.i_may.includes("remove_member") &&
                         confirming.value !== `remove:${aiId}`
@@ -1376,8 +1402,9 @@ export default component$(() => {
               <>
                 <SectionLabel class="mx-3.5">How this team works</SectionLabel>
                 <TeamRules
-                  key={`${teamId}-${team.number}`}
+                  key={teamId}
                   team={teamId}
+                  number={team.number}
                   people={team.people
                     .filter((p) => !p.ai && !p.keeper && !p.by_link && p.did !== me)
                     .map((p) => ({
@@ -1427,7 +1454,9 @@ export default component$(() => {
             }
             onChanged$={async (what, placed) => {
               said.value =
-                what === "asked"
+                what === "members"
+                  ? null
+                  : what === "asked"
                   ? {
                       tone: "ok",
                       title: "You asked for another look",
@@ -1554,11 +1583,7 @@ export default component$(() => {
               {team.history.map((past) => (
                 <div key={past.number} class="v-row relative flex items-start gap-[15px] px-3.5 py-[13px] max-[560px]:flex-col max-[560px]:gap-1" data-testid="team-history-row">
                   <time class="w-24 shrink-0 pt-px text-[14.5px] text-fg-2">
-                    {new Date(past.at).toLocaleDateString("en-GB", {
-                      day: "numeric",
-                      month: "short",
-                      year: "numeric",
-                    })}
+                    {shortDay(past.at)}
                   </time>
                   <div class="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{pastSentence(past, me, known.value)[0]}</span>
@@ -1597,7 +1622,7 @@ export default component$(() => {
                   <div class="flex flex-col gap-1.5">
                     <span class="text-base font-semibold text-fg">
                       {changeWord(change.act)}
-                      {change.about ? `: ${name(change.about)}${change.role ? `, ${change.role}` : ""}` : ""}
+                      {change.about ? `: ${name(change.about)}${change.role ? `, ${roleSays(change.role)}` : ""}` : ""}
                     </span>
                     {change.stage && <span class="text-[15px] text-fg">{change.stage}</span>}
                     {change.changed && (
@@ -1651,7 +1676,7 @@ export default component$(() => {
                       {change.about && (
                         <span class="text-sm text-fg">
                           {name(change.about)}
-                          {change.role ? ` · ${change.role}` : ""}
+                          {change.role ? ` · ${roleSays(change.role)}` : ""}
                         </span>
                       )}
                       {change.stage && (
@@ -1845,6 +1870,11 @@ export default component$(() => {
         )}
         onInvite$={(proposal) => ((answering.value = proposal), (said.value = null))}
         onNew$={() => ((making.value = true), (said.value = null))}
+        takenBack={invites.value.filter((invite) => invite.taken_back)}
+        onTakenBackOk$={async (proposal) => {
+          await invoke("team_invite_clear", { proposal }).catch(() => {});
+          await load();
+        }}
         asked={asked.value}
         onAskedOk$={async (team) => {
           await invoke("team_join_asked_dismiss", { team }).catch(() => {});
@@ -1857,6 +1887,8 @@ export default component$(() => {
 
 const AiRow = component$<{
   ai: Ai;
+  /** How many days one renewal keeps it in the team. */
+  days: number;
   name: string;
   answers: string;
   line: string;
@@ -1871,6 +1903,7 @@ const AiRow = component$<{
 }>(
   ({
     ai,
+    days,
     name,
     answers,
     line,
@@ -1892,7 +1925,7 @@ const AiRow = component$<{
         </span>
         <RowTitle>{name}</RowTitle>
         <RowNote>
-          An AI{answers ? `, answering to ${answers}` : ""} · {listed(ai.roles)}
+          An AI{answers ? `, answering to ${answers}` : ""} · {listed(ai.roles.map(roleSays))}
           {line ? ` · ${line}` : ""}
           {until && (
             <>
@@ -1912,7 +1945,7 @@ const AiRow = component$<{
               )}
               {ai.i_can_renew && ai.until !== null && (
                 <MenuItem disabled={busy !== null} data-testid="team-ai-renew" onClick$={() => onRenew$()}>
-                  Renew for 90 days
+                  {`Renew for ${days} ${days === 1 ? "day" : "days"}`}
                 </MenuItem>
               )}
               {canRemove && (

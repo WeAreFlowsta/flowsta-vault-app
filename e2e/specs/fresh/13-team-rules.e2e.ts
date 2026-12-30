@@ -2,7 +2,7 @@
 // screen with its templates, then the team's page, where how the team
 // works is read as sentences and one of them is changed and signed.
 // Nobody else is in the team, so nothing is sent to anybody.
-import { byId, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -15,8 +15,7 @@ async function ensureIdentity() {
     await createIdentityInWizard("UI Teams", `ui-teams-${Date.now()}@example.com`);
     await click("wizard-finish");
   } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    const row = await $('[data-testid="identity-row"]');
-    if (await row.isExisting()) await row.click();
+    await chooseIdentity();
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
   }
@@ -154,13 +153,13 @@ describe("a team's rules, read and changed by sentence", () => {
     await note("team renamed");
   });
 
-  it("a role is held until a day: picked from a calendar, said in the role's own sentence, and marked on Team once the day has passed", async () => {
+  it("a role is held until a day: picked from a calendar that takes no passed day, and said in the role's own sentence", async () => {
     if (!(await (await $('[data-testid^="team-rule-change-role."]')).isDisplayed())) await click("team-rules-more");
     const change = await $('[data-testid^="team-rule-change-role."]');
     const id = String(await change.getAttribute("data-testid")).replace("team-rule-change-", "");
     expect(await says(id)).not.toContain("held until");
     await change.click();
-    const inWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+    const inWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
     // Opens the calendar, moves it by whole months, picks the first day shown; says which day that was.
     const pickDay = async (months: number) => {
       await click("team-rule-until");
@@ -183,17 +182,23 @@ describe("a team's rules, read and changed by sentence", () => {
     // No end date again: nothing is left to sign.
     await click("team-rule-no-end");
     await browser.waitUntil(async () => !(await (await byId("team-rule-sign")).isEnabled()), { timeout: 30_000, timeoutMsg: "with no end date again there was still something to sign" });
-    // A day that has passed, signed: the sentence says it, and Team marks the role beside its holder.
-    const past = await pickDay(-2);
-    await browser.waitUntil(async () => (await (await byId("team-rule-preview")).isExisting()) && (await (await byId("team-rule-preview")).getText()).includes(inWords(past)), { timeout: 60_000, timeoutMsg: "the passed day was not shown before signing" });
+    // A day that has passed cannot be picked: its month opens, and none of its days takes a press.
+    await click("team-rule-until");
+    const calendar = await byId("team-rule-until-calendar");
+    await calendar.waitForDisplayed({ timeout: 10_000, timeoutMsg: "the calendar did not open again" });
+    for (let moved = 0; moved < 2; moved++) await click("team-rule-until-before");
+    const passed = await calendar.$$('[data-testid="team-rule-until-day"]');
+    expect(await passed.length).toBeGreaterThan(27);
+    for (const day of passed) expect(await day.isEnabled()).toBe(false);
+    await click("team-rule-until");
+    await calendar.waitForDisplayed({ reverse: true, timeout: 10_000, timeoutMsg: "the calendar stayed open after its field was pressed again" });
+    // A day to come, signed: the role's sentence on the page says it.
+    const signed = await pickDay(2);
+    await browser.waitUntil(async () => (await (await byId("team-rule-preview")).isExisting()) && (await (await byId("team-rule-preview")).getText()).includes(inWords(signed)), { timeout: 60_000, timeoutMsg: "the day was not shown before signing the second time" });
     await click("team-rule-sign");
-    await browser.waitUntil(async () => (await says(id)).includes(`It is held until the end of ${inWords(past)}, UTC.`), { timeout: 300_000, timeoutMsg: "the role's sentence does not say the day" });
-    await part("People");
-    await (await byId("team-members")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "Team shows no people" });
-    await browser.waitUntil(async () => (await (await byId("team-members")).getText()).includes("(time ended)"), { timeout: 60_000, timeoutMsg: "a role whose day has passed is not marked beside its holder" });
-    await shot("team-role-time-ended");
-    await note("role time ended");
-    await part("How it works");
+    await browser.waitUntil(async () => (await says(id)).includes(`It is held until the end of ${inWords(signed)}, UTC.`), { timeout: 300_000, timeoutMsg: "the role's sentence does not say the day" });
+    await shot("team-role-until");
+    await note("role held until a day, signed");
   });
 
   it("the page's other parts: what changed is in History, apps have their own part, and the people are on Team", async () => {

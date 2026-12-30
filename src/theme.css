@@ -473,6 +473,107 @@
     opacity: 0.45;
   }
 }
+/* Your Data: where it is kept, the devices drawn on the right. */
+.v-kept {
+  min-height: 236px;
+}
+.v-kept h2 {
+  margin: 0;
+  font-family: "M PLUS Rounded 1c", "Figtree Variable", ui-sans-serif, system-ui, sans-serif;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+.v-kept p {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.45;
+}
+.v-kept-words {
+  position: relative;
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  max-width: min(600px, 62%);
+}
+.v-kept-last {
+  font-size: 15px;
+  color: #d5e4ff;
+}
+.v-kept button {
+  min-height: 50px;
+  padding: 0 24px;
+  border-radius: 99px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #fff;
+  background: #04142b99;
+  box-shadow: inset 0 0 0 1px #ffffff52;
+}
+.v-kept button:hover {
+  filter: brightness(1.12);
+}
+.v-kept button.v-kept-main {
+  color: #0a0d12;
+  background: linear-gradient(180deg, #fff, #dfe5ec);
+  box-shadow: none;
+}
+.v-kept button.v-kept-skip {
+  justify-self: start;
+  padding: 0 4px;
+  background: none;
+  box-shadow: none;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.v-kept-bar {
+  overflow: hidden;
+  max-width: 420px;
+  height: 10px;
+  border-radius: 99px;
+  background: #04142b99;
+}
+.v-kept-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: #fff;
+}
+.v-band-devices {
+  position: absolute;
+  right: 34px;
+  top: 50%;
+  width: 300px;
+  height: 190px;
+  margin-top: -95px;
+}
+@media (max-width: 900px) {
+  .v-kept-words {
+    max-width: 100%;
+  }
+  .v-band-devices {
+    right: -60px;
+    opacity: 0.28;
+  }
+}
+@media (max-width: 760px) {
+  .v-band-devices {
+    display: none;
+  }
+}
+@media (max-width: 600px) {
+  .v-kept {
+    padding: 26px 22px;
+  }
+  .v-kept h2 {
+    font-size: 26px;
+  }
+  .v-kept-buttons button {
+    flex: 1 1 auto;
+  }
+}
 /* A large card that starts something: its own color, a drawing on the right. */
 .v-rich {
   position: relative;
@@ -681,6 +782,11 @@ button.v-tier:not(:disabled) {
   right: 14px;
   height: 1px;
   background: var(--v-line);
+}
+/* A row that opens in place has its own ground: no line on either side of it. */
+.v-rows > .v-row[data-open]::before,
+.v-rows > .v-row[data-open] + .v-row::before {
+  display: none;
 }
 /* A window under 800 wide: the menu is the More sheet above the bottom bar.
    In dark the menu has no ground of its own, so the sheet lays one under it. */
@@ -1056,4 +1162,545 @@ button.v-tier:not(:disabled) {
   .v-read {
     grid-template-columns: minmax(0, 1fr) 344px;
   }
+}
+
+/* The door: unlocking and setting up. The whole window is Home's band, with
+   everything in the middle and the identity's picture above it. The colors
+   are the band's own, the same in both themes, so what is put inside (cards,
+   fields, alerts) wears these in place of the theme's. */
+.v-door {
+  --v-door-picture: 176px;
+  --v-fg: #fff;
+  --v-fg-2: #d5e4ff;
+  --v-label: #fff;
+  --v-link: #fff;
+  --v-link-hover: #d5e4ff;
+  --v-inset: #04142bcc;
+  --v-inset-line: #ffffff40;
+  --v-surface: #04142bcc;
+  --v-surface-line: #ffffff40;
+  --v-field: #04142be6;
+  --v-control-line: #ffffff99;
+  --v-hover: #ffffff1f;
+  --v-bad: #ffd0c2;
+  --v-ok: #5eead4;
+  --v-focus: #fff;
+  --v-brand: #fff;
+  --v-on-brand: #07090d;
+  --v-btn: linear-gradient(180deg, #fff, #dfe5ec);
+  --v-on-btn: #0a0d12;
+  --v-btn-shadow: none;
+  --v-info: #7dd3fc;
+  --v-info-soft: #04142be6;
+  --v-info-line: #7dd3fc99;
+  --v-warn: #fbbf24;
+  --v-warn-soft: #04142be6;
+  --v-warn-line: #fbbf24a0;
+  --v-bad-soft: #04142be6;
+  --v-bad-line: #ffb4a8a0;
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  min-height: 100vh;
+  align-content: center;
+  justify-items: center;
+  padding: 92px 20px 24px;
+  color: #fff;
+  background:
+    radial-gradient(60% 130% at 80% 50%, #2f7bff 0, #1c4fd6 28%, #1c4fd600 72%),
+    radial-gradient(50% 120% at 100% 0, #7a5cff, #7a5cff00 70%),
+    radial-gradient(60% 120% at 0 100%, #0aa6c666, #0aa6c600 65%),
+    #081b3a;
+}
+.v-door-logo {
+  position: absolute;
+  top: 26px;
+  left: 30px;
+}
+.v-door-in {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 14px;
+  width: 100%;
+  max-width: 420px;
+  text-align: center;
+}
+.v-door-in > :not(.v-door-picture) {
+  position: relative;
+}
+.v-door-picture {
+  position: relative;
+  width: var(--v-door-picture);
+  height: var(--v-door-picture);
+  margin-bottom: 8px;
+}
+/* Three times the middle: the rings stand around it, behind the words. */
+.v-door-picture .v-band-picture {
+  right: auto;
+  top: 50%;
+  left: 50%;
+  width: calc(var(--v-door-picture) * 3);
+  height: calc(var(--v-door-picture) * 3);
+  margin: 0;
+  opacity: 1;
+  transform: translate(-50%, -50%);
+}
+.v-door h1 {
+  margin: 0;
+  color: #fff;
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.12;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+/* An address in place of a name. */
+.v-door h1[data-long] {
+  font-size: 24px !important;
+}
+.v-door :focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+.v-door-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 60px;
+  padding: 0 7px 0 22px;
+  border-radius: 99px;
+  background: #04142be6;
+  box-shadow: inset 0 0 0 1.5px #ffffff8c;
+}
+.v-door-field:focus-within {
+  box-shadow: inset 0 0 0 2px #fff;
+}
+.v-door-field[data-wrong] {
+  box-shadow: inset 0 0 0 2px #ffb4a8;
+}
+.v-door-field input {
+  flex: 1;
+  width: 0;
+  min-height: 48px;
+  border: 0;
+  outline: 0 !important;
+  background: none;
+  color: #fff;
+  font: inherit;
+  font-size: 18px;
+}
+.v-door-field input::placeholder {
+  color: #a9bddb;
+  opacity: 1;
+}
+.v-door-eye {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+.v-door-eye:hover {
+  background: #ffffff1a;
+}
+.v-door-go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  flex: none;
+  min-height: 46px;
+  padding: 0 22px;
+  border-radius: 99px;
+  background: linear-gradient(180deg, #fff, #dfe5ec);
+  color: #0a0d12;
+  font-size: 16px;
+  font-weight: 600;
+}
+.v-door-go:hover {
+  filter: brightness(1.05);
+}
+.v-door-go:disabled {
+  opacity: 0.55;
+}
+.v-door-link {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 99px;
+  color: #fff;
+  font-weight: 600;
+}
+.v-door-link:hover {
+  background: #ffffff1f;
+}
+/* Something to know before the password: what waits, or that this device was removed. */
+.v-door-tell {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  padding: 12px 18px;
+  border-radius: 22px;
+  background: #04142bd9;
+  box-shadow: inset 0 0 0 1px #ffffff40;
+  color: #d5e4ff;
+  font-size: 15px;
+  text-align: left;
+}
+.v-door-tell > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.v-door-tell b {
+  display: block;
+  color: #fff;
+  font-weight: 600;
+}
+.v-door-others {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: max-content;
+  max-width: min(620px, calc(100vw - 40px));
+}
+.v-door-others button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 18px 0 7px;
+  border-radius: 99px;
+  background: #04142b99;
+  box-shadow: inset 0 0 0 1px #ffffff40;
+  font-weight: 500;
+}
+.v-door-others button:hover {
+  background: #04142bd9;
+}
+.v-door-others button > span:last-child {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.v-door-state {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font-size: 15px;
+  color: #d5e4ff;
+}
+.v-door-state[data-on]::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #5ff0b0;
+  box-shadow: 0 0 12px #5ff0b0;
+}
+/* Setting up. The picture has no colors until the identity is there. */
+.v-door[data-plain]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(560px 75% at 50% 50%, #061a36a6, #061a3600);
+}
+.v-door[data-plain] .v-band-picture {
+  filter: grayscale(1) brightness(1.5);
+  opacity: 0.42;
+}
+.v-door:has(.v-door-form) .v-door-in {
+  max-width: 500px;
+}
+.v-door[data-wide] .v-door-in {
+  max-width: 760px;
+}
+.v-door-form,
+.v-door-form > form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  width: 100%;
+}
+.v-door-form p {
+  margin: 0;
+  color: #d5e4ff;
+}
+.v-door-form p[role="alert"] {
+  color: var(--v-bad);
+}
+.v-door-form h1:focus {
+  outline: 0;
+}
+.v-door-bars {
+  display: flex;
+  gap: 6px;
+  width: 132px;
+  margin: 0 auto;
+}
+label .v-door-bars,
+[data-testid="password-strength"] .v-door-bars {
+  flex: none;
+  margin: 0;
+}
+.v-door-bars i {
+  flex: 1;
+  height: 6px;
+  border-radius: 9px;
+  background: #ffffff4d;
+}
+.v-door-bars i[data-on] {
+  background: #fff;
+}
+.v-door-bars i[data-on][data-good] {
+  background: #5eead4;
+}
+.v-door-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+.v-door-foot > button {
+  min-width: 150px;
+}
+.v-door-ways {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  max-width: 340px;
+  margin: 6px auto 0;
+}
+.v-door-ways > button {
+  min-height: 58px;
+  font-size: 17px;
+}
+.v-door-way {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  width: 100%;
+  padding: 18px 22px;
+  border-radius: 26px;
+  background: #04142bcc;
+  box-shadow: inset 0 0 0 1px #ffffff40;
+  text-align: left;
+}
+.v-door-way:hover {
+  box-shadow: inset 0 0 0 1.5px #d5e4ff;
+}
+.v-door-way:disabled {
+  opacity: 0.55;
+}
+.v-door-way b {
+  display: block;
+  font-size: 18px;
+  font-weight: 600;
+}
+.v-door-with {
+  display: grid;
+  gap: 10px;
+  justify-self: center;
+  text-align: left;
+}
+.v-door-with b {
+  font-weight: 600;
+}
+.v-door-with ul {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: #d5e4ff;
+}
+.v-door-with li {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.v-door-words {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.v-door-words li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  padding: 0 18px;
+  border-radius: 18px;
+  background: #04142bcc;
+  font-size: 17px;
+  font-weight: 600;
+}
+.v-door-words small {
+  min-width: 16px;
+  color: #d5e4ff;
+  font-size: 13px;
+  font-weight: 500;
+}
+.v-door-code {
+  padding: 26px 16px;
+  border-radius: 26px;
+  background: #04142bcc;
+  font-family: var(--font-display);
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  text-align: center;
+  user-select: all;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .v-door[data-working] .v-door-picture {
+    animation: v-breathe 1.2s ease-in-out infinite alternate;
+  }
+  .v-door:has([data-step="ready"]) .v-band-picture {
+    animation: v-come 1.6s ease-out;
+  }
+}
+/* The colors arrive with the identity. */
+@keyframes v-come {
+  from {
+    filter: grayscale(1) brightness(1.5);
+    opacity: 0.42;
+    transform: translate(-50%, -50%) scale(0.6);
+  }
+}
+@keyframes v-breathe {
+  from {
+    opacity: 0.6;
+  }
+}
+@media (min-width: 800px) {
+  .v-door {
+    padding-top: 24px;
+  }
+}
+@media (max-width: 600px) {
+  .v-door {
+    --v-door-picture: 150px;
+    padding: 92px 16px 28px;
+  }
+  .v-door-logo {
+    top: 18px;
+    left: 18px;
+  }
+  .v-door h1 {
+    font-size: 32px;
+  }
+}
+@media (max-height: 760px) {
+  .v-door {
+    --v-door-picture: 140px;
+  }
+}
+.v-door[data-small] {
+  --v-door-picture: 84px;
+}
+@media (max-width: 600px), (max-height: 760px) {
+  .v-door[data-small] {
+    --v-door-picture: 64px;
+  }
+}
+@media (max-width: 600px) {
+  .v-door-words {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+  .v-door-words li {
+    min-height: 48px;
+  }
+  .v-door-code {
+    font-size: 25px;
+  }
+  .v-door-foot > button {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .v-door-way {
+    gap: 14px;
+    padding: 16px;
+  }
+}
+
+/* The windows that ask (components/requests/Ask.tsx). */
+.v-ask-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 9px 20px;
+  margin: 0;
+  padding: 15px 18px;
+  border-radius: 20px;
+  background: var(--v-inset);
+  color: var(--v-fg);
+}
+.v-ask-facts dt {
+  max-width: 130px;
+  color: var(--v-fg-2);
+}
+.v-ask-facts dd {
+  margin: 0;
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.v-ask-facts code,
+.v-ask-more code {
+  font: 500 14.5px/1.4 ui-monospace, Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .v-ask-facts {
+    gap: 9px 14px;
+    padding: 14px 16px;
+  }
+  .v-ask-facts dt {
+    max-width: 84px;
+  }
+}
+.v-ask-end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+  margin-top: 4px;
+}
+.v-ask-end > button {
+  flex: 1 1 auto;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+.v-ask-more summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--v-link);
+  cursor: pointer;
+  list-style: none;
+}
+.v-ask-more summary::-webkit-details-marker {
+  display: none;
+}
+.v-ask-more p {
+  margin: 4px 0 0;
+  color: var(--v-fg-2);
+  font-size: 14.5px;
 }

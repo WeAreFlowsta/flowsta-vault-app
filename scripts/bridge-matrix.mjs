@@ -32,7 +32,7 @@
  *   node scripts/bridge-matrix.mjs --phase=agreement # 2.0: two throwaway staging identities send, sign, decline,
  *       withdraw, block, link, save and prove agreements through the real mailbox, and reach the end of
  *       the month's signatures (MATRIX_PHASE=agreement scripts/matrix-devices.sh). It calls the staging
- *       test door eight times, and the door takes 10 calls in 15 minutes: leave 15 minutes between runs.
+ *       test door nine times, and the door takes 10 calls in 15 minutes: leave 15 minutes between runs.
  *   node scripts/bridge-matrix.mjs --phase=solo      # 2.0: a team started with a name alone, then an invite,
  *       between two fresh instances (MATRIX_PHASE=solo scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=blocks    # 2.0: agreements as the builder writes them, between two
@@ -92,6 +92,9 @@ import fs from "node:fs";
 
 const ORIGIN = process.env.VAULT_MATRIX_ORIGIN || "https://ourtest.flowsta.com";
 const EVIL_ORIGIN = "https://example.com";
+// A time the nodes give: each writes what it holds once in ten minutes, two
+// have to say it, and then each Vault reads it in its own round.
+const NODES_TIME_SECS = 1500;
 const API =
   process.env.VAULT_MATRIX_API || "https://auth-api-staging.flowsta.com";
 const PHASE = (
@@ -508,6 +511,27 @@ async function happyRow(profileName) {
   const recAfterRevoke = await findRecord(hashA);
   const revokedA = recAfterRevoke.hits.find((s) => s.action_hash === aHash);
   record("revocation visible in Vault-first read", revokedA?.revoked === true);
+  // What anyone who checks the file is told, read by Flowsta's server from
+  // the public network: withdrawn, with when and why.
+  let told = null;
+  for (let i = 0; i < 30 && !told?.revoked; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 10_000));
+    const answer = await fetch(
+      `${API}/api/v1/sign-it/verify?hash=${hashA}`,
+    ).catch(() => null);
+    if (!answer?.ok) continue;
+    const withdrawn = ((await answer.json()).signatures || []).filter(
+      (one) => one.revoked,
+    );
+    if (withdrawn.length === 1) told = withdrawn[0];
+  }
+  record(
+    "the public check says the signature was withdrawn, when and why",
+    told?.revoked === true &&
+      Math.abs(Date.now() - Number(told.revoked_at)) < 30 * 60_000 &&
+      told.revocation_reason === "matrix: superseded original",
+    JSON.stringify(told || null).slice(0, 300),
+  );
 
   const profile = await runJob("/profile-update", {
     display_name: profileName,
@@ -7612,8 +7636,8 @@ async function runMembersLeg() {
     const e = (await teamOn(port))?.team_ends;
     return e?.too_few_until ? e : null;
   };
-  const endA = await until(async () => endsOn(a), 900);
-  const endB = await until(async () => endsOn(b), 900);
+  const endA = await until(async () => endsOn(a), NODES_TIME_SECS);
+  const endB = await until(async () => endsOn(b), NODES_TIME_SECS);
   const fiveDays = 5 * 86400000;
   record(
     "both Vaults say the team has too few people, and the same day it ends, 5 days on",
@@ -7634,6 +7658,66 @@ async function runMembersLeg() {
   const tieA = await until(async () => tieOn(a), 600);
   const tieB = await until(async () => tieOn(b), 600);
   record("both Vaults name A as the one who settles a tie, after 3 days", tieA.ok && tieB.ok && tieA.got.days === 3 && tieB.got.days === 3, `${tieA.secs} s ${tieB.secs} s ${short(tieA.got)}`);
+  // Places in a role: one treasurer, and no second.
+  const roles = [
+    { rule: "roles.add", value: { name: "Treasurer", may: ["read", "contribute"] } },
+    { rule: "roles.add", value: { name: "Secretary", may: ["read", "contribute"] } },
+    { rule: "holders.treasurer", value: { at_least: null, at_most: 1 } },
+    { rule: "needed.give_role", value: "more_than_half" },
+  ];
+  if ((await ruled("a treasurer (one at most), a secretary, and more than half of the owners for giving a role", roles)) === false) return;
+  const hold = async (port, did, role) => until(async () => ((await personOn(port, did))?.roles || []).includes(role) || null, 900);
+  // Gives a role; where the person it is for signs too, they do.
+  const give = async (member, role) => {
+    const gives = await ag(a, { do: "team-change", team, change: { act: "give_role", member, role } });
+    if (gives.ok && gives.data?.placed === false && member === B.did) {
+      const seen = await until(async () => (await teamOn(b))?.changes?.find((c) => c.proposal === gives.data.proposal), 600);
+      const signs = seen.ok ? await ag(b, { do: "team-sign", team, proposal: gives.data.proposal }) : { ok: false, why: "never seen" };
+      return { ...signs, why: `${gives.why} ${signs.why}` };
+    }
+    return gives;
+  };
+  const treasurer = await give(B.did, "treasurer");
+  const treasurerA = await hold(a, B.did, "treasurer");
+  const treasurerB = await hold(b, B.did, "treasurer");
+  record("A makes B the treasurer, on both Vaults", treasurer.ok && treasurerA.ok && treasurerB.ok, `${treasurer.why} ${treasurerA.secs} s ${treasurerB.secs} s`);
+  if (!treasurerA.ok) return;
+  const second = await ag(a, { do: "team-change", team, change: { act: "give_role", member: A.did, role: "treasurer" } });
+  record(
+    "a second treasurer is refused: the role has room for 1, and nothing is left waiting",
+    !second.ok && /has room for 1/.test(second.why || "") && !((await teamOn(a))?.changes || []).some((c) => c.act === "give_role") && !((await personOn(a, A.did))?.roles || []).includes("treasurer"),
+    `${second.why} ${short(second.data)}`,
+  );
+  // A decision that stands at a tie: two owners, and one of them signed.
+  const owner = await give(B.did, "owner");
+  const ownerA = await hold(a, B.did, "owner");
+  const ownerB = await hold(b, B.did, "owner");
+  record("A makes B an owner too", owner.ok && ownerA.ok && ownerB.ok, `${owner.why} ${ownerA.secs} s ${ownerB.secs} s`);
+  if (!ownerA.ok || !ownerB.ok) return;
+  const asks = await ag(b, { do: "team-change", team, change: { act: "give_role", member: B.did, role: "secretary" } });
+  record("B asks to be secretary too: one of two owners is not more than half, so it waits", asks.ok && asks.data?.placed === false, `${asks.why} ${short(asks.data)}`);
+  if (!asks.ok) return;
+  const tiedOn = async (port) => {
+    const c = (await teamOn(port))?.changes?.find((c) => c.proposal === asks.data.proposal);
+    return c?.tie?.from ? c : null;
+  };
+  const tiedA = await until(async () => tiedOn(a), NODES_TIME_SECS);
+  const tiedB = await until(async () => tiedOn(b), NODES_TIME_SECS);
+  const threeDays = 3 * 86400000;
+  record(
+    "both Vaults say it stands at a tie, that A can settle it, and the same day from which, 3 days on",
+    tiedA.ok && tiedB.ok && tiedA.got.have === 1 && tiedA.got.needed === 2 && tiedA.got.tie.who === A.did && tiedA.got.tie.days === 3 &&
+      tiedA.got.could_sign?.includes(A.did) && tiedA.got.tie.from === tiedB.got.tie.from && Math.abs(tiedA.got.tie.from - Date.now() - threeDays) < 3600000,
+    `${tiedA.secs} s ${tiedB.secs} s ${short(tiedA.got?.tie)} ${short(tiedB.got?.tie)} ${short((await teamOn(a))?.changes)}`,
+  );
+  if (!tiedA.ok) return;
+  // A is an owner as well as the one who settles ties, so A's signature
+  // makes it two of two at once. (Settling after the days, with one
+  // signature, takes days: the team library's own tests cover it.)
+  const settles = await ag(a, { do: "team-sign", team, proposal: asks.data.proposal });
+  const secretaryA = await hold(a, B.did, "secretary");
+  const secretaryB = await hold(b, B.did, "secretary");
+  record("A signs, which makes it both owners: B is secretary on both Vaults", settles.ok && secretaryA.ok && secretaryB.ok, `${settles.why} ${secretaryA.secs} s ${secretaryB.secs} s`);
 }
 
 async function runPauseLeg() {
@@ -9290,6 +9374,45 @@ async function runAgreementLeg() {
     `${Math.round((Date.now() - t0) / 1000)} s; first look ${short(firstLook)}; last ${JSON.stringify(shown.data?.proof || null).slice(0, 700)}`,
   );
 
+  // The day on A's public profile: not there until A switches it on, there
+  // once the public network gives the seal, gone when A switches it off.
+  const profileDays = async () => {
+    const answer = await fetch(
+      `${API}/api/v1/profiles/by-agent-key/${encodeURIComponent(A.did)}`,
+    ).catch(() => null);
+    return answer?.ok ? ((await answer.json()).agreements ?? null) : null;
+  };
+  const daysBefore = await profileDays();
+  const daysOn = await ag(a, { do: "days-set", on: true });
+  const daysT0 = Date.now();
+  let followed = await ag(a, { do: "days-follow" });
+  while (!followed.ok && Date.now() - daysT0 < sealMinutes * 60_000) {
+    await new Promise((r) => setTimeout(r, 20_000));
+    followed = await ag(a, { do: "days-follow" });
+  }
+  const daysShown = await profileDays();
+  record(
+    "A's public profile shows the day A signed once A switches that on, and nothing before",
+    daysBefore?.length === 0 &&
+      daysOn.data?.on === true &&
+      daysOn.data?.waiting === false &&
+      followed.ok &&
+      daysShown?.length === 1 &&
+      daysShown[0].day ===
+        new Date(seal.data?.at ?? 0).toISOString().slice(0, 10),
+    `${Math.round((Date.now() - daysT0) / 1000)} s; before ${short(daysBefore)}; ${daysOn.why} ${short(daysOn.data)}; ${followed.why || ""}; ${short(daysShown)}`,
+  );
+  const daysOff = await ag(a, { do: "days-set", on: false });
+  await ag(a, { do: "days-follow" });
+  const daysAfter = await profileDays();
+  record(
+    "switched off, the day is gone from A's public profile",
+    daysOff.data?.on === false &&
+      daysOff.data?.waiting === false &&
+      daysAfter?.length === 0,
+    `${daysOff.why} ${short(daysOff.data)}; ${short(daysAfter)}`,
+  );
+
   // 5. Decline.
   const offer = await send(a, B, "An offer B declines");
   const offered = await until(async () => rowOf(b, offer.key));
@@ -9797,10 +9920,12 @@ async function runAgreementLeg() {
       short(homeB.got?.handed_to),
     );
 
-    // A removes B. In a group of two, one member's signature is enough, so
-    // the change goes into the history at once. A's Vault then moves the
-    // home to a new seed and key that B is never given: B reads the
-    // removal in the old home and nothing A writes afterwards.
+    // Of two people who can both remove someone, neither removes the other
+    // alone: A is told so. B leaves instead, which is B's own to do, so the
+    // change goes into the history at once. A's Vault then moves the home
+    // to a new seed and key that B is never given: B reads nothing A writes
+    // afterwards. (A removal by one person is in the joining run, in a club
+    // whose rules let the committee remove a member.)
     if (homeA.ok && homeB.ok) {
       const removal = await ag(a, {
         do: "team-change",
@@ -9808,17 +9933,32 @@ async function runAgreementLeg() {
         change: { act: "remove", member: B.did },
         note: "The run removes B",
       });
+      const kept = await teamOn(a);
       record(
-        "A removes B: the change is signed and placed in the team's history",
-        removal.ok &&
-          removal.data?.placed === true &&
-          /^[0-9a-f]{64}$/.test(removal.data?.proposal || ""),
-        `${removal.why} ${short(removal.data)}`,
+        "A cannot remove B alone, one of two equals: A is told why, and nothing is left waiting",
+        !removal.ok &&
+          /Neither removes the other alone/.test(removal.why || "") &&
+          kept?.members?.length === 2 &&
+          (kept?.changes || []).length === 0,
+        `${removal.why} ${short(removal.data)} ${short(kept?.changes)}`,
+      );
+      const leaving = await ag(b, {
+        do: "team-change",
+        team,
+        change: { act: "leave" },
+        note: "The run has B leave",
+      });
+      record(
+        "B leaves: the change is signed and placed in the team's history",
+        leaving.ok &&
+          leaving.data?.placed === true &&
+          /^[0-9a-f]{64}$/.test(leaving.data?.proposal || ""),
+        `${leaving.why} ${short(leaving.data)}`,
       );
       const movedA = await until(async () => {
         const t = await teamOn(a);
         return t?.generation === 2 && t.home && t.heads >= 1 ? t : null;
-      }, 240);
+      }, 600);
       record(
         "A's Vault moves the home to a new seed and key, with the whole history in it, and says where the history stands",
         movedA.ok &&
@@ -9840,36 +9980,35 @@ async function runAgreementLeg() {
         return t?.number === 1 && t.in_team === false ? t : null;
       }, 600);
       record(
-        "B reads its removal in the old home and is no longer in the team",
+        "B, in the old home, is no longer in the team",
         outB.ok &&
           outB.got?.generation === 1 &&
           outB.got?.members?.length === 1,
         `${outB.secs} s ${short(outB.got || (await teamOn(b)))}`,
       );
       record(
-        "B's Vault holds what its page says of a past team: removed by A, when, and what the agreement lets B keep",
+        "B's Vault holds what its page says of a past team: that B left, when, and what the agreement lets B keep",
         outB.got?.me === B.did &&
-          outB.got?.history?.[0]?.act === "remove" &&
-          outB.got.history[0].about === B.did &&
-          outB.got.history[0].by === A.did &&
+          outB.got?.history?.[0]?.act === "leave" &&
+          outB.got.history[0].by === B.did &&
           outB.got.history[0].at > 0 &&
           outB.got?.keeping?.added === "team_keeps_and_copy",
         short(outB.got?.history),
       );
       const historyA = (await teamOn(a))?.history || [];
       record(
-        "A's Vault lists the removal in the team's history, with who signed it and its note",
-        historyA[0]?.act === "remove" &&
-          historyA[0]?.about === B.did &&
-          historyA[0]?.signed_by?.includes(A.did) &&
-          historyA[0]?.note === "The run removes B",
+        "A's Vault lists it in the team's history, with who signed it and its note",
+        historyA[0]?.act === "leave" &&
+          historyA[0]?.by === B.did &&
+          historyA[0]?.signed_by?.includes(B.did) &&
+          historyA[0]?.note === "The run has B leave",
         short(historyA),
       );
       // A's note on where the history stands was written after the move.
       await until(async () => null, 60);
       const laterB = await teamOn(b);
       record(
-        "B is never given the new home and reads nothing A wrote after the removal",
+        "B is never given the new home and reads nothing A wrote after B left",
         laterB?.generation === 1 &&
           laterB?.app_id === homeA.got?.app_id &&
           laterB?.heads === 0,
@@ -10622,6 +10761,94 @@ async function runAgreementLeg() {
   );
 }
 
+// ── A signature withdrawn (--phase=withdrawn) ───────────────────────────
+// What anyone who checks a file is told by Flowsta's server, which reads the
+// public network: signed, then withdrawn, with when and why. One FRESH
+// instance (the second, when the runner started one, is left alone).
+async function runWithdrawnLeg() {
+  const port = Number(process.env.VAULT_MATRIX_PORT || 0);
+  if (!port)
+    throw new Error("--phase=withdrawn needs VAULT_MATRIX_PORT (FRESH)");
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 260);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const jobOn = async (path, body) => {
+    const sub = await vaultFetch(port, path, {
+      method: "POST",
+      body: { ...body, job: true },
+    });
+    if (sub.status !== 200 || !sub.data?.job_id)
+      return { stage: "failed", error: `${sub.status} ${short(sub.data)}` };
+    let last = {};
+    const deadline = Date.now() + 300_000;
+    while (Date.now() < deadline) {
+      last =
+        (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {};
+      if (last.stage === "done" || last.stage === "failed") break;
+      await sleep(1000);
+    }
+    return last;
+  };
+  // Asked of the server until `ready`: a record takes a while to be held by the nodes.
+  const told = async (hash, ready) => {
+    const t0 = Date.now();
+    let last = null;
+    while (Date.now() - t0 < 10 * 60_000) {
+      const answer = await fetch(
+        `${API}/api/v1/sign-it/verify?hash=${hash}`,
+      ).catch(() => null);
+      if (answer?.ok) last = ((await answer.json()).signatures || [])[0];
+      if (last && ready(last)) break;
+      await sleep(15_000);
+    }
+    return { last, secs: Math.round((Date.now() - t0) / 1000) };
+  };
+  const made = await vaultFetch(port, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: `Matrix-withdrawn-${randomHash().slice(0, 12)}!`,
+      email: `matrix-withdrawn-${Date.now()}@example.com`,
+      display_name: "Matrix Withdrawn",
+    },
+  });
+  record(
+    "an identity is made on staging",
+    made.status === 200 && !!made.data?.agent_pub_key,
+    `${made.status} ${made.data?.error || ""}`,
+  );
+  if (made.status !== 200) return;
+  record("its conductor is ready", await waitConductorReady(port, 180));
+  record("its cells are ready", (await waitCellsReady(port, 300)) >= 0);
+  const hash = randomHash();
+  const signed = await jobOn("/sign-document", signBody(hash));
+  record(
+    "it signs a file",
+    signed.stage === "done" && !!signed.result?.action_hash,
+    short(signed),
+  );
+  if (signed.stage !== "done") return;
+  const before = await told(hash, () => true);
+  record(
+    "the server shows the signature, not withdrawn",
+    before.last?.revoked === false,
+    `${before.secs} s ${short(before.last)}`,
+  );
+  const reason = "matrix: the wrong file";
+  const gone = await jobOn("/revoke-signature", {
+    action_hash: signed.result.action_hash,
+    reason,
+  });
+  record("it withdraws the signature", gone.stage === "done", short(gone));
+  const after = await told(hash, (one) => one.revoked);
+  record(
+    "the server says it was withdrawn, when and why",
+    after.last?.revoked === true &&
+      Math.abs(Date.now() - Number(after.last.revoked_at)) < 30 * 60_000 &&
+      after.last.revocation_reason === reason,
+    `${after.secs} s ${JSON.stringify({ revoked: after.last?.revoked, at: after.last?.revoked_at, why: after.last?.revocation_reason })}`,
+  );
+}
+
 // ── A team started alone (--phase=solo) ──────────────────────────────────
 // A name is all a new team takes: it exists at once, run by its maker.
 // The maker invites someone from the team's page; they accept in their
@@ -11184,9 +11411,9 @@ async function runJoinLeg() {
     do: "team-rule-change",
     team,
     version: simple?.version,
-    edits: [{ rule: "needed.remove_member", value: "all", until: inTen }],
+    edits: [{ rule: "needed.remove_member", value: "all", until: inTen }, { rule: "lengths.ai_days", value: 30 }],
   });
-  record("A changes how many it takes to remove someone, until a day", timed.ok, `${timed.why} ${short(timed.data)}`);
+  record("A changes how many it takes to remove someone, until a day, and how long an AI is renewed for", timed.ok, `${timed.why} ${short(timed.data)}`);
   if (!timed.ok) return;
   if (timed.data?.placed === false) {
     const waits = await until(async () => (await teamOn(b))?.changes?.find((c) => c.act === "change_agreement"), 600);
@@ -11210,6 +11437,18 @@ async function runJoinLeg() {
     `${endA.secs} s ${endB.secs} s ${short([endA.got, endB.got, endDay])}`,
   );
   if (!endA.ok) return;
+  const lengthOn = async (port) => {
+    const rules = (await ag(port, { do: "team-rules", team })).data;
+    return [rules?.answers?.["lengths.ai_days"], rules?.sentences?.find((s) => s.id === "lengths.ai_days")?.says, (await teamOn(port))?.ai_days];
+  };
+  const lengths = [await lengthOn(a), await lengthOn(b)];
+  record(
+    "both Vaults renew an AI for the 30 days the team set",
+    // Only a person who may change the rules is given the answers to change.
+    lengths[0][0] === 30 && lengths[1][0] === undefined &&
+      lengths.every(([, says, days]) => days === 30 && says === "An AI's time in the team is renewed for 30 days at a time."),
+    short(lengths),
+  );
   const stale = await ag(a, { do: "team-rule-keep", team, rule: "needed.remove_member", says: "Something it never said." });
   record("keeping a sentence other than the one in force is refused, in words", !stale.ok && /changed since/.test(stale.why), stale.why);
   const kept = await ag(a, { do: "team-rule-keep", team, rule: "needed.remove_member", says: endA.got.says });
@@ -11233,6 +11472,35 @@ async function runJoinLeg() {
       (await ag(a, { do: "team-rules", team })).data?.answers?.["needed.remove_member"] === "all",
     `${plainA.secs} s ${plainB.secs} s ${short([plainA.got, plainB.got])} ${short([(await teamOn(a))?.ends, (await teamOn(b))?.ends])}`,
   );
+  // One person removes another: the club's committee, which is A, removes B,
+  // a member with no say in it. The club's home moves to a new key B is
+  // never given.
+  const clubGen = (await clubOn(a))?.generation;
+  const removal = await ag(a, { do: "team-change", team: clubTeam, change: { act: "remove", member: B.did }, note: "The run removes B" });
+  record("A, the club's committee, removes B: it is placed in the club's history at once", removal.ok && removal.data?.placed === true, `${removal.why} ${short(removal.data)}`);
+  if (!removal.ok) return;
+  const clubMoved = await until(async () => {
+    const t = await clubOn(a);
+    return t?.members?.length === 1 && t.generation === clubGen + 1 && t.home ? t : null;
+  }, 900);
+  const clubPast = clubMoved.got?.history?.find((past) => past.act === "remove");
+  record(
+    "the club's home moves to a new key, handed to nobody, and the history says who removed B and why",
+    clubMoved.ok && !(clubMoved.got.handed_to || []).includes(B.did) && clubPast?.about === B.did && clubPast?.signed_by?.includes(A.did) && clubPast?.note === "The run removes B",
+    `${clubMoved.secs} s gen ${clubGen} -> ${(await clubOn(a))?.generation} ${short(clubPast)} ${short(clubMoved.got?.handed_to)}`,
+  );
+  const clubOut = await until(async () => {
+    const t = await clubOn(b);
+    return t?.in_team === false ? t : null;
+  }, 900);
+  const outPast = clubOut.got?.history?.find((past) => past.act === "remove");
+  record(
+    "B's Vault reads the removal in the old home: removed by A, when, and what B may keep",
+    clubOut.ok && clubOut.got.generation === clubGen && outPast?.about === B.did && outPast?.by === A.did && outPast?.at > 0 && !!clubOut.got.keeping?.added,
+    `${clubOut.secs} s ${short(outPast)} ${short(clubOut.got?.keeping)}`,
+  );
+  const tryClub = await ag(b, { do: "team-change", team: clubTeam, change: { act: "leave" } });
+  record("B can change nothing in the club any more", !tryClub.ok && /not in this team/i.test(String(tryClub.why)), `${tryClub.why} ${short(tryClub.data)}`);
   return;
   // Open joining: a club of A's own lets anyone with its link join by themselves.
   async function openJoining() {
@@ -11247,7 +11515,7 @@ async function runJoinLeg() {
   }, 300);
   const openRules = (await ag(a, { do: "team-rules", team: openTeam })).data;
   const turned = openHome.ok
-    ? await ag(a, { do: "team-rule-change", team: openTeam, version: openRules?.version, edits: [{ rule: "join", value: "anyone" }] })
+    ? await ag(a, { do: "team-rule-change", team: openTeam, version: openRules?.version, edits: [{ rule: "join", value: "anyone" }, { rule: "lengths.join_link_days", value: 30 }] })
     : { ok: false, why: "no home" };
   const openSays = await until(async () => {
     const r = (await ag(a, { do: "team-rules", team: openTeam })).data;
@@ -11260,6 +11528,8 @@ async function runJoinLeg() {
   );
   if (!openSays.ok) return;
   const openLink = await ag(a, { do: "team-link-make", team: openTeam });
+  const openDays = openLink.data?.ends ? (openLink.data.ends - Date.now()) / 86400000 : null;
+  record("the link works for the 30 days the team set", openDays !== null && openDays > 29.9 && openDays <= 30, `${openDays} days`);
   const openMade = await until(async () => {
     const j = (await ag(a, { do: "team-joining", team: openTeam })).data;
     const t = await openOn(a);
@@ -11411,7 +11681,8 @@ async function runCompanyLeg() {
     rules?.answers?.["needed.remove_member"]?.steps?.map((x) => `${x.needed} ${x.of}`).join() === "two_thirds shareholder,1 director" &&
       rules.answers["needed.add_member"] === "more_than_half" &&
       rules.step_starts?.["needed.add_member"] === "director" &&
-      rules.roles?.join() === "director,shareholder",
+      rules.roles?.join() === "director,shareholder,officer,staff" &&
+      rules.free_roles?.join() === "officer,staff",
     short([rules?.answers, rules?.step_starts, rules?.roles]),
   );
   const pick = await ag(a, { do: "team-rule-change", team, version: rules?.version, edits: [{ rule: "needed.remove_member", value: 1 }] });
@@ -11511,6 +11782,43 @@ async function runCompanyLeg() {
     "both Vaults read the rule as changed, and its steps are the new ones",
     newA.ok && newB.ok && newB.got.answers?.["needed.remove_member"]?.steps?.[0]?.needed === "more_than_half" && newA.got.version === newB.got.version && newA.got.version !== before?.version,
     `${newA.secs} s ${newB.secs} s ${short(newB.got?.answers?.["needed.remove_member"])}`,
+  );
+  if (!newA.ok || !newB.ok) return;
+  // Its own roles and its own words for who can be a member. The role that
+  // is renamed is held by both and names who started the team.
+  const refused = await ag(a, { do: "team-rule-preview", team, version: newA.got.version, edits: [{ rule: "role.shareholder", value: "take_away" }] });
+  record("a role that names who started the team is not taken away, said in words", !refused.ok && /started the team/.test(refused.why), refused.why);
+  const own = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version: newA.got.version,
+    edits: [
+      { rule: "who_can_be", value: { says: "People who work at Riverside", again_every_months: 12 } },
+      { rule: "roles.add", value: { name: "Night watch", may: ["read", "contribute"] } },
+      { rule: "role.officer", value: "take_away" },
+      { rule: "role.director", value: { name: "Trustee" } },
+    ],
+  });
+  record("A adds a role, takes one away, renames the directors and says who can be a member, in one new version", own.ok && own.data?.placed !== true, `${own.why} ${short(own.data)}`);
+  const owned = await until(async () => (await teamOn(b))?.changes?.find((x) => x.act === "change_agreement" && x.proposal !== version.got.proposal) || null, 600);
+  const told = JSON.stringify(owned.got?.changed || {});
+  record(
+    "B's Vault says what changes: the words, the new role, the renamed one with what it was called",
+    owned.ok && !owned.got.changed?.unreadable && /People who work at Riverside/.test(told) && /night watch/.test(told) && /The version before called this role director/.test(told),
+    `${owned.secs} s ${short(owned.got?.changed)}`,
+  );
+  const agreed = owned.ok ? await ag(b, { do: "team-sign", team, proposal: owned.got.proposal }) : { ok: false, why: "never seen" };
+  record("B signs that too", agreed.ok, agreed.why);
+  const settled = async (port) => {
+    const t = await teamOn(port);
+    return t?.roles?.join() === "night_watch,shareholder,staff,trustee" && [A.did, B.did].every((did) => rolesOf(t, did).join() === "shareholder,trustee") && t.i_may?.includes("add_member") && t.who_can_be === "People who work at Riverside" ? t : null;
+  };
+  const ownA = await until(() => settled(a), 900);
+  const ownB = await until(() => settled(b), 900);
+  record(
+    "both Vaults: whoever was a director is a trustee and can do what they could, the new role is there, the other is gone",
+    ownA.ok && ownB.ok && !ownA.got.look_at_members,
+    `${ownA.secs} s ${ownB.secs} s ${short((await teamOn(b))?.roles)} ${short(rolesOf(await teamOn(b), B.did))}`,
   );
 }
 
@@ -15326,6 +15634,18 @@ async function hardeningLeg() {
   if (PHASE === "agreement") {
     await askForRateLimitExemption();
     await runAgreementLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "withdrawn") {
+    await askForRateLimitExemption();
+    await runWithdrawnLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,

@@ -58,6 +58,8 @@ pub struct RelayClaim {
     pub share_email: Option<String>,
     /// `email` requested, but the Vault's email is not verified yet.
     pub email_unverified: bool,
+    /// `email` requested, and the Vault holds none.
+    pub email_missing: bool,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +135,7 @@ pub async fn relay_claim_core(api_url: &str, user_code: &str) -> Result<RelayCla
         app_scopes: body.app.as_ref().map(|a| a.scopes.clone()).unwrap_or_default(),
         share_email: None,
         email_unverified: false,
+        email_missing: false,
     })
 }
 
@@ -224,6 +227,8 @@ pub async fn relay_claim(
                 claim.share_email = cfg.web_email.clone();
             } else if cfg.web_email.is_some() {
                 claim.email_unverified = true;
+            } else {
+                claim.email_missing = true;
             }
         }
     }
@@ -481,6 +486,7 @@ mod tests {
             app_scopes: vec![],
             share_email: None,
             email_unverified: false,
+            email_missing: false,
         };
         let slot = std::sync::Mutex::new(Some(claim("relay-1-1")));
         // Another code was claimed while the first dialog was up.
@@ -551,7 +557,7 @@ mod tests {
         device_identity::register_device_identity(
             STAGING.into(),
             mnemonic.clone(),
-            email,
+            Some(email),
             Some("Relay Vault Test".into()),
         )
         .await

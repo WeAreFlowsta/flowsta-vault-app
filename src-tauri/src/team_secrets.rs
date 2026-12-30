@@ -661,8 +661,6 @@ pub(crate) async fn run(run: &Run, value: &[u8]) -> Result<RunOut, String> {
     Ok(RunOut { exit_code, timed_out, stdout, stderr, cut_short: out_more || err_more || out_cut || err_cut })
 }
 
-/// How long a standing yes lasts.
-pub(crate) const STANDING_MS: u64 = 60 * 60 * 1000;
 /// How many standing yeses are held at once; the oldest goes first.
 const STANDING_MAX: usize = 50;
 /// The most that is read to mark a command's program and files. Past it
@@ -727,7 +725,7 @@ impl Run {
     }
 }
 
-/// A yes that stands for an hour: the same ask runs without the window.
+/// A yes that stands for as long as the team's agreement says: the same ask runs without the window.
 #[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct Standing {
     /// The mark of the ask it covers, in hex.
@@ -744,6 +742,17 @@ pub(crate) struct Standing {
     /// When it was given, by a clock that cannot be set back.
     #[serde(skip)]
     pub given: std::time::Instant,
+    /// How long it stands from then.
+    #[serde(skip)]
+    pub lasts: std::time::Duration,
+}
+
+impl Standing {
+    /// Whether it was given less than `most` ago, by either clock.
+    fn within(&self, most: std::time::Duration, now: u64, at: std::time::Instant) -> bool {
+        let given = self.until.saturating_sub(self.lasts.as_millis() as u64);
+        at.saturating_duration_since(self.given) < most && u128::from(now.saturating_sub(given)) < most.as_millis()
+    }
 }
 
 /// The standing yeses of this Vault: in memory only, so closing the Vault
@@ -752,15 +761,18 @@ pub(crate) struct Standing {
 pub(crate) struct Standings(Vec<Standing>);
 
 impl Standings {
-    /// Lets go of every one whose hour is over, by either clock: the wall
-    /// clock counts a sleeping computer's hours, the other cannot be set back.
+    /// Lets go of every one whose time is over, by either clock: the wall
+    /// clock counts the time a computer sleeps, the other cannot be set back.
     fn live(&mut self, now: u64, at: std::time::Instant) {
-        self.0.retain(|one| now < one.until && at.saturating_duration_since(one.given).as_millis() < STANDING_MS as u128);
+        self.0.retain(|one| now < one.until && at.saturating_duration_since(one.given) < one.lasts);
     }
 
-    pub(crate) fn covers(&mut self, id: &str, now: u64, at: std::time::Instant) -> bool {
+    /// Whether a yes covers this ask. `most` is how long the team's
+    /// agreement has one stand now: a yes given under a longer rule ends
+    /// with the shorter one.
+    pub(crate) fn covers(&mut self, id: &str, most: std::time::Duration, now: u64, at: std::time::Instant) -> bool {
         self.live(now, at);
-        self.0.iter().any(|one| one.id == id)
+        self.0.iter().any(|one| one.id == id && one.within(most, now, at))
     }
 
     pub(crate) fn add(&mut self, standing: Standing, now: u64, at: std::time::Instant) {
@@ -782,12 +794,16 @@ impl Standings {
     }
 }
 
+pub(crate) fn minutes_of(minutes: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(u64::from(minutes) * 60)
+}
+
 static STANDING: std::sync::Mutex<Standings> = std::sync::Mutex::new(Standings(Vec::new()));
-/// Requests the person answered with "don't ask for an hour", until the route reads them.
+/// Requests the person answered with "don't ask again for now", until the route reads them.
 static WISHES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-pub(crate) fn standing_covers(id: &str) -> bool {
-    STANDING.lock().unwrap().covers(id, crate::agreements::now_ms(), std::time::Instant::now())
+pub(crate) fn standing_covers(id: &str, minutes: u32) -> bool {
+    STANDING.lock().unwrap().covers(id, minutes_of(minutes), crate::agreements::now_ms(), std::time::Instant::now())
 }
 
 pub(crate) fn standing_add(standing: Standing) {
@@ -836,8 +852,16 @@ pub(crate) fn hint_line(said: &str) -> String {
 
 /// What runs without asking in a team now, for its page.
 #[tauri::command]
-pub(crate) fn team_secret_standing(team: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Vec<Standing> {
-    crate::agreements::me(state.inner()).map(|me| standing_of(&me, &team)).unwrap_or_default()
+pub(crate) async fn team_secret_standing(team: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<Vec<Standing>, String> {
+    let Some(me) = crate::agreements::me(state.inner()) else { return Ok(Vec::new()) };
+    let held = standing_of(&me, &team);
+    if held.is_empty() {
+        return Ok(held);
+    }
+    // No longer than the agreement has one stand now.
+    let most = minutes_of(crate::team_home::open_team(state.inner(), &team).await?.4.state.rules.lengths.secret_yes_minutes());
+    let (now, at) = (crate::agreements::now_ms(), std::time::Instant::now());
+    Ok(held.into_iter().filter(|one| one.within(most, now, at)).map(|one| Standing { until: one.until.saturating_sub(one.lasts.saturating_sub(most).as_millis() as u64), ..one }).collect())
 }
 
 /// Ends one standing yes: the next run asks again.
@@ -1078,23 +1102,29 @@ mod tests {
 
         let start = std::time::Instant::now();
         let after = |ms: u64| start + std::time::Duration::from_millis(ms);
-        let standing = |id: &str, team: &str, given_ms: u64| Standing { id: id.into(), identity: "me".into(), team: team.into(), secret: "deploy_key".into(), app_name: "Tool".into(), command: "x".into(), cwd: "/".into(), until: 1_000_000 + given_ms + STANDING_MS, given: after(given_ms) };
+        const HOUR: u64 = 60 * 60 * 1000;
+        let hour = minutes_of(60);
+        let standing = |id: &str, team: &str, given_ms: u64| Standing { id: id.into(), identity: "me".into(), team: team.into(), secret: "deploy_key".into(), app_name: "Tool".into(), command: "x".into(), cwd: "/".into(), until: 1_000_000 + given_ms + HOUR, given: after(given_ms), lasts: minutes_of(60) };
         let mut held = Standings::default();
         held.add(standing("a", "team", 0), 1_000_000, after(0));
         held.add(standing("b", "other", 0), 1_000_000, after(0));
-        assert!(held.covers("a", 1_000_000 + STANDING_MS - 1, after(STANDING_MS - 1)) && !held.covers("c", 1_000_000, after(0)));
+        assert!(held.covers("a", hour, 1_000_000 + HOUR - 1, after(HOUR - 1)) && !held.covers("c", hour, 1_000_000, after(0)));
         assert_eq!(held.of("me", "team", 1_000_001, after(1)).iter().map(|one| one.id.as_str()).collect::<Vec<_>>(), ["a"]);
         assert!(held.of("you", "team", 1_000_001, after(1)).is_empty(), "another identity of this Vault sees none of it");
         // Over by the wall clock (the computer slept), or by the clock that cannot be set back.
-        assert!(!held.clone_for_test().covers("a", 1_000_000 + STANDING_MS, after(5)));
-        assert!(!held.clone_for_test().covers("a", 1_000_000, after(STANDING_MS)), "setting the clock back does not keep it");
+        assert!(!held.clone_for_test().covers("a", hour, 1_000_000 + HOUR, after(5)));
+        assert!(!held.clone_for_test().covers("a", hour, 1_000_000, after(HOUR)), "setting the clock back does not keep it");
+        // The agreement says less since: the yes ends with the shorter rule, by either clock; and at none, at once.
+        let quarter = minutes_of(15);
+        assert!(held.covers("a", quarter, 1_000_000 + HOUR / 4 - 1, after(HOUR / 4 - 1)) && !held.covers("a", quarter, 1_000_000 + HOUR / 4, after(5)) && !held.covers("a", quarter, 1_000_001, after(HOUR / 4)));
+        assert!(!held.covers("a", minutes_of(0), 1_000_000, after(0)));
         held.stop("a");
-        assert!(!held.covers("a", 1_000_001, after(1)) && held.covers("b", 1_000_001, after(1)));
+        assert!(!held.covers("a", hour, 1_000_001, after(1)) && held.covers("b", hour, 1_000_001, after(1)));
         // No more than fifty are held: the oldest goes.
         for n in 0..STANDING_MAX {
             held.add(standing(&format!("n{n}"), "team", 2), 1_000_002, after(2));
         }
-        assert!(!held.covers("b", 1_000_003, after(3)) && held.covers("n0", 1_000_003, after(3)));
+        assert!(!held.covers("b", hour, 1_000_003, after(3)) && held.covers("n0", hour, 1_000_003, after(3)));
         standing_wish("r1");
         assert!(standing_wished("r1") && !standing_wished("r1"), "a wish is read once");
     }

@@ -3,6 +3,10 @@
  * Plain functions over the signatures the Vault already holds. The stored
  * values do not change; only the words on screen do.
  */
+import { localDay, shortDay } from "./dates";
+
+/** Set by another page: open this creation (its action hash). */
+export const OPEN_CREATION = "vault.creations.open";
 
 export interface Creation {
   action_hash?: string | null;
@@ -195,11 +199,11 @@ export function pictureOf(sig: Creation): string {
 
 /** A day as the pages write it: December 20, 2026. */
 export const dayOf = (ms: number | null | undefined): string =>
-  ms ? new Date(ms).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) : "";
+  ms ? localDay(ms) : "";
 
 /** A day in a narrow column: Dec 20, 2026. */
 export const shortDayOf = (ms: number | null | undefined): string =>
-  ms ? new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
+  ms ? shortDay(ms) : "";
 
 /** The creations to show: each once, as it stands now (a changed one by its newest), newest first. Withdrawn ones stay. */
 export const shown = <T extends Creation>(sigs: T[]): T[] =>
@@ -245,7 +249,7 @@ export function sizeOf(bytes: number): string {
   if (bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB"];
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0)} ${units[i]}`;
+  return `${(bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0).replace(/\.0$/, "")} ${units[i]}`;
 }
 
 export interface Issue {

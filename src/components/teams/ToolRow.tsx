@@ -15,6 +15,7 @@ import {
   MAX_WHY,
   toolName,
   type Tool,
+  roleSays,
 } from "~/lib/teams";
 
 /**
@@ -131,7 +132,7 @@ export const ToolRow = component$<{
               <span class="text-[15px] text-fg">{part.says}</span>
               {part.held.map((held) => (
                 <span key={held.role} class="text-[14px] text-fg-2">
-                  {held.role}: {heldShort(held)}
+                  {roleSays(held.role)}: {heldShort(held)}
                 </span>
               ))}
             </summary>

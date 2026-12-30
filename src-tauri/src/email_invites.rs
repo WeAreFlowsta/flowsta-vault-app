@@ -98,7 +98,17 @@ pub(crate) struct Opened {
     /// back, declined, or run out.
     #[serde(default)]
     pub closed: Option<u64>,
+    /// The invite's own secret, when the link carried one, until the answer
+    /// is left: what the invite carries is taken first, on this try or a
+    /// later one, because the service empties it once the invite is answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s: Option<String>,
 }
+
+/// One at a time: opening a link and the round that leaves answers would
+/// otherwise both finish the same invite, and the round's answer empties
+/// what the invite carries before the opening has read it.
+static ANSWERING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// What follows the `#` of an emailed link: who sent it, the one-time
 /// code, what kind of thing it is, and its name, which the email also
@@ -867,8 +877,12 @@ pub(crate) async fn open(state: &Arc<AppState>, link: &str) -> Result<Opened, St
     if from == me {
         return Err("This is an invite you sent yourself.".into());
     }
+    let _one = ANSWERING.lock().await;
     let have = opened_all(state).await?.into_iter().find(|(have, _)| have.code == code);
-    let mut opened = have.as_ref().map(|(have, _)| have.clone()).unwrap_or(Opened { code: code.clone(), from, kind, name: name_in(link).unwrap_or_default(), at: crate::agreements::now_ms(), answered: false, k: key_in(link).unwrap_or_default(), closed: None });
+    let mut opened = have.as_ref().map(|(have, _)| have.clone()).unwrap_or(Opened { code: code.clone(), from, kind, name: name_in(link).unwrap_or_default(), at: crate::agreements::now_ms(), answered: false, k: key_in(link).unwrap_or_default(), closed: None, s: None });
+    if !opened.answered && opened.s.is_none() {
+        opened.s = secret_in(link).map(|seed| B64URL.encode(seed));
+    }
     if have.is_none() {
         keep(state, OPENED_ENTRY, &code, &opened, None).await?;
         // The email's own link shows its holder receives mail at the
@@ -878,13 +892,6 @@ pub(crate) async fn open(state: &Arc<AppState>, link: &str) -> Result<Opened, St
             if let Err(why) = confirm_address(&me, &token).await {
                 log::info!("[email invites] the link did not confirm an address: {}", why);
             }
-        }
-    }
-    // "They can open it without waiting": the link carries the invite's
-    // secret, and this Vault makes the invite or the agreement itself.
-    if let Some(seed) = secret_in(link).filter(|_| !opened.answered) {
-        if let Err(why) = take_carried(&me, &opened.from, &opened.code, &opened.kind, &opened.k, seed).await {
-            log::info!("[email invites] what the invite carries was not opened here (it arrives from the sender's Vault instead): {}", why);
         }
     }
     answer(state, &me, &mut opened).await?;
@@ -902,9 +909,26 @@ async fn confirm_address(me: &str, token: &str) -> Result<(), String> {
     crate::delivery::post_mail("invite/confirm", json!({ "identity": me, "device": device, "at": at, "signature": B64.encode(signature), "token": token })).await.map(|_| ())
 }
 
+/// The service was not reached or was busy: what the invite carries is
+/// still there, so nothing is answered yet and the next round tries again.
+/// For an hour: after that the answer goes, and the sender's Vault sends it.
+fn worth_another_try(why: &str, opened_at: u64, now: u64) -> bool {
+    now.saturating_sub(opened_at) < 60 * 60 * 1000 && (why.starts_with("api_unreachable") || why == "mail_failed" || why == "rate_limited")
+}
+
 async fn answer(state: &Arc<AppState>, me: &str, opened: &mut Opened) -> Result<bool, String> {
     if opened.answered || opened.closed.is_some() {
         return Ok(false);
+    }
+    // "They can open it without waiting": the link carried the invite's
+    // secret, and this Vault makes the invite or the agreement itself.
+    if let Some(seed) = opened.s.as_deref().and_then(|s| B64URL.decode(s).ok()).and_then(|seed| <[u8; 32]>::try_from(seed).ok()) {
+        if let Err(why) = take_carried(me, &opened.from, &opened.code, &opened.kind, &opened.k, seed).await {
+            if worth_another_try(&why, opened.at, crate::agreements::now_ms()) {
+                return Err(why);
+            }
+            log::info!("[email invites] what the invite carries was not opened here (it arrives from the sender's Vault instead): {}", why);
+        }
     }
     let at = crate::agreements::now_ms();
     let signed = crate::team_home::sign_as(state, me, &answer_text(&opened.code, me, at), at)?;
@@ -925,6 +949,7 @@ async fn answer(state: &Arc<AppState>, me: &str, opened: &mut Opened) -> Result<
         }
     }
     opened.answered = opened.closed.is_none();
+    opened.s = None;
     let have = opened_all(state).await?.into_iter().find(|(have, _)| have.code == opened.code).map(|(_, hash)| hash);
     keep(state, OPENED_ENTRY, &opened.code, opened, have).await?;
     Ok(true)
@@ -1010,8 +1035,11 @@ pub(crate) async fn round(state: &Arc<AppState>, me: &str) -> Result<bool, Strin
             Err(why) => log::info!("[email invites] a link was not opened: {}", why),
         }
     }
-    for (mut opened, _) in opened_all(state).await?.into_iter().filter(|(opened, _)| !opened.answered && opened.closed.is_none()) {
-        changed |= answer(state, me, &mut opened).await.unwrap_or(false);
+    {
+        let _one = ANSWERING.lock().await;
+        for (mut opened, _) in opened_all(state).await?.into_iter().filter(|(opened, _)| !opened.answered && opened.closed.is_none()) {
+            changed |= answer(state, me, &mut opened).await.unwrap_or(false);
+        }
     }
     let waiting: Vec<Sent> = sent_all(state).await?.into_iter().map(|(sent, _)| sent).filter(|sent| sent.state == "sent").collect();
     let mut histories: Vec<(String, crate::team_home::History)> = Vec::new();
@@ -1249,7 +1277,7 @@ mod tests {
 
     #[test]
     fn an_opened_link_waits_until_its_invite_arrives_or_a_month_passes() {
-        let open = |kind: &str, name: &str, at: u64| Opened { code: "c".repeat(43), from: did(1), kind: kind.into(), name: name.into(), at, answered: true, k: String::new(), closed: None };
+        let open = |kind: &str, name: &str, at: u64| Opened { code: "c".repeat(43), from: did(1), kind: kind.into(), name: name.into(), at, answered: true, k: String::new(), closed: None, s: None };
         let opened = vec![open("team", "Acme", 1_000), open("agreement", "A loan", 1_000)];
         assert_eq!(still_waiting(&opened, &[], &[], 2_000).len(), 2);
         let left = still_waiting(&opened, &[(did(1), "Acme".into())], &[(did(2), "A loan".into())], 2_000);
@@ -1362,6 +1390,24 @@ mod tests {
         assert!(invited_by_key(&held, &did(2), now + OPEN_FOR_MS + 1).is_err());
         // An invite to an agreement sends no team invite.
         assert!(invited_by_key(&LockedInvite { team: None, ..held.clone() }, &did(2), now).is_err());
+    }
+
+    #[test]
+    fn what_an_invite_carries_is_tried_again_before_the_answer_goes() {
+        let hour = 60 * 60 * 1000;
+        for busy in ["api_unreachable: timed out", "mail_failed", "rate_limited"] {
+            assert!(worth_another_try(busy, 1_000, 2_000), "{busy}");
+            // Not for ever: the sender's Vault can still send it.
+            assert!(!worth_another_try(busy, 1_000, 1_000 + hour), "{busy}");
+        }
+        // It is gone, or is not what the link says: trying again changes nothing.
+        for over in ["not_found", "What the invite carries is not what its link says."] {
+            assert!(!worth_another_try(over, 1_000, 2_000), "{over}");
+        }
+        // A record kept before there was a secret in it still reads, and one without a secret does not name it.
+        let old: Opened = serde_json::from_value(json!({ "code": "c", "from": "f", "kind": "team", "at": 1 })).unwrap();
+        assert_eq!(old.s, None);
+        assert!(serde_json::to_value(&old).unwrap().get("s").is_none());
     }
 
     #[test]

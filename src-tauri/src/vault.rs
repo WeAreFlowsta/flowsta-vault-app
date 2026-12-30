@@ -190,7 +190,7 @@ pub struct VaultConfig {
 
     /// True when this identity was CREATED offline (Flowsta unreachable):
     /// the phrase ceremony and keys are fully local, and the A3
-    /// registration (using web_email + display_name from this config) is
+    /// registration (using web_email, if there is one, + display_name from this config) is
     /// deferred to the reconcile task. Identity-first, account-later.
     #[serde(default)]
     pub pending_registration: bool,

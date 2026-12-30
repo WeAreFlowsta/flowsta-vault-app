@@ -80,7 +80,7 @@ export const Alert = component$<AlertProps>(({ tone, title, class: extra = "", .
     role={tone === "bad" ? "alert" : "status"}
     data-testid={rest["data-testid"]}
     data-tone={tone}
-    class={`flex items-start gap-3.5 rounded-[22px] py-4 pl-5 pr-[18px] ${BOX[tone]} ${extra}`}
+    class={`flex items-start gap-3.5 text-left rounded-[22px] py-4 pl-5 pr-[18px] ${BOX[tone]} ${extra}`}
   >
     <ToneIcon tone={tone} />
     <div class="flex min-w-0 flex-1 flex-col gap-[3px]">

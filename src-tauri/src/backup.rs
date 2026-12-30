@@ -359,11 +359,27 @@ pub fn save_backup(
     save_backup_with_time(app_state, client_id, app_name, label, data, content_type, None)
 }
 
+/// A save brought back from a file. Nothing here makes room for it: an
+/// import adds what is missing and takes nothing away, so an app can hold
+/// more than its newest ten until it next saves.
+pub fn restore_backup(
+    app_state: &AppState,
+    client_id: &str,
+    app_name: &str,
+    label: Option<&str>,
+    data: &[u8],
+    content_type: Option<&str>,
+    saved_at: Option<i64>,
+) -> Result<BackupMeta, String> {
+    save_backup_with_time(app_state, client_id, app_name, label, data, content_type, Some(saved_at.unwrap_or_else(unix_now)))
+}
+
 /// `save_backup` with an explicit original timestamp - for the import path,
 /// which restores snapshots that already have a `saved_at`. Stamping import
 /// time instead would give every restored snapshot the same "age", making
-/// rotation's delete-the-oldest pick effectively arbitrary.
-pub fn save_backup_with_time(
+/// rotation's delete-the-oldest pick effectively arbitrary. A given time
+/// means an import, which removes nothing (`restore_backup`).
+fn save_backup_with_time(
     app_state: &AppState,
     client_id: &str,
     app_name: &str,
@@ -420,7 +436,7 @@ pub fn save_backup_with_time(
                     })
                     .collect();
 
-            let saving_auto = label_str.starts_with("backup-");
+            let saving_auto = label_str.starts_with("backup-") && created_at.is_none();
             while saving_auto && auto_snapshots.len() >= MAX_BACKUPS_PER_APP {
                 if let Some(idx) = auto_snapshots
                     .iter()
@@ -766,12 +782,14 @@ pub fn delete_app_backups(data_dir: &Path, client_id: &str) -> Result<usize, Str
         return Ok(0);
     }
 
-    let mut deleted = 0;
-    if let Ok(entries) = std::fs::read_dir(&app_dir) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            if entry.path().extension().and_then(|x| x.to_str()) == Some("enc") {
-                if std::fs::remove_file(entry.path()).is_ok() {
-                    deleted += 1;
+    let (mut deleted, mut stayed) = (0, 0);
+    for entry in std::fs::read_dir(&app_dir).map_err(|e| format!("Failed to read backup dir: {}", e))?.filter_map(|e| e.ok()) {
+        if entry.path().extension().and_then(|x| x.to_str()) == Some("enc") {
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => deleted += 1,
+                Err(e) => {
+                    log::warn!("A save could not be deleted: {}", e);
+                    stayed += 1;
                 }
             }
         }
@@ -786,6 +804,9 @@ pub fn delete_app_backups(data_dir: &Path, client_id: &str) -> Result<usize, Str
         // devices loop wakes and says so, instead of waiting for its next
         // pass (up to a minute).
         crate::backup_sync::note_saved();
+    }
+    if stayed > 0 {
+        return Err(format!("{} of {} saves could not be deleted", stayed, stayed + deleted));
     }
     Ok(deleted)
 }
@@ -890,18 +911,20 @@ pub fn export_all_data(
     signatures: Option<Vec<serde_json::Value>>,
     sealed_records: Option<Vec<serde_json::Value>>,
 ) -> Result<serde_json::Value, String> {
-    export_all_data_with_progress(app_state, signatures, sealed_records, |_, _, _| {})
+    export_all_data_with_progress(app_state, signatures, sealed_records, |_, _, _| {}).map(|(export, _)| export)
 }
 
 /// `export_all_data` with a per-app progress callback `(current, total,
 /// app_name)` - decrypting every app's snapshots is the slow part of a
-/// large export, and the Your Data page narrates it to the user.
+/// large export, and the Your Data page narrates it to the user. With the
+/// file comes how many saves could not be opened and are not in it.
 pub fn export_all_data_with_progress(
     app_state: &AppState,
     signatures: Option<Vec<serde_json::Value>>,
     sealed_records: Option<Vec<serde_json::Value>>,
     mut progress: impl FnMut(usize, usize, &str),
-) -> Result<serde_json::Value, String> {
+) -> Result<(serde_json::Value, usize), String> {
+    let mut left_out = 0usize;
     let config = {
         let config = app_state.vault_config.lock().unwrap();
         config.as_ref().ok_or("Vault is locked")?.clone()
@@ -967,6 +990,7 @@ pub fn export_all_data_with_progress(
                 }
                 Err(e) => {
                     log::warn!("Failed to decrypt backup {} for {}: {}", label, app_summary.client_id, e);
+                    left_out += 1;
                 }
             }
         }
@@ -1002,7 +1026,10 @@ pub fn export_all_data_with_progress(
                                 "content_type": meta.content_type,
                                 "restore_base64": base64_standard_encode(&data),
                             })),
-                            Err(e) => log::warn!("A copy of another device's backup did not open ({:?}): {}", file, e),
+                            Err(e) => {
+                                log::warn!("A copy of another device's backup did not open ({:?}): {}", file, e);
+                                left_out += 1;
+                            }
                         }
                     }
                 }
@@ -1178,7 +1205,7 @@ pub fn export_all_data_with_progress(
         },
     });
 
-    Ok(export)
+    Ok((export, left_out))
 }
 
 #[cfg(test)]
@@ -1232,6 +1259,26 @@ mod rotation_tests {
         }
         let metas = list_app_backups(tmp.path(), "app.test").unwrap();
         assert_eq!(metas.len(), MAX_BACKUPS_PER_APP + 5);
+    }
+
+    /// An import adds and takes nothing away, however many saves are here;
+    /// the app's own next save then keeps the newest ten again.
+    #[test]
+    fn a_save_brought_back_from_a_file_removes_none_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_key(dir.path());
+        let labels = || list_app_backups(&state.identity_root(), "app").unwrap().into_iter().filter_map(|m| m.label).collect::<Vec<_>>();
+        for i in 0..MAX_BACKUPS_PER_APP {
+            restore_backup(&state, "app", "App", Some(&format!("backup-{}", 1_000 + i)), b"{}", None, Some(1_000 + i as i64)).unwrap();
+        }
+        restore_backup(&state, "app", "App", Some("backup-500"), b"{}", None, Some(500)).unwrap();
+        restore_backup(&state, "app", "App", Some("backup-501"), b"{}", None, None).unwrap();
+        assert_eq!(labels().len(), MAX_BACKUPS_PER_APP + 2);
+        assert!(labels().contains(&"backup-1000".to_string()), "the oldest one here is still here");
+        save_backup(&state, "app", "App", None, b"{}", None).unwrap();
+        assert_eq!(labels().len(), MAX_BACKUPS_PER_APP);
+        // Every save goes when asked, and the count says so.
+        assert_eq!(delete_app_backups(&state.identity_root(), "app"), Ok(MAX_BACKUPS_PER_APP));
     }
 
     #[test]

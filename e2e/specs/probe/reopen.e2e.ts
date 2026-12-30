@@ -1,6 +1,6 @@
 // Diagnostic, not a gate: reopen an identity the fresh run left behind and
 // watch whether its cells come up. Run with VAULT_E2E_KEEP_PROFILE=1.
-import { byId, chip, click, fill, PASSWORD, shot, visibleText } from "../_helpers";
+import { byId, chooseIdentity, chip, click, fill, PASSWORD, shot, visibleText } from "../_helpers";
 
 const NAME = process.env.VAULT_E2E_IDENTITY || "UI Journey";
 const WAIT_S = Number(process.env.VAULT_E2E_PROBE_WAIT || 240);
@@ -8,9 +8,7 @@ const WAIT_S = Number(process.env.VAULT_E2E_PROBE_WAIT || 240);
 describe("probe: reopen an identity", () => {
   it(`unlocks ${NAME} and waits ${WAIT_S}s for its devices`, async () => {
     await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
-    const row = await $(`[data-testid="identity-row"][data-name="${NAME}"]`);
-    await row.waitForDisplayed({ timeout: 30_000 });
-    await row.click();
+    await chooseIdentity(NAME);
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
     const light = await chip(300_000);

@@ -1017,12 +1017,12 @@ const MONTHS = [
   "December",
 ];
 
-/** A picked day as it is read: "1 March 2027". Empty when none is picked. */
+/** A picked day as it is read: "March 1, 2027". Empty when none is picked. */
 export function dayText(date: string): string {
   const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   if (!parts) return "";
   const month = MONTHS[Number(parts[2]) - 1];
-  return month ? `${Number(parts[3])} ${month} ${parts[1]}` : "";
+  return month ? `${month} ${Number(parts[3])}, ${parts[1]}` : "";
 }
 
 const inWords = (items: string[], last: "and" | "or"): string =>

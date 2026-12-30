@@ -7,6 +7,8 @@ import {
   endsSoon,
   lookLine,
   rolesEndingSoon,
+  minutesWords,
+  secretYesChoices,
   ruleGroups,
   ruleLabel,
   firstRules,
@@ -84,6 +86,10 @@ import {
   TIME_WAIT,
   holdersOf,
   roleAnswer,
+  roleEdit,
+  newRole,
+  whoAnswer,
+  besideLabel,
   shortLine,
 } from "./teams";
 
@@ -95,7 +101,7 @@ const known = [{ did: SAM, username: "sam" }, { did: DANA, username: null }];
 const held = (over: Partial<Held>): Held => ({ role: "member", open_to_ais: false, holders: [ME, SAM], how: "do", ask: null, limits: null, ...over });
 const ask = { everyone: true, yes_from: ["owner"], needed: 2, share: null, those_who_answer: "may_not" as const, waits_hours: 24, standing_yes_hours: 8, emergency: false };
 const tool = (over: Partial<Tool>): Tool => ({ tool: "app:your-own-ai:gcloud", app: "your-own-ai", paused_by: null, pause: null, can_pause: [SAM], i_can_pause: false, parts: [], ...over });
-const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], held_until: [], ends: [], look: null, can_give: [], is_a: null, history: [], later: [], pause_asks: [], timing: [], replacing: [], can_replace: [], replace_after_days: 30, replace_takes: null, ...over });
+const team = (over: Partial<Team>): Team => ({ me: ME, team: "ab".repeat(32), title: "Acme", members: [ME, SAM, DANA], waiting: null, in_team: true, ended: false, number: 3, changes: [], works: { tools: [], ais: [], pause_ais: { every_person: true, roles: [], people: [] } }, people: [], i_may: [], can_invite_as: [], keeping: null, roles: [], held_until: [], ai_days: 90, remind_days: 14, ends: [], look: null, can_give: [], is_a: null, history: [], later: [], pause_asks: [], timing: [], replacing: [], can_replace: [], replace_after_days: 30, replace_takes: null, ...over });
 
 test("a person is named as you, by username, or by a short identity", () => {
   assert.equal(nameOf(ME, ME, known), "You");
@@ -238,14 +244,14 @@ test("roles are offered only to one who may give them, and never a member's last
 test("an AI's end date reads as a date, and says so once it has passed", () => {
   const at = Date.UTC(2027, 0, 15, 12);
   assert.equal(untilText(null, at), "");
-  const day = new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const day = new Date(at).toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" });
   assert.equal(untilText(at, at - 1000), `In the team until ${day}`);
   assert.equal(untilText(at, at + 1000), `Its time in the team ended ${day}`);
 });
 
 test("a team a person is no longer in says how that came about, and what they keep", () => {
   const at = Date.UTC(2027, 2, 12, 12);
-  const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  const day = new Date(at).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric" });
   const past = (over: Partial<Past>): Past => ({ number: 4, act: "remove", by: SAM, at, about: ME, roles: [], tool: null, signed_by: [SAM], note: null, brought: null, changed: null, ...over });
   assert.equal(pastTeamLine(team({ history: [past({})] }), known), "", "still in the team as this Vault reads it");
   const removed = team({ in_team: false, history: [past({}), past({ number: 2, act: "remove", about: DANA })] });
@@ -285,14 +291,14 @@ test("several owners, the team's own names for its roles, and its own word for w
   const board = { ...SETUP_FILLED, kind: "owners" as const, owners: [SAM], owner_name: " Steward ", member_name: "Working Member", is_a: " a cooperative ", pause: "owners" as const };
   assert.deepEqual(setupSentences(board, people), [
     "It calls itself a cooperative. That is a name: it changes no rule.",
-    "Those who hold the role steward run the team and decide together. Now that is you and @sam. Everyone else holds the role working_member.",
+    "Those who hold the role steward run the team and decide together. Now that is you and @sam. Everyone else holds the role working member.",
     "Any one steward can remove someone.",
     "Someone who leaves or is removed keeps a copy of what they added.",
     "If one of you cannot act, the others can replace them after 30 days.",
     "Only a steward can pause an AI that is in the team.",
   ]);
   assert.equal(setupSentences({ ...board, owners: [SAM, DANA] }, people)[1], "Those who hold the role steward run the team and decide together. Now that is you, @sam and Dana.");
-  assert.equal(setupSentences({ ...board, owners: [] }, people)[1], "Whoever holds the role steward runs the team. Now that is you. Everyone else holds the role working_member.", "nobody picked yet: one owner");
+  assert.equal(setupSentences({ ...board, owners: [] }, people)[1], "Whoever holds the role steward runs the team. Now that is you. Everyone else holds the role working member.", "nobody picked yet: one owner");
   assert.equal(setupSentences({ ...board, kind: "equals" }, people)[0], "It calls itself a cooperative. That is a name: it changes no rule.");
   assert.deepEqual([roleNameOf(null, "owner"), roleNameOf("  ", "owner"), roleNameOf("Board  Member", "owner")], ["owner", "owner", "board_member"]);
   assert.ok(IS_A_OFFERED.includes("an organization"));
@@ -305,7 +311,7 @@ test("what changes later says where it stands, and who can confirm it", () => {
   assert.equal(laterLine(later({ i_can_confirm: false, can_confirm: [SAM] }), ME, known), "@sam can confirm it.");
   assert.equal(laterLine(later({ i_can_confirm: false, can_confirm: [] }), ME, known), "Nobody in the team can confirm this right now.");
   assert.equal(laterLine(later({ when: "people", people: 5, by: null }), ME, known), "It happens by itself, with the change that brings the team to that size.");
-  assert.equal(laterLine(later({ when: "date", from: Date.UTC(2027, 2, 3), by: null }), ME, known), "It happens by itself from 3 March 2027, when that day starts (UTC).");
+  assert.equal(laterLine(later({ when: "date", from: Date.UTC(2027, 2, 3), by: null }), ME, known), "It happens by itself from March 3, 2027, when that day starts (UTC).");
   assert.equal(laterLine(later({ state: "in_force" }), ME, known), "In force now.");
   assert.equal(laterLine(later({ state: "came" }), ME, known), "Came into force earlier.");
   assert.match(laterLine(later({ state: "passed_over" }), ME, known), /no longer comes/);
@@ -381,17 +387,17 @@ test("a day for a later change is a real day after today, read as the start of t
   assert.equal(parseDay("2028-01-31", now), Date.UTC(2028, 0, 31));
   assert.equal(parseDay(" 2027-01-06 ", now), Date.UTC(2027, 0, 6));
   for (const bad of ["2027-01-05", "2026-12-31", "2027-02-30", "31/01/2028", "2028-1-31", ""]) assert.equal(parseDay(bad, now), null, bad);
-  assert.equal(dayWords(Date.UTC(2027, 11, 28)), "28 December 2027");
+  assert.equal(dayWords(Date.UTC(2027, 11, 28)), "December 28, 2027");
   const later: Step[] = [{ ...newStep(2, false), when: "date", date: Date.UTC(2027, 11, 28), people: null, decide: "all" }];
-  assert.ok(setupSentences({ ...SETUP_FILLED, later }, []).some((line) => line.startsWith("From 28 December 2027 (the start of that day, UTC), everyone in the team runs it together.")));
+  assert.ok(setupSentences({ ...SETUP_FILLED, later }, []).some((line) => line.startsWith("From December 28, 2027 (the start of that day, UTC), everyone in the team runs it together.")));
 });
 
 test("a later part whose change is made says it waits for the network's time", () => {
-  const later: Later = { id: "e1", says: "From 28 December 2027 (the start of that day, UTC), everyone runs it.", when: "date", from: Date.UTC(2027, 11, 28), people: null, by: null, needed: null, share: null, state: "to_come", can_confirm: [], i_can_confirm: false };
-  assert.equal(laterLine(later, ME, []), "It happens by itself from 28 December 2027, when that day starts (UTC).");
+  const later: Later = { id: "e1", says: "From December 28, 2027 (the start of that day, UTC), everyone runs it.", when: "date", from: Date.UTC(2027, 11, 28), people: null, by: null, needed: null, share: null, state: "to_come", can_confirm: [], i_can_confirm: false };
+  assert.equal(laterLine(later, ME, []), "It happens by itself from December 28, 2027, when that day starts (UTC).");
   const made = { act: "happened", by: SAM, placed_at: 1, event: "e1", start: null };
   assert.equal(laterLine(later, ME, [], [made]), TIME_WAIT);
-  assert.equal(laterLine(later, ME, [], [{ ...made, event: "e2" }]), "It happens by itself from 28 December 2027, when that day starts (UTC).");
+  assert.equal(laterLine(later, ME, [], [{ ...made, event: "e2" }]), "It happens by itself from December 28, 2027, when that day starts (UTC).");
   assert.equal(laterLine({ ...later, state: "in_force" }, ME, [], [made]), "In force now.");
 });
 
@@ -466,13 +472,13 @@ test("a team's secret says who can use it, where it stands, and who no longer ma
   assert.equal(secretLine(secret, "did:flowsta:me", known), "Everyone in the team can use it. No value yet.");
   const at = Date.UTC(2028, 0, 5);
   const set = { ...secret, who: "run" as const, set: true, set_by: "did:flowsta:sam", set_at: at, here: true };
-  assert.equal(secretLine(set, "did:flowsta:me", known), "Those who run the team can use it. @sam set it on 5 January 2028.");
+  assert.equal(secretLine(set, "did:flowsta:me", known), "Those who run the team can use it. @sam set it on January 5, 2028.");
   assert.match(secretLine({ ...set, here: false }, "did:flowsta:me", known), /reaches this Vault once/);
   assert.equal(secretNoLonger(set, "did:flowsta:me", known), null);
   assert.match(secretNoLonger({ ...set, no_longer: ["did:flowsta:sam"] }, "did:flowsta:me", known) ?? "", /^@sam had this value and can no longer use it here\./);
   assert.equal(secretNoLonger({ ...set, i_can_set: false, no_longer: ["did:flowsta:sam"] }, "did:flowsta:me", known), null);
   assert.equal(secretName("  Deploy Key-2! "), "deploy_key_2");
-  assert.equal(secretUseLine({ name: "deploy_key", by: "did:flowsta:me", at, command: "/usr/bin/sh" }, "did:flowsta:me", known), "You used deploy_key on 5 January 2028");
+  assert.equal(secretUseLine({ name: "deploy_key", by: "did:flowsta:me", at, command: "/usr/bin/sh" }, "did:flowsta:me", known), "You used deploy_key on January 5, 2028");
 });
 
 test("a command that runs without asking says who runs it and until when", () => {
@@ -545,7 +551,7 @@ test("a change shown to the team first says where it stands", () => {
   assert.equal(shownLine(shown, []), "It is shown to the team for 2 days before it is made. The day shows here by itself, usually several minutes after someone else in the team is online. It is made at once if every person in the team signs.");
   assert.match(shownLine({ ...shown, days: 1 }, []), /for 1 day before/);
   const at = Date.UTC(2027, 0, 9, 12);
-  const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  const day = new Date(at).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric" });
   assert.equal(shownLine({ ...shown, days: 7, from: at }, ["Dana"]), `Dana objected. Shown to the team. It can be made from ${day}, or at once if every person in the team signs.`);
   assert.equal(shownLine({ ...shown, state: "stopped" }, ["You", "Dana"]), "You and Dana objected. The team's agreement says it is not made while someone objects.");
   assert.match(shownLine({ ...shown, state: "not_shown" }, []), /starts by itself/);
@@ -597,8 +603,8 @@ test("a role whose time has ended says so beside the person who holds it, and on
   );
   const last = Date.UTC(2027, 6, 1);
   assert.equal(teamEndsLine({ on: last, below: null, after_days: null, people: 4, too_few: false, too_few_until: null }, last - 60 * 86400000), null);
-  assert.equal(teamEndsLine({ on: last, below: null, after_days: null, people: 4, too_few: false, too_few_until: null }, last - 86400000), "The team's last day is 30 June 2027. Its agreement can be changed to keep it going.");
-  assert.equal(teamEndsLine({ on: null, below: 3, after_days: 14, people: 2, too_few: true, too_few_until: last }, 0), "The team has fewer than 3 people. It ends after 30 June 2027 unless someone joins.");
+  assert.equal(teamEndsLine({ on: last, below: null, after_days: null, people: 4, too_few: false, too_few_until: null }, last - 86400000), "The team's last day is June 30, 2027. Its agreement can be changed to keep it going.");
+  assert.equal(teamEndsLine({ on: null, below: 3, after_days: 14, people: 2, too_few: true, too_few_until: last }, 0), "The team has fewer than 3 people. It ends after June 30, 2027 unless someone joins.");
   assert.equal(teamEndsLine({ on: null, below: 3, after_days: 14, people: 2, too_few: true, too_few_until: null }, 0), "The team has fewer than 3 people. It ends after 14 days like this unless someone joins. The day shows here by itself.");
   assert.deepEqual([leaveNoticeAnswer("none", "", "30"), leaveNoticeAnswer("everyone", "", "30"), leaveNoticeAnswer("role", "owner", "30"), leaveNoticeAnswer("role", "", "30"), leaveNoticeAnswer("everyone", "", "0")], ["none", { days: 30, roles: [] }, { days: 30, roles: ["owner"] }, null, null]);
   const canFrom = Date.UTC(2027, 1, 5, 12);
@@ -620,9 +626,9 @@ test("a role whose time has ended says so beside the person who holds it, and on
   assert.equal(lastDay("2027-05-31", now), null);
   assert.equal(lastDay("soon", now), null);
   assert.equal(memberUntilLine({}, now), "");
-  assert.equal(memberUntilLine({ until: Date.UTC(2027, 6, 1) - 1 }, now), "In the team until 30 June 2027");
-  assert.equal(memberUntilLine({ until: Date.UTC(2027, 4, 2) - 1 }, now), "Their last day was 1 May 2027");
-  assert.equal(memberUntilLine({ until: Date.UTC(2027, 4, 2) - 1, kept: true }, now), "Their last day was 1 May 2027 · They stay until someone else can run the team");
+  assert.equal(memberUntilLine({ until: Date.UTC(2027, 6, 1) - 1 }, now), "In the team until June 30, 2027");
+  assert.equal(memberUntilLine({ until: Date.UTC(2027, 4, 2) - 1 }, now), "Their last day was May 1, 2027");
+  assert.equal(memberUntilLine({ until: Date.UTC(2027, 4, 2) - 1, kept: true }, now), "Their last day was May 1, 2027 · They stay until someone else can run the team");
 });
 
 test("joining by link: what the Teams list says about an ask, and until when a link works", () => {
@@ -649,8 +655,8 @@ test("asking for another look is a count, and a day that comes soon is said to t
 
   const people = [{ did: SAM, ai: false, keeper: false, added_by: null, roles: ["committee"] }];
   const held_until = [{ role: "committee", until: Date.UTC(2027, 6, 1) }, { role: "treasurer", until: Date.UTC(2027, 6, 1) }];
-  assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: ["change_agreement"] }), now).map((role) => role.line), ["The time for the role committee ends on 30 June 2027."]);
-  assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: ["change_agreement"] }), now + 12 * day).map((role) => role.line), ["The time for the role committee ended on 30 June 2027."]);
+  assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: ["change_agreement"] }), now).map((role) => role.line), ["The time for the role committee ends on June 30, 2027."]);
+  assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: ["change_agreement"] }), now + 12 * day).map((role) => role.line), ["The time for the role committee ended on June 30, 2027."]);
   assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: ["change_agreement"] }), now - 30 * day), []);
   assert.deepEqual(rolesEndingSoon(team({ held_until, people, i_may: [] }), now), []);
 });
@@ -711,5 +717,48 @@ test("how many hold a role is two numbers, empty for none, sent with the day", (
 test("an emailed invite says the role, the last day when there is one, and that it is not opened", () => {
   const one = { code: "c", email: "dana@acme.example", roles: ["member"], until: null };
   assert.equal(emailedLine(one), "Invited by email as member. They have not opened it yet.");
-  assert.equal(emailedLine({ ...one, until: Date.UTC(2027, 6, 1) - 1 }), "Invited by email as member until 30 June 2027. They have not opened it yet.");
+  assert.equal(emailedLine({ ...one, until: Date.UTC(2027, 6, 1) - 1 }), "Invited by email as member until June 30, 2027. They have not opened it yet.");
+});
+
+test("how long things last: the words of minutes, the choices of a secret's yes, and where each rule stands", () => {
+  assert.deepEqual([0, 1, 15, 60, 480, 1440].map((minutes) => minutesWords(minutes)), ["0 minutes", "1 minute", "15 minutes", "an hour", "8 hours", "24 hours"]);
+  assert.deepEqual(secretYesChoices(60).map(([key]) => key), ["0", "15", "60", "480", "1440"]);
+  assert.equal(secretYesChoices(60)[0][1], "Each time");
+  assert.equal(secretYesChoices(60)[2][1], "Once, and then not for an hour");
+  // What the team has now is a choice even where it is none of the usual ones.
+  assert.deepEqual(secretYesChoices(30).map(([key]) => key), ["0", "15", "30", "60", "480", "1440"]);
+  const groups = ruleGroups(["lengths.ai_days", "lengths.join_link_days", "lengths.secret_yes_minutes"].map((id) => ({ id })));
+  assert.deepEqual(groups.map((group) => [group.heading, group.sentences.length]), [["Deciding", 1], ["AIs and apps", 2]]);
+  for (const id of ["join_link_days", "join_ask_days", "ai_days", "remind_days", "secret_yes_minutes"]) assert.notEqual(ruleLabel(`lengths.${id}`), "");
+});
+
+test("someone is reminded as many days before as the team's agreement says", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const team = (remind_days: number) => ({ ended: false, i_may: ["change_agreement"], remind_days, ends: [{ rule: "objection", at: 20 * day, says: "x" }] });
+  assert.equal(endsSoon(team(14), 0).length, 0);
+  assert.equal(endsSoon(team(30), 0).length, 1);
+});
+
+test("a role's answer carries what it can do, and its name only where that changes", () => {
+  assert.deepEqual(roleEdit("night_watch", "", "", "", "Night watch", ["read"]), { until: null, at_least: null, at_most: null, may: ["read"] });
+  assert.deepEqual(roleEdit("night_watch", "", "1", "", " Officer ", ["read", "sign"]), { until: null, at_least: 1, at_most: null, name: "Officer", may: ["read", "sign"] });
+  assert.deepEqual(roleEdit("night_", "", "", "", "Night ", ["read"]), { until: null, at_least: null, at_most: null, may: ["read"] });
+  assert.equal(roleEdit("night_watch", "", "x", "", "Officer", []), null);
+  assert.equal(roleEdit("night_watch", "", "", "", "  ", []), null);
+  assert.equal(newRole(" ", ["read"]), null);
+  assert.deepEqual(newRole(" Clerk ", ["read"]), { name: "Clerk", may: ["read"] });
+});
+
+test("who can be a member is the team's words, with the months until it looks again", () => {
+  assert.equal(whoAnswer("  ", "12"), "none");
+  assert.deepEqual(whoAnswer(" People who work here ", ""), { says: "People who work here", again_every_months: null });
+  assert.deepEqual(whoAnswer("Bakers", "12"), { says: "Bakers", again_every_months: 12 });
+  assert.equal(whoAnswer("Bakers", "a year"), null);
+  const said = { id: "who_can_be", says: "Who can be a member: \u201cBakers\u201d." };
+  assert.equal(besideLabel(said), "\u201cBakers\u201d.");
+  // First on a link's page where the team says it, and not where it does not.
+  assert.deepEqual(firstRules([{ id: "run", says: "x" }, said]).facts.map((fact) => fact.id), ["run", "who_can_be"]);
+  const unsaid = { id: "who_can_be", says: "This agreement does not say who can be a member." };
+  assert.deepEqual(firstRules([{ id: "run", says: "x" }, unsaid]).facts.map((fact) => fact.id), ["run"]);
+  assert.equal(besideLabel(unsaid), unsaid.says);
 });

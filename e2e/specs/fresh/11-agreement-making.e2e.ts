@@ -3,7 +3,7 @@
 // definitions, the editor's toolbar, the step bar and the menu. The other
 // person is left not named, so nothing is sent to anybody. A picture is
 // kept of each step.
-import { byId, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -18,8 +18,7 @@ async function ensureIdentity() {
     await createIdentityInWizard("UI Agreements", `ui-agreements-${Date.now()}@example.com`);
     await click("wizard-finish");
   } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    const row = await $('[data-testid="identity-row"]');
-    if (await row.isExisting()) await row.click();
+    await chooseIdentity();
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
   }
