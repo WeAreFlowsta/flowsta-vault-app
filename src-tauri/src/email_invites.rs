@@ -49,7 +49,7 @@ pub(crate) struct Sent {
     #[serde(default)]
     pub note: String,
     pub at: u64,
-    /// "sent", "opened", "declined", "ran_out", or "already_in".
+    /// "sent", "opened", "declined", "ran_out", "taken_back", or "already_in".
     pub state: String,
     /// Who opened the link, once someone has.
     #[serde(default)]
@@ -94,6 +94,10 @@ pub(crate) struct Opened {
     /// The invite's public key, from the link: what the answer is sealed to.
     #[serde(default)]
     pub k: String,
+    /// When this Vault learned that the invite no longer stands: taken
+    /// back, declined, or run out.
+    #[serde(default)]
+    pub closed: Option<u64>,
 }
 
 /// What follows the `#` of an emailed link: who sent it, the one-time
@@ -586,12 +590,7 @@ pub(crate) async fn send_noted(state: &Arc<AppState>, key: &str, note: Option<St
 pub(crate) async fn take_back(state: &Arc<AppState>, key: &str) -> Result<usize, String> {
     let mut taken = 0;
     for (mut sent, _) in sent_all(state).await?.into_iter().filter(|(sent, _)| sent.agreement.as_deref() == Some(key) && sent.state == "sent") {
-        // Best effort for an ordinary invite: without it the link still
-        // opens, and its answer finds no invite waiting.
-        let declined = crate::delivery::post_mail("invite/decline", json!({ "code": sent.code })).await;
-        if sent.ready && declined.as_ref().is_err_and(|why| why != "not_found") {
-            return Err("This invite can be opened without your Vault, so taking it back needs Flowsta to hear. Check your connection and try again.".into());
-        }
+        close_link(&sent).await?;
         sent.state = "to_send".into();
         sent.prepared = None;
         sent.grant = None;
@@ -600,6 +599,59 @@ pub(crate) async fn take_back(state: &Arc<AppState>, key: &str) -> Result<usize,
         taken += 1;
     }
     Ok(taken)
+}
+
+/// The link of an invite stops working. Best effort for an ordinary one:
+/// without it the link still opens, and its answer finds no invite waiting.
+async fn close_link(sent: &Sent) -> Result<(), String> {
+    let declined = crate::delivery::post_mail("invite/decline", json!({ "code": sent.code })).await;
+    if sent.ready && declined.as_ref().is_err_and(|why| why != "not_found") {
+        return Err("This invite can be opened without your Vault, so taking it back needs Flowsta to hear. Check your connection and try again.".into());
+    }
+    Ok(())
+}
+
+/// An invite to a team that was emailed and not opened yet, for the team's page.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct EmailedOut {
+    pub code: String,
+    pub email: String,
+    pub roles: Vec<String>,
+    pub until: Option<u64>,
+}
+
+/// Every team invite this person emailed that nobody has opened yet, with its team.
+pub(crate) async fn emailed_to_teams(state: &Arc<AppState>) -> Vec<(String, EmailedOut)> {
+    still_to_open(sent_all(state).await.unwrap_or_default().into_iter().map(|(sent, _)| sent).collect())
+}
+
+fn still_to_open(sent: Vec<Sent>) -> Vec<(String, EmailedOut)> {
+    let mut open: Vec<Sent> = sent.into_iter().filter(|sent| sent.state == "sent").collect();
+    open.sort_by_key(|sent| sent.at);
+    open.into_iter().filter_map(|sent| Some((sent.team?, EmailedOut { code: sent.code, email: sent.email, roles: sent.roles, until: sent.until }))).collect()
+}
+
+const OPENED_ALREADY: &str = "They have opened this invite already.";
+
+/// Takes back a team's invite that was emailed and not opened yet. Once
+/// opened, it is a change on the team's page and is taken back there.
+pub(crate) async fn take_back_from_team(state: &Arc<AppState>, team: &str, code: &str) -> Result<(), String> {
+    let waiting = |all: Vec<(Sent, String)>| all.into_iter().map(|(sent, _)| sent).find(|sent| sent.code == code && sent.team.as_deref() == Some(team) && sent.state == "sent").ok_or(OPENED_ALREADY);
+    let sent = waiting(sent_all(state).await?)?;
+    close_link(&sent).await?;
+    // Read again: it may have been opened while the service was asked.
+    let mut sent = waiting(sent_all(state).await?)?;
+    sent.state = "taken_back".into();
+    sent.prepared = None;
+    sent.grant = None;
+    keep_sent(state, &sent).await?;
+    LOCKED.lock().unwrap().retain(|held| held.code != sent.code);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn team_email_take_back(team: String, code: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    take_back_from_team(&state, &team, &code).await
 }
 
 /// Is this draft waiting for someone to open an emailed invite?
@@ -816,7 +868,7 @@ pub(crate) async fn open(state: &Arc<AppState>, link: &str) -> Result<Opened, St
         return Err("This is an invite you sent yourself.".into());
     }
     let have = opened_all(state).await?.into_iter().find(|(have, _)| have.code == code);
-    let mut opened = have.as_ref().map(|(have, _)| have.clone()).unwrap_or(Opened { code: code.clone(), from, kind, name: name_in(link).unwrap_or_default(), at: crate::agreements::now_ms(), answered: false, k: key_in(link).unwrap_or_default() });
+    let mut opened = have.as_ref().map(|(have, _)| have.clone()).unwrap_or(Opened { code: code.clone(), from, kind, name: name_in(link).unwrap_or_default(), at: crate::agreements::now_ms(), answered: false, k: key_in(link).unwrap_or_default(), closed: None });
     if have.is_none() {
         keep(state, OPENED_ENTRY, &code, &opened, None).await?;
         // The email's own link shows its holder receives mail at the
@@ -851,7 +903,7 @@ async fn confirm_address(me: &str, token: &str) -> Result<(), String> {
 }
 
 async fn answer(state: &Arc<AppState>, me: &str, opened: &mut Opened) -> Result<bool, String> {
-    if opened.answered {
+    if opened.answered || opened.closed.is_some() {
         return Ok(false);
     }
     let at = crate::agreements::now_ms();
@@ -864,13 +916,15 @@ async fn answer(state: &Arc<AppState>, me: &str, opened: &mut Opened) -> Result<
             Ok(_) => {}
             // Someone answered first, or this Vault did and never heard back.
             Err(why) if why == "already_answered" => {}
+            // It no longer stands: nothing will arrive, and the person is told.
+            Err(why) if why == "not_found" => opened.closed = Some(at),
             Err(why) => return Err(why),
         },
         None => {
             crate::delivery::leave(&opened.from, &mail).await?;
         }
     }
-    opened.answered = true;
+    opened.answered = opened.closed.is_none();
     let have = opened_all(state).await?.into_iter().find(|(have, _)| have.code == opened.code).map(|(_, hash)| hash);
     keep(state, OPENED_ENTRY, &opened.code, opened, have).await?;
     Ok(true)
@@ -956,7 +1010,7 @@ pub(crate) async fn round(state: &Arc<AppState>, me: &str) -> Result<bool, Strin
             Err(why) => log::info!("[email invites] a link was not opened: {}", why),
         }
     }
-    for (mut opened, _) in opened_all(state).await?.into_iter().filter(|(opened, _)| !opened.answered) {
+    for (mut opened, _) in opened_all(state).await?.into_iter().filter(|(opened, _)| !opened.answered && opened.closed.is_none()) {
         changed |= answer(state, me, &mut opened).await.unwrap_or(false);
     }
     let waiting: Vec<Sent> = sent_all(state).await?.into_iter().map(|(sent, _)| sent).filter(|sent| sent.state == "sent").collect();
@@ -1029,6 +1083,8 @@ pub struct Waiting {
     pub kind: String,
     /// Its name, as the sender gave it.
     pub name: String,
+    /// It no longer stands, so nothing will arrive.
+    pub closed: bool,
 }
 
 /// What the pages say of emailed invites on their way.
@@ -1041,33 +1097,39 @@ pub struct WaitingOut {
 
 /// An opened link stops being shown as waiting after this long.
 const SHOWN_FOR_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// And one that no longer stands is said for this long.
+const CLOSED_FOR_MS: u64 = 3 * 24 * 60 * 60 * 1000;
 
 /// Which opened links still wait, given what has arrived: (sender, name)
 /// of every team invite and of every agreement that came from someone else.
 pub(crate) fn still_waiting(opened: &[Opened], arrived_teams: &[(String, String)], arrived_agreements: &[(String, String)], now: u64) -> Vec<Waiting> {
     opened
         .iter()
-        .filter(|open| open.at + SHOWN_FOR_MS > now)
+        .filter(|open| open.at + SHOWN_FOR_MS > now && open.closed.is_none_or(|at| at + CLOSED_FOR_MS > now))
         .filter(|open| {
             let arrived = if open.kind == "team" { arrived_teams } else { arrived_agreements };
             !arrived.iter().any(|(from, name)| *from == open.from && one_line(name) == open.name)
         })
-        .map(|open| Waiting { kind: open.kind.clone(), name: open.name.clone() })
+        .map(|open| Waiting { kind: open.kind.clone(), name: open.name.clone(), closed: open.closed.is_some() })
         .collect()
 }
 
 #[tauri::command]
 pub async fn invites_waiting(state: tauri::State<'_, Arc<AppState>>) -> Result<WaitingOut, String> {
+    waiting_out(&state).await
+}
+
+pub(crate) async fn waiting_out(state: &Arc<AppState>) -> Result<WaitingOut, String> {
     let held = HELD.lock().unwrap().len();
-    if crate::agreements::me(&state).is_none() {
+    if crate::agreements::me(state).is_none() {
         return Ok(WaitingOut { held, waiting: Vec::new() });
     }
-    let opened: Vec<Opened> = opened_all(&state).await?.into_iter().map(|(opened, _)| opened).collect();
+    let opened: Vec<Opened> = opened_all(state).await?.into_iter().map(|(opened, _)| opened).collect();
     if opened.is_empty() {
         return Ok(WaitingOut { held, waiting: Vec::new() });
     }
-    let teams: Vec<(String, String)> = crate::team_home::invites_out(&state).await?.into_iter().map(|invite| (invite.by, invite.title)).collect();
-    let agreements: Vec<(String, String)> = crate::agreements::all(&state)
+    let teams: Vec<(String, String)> = crate::team_home::invites_out(state).await?.into_iter().map(|invite| (invite.by, invite.title)).collect();
+    let agreements: Vec<(String, String)> = crate::agreements::all(state)
         .await?
         .into_iter()
         .filter_map(|(kept, _, _)| {
@@ -1156,6 +1218,14 @@ mod tests {
         assert_eq!(next_state("used"), None);
     }
     #[test]
+    fn a_team_page_lists_the_emailed_invites_nobody_has_opened() {
+        let sent = |code: &str, team: Option<&str>, state: &str, at: u64| serde_json::from_value::<Sent>(json!({ "code": code, "email": format!("{code}@acme.example"), "kind": "team", "team": team, "roles": ["member"], "until": 7, "name": "Acme", "at": at, "state": state })).unwrap();
+        let open = still_to_open(vec![sent("later", Some("t"), "sent", 2), sent("first", Some("t"), "sent", 1), sent("opened", Some("t"), "opened", 1), sent("back", Some("t"), "taken_back", 1), sent("draft", None, "sent", 1)]);
+        assert_eq!(open.iter().map(|(team, one)| (team.as_str(), one.code.as_str())).collect::<Vec<_>>(), [("t", "first"), ("t", "later")]);
+        assert_eq!((open[0].1.email.as_str(), open[0].1.roles.clone(), open[0].1.until), ("first@acme.example", vec!["member".to_string()], Some(7)));
+    }
+
+    #[test]
     fn an_answer_fills_the_first_open_place_of_its_role_once() {
         let draft = json!({ "title": "T", "blocks": [{ "block": "parties", "roles": { "host": [did(1)], "guest": [{ "open": "A guest" }, { "open": "Another" }] } }] });
         assert_eq!(open_places(&draft, "guest"), 2);
@@ -1179,13 +1249,17 @@ mod tests {
 
     #[test]
     fn an_opened_link_waits_until_its_invite_arrives_or_a_month_passes() {
-        let open = |kind: &str, name: &str, at: u64| Opened { code: "c".repeat(43), from: did(1), kind: kind.into(), name: name.into(), at, answered: true, k: String::new() };
+        let open = |kind: &str, name: &str, at: u64| Opened { code: "c".repeat(43), from: did(1), kind: kind.into(), name: name.into(), at, answered: true, k: String::new(), closed: None };
         let opened = vec![open("team", "Acme", 1_000), open("agreement", "A loan", 1_000)];
         assert_eq!(still_waiting(&opened, &[], &[], 2_000).len(), 2);
         let left = still_waiting(&opened, &[(did(1), "Acme".into())], &[(did(2), "A loan".into())], 2_000);
-        assert_eq!(left, vec![Waiting { kind: "agreement".into(), name: "A loan".into() }], "the team's arrived; the agreement of that name is from someone else");
+        assert_eq!(left, vec![Waiting { kind: "agreement".into(), name: "A loan".into(), closed: false }], "the team's arrived; the agreement of that name is from someone else");
         assert!(still_waiting(&opened, &[], &[(did(1), "A loan".into())], 2_000).iter().all(|w| w.kind == "team"));
         assert!(still_waiting(&opened, &[], &[], 1_000 + SHOWN_FOR_MS).is_empty());
+        // One that no longer stands says so for a few days, then goes.
+        let closed = vec![Opened { closed: Some(2_000), answered: false, ..open("team", "Acme", 1_000) }];
+        assert_eq!(still_waiting(&closed, &[], &[], 3_000), vec![Waiting { kind: "team".into(), name: "Acme".into(), closed: true }]);
+        assert!(still_waiting(&closed, &[], &[], 2_000 + CLOSED_FOR_MS).is_empty());
     }
 
     #[test]

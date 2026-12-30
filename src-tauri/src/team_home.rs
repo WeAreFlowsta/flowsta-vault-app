@@ -2736,6 +2736,8 @@ pub(crate) async fn sign_change(state: &Arc<AppState>, team: &str, proposal: &st
 pub(crate) struct TeamOut {
     /// The identity reading it.
     pub me: String,
+    /// Invites this person emailed that nobody has opened yet.
+    pub emailed: Vec<crate::email_invites::EmailedOut>,
     pub team: String,
     pub title: String,
     pub generation: u32,
@@ -3639,6 +3641,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
     let began = std::time::Instant::now();
     let all = held_all(state).await?;
     slow("the teams held", began);
+    let emailed = if all.is_empty() { Vec::new() } else { crate::email_invites::emailed_to_teams(state).await };
     for (held, _) in all {
         let Some(current) = held.current() else { continue };
         let began = std::time::Instant::now();
@@ -3702,6 +3705,7 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             i_may,
             can_invite_as,
             me: me.clone(),
+            emailed: emailed.iter().filter(|(team, _)| *team == held.team).map(|(_, one)| one.clone()).collect(),
             team: held.team.clone(),
             title: record.as_ref().map(|record| record.state.rules.title.clone()).unwrap_or_default(),
             generation: current.generation,

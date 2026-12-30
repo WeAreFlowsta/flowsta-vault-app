@@ -6628,6 +6628,8 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         }
         "email-send" => out(crate::email_invites::send_noted(&app, &text("key"), None, body.get("without_waiting").and_then(serde_json::Value::as_bool).unwrap_or(false)).await.map(|sent| json!({ "sent": sent }))),
         "email-take-back" => out(crate::email_invites::take_back(&app, &text("key")).await.map(|taken| json!({ "taken": taken }))),
+        "team-email-back" => out(crate::email_invites::take_back_from_team(&app, &text("team"), &text("code")).await.map(|_| json!({}))),
+        "email-invites-waiting" => out(crate::email_invites::waiting_out(&app).await.map(|waiting| to(&waiting))),
         "email-invites" => out(crate::email_invites::sent_out(&app).await.map(|list| to(&list))),
         "email-invite-open" => out(crate::email_invites::open(&app, &text("link")).await.map(|opened| to(&opened))),
         "team-app-preview" | "team-app-add" => match serde_json::from_value::<crate::team_home::AppSetup>(body.get("app").cloned().unwrap_or(serde_json::Value::Null)) {

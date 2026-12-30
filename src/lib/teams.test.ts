@@ -13,6 +13,7 @@ import {
   saidLine,
   joinsWhen,
   joiningLine,
+  emailedLine,
   askedLine,
   linkEndsLine,
   teamAccessWords,
@@ -705,4 +706,10 @@ test("how many hold a role is two numbers, empty for none, sent with the day", (
     assert.equal(roleAnswer("", least, most), null, `${least}/${most}`);
   assert.equal(shortLine({ role: "owner", more: 1 }), "The role owner needs 1 more person.");
   assert.equal(shortLine({ role: "director", more: 2 }), "The role director needs 2 more people.");
+});
+
+test("an emailed invite says the role, the last day when there is one, and that it is not opened", () => {
+  const one = { code: "c", email: "dana@acme.example", roles: ["member"], until: null };
+  assert.equal(emailedLine(one), "Invited by email as member. They have not opened it yet.");
+  assert.equal(emailedLine({ ...one, until: Date.UTC(2027, 6, 1) - 1 }), "Invited by email as member until 30 June 2027. They have not opened it yet.");
 });

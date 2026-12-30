@@ -78,6 +78,8 @@ import {
   endingSentences,
   appNewsLine,
   shownLine,
+  emailedLine,
+  type Emailed,
   saidLine,
   joinsWhen,
   joiningLine,
@@ -416,6 +418,12 @@ export default component$(() => {
       return { title: "Taken back", line: invite ? "The invite no longer works." : "Nothing in the team changes." };
     }),
   );
+  const takeBackEmail = $((team: string, code: string) =>
+    act(`back:${code}`, async () => {
+      await invoke("team_email_take_back", { team, code });
+      return { title: "Taken back", line: "The link in the email no longer works." };
+    }),
+  );
   const clear = $((team: string, proposal: string) =>
     act(`clear:${proposal}`, async () => {
       await invoke("team_change_clear", { team, proposal });
@@ -555,6 +563,23 @@ export default component$(() => {
         </span>
       ) : null;
     // Whoever proposed a change can take it back until it is made.
+    const emailedPart = (one: Emailed) => {
+      const code = one.code;
+      return (
+        <Card key={code} class="!gap-3.5" data-testid="team-emailed">
+          <SectionLabel>On its way</SectionLabel>
+          <div class="flex flex-col gap-1.5">
+            <span class="text-base font-semibold text-fg [overflow-wrap:anywhere]">{one.email}</span>
+            <span class="text-[14.5px] text-fg-2" data-testid="team-emailed-line">{emailedLine(one)}</span>
+          </div>
+          <div>
+            <Button disabled={busy.value !== null} data-testid="team-emailed-back" onClick$={() => takeBackEmail(teamId, code)}>
+              Take it back
+            </Button>
+          </div>
+        </Card>
+      );
+    };
     const backPart = (change: Change) => {
       const [proposal, invite] = [change.proposal, change.act === "add"];
       return change.by === me && !change.stale ? (
@@ -627,7 +652,8 @@ export default component$(() => {
     const persons = team.people.filter((p) => !p.ai && !p.keeper).length || team.members.length;
     const stateLine = teamLine(team);
     // A change that waits, for this person or for others, stands beside the page, on People and How it works.
-    const side = mine.length + others.length > 0 && (at === "team" || at === "agreement");
+    const emailed = team.in_team && !team.ended ? (team.emailed ?? []) : [];
+    const side = mine.length + others.length + emailed.length > 0 && (at === "team" || at === "agreement");
     const headLine = [
       team.is_a ? team.is_a[0].toUpperCase() + team.is_a.slice(1) : "",
       persons === 1 ? "1 person" : `${persons} people`,
@@ -1688,6 +1714,7 @@ export default component$(() => {
               })}
               </div>
             )}
+            {emailed.map(emailedPart)}
           </div>
         )}
         </div>

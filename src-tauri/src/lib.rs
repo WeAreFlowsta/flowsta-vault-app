@@ -650,6 +650,7 @@ pub fn run() {
             email_invites::agreement_email_note,
             email_invites::agreement_email_send,
             email_invites::agreement_email_take_back,
+            email_invites::team_email_take_back,
             agreements::agreement_delete_draft,
             agreements::agreement_make_final,
             agreements::agreement_act,

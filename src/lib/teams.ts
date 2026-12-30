@@ -289,6 +289,20 @@ export function laterLine(later: Later, me: string, known: KnownPerson[], timing
   return others.length === 0 ? "Nobody in the team can confirm this right now." : `${listed(others)} can confirm it.`;
 }
 
+/** An invite sent by email and not opened yet. */
+export interface Emailed {
+  code: string;
+  email: string;
+  roles: string[];
+  until: number | null;
+}
+
+/** What the page says under the address of an emailed invite. */
+export function emailedLine(one: Emailed): string {
+  const role = listed(one.roles);
+  return `Invited by email${role ? ` as ${role}` : ""}${one.until === null ? "" : ` until ${dayWords(one.until)}`}. They have not opened it yet.`;
+}
+
 export interface Team {
   me: string;
   team: string;
@@ -337,6 +351,8 @@ export interface Team {
   /** The days of notice the agreement asks of me before leaving, if any. */
   i_owe_notice?: number | null;
   /** Who said they will leave, and from when they can. */
+  /** Invites this person emailed that nobody has opened yet. */
+  emailed?: Emailed[];
   notices?: LeaveNotice[];
   /** The rules that hold until a day, soonest first: that moment, and the sentence that says so. */
   ends: RuleEnd[];
