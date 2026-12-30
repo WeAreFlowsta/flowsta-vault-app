@@ -24,10 +24,15 @@ async function ensureIdentity() {
 }
 const text = async (id: string) => String((await (await byId(id)).getProperty("textContent")) ?? "");
 const part = async (label: string) => {
-  for (const tab of await $$('[data-testid="team-tabs"] button')) {
-    if ((await tab.getText()) === label) return tab.click();
-  }
-  throw new Error(`the team's page has no part named ${label}`);
+  // The page may still be on its way back from another one.
+  await browser.waitUntil(async () => {
+    for (const tab of await $$('[data-testid="team-tabs"] button')) {
+      if ((await tab.getText()) !== label) continue;
+      await tab.click();
+      return true;
+    }
+    return false;
+  }, { timeout: 15_000, timeoutMsg: `the team's page has no part named ${label}` });
 };
 /** Opens a rule to change it: the first few are on the page, the rest under "Show everything". */
 const change = async (rule: string) => {
