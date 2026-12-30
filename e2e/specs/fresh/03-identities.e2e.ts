@@ -134,7 +134,12 @@ describe("two identities in one Vault", () => {
     await browser.waitUntil(async () => (await (await byId("unlock-problem")).getText()) === "That is not the password. Try again.", { timeout: 60_000, timeoutMsg: "nothing said the password was wrong" });
     // The field is ready with what was typed selected: the next letters take its place, all of them.
     await browser.waitUntil(async () => browser.execute(() => document.activeElement?.getAttribute("data-testid") === "unlock-password"), { timeout: 10_000, timeoutMsg: "the password field did not take focus after a wrong password" });
-    await browser.keys("abc");
+    await browser.waitUntil(async () => browser.execute(() => {
+      const box = document.activeElement as HTMLInputElement;
+      return box.selectionStart === 0 && box.selectionEnd === box.value.length;
+    }), { timeout: 5_000, timeoutMsg: "the wrong password was not selected" });
+    // The driver's own keys always go at the end of a field, whatever is selected.
+    for (const letter of "abc") await browser.execute((l: string) => { document.execCommand("insertText", false, l); }, letter);
     await browser.pause(500);
     expect(await (await byId("unlock-password")).getValue()).toBe("abc");
     expect(await (await byId("unlock-problem")).getText()).toBe("");
