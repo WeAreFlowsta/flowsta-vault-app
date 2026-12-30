@@ -30,7 +30,7 @@ import { allowanceNearlyUsed, asUsername, usernameProblem, usernameSay, USERNAME
 import { normalizeEmail, isValidEmail, emailsMatch, EMAIL_INVALID, EMAIL_MISMATCH } from "~/lib/email";
 import { sizeText, type DevicesProgress, type DeviceRow } from "~/components/vault/DevicesTab";
 import { arrivingFrom, asksForEmail, cardBars, cardWords, knownDevices, overviewCard, CONTINUE_HINT, type OtherDevice } from "~/lib/device-rules";
-import { buildFeed, timeAgo, type ActivityLogEntry } from "~/lib/activity";
+import { buildFeed, goTo, timeAgo, type ActivityLogEntry, type AgreementActivity } from "~/lib/activity";
 
 
 declare const __API_URL__: string;
@@ -87,6 +87,7 @@ export default component$(() => {
   // The Vault's own log (sign-ins, grants, changes) - the rest of the feed
   // is derived from signatures, backups and links.
   const activityLog = useSignal<ActivityLogEntry[]>([]);
+  const agreed = useSignal<AgreementActivity[]>([]);
   // Restored vault: re-enter the registered email (confirmed against the hash).
   const confirmEmailInput = useSignal("");
   const confirmEmailNote = useSignal("");
@@ -192,6 +193,14 @@ export default component$(() => {
     const unlisten = await listen("activity-recorded", async () => {
       activityLog.value = await invoke<ActivityLogEntry[]>("get_activity", { limit: 20 }).catch(() => []);
     });
+    // What happened to agreements; the line waits until the Vault has them.
+    const readAgreed = async () => {
+      const lines = await invoke<AgreementActivity[]>("agreements_activity").catch(() => null);
+      if (lines) agreed.value = lines;
+    };
+    void readAgreed();
+    const unlistenAgreed = await listen("agreements-changed", readAgreed);
+    cleanup(unlistenAgreed);
     const unlistenProfile = await listen("profile-changed", async () => {
       try { identity.value = await invoke<VaultIdentity>("get_identity"); } catch { /* locked */ }
     });
@@ -699,6 +708,7 @@ export default component$(() => {
     sigsLoaded,
     stats: backupStats.value,
     linkedApps: linkedApps.value,
+    agreements: agreed.value,
   }).slice(0, 3);
   // What this device knows, and the card that follows from it. No timer
   // changes the card's state; five quiet minutes change one sentence.
@@ -1275,16 +1285,11 @@ export default component$(() => {
                   <Row
                     key={item.key}
                     // Each line opens what it is about.
-                    href={item.icon === "signature" ? "/sign-it/" : item.icon === "backup" ? "/your-data/" : "/activity/"}
+                    onClick$={() => nav(item.goes ? goTo(item.goes) : "/activity/")}
                     data-testid="home-lately-row"
                   >
-                    <RowTitle class="!font-medium">
-                      {item.text}
-                      {item.strong && <span class="font-semibold">{item.strong}</span>}
-                    </RowTitle>
-                    {(item.detail || item.device) && (
-                      <RowNote>{[item.detail, item.device ? `on ${item.device}` : null].filter(Boolean).join(" · ")}</RowNote>
-                    )}
+                    <RowTitle class="!font-medium">{item.says}</RowTitle>
+                    {item.detail && <RowNote>{item.detail}</RowNote>}
                     <time q:slot="end" class="shrink-0 text-[14.5px] text-fg-2">{timeAgo(item.timestamp)}</time>
                   </Row>
                 ))}

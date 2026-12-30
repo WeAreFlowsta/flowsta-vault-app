@@ -71,7 +71,7 @@ test("what has happened runs newest first: withdrawn, changed, signed", () => {
 });
 
 test("the check of a file is one line; a concern is said in its own words", () => {
-  assert.deepEqual(checkLine({ checks_performed: ["a"], issues_found: [] }, 2048, 500), { warn: false, line: "2.0 KB · Nothing hidden found in it" });
+  assert.deepEqual(checkLine({ checks_performed: ["a"], issues_found: [] }, 2048, 500), { warn: false, line: "2 KB · Nothing hidden found in it" });
   assert.equal(checkLine({ checks_performed: ["a"], issues_found: [{ check_type: "gps", severity: "Warning", description: "The picture says where it was taken." }] }, 10, 500).warn, true);
   assert.match(checkLine(null, 2000, 500).line, /not checked/);
 });

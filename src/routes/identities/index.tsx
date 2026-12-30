@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openLink } from "@tauri-apps/plugin-shell";
 import { Connections, type Link } from "~/components/connections/Connections";
 import { failureToShow, NEW_AGREEMENT, OPEN_AGREEMENT, type AgreementRow, type KnownPerson } from "~/lib/agreements";
-import { appRows, isFlowsta, nameFor, peopleShared, siteRows, SaidError, type AppRow, type EmailGrant, type Names, type Site, type SiteRow, type WebSite } from "~/lib/connections";
+import { appRows, asked, isFlowsta, nameFor, OPEN_CONNECTION, peopleShared, siteRows, SaidError, type AppRow, type EmailGrant, type Names, type Site, type SiteRow, type WebSite } from "~/lib/connections";
 import { dedupeLinkedApps, type RawLinkedApp } from "~/lib/linked-apps";
 import { OPEN_TEAM, type Team } from "~/lib/teams";
 
@@ -27,6 +27,8 @@ export default component$(() => {
   const failures = useSignal(0);
   const peopleFailed = useSignal<string | null>(null);
   const names = useSignal<Names>({});
+  // The row another page asked for, once the lists it is in are here.
+  const wanted = useSignal<{ part: number; row: string | null } | null>(null);
   const now = useSignal(0);
   const rows = useSignal<AgreementRow[]>([]);
   const teams = useSignal<Team[]>([]);
@@ -120,7 +122,22 @@ export default component$(() => {
     void loadPeople();
     await Promise.all([loadApps(), loadSites(), loadGrants()]);
     linksLoading.value = false;
-    void loadWeb();
+    const word = sessionStorage.getItem(OPEN_CONNECTION);
+    if (word) {
+      sessionStorage.removeItem(OPEN_CONNECTION);
+      const look = () => {
+        const theirs = appRows(dedupeLinkedApps(linkedApps.value), scopes.value, sites.value, grants.value);
+        return asked(word, theirs, siteRows(web.value, sites.value, theirs, grants.value));
+      };
+      wanted.value = look();
+      // A website may be only in the list Flowsta keeps.
+      if (!wanted.value.row)
+        void loadWeb().then(() => {
+          const found = look();
+          if (found.row) wanted.value = found;
+        });
+      else void loadWeb();
+    } else void loadWeb();
     await on("agreements-changed", loadPeople);
     // Another device connected or disconnected something.
     await on("connections-changed", async () => {
@@ -182,6 +199,7 @@ export default component$(() => {
       sitesMissing={webMissing.value}
       link={link.value}
       said={said.value}
+      asked={wanted.value}
       busy={busy.value}
       onPart$={() => {
         said.value = null;

@@ -8,6 +8,9 @@ import { shortDid } from "./agreements";
 import type { DedupedLinkedApp } from "./linked-apps";
 import { localDay, type Team } from "./teams";
 
+/** Set by another page: "websites", or "app:" or "site:" and a name, for the row to open. */
+export const OPEN_CONNECTION = "vault.connections.open";
+
 export interface SharedWith {
   did: string;
   username: string | null;
@@ -245,6 +248,21 @@ export function siteRows(web: WebSite[], sites: Site[], apps: AppRow[], grants: 
   for (const g of grants.filter((g) => !listed.has(g.client_id) && !theirs.has(g.client_id)))
     rows.push({ key: `email:${g.client_id}`, name: g.app_name || "An app", address: null, kind: "email-only", logo: null, web_id: null, client_id: g.client_id, scopes: null, email: true, connected_at: null, last_used: null, sites: [] });
   return rows;
+}
+
+/**
+ * The part and the row another page asked for ("websites", "app:Openboard",
+ * "site:openboard.example"). A site may have become an app since, or the
+ * other way round, so both are looked through; what is gone opens its part.
+ */
+export function asked(what: string, apps: AppRow[], sites: SiteRow[]): { part: number; row: string | null } {
+  if (what === "websites") return { part: 2, row: null };
+  const [kind, name] = [what.slice(0, what.indexOf(":")), what.slice(what.indexOf(":") + 1).toLowerCase()];
+  const site = sites.find((s) => [s.name, s.address, ...s.sites.map((one) => hostOf(one.origin))].some((word) => word?.toLowerCase() === name));
+  const app = apps.find((a) => a.name.toLowerCase() === name || a.sites.some((one) => hostOf(one.origin).toLowerCase() === name));
+  if (app && (kind === "app" || !site)) return { part: 1, row: app.key };
+  if (site) return { part: 2, row: site.key };
+  return { part: kind === "app" ? 1 : 2, row: null };
 }
 
 /** "today", "yesterday", or the day it was. */

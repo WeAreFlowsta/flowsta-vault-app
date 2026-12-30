@@ -473,6 +473,107 @@
     opacity: 0.45;
   }
 }
+/* Your Data: where it is kept, the devices drawn on the right. */
+.v-kept {
+  min-height: 236px;
+}
+.v-kept h2 {
+  margin: 0;
+  font-family: "M PLUS Rounded 1c", "Figtree Variable", ui-sans-serif, system-ui, sans-serif;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+.v-kept p {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.45;
+}
+.v-kept-words {
+  position: relative;
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  max-width: min(600px, 62%);
+}
+.v-kept-last {
+  font-size: 15px;
+  color: #d5e4ff;
+}
+.v-kept button {
+  min-height: 50px;
+  padding: 0 24px;
+  border-radius: 99px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #fff;
+  background: #04142b99;
+  box-shadow: inset 0 0 0 1px #ffffff52;
+}
+.v-kept button:hover {
+  filter: brightness(1.12);
+}
+.v-kept button.v-kept-main {
+  color: #0a0d12;
+  background: linear-gradient(180deg, #fff, #dfe5ec);
+  box-shadow: none;
+}
+.v-kept button.v-kept-skip {
+  justify-self: start;
+  padding: 0 4px;
+  background: none;
+  box-shadow: none;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.v-kept-bar {
+  overflow: hidden;
+  max-width: 420px;
+  height: 10px;
+  border-radius: 99px;
+  background: #04142b99;
+}
+.v-kept-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: #fff;
+}
+.v-band-devices {
+  position: absolute;
+  right: 34px;
+  top: 50%;
+  width: 300px;
+  height: 190px;
+  margin-top: -95px;
+}
+@media (max-width: 900px) {
+  .v-kept-words {
+    max-width: 100%;
+  }
+  .v-band-devices {
+    right: -60px;
+    opacity: 0.28;
+  }
+}
+@media (max-width: 760px) {
+  .v-band-devices {
+    display: none;
+  }
+}
+@media (max-width: 600px) {
+  .v-kept {
+    padding: 26px 22px;
+  }
+  .v-kept h2 {
+    font-size: 26px;
+  }
+  .v-kept-buttons button {
+    flex: 1 1 auto;
+  }
+}
 /* A large card that starts something: its own color, a drawing on the right. */
 .v-rich {
   position: relative;

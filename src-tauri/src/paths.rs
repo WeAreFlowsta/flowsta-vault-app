@@ -139,6 +139,8 @@ pub fn quota_cache_path(root: &Path) -> PathBuf { root.join(QUOTA_CACHE) }
 pub fn quota_key_path(root: &Path) -> PathBuf { root.join(QUOTA_KEY) }
 /// Apps Flowsta is still to be told no longer get the email address.
 pub fn email_stops_owed_path(root: &Path) -> PathBuf { root.join("email-stops-owed.json") }
+/// When everything was last exported from this device, in unix seconds.
+pub fn last_export_path(root: &Path) -> PathBuf { root.join("last-export") }
 pub fn activity_path(root: &Path) -> PathBuf { root.join(ACTIVITY_FILE) }
 pub fn restore_choice_path(root: &Path) -> PathBuf { root.join(RESTORE_CHOICE_MARKER) }
 pub fn removed_marker_path(root: &Path) -> PathBuf { root.join(REMOVED_MARKER) }

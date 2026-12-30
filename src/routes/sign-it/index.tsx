@@ -23,7 +23,7 @@ import { Empty, Skeleton } from "~/components/ui/Row";
 import { Creation, type Signer } from "~/components/sign-it/Creation";
 import { Gallery } from "~/components/sign-it/Gallery";
 import { SayFields } from "~/components/sign-it/SayFields";
-import { checkLine, nameOf, NOTHING_SAID, pictureOf, sayOf, shown, sizeOf, standing, usesLine, type Creation as Sig } from "~/lib/creations";
+import { checkLine, nameOf, NOTHING_SAID, OPEN_CREATION, pictureOf, sayOf, shown, sizeOf, standing, usesLine, type Creation as Sig } from "~/lib/creations";
 
 // Build-time API URL - vite's `define` injects this as a compile-time
 // global (see vite.config.ts). It is NOT a property on `window`, so any
@@ -223,6 +223,12 @@ export default component$(() => {
   const restoredRecently = useSignal(false);
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async () => {
+    // Another page asked for one creation: it opens as soon as it is in the list.
+    const wanted = sessionStorage.getItem(OPEN_CREATION);
+    if (wanted) {
+      sessionStorage.removeItem(OPEN_CREATION);
+      openHash.value = wanted;
+    }
     try {
       const id = await invoke<{ did: string; display_name: string | null; web_username: string | null }>("get_identity");
       me.value = { did: id.did, name: id.display_name, username: id.web_username };

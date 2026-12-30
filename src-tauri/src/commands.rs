@@ -5783,6 +5783,7 @@ pub async fn export_all_data_to_file(
             None
         }
     };
+    let records_included = sealed.is_some();
     let sealed_count = sealed.as_ref().map(|v| v.len()).unwrap_or(0);
 
     let export = crate::backup::export_all_data_with_progress(
@@ -5805,12 +5806,26 @@ pub async fn export_all_data_to_file(
         .map_err(|e| format!("Failed to serialize export: {}", e))?;
     let bytes = content.len();
     std::fs::write(&path, &content).map_err(|e| format!("Failed to write file: {}", e))?;
+    let at = crate::ipc_server::unix_now();
+    if let Err(e) = crate::vault::write_atomic(&crate::paths::last_export_path(&state.identity_root()), at.to_string().as_bytes()) {
+        log::warn!("the date of the export was not kept: {}", e);
+    }
+    state.activity.record("exported", "Exported everything", None, None, None);
 
     Ok(serde_json::json!({
         "bytes": bytes,
         "signatures_included": signatures_included,
+        // False when the private records could not be read just then: the
+        // person is told, since a file without them looks the same.
+        "records_included": records_included,
         "sealed_records": sealed_count,
     }))
+}
+
+/// When everything was last exported from this device, in unix seconds.
+#[tauri::command]
+pub fn last_export(state: State<'_, Arc<AppState>>) -> Option<u64> {
+    std::fs::read_to_string(crate::paths::last_export_path(&state.identity_root())).ok()?.trim().parse().ok()
 }
 
 /// Export (decrypt) one app's backup straight to `path` - the file-writing

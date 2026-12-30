@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgreementRow, PartyRow } from "./agreements";
-import { appRows, disconnectWords, isFlowsta, knowsLine, peopleShared, sharedLine, siteLine, siteRows, whenWords, type Site, type WebSite } from "./connections";
+import { appRows, asked, disconnectWords, isFlowsta, knowsLine, peopleShared, sharedLine, siteLine, siteRows, whenWords, type Site, type WebSite } from "./connections";
 import { dedupeLinkedApps } from "./linked-apps";
 import type { Team } from "./teams";
 
@@ -89,4 +89,16 @@ test("a site's line says its address and when it was used", () => {
 test("disconnecting says that the email stops only where it has it", () => {
   assert.ok(disconnectWords("app", true).endsWith("It stops getting your email address."));
   assert.ok(!disconnectWords("site", false).includes("email"));
+});
+
+test("what another page asked for opens its row, wherever it is listed now", () => {
+  const sites = [site("https://openboard.example", { client_id: "board" }), site("https://polls.example", { client_id: "polls" })];
+  const apps = appRows(dedupeLinkedApps([{ app_name: "ProofPoll", app_agent_pub_key: "k", linked_at: 5, client_id: "polls" }]), {}, sites, []);
+  const rows = siteRows([{ id: "7", clientId: "board", appName: "Openboard" }], sites, apps, []);
+  assert.deepEqual(asked("websites", apps, rows), { part: 2, row: null });
+  assert.deepEqual(asked("app:ProofPoll", apps, rows), { part: 1, row: "polls" });
+  assert.deepEqual(asked("site:openboard.example", apps, rows), { part: 2, row: "web:7" });
+  assert.deepEqual(asked("app:Openboard", apps, rows), { part: 2, row: "web:7" }, "a website the email was shared with");
+  assert.deepEqual(asked("site:polls.example", apps, rows), { part: 1, row: "polls" }, "an address of an app");
+  assert.deepEqual(asked("app:Gone", apps, rows), { part: 1, row: null });
 });

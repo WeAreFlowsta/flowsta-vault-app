@@ -5,13 +5,14 @@
  * time, and what can be done is in there. What it shows is worked out in
  * ~/lib/connections; what it does is done by the page (routes/identities).
  */
-import { $, component$, Slot, useSignal, type QRL } from "@builder.io/qwik";
+import { $, component$, useSignal, useTask$, type QRL } from "@builder.io/qwik";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { Dialog } from "~/components/ui/Dialog";
 import { Field } from "~/components/ui/Field";
 import { Picture } from "~/components/ui/Picture";
+import { Acts, Letter, OpenRow } from "~/components/ui/OpenRow";
 import { Empty, Loading, Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
 import { StateMark } from "~/components/ui/StateMark";
 import { StillWorking } from "~/components/ui/StillWorking";
@@ -42,6 +43,8 @@ interface ConnectionsProps {
   link: Link;
   /** Said at the top of the part that is open. */
   said: { tone: "ok" | "bad" | "warn"; title: string } | null;
+  /** The part and the row to open with, when another page asked for one. */
+  asked?: { part: number; row: string | null } | null;
   /** The row that is being worked on. */
   busy: string | null;
   onPart$: QRL<() => void>;
@@ -66,6 +69,10 @@ export const Connections = component$<ConnectionsProps>((props) => {
   const open = useSignal<string | null>(null);
   const find = useSignal("");
   const asking = useSignal<{ kind: "app"; app: AppRow } | { kind: "site"; site: SiteRow } | null>(null);
+  useTask$(({ track }) => {
+    const one = track(() => props.asked);
+    if (one) [part.value, open.value] = [one.part, one.row];
+  });
   const flip = $((key: string) => (open.value = open.value === key ? null : key));
   const wanted = find.value.trim().toLowerCase().replace(/^@/, "");
   const fits = (...words: (string | null)[]) => !wanted || words.some((word) => word?.toLowerCase().includes(wanted));
@@ -131,7 +138,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
             <Card class="!p-3" data-testid="connections-people">
               <Rows>
                 {shownPeople.map((p) => (
-                  <Item key={p.did} name={p.name} line={sharedLine(p)} open={open.value === p.did} onFlip$={() => flip(p.did)} data-testid="connection-person">
+                  <OpenRow key={p.did} name={p.name} line={sharedLine(p)} open={open.value === p.did} onFlip$={() => flip(p.did)} data-testid="connection-person">
                     <Picture q:slot="lead" id={p.did} size={44} label="" />
                     {p.username && p.name !== `@${p.username}` && <p class="m-0 text-fg-2">@{p.username}</p>}
                     <Rows>
@@ -165,7 +172,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
                         </Button>
                       )}
                     </Acts>
-                  </Item>
+                  </OpenRow>
                 ))}
               </Rows>
             </Card>
@@ -199,7 +206,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
           <Card class="!p-3" data-testid="connections-apps">
             <Rows>
               {shownApps.map((app) => (
-                <Item key={app.key} name={app.name} line={appLine(app, now)} open={open.value === app.key} onFlip$={() => flip(app.key)} data-testid="linked-app">
+                <OpenRow key={app.key} name={app.name} line={appLine(app, now)} open={open.value === app.key} onFlip$={() => flip(app.key)} data-testid="linked-app">
                   <Letter q:slot="lead" name={app.name} />
                   {app.email && <EmailLine busy={busy === `email:${app.client_id}`} disabled={busy !== null} onStop$={() => props.onStopEmail$(app.client_id!, app.name)} />}
                   {app.sites.filter((s) => s.has_authenticated || s.trusted).map((s) => (
@@ -214,7 +221,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
                       Disconnect
                     </Button>
                   </Acts>
-                </Item>
+                </OpenRow>
               ))}
             </Rows>
           </Card>
@@ -224,7 +231,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
           <Card class="!p-3" data-testid="connections-sites">
             <Rows>
               {shownSites.map((site) => (
-                <Item key={site.key} name={site.name} line={siteLine(site, now, linked)} open={open.value === site.key} onFlip$={() => flip(site.key)} data-testid="connected-site">
+                <OpenRow key={site.key} name={site.name} line={siteLine(site, now, linked)} open={open.value === site.key} onFlip$={() => flip(site.key)} data-testid="connected-site">
                   {sanitizeImageUrl(site.logo) ? (
                     <img q:slot="lead" src={sanitizeImageUrl(site.logo)!} alt="" width={44} height={44} class="h-11 w-11 shrink-0 rounded-[14px] object-cover" />
                   ) : site.kind === "flowsta" ? (
@@ -264,7 +271,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
                       </Button>
                     </Acts>
                   )}
-                </Item>
+                </OpenRow>
               ))}
             </Rows>
           </Card>
@@ -304,44 +311,11 @@ export const Connections = component$<ConnectionsProps>((props) => {
   );
 });
 
-/** One row that opens in place: a name and a line, and under it, when open, what is inside. */
-const Item = component$<{ name: string; line: string; open: boolean; onFlip$: QRL<() => void>; "data-testid"?: string }>(({ name, line, open, onFlip$, ...rest }) => (
-  <div class={`v-row relative flex flex-col ${open ? "my-1 rounded-[22px] bg-open" : ""}`} data-testid={rest["data-testid"]} data-name={name} data-open={open || undefined}>
-    <button type="button" aria-expanded={open} onClick$={onFlip$} class={`v-focus flex w-full items-center gap-[15px] rounded-2xl px-3.5 py-[13px] text-left ${open ? "" : "hover:bg-hover"}`}>
-      <Slot name="lead" />
-      <span class="flex min-w-0 flex-1 flex-col">
-        <RowTitle>{name}</RowTitle>
-        <RowNote>{line}</RowNote>
-      </span>
-      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class={`flex-none text-fg-2 motion-safe:transition-transform ${open ? "rotate-180" : ""}`}>
-        <path d="M19 9l-7 7-7-7" />
-      </svg>
-    </button>
-    {/* Always in the page, so the rows stay beside each other in it: what is closed is not shown. */}
-    <div class={open ? "flex flex-col gap-3.5 px-3.5 pb-[18px] pt-0.5 text-[15.5px] text-fg min-[641px]:pl-[73px]" : "hidden"}>
-      <Slot />
-    </div>
-  </div>
-));
-
-const Acts = component$(() => (
-  <div class="mt-1 flex flex-wrap gap-2.5 [&>button]:whitespace-nowrap max-[640px]:[&>button]:flex-1 max-[640px]:[&>button]:px-3">
-    <Slot />
-  </div>
-));
-
 const Icon = component$<{ path: string }>(({ path }) => (
   <span class="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d={path} />
     </svg>
-  </span>
-));
-
-/** An app or a site with no picture of its own: its first letter. */
-const Letter = component$<{ name: string }>(({ name }) => (
-  <span aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-accent text-[19px] font-bold text-on-accent">
-    {name.charAt(0).toUpperCase() || "?"}
   </span>
 ));
 

@@ -1432,6 +1432,41 @@ pub(crate) fn happened(kept: &Kept, me: Option<&str>, labels: &std::collections:
     out
 }
 
+/// One line of Activity about an agreement: who did what to which one, when.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ActivityOut {
+    pub key: String,
+    pub title: String,
+    #[serde(flatten)]
+    pub what: HappenedOut,
+    /// True for the signature that brought it into force.
+    pub in_force: bool,
+}
+
+/// What has happened to one agreement, as Activity takes it. A draft and a
+/// request this person has not accepted have nothing to say there.
+pub(crate) fn activity_lines(kept: &Kept, me: Option<&str>, labels: &std::collections::HashMap<String, String>, now: u64) -> Vec<ActivityOut> {
+    if kept.draft || kept.request {
+        return Vec::new();
+    }
+    let this = row(kept, 0, me, now);
+    let lines = happened(kept, me, labels);
+    // The state it reached is read from the last signature: nothing is
+    // signed after an agreement is in force.
+    let last = lines.iter().rposition(|one| one.kind == "sign").filter(|_| matches!(this.state, "in_force" | "ending" | "ended"));
+    lines.into_iter().enumerate().map(|(i, what)| ActivityOut { key: kept.key.clone(), title: this.title.clone(), what, in_force: last == Some(i) }).collect()
+}
+
+/// What has happened to every agreement this identity holds, newest first.
+#[tauri::command]
+pub async fn agreements_activity(state: State<'_, Arc<AppState>>) -> Result<Vec<ActivityOut>, String> {
+    let (me, now, labels) = (me(&state), now_ms(), people_labels(&state));
+    let mut lines: Vec<ActivityOut> = all(&state).await?.iter().flat_map(|(kept, _, _)| activity_lines(kept, me.as_deref(), &labels, now)).collect();
+    lines.sort_by_key(|line| std::cmp::Reverse(line.what.at));
+    lines.truncate(500);
+    Ok(lines)
+}
+
 /// The review of an agreement, as its page shows it.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ReviewOut {
@@ -2149,6 +2184,21 @@ mod tests {
         let lines = happened(&held, Some(&me), &labels);
         assert_eq!(lines.iter().map(|one| (one.kind.as_str(), one.mine, one.at)).collect::<Vec<_>>(), vec![("made", false, NOW - 3000), ("sign", false, NOW - 3000), ("sign", true, NOW - 1000)]);
         assert_eq!((lines[0].who.as_str(), lines[0].who_name.as_deref(), lines[2].who_name.as_deref()), (dana.as_str(), Some("@dana"), None));
+    }
+
+    #[test]
+    fn activity_names_the_signature_that_brought_an_agreement_into_force() {
+        let (me, dana) = (did(&ME), did(&DANA));
+        let labels = std::collections::HashMap::from([(dana, "@dana".to_string())]);
+        let mut held = kept(vec![sign(&ME, format::Act::Sign, NOW - 2000)]);
+        let lines = |held: &Kept| activity_lines(held, Some(&me), &labels, NOW).into_iter().map(|line| (line.what.kind, line.what.mine, line.in_force)).collect::<Vec<_>>();
+        assert_eq!(lines(&held), vec![("sign".to_string(), true, false)], "it still waits on Dana");
+        held.signed.push(sign(&DANA, format::Act::Sign, NOW - 1000));
+        assert_eq!(lines(&held), vec![("sign".to_string(), true, false), ("sign".to_string(), false, true)]);
+        held.request = true;
+        assert!(lines(&held).is_empty(), "a request not accepted says nothing");
+        (held.request, held.draft) = (false, true);
+        assert!(lines(&held).is_empty(), "nor does a draft");
     }
 
     #[test]
