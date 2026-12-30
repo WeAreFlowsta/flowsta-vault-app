@@ -66,6 +66,7 @@ describe("a team of three: a suspension, and coming back after everyone else lef
     await accepts(PORT_C, two.third);
     await browser.waitUntil(async () => (await others()).length === 2, { timeout: 120_000, timeoutMsg: "the page does not show both others" });
     await until("the second person sees the third", () => inOn(PORT_B, two.third), 900);
+    expect(await there("team-said")).toBe(false);
     await shot("three-in");
     await note("three people");
   });

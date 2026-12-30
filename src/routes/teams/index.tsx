@@ -143,6 +143,8 @@ export default component$(() => {
     line: string;
     /** Someone it says will be removed: once they are, it has nothing left to say. */
     until_gone?: string;
+    /** It speaks of people still to join: once the team has this many, they have. */
+    until_people?: number;
   } | null>(null);
 
   const load = $(async () => {
@@ -653,6 +655,10 @@ export default component$(() => {
     const stateLine = teamLine(team);
     // A change that waits, for this person or for others, stands beside the page, on People and How it works.
     const emailed = team.in_team && !team.ended ? (team.emailed ?? []) : [];
+    // What was said of a change goes once the team shows the change itself.
+    const saidIsOver =
+      (said.value?.until_gone !== undefined && !team.people.some((p) => p.did === said.value?.until_gone)) ||
+      (said.value?.until_people !== undefined && team.people.length >= said.value.until_people);
     const side = mine.length + others.length + emailed.length > 0 && (at === "team" || at === "agreement");
     const headLine = [
       team.is_a ? team.is_a[0].toUpperCase() + team.is_a.slice(1) : "",
@@ -677,6 +683,7 @@ export default component$(() => {
               tone: "ok",
               title: sent.length === 1 ? `Invite ${emailed ? "emailed" : "sent"} to ${sent[0]}` : `${sent.length} invites sent`,
               line: sent.length === 1 ? "They join once they accept in their own Vault." : `To ${listed(sent)}. Each joins once they accept in their own Vault.`,
+              until_people: team.people.length + sent.length,
             };
             await load();
           }}
@@ -786,7 +793,7 @@ export default component$(() => {
         )}
 
         <StillWorking when={busy.value !== null} />
-        {said.value && !(said.value.until_gone && !team.people.some((p) => p.did === said.value?.until_gone)) && (
+        {said.value && !saidIsOver && (
           <Alert
             tone={said.value.tone}
             title={said.value.title}
