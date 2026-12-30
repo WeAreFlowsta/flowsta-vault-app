@@ -273,11 +273,16 @@ export async function shownNow(b: WebdriverIO.Browser = browser): Promise<Shown>
       out.card = null;
     }
     const SYNC = /(In sync|Finishing setup|Receiving your private data.*|Setup not finished.*|Getting \d.*|Missing \d.*|This device is getting.*|Holds \d.*)$/;
-    const listed = Array.from(document.querySelectorAll("li")).filter((li) => q(li, "device-presence"));
+    // Settings, Devices: one mark for each device, and what more is said of it.
+    const listed = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="device-state"]'));
     if (listed.length > 0) {
       out.rows = listed
-        .map((li) => ({ name: (li.querySelector("p")?.childNodes[0]?.textContent || "").trim(), presence: text(q(li, "device-presence")), sync: text(q(li, "device-sync")) || null }))
-        .filter((r) => !/^This device/.test(r.presence));
+        .filter((el) => el.dataset.mine === undefined)
+        .map((el) => {
+          const says = text(el);
+          const on = /^(In sync|On now|Syncing)$/.test(says);
+          return { name: (el.dataset.name || "").trim(), presence: on ? "Online" : says, sync: says === "In sync" ? says : el.dataset.more || null };
+        });
     } else if (chip) {
       // No list on this page: the sidebar's tooltip holds the same rows.
       const lines = (chip.getAttribute("title") || "").split("\n").filter((l) => /^[^:]+: /.test(l));

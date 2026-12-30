@@ -28,7 +28,7 @@ import { connectionStatusContext, devicesLightContext, pendingSignPathsContext, 
 import { NEW_AGREEMENT } from "~/lib/agreements";
 import { allowanceNearlyUsed, asUsername, usernameProblem, usernameSay, USERNAME_MAX, type UsernameCheck } from "~/lib/home";
 import { normalizeEmail, isValidEmail, emailsMatch, EMAIL_INVALID, EMAIL_MISMATCH } from "~/lib/email";
-import { sizeText, type DevicesProgress, type DeviceRow } from "~/components/vault/DevicesTab";
+import { sizeText, type DevicesProgress, type DeviceRow } from "~/lib/devices-list";
 import { arrivingFrom, asksForEmail, cardBars, cardWords, knownDevices, overviewCard, CONTINUE_HINT, type OtherDevice } from "~/lib/device-rules";
 import { buildFeed, goTo, timeAgo, type ActivityLogEntry, type AgreementActivity } from "~/lib/activity";
 

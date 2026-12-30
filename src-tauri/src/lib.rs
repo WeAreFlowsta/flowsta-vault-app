@@ -584,6 +584,7 @@ pub fn run() {
             // "Restart to update" starts the new version with this process's
             // arguments, the login one included: a restart the person asked
             // for shows the window.
+            commands::apply_hide_from_capture(app.handle(), &app_state);
             let restarted_to_update = updater::take_show_after_restart(&app_state.data_dir);
             if restarted_to_update {
                 show_main_window(app.handle());
@@ -773,6 +774,9 @@ pub fn run() {
             commands::check_api_connectivity,
             commands::get_auto_lock_minutes,
             commands::set_auto_lock_minutes,
+            commands::get_hide_from_capture,
+            commands::set_hide_from_capture,
+            commands::holochain_version,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
             commands::change_vault_password,

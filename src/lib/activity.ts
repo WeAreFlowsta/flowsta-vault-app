@@ -318,7 +318,7 @@ export function pick(items: FeedItem[], kind: Kind | null, words: string): FeedI
   return items.filter((item) => (!kind || item.kind === kind) && (!wanted || `${item.says} ${item.detail ?? ""} ${dayWords(item.timestamp)}`.toLowerCase().includes(wanted)));
 }
 
-const dayWords = (unixSecs: number) => new Date(unixSecs * 1000).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
+export const dayWords = (unixSecs: number) => new Date(unixSecs * 1000).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
 
 /** Today, yesterday, the rest of this month, then a part for each month. */
 export function groups(items: FeedItem[], now = Date.now()): { title: string; items: (FeedItem & { when: string })[] }[] {

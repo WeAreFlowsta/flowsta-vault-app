@@ -13,7 +13,7 @@ describe("the look the person chose", () => {
     assert.equal(asThemeChoice("system"), "system");
   });
   it("has a name for every choice", () => {
-    assert.deepEqual(THEME_CHOICES.map((c) => THEME_LABEL[c]), ["Dark", "Light", "Match system"]);
+    assert.deepEqual(THEME_CHOICES.map((c) => THEME_LABEL[c]), ["Dark", "Light", "Device"]);
   });
   it("is read by the early script under the same key", () => {
     const early = readFileSync(new URL("../../public/theme.js", import.meta.url), "utf8");

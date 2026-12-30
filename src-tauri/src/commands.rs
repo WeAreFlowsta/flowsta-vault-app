@@ -4502,6 +4502,56 @@ pub fn set_auto_lock_minutes(
     Ok(())
 }
 
+/// Whether this system can keep a window out of screenshots. Linux has no
+/// such thing, so there the switch is not shown.
+const CAN_HIDE_FROM_CAPTURE: bool = cfg!(any(target_os = "windows", target_os = "macos"));
+
+/// The person's choice, on until they turn it off.
+fn hidden_from_capture(settings: &serde_json::Value) -> bool {
+    settings.get("hide_from_capture").and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+fn read_settings(state: &AppState) -> serde_json::Value {
+    std::fs::read_to_string(crate::paths::settings_path(&state.data_dir)).ok().and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok()).filter(|value| value.is_object()).unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Keeps the window out of screenshots and screen sharing, as the person
+/// chose. Called at the start and when the switch is pressed.
+pub(crate) fn apply_hide_from_capture(app: &tauri::AppHandle, state: &AppState) {
+    use tauri::Manager;
+    if !CAN_HIDE_FROM_CAPTURE {
+        return;
+    }
+    let on = hidden_from_capture(&read_settings(state));
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(e) = window.set_content_protected(on) {
+            log::warn!("the window could not be {} screenshots: {}", if on { "hidden from" } else { "shown in" }, e);
+        }
+    }
+}
+
+/// `None` where the system cannot do it.
+#[tauri::command]
+pub fn get_hide_from_capture(state: State<'_, Arc<AppState>>) -> Option<bool> {
+    CAN_HIDE_FROM_CAPTURE.then(|| hidden_from_capture(&read_settings(&state)))
+}
+
+#[tauri::command]
+pub fn set_hide_from_capture(on: bool, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<Option<bool>, String> {
+    let mut settings = read_settings(&state);
+    settings["hide_from_capture"] = serde_json::json!(on);
+    let data = serde_json::to_string_pretty(&settings).map_err(|e| format!("Serialization failed: {}", e))?;
+    crate::vault::write_atomic(&crate::paths::settings_path(&state.data_dir), data.as_bytes()).map_err(|e| format!("Failed to save settings: {}", e))?;
+    apply_hide_from_capture(&app, &state);
+    Ok(get_hide_from_capture(state))
+}
+
+/// The version of Holochain this Vault runs, for the About page.
+#[tauri::command]
+pub fn holochain_version() -> &'static str {
+    crate::dna::KIT_07.conductor.version
+}
+
 /// Whether Flowsta Vault is registered to start at login.
 #[tauri::command]
 pub fn get_autostart_enabled(app: tauri::AppHandle) -> Result<bool, String> {
@@ -10330,6 +10380,18 @@ mod page_problem_tests {
     fn a_page_problem_is_one_short_line() {
         let line = super::page_problem_line(&format!("broke\n[2026-01-01][INFO] forged{}", "x".repeat(2000)));
         assert!(!line.contains('\n') && line.chars().count() == 600);
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    #[test]
+    fn the_vault_is_hidden_from_screenshots_until_the_person_says_otherwise() {
+        let read = |text: &str| super::hidden_from_capture(&serde_json::from_str(text).unwrap());
+        assert!(read("{}"));
+        assert!(read(r#"{"auto_lock_minutes":5}"#));
+        assert!(!read(r#"{"hide_from_capture":false}"#));
+        assert!(read(r#"{"hide_from_capture":true}"#));
     }
 }
 

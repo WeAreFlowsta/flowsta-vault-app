@@ -169,7 +169,7 @@ export interface SiteRow {
   sites: Site[];
 }
 
-const hostOf = (origin: string): string => {
+export const hostOf = (origin: string): string => {
   try {
     return new URL(origin).hostname;
   } catch {
