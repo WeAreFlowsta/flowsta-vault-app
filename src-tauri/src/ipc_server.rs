@@ -6789,6 +6789,9 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "blocked" => out(delivery::blocked_identities(held()).await.map(|list| to(&list))),
         "unblock" => out(delivery::unblock_identity(text("did"), held()).await.map(|_| json!({}))),
         "seal" => out(agreements::agreement_seal_now(text("key"), held()).await.map(|seal| to(&seal))),
+        "days-set" => out(crate::agreement_days::set_agreement_days_inner(&app, delivery::api_url(), body.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false)).await.map(|shown| to(&shown))),
+        #[cfg(debug_assertions)]
+        "days-follow" => out(crate::agreement_days::follow_now(&app, delivery::api_url()).await.map(|_| json!({}))),
         "proof" => {
             let path = std::env::temp_dir().join(format!("flowsta-dev-proof-{}-{}.json", std::process::id(), agreements::now_ms()));
             let saved = delivery::agreement_save_proof(text("key"), path.to_string_lossy().into_owned(), held()).await;

@@ -25,7 +25,7 @@ import { THEME_CHOICES, THEME_LABEL, type ThemeChoice } from "~/lib/theme";
 export type SettingsPart = "email" | "password" | "knocks";
 
 /** Each thing of its own: one that takes a while never holds up another. */
-export type Going = Partial<Record<SettingsPart | "leave" | "findable" | "messages" | "lock" | "hidden" | "start" | "updates", boolean>>;
+export type Going = Partial<Record<SettingsPart | "leave" | "findable" | "messages" | "days" | "lock" | "hidden" | "start" | "updates", boolean>>;
 
 export interface GeneralProps {
   now: number;
@@ -54,6 +54,9 @@ export interface GeneralProps {
   messages: { on: boolean; possible: boolean } | null;
   messagesUnread: boolean;
   onMessages$: QRL<(on: boolean) => void>;
+  /** The days this person signed agreements, on their public profile; null while it is not known. */
+  days: { on: boolean; waiting: boolean } | null;
+  onDays$: QRL<(on: boolean) => void>;
   autoLock: number;
   onAutoLock$: QRL<(minutes: number) => void>;
   /** Null where the system cannot do it. */
@@ -174,6 +177,19 @@ export const General = component$<GeneralProps>((props) => {
               disabled={!props.messages || (!props.messages.on && !props.messages.possible)}
               onFlip$={props.onMessages$}
               data-testid="settings-messages"
+            />
+          )}
+          {props.own && (
+            <Switch
+              key="days"
+              icon="agreement"
+              label="Show on my public profile when I signed agreements"
+              note={props.days?.waiting ? "Flowsta could not be reached. Your profile changes as soon as it can be" : "Only the day. Each proof stays on the public record either way"}
+              on={!!props.days?.on}
+              busy={props.going.days || !props.days}
+              disabled={!props.days}
+              onFlip$={props.onDays$}
+              data-testid="settings-days"
             />
           )}
         </Rows>

@@ -90,6 +90,8 @@ export default component$(() => {
             messages={{ on: !one, possible: !one }}
             messagesUnread={state === "old"}
             onMessages$={none}
+            days={{ on: !one, waiting: state === "old" }}
+            onDays$={none}
             autoLock={15}
             onAutoLock$={none}
             hidden={true}

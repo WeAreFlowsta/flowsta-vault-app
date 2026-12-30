@@ -135,7 +135,7 @@ pub struct SealRow {
     pub at: u64,
 }
 
-async fn records<T: serde::de::DeserializeOwned>(state: &Arc<AppState>, entry_type: &str) -> Result<Vec<(T, String)>, String> {
+pub(crate) async fn records<T: serde::de::DeserializeOwned>(state: &Arc<AppState>, entry_type: &str) -> Result<Vec<(T, String)>, String> {
     Ok(crate::sealed::sealed_list_inner(state)
         .await?
         .into_iter()

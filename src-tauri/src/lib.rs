@@ -4,6 +4,7 @@ mod backup;
 mod backup_lane;
 mod backup_sync;
 mod bundles;
+mod agreement_days;
 mod agreements;
 mod promises;
 mod allowance;
@@ -833,6 +834,8 @@ pub fn run() {
             commands::refresh_email_verified,
             commands::get_contact_preference,
             commands::set_contact_preference,
+            agreement_days::agreement_days,
+            agreement_days::set_agreement_days,
             commands::set_web_email,
             commands::get_email_grants,
             commands::get_activity,

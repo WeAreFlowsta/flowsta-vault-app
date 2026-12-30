@@ -60,6 +60,7 @@ export default component$(() => {
   const findable = useSignal<Findable>({ name: null, on: true });
   const messages = useSignal<Messages | null>(null);
   const messagesUnread = useSignal(false);
+  const days = useSignal<{ on: boolean; waiting: boolean } | null>(null);
   const hidden = useSignal<boolean | null>(null);
   const knocks = useSignal<KnockingSite[]>([]);
   const look = useSignal<ThemeChoice>("dark");
@@ -124,6 +125,10 @@ export default component$(() => {
     messagesUnread.value = !answer;
     if (answer) messages.value = answer;
   });
+  const loadDays = $(async () => {
+    const answer = await invoke<{ on: boolean; waiting: boolean }>("agreement_days").catch(() => null);
+    if (answer) days.value = answer;
+  });
   /** What became of an email change: also one made on the web, or a link opened while the Vault was closed. */
   const checkEmail = $(async () => {
     const pending = me.value?.pending_email;
@@ -171,6 +176,7 @@ export default component$(() => {
       if (me.value?.hosting_model !== "device-hosted") return;
       void checkEmail();
       void loadMessages();
+      void loadDays();
     });
     let round = 0;
     const again = setInterval(() => {
@@ -179,6 +185,7 @@ export default component$(() => {
       if (++round % 12 !== 0 || me.value?.hosting_model !== "device-hosted") return;
       if (me.value.pending_email) void checkEmail();
       if (!messages.value) void loadMessages();
+      if (!days.value || days.value.waiting) void loadDays();
     }, 5000);
     cleanup(() => {
       clearInterval(again);
@@ -294,6 +301,8 @@ export default component$(() => {
           messages={messages.value && { on: messages.value.enabled, possible: messages.value.deliverable }}
           messagesUnread={messagesUnread.value}
           onMessages$={(on) => act("messages", $(async () => (messages.value = await invoke<Messages>("set_contact_preference", { apiUrl: __API_URL__, enabled: on }))))}
+          days={days.value}
+          onDays$={(on) => act("days", $(async () => (days.value = await invoke<{ on: boolean; waiting: boolean }>("set_agreement_days", { apiUrl: __API_URL__, on }))))}
           autoLock={autoLock.value}
           onAutoLock$={(minutes) =>
             act(

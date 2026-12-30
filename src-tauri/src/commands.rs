@@ -2703,6 +2703,9 @@ async fn devices_round(devices_state: &Arc<AppState>, devices_app: &tauri::AppHa
         Ok(false) => {}
         Err(e) => log::info!("[seals] nothing sealed this round: {}", e),
     }
+    // The days shown on the public profile, for someone who switched that on.
+    round_step("the days on the public profile");
+    crate::agreement_days::round(devices_state, option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com")).await;
     // A signature on an agreement counts once the agreement is in force.
     round_step("the allowance");
     match crate::allowance::round(devices_state).await {
@@ -8995,7 +8998,7 @@ pub async fn add_account_email(api_url: String, email: String, app: tauri::AppHa
 
 /// One vault-grant token for the account endpoints the Overview calls
 /// directly (contact preference). Same material as the username claim.
-async fn account_grant_token(api_url: &str, state: &Arc<AppState>) -> Result<String, String> {
+pub(crate) async fn account_grant_token(api_url: &str, state: &Arc<AppState>) -> Result<String, String> {
     let (seed, agent_b64, _) = device_hosted_grant_material(state)?;
     let grant = crate::device_identity::vault_grant_with_seed(api_url, &seed, &agent_b64)
         .await

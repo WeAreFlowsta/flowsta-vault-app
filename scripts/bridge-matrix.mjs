@@ -9350,6 +9350,45 @@ async function runAgreementLeg() {
     `${Math.round((Date.now() - t0) / 1000)} s; first look ${short(firstLook)}; last ${JSON.stringify(shown.data?.proof || null).slice(0, 700)}`,
   );
 
+  // The day on A's public profile: not there until A switches it on, there
+  // once the public network gives the seal, gone when A switches it off.
+  const profileDays = async () => {
+    const answer = await fetch(
+      `${API}/api/v1/profiles/by-agent-key/${encodeURIComponent(A.did)}`,
+    ).catch(() => null);
+    return answer?.ok ? ((await answer.json()).agreements ?? null) : null;
+  };
+  const daysBefore = await profileDays();
+  const daysOn = await ag(a, { do: "days-set", on: true });
+  const daysT0 = Date.now();
+  let followed = await ag(a, { do: "days-follow" });
+  while (!followed.ok && Date.now() - daysT0 < sealMinutes * 60_000) {
+    await new Promise((r) => setTimeout(r, 20_000));
+    followed = await ag(a, { do: "days-follow" });
+  }
+  const daysShown = await profileDays();
+  record(
+    "A's public profile shows the day A signed once A switches that on, and nothing before",
+    daysBefore?.length === 0 &&
+      daysOn.data?.on === true &&
+      daysOn.data?.waiting === false &&
+      followed.ok &&
+      daysShown?.length === 1 &&
+      daysShown[0].day ===
+        new Date(seal.data?.at ?? 0).toISOString().slice(0, 10),
+    `${Math.round((Date.now() - daysT0) / 1000)} s; before ${short(daysBefore)}; ${daysOn.why} ${short(daysOn.data)}; ${followed.why || ""}; ${short(daysShown)}`,
+  );
+  const daysOff = await ag(a, { do: "days-set", on: false });
+  await ag(a, { do: "days-follow" });
+  const daysAfter = await profileDays();
+  record(
+    "switched off, the day is gone from A's public profile",
+    daysOff.data?.on === false &&
+      daysOff.data?.waiting === false &&
+      daysAfter?.length === 0,
+    `${daysOff.why} ${short(daysOff.data)}; ${short(daysAfter)}`,
+  );
+
   // 5. Decline.
   const offer = await send(a, B, "An offer B declines");
   const offered = await until(async () => rowOf(b, offer.key));

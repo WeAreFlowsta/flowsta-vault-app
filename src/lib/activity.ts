@@ -169,6 +169,8 @@ const LOG: Record<string, (e: ActivityLogEntry) => Partial<FeedItem>> = {
   identity_restored: () => ({ icon: "key", says: "You brought your identity back on this device" }),
   identity_switched: (e) => ({ icon: "person", says: e.label.replace(/^Switched/, "You switched"), detail: null }),
   contact_enabled: () => ({ icon: "email", says: "You turned on messages from your public profile" }),
+  agreement_days_on: () => ({ icon: "agreement", says: "Your public profile shows when you signed agreements" }),
+  agreement_days_off: () => ({ icon: "agreement", says: "Your public profile no longer shows when you signed agreements" }),
   contact_disabled: () => ({ icon: "email", says: "You turned off messages from your public profile" }),
   device_joined: () => ({ icon: "device", says: "You added this device", goes: { to: "devices" } }),
   device_added: (e) => ({ icon: "device", says: "You added a device", detail: e.label.replace(/^Added /, "").replace(/ as one of your devices$/, ""), goes: { to: "devices" } }),
