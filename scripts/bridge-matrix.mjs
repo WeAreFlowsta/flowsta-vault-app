@@ -11530,7 +11530,7 @@ async function runCompanyLeg() {
     rules?.answers?.["needed.remove_member"]?.steps?.map((x) => `${x.needed} ${x.of}`).join() === "two_thirds shareholder,1 director" &&
       rules.answers["needed.add_member"] === "more_than_half" &&
       rules.step_starts?.["needed.add_member"] === "director" &&
-      rules.roles?.join() === "director,officer,shareholder,staff" &&
+      rules.roles?.join() === "director,shareholder,officer,staff" &&
       rules.free_roles?.join() === "officer,staff",
     short([rules?.answers, rules?.step_starts, rules?.roles]),
   );

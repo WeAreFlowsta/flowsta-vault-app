@@ -5723,11 +5723,13 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
         return Err("This team's agreement holds more than can be changed from here yet.".into());
     }
     names_people_in_the_team(&record.state, edits)?;
+    let ended: Vec<String> = record.state.rules_ended.iter().map(|(rule, _)| rule.clone()).collect();
+    let next = crate::team_rules::next_version_after(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &ended, &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))?;
+    // Said after what can never be: a role that names who started the team
+    // stays, and nobody is asked to take it from people first.
     if edits.iter().any(|edit| edit.value == "take_away" && edit.rule.strip_prefix("role.").is_some_and(|role| role_is_held(&record.state, role))) {
         return Err("Someone holds this role. Take it from them first.".into());
     }
-    let ended: Vec<String> = record.state.rules_ended.iter().map(|(rule, _)| rule.clone()).collect();
-    let next = crate::team_rules::next_version_after(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &ended, &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))?;
     // The team refuses a version that names, to take over, someone who
     // can change the agreement themselves. Said here, before anything is
     // signed: signed, it would wait and never be made.
