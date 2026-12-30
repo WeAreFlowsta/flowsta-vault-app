@@ -277,9 +277,14 @@ export default component$(() => {
               origin: "https://proofpoll.com",
               reason: "Sign in to vote",
               share_email: null,
+              known_name: "ProofPoll",
+              can_remember: true,
             }}
             usedElsewhere
+            stays={remember}
             remember={remember}
+            email={null}
+            onEmail$={$(async (to: string) => ({ done: "sent" as const, to }))}
             onAnswer$={close}
           />
         )}

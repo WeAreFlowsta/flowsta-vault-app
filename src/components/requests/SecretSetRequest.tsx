@@ -5,12 +5,13 @@
  */
 import { $, component$, useSignal, type QRL } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
-import { Alert, ToneIcon } from "~/components/ui/Alert";
+import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Inset } from "~/components/ui/Card";
-import { Dialog } from "~/components/ui/Dialog";
 import { Field } from "~/components/ui/Field";
-import { secretSetWords, type SecretSetRequestInfo } from "~/lib/teams";
+import { secretSetAsk } from "~/lib/asks";
+import type { SecretSetRequestInfo } from "~/lib/teams";
+import { Ask } from "./Ask";
 import { Fact } from "./Row";
 
 export const SecretSetRequest = component$<{
@@ -26,7 +27,7 @@ export const SecretSetRequest = component$<{
   const typed = useSignal("");
   const busy = useSignal(false);
   const error = useSignal<string | null>(null);
-  const words = secretSetWords(request);
+  const words = secretSetAsk(request);
   // The request this field was opened for: what is typed here is never
   // answered to another one.
   const id = request.id;
@@ -50,20 +51,20 @@ export const SecretSetRequest = component$<{
     picked.value = path;
   });
   return (
-    <Dialog
-      data-testid="secret-set-dialog"
-      title={words.title}
-      from={words.from}
+    <Ask
+      words={words}
+      ids={{ box: "secret-set-dialog", no: "secret-set-deny", yes: "secret-set-approve" }}
+      busy={busy.value}
+      notYet={typed.value.length === 0 && !picked.value}
+      onAnswer$={async (yes) => {
+        if (!yes) return void (await onAnswer$(id, null));
+        busy.value = true;
+        error.value = picked.value ? await onAnswer$(id, null, picked.value) : await onAnswer$(id, typed.value);
+        if (!error.value) typed.value = "";
+        busy.value = false;
+      }}
     >
-      <div q:slot="mark" class="contents">
-        <ToneIcon tone="warn" size={32} />
-      </div>
       <div class="flex flex-col gap-2.5">
-        {request.from && (
-          <Inset class="flex flex-col gap-2.5">
-            <Fact label={`${request.app_name} says`} value={request.from} />
-          </Inset>
-        )}
         {picked.value ? (
           <Inset class="flex flex-col gap-2.5">
             <Fact
@@ -73,6 +74,7 @@ export const SecretSetRequest = component$<{
             <div>
               <Button
                 kind="quiet"
+                class="!px-0"
                 disabled={busy.value}
                 data-testid="secret-set-type"
                 onClick$={() => (picked.value = null)}
@@ -94,6 +96,7 @@ export const SecretSetRequest = component$<{
             <div>
               <Button
                 kind="quiet"
+                class="!px-0"
                 disabled={busy.value}
                 data-testid="secret-set-file"
                 onClick$={pick}
@@ -108,30 +111,6 @@ export const SecretSetRequest = component$<{
         </p>
         {error.value && <Alert tone="bad" title={error.value} />}
       </div>
-      <div q:slot="actions" class="contents">
-        <Button
-          data-testid="secret-set-deny"
-          disabled={busy.value}
-          onClick$={() => onAnswer$(id, null)}
-        >
-          Not now
-        </Button>
-        <Button
-          data-testid="secret-set-approve"
-          kind="primary"
-          disabled={busy.value || (typed.value.length === 0 && !picked.value)}
-          onClick$={async () => {
-            busy.value = true;
-            error.value = picked.value
-              ? await onAnswer$(id, null, picked.value)
-              : await onAnswer$(id, typed.value);
-            if (!error.value) typed.value = "";
-            busy.value = false;
-          }}
-        >
-          {words.yes}
-        </Button>
-      </div>
-    </Dialog>
+    </Ask>
   );
 });

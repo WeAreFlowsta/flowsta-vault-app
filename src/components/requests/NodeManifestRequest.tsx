@@ -3,10 +3,9 @@
  * names every item the manifest carries before the identity key signs it.
  */
 import { component$, type QRL } from "@builder.io/qwik";
-import { ToneIcon } from "~/components/ui/Alert";
-import { Button } from "~/components/ui/Button";
-import { Dialog } from "~/components/ui/Dialog";
-import { Caution, Fact } from "./Row";
+import { nodeManifestAsk } from "~/lib/asks";
+import { Ask } from "./Ask";
+import { Fact } from "./Row";
 
 export interface NodeManifestRequestInfo {
   id: string;
@@ -27,15 +26,7 @@ export const NodeManifestRequest = component$<{
   request: NodeManifestRequestInfo;
   onAnswer$: QRL<(approved: boolean) => void>;
 }>(({ request, onAnswer$ }) => (
-  <Dialog
-    wide
-    data-testid="node-manifest-dialog"
-    title="Publish a node manifest"
-    from={`${request.app_name} asks you to sign what every node on the ${request.summary.channel} channel will run`}
-  >
-    <div q:slot="mark" class="contents">
-      <ToneIcon tone="warn" size={32} />
-    </div>
+  <Ask wide words={nodeManifestAsk(request.app_name, request.origin, request.summary.channel)} ids={{ box: "node-manifest-dialog", no: "node-manifest-deny", yes: "node-manifest-approve" }} onAnswer$={onAnswer$}>
     <div class="flex max-h-[45vh] flex-col gap-3 overflow-y-auto rounded-[18px] border border-inset-line bg-inset px-4 py-3.5">
       <Fact label="Channel · sequence" value={`${request.summary.channel} #${request.summary.sequence}`} mono />
       {request.summary.generations.map((g) => (
@@ -70,17 +61,5 @@ export const NodeManifestRequest = component$<{
       )}
       <p class="break-all font-mono text-[11px] text-fg-2">{request.summary.statement}</p>
     </div>
-    <Caution>
-      Approve only if the channel, sequence and digests match what the release tool just printed. Every node on this
-      channel will act on it.
-    </Caution>
-    <div q:slot="actions" class="contents">
-      <Button data-testid="node-manifest-deny" onClick$={() => onAnswer$(false)}>
-        Deny
-      </Button>
-      <Button data-testid="node-manifest-approve" kind="primary" onClick$={() => onAnswer$(true)}>
-        Sign and publish
-      </Button>
-    </div>
-  </Dialog>
+  </Ask>
 ));

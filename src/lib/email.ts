@@ -18,10 +18,4 @@ export function isValidEmail(raw: string): boolean {
   return !/\s/.test(email);
 }
 
-/** Two typed copies of an address agree once both are normalized. */
-export function emailsMatch(a: string, b: string): boolean {
-  return normalizeEmail(a) === normalizeEmail(b);
-}
-
 export const EMAIL_INVALID = "Please enter a valid email address.";
-export const EMAIL_MISMATCH = "Email addresses don't match.";

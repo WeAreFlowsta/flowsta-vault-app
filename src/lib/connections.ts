@@ -73,11 +73,15 @@ export function sharedLine(one: Pick<SharedWith, "agreements" | "teams">): strin
 }
 
 /** How a list says things: "a, b and c". */
-const list = (words: string[]): string =>
+export const list = (words: string[]): string =>
   words.length < 2 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 
 /** Every permission `knowsLine` has words for; the email address has its own line. */
-const NAMED = ["openid", "email", "profile", "display_name", "username", "profile_picture", "did", "public_key", "holochain", "sign", "verify"];
+export const NAMED = ["openid", "email", "profile", "display_name", "username", "profile_picture", "did", "public_key", "holochain", "sign", "verify"];
+
+/** What of a person's profile these permissions give; "profile" is the name of the three together. */
+export const profileOf = (scopes: string[]): string[] =>
+  [["display_name", "name"], ["username", "username"], ["profile_picture", "picture"]].filter(([scope]) => scopes.includes(scope) || scopes.includes("profile")).map(([, word]) => word);
 
 /**
  * What an app or a site has, from the permissions it was given. The email
@@ -86,13 +90,7 @@ const NAMED = ["openid", "email", "profile", "display_name", "username", "profil
  */
 export function knowsLine(scopes: string[], email = true): string {
   const has = (scope: string) => scopes.includes(scope);
-  // "profile" is the name of the three together.
-  const knows = [
-    (has("display_name") || has("profile")) && "name",
-    (has("username") || has("profile")) && "username",
-    (has("profile_picture") || has("profile")) && "picture",
-    (has("did") || has("public_key") || has("holochain")) && "permanent ID",
-  ].filter((word): word is string => !!word);
+  const knows = [...profileOf(scopes), ...(has("did") || has("public_key") || has("holochain") ? ["permanent ID"] : [])];
   const said = [knows.length ? `It knows your ${list(knows)}.` : "It knows your permanent ID."];
   if (has("holochain")) said.push("It can sign in and back up as you.");
   if (has("sign")) said.push("It can ask you to sign something.");

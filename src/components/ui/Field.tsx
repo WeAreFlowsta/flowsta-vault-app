@@ -25,6 +25,8 @@ interface FieldProps {
   help?: string;
   /** What is wrong with what was typed: it takes the help line's place. */
   error?: string;
+  /** The id of what says what is wrong, where that stands elsewhere. */
+  wrongAt?: string;
   onInput$?: QRL<(value: string) => void>;
   class?: string;
   "data-testid"?: string;
@@ -49,7 +51,7 @@ export const Field = component$<FieldProps>((props) => {
     if (!ahead) el.value = value;
   });
   return (
-    <label class={`flex flex-col ${props.hideLabel ? "" : "gap-[7px]"} ${props.class ?? ""}`}>
+    <label class={`flex flex-col text-left ${props.hideLabel ? "" : "gap-[7px]"} ${props.class ?? ""}`}>
       <span class={props.hideLabel ? "sr-only" : "text-[15px] font-semibold text-fg"}>{props.label}</span>
       <input
         ref={box}
@@ -60,8 +62,9 @@ export const Field = component$<FieldProps>((props) => {
         disabled={props.disabled ?? false}
         data-testid={props["data-testid"]}
         onInput$={(_, el) => props.onInput$?.(el.value)}
-        aria-invalid={props.error ? true : undefined}
-        class={`v-focus min-h-[50px] w-full rounded-full bg-field px-5 text-base text-fg placeholder:text-fg-2 disabled:opacity-45 ${props.error ? "border-2 border-bad" : "border border-control-line"} ${props.mono ? "font-mono" : ""}`}
+        aria-invalid={props.error || props.wrongAt ? true : undefined}
+        aria-describedby={props.wrongAt}
+        class={`v-focus min-h-[50px] w-full rounded-full bg-field px-5 text-base text-fg placeholder:text-fg-2 disabled:opacity-45 ${props.error || props.wrongAt ? "border-2 border-bad" : "border border-control-line"} ${props.mono ? "font-mono" : ""}`}
       />
       {props.error ? (
         <small role="alert" class="text-sm font-medium text-bad">{props.error}</small>

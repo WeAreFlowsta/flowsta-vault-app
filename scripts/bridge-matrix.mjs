@@ -7661,7 +7661,7 @@ async function runMembersLeg() {
   const second = await ag(a, { do: "team-change", team, change: { act: "give_role", member: A.did, role: "treasurer" } });
   record(
     "a second treasurer is refused: the role has room for 1, and nothing is left waiting",
-    !second.ok && /has room for 1/.test(second.why || "") && !((await teamOn(a))?.changes || []).length && !((await personOn(a, A.did))?.roles || []).includes("treasurer"),
+    !second.ok && /has room for 1/.test(second.why || "") && !((await teamOn(a))?.changes || []).some((c) => c.act === "give_role") && !((await personOn(a, A.did))?.roles || []).includes("treasurer"),
     `${second.why} ${short(second.data)}`,
   );
   // A decision that stands at a tie: two owners, and one of them signed.

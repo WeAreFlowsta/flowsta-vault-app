@@ -88,6 +88,21 @@ pub struct AuthRequestInfo {
     /// nothing will be shared (the dialog says so).
     #[serde(default)]
     pub email_unverified: bool,
+    /// `email` was requested and the Vault holds none: the window asks for
+    /// one first.
+    #[serde(default)]
+    pub email_missing: bool,
+    /// The registered app's own name, where this origin is known to be
+    /// that app's. `app_name` is what the caller calls itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_name: Option<String>,
+    /// This origin speaks for the app `client_id` names: what is shared
+    /// with it stands among the person's connections.
+    #[serde(default)]
+    pub bound: bool,
+    /// "Without asking me" would be kept to for this caller.
+    #[serde(default)]
+    pub can_remember: bool,
 }
 
 /// One app's email grant, filed when the user allowed `email` in a Vault
@@ -5144,14 +5159,20 @@ pub fn respond_auth_request(
     approved: bool,
     remember: bool,
     id: Option<String>,
+    email_first: Option<bool>,
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
+    if let (Some(id), false, true) = (id.as_ref(), approved, email_first == Some(true)) {
+        let mut waiting = EMAIL_FIRST.lock().unwrap();
+        waiting.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(60));
+        waiting.push((id.clone(), std::time::Instant::now()));
+    }
     let answered = answer_shown(&app, &state, crate::requests::RequestKind::SignIn, id, approved)
         .and_then(|payload| serde_json::from_value::<AuthRequestInfo>(payload).ok());
 
     // If user chose to remember and approved, save the origin
-    if let (Some(info), true) = (answered.as_ref(), approved && remember) {
+    if let Some(info) = answered.as_ref().filter(|info| approved && remember && info.can_remember) {
         let mut newly = None;
         if let Some(ref origin) = info.origin {
             let mut apps = state.approved_apps.lock().unwrap();
@@ -5166,6 +5187,16 @@ pub fn respond_auth_request(
         }
     }
     answered.map(|_| ()).ok_or_else(|| "No pending auth request".to_string())
+}
+
+/// Sign-ins the person did not refuse: they were sent a link to confirm
+/// the email the app asked for, and sign in again after.
+static EMAIL_FIRST: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// Whether that is what became of this request. Several askers can wait on
+/// one, so it is not taken off the list by the first.
+pub(crate) fn email_comes_first(id: &str) -> bool {
+    EMAIL_FIRST.lock().unwrap().iter().any(|(one, _)| one == id)
 }
 
 /// The Vault's activity log, newest first.
@@ -5586,7 +5617,7 @@ pub fn toggle_site_trust(
     {
         let mut apps = state.approved_apps.lock().unwrap();
         if trusted {
-            if !apps.contains(&origin) {
+            if !apps.contains(&origin) && !crate::ipc_server::hides_its_address(&origin) {
                 apps.push(origin);
             }
         } else {
@@ -8911,7 +8942,9 @@ pub(crate) async fn confirm_account_email_inner(state: &Arc<AppState>, api_url: 
     let status = resp.status();
     let data: serde_json::Value = resp.json().await.unwrap_or_default();
     if status.as_u16() == 403 {
-        return Err("email_mismatch".into());
+        // An account made without an email has none to compare it with.
+        let none = data.get("error").and_then(|e| e.as_str()) == Some("no_email");
+        return Err(if none { "no_email" } else { "email_mismatch" }.into());
     }
     if status.as_u16() == 429 {
         return Err("rate_limited".into());
@@ -8942,6 +8975,22 @@ pub(crate) async fn confirm_account_email_inner(state: &Arc<AppState>, api_url: 
 #[tauri::command(async)]
 pub async fn confirm_account_email(api_url: String, email: String, state: State<'_, Arc<AppState>>) -> Result<bool, String> {
     confirm_account_email_inner(state.inner(), &api_url, &email).await
+}
+
+/// The person types their email on Home. The account has one already (this
+/// device was set up from the phrase, and Flowsta keeps only its hash): it
+/// is compared, "confirmed". The account has none: a link goes to the
+/// address and nothing changes until it is opened, "sent".
+#[tauri::command(async)]
+pub async fn add_account_email(api_url: String, email: String, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let done = match confirm_account_email_inner(state.inner(), &api_url, &email).await {
+        Ok(_) => "confirmed",
+        Err(why) if why == "no_email" => request_email_change(api_url, email, state).await.map(|_| "sent")?,
+        Err(why) => return Err(why),
+    };
+    // Home may be open behind the window that asked: it reads this again.
+    let _ = app.emit("profile-updated", serde_json::json!({}));
+    Ok(done.into())
 }
 
 /// One vault-grant token for the account endpoints the Overview calls
@@ -9291,11 +9340,40 @@ pub async fn check_email_change(
     app_handle: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<EmailChangeState, String> {
-    let (_, _, current_email) = device_hosted_grant_material(state.inner())?;
+    check_email_change_inner(&api_url, &app_handle, state.inner()).await
+}
+
+/// An app asks for the email and none is confirmed here: the person may
+/// have opened the link a moment ago, on any device. A few seconds at most;
+/// what is known stands when Flowsta cannot be reached.
+pub(crate) async fn learn_of_email(state: &Arc<AppState>, app: &tauri::AppHandle) {
+    let (held, pending, verified) = match state.vault_config.lock().unwrap().as_ref() {
+        Some(cfg) => (cfg.web_email.is_some(), cfg.pending_email.is_some(), cfg.email_verified),
+        None => return,
+    };
+    let api_url = option_env!("FLOWSTA_API_URL").unwrap_or("https://auth-api.flowsta.com");
+    let look = async {
+        if pending {
+            if let Err(why) = check_email_change_inner(api_url, app, state).await {
+                log::info!("[email] whether the link was opened is not known: {why}");
+            }
+        } else if held && verified == Some(false) {
+            if let Ok((seed, agent_b64, _)) = device_hosted_grant_material(state) {
+                if let Ok(grant) = crate::device_identity::vault_grant_with_seed(api_url, &seed, &agent_b64).await {
+                    cache_email_verified(state, grant.email_verified);
+                }
+            }
+        }
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(8), look).await;
+}
+
+async fn check_email_change_inner(api_url: &str, app_handle: &tauri::AppHandle, state: &Arc<AppState>) -> Result<EmailChangeState, String> {
+    let (_, _, current_email) = device_hosted_grant_material(state)?;
     // A fresh grant every ~20 min (cached_grant_token) keeps the verified
     // flag current; also the moment to file any offline email grants.
-    let token = cached_grant_token(state.inner(), &api_url).await?;
-    sync_unsynced_email_grants(state.inner()).await;
+    let token = cached_grant_token(state, api_url).await?;
+    sync_unsynced_email_grants(state).await;
     let resp = reqwest::Client::new()
         .get(format!("{}/auth/pending-email-change", api_url.trim_end_matches('/')))
         .bearer_auth(&token)
@@ -9330,7 +9408,7 @@ pub async fn check_email_change(
                 }
             };
             if stale {
-                let _ = persist_config_now(state.inner());
+                let _ = persist_config_now(state);
             }
             return Ok(EmailChangeState { status: "current".into(), email: current_email, expires_at: None });
         }
@@ -9339,11 +9417,17 @@ pub async fn check_email_change(
             let mut config = state.vault_config.lock().unwrap();
             if let Some(cfg) = config.as_mut() {
                 cfg.web_email = Some(verified_email.clone());
+                // Its link was opened: that is what confirms an address.
+                cfg.email_verified = Some(true);
                 cfg.pending_email = None;
             }
         }
-        persist_config_now(state.inner())?;
-        state.activity.record("email_changed", "Changed your email", None, None, None);
+        persist_config_now(state)?;
+        if current_email.is_some() {
+            state.activity.record("email_changed", "Changed your email", None, None, None);
+        } else {
+            state.activity.record("email_added", "Added your email", None, None, None);
+        }
         // The address is stored here now: the server can drop the plaintext
         // from its request row (best effort; the daily sweep covers a miss).
         {
@@ -9358,7 +9442,7 @@ pub async fn check_email_change(
                     .await;
             });
         }
-        let sealed_state = state.inner().clone();
+        let sealed_state = state.clone();
         let sealed_email = verified_email.clone();
         tokio::spawn(async move {
             if let Err(e) = mirror_email_into_sealed_profile(&sealed_state, &sealed_email).await {
@@ -9390,7 +9474,7 @@ pub async fn check_email_change(
         }
     };
     if had_marker {
-        let _ = persist_config_now(state.inner());
+        let _ = persist_config_now(state);
     }
     let status = if flag("cancelled") {
         "cancelled"

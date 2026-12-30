@@ -5,10 +5,9 @@
  * view (`read`, set here on scroll and by the layout for a short list).
  */
 import { component$, type QRL, type Signal } from "@builder.io/qwik";
-import { ToneIcon } from "~/components/ui/Alert";
-import { Button } from "~/components/ui/Button";
-import { Dialog } from "~/components/ui/Dialog";
-import { Caution, Fact } from "./Row";
+import { releaseManifestAsk } from "~/lib/asks";
+import { Ask } from "./Ask";
+import { Fact } from "./Row";
 
 /** A /sign-release-manifest request: what every install of an app on a channel updates to. */
 export interface ReleaseManifestSign {
@@ -41,15 +40,13 @@ export const ReleaseManifestRequest = component$<{
   read: Signal<boolean>;
   onAnswer$: QRL<(approved: boolean) => void>;
 }>(({ request, read, onAnswer$ }) => (
-  <Dialog
+  <Ask
     wide
-    data-testid="release-manifest-dialog"
-    title="Publish a release"
-    from={`${request.app_name} asks you to sign what every install of ${request.summary.app} on the ${request.summary.channel} channel updates to`}
+    words={releaseManifestAsk(request.app_name, request.origin, request.summary)}
+    ids={{ box: "release-manifest-dialog", no: "release-sign-deny", yes: "release-sign-approve" }}
+    notYet={!read.value}
+    onAnswer$={onAnswer$}
   >
-    <div q:slot="mark" class="contents">
-      <ToneIcon tone="warn" size={32} />
-    </div>
     <div
       class="flex max-h-[45vh] flex-col gap-3 overflow-y-auto rounded-[18px] border border-inset-line bg-inset px-4 py-3.5"
       data-testid="release-sign-details"
@@ -103,22 +100,10 @@ export const ReleaseManifestRequest = component$<{
       )}
       <p class="break-all font-mono text-[11px] text-fg-2">{request.summary.statement}</p>
     </div>
-    <Caution>
-      Approve only if the app, version, channel and file hashes match what the release tool just printed. Every install
-      on this channel will update to it.
-    </Caution>
     {!read.value && (
-      <p class="text-[13px] text-fg-2" data-testid="release-sign-scroll-first">
+      <p class="m-0 text-[14.5px] text-fg-2" data-testid="release-sign-scroll-first">
         The list above continues. Scroll to its end to sign.
       </p>
     )}
-    <div q:slot="actions" class="contents">
-      <Button data-testid="release-sign-deny" onClick$={() => onAnswer$(false)}>
-        Deny
-      </Button>
-      <Button data-testid="release-sign-approve" kind="primary" disabled={!read.value} onClick$={() => onAnswer$(true)}>
-        Sign and publish
-      </Button>
-    </div>
-  </Dialog>
+  </Ask>
 ));

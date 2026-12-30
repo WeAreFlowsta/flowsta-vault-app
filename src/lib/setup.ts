@@ -37,6 +37,8 @@ export interface SetupState {
   /** The press that is being worked on: it turns, and the others wait. */
   busy: string;
   problem: string;
+  /** The field it is about: marked, and the cursor goes back there. */
+  wrong: "" | "password" | "email" | "phrase" | "login" | "digits";
   name: string;
   email: string;
   /** For the Vault on this device: typed once, in whichever way in. */
@@ -62,7 +64,8 @@ export interface SetupState {
   /** What is being done right now. */
   doing: string;
   who: { id: string; name: string } | null;
-  moved: { records: number; twoStep: boolean; ownPassword: boolean } | null;
+  /** An account moved in; `ownPassword`: the Vault has a password chosen here, not the account's. */
+  moved: { ownPassword: boolean } | null;
 }
 
 export const newSetup = (step: SetupStep = "start"): SetupState => ({
@@ -70,6 +73,7 @@ export const newSetup = (step: SetupStep = "start"): SetupState => ({
   flow: step === "start" ? "create" : "restore",
   busy: "",
   problem: "",
+  wrong: "",
   name: "",
   email: "",
   password: "",
@@ -90,9 +94,19 @@ export const newSetup = (step: SetupStep = "start"): SetupState => ({
   moved: null,
 });
 
+/**
+ * The person goes one way in. What another way left behind goes with it:
+ * the words of an older account must never become a new identity's, nor the
+ * password typed for one way be used for another.
+ */
+export function begin(s: SetupState, flow: SetupFlow): void {
+  if (s.flow !== flow) Object.assign(s, { words: "", asked: [], typed: ["", "", ""], checked: false, older: false, hasWords: true, digits: "" });
+  Object.assign(s, { flow, problem: "", wrong: "" });
+}
+
 /** How far along: which of how many bars are full. The two short ways in have none. */
 export function bars(step: SetupStep, flow: SetupFlow): [number, number] | null {
-  if (step === "start") return null;
+  if (["start", "have", "pair", "code", "restore"].includes(step)) return null;
   if (flow === "create") return [step === "details" ? 1 : step === "email" ? 2 : step === "ready" ? 4 : 3, 4];
   if (flow === "move") return [step === "signin" || step === "twofa" ? 1 : step === "ready" ? 3 : 2, 3];
   return null;
@@ -150,19 +164,24 @@ const UNREACHED = "Flowsta could not be reached. Check your connection and try a
 const NOT_WORDS = "Those are not the 24 words of a recovery phrase. Check each word.";
 
 /** What the Vault or Flowsta answered, in the person's words. A code is never shown. */
-export function setupError(why: unknown): string {
+export function setupError(why: unknown, now: { adding?: boolean; noEmail?: boolean } = {}): string {
   const text = String(why).replace(/^Error:\s*/, "");
   const has = (part: string) => text.includes(part);
-  if (has("email_already_registered") || has("email_taken")) return "Another identity has this address. Use a different one, or go back and bring that identity here.";
+  if (has("email_already_registered") || has("email_taken")) return "This address has an identity already. Use a different one, or go back to the start and bring that one here.";
   if (has("agent_key_already_registered")) return "This identity exists already. Go back to the start and choose I already have one.";
   if (has("account_blocked")) return "This account is blocked. Write to Flowsta for help.";
-  if (has("rate_limited") || /too many/i.test(text)) return "That was tried too often from this network. Wait an hour and try again.";
+  if (has("rate_limited") || /too many/i.test(text)) return now.noEmail ? "That was tried too often from this network. Add an email, or try again tomorrow." : "That was tried too often from this network. Wait an hour and try again.";
   if (has("vault_update_required") || has("device_not_registered") || has("approval_required")) return "This device could not be added just now. Use another of your devices, or try again in a few minutes.";
-  if (has("not_device_hosted")) return "These words belong to a flowsta.com account made before the Vault. Go back to the start and choose Move it into this Vault.";
+  if (has("not_device_hosted")) return `These words belong to a flowsta.com account made before the Vault. ${now.adding ? "It moves in on a device with no identity on it yet." : "Go back to the start and choose Move it into this Vault."}`;
   if (has("no_account_for_phrase") || has("unknown_agent_key")) return "Flowsta knows no identity and no account with these words. Check each word.";
   if (has("phrase_mismatch")) return "These are not the words this account has. Check each word, or make new ones.";
   if (has("lookup_hash_not_found") || has("export_missing_phrase")) return "This account’s words have to be made again before it can move. Choose Make new words.";
-  if (has("device_hosted_account")) return "This account has moved into a Vault already. Go back to the start and choose I already have one.";
+  if (/password reset not available/i.test(text)) return "These words cannot move the account by themselves. Go back to the start, choose Move it into this Vault, and sign in with your password.";
+  if (/invalid credentials|invalid email or password/i.test(text)) return "That is not the right email, username or password. Check them and try again.";
+  if (/invalid 2fa code/i.test(text)) return "That is not the code. Type the one your app shows now.";
+  if (/2fa session/i.test(text)) return "That took too long. Go back and sign in again.";
+  if (has("account_update_unauthorized")) return "The sign-in ran out while it waited. Sign in again.";
+  if (has("device_hosted_account") || /signs in with flowsta vault|lives in your flowsta vault/i.test(text)) return "This account has moved into a Vault already. Go back to the start and choose I already have one.";
   if (/invalid recovery phrase|key derivation/i.test(text)) return NOT_WORDS;
   if (/api_unreachable|failed to reach|error sending request|timed out/i.test(text)) return UNREACHED;
   return /[a-z]_[a-z]|\[\d{3}\]|os error|http|[({:]|^[a-z]+$/i.test(text) && !/clock/i.test(text) ? "That did not work. Try again in a moment." : text;
@@ -194,6 +213,8 @@ export function movingSays(stage: string): string {
       return "Moving your data into your Vault";
     case "backup":
       return "Keeping a copy on this device";
+    case "updating":
+      return "Bringing your account up to date";
     case "flip":
     case "done":
       return "Switching your account to this device";
@@ -205,7 +226,7 @@ export function movingSays(stage: string): string {
 /** Under the name, once it is done. */
 export function readySays(s: Pick<SetupState, "flow">): string {
   if (s.flow === "create") return "This is your pattern. It is made from your identity and stands beside your name on everything you sign.";
-  if (s.flow === "restore") return "Your signatures, agreements and teams come back over the next few minutes. You can use your Vault while they do.";
+  if (s.flow === "restore") return "Your signatures come back over the next few minutes. What is private comes from another of your devices, or from an export.";
   if (s.flow === "pair") return "This is one of your devices now. Your private data arrives from your other device while both are on.";
   return "Your account lives in this Vault now. You sign in everywhere else by saying yes here.";
 }

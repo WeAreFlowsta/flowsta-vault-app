@@ -6,6 +6,10 @@
 //! - Registration: raw Ed25519 over the canonical UTF-8 string
 //!   `flowsta-register-identity:v1:{agentPubKeyB64}:{recoveryLookupHash}:{emailHashHex}:{unixSeconds}`
 //!   where emailHash = sha256(lowercase(trim(email))) hex.
+//! - Registration of an identity without an email: the same with the other
+//!   prefix and no hash,
+//!   `flowsta-register-identity-no-email:v1:{agentPubKeyB64}:{recoveryLookupHash}:{unixSeconds}`,
+//!   so that neither can be read as the other.
 //! - Login: raw Ed25519 over the server-issued challenge string
 //!   `flowsta-auth-challenge:v1:{nonce}:{client_id}` - signed exactly as
 //!   received; the server rejects unprefixed challenges.
@@ -135,19 +139,28 @@ fn retry_timestamp(status: reqwest::StatusCode, error: Option<&str>, server_date
     Some(server)
 }
 
-/// Register a Vault-created identity as a new Flowsta account.
+/// The message an identity's key signs to register it (see the top of this file).
+fn registration_message(agent_b64: &str, lookup_hash: &str, email: Option<&str>, ts: u64) -> String {
+    match email {
+        Some(email) => format!("flowsta-register-identity:v1:{}:{}:{}:{}", agent_b64, lookup_hash, hex::encode(Sha256::digest(email.trim().to_lowercase().as_bytes())), ts),
+        None => format!("flowsta-register-identity-no-email:v1:{}:{}:{}", agent_b64, lookup_hash, ts),
+    }
+}
+
+/// Register a Vault-created identity as a new Flowsta account, with an
+/// email or without one.
 /// Creates NO cells anywhere - the API stores only the pubkey + credential.
 #[tauri::command]
 pub async fn register_device_identity(
     api_url: String,
     mnemonic: String,
-    email: String,
+    email: Option<String>,
     display_name: Option<String>,
 ) -> Result<RegisterResult, String> {
     if !validate_mnemonic(&mnemonic) {
         return Err("Invalid recovery phrase".into());
     }
-    let email = crate::commands::normalize_email(&email)?;
+    let email = email.filter(|e| !e.trim().is_empty()).map(|e| crate::commands::normalize_email(&e)).transpose()?;
 
     let signing_key =
         derive_device_keypair(&mnemonic).map_err(|e| format!("Key derivation failed: {}", e))?;
@@ -160,7 +173,6 @@ pub async fn register_device_identity(
     let device_seed = derive_seed(&mnemonic, DEVICE_1_CONSTANT)
         .map_err(|e| format!("Device seed derivation failed: {}", e))?;
 
-    let email_hash = hex::encode(Sha256::digest(email.to_lowercase().as_bytes()));
     // The identity's enrollment key (see device_registry.rs): its public
     // half goes with the account, so only the phrase or a device of the
     // identity can add a device from the start.
@@ -179,10 +191,7 @@ pub async fn register_device_identity(
     let mut retried = false;
     let (status, server_date, body) = loop {
         // Canonical registration message - signed raw (no MessagePack).
-        let canonical = format!(
-            "flowsta-register-identity:v1:{}:{}:{}:{}",
-            agent_b64, lookup_hash, email_hash, ts
-        );
+        let canonical = registration_message(&agent_b64, &lookup_hash, email.as_deref(), ts);
         let signature = hex::encode(sign_with_device_seed(&device_seed, canonical.as_bytes()));
         let (enrollment_key, enrollment_signature) =
             crate::device_registry::enrollment_fields(&pub_key_bytes, &enrollment_seed, ts);
@@ -643,7 +652,7 @@ async fn register_deferred(state: &Arc<AppState>, api_url: &str) -> Result<(), S
             cfg.device_seed.clone().ok_or("No device seed")?,
             cfg.agent_pub_key_raw_b64.clone().ok_or("No raw agent key")?,
             cfg.recovery_lookup_hash.clone().ok_or("No lookup hash")?,
-            cfg.web_email.clone().ok_or("no_email_for_registration")?,
+            cfg.web_email.clone().map(|e| e.trim().to_string()).filter(|e| !e.is_empty()),
             cfg.display_name.clone(),
         )
     };
@@ -653,8 +662,6 @@ async fn register_deferred(state: &Arc<AppState>, api_url: &str) -> Result<(), S
     let mut device_seed = [0u8; 32];
     device_seed.copy_from_slice(&seed_vec);
 
-    let email = email.trim().to_string();
-    let email_hash = hex::encode(Sha256::digest(email.to_lowercase().as_bytes()));
     let lookup_hash = lookup_hash.to_lowercase();
 
     let client = reqwest::Client::builder()
@@ -664,10 +671,7 @@ async fn register_deferred(state: &Arc<AppState>, api_url: &str) -> Result<(), S
     let mut ts = unix_now_secs();
     let mut retried = false;
     let (status, server_date, body) = loop {
-        let canonical = format!(
-            "flowsta-register-identity:v1:{}:{}:{}:{}",
-            agent_b64, lookup_hash, email_hash, ts
-        );
+        let canonical = registration_message(&agent_b64, &lookup_hash, email.as_deref(), ts);
         let signature = hex::encode(sign_with_device_seed(&device_seed, canonical.as_bytes()));
         let resp = client
             .post(format!(
@@ -725,17 +729,18 @@ async fn register_deferred(state: &Arc<AppState>, api_url: &str) -> Result<(), S
     Err(code.to_string())
 }
 
-/// Change the email for a pending (offline-created) registration and
+/// Change the email for a pending (offline-created) registration, or go on
+/// without one, and
 /// retry the attach immediately - the Overview's email_already_registered
 /// banner calls this.
 #[tauri::command]
 pub async fn update_pending_registration_email(
     api_url: String,
-    email: String,
+    email: Option<String>,
     app_handle: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let email = crate::commands::normalize_email(&email)?;
+    let email = email.map(|e| crate::commands::normalize_email(&e)).transpose()?;
     // Persist the new address (set_web_email pattern; passphrase read under
     // the config lock).
     {
@@ -746,7 +751,7 @@ pub async fn update_pending_registration_email(
             return Err("Vault is locked".into());
         };
         let cfg = config.as_mut().ok_or("Vault is locked")?;
-        cfg.web_email = Some(email);
+        cfg.web_email = email;
         if let Ok(mut encrypted) = crate::vault::encrypt_vault(cfg, &pw) {
             encrypted.display_email = cfg.web_email.clone().or(cfg.web_username.clone());
             let _ = crate::vault::save_vault(&vault_path, &encrypted);
@@ -913,6 +918,28 @@ mod tests {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
     }
 
+    /// The two registrations cannot pass for one another, and neither changes
+    /// with how the address was typed.
+    #[test]
+    fn what_is_signed_to_register_says_whether_there_is_an_email() {
+        let with = registration_message("KEY", "lookup", Some(" Sam@Example.com "), 7);
+        assert_eq!(with, registration_message("KEY", "lookup", Some("sam@example.com"), 7));
+        assert_eq!(with, format!("flowsta-register-identity:v1:KEY:lookup:{}:7", hex::encode(Sha256::digest(b"sam@example.com"))));
+        assert_eq!(registration_message("KEY", "lookup", None, 7), "flowsta-register-identity-no-email:v1:KEY:lookup:7");
+    }
+
+    /// An identity without an email, against the live STAGING API: it
+    /// registers and is there to be restored.
+    #[tokio::test]
+    #[ignore]
+    async fn an_identity_without_an_email_registers_on_staging() {
+        let mnemonic = generate_new_mnemonic().unwrap();
+        let reg = register_device_identity(STAGING.into(), mnemonic.clone(), None, None).await.expect("registered without an email");
+        assert!(reg.did.starts_with("did:flowsta:uhCAk"), "did: {}", reg.did);
+        let restored = restore_device_identity_inner(STAGING.into(), mnemonic, &hex::encode(&crate::key_derivation::new_conductor_seed()[..16])).await.expect("restored");
+        assert_eq!((restored.did, restored.email_verified), (reg.did, Some(false)));
+    }
+
     /// Full register + restore contract test against the live STAGING API using the real
     /// derivation + signing code. Ignored by default - run explicitly:
     /// `cargo test --lib device_identity -- --ignored`
@@ -935,7 +962,7 @@ mod tests {
         let reg = register_device_identity(
             STAGING.into(),
             mnemonic.clone(),
-            email.clone(),
+            Some(email.clone()),
             Some("Device Test".into()),
         )
         .await
@@ -947,7 +974,7 @@ mod tests {
         let dup = register_device_identity(
             STAGING.into(),
             mnemonic.clone(),
-            email.clone(),
+            Some(email.clone()),
             None,
         )
         .await;

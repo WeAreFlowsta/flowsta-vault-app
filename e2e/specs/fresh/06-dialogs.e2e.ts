@@ -168,6 +168,15 @@ describe("approval dialogs", () => {
     await chip(300_000);
   });
 
+  it("a page that hides its address is not taken for an app on this device", async () => {
+    const asked = signIn("null");
+    await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "the sign-in showed no dialog" });
+    expect(await (await byId("auth-title")).getText()).toBe("Sign in to a web page that hides its address?");
+    expect(await shown("auth-remember")).toBe(false);
+    await click("auth-deny");
+    expect((await asked).status).toBe(403);
+  });
+
   it("a remembered desktop app signs silently only with its link key", async function () {
     this.timeout(180_000);
     const linked = await devOp(PORT_A, { op: "connect", client_id: KEY_CLIENT, app_name: "Dialog key test", origin: KEY_ORIGIN, app_agent_pub_key: LINK_KEY });
@@ -254,8 +263,8 @@ describe("approval dialogs", () => {
     const siteTitle = await text("link-title");
     const warning = await text("link-elsewhere-warning");
     console.log(`e2e: a website's link dialog says: ${siteTitle} | ${warning}`);
-    expect(siteTitle).toMatch(/^dialog-site\.example wants to connect as /);
-    expect(warning).toContain("is already connected from yoai://dialog-desktop");
+    expect(siteTitle).toMatch(/^Let dialog-site\.example connect as .+\?$/);
+    expect(warning).toContain("It is connected from somewhere else already");
     await click("link-deny");
     expect((await site).status).toBe(403);
   });
@@ -290,8 +299,9 @@ describe("approval dialogs", () => {
       await browser.waitUntil(() => shown("release-manifest-dialog"), { timeout: 30_000, timeoutMsg: "a release to publish showed no dialog" });
       const dialog = (await (await byId("release-manifest-dialog")).getText()).replace(/\s+/g, " ");
       // Who asks, what for, and which release.
-      expect(dialog).toContain("Publish a release");
-      expect(dialog).toContain("Dialog release tool asks you to sign");
+      expect(dialog).toContain("Publish com.example.dialogtest 9.9.9-beta.1?");
+      expect(dialog).toContain("Dialog release tool");
+      expect(dialog).toContain("Every copy of it on the beta channel will update to this");
       expect(dialog).toContain("com.example.dialogtest");
       expect(dialog).toContain("9.9.9-beta.1 (from 9.9.8 or later)");
       expect(dialog).toContain("beta #7");
@@ -310,7 +320,7 @@ describe("approval dialogs", () => {
       expect(parts).toMatch(/projects-helper 0\.4\.3 · linux-x86_64 · 69\.6 MB · e{12}/);
       // The statement that is signed, and the caution.
       expect(dialog).toMatch(/flowsta-release-manifest:v1:com\.example\.dialogtest:beta:7:[0-9a-f]{64}/);
-      expect(dialog).toContain("Approve only if the app, version, channel and file hashes match");
+      expect(dialog).toContain("Say yes only if the app, version, channel and file fingerprints match");
       await browser.saveScreenshot(`${process.cwd()}/e2e/shots/release-sign-dialog.png`);
       await click("release-sign-deny");
       const no = await denied;

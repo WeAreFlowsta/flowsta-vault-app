@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bars, emailProblem, firstWrong, largePicture, movingSays, newSetup, pairProblem, passwordProblem, pickAsked, readySays, readyTitle, setupError, strengthOf, wordCount, wordsProblem } from "./setup";
+import { bars, begin, emailProblem, firstWrong, largePicture, movingSays, newSetup, pairProblem, passwordProblem, pickAsked, readySays, readyTitle, setupError, strengthOf, wordCount, wordsProblem } from "./setup";
 
 test("a new identity takes four steps, a move three, and the short ways in show no bars", () => {
   assert.deepEqual((["details", "email", "phrase", "check", "work", "ready"] as const).map((step) => bars(step, "create")?.[0]), [1, 2, 3, 3, 3, 4]);
@@ -55,12 +55,33 @@ test("no code, status number or system error reaches the person", () => {
   ])
     assert.equal(setupError(raw), "That did not work. Try again in a moment.", raw);
   assert.match(setupError("api_unreachable: registration request failed: error sending request for url (https://x)"), /could not be reached/);
-  assert.match(setupError("registration_failed: email_already_registered () [409]"), /Another identity has this address/);
+  assert.match(setupError("registration_failed: email_already_registered () [409]"), /This address has an identity already/);
   assert.match(setupError("registration_failed: rate_limited () [429]"), /too often/);
   assert.match(setupError("Invalid recovery phrase"), /Check each word/);
   // A whole sentence written for a person is shown as it is.
   assert.equal(setupError("Your device's clock is about 9 minutes ahead of the real time. Turn on automatic date and time in your system settings, then try again."), "Your device's clock is about 9 minutes ahead of the real time. Turn on automatic date and time in your system settings, then try again.");
-  assert.equal(setupError("Invalid email or password"), "Invalid email or password");
+  for (const raw of ["Invalid credentials", "Invalid email or password"]) assert.match(setupError(raw), /^That is not the right email/);
+  assert.match(setupError("Invalid 2FA code"), /shows now/);
+  assert.match(setupError("2FA session expired. Please login again."), /sign in again/);
+  for (const moved of ["device_hosted_account", "This account signs in with Flowsta Vault, not a password"]) assert.match(setupError(moved), /I already have one/);
+  assert.match(setupError("Password reset not available"), /sign in with your password/);
+  assert.match(setupError("rate_limited", { noEmail: true }), /tomorrow/);
+  // Beside another identity there is no link to move an account with.
+  assert.doesNotMatch(setupError("not_device_hosted", { adding: true }), /choose/);
+});
+
+test("what one way in left behind never goes into another", () => {
+  const s = newSetup();
+  begin(s, "move");
+  Object.assign(s, { words: "an older account's", checked: true, typed: ["a", "b", "c"], older: true, name: "Sam", password: "kept" });
+  begin(s, "create");
+  assert.deepEqual([s.words, s.checked, s.typed, s.older, s.flow], ["", false, ["", "", ""], false, "create"]);
+  assert.deepEqual([s.name, s.password], ["Sam", "kept"]);
+  // The same way again keeps them: they may be on paper by now.
+  s.words = "made here";
+  begin(s, "create");
+  assert.equal(s.words, "made here");
+  for (const step of ["have", "pair", "code", "restore"] as const) assert.equal(bars(step, "create"), null);
 });
 
 test("why another device could not add this one", () => {

@@ -27,7 +27,10 @@ import { UpgradeAccountCard } from "~/components/vault/UpgradeAccountCard";
 import { connectionStatusContext, devicesLightContext, pendingSignPathsContext, signaturesContext } from "~/lib/context";
 import { NEW_AGREEMENT } from "~/lib/agreements";
 import { allowanceNearlyUsed, asUsername, usernameProblem, usernameSay, USERNAME_MAX, type UsernameCheck } from "~/lib/home";
-import { normalizeEmail, isValidEmail, emailsMatch, EMAIL_INVALID, EMAIL_MISMATCH } from "~/lib/email";
+import { normalizeEmail, isValidEmail, EMAIL_INVALID } from "~/lib/email";
+import { asksForExport, homeAsks } from "~/lib/home-asks";
+import { addEmail, sendLinkAgain } from "~/lib/email-link";
+import { settingsError } from "~/lib/settings";
 import { sizeText, type DevicesProgress, type DeviceRow } from "~/lib/devices-list";
 import { arrivingFrom, asksForEmail, cardBars, cardWords, knownDevices, overviewCard, CONTINUE_HINT, type OtherDevice } from "~/lib/device-rules";
 import { buildFeed, goTo, timeAgo, type ActivityLogEntry, type AgreementActivity } from "~/lib/activity";
@@ -49,6 +52,7 @@ interface VaultIdentity {
   has_other_device?: boolean | null;
   /** Flowsta's confirmation of that address; null = not learned yet. */
   email_verified: boolean | null;
+  pending_email: string | null;
   web_username: string | null;
   web_agent_pub_key: string | null;
   hosting_model: string | null;
@@ -126,10 +130,25 @@ export default component$(() => {
       reachesNetwork.value = await invoke<boolean | null>("reaches_network").catch(() => null);
     } catch { /* locked */ }
   });
+  // Restore-or-fresh question after an identity restore: while pending,
+  // the bridge refuses third-party backup writes.
+  const restoreChoicePending = useSignal(false);
+  const resolvingChoice = useSignal(false);
+  const startFresh = $(async () => {
+    resolvingChoice.value = true;
+    try {
+      await invoke("resolve_restore_choice");
+      restoreChoicePending.value = false;
+    } finally {
+      resolvingChoice.value = false;
+    }
+  });
   const answerOtherDevice = $(async (yes: boolean) => {
     try {
       await invoke("set_has_other_device", { yes });
       if (identity.value) identity.value = { ...identity.value, has_other_device: yes };
+      // The data comes from there: apps need not wait for an export.
+      if (yes) await startFresh();
       await checkSettingUp();
     } catch { /* locked: the card stays and asks again */ }
   });
@@ -221,32 +240,14 @@ export default component$(() => {
   // Plan/quota status - public endpoint, keyed to the account the
   // subscription is attached to. Upgrading is a web (Stripe) flow.
   const planInfo = useSignal<{ tier: string; used: number; limit: number } | null>(null);
-  // Restore-or-fresh question after an identity restore: while pending,
-  // the bridge refuses third-party backup writes.
-  const restoreChoicePending = useSignal(false);
-  const resolvingChoice = useSignal(false);
-  const startFresh = $(async () => {
-    resolvingChoice.value = true;
-    try {
-      await invoke("resolve_restore_choice");
-      restoreChoicePending.value = false;
-    } finally {
-      resolvingChoice.value = false;
-    }
-  });
   // Offline-create email collision: retry with a different address.
   const conflictEmail = useSignal("");
-  const conflictEmail2 = useSignal("");
   const conflictBusy = useSignal(false);
   const conflictNote = useSignal("");
-  const retryRegistrationEmail = $(async () => {
-    const email = normalizeEmail(conflictEmail.value);
-    if (!isValidEmail(email)) {
+  const retryRegistrationEmail = $(async (without: boolean) => {
+    const email = without ? null : normalizeEmail(conflictEmail.value);
+    if (email !== null && !isValidEmail(email)) {
       conflictNote.value = EMAIL_INVALID;
-      return;
-    }
-    if (!emailsMatch(email, conflictEmail2.value)) {
-      conflictNote.value = EMAIL_MISMATCH;
       return;
     }
     conflictBusy.value = true;
@@ -258,7 +259,6 @@ export default component$(() => {
       });
       conflictNote.value = "";
       conflictEmail.value = "";
-      conflictEmail2.value = "";
       identity.value = await invoke<VaultIdentity>("get_identity");
     } catch (e) {
       conflictNote.value = String(e).includes("email_already_registered")
@@ -305,8 +305,6 @@ export default component$(() => {
   // After a phrase restore the vault doesn't know the email (the server
   // holds only a hash) - the user types it, the API verifies it against
   // the hash, and we remember it on success.
-  const resendEmailInput = useSignal("");
-  const resendEmailInput2 = useSignal("");
 
   // Copy-link feedback on the profile link row.
   const copiedLink = useSignal(false);
@@ -421,61 +419,63 @@ export default component$(() => {
   });
 
   const resendVerification = $(async () => {
-    if (resendBusy.value) return;
-    const typed = !identity.value?.web_email;
-    const email = identity.value?.web_email || normalizeEmail(resendEmailInput.value);
-    if (!email) {
-      resendNote.value = "Enter your account email above first.";
-      return;
-    }
-    if (typed && !isValidEmail(email)) {
-      resendNote.value = EMAIL_INVALID;
-      return;
-    }
-    if (typed && !emailsMatch(email, resendEmailInput2.value)) {
-      resendNote.value = EMAIL_MISMATCH;
-      return;
-    }
+    const email = identity.value?.web_email;
+    if (resendBusy.value || !email) return;
     resendBusy.value = true;
     resendNote.value = "";
+    const given = await sendLinkAgain(__API_URL__, email);
+    if (typeof given !== "string" && given.done === "confirmed") await checkVerified();
+    else resendNote.value = typeof given === "string" ? given : "Sent. Open the link in it, then pick your username.";
+    resendBusy.value = false;
+  });
+  // An address added later: a link went to it, and it is the identity's once that is opened.
+  const checkAdded = $(async (asked = false) => {
+    if (verifyChecking.value) return;
+    verifyChecking.value = true;
+    if (asked) confirmEmailNote.value = "";
     try {
-      const grant = await invoke<{ token: string }>("vault_grant_login", {
-        apiUrl: __API_URL__,
-      });
-      const resp = await fetch(`${__API_URL__}/auth/resend-verification`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${grant.token}`,
-        },
-        body: JSON.stringify({ email }),
-      });
-      const data = await resp.json().catch(() => null);
-      if (resp.ok) {
-        resendNote.value = `Verification email sent to ${email} - click the link, then claim your username.`;
-        // The API accepted it (hash-verified) - remember it in the vault.
-        if (!identity.value?.web_email) {
-          try {
-            await invoke("set_web_email", { email });
-            if (identity.value) {
-              identity.value = { ...identity.value, web_email: email };
-            }
-          } catch (e) {
-            console.warn("Could not persist email to vault config:", e);
-          }
-        }
-      } else if (data?.error === "email_mismatch") {
-        resendNote.value =
-          "That address doesn't match the one this account registered with.";
-      } else {
-        resendNote.value =
-          data?.error || "Could not send the verification email. Try again in a few minutes.";
-      }
-    } catch (e) {
-      resendNote.value = `${e}`;
-    } finally {
-      resendBusy.value = false;
+      const answer = await invoke<{ status: string }>("check_email_change", { apiUrl: __API_URL__ });
+      if (answer.status === "expired") confirmEmailNote.value = "The link was not opened in time. Add your email again.";
+      if (answer.status !== "pending") identity.value = await invoke<VaultIdentity>("get_identity");
+      else if (asked) confirmEmailNote.value = "Not opened yet.";
+    } catch {
+      // It goes on waiting; a person who asked is told.
+      if (asked) confirmEmailNote.value = "Flowsta could not be reached.";
     }
+    finally { verifyChecking.value = false; }
+  });
+  const sendAdded = $(async (email: string) => {
+    confirmEmailBusy.value = true;
+    confirmEmailNote.value = "";
+    const given = await addEmail(__API_URL__, email);
+    if (typeof given === "string") confirmEmailNote.value = given;
+    else confirmEmailInput.value = "";
+    identity.value = await invoke<VaultIdentity>("get_identity").catch(() => identity.value);
+    confirmEmailBusy.value = false;
+    return typeof given !== "string";
+  });
+  const forgetAdded = $(async () => {
+    confirmEmailNote.value = "";
+    try {
+      await invoke("cancel_email_change", { apiUrl: __API_URL__ });
+      identity.value = await invoke<VaultIdentity>("get_identity");
+    } catch (e) {
+      confirmEmailNote.value = settingsError(e);
+    }
+  });
+  // The link is often opened on this very device: looked at again as the
+  // window comes back, and every half minute.
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ track, cleanup }) => {
+    if (!track(() => !identity.value?.web_email && identity.value?.pending_email)) return;
+    const look = () => void checkAdded();
+    look();
+    const id = setInterval(look, 30_000);
+    window.addEventListener("focus", look);
+    cleanup(() => {
+      clearInterval(id);
+      window.removeEventListener("focus", look);
+    });
   });
 
   const claimUsername = $(async () => {
@@ -739,28 +739,23 @@ export default component$(() => {
       })
     : null;
   const words = card ? cardWords(card) : null;
-  const emailView = { webEmail: identity.value?.web_email ?? null, joined, settingUp: settingUp.value, known: setupKnown.value };
 
   const web = __WEB_URL__.replace(/^https?:\/\//, "");
   const deviceHosted = id.hosting_model === "device-hosted";
-  const needsVerify = deviceHosted && (id.email_verified === false || usernameNeedsVerify.value);
   const TEXT_INPUT = "v-focus rounded-full border border-control-line bg-field px-[18px] py-2.5 text-sm text-fg placeholder:text-fg-2";
 
-  // What the band asks for, where the username will stand: nothing once
-  // there is one (unless it is being changed), the email first while it is
-  // not confirmed, else the field.
   const changing = usernameEditing.value && !!id.web_username;
-  const asks: "nothing" | "confirm" | "email" | "name" =
-    id.web_username && !usernameEditing.value
-      ? "nothing"
-      : needsVerify && !usernameEditing.value && (id.web_email || !joined)
-        ? id.web_email
-          ? "confirm"
-          : "email"
-        : "name";
-  // The email comes first: with none held, its one field stands where the
-  // username field would, and under the username of someone who has one.
-  const showEmail = deviceHosted && asksForEmail(emailView) && !usernameEditing.value;
+  const asks = homeAsks({
+    deviceHosted,
+    username: id.web_username,
+    editing: usernameEditing.value,
+    email: id.web_email,
+    pendingEmail: id.pending_email,
+    unconfirmed: id.email_verified === false || usernameNeedsVerify.value,
+    joined,
+    settingUp: settingUp.value,
+    known: setupKnown.value,
+  });
   const online = connectionStatus.value === "online";
   const say = usernameSay(usernameInput.value, online ? usernameCheck.value : "offline", web, id.web_username);
   const inSync = devicesLight.value.color === "green" ? `${devicesLight.value.label} in sync` : null;
@@ -789,7 +784,7 @@ export default component$(() => {
                 {id.display_name || "Add your name"}
               </button>
             </h1>
-            {id.web_username && asks === "nothing" && (
+            {id.web_username && asks.then === "nothing" && (
               <p class="v-band-line">
                 <button
                   type="button"
@@ -812,7 +807,7 @@ export default component$(() => {
           </div>
         </div>
 
-        {asks === "nothing" && inSync && (
+        {asks.then === "nothing" && inSync && (
           <p class="v-band-ok">
             <button
               type="button"
@@ -830,40 +825,21 @@ export default component$(() => {
           </p>
         )}
 
-        {/* A restored Vault holds no email: Flowsta keeps only its hash, so the
-            person enters the address and the server confirms it. A device
-            that joined waits for setup first: the other devices' profile
-            record usually brings the email with it. */}
-        {showEmail && (
+        {/* No email is held here: the identity was made without one, or it was
+            brought back (Flowsta keeps only a hash of it, so the person types it
+            and it is compared). One field does for both. A device that joined
+            waits for setup first: its other devices usually bring the email. */}
+        {asks.email === "add" && (
           <div class="v-band-ask" data-testid="home-ask-email">
-            <p>
-              {id.web_username
-                ? "Add the email you registered with."
-                : "Add your email to pick a username. People use it to send you agreements and invite you to teams."}
-            </p>
+            <p>{id.web_username ? "Add the email you registered with." : "Add your email to pick a username. People use it to send you agreements and invite you to teams."}</p>
             <form
               class="v-band-field"
               data-testid="email-callout"
               preventdefault:submit
               onSubmit$={async () => {
                 const email = normalizeEmail(confirmEmailInput.value);
-                if (!isValidEmail(email)) { confirmEmailNote.value = EMAIL_INVALID; return; }
-                confirmEmailBusy.value = true;
-                confirmEmailNote.value = "";
-                try {
-                  await invoke<boolean>("confirm_account_email", { apiUrl: __API_URL__, email });
-                  identity.value = { ...identity.value!, web_email: email };
-                  confirmEmailInput.value = "";
-                } catch (e) {
-                  const msg = String(e);
-                  confirmEmailNote.value = msg.includes("email_mismatch")
-                    ? "That address doesn't match the one this account registered with."
-                    : msg.includes("rate_limited")
-                      ? "Too many tries. Wait a few minutes."
-                      : "Couldn't reach Flowsta to confirm it. Are you online?";
-                } finally {
-                  confirmEmailBusy.value = false;
-                }
+                if (!isValidEmail(email)) confirmEmailNote.value = EMAIL_INVALID;
+                else await sendAdded(email);
               }}
             >
               <input
@@ -881,12 +857,41 @@ export default component$(() => {
               </button>
             </form>
             <p class="v-band-say" id="home-email-say" aria-live="polite" data-testid="home-email-say">
-              {confirmEmailNote.value ? <b data-tone="bad">{confirmEmailNote.value}</b> : <span>A wrong address is simply refused</span>}
+              {confirmEmailNote.value ? <b data-tone="bad">{confirmEmailNote.value}</b> : <span>{joined ? "If this identity has an email already, type that one" : "We send a link to it. Apps see it only if you share it"}</span>}
+            </p>
+          </div>
+        )}
+        {asks.email === "waiting" && (
+          <div class="v-band-ask" data-testid="home-ask-waiting">
+            <p>{id.web_username ? "Open the link we sent to:" : "Open the link we sent, then pick your username. It went to:"}</p>
+            <form
+              class="v-band-field"
+              preventdefault:submit
+              onSubmit$={async () => {
+                if (await sendAdded(id.pending_email ?? "")) confirmEmailNote.value = "Sent again.";
+              }}
+            >
+              <input type="email" value={id.pending_email ?? ""} aria-label="Your email" readOnly />
+              <button type="submit" class="v-band-go" disabled={confirmEmailBusy.value}>
+                {confirmEmailBusy.value ? "Sending" : "Send again"}
+              </button>
+            </form>
+            <p class="v-band-say" aria-live="polite">
+              {confirmEmailNote.value && <span>{confirmEmailNote.value}</span>}
+              <span>
+                Opened it?{" "}
+                <button type="button" disabled={verifyChecking.value} onClick$={() => checkAdded(true)}>
+                  {verifyChecking.value ? "Checking" : "Check again"}
+                </button>
+              </span>
+              <span>
+                Wrong address? <button type="button" data-testid="home-email-change" onClick$={forgetAdded}>Change it</button>
+              </span>
             </p>
           </div>
         )}
 
-        {asks === "confirm" && (
+        {asks.then === "confirm" && (
           <div class="v-band-ask" data-testid="home-ask-confirm">
             <p>Confirm your email, then pick your username. Open the link we sent to:</p>
             <form class="v-band-field" preventdefault:submit onSubmit$={resendVerification}>
@@ -915,7 +920,7 @@ export default component$(() => {
           </div>
         )}
 
-        {asks === "name" && !showEmail && (
+        {asks.then === "name" && (
           <div class="v-band-ask" data-testid="home-ask-username">
             {changing ? (
               <div class="v-band-lose" data-testid="home-username-warning">
@@ -1120,7 +1125,7 @@ export default component$(() => {
           apps. While unanswered, the bridge refuses third-party backup
           writes so an app launched too early can't claim an empty slot
           the export was about to fill. */}
-      {restoreChoicePending.value && (
+      {asksForExport({ pending: restoreChoicePending.value, known: setupKnown.value || !deviceHosted, card }) && (
         <Callout intent="warning" title="Restore your app backups, or start fresh?" class="">
           <p class="mb-3">
             If you kept a Vault export file, import it now - your private
@@ -1178,7 +1183,7 @@ export default component$(() => {
                 : "Looking for your records on the community network…"}
             {" "}
             {id?.pending_registration
-              ? "Your Flowsta account attaches automatically when Flowsta is reachable - your email is checked and confirmed then (it isn't reserved until that moment)."
+              ? "Your Flowsta account attaches automatically when Flowsta is reachable." + (id.web_email ? " Your email is checked and confirmed then. It isn't reserved until that moment." : "")
               // Only what the account can give back, and only if it has
               // them: Flowsta keeps a fingerprint of the email, never the
               // email, so that is asked for again and not promised here.
@@ -1203,24 +1208,15 @@ export default component$(() => {
                   placeholder="you@example.com"
                   class={`min-w-[12rem] flex-1 ${TEXT_INPUT}`}
                 />
-                <input
-                  type="email"
-                  autocomplete="off"
-                  value={conflictEmail2.value}
-                  onInput$={(e) => {
-                    conflictEmail2.value = (e.target as HTMLInputElement).value;
-                    conflictNote.value = "";
-                  }}
-                  onPaste$={(e) => e.preventDefault()}
-                  placeholder="Repeat your email"
-                  class={`min-w-[12rem] flex-1 ${TEXT_INPUT}`}
-                />
                 <PillButton
                   accent="sky"
-                  disabled={conflictBusy.value || !normalizeEmail(conflictEmail.value) || !normalizeEmail(conflictEmail2.value)}
-                  onClick$={retryRegistrationEmail}
+                  disabled={conflictBusy.value || !normalizeEmail(conflictEmail.value)}
+                  onClick$={() => retryRegistrationEmail(false)}
                 >
-                  {conflictBusy.value ? "Attaching…" : "Use this email"}
+                  {conflictBusy.value ? "Attaching" : "Use this email"}
+                </PillButton>
+                <PillButton accent="sky" disabled={conflictBusy.value} onClick$={() => retryRegistrationEmail(true)}>
+                  Go on without one
                 </PillButton>
               </div>
               {conflictNote.value && (

@@ -271,6 +271,10 @@ fn sign_in_join_key(info: &AuthRequestInfo) -> String {
         info.scopes,
         info.share_email,
         info.email_unverified,
+        info.email_missing,
+        info.known_name,
+        info.bound,
+        info.can_remember,
     ])
     .to_string()
 }
@@ -290,6 +294,10 @@ mod sign_in_join_tests {
             scopes: vec![],
             share_email: None,
             email_unverified: false,
+            email_missing: false,
+            known_name: None,
+            bound: false,
+            can_remember: false,
         }
     }
 
@@ -317,7 +325,11 @@ mod sign_in_join_tests {
     #[test]
     fn anything_shown_differently_is_another_key() {
         let base = sign_in_join_key(&info());
-        let changes: [fn(&mut AuthRequestInfo); 8] = [
+        let changes: [fn(&mut AuthRequestInfo); 12] = [
+            |i| i.email_missing = true,
+            |i| i.known_name = Some("Registered".into()),
+            |i| i.bound = true,
+            |i| i.can_remember = true,
             |i| i.scopes = vec!["email".into()],
             |i| i.share_email = Some("person@example.invalid".into()),
             |i| i.email_unverified = true,
@@ -1245,6 +1257,46 @@ async fn resolve_requested_scopes(
     requested.iter().filter(|s| allowed.contains(s)).cloned().collect()
 }
 
+/// The name an app is registered or connected under, for a request that is
+/// known to come from it: `bound` (a Flowsta page, or an origin linked to
+/// that app), or an origin its maker registered. A page can send any
+/// `client_id`, so from anywhere else the name is not given. A website that
+/// is connected for one app is that app without saying so; a program is not,
+/// since every desktop app built on the SDK presents the same origin.
+fn known_app_name(state: &AppState, client_id: Option<&str>, origin: Option<&str>, bound: bool) -> Option<String> {
+    let registered = client_id.and_then(|cid| {
+        let apps = state.verified_apps.lock().unwrap();
+        let app = apps.get(cid)?;
+        (bound || registered_origin(&app.allowed_origins, origin) == Some(true)).then(|| app.name.clone())
+    });
+    registered.or_else(|| {
+        let linked = state.linked_third_party_apps.lock().unwrap();
+        connected_name(&linked, client_id.filter(|_| bound), origin)
+    })
+}
+
+/// The name an app was connected under from this origin: the app `known`
+/// names, else the only one a website's address is connected for.
+fn connected_name(linked: &[crate::commands::LinkedThirdPartyApp], known: Option<&str>, origin: Option<&str>) -> Option<String> {
+    let origin = origin?;
+    let mut from_here = linked.iter().filter(|a| a.origin.as_deref() == Some(origin));
+    if let Some(client) = known {
+        return from_here.find(|a| a.client_id.as_deref() == Some(client)).map(|a| a.app_name.clone());
+    }
+    if !is_browser_origin(origin) {
+        return None;
+    }
+    let first = from_here.next()?;
+    from_here.all(|a| a.client_id == first.client_id).then(|| first.app_name.clone())
+}
+
+/// A page in a browser whose origin says nothing of which page it is (a
+/// frame shut off from its site, a file): every such page shares it, so
+/// nothing is ever remembered for it or told to it.
+pub(crate) fn hides_its_address(origin: &str) -> bool {
+    origin == "null" || origin == BROWSER_WITHOUT_ORIGIN || ["file:", "data:", "blob:", "about:"].iter().any(|scheme| origin.starts_with(scheme))
+}
+
 /// Every sign-in request leaves one log line with its outcome, so a field
 /// report ("it failed twice, then worked") can be read from the log.
 async fn authenticate_handler(
@@ -1283,10 +1335,8 @@ async fn authenticate_inner(
         // label, e.g. "Sign in to Website-dev") and carries the origin as
         // the part the Vault can vouch for.
         // A linked app is named as the person knows it, not by its origin.
-        let app_name = origin.as_deref().and_then(|o| {
-            let linked = state.app_state.linked_third_party_apps.lock().unwrap();
-            linked.iter().find(|a| a.origin.as_deref() == Some(o)).map(|a| a.app_name.clone())
-        });
+        let linked_as = origin_to_client_id(&state.app_state, origin.as_deref());
+        let app_name = connected_name(&state.app_state.linked_third_party_apps.lock().unwrap(), linked_as.as_deref(), origin.as_deref());
         let _ = state.app_handle.emit(
             "unlock-attention",
             serde_json::json!({ "reason": "sign-in", "origin": origin, "label": req.reason, "app_name": app_name }),
@@ -1332,6 +1382,11 @@ async fn authenticate_inner(
         _ => vec![],
     };
     let wants_email = scopes.iter().any(|s| s == "email");
+    if wants_email {
+        // The person may have opened the link since: asked now, or they
+        // would be told to open it again.
+        crate::commands::learn_of_email(&state.app_state, &state.app_handle).await;
+    }
     let vault_email = state.app_state.vault_config.lock().unwrap().as_ref().and_then(|c| c.web_email.clone());
     // A fresh identity may not know its verified state yet (learned from a
     // vault-grant; none has happened before the first relock) - ask now
@@ -1362,6 +1417,8 @@ async fn authenticate_inner(
     // verified. Unverified → the dialog says so and nothing is shared.
     let share_email = if wants_email && vault_email_verified { vault_email.clone() } else { None };
     let email_unverified = wants_email && vault_email.is_some() && !vault_email_verified;
+    let email_missing = wants_email && vault_email.is_none();
+    let known_name = known_app_name(&state.app_state, req.client_id.as_deref(), origin.as_deref(), origin_bound_to_client);
     // The dialog is shown for every email share that no grant of this
     // caller's covers; a grant is recorded on Allow only for a bound origin.
     let email_grant_needed = share_email.is_some() && !already_granted;
@@ -1370,6 +1427,7 @@ async fn authenticate_inner(
     // Check if this origin is already auto-approved. A remembered site does
     // NOT cover a first request for the email: that is a new thing being
     // shared, so the dialog shows once more.
+    let mut can_remember = false;
     let auto_approved = if let Some(ref orig) = origin {
         let remembered = state.app_state.approved_apps.lock().unwrap().contains(orig);
         // The link this request's key names, among every link made from
@@ -1384,7 +1442,11 @@ async fn authenticate_inner(
                 .or_else(|| from_here().next())
                 .map(|a| a.app_agent_pub_key.clone())
         };
-        let ok = silent_signature_allowed(remembered, email_grant_needed, orig, linked_key.as_deref(), req.app_agent_pub_key.as_deref());
+        let ok = !hides_its_address(orig) && silent_signature_allowed(remembered, email_grant_needed, orig, linked_key.as_deref(), req.app_agent_pub_key.as_deref());
+        // Offered only where a yes would be kept to: the email of an app
+        // that is not connected from here is asked about each time.
+        can_remember = !hides_its_address(orig)
+            && silent_signature_allowed(true, email_grant_needed && !email_grant_recordable, orig, linked_key.as_deref(), req.app_agent_pub_key.as_deref());
         if remembered && !email_grant_needed && !ok {
             log::info!("[ipc] /authenticate from remembered origin {} without its link key - asking instead of signing silently", orig);
         }
@@ -1422,6 +1484,10 @@ async fn authenticate_inner(
             scopes: scopes.clone(),
             share_email: share_email.clone(),
             email_unverified,
+            email_missing,
+            known_name,
+            bound: origin_bound_to_client,
+            can_remember,
         };
         // A sign-in already waiting that asks exactly what this one asks
         // (a page that sent its sign-in twice) is the same question: this
@@ -1441,17 +1507,30 @@ async fn authenticate_inner(
         if pushed.joined {
             log::info!("[auth] the same sign-in again from {:?} - waiting on the dialog already open", origin);
         }
+        let asked = pushed.id.clone();
         let rx = pushed.answer;
 
-        // Wait for user response with 60s timeout. Whatever the answer, the
+        // Wait for the answer, a minute as a rule; two where an email is
+        // to be added or confirmed first (the asker itself gives up a
+        // little after that). Whatever the answer, the
         // window goes back where it was: the person is returning to the app
         // that asked (fix 7, VAULT_CONNECTION_UX.md).
-        let waited = tokio::time::timeout(std::time::Duration::from_secs(60), rx).await;
+        let patience = std::time::Duration::from_secs(if email_missing || email_unverified { 120 } else { 60 });
+        let waited = tokio::time::timeout(patience, rx).await;
         restore_window(&state.app_handle, prior);
         match waited {
             Ok(Ok(result)) => {
                 if result {
                     recheck_expected_identity_after_consent(&state)?;
+                } else if crate::commands::email_comes_first(&asked) {
+                    // Not a no: they are off to open a link in their mail.
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        Json(IpcError {
+                            error: "email_needed".into(),
+                            description: Some("A link was sent to confirm the email this app asked for. Sign in again once it is opened.".into()),
+                        }),
+                    ));
                 }
                 result
             }
@@ -2047,7 +2126,7 @@ async fn link_identity_handler(
     // dialog's "remember" option), so a link immediately followed by an
     // /authenticate - the standard third-party sign-in sequence - shows
     // ONE dialog instead of two.
-    if let Some(ref orig) = origin {
+    if let Some(orig) = origin.as_ref().filter(|o| !hides_its_address(o)) {
         let mut apps = state.app_state.approved_apps.lock().unwrap();
         if !apps.contains(orig) {
             apps.push(orig.clone());
@@ -4094,7 +4173,35 @@ pub(crate) fn linked_app_may_sign_web_login(client_id: Option<&str>, companion: 
 
 #[cfg(test)]
 mod silent_signature_tests {
-    use super::silent_signature_allowed;
+    use super::{connected_name, hides_its_address, silent_signature_allowed};
+
+    /// A connected app's name is given to its own website, and to a program
+    /// only where the program is known to be that app.
+    #[test]
+    fn a_connected_apps_name_is_not_given_to_another() {
+        let link = |name: &str, client: &str, origin: &str| -> crate::commands::LinkedThirdPartyApp {
+            serde_json::from_value(serde_json::json!({ "app_name": name, "app_agent_pub_key": "uhCAk-key", "linked_at": 1, "client_id": client, "origin": origin })).unwrap()
+        };
+        let linked = [link("ProofPoll", "poll", "tauri://localhost"), link("Openboard", "board", "https://openboard.example"), link("One", "one", "https://two.example"), link("Two", "two", "https://two.example")];
+        let name = |known, origin| connected_name(&linked, known, Some(origin));
+        assert_eq!(name(None, "tauri://localhost"), None);
+        assert_eq!(name(Some("poll"), "tauri://localhost").as_deref(), Some("ProofPoll"));
+        assert_eq!(name(None, "https://openboard.example").as_deref(), Some("Openboard"));
+        assert_eq!(name(None, "https://two.example"), None);
+        assert_eq!(name(Some("two"), "https://two.example").as_deref(), Some("Two"));
+        assert_eq!(connected_name(&linked, None, None), None);
+    }
+
+    /// Pages that share one origin with every other page like them.
+    #[test]
+    fn a_page_that_hides_its_address_is_told_apart() {
+        for page in ["null", super::BROWSER_WITHOUT_ORIGIN, "file://", "data:text/html", "blob:x"] {
+            assert!(hides_its_address(page), "{page}");
+        }
+        for other in ["https://a.example", "tauri://localhost", "yoai://app", "chrome-extension://abc"] {
+            assert!(!hides_its_address(other), "{other}");
+        }
+    }
 
     #[test]
     fn browser_origins_ride_on_the_remembered_origin() {
@@ -4156,6 +4263,9 @@ fn origin_may_see_identity(state: &AppState, origin: Option<&str>) -> bool {
     };
     if is_flowsta_origin(Some(o)) {
         return true;
+    }
+    if hides_its_address(o) {
+        return false;
     }
     if origin_is_linked(state, Some(o)) {
         return true;
@@ -4402,14 +4512,16 @@ async fn sign_document_core(
     // 3. Resolve app name for the approval dialog. A linked app's registry
     // name wins over its self-reported one - the dialog must show the name
     // the user approved at link time, not whatever the caller claims.
-    let app_name = linked_client_id
+    let known_name = linked_client_id
         .as_ref()
         .and_then(|cid| {
             let apps = state.app_state.linked_third_party_apps.lock().unwrap();
             apps.iter()
                 .find(|a| a.client_id.as_deref() == Some(cid.as_str()))
                 .map(|a| a.app_name.clone())
-        })
+        });
+    let app_name = known_name
+        .clone()
         .or_else(|| req.app_name.clone())
         .unwrap_or_else(|| origin.clone().unwrap_or_else(|| "Unknown app".to_string()));
 
@@ -4502,6 +4614,7 @@ async fn sign_document_core(
     // to the calling app.
     let event_payload = serde_json::json!({
         "app_name": app_name,
+        "known_name": known_name,
         "file_hash": req.file_hash,
         "label": req.label,
         "origin": origin,
@@ -6392,15 +6505,15 @@ async fn dev_setup_identity_handler(
         )
         .map_err(|e| fail("setup_failed", e))?
     } else {
-        let email = body.email.clone().ok_or_else(|| fail("email_required", "create needs an email".into()))?;
+        let email = body.email.clone();
         let reg = crate::device_identity::register_device_identity(
             body.api_url.clone(), phrase.clone(), email.clone(), body.display_name.clone(),
         )
         .await
         .map_err(|e| fail("register_failed", e))?;
-        let email = crate::commands::normalize_email(&email).map_err(|e| fail("bad_email", e))?;
+        let email = email.map(|e| crate::commands::normalize_email(&e)).transpose().map_err(|e| fail("bad_email", e))?;
         crate::commands::setup_vault_inner(
-            phrase.clone(), body.password.clone(), None, Some(email), None,
+            phrase.clone(), body.password.clone(), None, email, None,
             body.display_name.clone(), reg.profile_picture.clone(),
             Some("device-hosted".to_string()), false, false, false, true,
             state.app_handle.clone(), &app_state,

@@ -21,13 +21,15 @@ import { SideMenu } from "~/components/shell/SideMenu";
 import { DEVICES_UNREAD, statusLine, type DevicesLight } from "~/lib/status-line";
 import { planFromKept, planKey, type PlanInfo } from "~/lib/plan";
 import { TopBar } from "~/components/shell/TopBar";
-import { SignInRequest } from "~/components/requests/SignInRequest";
+import { SignInRequest, type SignInRequestInfo } from "~/components/requests/SignInRequest";
 import { CellOpRequest } from "~/components/requests/CellOpRequest";
 import { DocumentSignRequest } from "~/components/requests/DocumentSignRequest";
 import { LinkRequest } from "~/components/requests/LinkRequest";
 import { NodeManifestRequest } from "~/components/requests/NodeManifestRequest";
 import { ProfileUpdateRequest } from "~/components/requests/ProfileUpdateRequest";
+import { addEmail, sendLinkAgain } from "~/lib/email-link";
 import { RawSignRequest } from "~/components/requests/RawSignRequest";
+import { RelayCode, RelayRequest, type RelayClaimInfo } from "~/components/requests/RelayRequest";
 import {
   TeamAccessRequest,
   type TeamAccessRequestInfo,
@@ -65,7 +67,6 @@ import {
   persistSignaturesCache,
   setActiveSignatureAgent,
 } from "~/lib/signatures-cache";
-import { Caution, Row } from "~/components/requests/Row";
 import { Dialog } from "~/components/ui/Dialog";
 import { Button } from "~/components/ui/Button";
 import Callout from "~/components/dashboard/Callout";
@@ -431,16 +432,9 @@ export default component$(() => {
 
   // Auth approval dialog state
   const usedElsewhere = useSignal(false);
-  const pendingAuth = useSignal<{
-    id: string;
-    app_name: string;
-    origin: string | null;
-    reason: string | null;
-    client_id?: string | null;
-    scopes?: string[];
-    share_email?: string | null;
-    email_unverified?: boolean;
-  } | null>(null);
+  const pendingAuth = useSignal<SignInRequestInfo | null>(null);
+  // An email is being given in that window: it is not closed under the person's hands.
+  const authStays = useSignal(false);
   const rememberApp = useSignal(false);
 
   // Link-identity approval dialog state
@@ -583,17 +577,7 @@ export default component$(() => {
   // Relay login - approve a sign-in happening on another device.
   // The approval screen is ALWAYS shown (no remember option): cross-device
   // approval is the phishing surface, the screen is the defense.
-  const pendingRelayClaim = useSignal<{
-    id: string;
-    app_name: string;
-    ua_family: string | null;
-    ip_prefix: string | null;
-    expires_in: number;
-    app_client_id?: string | null;
-    app_scopes?: string[];
-    share_email?: string | null;
-    email_unverified?: boolean;
-  } | null>(null);
+  const pendingRelayClaim = useSignal<RelayClaimInfo | null>(null);
   // Set while a Flowsta page's request (sign / profile) is waiting behind
   // the lock screen - its approval dialog appears the moment we unlock.
   const unlockAttention = useSignal<{
@@ -647,17 +631,7 @@ export default component$(() => {
     relayBusy.value = true;
     relayError.value = null;
     try {
-      const claim = await invoke<{
-        id: string;
-        app_name: string;
-        ua_family: string | null;
-        ip_prefix: string | null;
-        expires_in: number;
-        app_client_id: string | null;
-        app_scopes: string[];
-        share_email: string | null;
-        email_unverified: boolean;
-      }>("relay_claim", { apiUrl: __API_URL__, userCode: rawCode });
+      const claim = await invoke<RelayClaimInfo>("relay_claim", { apiUrl: __API_URL__, userCode: rawCode });
       // Locked while the code was being claimed: nothing is shown, and the
       // Vault holds nothing for it either.
       if (screen.value !== "dashboard") return;
@@ -668,14 +642,14 @@ export default component$(() => {
     } catch (e: any) {
       const s = String(e);
       relayError.value = s.includes("code_not_found")
-        ? "That code wasn't found - it may have expired. Get a fresh code on your other device."
+        ? "That code was not found. It may have run out, so get a new one."
         : s.includes("already_claimed")
-          ? "That code was already used. If that wasn't you, deny the request on your other device and get a fresh code."
+          ? "That code was used already. If that was not you, start the sign-in again and use the new code."
           : s.includes("invalid_code")
             ? "Codes are 8 letters, shown as XXXX-XXXX."
             : s.includes("vault_locked")
               ? "Unlock your Vault first."
-              : "Couldn't check that code - are you online?";
+              : "That code could not be checked. Look at your connection and try again.";
       // Surface the error in the code modal (also for the deep-link path).
       relayCodeModal.value = true;
     } finally {
@@ -916,50 +890,30 @@ export default component$(() => {
     // and the caller timed out); the dialog itself renders only on the
     // dashboard, and a request that arrived before the dashboard mounted is
     // picked up from the backend here (VAULT_CONNECTION_UX.md fix 6).
+    const showSignIn = (asked: SignInRequestInfo) => {
+      pendingAuth.value = asked;
+      rememberApp.value = false;
+      authStays.value = false;
+      // The person may already use this app on another of their devices.
+      usedElsewhere.value = false;
+      if (asked.client_id)
+        invoke<unknown>("connection_known_elsewhere", { clientId: asked.client_id })
+          .then((known) => {
+            if (pendingAuth.value?.id === asked.id) usedElsewhere.value = !!known;
+          })
+          .catch(() => {});
+    };
     if (s === "dashboard" && !pendingAuth.value) {
-      invoke<{
-        id: string;
-        app_name: string;
-        origin: string | null;
-        reason: string | null;
-        client_id?: string | null;
-        scopes?: string[];
-        share_email?: string | null;
-        email_unverified?: boolean;
-      } | null>("get_pending_auth")
+      invoke<SignInRequestInfo | null>("get_pending_auth")
         .then((p) => {
-          if (p && !pendingAuth.value) {
-            pendingAuth.value = p;
-            rememberApp.value = false;
-          }
+          if (p && !pendingAuth.value) showSignIn(p);
         })
         .catch(() => {});
     }
 
-    const unlistenPromise = listen<{
-      id: string;
-      app_name: string;
-      origin: string | null;
-      reason: string | null;
-      client_id?: string | null;
-      scopes?: string[];
-      share_email?: string | null;
-      email_unverified?: boolean;
-    }>("auth-request", (event) => {
+    const unlistenPromise = listen<SignInRequestInfo>("auth-request", (event) => {
       // The request already on screen, said again: nothing changes.
-      if (pendingAuth.value?.id === event.payload.id) return;
-      pendingAuth.value = event.payload;
-      rememberApp.value = false;
-      // The person may already use this app on another of their devices.
-      usedElsewhere.value = false;
-      const clientId = event.payload.client_id;
-      if (clientId) {
-        invoke<unknown>("connection_known_elsewhere", { clientId })
-          .then((known) => {
-            usedElsewhere.value = !!known;
-          })
-          .catch(() => {});
-      }
+      if (pendingAuth.value?.id !== event.payload.id) showSignIn(event.payload);
     });
 
     cleanup(() => {
@@ -1036,13 +990,20 @@ export default component$(() => {
         })
         .catch(() => {});
     }
+    const showLink = (asked: NonNullable<typeof pendingLinkIdentity.value>) => {
+      pendingLinkIdentity.value = asked;
+      linkUsedElsewhere.value = false;
+      if (asked.client_id)
+        invoke<unknown>("connection_known_elsewhere", { clientId: asked.client_id })
+          .then((known) => {
+            if (pendingLinkIdentity.value?.id === asked.id) linkUsedElsewhere.value = !!known;
+          })
+          .catch(() => {});
+    };
     if (s === "dashboard" && !pendingLinkIdentity.value) {
-      invoke<Record<string, unknown> | null>("get_pending_link_identity")
+      invoke<NonNullable<typeof pendingLinkIdentity.value> | null>("get_pending_link_identity")
         .then((p) => {
-          if (p && !pendingLinkIdentity.value)
-            pendingLinkIdentity.value = p as unknown as NonNullable<
-              typeof pendingLinkIdentity.value
-            >;
+          if (p && !pendingLinkIdentity.value) showLink(p);
         })
         .catch(() => {});
     }
@@ -1060,16 +1021,7 @@ export default component$(() => {
       already_linked_from?: string | null;
       client_id?: string | null;
     }>("link-identity-request", (event) => {
-      pendingLinkIdentity.value = event.payload;
-      linkUsedElsewhere.value = false;
-      const clientId = event.payload.client_id;
-      if (clientId) {
-        invoke<unknown>("connection_known_elsewhere", { clientId })
-          .then((known) => {
-            linkUsedElsewhere.value = !!known;
-          })
-          .catch(() => {});
-      }
+      showLink(event.payload);
     });
 
     cleanup(() => {
@@ -1174,6 +1126,7 @@ export default component$(() => {
           let closed = false;
           shown.forEach((d, i) => {
             const open = (d.value as { id?: string } | null)?.id;
+            if (d === pendingAuth && authStays.value) return;
             if (open && open === before[i] && !ids.has(open)) {
               d.value = null;
               closed = true;
@@ -1784,13 +1737,13 @@ export default component$(() => {
     return performance.now() - dialogChangedAt.value < 700;
   });
 
-  const handleAuthResponse = $(async (approved: boolean) => {
+  const handleAuthResponse = $(async (approved: boolean, emailFirst = false) => {
     if (await yesTooSoon(approved)) return;
     // The request this dialog showed: the answer goes to it and no other.
     const id = pendingAuth.value?.id;
     const remember = approved && rememberApp.value;
     try {
-      await invoke("respond_auth_request", { approved, remember, id });
+      await invoke("respond_auth_request", { approved, remember, id, emailFirst });
     } catch (e) {
       console.error("Failed to respond to auth request:", e);
     } finally {
@@ -1799,8 +1752,21 @@ export default component$(() => {
       if (pendingAuth.value?.id === id) {
         pendingAuth.value = null;
         rememberApp.value = false;
+        authStays.value = false;
       }
     }
+  });
+
+  // An app asks for an email and none can be shared yet: the link to
+  // confirm one is sent from the window that asks.
+  const sendEmailLink = $(async (to: string, again: boolean) => {
+    const given = again ? await sendLinkAgain(__API_URL__, to) : await addEmail(__API_URL__, to);
+    if (typeof given !== "string" && given.done === "confirmed") {
+      userProfile.email = given.to;
+      // A sign-in asked for again now carries it.
+      await invoke("refresh_email_verified").catch(() => null);
+    }
+    return given;
   });
 
   const handleLinkIdentityResponse = $(async (approved: boolean) => {
@@ -2261,142 +2227,20 @@ export default component$(() => {
 
       {/* Relay login: enter-code modal */}
       {relayCodeModal.value && !pendingRelayClaim.value && (
-        <Dialog data-testid="relay-code-modal" title="Approve a sign-in">
-          <p class="text-sm leading-relaxed text-fg-2">
-            Signing in on a phone or another browser? Enter the code it shows
-            you.
-          </p>
-          <input
-            type="text"
-            value={relayCodeInput.value}
-            placeholder="XXXX-XXXX"
-            aria-label="Code"
-            autoCapitalize="characters"
-            autoCorrect="off"
-            spellcheck={false}
-            maxLength={9}
-            class="v-focus w-full rounded-[14px] border border-control-line bg-field px-4 py-3 text-center font-mono text-lg tracking-widest text-fg placeholder:text-label"
-            onInput$={(_, el) => {
-              relayCodeInput.value = el.value;
-            }}
-            onKeyDown$={(e) => {
-              if (
-                e.key === "Enter" &&
-                relayCodeInput.value.trim() &&
-                !relayBusy.value
-              ) {
-                startRelayClaim(relayCodeInput.value);
-              }
-            }}
-          />
-          {relayError.value && (
-            <p class="text-[13px] text-bad">{relayError.value}</p>
-          )}
-          <div q:slot="actions" class="contents">
-            <Button
-              onClick$={() => {
-                relayCodeModal.value = false;
-                relayError.value = null;
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              kind="primary"
-              disabled={relayBusy.value || !relayCodeInput.value.trim()}
-              onClick$={() => startRelayClaim(relayCodeInput.value)}
-            >
-              {relayBusy.value ? "Checking…" : "Continue"}
-            </Button>
-          </div>
-        </Dialog>
+        <RelayCode
+          code={relayCodeInput}
+          busy={relayBusy.value}
+          problem={relayError.value}
+          onCode$={() => startRelayClaim(relayCodeInput.value)}
+          onCancel$={() => {
+            relayCodeModal.value = false;
+            relayError.value = null;
+          }}
+        />
       )}
 
-      {/* Relay login: approval dialog. Deliberately NO remember
-          option - every cross-device sign-in is reviewed. */}
       {pendingRelayClaim.value && activeRequest.value === "relay-claim" && (
-        <Dialog
-          data-testid="relay-dialog"
-          title={
-            relayFromLink.value
-              ? "Approve this sign-in?"
-              : "Sign in on another device?"
-          }
-          from={
-            relayFromLink.value
-              ? "A browser on this device is waiting"
-              : "A sign-in is waiting for your approval"
-          }
-        >
-          <div
-            q:slot="mark"
-            class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-selected text-accent"
-          >
-            <svg
-              class="h-5 w-5"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              stroke-width={2}
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"
-              />
-            </svg>
-          </div>
-          <div class="flex flex-col gap-3 rounded-[18px] border border-inset-line bg-inset px-4 py-3.5">
-            <Row
-              label="Signs you in to"
-              value={pendingRelayClaim.value.app_name}
-              strong
-            />
-            <Row
-              label="Where"
-              value={`${pendingRelayClaim.value.ua_family || "A browser"}${
-                pendingRelayClaim.value.ip_prefix
-                  ? ` near ${pendingRelayClaim.value.ip_prefix}.x.x`
-                  : ""
-              }`}
-            />
-            {pendingRelayClaim.value.share_email && (
-              <div class="flex flex-col gap-0.5">
-                <Row
-                  label="Email shared"
-                  value={pendingRelayClaim.value.share_email}
-                  strong
-                />
-                <p class="text-[13px] text-fg-2">
-                  {pendingRelayClaim.value.app_name} receives it as text it can
-                  keep and use to contact you.
-                </p>
-              </div>
-            )}
-          </div>
-
-          <Caution>
-            {relayFromLink.value
-              ? "Only approve if you just started this sign-in. If you didn't, deny it."
-              : "Only approve if YOU just requested this on your other device. If someone asked you to enter a code for them, deny it - that is a scam."}
-          </Caution>
-
-          <div q:slot="actions" class="contents">
-            <Button
-              data-testid="relay-deny"
-              onClick$={() => handleRelayResponse(false)}
-            >
-              Deny
-            </Button>
-            <Button
-              data-testid="relay-allow"
-              kind="primary"
-              onClick$={() => handleRelayResponse(true)}
-            >
-              Approve
-            </Button>
-          </div>
-        </Dialog>
+        <RelayRequest claim={pendingRelayClaim.value} here={relayFromLink.value} onAnswer$={handleRelayResponse} />
       )}
 
       <MessageStack
@@ -2413,9 +2257,13 @@ export default component$(() => {
       {/* Auth approval dialog overlay */}
       {pendingAuth.value && activeRequest.value === "auth" && (
         <SignInRequest
+          key={pendingAuth.value.id}
           request={pendingAuth.value}
+          email={userProfile.email || null}
+          onEmail$={sendEmailLink}
           usedElsewhere={usedElsewhere.value}
           remember={rememberApp}
+          stays={authStays}
           onAnswer$={handleAuthResponse}
         />
       )}
@@ -2446,6 +2294,7 @@ export default component$(() => {
 
       {pendingSecretUse.value && activeRequest.value === "secret-use" && (
         <SecretUseRequest
+          key={pendingSecretUse.value.id}
           request={pendingSecretUse.value}
           onAnswer$={handleSecretUseResponse}
         />

@@ -17,16 +17,26 @@ describe("a new identity", () => {
     await note("welcome");
   });
 
-  it("the details form takes an email, a name and a password", async () => {
+  it("asks for a name and a password, each once", async () => {
     await click("wizard-create");
-    await fill('[data-testid="create-email"]', email);
-    await fill('[data-testid="create-email2"]', email);
     await fill('[data-testid="create-name"]', "UI Journey");
     await fill('[data-testid="create-password"]', password);
-    await fill('[data-testid="create-password2"]', password);
     await shot("details");
     await note("details");
     await click("create-continue");
+  });
+
+  it("asks for an email, and says a person can do without", async () => {
+    await (await byId("create-email")).waitForDisplayed({ timeout: 30_000 });
+    expect(await (await byId("email-skip")).getText()).toBe("Not now");
+    // A mistyped address stays here and says so.
+    await fill('[data-testid="create-email"]', "ui-journey@");
+    await click("email-add");
+    await (await byId("setup-problem")).waitForDisplayed({ timeout: 10_000 });
+    await fill('[data-testid="create-email"]', email);
+    await shot("email");
+    await note("email");
+    await click("email-add");
   });
 
   let words: string[] = [];
@@ -57,6 +67,7 @@ describe("a new identity", () => {
     await shot("creating");
     await note("creating");
     await done.waitForDisplayed({ timeout: 300_000, timeoutMsg: "the identity was not ready within 5 minutes" });
+    expect(await done.getText()).toBe("UI Journey");
     await shot("ready");
     await note("ready");
   });

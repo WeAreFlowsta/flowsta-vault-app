@@ -7,6 +7,7 @@
  *
  * - `title` says what is asked, in the person's words;
  * - `from` is the line under it: who is asking;
+ * - the "who" slot stands above the title: a request names who asks first (requests/Ask.tsx);
  * - the "mark" slot holds what stands for the asker (a seal, a tone icon);
  * - the default slot is the body;
  * - the "actions" slot holds at most two buttons, the main one last (on the right).
@@ -28,11 +29,22 @@ interface DialogProps {
   wide?: boolean;
   /** A test id on the title itself, for a title a test reads. */
   titleTestId?: string;
+  /** What a screen reader hears first, where the title alone does not say it. */
+  said?: string;
   "data-testid"?: string;
 }
 
-export const Dialog = component$<DialogProps>(({ title, from, wide = false, titleTestId, ...rest }) => {
+export const Dialog = component$<DialogProps>(({ title, from, wide = false, titleTestId, said, ...rest }) => {
   const box = useSignal<HTMLElement>();
+  // It asks something else now, and what held the keyboard may be gone with
+  // what it asked before: it stays in here, and the new question is read out.
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ track }) => {
+    track(() => title);
+    setTimeout(() => {
+      if (box.value?.isConnected && !box.value.contains(document.activeElement)) box.value.focus();
+    });
+  });
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ cleanup }) => {
     const before = document.activeElement as HTMLElement | null;
@@ -48,7 +60,7 @@ export const Dialog = component$<DialogProps>(({ title, from, wide = false, titl
   // At once, or the browser has moved on already: so nothing from outside it is used.
   const round = sync$((event: KeyboardEvent, inside: HTMLElement) => {
     if (event.key !== "Tab") return;
-    const all = [...inside.querySelectorAll<HTMLElement>("button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable=true]")].filter((one) => one.offsetParent !== null);
+    const all = [...inside.querySelectorAll<HTMLElement>("button:not([disabled]), summary, a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable=true]")].filter((one) => one.offsetParent !== null);
     const [first, last, at] = [all[0], all[all.length - 1], document.activeElement];
     if (first && !(event.shiftKey ? at === first || at === inside : at === last)) return;
     event.preventDefault();
@@ -65,11 +77,12 @@ export const Dialog = component$<DialogProps>(({ title, from, wide = false, titl
         onKeyDown$={round}
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-label={said ?? title}
         class={`v-raised-shadow outline-none flex max-h-full w-full flex-col gap-4 overflow-y-auto rounded-[30px] bg-raised p-7 ${
           wide ? "max-w-[560px]" : "max-w-[440px]"
         }`}
       >
+        <Slot name="who" />
         <div class="flex items-center gap-3.5">
           <Slot name="mark" />
           <div class="flex min-w-0 flex-col gap-0.5">

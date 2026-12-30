@@ -838,6 +838,7 @@ pub fn run() {
             commands::get_activity,
             commands::last_export,
             commands::confirm_account_email,
+            commands::add_account_email,
             commands::revoke_email_grant_command,
             commands::request_email_change,
             commands::check_email_change,

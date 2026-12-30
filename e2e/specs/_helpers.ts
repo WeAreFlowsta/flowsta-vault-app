@@ -243,15 +243,18 @@ function stopCopy(port: number) {
   } catch { /* nothing listening */ }
 }
 
-/** The wizard's create path, from its first screen to "Your Vault is ready". */
-export async function createIdentityInWizard(name: string, email: string) {
+/** Setting up a new identity, from the first screen to its own picture and name. No email: "Not now". */
+export async function createIdentityInWizard(name: string, email?: string) {
   await click("wizard-create");
-  await fill('[data-testid="create-email"]', email);
-  await fill('[data-testid="create-email2"]', email);
   await fill('[data-testid="create-name"]', name);
   await fill('[data-testid="create-password"]', PASSWORD);
-  await fill('[data-testid="create-password2"]', PASSWORD);
   await click("create-continue");
+  if (email) {
+    await fill('[data-testid="create-email"]', email);
+    await click("email-add");
+  } else {
+    await click("email-skip");
+  }
   await browser.waitUntil(async () => (await $$('[data-testid="phrase-word"]')).length === 24, { timeout: 60_000, timeoutMsg: "the phrase never appeared" });
   const words: string[] = await browser.execute(() => [...document.querySelectorAll('[data-testid="phrase-word"]')].map((e) => (e as HTMLElement).innerText.trim()));
   await click("phrase-saved");

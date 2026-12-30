@@ -71,7 +71,7 @@ export function settingsError(why: unknown): string {
   if (/too_many|too many|rate_limited/i.test(text)) return "That was tried too often. Wait a while and try again.";
   if (/^sign-in for the email change failed/i.test(text)) return "Flowsta did not let this Vault sign in for the change. Try again in a moment.";
   // A code, a status number or the system's own error is never shown.
-  return /[a-z]_[a-z]|\[\d{3}\]|os error|^[a-z]+$/.test(text) ? "That did not work. Try again in a moment." : text;
+  return /[a-z]_[a-z]|[[(]\d{3}[\])]|os error|^[a-z]+$/.test(text) ? "That did not work. Try again in a moment." : text;
 }
 
 /** What the Vault knows of its own updates (update_status). */
