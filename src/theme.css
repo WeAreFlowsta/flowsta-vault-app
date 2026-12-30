@@ -1163,3 +1163,254 @@ button.v-tier:not(:disabled) {
     grid-template-columns: minmax(0, 1fr) 344px;
   }
 }
+
+/* The door: unlocking and setting up. The whole window is Home's band, with
+   everything in the middle and the identity's picture above it. The colors
+   are the band's own, the same in both themes, so what is put inside (cards,
+   fields, alerts) wears these in place of the theme's. */
+.v-door {
+  --v-door-picture: 176px;
+  --v-fg: #fff;
+  --v-fg-2: #d5e4ff;
+  --v-label: #fff;
+  --v-link: #fff;
+  --v-link-hover: #d5e4ff;
+  --v-inset: #04142bcc;
+  --v-inset-line: #ffffff40;
+  --v-surface: #04142bcc;
+  --v-surface-line: #ffffff40;
+  --v-field: #04142be6;
+  --v-control-line: #ffffff99;
+  --v-hover: #ffffff1f;
+  --v-bad: #ffd0c2;
+  --v-ok: #5eead4;
+  --v-focus: #fff;
+  --v-brand: #fff;
+  --v-on-brand: #07090d;
+  --v-btn: linear-gradient(180deg, #fff, #dfe5ec);
+  --v-on-btn: #0a0d12;
+  --v-btn-shadow: none;
+  --v-info: #7dd3fc;
+  --v-info-soft: #04142be6;
+  --v-info-line: #7dd3fc99;
+  --v-warn: #fbbf24;
+  --v-warn-soft: #04142be6;
+  --v-warn-line: #fbbf24a0;
+  --v-bad-soft: #04142be6;
+  --v-bad-line: #ffb4a8a0;
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  min-height: 100vh;
+  align-content: center;
+  justify-items: center;
+  padding: 92px 20px 24px;
+  color: #fff;
+  background:
+    radial-gradient(60% 130% at 80% 50%, #2f7bff 0, #1c4fd6 28%, #1c4fd600 72%),
+    radial-gradient(50% 120% at 100% 0, #7a5cff, #7a5cff00 70%),
+    radial-gradient(60% 120% at 0 100%, #0aa6c666, #0aa6c600 65%),
+    #081b3a;
+}
+.v-door-logo {
+  position: absolute;
+  top: 26px;
+  left: 30px;
+}
+.v-door-in {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 14px;
+  width: 100%;
+  max-width: 420px;
+  text-align: center;
+}
+.v-door-in > :not(.v-door-picture) {
+  position: relative;
+}
+.v-door-picture {
+  position: relative;
+  width: var(--v-door-picture);
+  height: var(--v-door-picture);
+  margin-bottom: 8px;
+}
+/* Three times the middle: the rings stand around it, behind the words. */
+.v-door-picture .v-band-picture {
+  right: auto;
+  top: 50%;
+  left: 50%;
+  width: calc(var(--v-door-picture) * 3);
+  height: calc(var(--v-door-picture) * 3);
+  margin: 0;
+  opacity: 1;
+  transform: translate(-50%, -50%);
+}
+.v-door h1 {
+  margin: 0;
+  color: #fff;
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.12;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+/* An address in place of a name. */
+.v-door h1[data-long] {
+  font-size: 24px !important;
+}
+.v-door :focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+.v-door-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 60px;
+  padding: 0 7px 0 22px;
+  border-radius: 99px;
+  background: #04142be6;
+  box-shadow: inset 0 0 0 1.5px #ffffff8c;
+}
+.v-door-field:focus-within {
+  box-shadow: inset 0 0 0 2px #fff;
+}
+.v-door-field[data-wrong] {
+  box-shadow: inset 0 0 0 2px #ffb4a8;
+}
+.v-door-field input {
+  flex: 1;
+  width: 0;
+  min-height: 48px;
+  border: 0;
+  outline: 0 !important;
+  background: none;
+  color: #fff;
+  font: inherit;
+  font-size: 18px;
+}
+.v-door-field input::placeholder {
+  color: #a9bddb;
+  opacity: 1;
+}
+.v-door-eye {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+.v-door-eye:hover {
+  background: #ffffff1a;
+}
+.v-door-go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  flex: none;
+  min-height: 46px;
+  padding: 0 22px;
+  border-radius: 99px;
+  background: linear-gradient(180deg, #fff, #dfe5ec);
+  color: #0a0d12;
+  font-size: 16px;
+  font-weight: 600;
+}
+.v-door-go:hover {
+  filter: brightness(1.05);
+}
+.v-door-go:disabled {
+  opacity: 0.55;
+}
+.v-door-link {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 99px;
+  color: #fff;
+  font-weight: 600;
+}
+.v-door-link:hover {
+  background: #ffffff1f;
+}
+/* Something to know before the password: what waits, or that this device was removed. */
+.v-door-tell {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  padding: 12px 18px;
+  border-radius: 22px;
+  background: #04142bd9;
+  box-shadow: inset 0 0 0 1px #ffffff40;
+  color: #d5e4ff;
+  font-size: 15px;
+  text-align: left;
+}
+.v-door-tell b {
+  display: block;
+  color: #fff;
+  font-weight: 600;
+}
+.v-door-others {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: max-content;
+  max-width: min(620px, calc(100vw - 40px));
+}
+.v-door-others button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 18px 0 7px;
+  border-radius: 99px;
+  background: #04142b99;
+  box-shadow: inset 0 0 0 1px #ffffff40;
+  font-weight: 500;
+}
+.v-door-others button:hover {
+  background: #04142bd9;
+}
+.v-door-others button > span:last-child {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.v-door-state {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font-size: 15px;
+  color: #d5e4ff;
+}
+.v-door-state[data-on]::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #5ff0b0;
+  box-shadow: 0 0 12px #5ff0b0;
+}
+@media (max-height: 760px) {
+  .v-door {
+    --v-door-picture: 140px;
+  }
+}
+@media (max-width: 600px) {
+  .v-door-logo {
+    left: 20px;
+  }
+  .v-door h1 {
+    font-size: 34px;
+  }
+}

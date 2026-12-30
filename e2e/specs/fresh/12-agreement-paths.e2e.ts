@@ -3,7 +3,7 @@
 // template opening with its blocks, a Definitions row that is not
 // finished, Cancel, and the menu's Agreements pressed on every step. The
 // other person is never named, so nothing is sent to anybody.
-import { byId, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -23,8 +23,7 @@ async function ensureIdentity() {
     await createIdentityInWizard("UI Agreement Paths", `ui-agreement-paths-${STAMP}@example.com`);
     await click("wizard-finish");
   } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    const row = await $('[data-testid="identity-row"]');
-    if (await row.isExisting()) await row.click();
+    await chooseIdentity();
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
   }

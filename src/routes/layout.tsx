@@ -94,6 +94,8 @@ declare const __WEB_URL__: string;
 
 export default component$(() => {
   const screen = useSignal<AppScreen | "add-identity">("loading");
+  /** Where setup opens: at its start, or where the person goes on after an identity was taken off this device. */
+  const setupStart = useSignal<"start" | "have" | "restore">("start");
   const connectionStatus = useSignal<ConnectionStatus>("offline");
   useContextProvider(connectionStatusContext, connectionStatus);
   const conductorStatus = useSignal<"stopped" | "starting" | "ready" | "error">(
@@ -2066,6 +2068,7 @@ export default component$(() => {
     return (
       <SetupWizard
         mode={screen.value === "add-identity" ? "add" : undefined}
+        start={setupStart.value}
         onCancel$={$(async () => {
           screen.value = "unlock";
         })}
@@ -2126,23 +2129,17 @@ export default component$(() => {
           }
           onUnlock$={handleUnlockPassword}
           onAddIdentity$={$(async () => {
+            setupStart.value = "start";
             screen.value = "add-identity";
           })}
-          onResetVault$={async () => {
-            // Must WIPE on disk (vault.enc + lair keystore + conductor), not
-            // just navigate - otherwise the next create/restore inherits the
-            // old lair keystore under a mismatched passphrase and the conductor
-            // crashes on connect (ConnectionReset → "Connection refused"). The
-            // Settings reset already does this; the lock-screen path must too.
-            // Per identity (1.5.0): only the identity selected in the picker
-            // is removed. Others stay, and the wizard opens in add mode so
-            // the phrase brings this one back beside them.
-            let remaining = 0;
-            try {
-              remaining = await invoke<number>("reset_vault");
-            } catch (e) {
-              console.error("reset_vault failed:", e);
-            }
+          onResetVault$={async (then) => {
+            // It must go from the disk (vault, key store, conductor), not only
+            // from the screen: the next identity set up here would inherit
+            // the old key store under another password and never connect.
+            // Only the one chosen on the unlock screen goes; others stay,
+            // and setup then brings this one back beside them.
+            const remaining = await invoke<number>("reset_vault");
+            setupStart.value = then;
             screen.value = remaining > 0 ? "add-identity" : "setup";
           }}
         />
@@ -2202,6 +2199,7 @@ export default component$(() => {
             onLock$={lockVault}
             onAddIdentity$={$(async () => {
               await invoke("lock_vault");
+              setupStart.value = "start";
               screen.value = "add-identity";
             })}
           />

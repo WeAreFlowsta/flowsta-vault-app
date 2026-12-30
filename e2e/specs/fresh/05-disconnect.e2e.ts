@@ -1,7 +1,7 @@
 // Disconnect is inside an app's row on Connections and asks once more, in a
 // dialog of the Vault's own that says what happens. Cancel keeps the app;
 // Disconnect removes it.
-import { byId, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
+import { byId, chooseIdentity, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const CLIENT = "disconnect_test_app";
 const APP_NAME = "Disconnect test";
@@ -12,8 +12,7 @@ describe("Connections: Disconnect asks once more", () => {
     const status = (await vault(PORT_A, "/status")).data || {};
     if (!status.unlocked) {
       await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
-      const row = await $('[data-testid="identity-row"]');
-      if (await row.isExisting()) await row.click();
+      await chooseIdentity();
       await fill('[data-testid="unlock-password"]', PASSWORD);
       await click("unlock-submit");
       await chip(300_000);

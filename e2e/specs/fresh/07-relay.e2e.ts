@@ -3,7 +3,7 @@
 // the approval for it at once - never just come forward with nothing to act
 // on (Eric's Mac, 2026-10-15: the Vault covered the page that showed the
 // code, and nothing in the Vault said a sign-in was waiting).
-import { byId, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
+import { byId, chooseIdentity, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const API = "https://auth-api-staging.flowsta.com";
 const shown = async (id: string) => (await byId(id)).isDisplayed().catch(() => false);
@@ -21,8 +21,7 @@ describe("relay sign-in by deep link", () => {
     const status = (await vault(PORT_A, "/status")).data || {};
     if (!status.unlocked) {
       await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
-      const row = await $('[data-testid="identity-row"]');
-      if (await row.isExisting()) await row.click();
+      await chooseIdentity();
       await fill('[data-testid="unlock-password"]', PASSWORD);
       await click("unlock-submit");
       await chip(300_000);
@@ -65,8 +64,7 @@ describe("relay sign-in by deep link", () => {
     const relay = await startRelay();
     await devOp(PORT_A, { op: "open_url", url: `flowsta://relay/v1?code=${relay.user_code.replace(/[^A-Za-z]/g, "")}` });
     await browser.pause(2_000);
-    const row = await $('[data-testid="identity-row"]');
-    if (await row.isExisting()) await row.click();
+    await chooseIdentity();
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
     await browser.waitUntil(() => shown("relay-dialog"), { timeout: 180_000, timeoutMsg: "a relay link that arrived while locked showed nothing after unlock" });

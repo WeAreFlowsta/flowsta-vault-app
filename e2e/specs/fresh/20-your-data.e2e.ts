@@ -6,7 +6,7 @@
 // would have answered with.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { byId, chip, click, copyProblems, createIdentityInWizard, devOp, fill, PASSWORD, PORT_A, shot, vault } from "../_helpers";
+import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, devOp, fill, PASSWORD, PORT_A, shot, vault } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -75,8 +75,7 @@ describe("Your Data and Activity", () => {
       await createIdentityInWizard("UI Data", `ui-data-${Date.now()}@example.com`);
       await click("wizard-finish");
     } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-      const row = await $('[data-testid="identity-row"]');
-      if (await row.isExisting()) await row.click();
+      await chooseIdentity();
       await fill('[data-testid="unlock-password"]', PASSWORD);
       await click("unlock-submit");
     }

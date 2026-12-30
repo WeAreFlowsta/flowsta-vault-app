@@ -145,7 +145,7 @@ describe("every page", () => {
 
   it("the Devices tab lists this device", async () => {
     await (await chip()).click();
-    await browser.waitUntil(async () => (await visibleText()).includes("This device"), { timeout: 60_000, timeoutMsg: "the Devices tab never listed this device" });
+    await (await $('[data-testid="device-state"][data-mine]')).waitForDisplayed({ timeout: 60_000, timeoutMsg: "the Devices tab never listed this device" });
     await shot("devices-tab");
     await note("devices tab");
     expect(await visibleText()).not.toMatch(/Waiting for .* to start/);

@@ -2,7 +2,7 @@
 // screen with its templates, then the team's page, where how the team
 // works is read as sentences and one of them is changed and signed.
 // Nobody else is in the team, so nothing is sent to anybody.
-import { byId, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -15,8 +15,7 @@ async function ensureIdentity() {
     await createIdentityInWizard("UI Teams", `ui-teams-${Date.now()}@example.com`);
     await click("wizard-finish");
   } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    const row = await $('[data-testid="identity-row"]');
-    if (await row.isExisting()) await row.click();
+    await chooseIdentity();
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
   }

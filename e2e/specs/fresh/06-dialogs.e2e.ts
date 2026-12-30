@@ -13,7 +13,7 @@
 //      programs and the other downloads the version needs (its `parts`),
 //      each with its hash, before anything is signed.
 import { randomBytes } from "node:crypto";
-import { byId, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
+import { byId, chooseIdentity, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const FIXTURE_CLIENT = "flowsta_app_2f0660aa9c7afdda85e8e8fc88e59cbcce79921cdecf9c81a2cbba8e34420a9b"; // staging fixture app
 const KEY_CLIENT = "dialog_key_app";
@@ -41,8 +41,7 @@ async function ensureUnlocked() {
   const status = (await vault(PORT_A, "/status")).data || {};
   if (status.unlocked) return;
   await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
-  const row = await $('[data-testid="identity-row"]');
-  if (await row.isExisting()) await row.click();
+  await chooseIdentity();
   await fill('[data-testid="unlock-password"]', PASSWORD);
   await click("unlock-submit");
   await chip(300_000);
@@ -157,8 +156,7 @@ describe("approval dialogs", () => {
     await (await byId("unlock-password")).waitForDisplayed({ timeout: 60_000 });
     const pending = signIn("yoai://dialog-locked");
     await browser.pause(2_000);
-    const row = await $('[data-testid="identity-row"]');
-    if (await row.isExisting()) await row.click();
+    await chooseIdentity();
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
     await browser.waitUntil(() => shown("auth-dialog"), { timeout: 120_000, timeoutMsg: "the sign-in sent while locked never showed after unlock" });

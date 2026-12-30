@@ -3,7 +3,7 @@
 // that cannot be are refused in words, the password is changed and changed
 // back, this device is renamed, a code nobody has shown is refused, and
 // About says which versions run.
-import { byId, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault } from "../_helpers";
+import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -43,8 +43,7 @@ describe("Settings", () => {
       await createIdentityInWizard("UI Settings", `ui-settings-${Date.now()}@example.com`);
       await click("wizard-finish");
     } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-      const identity = await $('[data-testid="identity-row"]');
-      if (await identity.isExisting()) await identity.click();
+      await chooseIdentity();
       await fill('[data-testid="unlock-password"]', PASSWORD);
       await click("unlock-submit");
     }

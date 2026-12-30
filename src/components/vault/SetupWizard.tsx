@@ -67,6 +67,8 @@ interface SetupWizardProps {
    *  (without the legacy move, which needs an empty device) and Back from
    *  the choice returns to the unlock screen. */
   mode?: "add";
+  /** Opens further on: the person has the identity already. */
+  start?: "start" | "have" | "restore";
   onCancel$?: QRL<() => void>;
 }
 
@@ -122,8 +124,8 @@ return 2;
 }
 
 export const SetupWizard = component$<SetupWizardProps>((props) => {
-  const step = useSignal<Step>("choose");
-  const flow = useSignal<Flow>("create");
+  const step = useSignal<Step>(props.start === "restore" ? "restore-phrase" : props.start === "have" ? "existing" : "choose");
+  const flow = useSignal<Flow>(props.start === "restore" ? "restore" : "create");
   const email = useSignal("");
   // A link from an invite email was handed over before setup.
   const inviteHeld = useSignal(false);

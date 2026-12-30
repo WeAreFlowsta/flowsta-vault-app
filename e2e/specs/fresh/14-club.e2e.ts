@@ -3,7 +3,7 @@
 // for another look at the agreement and answering it, and a rule changed
 // until a day, then kept. Nobody else is in the club, so nothing is sent
 // to anybody.
-import { byId, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -16,8 +16,7 @@ async function ensureIdentity() {
     await createIdentityInWizard("UI Club", `ui-club-${Date.now()}@example.com`);
     await click("wizard-finish");
   } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    const row = await $('[data-testid="identity-row"]');
-    if (await row.isExisting()) await row.click();
+    await chooseIdentity();
     await fill('[data-testid="unlock-password"]', PASSWORD);
     await click("unlock-submit");
   }

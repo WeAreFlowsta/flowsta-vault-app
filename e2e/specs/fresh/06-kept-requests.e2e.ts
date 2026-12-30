@@ -10,7 +10,7 @@
 //   3. A web page cannot leave a request waiting: it is told so.
 // That only the identity a request was put to can answer it is checked in
 // the Rust tests (it needs a second identity unlocked in between).
-import { byId, click, copyProblems, fill, PASSWORD, PORT_A, randomHash, shot, vault, waitAwake } from "../_helpers";
+import { byId, chooseIdentity, click, copyProblems, fill, PASSWORD, PORT_A, randomHash, shot, vault, waitAwake } from "../_helpers";
 
 const PROGRAM = "flowsta-e2e://kept-requests";
 /** Longer than the minute an ordinary request waits. */
@@ -31,8 +31,7 @@ const shown = async (id: string) => (await byId(id)).isDisplayed().catch(() => f
 
 async function unlock() {
   await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
-  const row = await $('[data-testid="identity-row"]');
-  if (await row.isExisting()) await row.click();
+  await chooseIdentity();
   await fill('[data-testid="unlock-password"]', PASSWORD);
   await click("unlock-submit");
 }

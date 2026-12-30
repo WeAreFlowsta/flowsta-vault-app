@@ -37,6 +37,23 @@ export async function click(id: string, timeout = 30_000) {
   await el.click();
 }
 
+/** On the lock screen: the identity by this name, or without one always the
+ *  same of them (the first by its folder), so one spec after another works
+ *  on the same identity. The one chosen already stands as the heading. */
+export async function chooseIdentity(name?: string) {
+  await (await $('[data-testid="identity-now"][data-key]')).waitForDisplayed({ timeout: 90_000 });
+  const key = await browser.execute((wanted: string | null) => {
+    const all = [...document.querySelectorAll<HTMLElement>('[data-testid="identity-now"], [data-testid="identity-row"]')].map((el) => ({ key: el.dataset.key ?? "", name: el.dataset.name ?? "", now: el.dataset.testid === "identity-now" }));
+    const one = wanted === null ? all.sort((a, b) => (a.key < b.key ? -1 : 1))[0] : all.find((e) => e.name === wanted);
+    return one ? (one.now ? "" : one.key) : null;
+  }, name ?? null);
+  if (key === null) throw new Error(`no identity called "${name}" on the lock screen`);
+  if (key) {
+    await (await $(`[data-testid="identity-row"][data-key="${key}"]`)).click();
+    await browser.waitUntil(async () => (await (await byId("identity-now")).getAttribute("data-key")) === key, { timeout: 30_000, timeoutMsg: "the identity was not chosen" });
+  }
+}
+
 /** The devices light. It sits behind the menu's one status line, so the
  *  line is pressed open first (it closes again whenever the menu is drawn
  *  anew: after an unlock, say). The long wait is for the unlocked Vault. */

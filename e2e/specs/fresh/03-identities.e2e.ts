@@ -1,7 +1,7 @@
 // Two identities in one Vault. The first (made in 01, on two devices, with
 // two signatures) and a second made here. Whatever one holds, the other
 // must never show: not its signatures, not its devices, not its name.
-import { byId, chip, click, COLD_START_MS, copyProblems, createIdentityInWizard, fill, PASSWORD, shot, timed, visibleText, waitAwake } from "../_helpers";
+import { byId, chooseIdentity, chip, click, COLD_START_MS, copyProblems, createIdentityInWizard, fill, PASSWORD, shot, timed, visibleText, waitAwake } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -26,9 +26,7 @@ const signatureRows = async () => (await $$('[data-testid="signature-row"]')).le
 /** From the lock screen: choose an identity by its name and unlock it. */
 const unlockAs = async (name: string) => {
   await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
-  const row = await $(`[data-testid="identity-row"][data-name="${name}"]`);
-  await row.waitForDisplayed({ timeout: 30_000 });
-  await row.click();
+  await chooseIdentity(name);
   // Choosing an identity puts the cursor in the password field.
   await browser.waitUntil(async () => browser.execute(() => document.activeElement?.getAttribute("data-testid") === "unlock-password"), { timeout: 10_000, timeoutMsg: "the password field did not take focus after choosing an identity" });
   await fill('[data-testid="unlock-password"]', PASSWORD);
@@ -49,8 +47,9 @@ const expectEmptySecond = async (where: string) => {
   await goto("/");
   expect(await signatureCount()).toBe("0");
   await (await chip()).click();
-  await browser.waitUntil(async () => (await visibleText()).includes("This device"), { timeout: 120_000, timeoutMsg: "the Devices tab never listed this device" });
-  expect(await visibleText()).not.toMatch(/Up to date|Has everything up to|Not seen since|Waiting for/);
+  await (await $('[data-testid="device-state"][data-mine]')).waitForDisplayed({ timeout: 120_000, timeoutMsg: "the Devices tab never listed this device" });
+  // This device and no other: one more here would be one of the first identity's.
+  expect(await $$('[data-testid="device-state"]').length).toBe(1);
   await shot(`i-${where}-devices`);
 };
 
