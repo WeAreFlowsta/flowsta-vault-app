@@ -21,13 +21,19 @@ const suspendedRow = async () => {
   for (const one of await others()) if (await one.$('[data-testid="team-suspended"]').isExisting()) return one;
   return null;
 };
-/** Presses this in one person's menu: the page lists people in the order the team holds them. */
+/**
+ * Presses this in one person's menu: the page lists people in the order the
+ * team holds them. Looked for in their own row, as a closed menu keeps its
+ * actions on the page, hidden, and the first one found is someone else's.
+ */
 const pressFor = async (did: string, action: string) => {
   const at = ((await teamOn(PORT_A))?.people ?? []).filter((p: any) => [two.other, two.third].includes(p.did)).findIndex((p: any) => p.did === did);
   const one = (await others())[at];
   if (!one) throw new Error("that person has no row on the People part");
   await one.$('[data-testid="team-member-more"]').click();
-  await click(action);
+  const press = await one.$(`[data-testid="${action}"]`);
+  await press.waitForDisplayed({ timeout: 30_000 });
+  await press.click();
 };
 const invite = async (did: string) => {
   await click("team-invite-open", 300_000);
