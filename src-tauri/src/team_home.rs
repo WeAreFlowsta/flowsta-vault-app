@@ -4293,7 +4293,7 @@ fn steps_tail(says: &[String]) -> String {
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// A day as an agreement writes it: "5 January 2028".
+/// A day as an agreement writes it: "January 5, 2028".
 pub(crate) fn day_words(moment: u64) -> String {
     // Days since 1970 to a calendar date (the proleptic Gregorian calendar).
     let z = (moment / DAY_MS) as i64 + 719_468;
@@ -4306,7 +4306,7 @@ pub(crate) fn day_words(moment: u64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    format!("{day} {} {year}", MONTHS[(month - 1) as usize])
+    format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
 }
 
 /// The most characters of the thing owners confirm, so the sentence it
@@ -7083,11 +7083,11 @@ mod tests {
     fn a_date_has_come_when_enough_nodes_held_the_change_that_says_so_past_it() {
         let (me, dana) = (did(1), did(2));
         let date = 1_830_000_000_000 / DAY_MS * DAY_MS;
-        assert_eq!(day_words(date), "28 December 2027");
-        assert_eq!((day_words(0), day_words(951_782_400_000), day_words(1_709_164_800_000)), ("1 January 1970".into(), "29 February 2000".into(), "29 February 2024".into()));
+        assert_eq!(day_words(date), "December 28, 2027");
+        assert_eq!((day_words(0), day_words(951_782_400_000), day_words(1_709_164_800_000)), ("January 1, 1970".into(), "February 29, 2000".into(), "February 29, 2024".into()));
         let setup = Setup { kind: "owner".into(), later: vec![LaterSetup { when: "date".into(), date: Some(date), people: None, what: None, decide: None, ..Default::default() }], ..Setup::equals() };
         let draft = new_team_draft("Acme", &me, std::slice::from_ref(&dana), &setup).unwrap();
-        assert!(draft.to_string().contains("From 28 December 2027 (the start of that day, UTC), everyone in the team runs it together."));
+        assert!(draft.to_string().contains("From December 28, 2027 (the start of that day, UTC), everyone in the team runs it together."));
         let refused = |date| new_team_draft("Acme", &me, std::slice::from_ref(&dana), &Setup { later: vec![LaterSetup { when: "date".into(), date, people: None, what: None, decide: None, ..Default::default() }], ..setup.clone() }).unwrap_err();
         assert!(refused(None).contains("Pick the day") && refused(Some(date + 5)).contains("Pick the day"));
         let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");

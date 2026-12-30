@@ -30,7 +30,7 @@ const part = async (label: string) => {
   }
   throw new Error(`the team's page has no part named ${label}`);
 };
-const inWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+const inWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 let until = "";
 
 describe("a club: its link, another look, and a rule that holds until a day", () => {

@@ -93,6 +93,7 @@ import {
   type Team,
   type TeamInvite,
 } from "~/lib/teams";
+import { shortDay } from "~/lib/dates";
 
 /**
  * The teams this identity is in, and one team at a time: who is in it,
@@ -1581,11 +1582,7 @@ export default component$(() => {
               {team.history.map((past) => (
                 <div key={past.number} class="v-row relative flex items-start gap-[15px] px-3.5 py-[13px] max-[560px]:flex-col max-[560px]:gap-1" data-testid="team-history-row">
                   <time class="w-24 shrink-0 pt-px text-[14.5px] text-fg-2">
-                    {new Date(past.at).toLocaleDateString("en-GB", {
-                      day: "numeric",
-                      month: "short",
-                      year: "numeric",
-                    })}
+                    {shortDay(past.at)}
                   </time>
                   <div class="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span class="text-[16.5px] font-semibold text-fg [overflow-wrap:anywhere]">{pastSentence(past, me, known.value)[0]}</span>

@@ -159,7 +159,7 @@ describe("a team's rules, read and changed by sentence", () => {
     const id = String(await change.getAttribute("data-testid")).replace("team-rule-change-", "");
     expect(await says(id)).not.toContain("held until");
     await change.click();
-    const inWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+    const inWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
     // Opens the calendar, moves it by whole months, picks the first day shown; says which day that was.
     const pickDay = async (months: number) => {
       await click("team-rule-until");

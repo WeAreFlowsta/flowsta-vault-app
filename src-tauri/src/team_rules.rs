@@ -298,7 +298,7 @@ fn term_words(term: &Term) -> String {
     let held = match term.length {
         TermLength::Until(until) => {
             let (year, month, day) = day_of(until.saturating_sub(1) / teams::DAY_MS);
-            let on = format!("{day} {} {year}", MONTHS[(month - 1) as usize]);
+            let on = format!("{} {day}, {year}", MONTHS[(month - 1) as usize]);
             let into = until % teams::DAY_MS;
             match (into, into % 60_000) {
                 (0, _) => format!("It is held until the end of {on}, UTC."),
@@ -320,7 +320,7 @@ fn term_words(term: &Term) -> String {
 /// A moment as a sentence says it: the end of a day, or a time on one.
 fn moment_words(at: u64) -> String {
     let (year, month, day) = day_of(at.saturating_sub(1) / teams::DAY_MS);
-    let on = format!("{day} {} {year}", MONTHS[(month - 1) as usize]);
+    let on = format!("{} {day}, {year}", MONTHS[(month - 1) as usize]);
     match at % teams::DAY_MS {
         0 => format!("the end of {on}, UTC"),
         into => format!("{on} at {:02}:{:02} UTC", into / 3_600_000, into / 60_000 % 60),
@@ -1796,7 +1796,7 @@ mod tests {
     #[test]
     fn the_club_has_a_committee_for_a_year_and_a_link_anyone_can_ask_by() {
         let club = &templates()[1];
-        // Started in the middle of 1 March 2027 (day 20,878 since 1970).
+        // Started in the middle of March 1, 2027 (day 20,878 since 1970).
         let now = 20_878 * teams::DAY_MS + 12 * 3_600_000;
         let (document, rules) = from_template_at(club, "Riverside Club", &did(1), now).unwrap();
         let says = |id: &str| sentences(&rules).into_iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says).unwrap_or_default();
@@ -1806,7 +1806,7 @@ mod tests {
         // The founder's seat is for a year: until the end of the day 365 days on, and it stays, marked, after that.
         assert_eq!(rules.term("committee"), Some(Term { length: TermLength::Until((20_878 + 366) * teams::DAY_MS), lapses: false }));
         assert!(plain_term(&rules.term("committee").unwrap()));
-        assert!(says("role.committee").contains("It is held until the end of 29 February 2028, UTC. After that, whoever holds it keeps it, marked as ended"), "{}", says("role.committee"));
+        assert!(says("role.committee").contains("It is held until the end of February 29, 2028, UTC. After that, whoever holds it keeps it, marked as ended"), "{}", says("role.committee"));
         assert_eq!(rules.term("member"), None);
         // Anyone on the committee invites and lets people in; the rest takes more than half of it.
         assert_eq!(says("needed.add_member"), "Any one of those who hold the role committee can invite someone.");
@@ -1850,7 +1850,7 @@ mod tests {
         assert_eq!(read.needed(May::RemoveMember), Some(Needed::All));
         assert_eq!(read.life_of("needed.remove_member").and_then(|life| life.ends), Some(End { at: 21_000 * teams::DAY_MS, then: Then::Needed(Needed::Share(Share::parse("more_than_half").unwrap())) }));
         let said = says(&read, "ends.needed.remove_member");
-        assert!(said.starts_with("Until the end of 30 June 2027, UTC, this holds: \u{201c}Removing someone takes all of") && said.contains("After that: \u{201c}Removing someone takes more than half of"), "{said}");
+        assert!(said.starts_with("Until the end of June 30, 2027, UTC, this holds: \u{201c}Removing someone takes all of") && said.contains("After that: \u{201c}Removing someone takes more than half of"), "{said}");
         assert!(changed.iter().any(|change| change.id == "ends.needed.remove_member" && change.before.is_none()));
         assert_eq!(answers(&read)["ends.needed.remove_member"], json!({ "until": "2027-06-30" }));
         assert!(says_what_it_states(&trial).is_some() && could_change(&trial));
@@ -2493,7 +2493,7 @@ mod tests {
         assert_eq!((changed.len(), changed[0].id.as_str()), (1, "role.organizer"));
         let now = changed[0].now.clone().unwrap();
         assert!(now.starts_with(changed[0].before.as_deref().unwrap()), "{now}");
-        assert!(now.ends_with("It is held until the end of 30 June 2027, UTC. After that, whoever holds it keeps it, marked as ended, until this agreement sets a new date."), "{now}");
+        assert!(now.ends_with("It is held until the end of June 30, 2027, UTC. After that, whoever holds it keeps it, marked as ended, until this agreement sets a new date."), "{now}");
         let (read, _) = teams::rules(&document).unwrap();
         assert_eq!(read.term("organizer"), Some(Term { length: TermLength::Until(21_000 * teams::DAY_MS), lapses: false }));
         assert!(says_what_it_states(&document).is_some());
@@ -2502,7 +2502,7 @@ mod tests {
         // Another day, the same day again, and no end date again.
         let next = flowsta_agreements::check(&document).unwrap().hash;
         let then = |value: Value| next_version(&document, &next, false, &me, &[edit("role.organizer", value)], "2027-04-01T09:00:00Z");
-        assert!(then(json!({ "until": "2028-06-30" })).unwrap().1[0].now.as_deref().unwrap().contains("until the end of 30 June 2028"));
+        assert!(then(json!({ "until": "2028-06-30" })).unwrap().1[0].now.as_deref().unwrap().contains("until the end of June 30, 2028"));
         assert_eq!(then(json!({ "until": "2027-06-30" })).unwrap_err(), "Nothing is changed yet.");
         let (plain, changed) = then(json!("no_end")).unwrap();
         assert_eq!(changed[0].now.as_deref(), sentences(&rules).iter().find(|sentence| sentence.id == "role.organizer").map(|sentence| sentence.says.as_str()));
@@ -2517,7 +2517,7 @@ mod tests {
         for until in [teams::MIN_TERM_MOMENT, 21_000 * teams::DAY_MS, 21_000 * teams::DAY_MS + 1, teams::MAX_MOMENT] {
             let term = Term { length: TermLength::Until(until), lapses: false };
             let (year, month, day) = day_of((until - 1) / teams::DAY_MS);
-            assert!(term_words(&term).contains(&format!("{day} {} {year}", MONTHS[(month - 1) as usize])), "{until}");
+            assert!(term_words(&term).contains(&format!("{} {day}, {year}", MONTHS[(month - 1) as usize])), "{until}");
             assert_eq!(last_day(until), format!("{year:04}-{month:02}-{day:02}"));
         }
         // Two moments never read the same, down to the millisecond; a day too far off for a calendar is not one a page changes.
@@ -2536,7 +2536,7 @@ mod tests {
         let both = [edit("role.organizer", json!({ "until": "2027-06-30" })), edit("role.member", json!({ "until": "2028-01-31" }))];
         let (two, changed) = next_version(&current, &hash, false, &me, &both, "2027-03-01T09:00:00Z").unwrap();
         assert_eq!(changed.len(), 2);
-        assert!(changed.iter().any(|change| change.id == "role.member" && change.now.as_deref().unwrap().contains("31 January 2028")) && changed.iter().any(|change| change.id == "role.organizer" && change.now.as_deref().unwrap().contains("30 June 2027")));
+        assert!(changed.iter().any(|change| change.id == "role.member" && change.now.as_deref().unwrap().contains("January 31, 2028")) && changed.iter().any(|change| change.id == "role.organizer" && change.now.as_deref().unwrap().contains("June 30, 2027")));
         assert!(says_what_it_states(&two).is_some());
         // The same day moved to the other role is two sentences changed.
         let at = flowsta_agreements::check(&document).unwrap().hash;

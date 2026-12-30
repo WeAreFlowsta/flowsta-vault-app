@@ -3,8 +3,9 @@
  * the thing to do now, and the dated list of what has happened.
  */
 import type { AgreementRow, Detail, PartyRow, Promise_ } from "./agreements";
+import { localDay, shortDay, shortDayOfYear } from "./dates";
 
-const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+const day = localDay;
 
 /** One record of an agreement, as the Vault gives it: who did what, when. */
 export interface Happened {
@@ -115,7 +116,7 @@ export function whenWords(at: number, now: number): string {
   const then = new Date(at);
   const today = new Date(now);
   if (then.toDateString() === today.toDateString()) return "Today";
-  return then.toLocaleDateString(undefined, then.getFullYear() === today.getFullYear() ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
+  return then.getFullYear() === today.getFullYear() ? shortDayOfYear(at) : shortDay(at);
 }
 
 /**

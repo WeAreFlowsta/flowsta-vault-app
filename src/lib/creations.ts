@@ -3,6 +3,7 @@
  * Plain functions over the signatures the Vault already holds. The stored
  * values do not change; only the words on screen do.
  */
+import { localDay, shortDay } from "./dates";
 
 /** Set by another page: open this creation (its action hash). */
 export const OPEN_CREATION = "vault.creations.open";
@@ -198,11 +199,11 @@ export function pictureOf(sig: Creation): string {
 
 /** A day as the pages write it: December 20, 2026. */
 export const dayOf = (ms: number | null | undefined): string =>
-  ms ? new Date(ms).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) : "";
+  ms ? localDay(ms) : "";
 
 /** A day in a narrow column: Dec 20, 2026. */
 export const shortDayOf = (ms: number | null | undefined): string =>
-  ms ? new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
+  ms ? shortDay(ms) : "";
 
 /** The creations to show: each once, as it stands now (a changed one by its newest), newest first. Withdrawn ones stay. */
 export const shown = <T extends Creation>(sigs: T[]): T[] =>

@@ -4,6 +4,8 @@
  * page decides nothing.
  */
 import { shortDid, type KnownPerson } from "./agreements";
+export { agreedDay as dayWords, localDay } from "./dates";
+import { agreedDay as dayWords, localDay, shortDay } from "./dates";
 
 export interface Who {
   every_person: boolean;
@@ -77,7 +79,7 @@ export interface Ai {
 /** Until when an AI is in the team, in words; empty when it has no end date. */
 export function untilText(until: number | null, now: number): string {
   if (until === null) return "";
-  const day = new Date(until).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const day = shortDay(until);
   return until <= now ? `Its time in the team ended ${day}` : `In the team until ${day}`;
 }
 
@@ -506,15 +508,6 @@ export function parseDay(text: string, now: number): number | null {
   return at > now ? at : null;
 }
 
-/** The day a moment falls on where this person is, written as an agreement writes days, so one page never shows two ways. */
-export function localDay(at: number): string {
-  return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-}
-
-/** A day as an agreement writes it: 5 January 2028. */
-export function dayWords(at: number): string {
-  return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-}
 
 /** Someone who may not pause a tool or an AI asks this person, who may. */
 export interface PauseAsk {
@@ -1585,7 +1578,7 @@ export interface TeamEnds {
   too_few_until: number | null;
 }
 
-const endDay = (at: number) => new Date(at - 1).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+const endDay = (at: number) => dayWords(at - 1);
 
 /** What a team's page says about its ending by itself: nothing while that is far off and it has enough people. */
 export function teamEndsLine(ends: TeamEnds, now: number): string | null {

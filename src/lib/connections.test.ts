@@ -71,9 +71,9 @@ test("websites: flowsta.com first; a site's own address joins its row; an app's 
 test("a site's line says its address and when it was used", () => {
   const now = new Date(2026, 11, 30, 12).getTime();
   const at = (y: number, m: number, d: number) => new Date(y, m, d, 9).getTime();
-  assert.deepEqual([whenWords(at(2026, 11, 30), now), whenWords(at(2026, 11, 29), now), whenWords(at(2026, 11, 19), now)], ["today", "yesterday", "on 19 December 2026"]);
+  assert.deepEqual([whenWords(at(2026, 11, 30), now), whenWords(at(2026, 11, 29), now), whenWords(at(2026, 11, 19), now)], ["today", "yesterday", "on December 19, 2026"]);
   const base = siteRows([{ id: "1", appName: "Openboard", clientId: "b", firstConnectedAt: at(2026, 11, 19) }], [], [], [])[1];
-  assert.equal(siteLine(base, now, true), "Connected on 19 December 2026");
+  assert.equal(siteLine(base, now, true), "Connected on December 19, 2026");
   assert.equal(siteLine({ ...base, address: "openboard.example", last_used: at(2026, 11, 29) }, now, true), "openboard.example · last used yesterday");
   assert.equal(siteLine({ ...base, name: "openboard.example", last_used: at(2026, 11, 29) }, now, true), "Last used yesterday");
   // Flowsta's own date counts where this device has none, and an address that only asked was not used.

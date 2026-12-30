@@ -16,6 +16,7 @@ import { OPEN_AGREEMENT } from "./agreements";
 import { isFlowsta, OPEN_CONNECTION } from "./connections";
 import { OPEN_CREATION } from "./creations";
 import { OPEN_SAVED } from "./your-data";
+import { dayOfYear, localDay, shortDay } from "./dates";
 
 export interface ActivityLogEntry {
   at: number; // unix seconds
@@ -118,7 +119,7 @@ export function timeAgo(unixSecs: number): string {
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
   if (diff < 604800) return `${Math.floor(diff / 86400)}d ago`;
-  return new Date(unixSecs * 1000).toLocaleDateString();
+  return shortDay(unixSecs * 1000);
 }
 
 export function timeOfDay(unixSecs: number): string {
@@ -320,7 +321,7 @@ export function pick(items: FeedItem[], kind: Kind | null, words: string): FeedI
   return items.filter((item) => (!kind || item.kind === kind) && (!wanted || `${item.says} ${item.detail ?? ""} ${dayWords(item.timestamp)}`.toLowerCase().includes(wanted)));
 }
 
-export const dayWords = (unixSecs: number) => new Date(unixSecs * 1000).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
+export const dayWords = (unixSecs: number) => localDay(unixSecs * 1000);
 
 /** Today, yesterday, the rest of this month, then a part for each month. */
 export function groups(items: FeedItem[], now = Date.now()): { title: string; items: (FeedItem & { when: string })[] }[] {
@@ -331,9 +332,9 @@ export function groups(items: FeedItem[], now = Date.now()): { title: string; it
     const at = new Date(item.timestamp * 1000);
     const days = Math.round((start(today) - start(at)) / 86_400_000);
     const sameYear = at.getFullYear() === today.getFullYear();
-    const month = at.toLocaleDateString(undefined, { month: "long" });
+    const month = at.toLocaleDateString("en-US", { month: "long" });
     const title = days <= 0 ? "Today" : days === 1 ? "Yesterday" : sameYear && at.getMonth() === today.getMonth() ? `Earlier in ${month}` : sameYear ? month : `${month} ${at.getFullYear()}`;
-    const when = days <= 1 ? timeOfDay(item.timestamp) : at.toLocaleDateString(undefined, { month: "long", day: "numeric" });
+    const when = days <= 1 ? timeOfDay(item.timestamp) : dayOfYear(at.getTime());
     const last = out[out.length - 1];
     if (last?.title === title) last.items.push({ ...item, when });
     else out.push({ title, items: [{ ...item, when }] });

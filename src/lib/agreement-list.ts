@@ -9,6 +9,7 @@
 import type { Mark } from "~/components/ui/StateMark";
 import { DAY, stateOf, type AgreementRow, type KnownPerson, type PartyRow } from "./agreements";
 import { nameOf, type Team } from "./teams";
+import { localDay } from "./dates";
 
 export const ALL = "all";
 export const YOU = "you";
@@ -33,7 +34,7 @@ export interface Owner {
   waiting: number;
 }
 
-const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+const day = localDay;
 
 /** Whose an agreement is: one of the person's teams that is a party, or the person. */
 export function ownerOf(row: AgreementRow, teams: Team[]): string {
