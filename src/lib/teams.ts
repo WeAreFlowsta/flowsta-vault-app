@@ -402,7 +402,7 @@ const dayText = (at: number) => localDay(at);
 export function replacingLines(wait: Replacing, me: string, known: KnownPerson[], now: number, ending: boolean, onlyTwo = false): string[] {
   const [by, owner] = [nameOf(wait.by, me, known), nameOf(wait.owner, me, known)];
   const mine = wait.owner === me;
-  const first = `${by} says ${mine ? "you" : owner} can no longer take part.`;
+  const first = `${by} ${wait.by === me ? "say" : "says"} ${mine ? "you" : owner} can no longer take part.`;
   if (ending) return [first, TIME_WAIT];
   if (wait.began === null || wait.over_at === null) {
     // With nobody else in the team to have seen it, the wait counts from when the owner's own Vault has.
@@ -1512,7 +1512,8 @@ export interface Tie {
 export function tieLine(tie: Tie, who: string, signed: boolean, now: number): string {
   if (tie.from === null) return `Exactly half have signed. ${who} can settle it once the team has seen it for ${tie.days} ${tie.days === 1 ? "day" : "days"}.`;
   const day = localDay(tie.from);
-  if (signed) return now >= tie.from ? `Exactly half have signed, and ${who} has settled it. It is made shortly.` : `Exactly half have signed, and ${who} has signed to settle it. It is made on ${day}.`;
+  const has = who === "You" ? "you have" : `${who} has`;
+  if (signed) return now >= tie.from ? `Exactly half have signed, and ${has} settled it. It is made shortly.` : `Exactly half have signed, and ${has} signed to settle it. It is made on ${day}.`;
   return now >= tie.from ? `Exactly half have signed. ${who} can settle it now by signing.` : `Exactly half have signed. ${who} can settle it from ${day}.`;
 }
 

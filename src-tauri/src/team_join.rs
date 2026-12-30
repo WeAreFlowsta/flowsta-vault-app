@@ -514,10 +514,10 @@ async fn fetch(code: &str) -> Result<(String, Described, String), String> {
 
 /// Opens a link's description, for the page that shows it.
 pub(crate) async fn look(state: &Arc<AppState>, code: &str) -> Result<LookOut, String> {
-    crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let code = plain_code(code).ok_or("That is not a team's code. It is 20 letters and numbers.")?;
     let (_, described, by) = fetch(&code).await?;
-    let member = crate::team_home::held_all(state).await?.iter().any(|(held, _)| held.team == described.team);
+    let member = crate::team_home::is_in(state, &me, &described.team).await?;
     let asked = all::<Asked>(state, ASKED_ENTRY).await?.into_iter().map(|(asked, _)| asked).find(|asked| asked.team == described.team);
     let state_now = match (member, asked) {
         (true, _) => "member".to_string(),
@@ -534,7 +534,7 @@ pub(crate) async fn ask(state: &Arc<AppState>, code: &str) -> Result<usize, Stri
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let code = plain_code(code).ok_or("That is not a team's code. It is 20 letters and numbers.")?;
     let (id, described, _) = fetch(&code).await?;
-    if crate::team_home::held_all(state).await?.iter().any(|(held, _)| held.team == described.team) {
+    if crate::team_home::is_in(state, &me, &described.team).await? {
         return Err("You are in this team already.".into());
     }
     if described.ask.contains(&me) {
@@ -574,7 +574,7 @@ pub(crate) async fn join_now(state: &Arc<AppState>, code: &str) -> Result<usize,
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let code = plain_code(code).ok_or("That is not a team's code. It is 20 letters and numbers.")?;
     let (_, described, _) = fetch(&code).await?;
-    if crate::team_home::held_all(state).await?.iter().any(|(held, _)| held.team == described.team) {
+    if crate::team_home::is_in(state, &me, &described.team).await? {
         return Err("You are in this team already.".into());
     }
     if described.ask.contains(&me) {
@@ -926,13 +926,25 @@ pub(crate) struct AskedOut {
     pub at: u64,
 }
 
+/// The teams asked to join that this identity is in now.
+async fn joined(state: &Arc<AppState>, asks: &[(Asked, String)]) -> Result<Vec<String>, String> {
+    let Some(me) = crate::agreements::me(state) else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    for (asked, _) in asks {
+        if crate::team_home::is_in(state, &me, &asked.team).await? {
+            out.push(asked.team.clone());
+        }
+    }
+    Ok(out)
+}
+
 /// The asks this identity made that are still waiting, or were declined
 /// and not yet put away.
 pub(crate) async fn asked_list(state: &Arc<AppState>) -> Result<Vec<AskedOut>, String> {
-    let in_teams: Vec<String> = crate::team_home::held_all(state).await?.into_iter().map(|(held, _)| held.team).collect();
+    let held = all::<Asked>(state, ASKED_ENTRY).await?;
+    let in_teams = joined(state, &held).await?;
     let now = crate::agreements::now_ms();
-    Ok(all::<Asked>(state, ASKED_ENTRY)
-        .await?
+    Ok(held
         .into_iter()
         .map(|(asked, _)| asked)
         .filter(|asked| !in_teams.contains(&asked.team) && asked.state != "joining" && now.saturating_sub(asked.at) <= ASK_OPEN_MS)
@@ -986,7 +998,7 @@ pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {
         return Ok(false);
     }
     let now = crate::agreements::now_ms();
-    let in_teams: Vec<String> = crate::team_home::held_all(state).await?.into_iter().map(|(held, _)| held.team).collect();
+    let in_teams = joined(state, &held).await?;
     let invites = crate::team_home::invites_all(state).await?;
     let mut changed = false;
     for (asked, action_hash) in &held {

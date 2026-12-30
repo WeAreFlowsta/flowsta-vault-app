@@ -3,8 +3,8 @@
 // leave and takes it back, and a removal is shown to the team with its
 // reason before it is made. The second person is a second copy of the test
 // build on its own data folder, driven through its port, not its window.
-import { resolve } from "node:path";
-import { API, byId, chip, click, copyProblems, createIdentityInWizard, fill, nudge, PASSWORD, PORT_A, PORT_B, shot, startSecondDevice, stopSecondDevice, vault } from "../_helpers";
+import { byId, click, copyProblems, fill, PORT_A, PORT_B, shot, stopSecondDevice } from "../_helpers";
+import { ag, menu, row, rowText, startClub, teamOn, text, there, two, twoPeople, until } from "../_two-people";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -13,67 +13,17 @@ const REASON = "Has not come for a year.";
 let other = "";
 let team = "";
 
-const ag = async (port: number, body: Record<string, unknown>) => {
-  const r = await vault(port, "/dev/agreement", body);
-  return { ok: r.status === 200, data: r.data?.data, why: String(r.data?.description ?? "") };
-};
-const teamOn = async (port: number) => ((await ag(port, { do: "teams" })).data ?? []).find((t: any) => t.team === team);
-/** Both Vaults send and fetch, until this holds. */
-const until = async (what: string, test: () => Promise<unknown>, secs = 600) => {
-  const from = Date.now();
-  while (Date.now() - from < secs * 1000) {
-    await nudge();
-    await Promise.all([ag(PORT_A, { do: "round" }), ag(PORT_B, { do: "round" })]);
-    if (await test()) {
-      console.log(`[timed] ${what}: ${Math.round((Date.now() - from) / 1000)}s`);
-      return;
-    }
-    await browser.pause(3000);
-  }
-  throw new Error(`not within ${secs} s: ${what}`);
-};
-const text = async (id: string) => String((await (await byId(id)).getProperty("textContent")) ?? "");
-const there = async (id: string) => (await byId(id)).isExisting();
-/** The row of the other person, or of this one, on the People part. */
-const row = async (mine: boolean) => {
-  for (const one of await $$('[data-testid="team-member"]')) {
-    if (String(await one.getProperty("textContent")).startsWith("You") === mine) return one;
-  }
-  return null;
-};
-const rowText = async (mine: boolean) => String((await (await row(mine))?.getProperty("textContent")) ?? "");
-const menu = async (mine: boolean, action: string) => {
-  const one = await row(mine);
-  if (!one) throw new Error("that person has no row on the People part");
-  await one.$('[data-testid="team-member-more"]').click();
-  await click(action);
-};
-
 describe("a team of two: a last day, notice before leaving, and a removal shown first", () => {
   before(async function () {
     this.timeout(1_200_000);
-    await browser.waitUntil(async () => there("wizard-welcome"), { timeout: 120_000, timeoutMsg: "no welcome screen" });
-    await createIdentityInWizard("UI Choir A", `ui-two-a-${Date.now()}@example.com`);
-    await click("wizard-finish");
-    await chip(300_000);
-    await startSecondDevice(resolve(import.meta.dirname ?? ".", "..", "..", "profile", "two-b"));
-    const made = await vault(PORT_B, "/dev/setup-identity", { api_url: API, password: PASSWORD, email: `ui-two-b-${Date.now()}@example.com`, display_name: "UI Choir B" });
-    if (made.status !== 200) throw new Error(`the second person was not made: ${made.status} ${JSON.stringify(made.data)}`);
-    other = String(made.data.did);
+    await twoPeople("Choir");
+    other = two.other;
   });
   after(() => stopSecondDevice());
 
   it("a club is started, and asks for notice before leaving and before a removal", async () => {
-    await (await $('a[href="/teams/"]')).click();
-    await click("team-new-open", 120_000);
-    await browser.waitUntil(async () => (await $$('[data-testid="team-new-templates"] button')).length === 4, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
-    await (await $$('[data-testid="team-new-templates"] button'))[1].click();
-    await browser.waitUntil(async () => (await text("rule-fact-run")).includes("committee"), { timeout: 15_000, timeoutMsg: "the rows did not change to the club's" });
-    await fill('[data-testid="team-new-title"]', TITLE);
-    await click("team-new-start");
-    await (await byId("team-page")).waitForDisplayed({ timeout: 600_000, timeoutMsg: "the club's page never opened after Create" });
-    team = ((await ag(PORT_A, { do: "teams" })).data ?? []).find((t: any) => t.title === TITLE)?.team ?? "";
-    expect(team).toMatch(/^[0-9a-f]{64}$/);
+    await startClub(TITLE);
+    team = two.team;
     // Spec 16 changes these two in the window; here they are only needed.
     const rules = (await ag(PORT_A, { do: "team-rules", team })).data;
     const set = await ag(PORT_A, { do: "team-rule-change", team, version: rules?.version, edits: [{ rule: "removal_notice", value: 5 }, { rule: "leave_notice", value: { days: 7 } }] });
