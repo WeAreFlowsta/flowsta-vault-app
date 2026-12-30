@@ -66,6 +66,7 @@ import {
   noticeLine,
   lastDay,
   nameOf,
+  OPEN_TEAM,
   pauseLine,
   teamLine,
   toolName,
@@ -234,6 +235,12 @@ export default component$(() => {
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async ({ cleanup }) => {
     await load();
+    // Another page (Connections) asked for one team.
+    const wanted = sessionStorage.getItem(OPEN_TEAM);
+    if (wanted) {
+      sessionStorage.removeItem(OPEN_TEAM);
+      if (teams.value.some((one) => one.team === wanted)) open.value = wanted;
+    }
     await followLink();
     cleanup(await listen("team-link-received", followLink));
     // The menu's Teams, pressed while in here: back to the list.

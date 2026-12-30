@@ -17,7 +17,6 @@ import { CopyButton } from "~/components/ui/CopyButton";
 import { PillButton } from "~/components/ui/PillButton";
 import { ActivityRow } from "~/components/vault/ActivityRow";
 import { PasswordStrength } from "~/components/vault/PasswordStrength";
-import { ScopeChips } from "~/components/vault/ScopeChips";
 import type { FeedItem } from "~/lib/activity";
 
 const SHOWN = import.meta.env.DEV || import.meta.env.VITE_STYLE_GUIDE === "1";
@@ -128,9 +127,6 @@ export default component$(() => {
             <PasswordStrength password={strong.value} />
             <PasswordField value="" onInput$={nothing} placeholder="Empty, with its hint text" />
           </div>
-          <SectionLabel>What an app can see</SectionLabel>
-          <ScopeChips scopes={["openid", "profile", "email"]} emailShared onStopSharing$={nothing} />
-          <ScopeChips scopes={["openid", "profile"]} />
           <SectionLabel>Activity rows</SectionLabel>
           <div class="flex flex-col gap-3.5">
             {ROWS.map((item) => (

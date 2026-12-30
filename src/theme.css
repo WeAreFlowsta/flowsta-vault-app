@@ -682,6 +682,11 @@ button.v-tier:not(:disabled) {
   height: 1px;
   background: var(--v-line);
 }
+/* A row that opens in place has its own ground: no line on either side of it. */
+.v-rows > .v-row[data-open]::before,
+.v-rows > .v-row[data-open] + .v-row::before {
+  display: none;
+}
 /* A window under 800 wide: the menu is the More sheet above the bottom bar.
    In dark the menu has no ground of its own, so the sheet lays one under it. */
 @media (max-width: 799px) {

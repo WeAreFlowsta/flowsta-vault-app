@@ -600,6 +600,9 @@ export function joiningLine(invite: Pick<TeamInvite, "shown_days">): string {
   return invite.shown_days === null ? "You accepted. The team shows up here by itself once the person who invited you is next online. You can close this page." : `You accepted. ${joinsWhen(invite)}`;
 }
 
+/** Where another page leaves the team it asks the Teams page to open. */
+export const OPEN_TEAM = "vault.teams.open";
+
 /** A person as the page names them: "You", their username, or their identity in short. */
 export function nameOf(did: string, me: string, known: KnownPerson[]): string {
   if (did === me) return "You";
