@@ -542,7 +542,7 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
             None => "Anyone leaves the team whenever they choose.".to_string(),
             Some(notice) => {
                 let who = if notice.roles.is_empty() { "A person".to_string() } else { format!("A person who holds {}", notice.roles.iter().map(|role| format!("the role {role}")).collect::<Vec<_>>().join(" or ")) };
-                format!("{who} says they will leave {} before they do{}. They leave at once when the people who could remove them sign it, and nobody else is asked for notice. Nobody is given such a role without signing for it themselves.", days(notice.days), if notice.roles.is_empty() { "" } else { ", and the same before giving that role up" })
+                format!("{who} says they will leave {} before they do{}. They leave at once when the people who could remove them sign it, and nobody else is asked for notice.{}", days(notice.days), if notice.roles.is_empty() { "" } else { ", and the same before giving that role up" }, if notice.roles.is_empty() { "" } else { " Nobody is given such a role without signing for it themselves." })
             }
         }),
     );
@@ -1912,11 +1912,13 @@ mod tests {
         // Notice before leaving: every person, or those who hold a role the team has.
         let (document, changed) = next(&[edit("leave_notice", json!({ "days": 30 }))]).unwrap();
         assert!(changed[0].now.as_deref().unwrap().starts_with("A person says they will leave 30 days before they do."));
+        assert!(!changed[0].now.as_deref().unwrap().contains("such a role"), "no role is named");
         let read = teams::rules(&document).unwrap().0;
         assert_eq!(answers(&read)["leave_notice"], json!({ "days": 30, "roles": [] }));
         assert!(says_what_it_states(&document).is_some());
         let (document, changed) = next(&[edit("leave_notice", json!({ "days": 7, "roles": [role.clone(), role.clone()] }))]).unwrap();
         assert!(changed[0].now.as_deref().unwrap().contains(&format!("A person who holds the role {role} says they will leave 7 days before they do, and the same before giving that role up")));
+        assert!(changed[0].now.as_deref().unwrap().ends_with("Nobody is given such a role without signing for it themselves."));
         assert_eq!(answers(&teams::rules(&document).unwrap().0)["leave_notice"], json!({ "days": 7, "roles": [role] }));
         assert_eq!(next(&[edit("leave_notice", json!({ "days": 7, "roles": ["nobody-holds-this"] }))]).unwrap_err(), "The team has no role called nobody-holds-this.");
         assert!(next(&[edit("leave_notice", json!({ "days": 0 }))]).unwrap_err().contains("whole number"));

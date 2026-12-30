@@ -19,6 +19,7 @@ import { Invited } from "~/components/teams/Invited";
 import { TeamList } from "~/components/teams/TeamList";
 import { Dialog } from "~/components/ui/Dialog";
 import { DateField } from "~/components/ui/DateField";
+import { utcToday } from "~/lib/calendar";
 import { Field } from "~/components/ui/Field";
 import { MenuItem, MenuRule, MoreMenu } from "~/components/ui/MoreMenu";
 import { Row, RowNote, RowTitle } from "~/components/ui/Row";
@@ -138,6 +139,8 @@ export default component$(() => {
     tone: "ok" | "warn";
     title: string;
     line: string;
+    /** Someone it says will be removed: once they are, it has nothing left to say. */
+    until_gone?: string;
   } | null>(null);
 
   const load = $(async () => {
@@ -246,7 +249,7 @@ export default component$(() => {
 
   // One thing at a time: the button that was pressed waits, the rest stay as they are.
   const act = $(
-    async (id: string, run: () => Promise<{ title: string; line: string }>) => {
+    async (id: string, run: () => Promise<{ title: string; line: string; until_gone?: string }>) => {
       if (busy.value) return;
       busy.value = id;
       said.value = null;
@@ -480,6 +483,7 @@ export default component$(() => {
             }
           : {
               title: "Signed",
+              until_gone: member ?? undefined,
               // A reason is asked for only where the team is shown a removal first.
               line:
                 what === "remove" && note
@@ -756,7 +760,7 @@ export default component$(() => {
         )}
 
         <StillWorking when={busy.value !== null} />
-        {said.value && (
+        {said.value && !(said.value.until_gone && !team.people.some((p) => p.did === said.value?.until_gone)) && (
           <Alert
             tone={said.value.tone}
             title={said.value.title}
@@ -1042,6 +1046,7 @@ export default component$(() => {
                             <DateField
                               label="Their last day in the team (UTC)"
                               value={keepUntil.value}
+                              first={utcToday()}
                               data-testid="team-keep-day"
                               onPick$={(value) => {
                                 keepUntil.value = value;

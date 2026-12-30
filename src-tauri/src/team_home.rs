@@ -5626,14 +5626,7 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
     if !changed_by_sentence(&current) {
         return Err("This team's agreement holds more than can be changed from here yet.".into());
     }
-    // Whoever is named to take over is a person in the team.
-    for edit in edits.iter().filter(|edit| edit.rule == "cannot_act") {
-        if let Some(who) = edit.value.get("named").and_then(Value::as_str) {
-            if !record.state.members.iter().any(|member| member.did == who && member.kind == teams::Kind::Person) {
-                return Err("Whoever takes over is a person in the team.".into());
-            }
-        }
-    }
+    names_people_in_the_team(&record.state, edits)?;
     let ended: Vec<String> = record.state.rules_ended.iter().map(|(rule, _)| rule.clone()).collect();
     let next = crate::team_rules::next_version_after(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &ended, &me, edits, &crate::agreements::moment_text(crate::agreements::now_ms()))?;
     // The team refuses a version that names, to take over, someone who
@@ -5643,6 +5636,18 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
         return Err(NAMED_CAN_CHANGE.into());
     }
     Ok(next)
+}
+
+/// Whoever a rule names, to take over or to settle a tie, is a person in the team.
+fn names_people_in_the_team(state: &teams::State, edits: &[crate::team_rules::RuleEdit]) -> Result<(), String> {
+    for (rule, field, why) in [("cannot_act", "named", "Whoever takes over is a person in the team."), ("tie_breaker", "who", "Whoever settles a tie is a person in the team.")] {
+        for who in edits.iter().filter(|edit| edit.rule == rule).filter_map(|edit| edit.value.get(field).and_then(Value::as_str)) {
+            if !state.members.iter().any(|member| member.did == who && member.kind == teams::Kind::Person) {
+                return Err(why.into());
+            }
+        }
+    }
+    Ok(())
 }
 
 const NAMED_CAN_CHANGE: &str = "The person this agreement names to take over can now change it themselves. Choose who takes over first.";
@@ -6504,6 +6509,11 @@ mod tests {
         assert!(i_may.iter().all(|may| *may == "read") && can_invite_as.is_empty());
         assert!(sits_out(&record.state, &did(3)) && !sits_out(&record.state, &did(1)));
         assert_eq!(sits_out_why(&record.state, &did(3)), SUSPENDED_WAITS);
+        // Who a rule names is a person in the team, suspended or not.
+        let naming = |rule: &str, value: Value| names_people_in_the_team(&record.state, &[crate::team_rules::RuleEdit { rule: rule.into(), value, until: None }]);
+        assert!(naming("tie_breaker", json!({ "who": did(3), "after_days": 7 })).is_ok() && naming("tie_breaker", json!("none")).is_ok());
+        assert_eq!(naming("tie_breaker", json!({ "who": did(9), "after_days": 7 })).unwrap_err(), "Whoever settles a tie is a person in the team.");
+        assert_eq!(naming("cannot_act", json!({ "named": did(9) })).unwrap_err(), "Whoever takes over is a person in the team.");
         // Lifted by the team, they take part again.
         change(&mut pieces, teams::Act::Unsuspend { member: did(3), agreement: state.rules.hash.clone() }, 2, &[1, 2], 2);
         let lifted = pieces.read(&team, &none).unwrap().state;

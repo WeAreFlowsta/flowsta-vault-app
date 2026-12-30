@@ -16,6 +16,7 @@ import {
   dayInWords,
   monthMoved,
   partsOf,
+  pickable,
   today,
   weeksOf,
 } from "~/lib/calendar";
@@ -28,9 +29,11 @@ export const DateField = component$<{
   label: string;
   /** "2026-12-29", or "" for none. */
   value: string;
+  /** The first day that can be picked, where a past day makes no sense. */
+  first?: string;
   onPick$: QRL<(value: string) => void>;
   "data-testid"?: string;
-}>(({ label, value, onPick$, ...rest }) => {
+}>(({ label, value, first, onPick$, ...rest }) => {
   const id = rest["data-testid"] ?? "date";
   const root = useSignal<HTMLElement>();
   const open = useSignal(false);
@@ -134,11 +137,14 @@ export const DateField = component$<{
                 <button
                   key={day.iso}
                   type="button"
+                  disabled={!pickable(day.iso, first)}
                   class={[
                     "v-focus mx-auto flex h-[42px] w-[42px] items-center justify-center rounded-full text-[15px] tabular-nums",
                     day.iso === value
                       ? "bg-accent font-semibold text-on-accent"
-                      : day.inMonth
+                      : !pickable(day.iso, first)
+                        ? "text-fg-2 opacity-40"
+                        : day.inMonth
                         ? "text-fg hover:bg-inset"
                         : "text-fg-2 hover:bg-inset",
                     day.iso === now && day.iso !== value
