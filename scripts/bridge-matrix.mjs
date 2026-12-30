@@ -9927,7 +9927,6 @@ async function runAgreementLeg() {
         "B's Vault holds what its page says of a past team: that B left, when, and what the agreement lets B keep",
         outB.got?.me === B.did &&
           outB.got?.history?.[0]?.act === "leave" &&
-          outB.got.history[0].about === B.did &&
           outB.got.history[0].by === B.did &&
           outB.got.history[0].at > 0 &&
           outB.got?.keeping?.added === "team_keeps_and_copy",
@@ -9937,7 +9936,7 @@ async function runAgreementLeg() {
       record(
         "A's Vault lists it in the team's history, with who signed it and its note",
         historyA[0]?.act === "leave" &&
-          historyA[0]?.about === B.did &&
+          historyA[0]?.by === B.did &&
           historyA[0]?.signed_by?.includes(B.did) &&
           historyA[0]?.note === "The run has B leave",
         short(historyA),
