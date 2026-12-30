@@ -7634,6 +7634,66 @@ async function runMembersLeg() {
   const tieA = await until(async () => tieOn(a), 600);
   const tieB = await until(async () => tieOn(b), 600);
   record("both Vaults name A as the one who settles a tie, after 3 days", tieA.ok && tieB.ok && tieA.got.days === 3 && tieB.got.days === 3, `${tieA.secs} s ${tieB.secs} s ${short(tieA.got)}`);
+  // Places in a role: one treasurer, and no second.
+  const roles = [
+    { rule: "roles.add", value: { name: "Treasurer", may: ["read", "contribute"] } },
+    { rule: "roles.add", value: { name: "Secretary", may: ["read", "contribute"] } },
+    { rule: "holders.treasurer", value: { at_least: null, at_most: 1 } },
+    { rule: "needed.give_role", value: "more_than_half" },
+  ];
+  if ((await ruled("a treasurer (one at most), a secretary, and more than half of the owners for giving a role", roles)) === false) return;
+  const hold = async (port, did, role) => until(async () => ((await personOn(port, did))?.roles || []).includes(role) || null, 900);
+  // Gives a role; where the person it is for signs too, they do.
+  const give = async (member, role) => {
+    const gives = await ag(a, { do: "team-change", team, change: { act: "give_role", member, role } });
+    if (gives.ok && gives.data?.placed === false && member === B.did) {
+      const seen = await until(async () => (await teamOn(b))?.changes?.find((c) => c.proposal === gives.data.proposal), 600);
+      const signs = seen.ok ? await ag(b, { do: "team-sign", team, proposal: gives.data.proposal }) : { ok: false, why: "never seen" };
+      return { ...signs, why: `${gives.why} ${signs.why}` };
+    }
+    return gives;
+  };
+  const treasurer = await give(B.did, "treasurer");
+  const treasurerA = await hold(a, B.did, "treasurer");
+  const treasurerB = await hold(b, B.did, "treasurer");
+  record("A makes B the treasurer, on both Vaults", treasurer.ok && treasurerA.ok && treasurerB.ok, `${treasurer.why} ${treasurerA.secs} s ${treasurerB.secs} s`);
+  if (!treasurerA.ok) return;
+  const second = await ag(a, { do: "team-change", team, change: { act: "give_role", member: A.did, role: "treasurer" } });
+  record(
+    "a second treasurer is refused: the role has room for 1, and nothing is left waiting",
+    !second.ok && /has room for 1/.test(second.why || "") && !((await teamOn(a))?.changes || []).length && !((await personOn(a, A.did))?.roles || []).includes("treasurer"),
+    `${second.why} ${short(second.data)}`,
+  );
+  // A decision that stands at a tie: two owners, and one of them signed.
+  const owner = await give(B.did, "owner");
+  const ownerA = await hold(a, B.did, "owner");
+  const ownerB = await hold(b, B.did, "owner");
+  record("A makes B an owner too", owner.ok && ownerA.ok && ownerB.ok, `${owner.why} ${ownerA.secs} s ${ownerB.secs} s`);
+  if (!ownerA.ok || !ownerB.ok) return;
+  const asks = await ag(b, { do: "team-change", team, change: { act: "give_role", member: B.did, role: "secretary" } });
+  record("B asks to be secretary too: one of two owners is not more than half, so it waits", asks.ok && asks.data?.placed === false, `${asks.why} ${short(asks.data)}`);
+  if (!asks.ok) return;
+  const tiedOn = async (port) => {
+    const c = (await teamOn(port))?.changes?.find((c) => c.proposal === asks.data.proposal);
+    return c?.tie?.from ? c : null;
+  };
+  const tiedA = await until(async () => tiedOn(a), 900);
+  const tiedB = await until(async () => tiedOn(b), 900);
+  const threeDays = 3 * 86400000;
+  record(
+    "both Vaults say it stands at a tie, that A can settle it, and the same day from which, 3 days on",
+    tiedA.ok && tiedB.ok && tiedA.got.have === 1 && tiedA.got.needed === 2 && tiedA.got.tie.who === A.did && tiedA.got.tie.days === 3 &&
+      tiedA.got.could_sign?.includes(A.did) && tiedA.got.tie.from === tiedB.got.tie.from && Math.abs(tiedA.got.tie.from - Date.now() - threeDays) < 3600000,
+    `${tiedA.secs} s ${tiedB.secs} s ${short(tiedA.got?.tie)} ${short(tiedB.got?.tie)} ${short((await teamOn(a))?.changes)}`,
+  );
+  if (!tiedA.ok) return;
+  // A is an owner as well as the one who settles ties, so A's signature
+  // makes it two of two at once. (Settling after the days, with one
+  // signature, takes days: the team library's own tests cover it.)
+  const settles = await ag(a, { do: "team-sign", team, proposal: asks.data.proposal });
+  const secretaryA = await hold(a, B.did, "secretary");
+  const secretaryB = await hold(b, B.did, "secretary");
+  record("A signs, which makes it both owners: B is secretary on both Vaults", settles.ok && secretaryA.ok && secretaryB.ok, `${settles.why} ${secretaryA.secs} s ${secretaryB.secs} s`);
 }
 
 async function runPauseLeg() {
