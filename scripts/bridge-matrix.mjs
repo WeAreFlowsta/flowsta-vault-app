@@ -11293,7 +11293,9 @@ async function runJoinLeg() {
   const lengths = [await lengthOn(a), await lengthOn(b)];
   record(
     "both Vaults renew an AI for the 30 days the team set",
-    lengths.every(([answer, says, days]) => answer === 30 && days === 30 && says === "An AI's time in the team is renewed for 30 days at a time."),
+    // Only a person who may change the rules is given the answers to change.
+    lengths[0][0] === 30 && lengths[1][0] === undefined &&
+      lengths.every(([, says, days]) => days === 30 && says === "An AI's time in the team is renewed for 30 days at a time."),
     short(lengths),
   );
   const stale = await ag(a, { do: "team-rule-keep", team, rule: "needed.remove_member", says: "Something it never said." });
