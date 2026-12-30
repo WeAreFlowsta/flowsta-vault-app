@@ -97,6 +97,11 @@ import {
  */
 declare const __WEB_URL__: string;
 
+/** Said of a change that is signed and not made yet: it may wait for signatures or for its days, and its card says which. */
+const WAITS_LINE = "What it still waits for is shown under On its way.";
+/** The same, said on a part of the page that does not show those cards. */
+const WAITS_ELSEWHERE = "What it still waits for is shown on People, under On its way.";
+
 export default component$(() => {
   const teams = useSignal<Team[]>([]);
   const invites = useSignal<TeamInvite[]>([]);
@@ -265,7 +270,7 @@ export default component$(() => {
       confirming.value = null;
       const placed = await invoke<boolean>("team_member_keep", { team, member, until });
       void invoke("agreements_deliver_now").catch(() => {});
-      if (!placed) return { title: "Signed", line: "It takes effect once enough of the team has signed it." };
+      if (!placed) return { title: "Signed", line: WAITS_LINE };
       return { title: until === null ? `${who} is in the team with no last day` : `${who} is in the team longer`, line: "" };
     }),
   );
@@ -400,6 +405,13 @@ export default component$(() => {
       };
     }),
   );
+  const takeBack = $((team: string, proposal: string, invite: boolean) =>
+    act(`back:${proposal}`, async () => {
+      await invoke("team_change_take_back", { team, proposal });
+      void invoke("agreements_deliver_now").catch(() => {});
+      return { title: "Taken back", line: invite ? "The invite no longer works." : "Nothing in the team changes." };
+    }),
+  );
   const clear = $((team: string, proposal: string) =>
     act(`clear:${proposal}`, async () => {
       await invoke("team_change_clear", { team, proposal });
@@ -437,7 +449,7 @@ export default component$(() => {
               }
             : {
                 title: "Signed",
-                line: "The role changes once the others who must sign have signed.",
+                line: WAITS_LINE,
               };
         }
         if (what === "notice" || what === "notice_back") {
@@ -455,7 +467,7 @@ export default component$(() => {
               };
         }
         if (what === "suspend" || what === "unsuspend") {
-          if (!placed) return { title: "Signed", line: "It takes effect once the others who must sign have signed." };
+          if (!placed) return { title: "Signed", line: WAITS_LINE };
           return what === "suspend"
             ? { title: `${who} is suspended`, line: "They take no part in the team until the team lifts it." }
             : { title: `The suspension of ${who} is lifted`, line: "They are counted in the team's decisions again." };
@@ -467,7 +479,11 @@ export default component$(() => {
             }
           : {
               title: "Signed",
-              line: `${who} is removed once the others who must sign have signed.`,
+              // A reason is asked for only where the team is shown a removal first.
+              line:
+                what === "remove" && note
+                  ? `The team is shown this first, with your reason. ${who} is removed when its days are up, or at once if everyone signs it.`
+                  : `${who} is removed once the others who must sign have signed.`,
             };
       }),
   );
@@ -533,6 +549,17 @@ export default component$(() => {
           {tieLine(change.tie, name(change.tie.who), change.signed_by.includes(change.tie.who), Date.now())}
         </span>
       ) : null;
+    // Whoever proposed a change can take it back until it is made.
+    const backPart = (change: Change) => {
+      const [proposal, invite] = [change.proposal, change.act === "add"];
+      return change.by === me && !change.stale ? (
+        <div>
+          <Button disabled={busy.value !== null} data-testid="team-change-back" onClick$={() => takeBack(teamId, proposal, invite)}>
+            Take it back
+          </Button>
+        </div>
+      ) : null;
+    };
     const shownPart = (change: Change) => {
       const shown = change.shown;
       if (!shown || change.stale) return null;
@@ -1204,7 +1231,7 @@ export default component$(() => {
                         : "You signed the change",
                       line: inForce
                         ? "The new version holds from now. It is in the team's history."
-                        : "It holds once the others who must sign have signed.",
+                        : WAITS_ELSEWHERE,
                     };
                     await load();
                   }}
@@ -1304,7 +1331,7 @@ export default component$(() => {
                       : "You signed the change",
                     line: inForce
                       ? "The new version holds from now. It is in the team's history."
-                      : "It holds once the others who must sign have signed.",
+                      : WAITS_LINE,
                   };
                   await load();
                 }}
@@ -1330,7 +1357,7 @@ export default component$(() => {
                         : "You signed the change",
                       line: inForce
                         ? "The new version holds from now. It is in the team's history."
-                        : "It holds once the others who must sign have signed.",
+                        : WAITS_LINE,
                     };
                     await load();
                   }}
@@ -1378,7 +1405,7 @@ export default component$(() => {
                           : "You signed",
                         line: placed
                           ? "It stays as it is. That is in the team's history."
-                          : "It is said once the others who must sign have signed.",
+                          : WAITS_LINE,
                       }
                     : {
                         tone: "ok",
@@ -1387,7 +1414,7 @@ export default component$(() => {
                           : "You signed the change",
                         line: placed
                           ? "The new version holds from now. It is in the team's history."
-                          : "It holds once the others who must sign have signed.",
+                          : WAITS_LINE,
                       };
               await load();
             }}
@@ -1491,7 +1518,7 @@ export default component$(() => {
               {team.history.map((past) => (
                 <div key={past.number} class="v-row relative flex items-start gap-[15px] px-3.5 py-[13px] max-[560px]:flex-col max-[560px]:gap-1" data-testid="team-history-row">
                   <time class="w-24 shrink-0 pt-px text-[14.5px] text-fg-2">
-                    {new Date(past.at).toLocaleDateString(undefined, {
+                    {new Date(past.at).toLocaleDateString("en-GB", {
                       day: "numeric",
                       month: "short",
                       year: "numeric",
@@ -1569,6 +1596,7 @@ export default component$(() => {
                     </div>
                   )}
                   {saidPart(change)}
+                  {backPart(change)}
                 </Card>
               );
             })}
@@ -1650,6 +1678,7 @@ export default component$(() => {
                       {tiePart(change)}
                       {shownPart(change)}
                       {saidPart(change)}
+                      {backPart(change)}
                     </div>
                   </Card>
                 );

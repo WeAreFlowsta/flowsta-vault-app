@@ -182,6 +182,12 @@ impl History {
     }
 }
 
+/// True once whoever proposed this change took it back: it is in the
+/// history that they did, and nobody else's word for it counts.
+fn was_taken_back(record: &teams::Record, hash: &str, by: &str) -> bool {
+    record.applied.iter().any(|applied| applied.entry.proposal.by == by && matches!(&applied.entry.proposal.act, teams::Act::TakeBack { proposal } if proposal == hash))
+}
+
 /// An invite as the invited person keeps it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct Invite {
@@ -209,11 +215,15 @@ impl Invite {
     /// it must be a person in that team whose signature on it holds. Mail
     /// carries no sender; this is what stands in for one.
     pub(crate) fn reads(&self, me: &str, records: &impl flowsta_certificates::Records) -> Result<(teams::Proposal, teams::State), String> {
-        let state = self.history.pieces().read(&self.team, records)?.state;
+        let record = self.history.pieces().read(&self.team, records)?;
         let proposal = teams::Proposal::from_value(&self.proposal)?;
-        if proposal.team != state.team {
+        if proposal.team != record.state.team {
             return Err("The invite is for another team than the history it carries.".into());
         }
+        if was_taken_back(&record, &proposal.hash(), &proposal.by) {
+            return Err("Whoever invited you took the invite back.".into());
+        }
+        let state = record.state;
         let teams::Act::Add { member, kind: teams::Kind::Person, agreement, .. } = &proposal.act else { return Err("This is not an invite for this identity.".into()) };
         if member != me {
             return Err("This is not an invite for this identity.".into());
@@ -234,6 +244,12 @@ impl Invite {
         let theirs = self.signatures.iter().filter_map(|signature| teams::Signature::from_value(signature).ok()).find(|signature| signature.signer == proposal.by).ok_or("Whoever invites has not signed the invite.")?;
         theirs.holds_on(&proposal, records)?;
         Ok((proposal, state))
+    }
+
+    /// True when the history it carries says whoever invites took it back.
+    fn says_taken_back(&self) -> bool {
+        let Ok(proposal) = teams::Proposal::from_value(&self.proposal) else { return false };
+        self.history.pieces().read(&self.team, &flowsta_certificates::NoRecords).is_ok_and(|record| was_taken_back(&record, &proposal.hash(), &proposal.by))
     }
 }
 
@@ -280,6 +296,9 @@ pub(crate) struct Held {
     /// mailbox for the person invited.
     #[serde(default)]
     pub invited: Vec<String>,
+    /// Those of them this identity took back, once the person invited was told.
+    #[serde(default)]
+    pub closed: Vec<String>,
     /// Changes of this identity's own (by hash) that can no longer be
     /// made and that it took off its list.
     #[serde(default)]
@@ -902,10 +921,14 @@ impl Pieces {
         // place to another change (that is the person's to make again, or
         // [`timed_waiting`]'s). An entry that carries a proposal and does
         // not hold takes nothing out of here: anyone could write one.
+        // Nor one its proposer took back: it can never be made.
         let placed: Vec<String> = record.applied.iter().map(|applied| applied.entry.proposal.hash()).chain(record.set_aside.iter().filter(|aside| aside.went_first.is_some()).map(|aside| aside.entry.proposal.hash())).collect();
         self.proposals
             .iter()
-            .filter(|proposal| !placed.contains(&proposal.hash()))
+            .filter(|proposal| {
+                let hash = proposal.hash();
+                !placed.contains(&hash) && !was_taken_back(record, &hash, &proposal.by)
+            })
             .map(|proposal| {
                 let hash = proposal.hash();
                 (proposal.clone(), self.signatures.iter().filter(|(of, _)| *of == hash).map(|(_, signature)| signature.clone()).collect())
@@ -1366,12 +1389,19 @@ async fn take_invite(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Ta
         })
     };
     let Some(invite) = read() else { return Ok(Taken::No) };
+    // One held already comes again when it was taken back: the history it
+    // now carries says so, and the invite kept here closes.
+    let hash = invite_hash(&invite);
+    if let Some((mut have, _)) = invites_all(state).await?.into_iter().find(|(have, _)| hash.is_some() && invite_hash(have) == hash) {
+        if !invite.says_taken_back() || have.says_taken_back() {
+            return Ok(Taken::No);
+        }
+        have.history = invite.history;
+        keep_invite(state, &have).await?;
+        return Ok(Taken::Yes);
+    }
     if let Err(why) = invite.reads(me, &flowsta_certificates::NoRecords) {
         log::info!("[team home] an invite was not kept: {}", why);
-        return Ok(Taken::No);
-    }
-    let hash = invite_hash(&invite);
-    if invites_all(state).await?.iter().any(|(have, _)| invite_hash(have) == hash) {
         return Ok(Taken::No);
     }
     keep_invite(state, &invite).await?;
@@ -1883,6 +1913,24 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             Err(why) => log::info!("[team home] an invite was not left in the mailbox (tried again next round): {}", why),
         }
     }
+    // One it took back is sent once more, with the history that says so:
+    // the invite then closes in the Vault of the person invited.
+    for hash in held.invited.clone() {
+        if held.closed.contains(&hash) || !was_taken_back(&record, &hash, me) {
+            continue;
+        }
+        let Some(proposal) = pieces.proposals.iter().find(|proposal| proposal.by == me && proposal.hash() == hash) else { continue };
+        let (teams::Act::Add { member, kind: teams::Kind::Person, .. }, Some(history)) = (&proposal.act, History::of(&pieces, &record)) else { continue };
+        let signatures: Vec<Value> = pieces.signatures.iter().filter(|(of, signature)| *of == hash && signature.signer == me).map(|(_, signature)| signature.to_value()).collect();
+        let mail = json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": INVITE_KIND, "team": held.team, "proposal": proposal.to_value(), "signatures": signatures, "history": history });
+        match crate::delivery::leave(member, mail.to_string().as_bytes()).await {
+            Ok(_) => {
+                held.closed.push(hash);
+                invited = true;
+            }
+            Err(why) => log::info!("[team home] an invite taken back was not left in the mailbox (tried again next round): {}", why),
+        }
+    }
     if invited {
         keep_held(state, held).await?;
         changed = true;
@@ -1992,7 +2040,7 @@ pub(crate) fn timed_waiting(pieces: &Pieces, record: &teams::Record, known: &BTr
             _ => state.person(by).is_some(),
         };
         let made = record.applied.iter().any(|applied| applied.entry.proposal.hash() == hash);
-        let taken_back = record.applied.iter().any(|applied| applied.entry.proposal.by == by && matches!(&applied.entry.proposal.act, teams::Act::TakeBack { proposal } if *proposal == hash));
+        let taken_back = was_taken_back(record, &hash, by);
         if !may || made || taken_back {
             continue;
         }
@@ -2100,7 +2148,7 @@ pub(crate) fn to_show(pieces: &Pieces, record: &teams::Record, cleared: &[String
         if (show.len() >= room && !has_place) || proposal.by != me || proposal.team != state.team || proposal.open_until.is_some_and(|until| now > until) || made_under_another(&proposal.act, state) || cleared.contains(&hash) || on_its_way.contains(&hash) {
             continue;
         }
-        let taken_back = record.applied.iter().any(|applied| applied.entry.proposal.by == me && matches!(&applied.entry.proposal.act, teams::Act::TakeBack { proposal } if *proposal == hash));
+        let taken_back = was_taken_back(record, &hash, me);
         let agreed: Vec<String> = signatures_to_place(&state.team, &proposal, signatures, now).into_iter().map(|signature| signature.signer).collect();
         // One that stands at a tie is shown too: the days after which the tie can be settled count from its showing.
         let tied = state.at_a_tie(&proposal.act, &agreed) && !state.shown.iter().any(|shown| shown.proposal == hash && !shown.entry.is_empty());
@@ -5846,6 +5894,23 @@ pub(crate) async fn team_change_object(team: String, proposal: String, object: b
     say_at_once(state.inner(), &team, json!({ "act": if object { "object" } else { "withdraw" }, "proposal": proposal })).await
 }
 
+/// Takes back a change this identity proposed, before it is made: an
+/// invite sent to the wrong person, a removal thought better of.
+#[tauri::command]
+pub(crate) async fn team_change_take_back(team: String, proposal: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    take_back(state.inner(), &team, &proposal).await
+}
+
+pub(crate) async fn take_back(state: &Arc<AppState>, team: &str, proposal: &str) -> Result<(), String> {
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
+    let waiting = pieces.waiting(&record);
+    let (found, _) = waiting.iter().find(|(waiting, _)| waiting.hash() == proposal).ok_or("That change is not waiting in this team: it was made already, or taken back.")?;
+    if found.by != me {
+        return Err("Only whoever proposed a change takes it back.".into());
+    }
+    say_at_once(state, team, json!({ "act": "take_back", "proposal": proposal })).await
+}
+
 /// Invites someone to a team from its page: an identity is proposed as a
 /// member, which they accept in their own Vault; an email address gets an
 /// invite by email. True when it was an email.
@@ -7960,7 +8025,7 @@ mod tests {
         };
         let invite = invite_by(1);
         let (proposal, state) = invite.reads(&did(3), &none).expect("the invite reads");
-        assert_eq!((proposal.by, state.members.len()), (did(1), 2));
+        assert_eq!((proposal.by.as_str(), state.members.len()), (did(1).as_str(), 2));
         assert!(invite.reads(&did(4), &none).unwrap_err().contains("not an invite for this identity"));
         assert!(invite_by(5).reads(&did(3), &none).unwrap_err().contains("not in the team"));
         let mut unsigned = invite.clone();
@@ -7979,6 +8044,20 @@ mod tests {
         assert!(!may_clear(&teams::Proposal::from_value(&invite.proposal).unwrap(), &record.state, &did(1)), "not one that can still be made");
         let kept: Held = serde_json::from_value(json!({ "team": team, "generations": [] })).expect("what was kept before reads");
         assert!(kept.cleared.is_empty());
+        // Taken back by whoever sent it, it closes; someone else saying so does nothing.
+        for (by, closes) in [(2, false), (1, true)] {
+            let mut later = group(&[1, 2]);
+            assert_eq!(later.founding, pieces.founding);
+            later.proposals.push(proposal.clone());
+            change(&mut later, teams::Act::TakeBack { proposal: proposal.hash() }, by, &[by], by);
+            let mut again = invite.clone();
+            again.history = History::of(&later, &later.read(&team, &none).unwrap()).unwrap();
+            assert_eq!(again.says_taken_back(), closes);
+            // And it no longer waits in the team.
+            let left = later.waiting(&later.read(&team, &none).unwrap());
+            assert_eq!(left.iter().any(|(waits, _)| *waits == proposal), !closes);
+            assert_eq!(again.reads(&did(3), &none).err().is_some_and(|why| why.contains("took the invite back")), closes);
+        }
         // A signature lifted from another change does not stand in.
         let mut lifted = invite.clone();
         lifted.signatures = vec![sign(1, &teams::sign_text(&team, "another change", &did(1), T0 + 5001), T0 + 5001).to_value()];

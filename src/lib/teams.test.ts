@@ -244,7 +244,7 @@ test("an AI's end date reads as a date, and says so once it has passed", () => {
 
 test("a team a person is no longer in says how that came about, and what they keep", () => {
   const at = Date.UTC(2027, 2, 12, 12);
-  const day = new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
   const past = (over: Partial<Past>): Past => ({ number: 4, act: "remove", by: SAM, at, about: ME, roles: [], tool: null, signed_by: [SAM], note: null, brought: null, changed: null, ...over });
   assert.equal(pastTeamLine(team({ history: [past({})] }), known), "", "still in the team as this Vault reads it");
   const removed = team({ in_team: false, history: [past({}), past({ number: 2, act: "remove", about: DANA })] });
@@ -543,7 +543,7 @@ test("a change shown to the team first says where it stands", () => {
   assert.equal(shownLine(shown, []), "It is shown to the team for 2 days before it is made, counted from when someone else's Vault has seen it. It is made at once if every person in the team signs.");
   assert.match(shownLine({ ...shown, days: 1 }, []), /for 1 day before/);
   const at = Date.UTC(2027, 0, 9, 12);
-  const day = new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
   assert.equal(shownLine({ ...shown, days: 7, from: at }, ["Dana"]), `Dana objected. Shown to the team. It can be made from ${day}, or at once if every person in the team signs.`);
   assert.equal(shownLine({ ...shown, state: "stopped" }, ["You", "Dana"]), "You and Dana objected. The team's agreement says it is not made while someone objects.");
   assert.match(shownLine({ ...shown, state: "not_shown" }, []), /starts by itself/);
