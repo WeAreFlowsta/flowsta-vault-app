@@ -97,7 +97,8 @@ describe("a team of three: a suspension, and coming back after everyone else lef
     const team = await teamOn(PORT_C);
     expect(team?.in_team).toBe(true);
     expect(team?.title).toBe(TITLE);
-    expect(team?.i_may ?? []).toEqual([]);
+    // They may read, and nothing more.
+    expect(team?.i_may ?? []).toEqual(["read"]);
     const tried = await ag(PORT_C, { do: "team-change", team: two.team, change: { act: "remove", member: two.other } });
     expect(tried.ok).toBe(false);
     expect(tried.why).toContain("The team suspended you");
