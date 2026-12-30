@@ -87,7 +87,7 @@ export const Choice = component$<ChoiceProps>((props) => {
               onClick$={() => {
                 if (!on) return props.onPick$(choice.value);
               }}
-              class={`v-focus flex items-center bg-inset text-left disabled:opacity-45 ${props.compact ? "min-h-[46px] gap-3 rounded-[18px] px-4 py-2" : props.across ? "min-h-16 gap-[13px] rounded-[22px] px-[18px] py-2.5 max-[700px]:gap-[9px] max-[700px]:px-[11px] max-[700px]:py-2 max-[700px]:text-[14.5px]" : "min-h-[62px] gap-3.5 rounded-[22px] px-5 py-2.5"} ${on ? "shadow-[inset_0_0_0_2px_var(--v-selected-line)]" : ""}`}
+              class={`v-focus flex items-center bg-inset text-left disabled:opacity-45 ${props.compact ? "min-h-[46px] gap-3 rounded-[18px] px-4 py-2" : props.across ? "min-h-16 gap-[13px] rounded-[22px] px-[18px] py-2.5 max-[700px]:gap-[9px] max-[700px]:px-[11px] max-[700px]:py-2 max-[700px]:text-[14.5px] max-[420px]:gap-2 max-[420px]:px-2.5 max-[420px]:text-[14px]" : "min-h-[62px] gap-3.5 rounded-[22px] px-5 py-2.5"} ${on ? "shadow-[inset_0_0_0_2px_var(--v-selected-line)]" : ""}`}
             >
               <span
                 aria-hidden="true"

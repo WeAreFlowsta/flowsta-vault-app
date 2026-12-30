@@ -17,7 +17,8 @@
   --v-page: #07090d;
   --v-page-bg: #07090d;
   /* The menu has no ground of its own in dark: the page shows through. */
-  --v-menu-bg: transparent;
+  /* A picture, not a color: the More sheet lays it over a ground of its own. */
+  --v-menu-bg: linear-gradient(transparent, transparent);
 
   /* A card. The utility takes the one color; .v-card lays the gradient. */
   --v-surface: #0f1319;

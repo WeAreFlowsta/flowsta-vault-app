@@ -4,7 +4,7 @@ import { ruleGroups, type RuleFact } from "~/lib/teams";
 /** A few of a team's rules, each a label and a few words. */
 export const FactRows = component$<{ facts: RuleFact[] }>(({ facts }) => (
   <dl
-    class="m-0 grid grid-cols-[auto_1fr] gap-x-[22px] gap-y-[9px]"
+    class="m-0 grid grid-cols-[auto_1fr] gap-x-[22px] gap-y-[9px] max-[480px]:grid-cols-[2fr_3fr] max-[480px]:gap-x-4"
     data-testid="rule-facts"
   >
     {facts.map((fact) => (

@@ -69,7 +69,13 @@ export const TopBar = component$<TopBarProps>(
     <header class="relative z-40 flex flex-wrap items-center justify-end gap-x-3 gap-y-2.5">
         {/* In a span: the logo sets its own display, so it cannot hide itself. */}
         <span class="mr-auto flex min-[800px]:hidden">
-          <Logo whole size={30} label="Flowsta Vault" class="text-brand" />
+          <span class="flex max-[479px]:hidden">
+            <Logo whole size={30} label="Flowsta Vault" class="text-brand" />
+          </span>
+          {/* The symbol alone where the word would push the row onto two lines. */}
+          <span class="flex min-[480px]:hidden">
+            <Logo size={34} label="Flowsta Vault" class="text-brand" />
+          </span>
         </span>
         {status.tone !== "ok" && (
           <span

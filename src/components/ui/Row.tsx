@@ -28,6 +28,9 @@ interface RowProps {
   "data-testid"?: string;
 }
 
+/** For a state at the end of a row: in a narrow window it stands under the words, in line with them. The row needs `wrap`. */
+export const UNDER = "shrink-0 max-[480px]:-mt-2 max-[480px]:w-full max-[480px]:pl-[59px]";
+
 const BASE =
   "v-row relative flex w-full items-center gap-[15px] rounded-2xl px-3.5 py-[13px] text-left";
 

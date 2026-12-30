@@ -145,7 +145,7 @@ export const NewTeam = component$<{
           </p>
         )}
         <div class="flex flex-wrap items-center justify-end gap-3 max-[700px]:[&>button]:flex-1">
-          <span class="min-w-0 flex-[1_1_200px] text-fg-2">You can change all of it later.</span>
+          <span class="min-w-0 flex-[1_1_200px] text-fg-2 max-[700px]:basis-full">You can change all of it later.</span>
           <Button size={50} disabled={busy.value} data-testid="team-new-cancel" onClick$={() => onDone$(null)}>
             Cancel
           </Button>

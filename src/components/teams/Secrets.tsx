@@ -213,7 +213,7 @@ export const TeamSecrets = component$<{
                       <div class="flex flex-col gap-3 px-3.5 pb-3.5 pl-[73px] max-[640px]:pl-3.5">
                         {stands.map((one) => (
                           <div key={one.id} class="flex flex-wrap items-center justify-between gap-4" data-testid="team-secret-standing">
-                            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <div class="flex min-w-0 flex-[1_1_220px] flex-col gap-0.5">
                               <span class="text-[14.5px] text-fg-2">{standingLine(one)}</span>
                               <span class="break-all font-mono text-[13px] text-fg-2">{one.command}</span>
                             </div>
