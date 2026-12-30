@@ -461,7 +461,6 @@ fn track_request(state: &AppState, origin: Option<&str>, action: &str) {
         _ => return, // No origin header - e.g. curl without -H Origin
     };
 
-    let is_auth = action == "authenticate";
     let now = unix_now();
     let mut sites = state.connected_sites.lock().unwrap();
     sites
@@ -470,9 +469,6 @@ fn track_request(state: &AppState, origin: Option<&str>, action: &str) {
             s.last_request = now;
             s.request_count += 1;
             s.last_action = action.to_string();
-            if is_auth {
-                s.has_authenticated = true;
-            }
         })
         .or_insert(ConnectedSite {
             origin: origin.to_string(),
@@ -480,10 +476,25 @@ fn track_request(state: &AppState, origin: Option<&str>, action: &str) {
             last_request: now,
             request_count: 1,
             last_action: action.to_string(),
-            has_authenticated: is_auth,
+            has_authenticated: false, // set by note_signed_in, once a sign-in was given
+            last_sign_in: None,
             trusted: false, // populated at query time by get_connected_sites
             client_id: None,
         });
+}
+
+/// This origin was signed in to. Asking is not enough: a sign-in the person
+/// refused leaves no website among their connections. `client_id` is given
+/// only when the origin is entitled to act for that app.
+fn note_signed_in(state: &AppState, origin: Option<&str>, client_id: Option<&str>) {
+    let Some(origin) = origin.filter(|o| !o.is_empty()) else { return };
+    if let Some(site) = state.connected_sites.lock().unwrap().get_mut(origin) {
+        site.has_authenticated = true;
+        site.last_sign_in = Some(unix_now());
+        if let Some(client_id) = client_id.filter(|c| !c.is_empty()) {
+            site.client_id = Some(client_id.to_string());
+        }
+    }
 }
 
 /// An origin's request named the app it belongs to.
@@ -1640,6 +1651,9 @@ async fn authenticate_inner(
             None
         };
         state.app_state.activity.record("sign_in", label, detail, origin.clone(), Some(req.app_name.clone()));
+        // A Flowsta page signs in for many apps: its address belongs to none of them.
+        let theirs = req.client_id.as_deref().filter(|_| origin_bound_to_client && !is_flowsta_origin(origin.as_deref()));
+        note_signed_in(&state.app_state, origin.as_deref(), theirs);
     }
 
     let resp = AuthenticateResponse {

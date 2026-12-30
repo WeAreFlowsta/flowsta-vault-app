@@ -9,7 +9,7 @@ const party = (who: string, over: Partial<PartyRow> = {}): PartyRow => ({ role: 
 const row = (key: string, state: string, parties: PartyRow[], over: Partial<AgreementRow> = {}) => ({ key, title: key, state, parties, request: false, ...over }) as AgreementRow;
 const person = (did: string, over = {}) => ({ did, ai: false, keeper: false, added_by: null, roles: ["member"], ...over });
 const team = (id: string, people: ReturnType<typeof person>[], over = {}) => ({ team: id, title: id, me: "me", in_team: true, ended: false, people, ...over }) as unknown as Team;
-const site = (origin: string, over: Partial<Site> = {}): Site => ({ origin, first_seen: 1, last_request: 1000, request_count: 1, last_action: "", has_authenticated: true, trusted: false, ...over });
+const site = (origin: string, over: Partial<Site> = {}): Site => ({ origin, first_seen: 1, last_request: 1000, last_sign_in: 1000, request_count: 1, last_action: "", has_authenticated: true, trusted: false, ...over });
 
 test("people are whoever shares an agreement or a team, each once, with no draft, request, AI, keeper or blocked person", () => {
   const rows = [
@@ -39,6 +39,8 @@ test("what an app knows is said in words, and the email is not in it", () => {
   assert.equal(knowsLine(["did", "public_key", "sign"]), "It knows your permanent ID. It can ask you to sign something.");
   assert.equal(knowsLine(["username", "holochain"]), "It knows your username and permanent ID. It can sign in and back up as you.");
   assert.equal(knowsLine(["openid"]), "It knows your permanent ID.");
+  assert.equal(knowsLine(["profile", "verify", "payments"]), "It knows your name, username and picture. It can check signatures. It also has: payments.");
+  assert.match(knowsLine(["username", "email"], false), /which you have not shared with it/);
 });
 
 test("only Flowsta's own sites count as Flowsta's", () => {
@@ -73,6 +75,13 @@ test("a site's line says its address and when it was used", () => {
   const base = siteRows([{ id: "1", appName: "Openboard", clientId: "b", firstConnectedAt: at(2026, 11, 19) }], [], [], [])[1];
   assert.equal(siteLine(base, now, true), "Connected on 19 December 2026");
   assert.equal(siteLine({ ...base, address: "openboard.example", last_used: at(2026, 11, 29) }, now, true), "openboard.example · last used yesterday");
+  assert.equal(siteLine({ ...base, name: "openboard.example", last_used: at(2026, 11, 29) }, now, true), "Last used yesterday");
+  // Flowsta's own date counts where this device has none, and an address that only asked was not used.
+  const web = siteRows([{ id: "1", appName: "O", clientId: "b", lastUsedAt: at(2026, 11, 29) }], [site("https://o.example", { client_id: "b", last_sign_in: null })], [], [])[1];
+  assert.equal(siteLine(web, now, true), "o.example · last used yesterday");
+  const kept = siteRows([], [site("https://kept.example", { has_authenticated: false, trusted: true, last_request: 0, last_sign_in: null })], [], [])[1];
+  assert.equal(siteLine(kept, now, true), "Signs you in without asking");
+  assert.equal(siteRows([{ id: "1", connectionType: "password" }], [], [], [])[1].kind, "password");
   const main = siteRows([], [], [], [])[0];
   assert.deepEqual([siteLine(main, now, true), siteLine(main, now, false)], ["Your Flowsta account", "Not linked yet"]);
 });

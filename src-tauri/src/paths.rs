@@ -137,6 +137,8 @@ pub fn store_path(root: &Path, name: &str) -> PathBuf { root.join(name) }
 pub fn mau_store_path(root: &Path) -> PathBuf { root.join(MAU_EVENTS) }
 pub fn quota_cache_path(root: &Path) -> PathBuf { root.join(QUOTA_CACHE) }
 pub fn quota_key_path(root: &Path) -> PathBuf { root.join(QUOTA_KEY) }
+/// Apps Flowsta is still to be told no longer get the email address.
+pub fn email_stops_owed_path(root: &Path) -> PathBuf { root.join("email-stops-owed.json") }
 pub fn activity_path(root: &Path) -> PathBuf { root.join(ACTIVITY_FILE) }
 pub fn restore_choice_path(root: &Path) -> PathBuf { root.join(RESTORE_CHOICE_MARKER) }
 pub fn removed_marker_path(root: &Path) -> PathBuf { root.join(REMOVED_MARKER) }

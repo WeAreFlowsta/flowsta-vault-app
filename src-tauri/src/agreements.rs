@@ -346,6 +346,21 @@ pub async fn people_known(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<
     Ok(known_people(&held, &me, &crate::delivery::found_names(&state.identity_root())))
 }
 
+/// The names this Vault knows people by, whether or not they share an
+/// agreement: `(username, the name they show)`, by identity.
+#[tauri::command]
+pub fn people_names(state: tauri::State<'_, Arc<AppState>>) -> std::collections::HashMap<String, (Option<String>, Option<String>)> {
+    let root = state.identity_root();
+    let mut names: std::collections::HashMap<String, (Option<String>, Option<String>)> = std::collections::HashMap::new();
+    for (did, username) in crate::delivery::found_names(&root) {
+        names.entry(did).or_default().0 = Some(username);
+    }
+    for (did, shown) in crate::delivery::shown_names(&root) {
+        names.entry(did).or_default().1 = Some(shown);
+    }
+    names
+}
+
 /// True when this identity has dealt with `who` before: an agreement it
 /// holds, that is not itself a request, has them as its maker or a party.
 pub(crate) fn dealt_with(held: &[Kept], who: &str, me: &str) -> bool {

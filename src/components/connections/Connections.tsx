@@ -17,7 +17,6 @@ import { StateMark } from "~/components/ui/StateMark";
 import { StillWorking } from "~/components/ui/StillWorking";
 import { Switch } from "~/components/ui/Switch";
 import { Tabs } from "~/components/ui/Tabs";
-import { shortDid } from "~/lib/agreements";
 import { stateWord } from "~/lib/agreement-list";
 import { appLine, disconnectWords, isFlowsta, knowsLine, sharedLine, siteLine, type AppRow, type SharedWith, type Site, type SiteRow } from "~/lib/connections";
 import { sanitizeImageUrl } from "~/lib/safe-url";
@@ -32,8 +31,13 @@ interface ConnectionsProps {
   apps: AppRow[];
   sites: SiteRow[];
   now: number;
+  /** The people are still being read. */
   loading: boolean;
-  /** Flowsta could not be asked which websites this person signed in to. */
+  /** The apps and websites are. */
+  linksLoading: boolean;
+  /** The people could not be read; what is wrong. */
+  peopleFailed: string | null;
+  /** The list of websites Flowsta keeps could not be read. */
   sitesMissing: boolean;
   link: Link;
   /** Said at the top of the part that is open. */
@@ -67,8 +71,8 @@ export const Connections = component$<ConnectionsProps>((props) => {
   const fits = (...words: (string | null)[]) => !wanted || words.some((word) => word?.toLowerCase().includes(wanted));
   const { people, apps, sites, now, busy } = props;
   const total = [people.length, apps.length, sites.length][part.value];
-  const finding = !props.loading && total > MANY;
-  const shownPeople = people.filter((p) => !finding || fits(p.name, p.did, ...p.teams.map((t) => t.title), ...p.agreements.map((a) => a.title)));
+  const finding = !(part.value === 0 ? props.loading : props.linksLoading) && total > MANY;
+  const shownPeople = people.filter((p) => !finding || fits(p.name, p.username, p.did, ...p.teams.map((t) => t.title), ...p.agreements.map((a) => a.title)));
   const shownApps = apps.filter((a) => !finding || fits(a.name));
   const shownSites = sites.filter((s) => !finding || fits(s.name, s.address));
   const none = finding && [shownPeople, shownApps, shownSites][part.value].length === 0;
@@ -100,7 +104,11 @@ export const Connections = component$<ConnectionsProps>((props) => {
           data-testid="connections-find"
         />
       )}
-      {props.loading ? (
+      {part.value === 0 && props.peopleFailed ? (
+        <Alert tone="bad" title="Your people could not be read" data-testid="connections-people-failed">
+          {props.peopleFailed} Your Vault keeps trying.
+        </Alert>
+      ) : (part.value === 0 ? props.loading : props.linksLoading) ? (
         <Card class="!p-3">
           <Loading words="Getting your connections" rows={4} />
         </Card>
@@ -125,6 +133,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
                 {shownPeople.map((p) => (
                   <Item key={p.did} name={p.name} line={sharedLine(p)} open={open.value === p.did} onFlip$={() => flip(p.did)} data-testid="connection-person">
                     <Picture q:slot="lead" id={p.did} size={44} label="" />
+                    {p.username && p.name !== `@${p.username}` && <p class="m-0 text-fg-2">@{p.username}</p>}
                     <Rows>
                       {p.agreements.map((row) => {
                         const state = row.waiting_for_me ? { mark: "wait" as const, label: "Waiting for you" } : stateWord(row, now);
@@ -197,7 +206,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
                     <Trust key={s.origin} site={s} named={app.sites.length > 1} onTrust$={props.onTrust$} />
                   ))}
                   <p class="m-0 text-fg-2">
-                    {knowsLine(app.scopes)}
+                    {knowsLine(app.scopes, app.email)}
                     {app.agent_keys.length > 1 ? " It is connected more than once, such as on another of your devices." : ""}
                   </p>
                   <Acts>
@@ -245,8 +254,10 @@ export const Connections = component$<ConnectionsProps>((props) => {
                     <Trust key={s.origin} site={s} named={site.sites.length > 1} onTrust$={props.onTrust$} />
                   ))}
                   {site.kind === "flowsta" && linked && site.sites.length === 0 && <p class="m-0 text-fg-2">Your Vault signs you in there when you ask it to.</p>}
-                  {site.scopes && <p class="m-0 text-fg-2">{knowsLine(site.scopes)}</p>}
-                  {site.kind !== "email-only" && !(site.kind === "flowsta" && (!linked || site.sites.length === 0)) && (
+                  {site.scopes && <p class="m-0 text-fg-2">{knowsLine(site.scopes, site.email)}</p>}
+                  {site.kind === "flowsta" && linked && <p class="m-0 text-fg-2">It knows your name, username and picture.</p>}
+                  {site.kind === "password" && <p class="m-0 text-fg-2">You signed in there with your password this month, so there is no connection to end.</p>}
+                  {site.kind !== "email-only" && site.kind !== "password" && !(site.kind === "flowsta" && (!linked || site.sites.length === 0)) && (
                     <Acts>
                       <Button kind="danger" busy={busy === site.key} disabled={busy !== null} data-testid="disconnect-site" onClick$={() => (asking.value = { kind: "site", site })}>
                         Disconnect
@@ -259,7 +270,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
           </Card>
           {props.sitesMissing ? (
             <Alert tone="warn" title="Some websites may be missing" data-testid="connections-sites-missing">
-              Flowsta could not be reached for the rest of the list. They are also at flowsta.com, under Connected Sites.
+              The rest of the list could not be read just now. It is also at flowsta.com, under Connected Sites.
             </Alert>
           ) : (
             sites.every((s) => s.sites.some((one) => isFlowsta(one.origin)) || s.kind === "flowsta") && <p class="m-0 text-center text-fg-2">Sites you sign in to with Flowsta show up here.</p>
@@ -280,6 +291,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
             onClick$={async () => {
               const it = asking.value;
               asking.value = null;
+              open.value = null;
               if (it?.kind === "app") await props.onDisconnectApp$(it.app);
               else if (it) await props.onDisconnectSite$(it.site);
             }}
@@ -354,6 +366,3 @@ const Trust = component$<{ site: Site; named: boolean; onTrust$: QRL<(origin: st
     />
   </div>
 ));
-
-/** How someone blocked is named: by username where the Vault knows it. */
-export const blockedName = (did: string, username: string | null | undefined): string => (username ? `@${username}` : shortDid(did));

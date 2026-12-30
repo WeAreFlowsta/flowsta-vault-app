@@ -3,9 +3,9 @@ import { useNavigate, type DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openLink } from "@tauri-apps/plugin-shell";
-import { blockedName, Connections, type Link } from "~/components/connections/Connections";
-import { NEW_AGREEMENT, OPEN_AGREEMENT, type AgreementRow, type KnownPerson } from "~/lib/agreements";
-import { appRows, peopleShared, siteRows, type AppRow, type EmailGrant, type Site, type SiteRow, type WebSite } from "~/lib/connections";
+import { Connections, type Link } from "~/components/connections/Connections";
+import { failureToShow, NEW_AGREEMENT, OPEN_AGREEMENT, type AgreementRow, type KnownPerson } from "~/lib/agreements";
+import { appRows, isFlowsta, nameFor, peopleShared, siteRows, SaidError, type AppRow, type EmailGrant, type Names, type Site, type SiteRow, type WebSite } from "~/lib/connections";
 import { dedupeLinkedApps, type RawLinkedApp } from "~/lib/linked-apps";
 import { OPEN_TEAM, type Team } from "~/lib/teams";
 
@@ -20,6 +20,13 @@ declare const __WEB_URL__: string;
 export default component$(() => {
   const nav = useNavigate();
   const loading = useSignal(true);
+  const linksLoading = useSignal(true);
+  // How many reads of the people in a row have failed. While it is not zero
+  // they are read again every few seconds: the Vault restarts its own
+  // Holochain now and then and is back within half a minute.
+  const failures = useSignal(0);
+  const peopleFailed = useSignal<string | null>(null);
+  const names = useSignal<Names>({});
   const now = useSignal(0);
   const rows = useSignal<AgreementRow[]>([]);
   const teams = useSignal<Team[]>([]);
@@ -32,25 +39,33 @@ export default component$(() => {
   const sites = useSignal<Site[]>([]);
   // Sign-ins to websites, as Flowsta has them on file.
   const web = useSignal<WebSite[]>([]);
+  const webRead = useSignal(false);
   const webMissing = useSignal(false);
-  const token = useSignal<string | null>(null);
   const grants = useSignal<EmailGrant[]>([]);
   const link = useSignal<Link>("none");
   const busy = useSignal<string | null>(null);
   const said = useSignal<{ tone: "ok" | "bad" | "warn"; title: string } | null>(null);
 
   const loadPeople = $(async () => {
-    const [list, inTeams, names, not] = await Promise.all([
-      invoke<AgreementRow[]>("agreements_list").catch(() => null),
-      invoke<Team[]>("teams_list").catch(() => null),
-      invoke<KnownPerson[]>("people_known").catch(() => null),
-      invoke<{ did: string }[]>("blocked_identities").catch(() => null),
-    ]);
-    // What cannot be read just now stays as it was.
-    if (list) rows.value = list;
-    if (inTeams) teams.value = inTeams;
-    if (names) known.value = names;
-    if (not) blocked.value = not.map((one) => one.did);
+    try {
+      // All four or none: without the list of who is blocked, someone
+      // blocked would be shown among the rest.
+      const [list, inTeams, dealt, not] = await Promise.all([
+        invoke<AgreementRow[]>("agreements_list"),
+        invoke<Team[]>("teams_list"),
+        invoke<KnownPerson[]>("people_known"),
+        invoke<{ did: string }[]>("blocked_identities"),
+      ]);
+      names.value = await invoke<Names>("people_names").catch(() => names.value);
+      [rows.value, teams.value, known.value, blocked.value] = [list, inTeams, dealt, not.map((one) => one.did)];
+      failures.value = 0;
+      peopleFailed.value = null;
+      loading.value = false;
+    } catch (e) {
+      failures.value += 1;
+      // What was read before stays on the page; a first read is told once it has failed for a while.
+      if (loading.value || peopleFailed.value) peopleFailed.value = failureToShow(failures.value, String(e));
+    }
     now.value = Date.now();
   });
   const loadApps = $(async () => {
@@ -71,14 +86,17 @@ export default component$(() => {
   });
   const loadWeb = $(async () => {
     try {
-      token.value = (await invoke<{ token: string }>("vault_grant_login", { apiUrl: __API_URL__ })).token;
-      const answer = await fetch(`${__API_URL__}/auth/sites`, { headers: { authorization: `Bearer ${token.value}` } });
+      const { token } = await invoke<{ token: string }>("vault_grant_login", { apiUrl: __API_URL__ });
+      const answer = await fetch(`${__API_URL__}/auth/sites`, { headers: { authorization: `Bearer ${token}` } });
       if (!answer.ok) throw new Error(`${answer.status}`);
       web.value = (await answer.json()).sites || [];
       webMissing.value = false;
+      webRead.value = true;
+      return true;
     } catch {
       // Offline, or an account this Vault cannot sign in to by itself.
       webMissing.value = true;
+      return false;
     }
   });
 
@@ -97,15 +115,27 @@ export default component$(() => {
     };
     now.value = Date.now();
     const identity = await invoke<{ web_agent_pub_key: string | null; hosting_model: string | null }>("get_identity").catch(() => null);
-    if (identity) link.value = identity.hosting_model === "device-hosted" ? "none" : identity.web_agent_pub_key ? "linked" : "not-linked";
-    await Promise.all([loadPeople(), loadApps(), loadSites(), loadGrants()]);
-    loading.value = false;
+    if (!identity) console.error("The identity could not be read for its flowsta.com account");
+    else link.value = identity.hosting_model === "device-hosted" ? "none" : identity.web_agent_pub_key ? "linked" : "not-linked";
+    void loadPeople();
+    await Promise.all([loadApps(), loadSites(), loadGrants()]);
+    linksLoading.value = false;
     void loadWeb();
     await on("agreements-changed", loadPeople);
+    // Another device connected or disconnected something.
+    await on("connections-changed", async () => {
+      await Promise.all([loadApps(), loadSites(), loadGrants()]);
+    });
     await on("linked-app-added", loadApps);
     await on("linked-app-revoked", loadApps);
     await on("activity-recorded", loadGrants);
-    const again = setInterval(loadSites, 5000);
+    let round = 0;
+    const again = setInterval(() => {
+      void loadSites();
+      if (failures.value > 0) void loadPeople();
+      // The list Flowsta keeps is asked for again each minute while it is missing.
+      if (++round % 12 === 0 && webMissing.value) void loadWeb();
+    }, 5000);
     if (gone) clearInterval(again);
     else stop.push(() => clearInterval(again));
   });
@@ -120,7 +150,7 @@ export default component$(() => {
       said.value = { tone: "ok", title: done };
     } catch (e) {
       console.error(failed, e);
-      said.value = { tone: "bad", title: failed };
+      said.value = { tone: "bad", title: e instanceof SaidError ? e.message : failed };
     } finally {
       busy.value = null;
     }
@@ -136,17 +166,19 @@ export default component$(() => {
     await loadSites();
   });
 
-  const people = peopleShared(rows.value, teams.value, known.value, blocked.value);
+  const people = peopleShared(rows.value, teams.value, known.value, blocked.value, names.value);
   const apps = appRows(dedupeLinkedApps(linkedApps.value), scopes.value, sites.value, grants.value);
 
   return (
     <Connections
       people={people}
-      blocked={blocked.value.map((did) => ({ did, name: blockedName(did, known.value.find((k) => k.did === did)?.username) }))}
+      blocked={blocked.value.map((did) => ({ did, name: nameFor(did, known.value.find((k) => k.did === did)?.username ?? names.value[did]?.[0], names.value[did]?.[1]) }))}
       apps={apps}
       sites={siteRows(web.value, sites.value, apps, grants.value)}
       now={now.value}
       loading={loading.value}
+      linksLoading={linksLoading.value}
+      peopleFailed={peopleFailed.value}
       sitesMissing={webMissing.value}
       link={link.value}
       said={said.value}
@@ -183,7 +215,8 @@ export default component$(() => {
           if (answer.success) void loadWeb();
         } catch (e) {
           link.value = "not-linked";
-          said.value = { tone: "bad", title: typeof e === "string" ? e : "It could not be linked. Try again in a moment." };
+          console.error("The flowsta.com account could not be linked:", e);
+          said.value = { tone: "bad", title: "Your flowsta.com account could not be linked. Check that it has the same recovery phrase as this Vault, and try again." };
         }
       }}
       onTrust$={async (origin, trusted) => {
@@ -201,18 +234,32 @@ export default component$(() => {
       onDisconnectApp$={(app: AppRow) =>
         act(app.key, `${app.name} is disconnected.`, `${app.name} could not be disconnected. Try again in a moment.`, $(async () => {
           // Every device or reinstall it was connected from goes with it.
-          for (const appAgentPubKey of app.agent_keys) await invoke("revoke_linked_third_party_app", { appAgentPubKey });
-          await stopEmail(app.client_id);
-          await forget(app.sites);
-          await loadApps();
+          try {
+            for (const appAgentPubKey of app.agent_keys) await invoke("revoke_linked_third_party_app", { appAgentPubKey });
+            await stopEmail(app.client_id);
+            await forget(app.sites);
+          } finally {
+            // Whatever was done is what the list shows.
+            await loadApps();
+          }
         }))
       }
       onDisconnectSite$={(site: SiteRow) =>
         act(site.key, `${site.name} is disconnected.`, `${site.name} could not be disconnected. Try again in a moment.`, $(async () => {
-          if (site.web_id) {
-            const answer = await fetch(`${__API_URL__}/auth/sites/${site.web_id}`, { method: "DELETE", headers: { authorization: `Bearer ${token.value}` } });
-            if (!answer.ok) throw new Error(`${answer.status}`);
-            web.value = web.value.filter((one) => one.id !== site.web_id);
+          let id = site.web_id;
+          const theirs = !site.sites.some((one) => isFlowsta(one.origin));
+          if (!id && theirs && !webRead.value) {
+            // Flowsta may have a sign-in there on file. Without its list,
+            // forgetting the address here would leave that one going.
+            if (!(await loadWeb())) throw new SaidError(`Flowsta could not be reached, so ${site.name} is still connected. Try again when you are online.`);
+            id = web.value.find((one) => !!one.clientId && one.clientId === site.client_id)?.id ?? null;
+          }
+          if (id) {
+            const { token } = await invoke<{ token: string }>("vault_grant_login", { apiUrl: __API_URL__ });
+            const answer = await fetch(`${__API_URL__}/auth/sites/${id}`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } });
+            // Not found: it was ended elsewhere, and only this list still had it.
+            if (!answer.ok && answer.status !== 404) throw new Error(`${answer.status}`);
+            web.value = web.value.filter((one) => one.id !== id);
           }
           await stopEmail(site.client_id);
           await forget(site.sites);

@@ -1,6 +1,6 @@
 /**
  * Connections with example people, apps and websites. Development build only.
- * ?state=empty|loading|offline, ?many=1 for more rows than fit without a
+ * ?state=empty|loading|offline|failed, ?many=1 for more rows than fit without a
  * field to find one, ?theme=light for the light look.
  */
 import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
@@ -21,8 +21,8 @@ const ROWS = [row("logo", "Logo design", "waiting", "ada-moreau", { waiting_for_
 const team = (title: string, names: string[]) =>
   ({ team: did(title.toLowerCase().replace(/ /g, "-")), title, me: did("samrivera"), in_team: true, ended: false, people: ["samrivera", ...names].map((name) => ({ did: did(name), ai: false, keeper: false, added_by: null, roles: ["member"] })) }) as unknown as Team;
 const TEAMS = [team("Tool Co", ["kim-osei", "noor-haddad"]), team("Garden Club", ["kim-osei", "leo-brandt"]), team("Riverside Housing", ["kim-osei"])];
-const site = (host: string, over: Partial<Site> = {}): Site => ({ origin: `https://${host}`, first_seen: 1, last_request: (NOW - DAY) / 1000, request_count: 3, last_action: "authenticate", has_authenticated: true, trusted: false, ...over });
-const SITES = [site("flowsta.com"), site("dev.flowsta.com", { trusted: true }), site("openboard.example", { client_id: "board", last_request: (NOW - 11 * DAY) / 1000 })];
+const site = (host: string, over: Partial<Site> = {}): Site => ({ origin: `https://${host}`, first_seen: 1, last_request: (NOW - DAY) / 1000, last_sign_in: (NOW - DAY) / 1000, request_count: 3, last_action: "authenticate", has_authenticated: true, trusted: false, ...over });
+const SITES = [site("flowsta.com"), site("dev.flowsta.com", { trusted: true }), site("openboard.example", { client_id: "board", last_sign_in: (NOW - 11 * DAY) / 1000 })];
 const GRANTS = [{ client_id: "notes", app_name: "Field Notes", granted_at: 1 }, { client_id: "board", app_name: "Openboard", granted_at: 1 }, { client_id: "recipes", app_name: "Recipe Box", granted_at: 1 }];
 const APPS = [
   { app_name: "ProofPoll", client_id: "polls", linked_at: (NOW - 39 * DAY) / 1000, agent_keys: ["a", "b"] },
@@ -50,12 +50,14 @@ export default component$(() => {
     <div class="v-page min-h-screen">
       <div class="mx-auto max-w-[1120px] p-[clamp(16px,3vw,44px)]">
         <Connections
-          people={nobody ? [] : peopleShared(ROWS, teams, names, [])}
+          people={nobody ? [] : peopleShared(ROWS, teams, names, [], { [did("kim-osei")]: ["kim-osei", "Kim Osei"] })}
           blocked={nobody ? [] : [{ did: did("jo-lindqvist"), name: "@jo-lindqvist" }]}
           apps={apps}
-          sites={nobody ? siteRows([], [], [], []) : siteRows([{ id: "1", clientId: "board", appName: "Openboard", permissions: ["username", "display_name"] }], SITES, apps, GRANTS)}
+          sites={nobody ? siteRows([], [], [], []) : siteRows([{ id: "1", clientId: "board", appName: "Openboard", permissions: ["username", "display_name", "email"] }, { id: "2", clientId: "shop", appName: "Corner Shop", permissions: ["profile"], connectionType: "password", lastUsedAt: NOW - 2 * DAY }], SITES, apps, GRANTS)}
           now={NOW}
           loading={state.value === "loading"}
+          linksLoading={state.value === "loading"}
+          peopleFailed={state.value === "failed" ? "Your Vault could not read its records." : null}
           sitesMissing={state.value === "offline"}
           link={state.value === "offline" ? "not-linked" : "none"}
           said={null}

@@ -663,6 +663,7 @@ pub fn run() {
             delivery::agreement_link,
             delivery::find_person,
             agreements::people_known,
+            agreements::people_names,
             team_home::teams_list,
             team_home::team_new,
             team_home::team_templates,

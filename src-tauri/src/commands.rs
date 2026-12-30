@@ -53,8 +53,11 @@ pub struct ConnectedSite {
     pub last_request: i64,
     pub request_count: u64,
     pub last_action: String,
-    /// Whether this origin has ever used the /authenticate endpoint.
+    /// Whether this origin was given a sign-in since the Vault started.
     pub has_authenticated: bool,
+    /// When it last was, in unix seconds.
+    #[serde(default)]
+    pub last_sign_in: Option<i64>,
     /// Whether this origin is auto-approved for /authenticate (populated at query time).
     pub trusted: bool,
     /// The app this origin belongs to, once a link or link-status call
@@ -4941,24 +4944,30 @@ pub async fn get_linked_agents(
 
 // ── Connected Sites + Auth Commands ─────────────────────────────────
 
-/// Get all sites that have connected to the IPC server.
-/// Populates the `trusted` field from the approved_apps list.
+/// The addresses seen since the Vault started, and with them every address
+/// allowed to sign in without asking: those are kept, so each can be turned
+/// off again whether or not it has been in touch since.
+pub(crate) fn sites_with_approved(seen: &HashMap<String, ConnectedSite>, approved: &[String]) -> Vec<ConnectedSite> {
+    let mut list: Vec<ConnectedSite> = seen
+        .values()
+        .map(|s| ConnectedSite { trusted: approved.contains(&s.origin), ..s.clone() })
+        .collect();
+    for origin in approved.iter().filter(|origin| !seen.contains_key(*origin)) {
+        list.push(ConnectedSite { origin: origin.clone(), first_seen: 0, last_request: 0, request_count: 0, last_action: String::new(), has_authenticated: false, last_sign_in: None, trusted: true, client_id: None });
+    }
+    list.sort_by(|a, b| b.last_request.cmp(&a.last_request).then_with(|| a.origin.cmp(&b.origin)));
+    list
+}
+
+/// Get all sites that have connected to the IPC server, and those kept as
+/// allowed to sign in without asking.
 #[tauri::command]
 pub fn get_connected_sites(
     state: State<'_, Arc<AppState>>,
 ) -> Vec<ConnectedSite> {
     let sites = state.connected_sites.lock().unwrap();
     let approved = state.approved_apps.lock().unwrap();
-    let mut list: Vec<ConnectedSite> = sites
-        .values()
-        .map(|s| {
-            let mut site = s.clone();
-            site.trusted = approved.contains(&s.origin);
-            site
-        })
-        .collect();
-    list.sort_by(|a, b| b.last_request.cmp(&a.last_request));
-    list
+    sites_with_approved(&sites, &approved)
 }
 
 /// Remove a connected site from the tracking list.
@@ -5313,7 +5322,8 @@ pub fn revoke_linked_third_party_app(
         let before = apps.len();
         apps.retain(|a| a.app_agent_pub_key != app_agent_pub_key);
         if apps.len() == before {
-            return Err("No linked app found with that agent key".into());
+            // Already gone, such as when it was disconnected on another device.
+            return Ok(());
         }
     }
     state.save_linked_apps();
@@ -5335,14 +5345,55 @@ pub(crate) fn revoke_email_grant(state: &Arc<AppState>, client_id: &str) {
         return;
     };
     state.save_email_grants();
+    // Owed until Flowsta has it too: its own copy is what a website reads.
+    owe_email_stop(&state.identity_root(), client_id, true);
     state.activity.record("email_unshared", format!("Stopped sharing your email with {}", grant.app_name), None, None, Some(grant.app_name.clone()));
     let st = state.clone();
     let cid = client_id.to_string();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = file_email_grant_on_server(&st, &cid, true).await {
-            log::warn!("email grant revoke not mirrored to the server ({}): {}", cid, e);
-        }
+        stop_email_on_server(&st, &cid).await;
     });
+}
+
+/// The apps Flowsta is still to be told no longer get the email address.
+fn email_stops_owed(root: &std::path::Path) -> Vec<String> {
+    crate::vault::load_json_or_quarantine(&crate::paths::email_stops_owed_path(root))
+}
+
+fn owe_email_stop(root: &std::path::Path, client_id: &str, owed: bool) {
+    // One change to the file at a time: several can be stopped at once.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut list = email_stops_owed(root);
+    let had = list.iter().any(|c| c == client_id);
+    if had == owed {
+        return;
+    }
+    list.retain(|c| c != client_id);
+    if owed {
+        list.push(client_id.to_string());
+    }
+    if let Ok(json) = serde_json::to_string(&list) {
+        if let Err(e) = crate::vault::write_atomic(&crate::paths::email_stops_owed_path(root), json.as_bytes()) {
+            log::warn!("which apps to stop sharing the email with was not kept: {}", e);
+        }
+    }
+}
+
+async fn stop_email_on_server(state: &Arc<AppState>, client_id: &str) {
+    let root = state.identity_root();
+    // Shared again in the meantime: there is nothing to stop.
+    if state.email_grants.lock().unwrap().contains_key(client_id) {
+        owe_email_stop(&root, client_id, false);
+        return;
+    }
+    match file_email_grant_on_server(state, client_id, true).await {
+        Ok(()) if state.identity_root() == root => owe_email_stop(&root, client_id, false),
+        Ok(()) => {}
+        // An account whose email Flowsta holds itself has no copy filed here to take back.
+        Err(e) if e == "not device-hosted" => owe_email_stop(&root, client_id, false),
+        Err(e) => log::warn!("Flowsta was not told yet to stop sharing the email with {}: {}", client_id, e),
+    }
 }
 
 /// Record that the user allowed `client_id` to receive their email, then
@@ -5358,6 +5409,7 @@ pub(crate) async fn record_email_grant(state: &Arc<AppState>, client_id: &str, a
         );
     }
     state.save_email_grants();
+    owe_email_stop(&state.identity_root(), client_id, false);
     state.activity.record("email_shared", format!("Shared your email with {}", app_name), Some("Only this app; revoke it any time in Connections".into()), None, Some(app_name.to_string()));
     match file_email_grant_on_server(state, client_id, false).await {
         Ok(()) => {
@@ -5370,8 +5422,12 @@ pub(crate) async fn record_email_grant(state: &Arc<AppState>, client_id: &str, a
     }
 }
 
-/// Retry server filing for grants recorded while offline.
+/// Tell Flowsta what it could not be told at the time: grants made and
+/// sharing stopped while it was out of reach.
 pub(crate) async fn sync_unsynced_email_grants(state: &Arc<AppState>) {
+    for client_id in email_stops_owed(&state.identity_root()) {
+        stop_email_on_server(state, &client_id).await;
+    }
     let pending: Vec<String> = state
         .email_grants
         .lock()
@@ -10255,3 +10311,28 @@ mod page_problem_tests {
     }
 }
 
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn an_address_allowed_to_sign_in_without_asking_is_listed_before_it_has_been_seen() {
+        let site = |origin: &str| ConnectedSite { origin: origin.into(), first_seen: 1, last_request: 9, request_count: 1, last_action: "status".into(), has_authenticated: false, last_sign_in: None, trusted: false, client_id: None };
+        let seen = HashMap::from([("https://a".to_string(), site("https://a")), ("https://b".to_string(), site("https://b"))]);
+        let list = sites_with_approved(&seen, &["https://b".into(), "https://kept".into()]);
+        assert_eq!(list.iter().map(|s| (s.origin.as_str(), s.trusted)).collect::<Vec<_>>(), vec![("https://a", false), ("https://b", true), ("https://kept", true)]);
+        assert_eq!(list[2].last_request, 0, "nothing is claimed about when it was last used");
+    }
+
+    #[test]
+    fn an_email_stop_is_owed_until_it_is_told_and_each_app_once() {
+        let dir = tempfile::tempdir().unwrap();
+        owe_email_stop(dir.path(), "a", true);
+        owe_email_stop(dir.path(), "b", true);
+        owe_email_stop(dir.path(), "a", true);
+        assert_eq!(email_stops_owed(dir.path()), vec!["a".to_string(), "b".to_string()]);
+        owe_email_stop(dir.path(), "a", false);
+        owe_email_stop(dir.path(), "never", false);
+        assert_eq!(email_stops_owed(dir.path()), vec!["b".to_string()]);
+    }
+}

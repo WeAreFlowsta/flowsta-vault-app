@@ -11,23 +11,29 @@ import { localDay, type Team } from "./teams";
 export interface SharedWith {
   did: string;
   username: string | null;
-  /** How the page names them: their username, a name they signed with, or their identity in short. */
+  /** How the page names them: the name they show or signed with, their username, or their identity in short. */
   name: string;
   agreements: AgreementRow[];
   teams: { team: string; title: string }[];
 }
+
+/** The names this Vault knows people by (`people_names`): username, and the name they show. */
+export type Names = Record<string, [string | null, string | null]>;
+
+/** The one name someone is listed under, from what is known of them. */
+export const nameFor = (did: string, username: string | null | undefined, shown: string | null | undefined): string => shown || (username ? `@${username}` : shortDid(did));
 
 /**
  * Everyone this person shares an agreement (not a draft, not a request) or
  * a team they are both in with, by name. Someone blocked is left out: they
  * have a list of their own.
  */
-export function peopleShared(rows: AgreementRow[], teams: Team[], known: KnownPerson[], blocked: string[]): SharedWith[] {
+export function peopleShared(rows: AgreementRow[], teams: Team[], known: KnownPerson[], blocked: string[], names: Names = {}): SharedWith[] {
   const all = new Map<string, SharedWith>();
   const signed = new Map<string, string>();
   const of = (did: string): SharedWith => {
     let one = all.get(did);
-    if (!one) all.set(did, (one = { did, username: known.find((k) => k.did === did)?.username ?? null, name: "", agreements: [], teams: [] }));
+    if (!one) all.set(did, (one = { did, username: known.find((k) => k.did === did)?.username ?? names[did]?.[0] ?? null, name: "", agreements: [], teams: [] }));
     return one;
   };
   for (const row of rows) {
@@ -36,8 +42,10 @@ export function peopleShared(rows: AgreementRow[], teams: Team[], known: KnownPe
       if (p.kind !== "person" || p.is_me || !p.who) continue;
       const one = of(p.who);
       if (!one.agreements.includes(row)) one.agreements.push(row);
-      const name = p.signed_as || p.name;
-      if (name && !signed.has(p.who)) signed.set(p.who, name);
+      if (p.signed_as && !signed.has(p.who)) signed.set(p.who, p.signed_as);
+      // A party's name is their username where they have signed with it.
+      if (p.name && !p.name.startsWith("@") && !signed.has(p.who)) signed.set(p.who, p.name);
+      if (p.name?.startsWith("@")) one.username ??= p.name.slice(1);
     }
   }
   for (const team of teams) {
@@ -48,9 +56,9 @@ export function peopleShared(rows: AgreementRow[], teams: Team[], known: KnownPe
     }
   }
   const named = [...all.values()].filter((one) => !blocked.includes(one.did));
-  for (const one of named) one.name = one.username ? `@${one.username}` : (signed.get(one.did) ?? shortDid(one.did));
+  for (const one of named) one.name = nameFor(one.did, one.username, names[one.did]?.[1] || signed.get(one.did));
   // Those with a name first, in its order; the rest by their identity.
-  const rank = (one: SharedWith) => (one.username || signed.has(one.did) ? 0 : 1);
+  const rank = (one: SharedWith) => (one.name === shortDid(one.did) ? 1 : 0);
   return named.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || a.did.localeCompare(b.did));
 }
 
@@ -65,21 +73,31 @@ export function sharedLine(one: Pick<SharedWith, "agreements" | "teams">): strin
 const list = (words: string[]): string =>
   words.length < 2 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 
+/** Every permission `knowsLine` has words for; the email address has its own line. */
+const NAMED = ["openid", "email", "profile", "display_name", "username", "profile_picture", "did", "public_key", "holochain", "sign", "verify"];
+
 /**
  * What an app or a site has, from the permissions it was given. The email
- * address has a line of its own, with a way to stop, so it is not in here.
+ * address has a line of its own while it is shared, with a way to stop;
+ * `email` false says that it can be asked for and is not shared.
  */
-export function knowsLine(scopes: string[]): string {
+export function knowsLine(scopes: string[], email = true): string {
   const has = (scope: string) => scopes.includes(scope);
+  // "profile" is the name of the three together.
   const knows = [
-    has("display_name") && "name",
-    has("username") && "username",
-    has("profile_picture") && "picture",
+    (has("display_name") || has("profile")) && "name",
+    (has("username") || has("profile")) && "username",
+    (has("profile_picture") || has("profile")) && "picture",
     (has("did") || has("public_key") || has("holochain")) && "permanent ID",
   ].filter((word): word is string => !!word);
   const said = [knows.length ? `It knows your ${list(knows)}.` : "It knows your permanent ID."];
   if (has("holochain")) said.push("It can sign in and back up as you.");
   if (has("sign")) said.push("It can ask you to sign something.");
+  if (has("verify")) said.push("It can check signatures.");
+  if (has("email") && !email) said.push("It can ask for your email address, which you have not shared with it.");
+  // Never left out: one this Vault has no words for is named as it is.
+  const other = scopes.filter((scope) => !NAMED.includes(scope));
+  if (other.length) said.push(`It also has: ${other.join(", ")}.`);
   return said.join(" ");
 }
 
@@ -90,6 +108,8 @@ export interface Site {
   request_count: number;
   last_action: string;
   has_authenticated: boolean;
+  /** When it was last signed in to, in unix seconds; not known from before the Vault started. */
+  last_sign_in?: number | null;
   trusted: boolean;
   /** The app this address belongs to, once it named one. */
   client_id?: string | null;
@@ -103,6 +123,9 @@ export interface WebSite {
   logoUrl?: string | null;
   permissions?: string[];
   firstConnectedAt?: string | number | null;
+  lastUsedAt?: string | number | null;
+  /** "oauth", or "password" for one signed in to with a password this month: there is no sign-in to end. */
+  connectionType?: string | null;
 }
 
 export interface EmailGrant {
@@ -131,7 +154,7 @@ export interface SiteRow {
   name: string;
   /** Its address, when that is not its name. */
   address: string | null;
-  kind: "flowsta" | "signed-in" | "address" | "email-only";
+  kind: "flowsta" | "signed-in" | "password" | "address" | "email-only";
   logo: string | null;
   /** The sign-in Flowsta has on file, which Disconnect ends. */
   web_id: string | null;
@@ -187,7 +210,8 @@ const time = (at: string | number | null | undefined): number | null => {
 export function siteRows(web: WebSite[], sites: Site[], apps: AppRow[], grants: EmailGrant[]): SiteRow[] {
   const theirs = new Set(apps.map((a) => a.client_id).filter(Boolean));
   const used = sites.filter((s) => (s.has_authenticated || s.trusted) && !isLocal(s.origin) && !(s.client_id && theirs.has(s.client_id)));
-  const last = (of: Site[]) => (of.length ? Math.max(...of.map((s) => s.last_request)) * 1000 : null);
+  // When it was signed in to; being asked something is not using it.
+  const last = (of: Site[]) => Math.max(0, ...of.map((s) => s.last_sign_in ?? 0)) * 1000 || null;
   const own = used.filter((s) => isFlowsta(s.origin));
   const main = own.filter((s) => hostOf(s.origin) === "flowsta.com");
   const rows: SiteRow[] = [
@@ -203,14 +227,14 @@ export function siteRows(web: WebSite[], sites: Site[], apps: AppRow[], grants: 
       key: `web:${one.id}`,
       name: one.appName || (mine[0] ? hostOf(mine[0].origin) : null) || one.clientId || "A website",
       address: mine[0] ? hostOf(mine[0].origin) : null,
-      kind: "signed-in",
+      kind: one.connectionType === "password" ? "password" : "signed-in",
       logo: one.logoUrl ?? null,
       web_id: one.id,
       client_id: one.clientId ?? null,
       scopes: Array.isArray(one.permissions) ? one.permissions : [],
       email: !!one.clientId && grants.some((g) => g.client_id === one.clientId),
       connected_at: time(one.firstConnectedAt),
-      last_used: last(mine),
+      last_used: Math.max(last(mine) ?? 0, time(one.lastUsedAt) ?? 0) || null,
       sites: mine,
     });
   }
@@ -243,8 +267,9 @@ export function siteLine(site: SiteRow, now: number, linked: boolean): string {
     site.address !== site.name ? site.address : null,
     site.last_used ? `last used ${whenWords(site.last_used, now)}` : site.connected_at ? `connected ${whenWords(site.connected_at, now)}` : null,
   ].filter(Boolean);
-  const line = parts.join(" · ");
-  return line.charAt(0) === "l" && !site.address ? `L${line.slice(1)}` : line.charAt(0) === "c" && !site.address ? `C${line.slice(1)}` : line;
+  // An address stays as it is written; a sentence starts with a capital.
+  const line = parts.join(" · ") || (site.sites.some((s) => s.trusted) ? "Signs you in without asking" : "");
+  return parts[0] === site.address ? line : line.charAt(0).toUpperCase() + line.slice(1);
 }
 
 /** What is asked before an app or a site is disconnected. */
@@ -252,3 +277,6 @@ export function disconnectWords(kind: "app" | "site", email: boolean): string {
   const again = kind === "app" ? "You can connect it again whenever you like." : "You can sign in there again whenever you like.";
   return `${again} What it already has stays with it.${email ? " It stops getting your email address." : ""}`;
 }
+
+/** Something that went wrong, already in the words to show. */
+export class SaidError extends Error {}
