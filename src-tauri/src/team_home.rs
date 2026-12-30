@@ -5741,7 +5741,8 @@ async fn rule_change_of(state: &Arc<AppState>, team: &str, version: &str, edits:
 /// version gives them.
 fn would_hold(state: &teams::State, new: &teams::Rules) -> Result<(), String> {
     let called = |role: &String| new.was.iter().find(|(_, before)| before == role).map(|(now, _)| now.clone()).unwrap_or_else(|| role.clone());
-    let mut next = teams::State { rules: new.clone(), ..state.clone() };
+    let mut next = state.clone();
+    next.rules = new.clone();
     for member in &mut next.members {
         member.roles = member.roles.iter().map(called).collect();
         member.answers_to_role = member.answers_to_role.as_ref().map(called);
@@ -5750,7 +5751,7 @@ fn would_hold(state: &teams::State, new: &teams::Rules) -> Result<(), String> {
     let may = |power: teams::May| here.iter().filter(|member| new.may_of(&member.roles).contains(&power)).count();
     let enough = |kind: &str, power: teams::May| match new.path(kind) {
         Some(path) => path.steps.iter().all(|step| match &step.of {
-            teams::StepOf::Role(role) => here.iter().filter(|member| member.roles.contains(role)).count() >= if let teams::Needed::Count(count) = step.needed { count as usize } else { 1 },
+            teams::StepOf::Role(role) => here.iter().filter(|member| member.roles.contains(role)).count() >= if let flowsta_agreements::Needed::Count(count) = step.needed { count as usize } else { 1 },
             teams::StepOf::Confirmed(_) => true,
         }),
         None => may(power) > 0,

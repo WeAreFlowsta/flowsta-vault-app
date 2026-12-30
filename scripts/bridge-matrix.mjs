@@ -9797,10 +9797,12 @@ async function runAgreementLeg() {
       short(homeB.got?.handed_to),
     );
 
-    // A removes B. In a group of two, one member's signature is enough, so
-    // the change goes into the history at once. A's Vault then moves the
-    // home to a new seed and key that B is never given: B reads the
-    // removal in the old home and nothing A writes afterwards.
+    // Of two people who can both remove someone, neither removes the other
+    // alone: A is told so. B leaves instead, which is B's own to do, so the
+    // change goes into the history at once. A's Vault then moves the home
+    // to a new seed and key that B is never given: B reads nothing A writes
+    // afterwards. (A removal by one person is in the joining run, in a club
+    // whose rules let the committee remove a member.)
     if (homeA.ok && homeB.ok) {
       const removal = await ag(a, {
         do: "team-change",
@@ -9808,17 +9810,32 @@ async function runAgreementLeg() {
         change: { act: "remove", member: B.did },
         note: "The run removes B",
       });
+      const kept = await teamOn(a);
       record(
-        "A removes B: the change is signed and placed in the team's history",
-        removal.ok &&
-          removal.data?.placed === true &&
-          /^[0-9a-f]{64}$/.test(removal.data?.proposal || ""),
-        `${removal.why} ${short(removal.data)}`,
+        "A cannot remove B alone, one of two equals: A is told why, and nothing is left waiting",
+        !removal.ok &&
+          /Neither removes the other alone/.test(removal.why || "") &&
+          kept?.members?.length === 2 &&
+          (kept?.changes || []).length === 0,
+        `${removal.why} ${short(removal.data)} ${short(kept?.changes)}`,
+      );
+      const leaving = await ag(b, {
+        do: "team-change",
+        team,
+        change: { act: "leave" },
+        note: "The run has B leave",
+      });
+      record(
+        "B leaves: the change is signed and placed in the team's history",
+        leaving.ok &&
+          leaving.data?.placed === true &&
+          /^[0-9a-f]{64}$/.test(leaving.data?.proposal || ""),
+        `${leaving.why} ${short(leaving.data)}`,
       );
       const movedA = await until(async () => {
         const t = await teamOn(a);
         return t?.generation === 2 && t.home && t.heads >= 1 ? t : null;
-      }, 240);
+      }, 600);
       record(
         "A's Vault moves the home to a new seed and key, with the whole history in it, and says where the history stands",
         movedA.ok &&
@@ -9840,36 +9857,36 @@ async function runAgreementLeg() {
         return t?.number === 1 && t.in_team === false ? t : null;
       }, 600);
       record(
-        "B reads its removal in the old home and is no longer in the team",
+        "B, in the old home, is no longer in the team",
         outB.ok &&
           outB.got?.generation === 1 &&
           outB.got?.members?.length === 1,
         `${outB.secs} s ${short(outB.got || (await teamOn(b)))}`,
       );
       record(
-        "B's Vault holds what its page says of a past team: removed by A, when, and what the agreement lets B keep",
+        "B's Vault holds what its page says of a past team: that B left, when, and what the agreement lets B keep",
         outB.got?.me === B.did &&
-          outB.got?.history?.[0]?.act === "remove" &&
+          outB.got?.history?.[0]?.act === "leave" &&
           outB.got.history[0].about === B.did &&
-          outB.got.history[0].by === A.did &&
+          outB.got.history[0].by === B.did &&
           outB.got.history[0].at > 0 &&
           outB.got?.keeping?.added === "team_keeps_and_copy",
         short(outB.got?.history),
       );
       const historyA = (await teamOn(a))?.history || [];
       record(
-        "A's Vault lists the removal in the team's history, with who signed it and its note",
-        historyA[0]?.act === "remove" &&
+        "A's Vault lists it in the team's history, with who signed it and its note",
+        historyA[0]?.act === "leave" &&
           historyA[0]?.about === B.did &&
-          historyA[0]?.signed_by?.includes(A.did) &&
-          historyA[0]?.note === "The run removes B",
+          historyA[0]?.signed_by?.includes(B.did) &&
+          historyA[0]?.note === "The run has B leave",
         short(historyA),
       );
       // A's note on where the history stands was written after the move.
       await until(async () => null, 60);
       const laterB = await teamOn(b);
       record(
-        "B is never given the new home and reads nothing A wrote after the removal",
+        "B is never given the new home and reads nothing A wrote after B left",
         laterB?.generation === 1 &&
           laterB?.app_id === homeA.got?.app_id &&
           laterB?.heads === 0,
@@ -11243,6 +11260,35 @@ async function runJoinLeg() {
       (await ag(a, { do: "team-rules", team })).data?.answers?.["needed.remove_member"] === "all",
     `${plainA.secs} s ${plainB.secs} s ${short([plainA.got, plainB.got])} ${short([(await teamOn(a))?.ends, (await teamOn(b))?.ends])}`,
   );
+  // One person removes another: the club's committee, which is A, removes B,
+  // a member with no say in it. The club's home moves to a new key B is
+  // never given.
+  const clubGen = (await clubOn(a))?.generation;
+  const removal = await ag(a, { do: "team-change", team: clubTeam, change: { act: "remove", member: B.did }, note: "The run removes B" });
+  record("A, the club's committee, removes B: it is placed in the club's history at once", removal.ok && removal.data?.placed === true, `${removal.why} ${short(removal.data)}`);
+  if (!removal.ok) return;
+  const clubMoved = await until(async () => {
+    const t = await clubOn(a);
+    return t?.members?.length === 1 && t.generation === clubGen + 1 && t.home ? t : null;
+  }, 900);
+  const clubPast = clubMoved.got?.history?.find((past) => past.act === "remove");
+  record(
+    "the club's home moves to a new key, handed to nobody, and the history says who removed B and why",
+    clubMoved.ok && !(clubMoved.got.handed_to || []).includes(B.did) && clubPast?.about === B.did && clubPast?.signed_by?.includes(A.did) && clubPast?.note === "The run removes B",
+    `${clubMoved.secs} s gen ${clubGen} -> ${(await clubOn(a))?.generation} ${short(clubPast)} ${short(clubMoved.got?.handed_to)}`,
+  );
+  const clubOut = await until(async () => {
+    const t = await clubOn(b);
+    return t?.in_team === false ? t : null;
+  }, 900);
+  const outPast = clubOut.got?.history?.find((past) => past.act === "remove");
+  record(
+    "B's Vault reads the removal in the old home: removed by A, when, and what B may keep",
+    clubOut.ok && clubOut.got.generation === clubGen && outPast?.about === B.did && outPast?.by === A.did && outPast?.at > 0 && !!clubOut.got.keeping?.added,
+    `${clubOut.secs} s ${short(outPast)} ${short(clubOut.got?.keeping)}`,
+  );
+  const tryClub = await ag(b, { do: "team-change", team: clubTeam, change: { act: "leave" } });
+  record("B can change nothing in the club any more", !tryClub.ok && /not in this team/i.test(String(tryClub.why)), `${tryClub.why} ${short(tryClub.data)}`);
   return;
   // Open joining: a club of A's own lets anyone with its link join by themselves.
   async function openJoining() {
