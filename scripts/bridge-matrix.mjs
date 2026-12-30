@@ -511,6 +511,27 @@ async function happyRow(profileName) {
   const recAfterRevoke = await findRecord(hashA);
   const revokedA = recAfterRevoke.hits.find((s) => s.action_hash === aHash);
   record("revocation visible in Vault-first read", revokedA?.revoked === true);
+  // What anyone who checks the file is told, read by Flowsta's server from
+  // the public network: withdrawn, with when and why.
+  let told = null;
+  for (let i = 0; i < 30 && !told?.revoked; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 10_000));
+    const answer = await fetch(
+      `${API}/api/v1/sign-it/verify?hash=${hashA}`,
+    ).catch(() => null);
+    if (!answer?.ok) continue;
+    const withdrawn = ((await answer.json()).signatures || []).filter(
+      (one) => one.revoked,
+    );
+    if (withdrawn.length === 1) told = withdrawn[0];
+  }
+  record(
+    "the public check says the signature was withdrawn, when and why",
+    told?.revoked === true &&
+      Math.abs(Date.now() - Number(told.revoked_at)) < 30 * 60_000 &&
+      told.revocation_reason === "matrix: superseded original",
+    JSON.stringify(told || null).slice(0, 300),
+  );
 
   const profile = await runJob("/profile-update", {
     display_name: profileName,
@@ -10740,6 +10761,94 @@ async function runAgreementLeg() {
   );
 }
 
+// ── A signature withdrawn (--phase=withdrawn) ───────────────────────────
+// What anyone who checks a file is told by Flowsta's server, which reads the
+// public network: signed, then withdrawn, with when and why. One FRESH
+// instance (the second, when the runner started one, is left alone).
+async function runWithdrawnLeg() {
+  const port = Number(process.env.VAULT_MATRIX_PORT || 0);
+  if (!port)
+    throw new Error("--phase=withdrawn needs VAULT_MATRIX_PORT (FRESH)");
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 260);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const jobOn = async (path, body) => {
+    const sub = await vaultFetch(port, path, {
+      method: "POST",
+      body: { ...body, job: true },
+    });
+    if (sub.status !== 200 || !sub.data?.job_id)
+      return { stage: "failed", error: `${sub.status} ${short(sub.data)}` };
+    let last = {};
+    const deadline = Date.now() + 300_000;
+    while (Date.now() < deadline) {
+      last =
+        (await vaultFetch(port, `/op-status/${sub.data.job_id}`)).data || {};
+      if (last.stage === "done" || last.stage === "failed") break;
+      await sleep(1000);
+    }
+    return last;
+  };
+  // Asked of the server until `ready`: a record takes a while to be held by the nodes.
+  const told = async (hash, ready) => {
+    const t0 = Date.now();
+    let last = null;
+    while (Date.now() - t0 < 10 * 60_000) {
+      const answer = await fetch(
+        `${API}/api/v1/sign-it/verify?hash=${hash}`,
+      ).catch(() => null);
+      if (answer?.ok) last = ((await answer.json()).signatures || [])[0];
+      if (last && ready(last)) break;
+      await sleep(15_000);
+    }
+    return { last, secs: Math.round((Date.now() - t0) / 1000) };
+  };
+  const made = await vaultFetch(port, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: `Matrix-withdrawn-${randomHash().slice(0, 12)}!`,
+      email: `matrix-withdrawn-${Date.now()}@example.com`,
+      display_name: "Matrix Withdrawn",
+    },
+  });
+  record(
+    "an identity is made on staging",
+    made.status === 200 && !!made.data?.agent_pub_key,
+    `${made.status} ${made.data?.error || ""}`,
+  );
+  if (made.status !== 200) return;
+  record("its conductor is ready", await waitConductorReady(port, 180));
+  record("its cells are ready", (await waitCellsReady(port, 300)) >= 0);
+  const hash = randomHash();
+  const signed = await jobOn("/sign-document", signBody(hash));
+  record(
+    "it signs a file",
+    signed.stage === "done" && !!signed.result?.action_hash,
+    short(signed),
+  );
+  if (signed.stage !== "done") return;
+  const before = await told(hash, () => true);
+  record(
+    "the server shows the signature, not withdrawn",
+    before.last?.revoked === false,
+    `${before.secs} s ${short(before.last)}`,
+  );
+  const reason = "matrix: the wrong file";
+  const gone = await jobOn("/revoke-signature", {
+    action_hash: signed.result.action_hash,
+    reason,
+  });
+  record("it withdraws the signature", gone.stage === "done", short(gone));
+  const after = await told(hash, (one) => one.revoked);
+  record(
+    "the server says it was withdrawn, when and why",
+    after.last?.revoked === true &&
+      Math.abs(Date.now() - Number(after.last.revoked_at)) < 30 * 60_000 &&
+      after.last.revocation_reason === reason,
+    `${after.secs} s ${JSON.stringify({ revoked: after.last?.revoked, at: after.last?.revoked_at, why: after.last?.revocation_reason })}`,
+  );
+}
+
 // ── A team started alone (--phase=solo) ──────────────────────────────────
 // A name is all a new team takes: it exists at once, run by its maker.
 // The maker invites someone from the team's page; they accept in their
@@ -15525,6 +15634,18 @@ async function hardeningLeg() {
   if (PHASE === "agreement") {
     await askForRateLimitExemption();
     await runAgreementLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "withdrawn") {
+    await askForRateLimitExemption();
+    await runWithdrawnLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
