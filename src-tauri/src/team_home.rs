@@ -4363,7 +4363,6 @@ fn share_words(share: flowsta_agreements::Share) -> &'static str {
 
 fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> Result<Value, String> {
     let (owner, member) = (role_name(setup.owner_name.as_deref(), "owner")?, role_name(setup.member_name.as_deref(), "member")?);
-    let owner_says = role_says(&owner);
     if owner == member {
         return Err("The two roles need different names.".into());
     }
@@ -4406,6 +4405,7 @@ fn owner_agreement(title: &str, me: &str, people: &[String], setup: &Setup) -> R
 /// cannot act while the owners run the team.
 #[allow(clippy::type_complexity)]
 fn shared_answers(setup: &Setup, owner: &str, several: bool, people: &[String]) -> Result<(&'static str, (Value, String), (Value, String)), String> {
+    let owner_says = role_says(owner);
     let added = match setup.added.as_str() {
         "team_keeps_and_copy" => "What someone added stays with the team when they leave or are removed, and they may keep and use a copy of it.",
         "team_keeps" => "What someone added stays with the team when they leave or are removed, and they have no rights to it any more.",
