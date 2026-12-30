@@ -793,7 +793,7 @@ fn invited_by_key(held: &LockedInvite, who: &str, now: u64) -> Result<Value, Str
     let proposal = team_change(&held.prepared, who).ok_or("The change this invite fixed does not read.")?;
     let key = ed25519_dalek::SigningKey::from_bytes(&held.seed);
     let signature = teams::Signature { signer: held.maker.clone(), at: now, device_key: Some(key.verifying_key().to_bytes()), certificate: Some(held.grant.clone()), signature: key.sign(teams::sign_text(team, &proposal.hash(), &held.maker, now).as_bytes()).to_bytes().to_vec() };
-    let invite = crate::team_home::Invite { team: team.clone(), proposal: proposal.to_value(), signatures: vec![signature.to_value()], history: history.clone(), at: now, answer: None, sent_to: Vec::new(), declined: false };
+    let invite = crate::team_home::Invite { team: team.clone(), proposal: proposal.to_value(), signatures: vec![signature.to_value()], history: history.clone(), at: now, answer: None, sent_to: Vec::new(), declined: false, used: false };
     invite.reads(who, &flowsta_certificates::NoRecords)?;
     Ok(json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": crate::team_home::INVITE_KIND, "team": team, "proposal": invite.proposal, "signatures": invite.signatures, "history": invite.history }))
 }
@@ -1348,7 +1348,7 @@ mod tests {
         assert_eq!(sent.hash(), team_change(&prepared, &did(2)).unwrap().hash());
         assert_eq!(sent.open_until, Some(now + OPEN_FOR_MS));
         // As the other Vault reads it from the mail: for them, and nobody else.
-        let invite = crate::team_home::Invite { team: team.clone(), proposal: mail["proposal"].clone(), signatures: mail["signatures"].as_array().unwrap().clone(), history: serde_json::from_value(mail["history"].clone()).unwrap(), at: now, answer: None, sent_to: Vec::new(), declined: false };
+        let invite = crate::team_home::Invite { team: team.clone(), proposal: mail["proposal"].clone(), signatures: mail["signatures"].as_array().unwrap().clone(), history: serde_json::from_value(mail["history"].clone()).unwrap(), at: now, answer: None, sent_to: Vec::new(), declined: false, used: false };
         assert!(invite.reads(&did(2), &flowsta_certificates::NoRecords).is_ok());
         assert!(invite.reads(&did(4), &flowsta_certificates::NoRecords).is_err());
         // The key signs for nobody already in the team, and not for whoever sent it.

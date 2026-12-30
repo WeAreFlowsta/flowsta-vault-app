@@ -45,7 +45,7 @@ const invite = async (did: string) => {
 const accepts = async (port: number, did: string) => {
   let proposal = "";
   await until("the invite reaches them", async () => {
-    proposal = ((await ag(port, { do: "team-invites" })).data ?? []).find((i: any) => i.team === two.team && !i.problem)?.proposal ?? "";
+    proposal = ((await ag(port, { do: "team-invites" })).data ?? []).find((i: any) => i.team === two.team && i.state === "waiting" && !i.problem)?.proposal ?? "";
     return !!proposal;
   });
   await asked(port, { do: "team-accept", proposal });
