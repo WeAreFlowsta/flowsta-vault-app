@@ -1352,6 +1352,10 @@ button.v-tier:not(:disabled) {
   font-size: 15px;
   text-align: left;
 }
+.v-door-tell > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .v-door-tell b {
   display: block;
   color: #fff;
@@ -1401,16 +1405,26 @@ button.v-tier:not(:disabled) {
   background: #5ff0b0;
   box-shadow: 0 0 12px #5ff0b0;
 }
-@media (max-height: 760px) {
+@media (min-width: 800px) {
   .v-door {
-    --v-door-picture: 140px;
+    padding-top: 24px;
   }
 }
 @media (max-width: 600px) {
+  .v-door {
+    --v-door-picture: 150px;
+    padding: 92px 16px 28px;
+  }
   .v-door-logo {
-    left: 20px;
+    top: 18px;
+    left: 18px;
   }
   .v-door h1 {
-    font-size: 34px;
+    font-size: 32px;
+  }
+}
+@media (max-height: 760px) {
+  .v-door {
+    --v-door-picture: 140px;
   }
 }

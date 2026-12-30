@@ -15,7 +15,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-shell";
 import { SetupWizard } from "~/components/vault/SetupWizard";
-import { UnlockScreen } from "~/components/vault/UnlockScreen";
+import { noteOpened, UnlockScreen } from "~/components/vault/UnlockScreen";
 import { BottomBar } from "~/components/shell/BottomBar";
 import { SideMenu } from "~/components/shell/SideMenu";
 import { DEVICES_UNREAD, statusLine, type DevicesLight } from "~/lib/status-line";
@@ -2074,6 +2074,7 @@ export default component$(() => {
         })}
         onComplete$={async () => {
           screen.value = "dashboard";
+          void noteOpened();
           // The wizard draws over whatever page was open (Reset lives in
           // Settings), so a restored vault used to land on Settings and
           // never see the Overview's restore-or-fresh card. Always land
@@ -2138,7 +2139,14 @@ export default component$(() => {
             // the old key store under another password and never connect.
             // Only the one chosen on the unlock screen goes; others stay,
             // and setup then brings this one back beside them.
-            const remaining = await invoke<number>("reset_vault");
+            const remaining = await invoke<number>("reset_vault").catch(async (why) => {
+              // Something of it stayed behind. With no identity left there
+              // is nothing to unlock: setup is where the person goes on.
+              const left = await invoke<unknown[]>("list_identities").catch(() => null);
+              if (left?.length !== 0) throw why;
+              console.error("Not everything was removed:", why);
+              return 0;
+            });
             setupStart.value = then;
             screen.value = remaining > 0 ? "add-identity" : "setup";
           }}

@@ -10,7 +10,7 @@ import { Button } from "~/components/ui/Button";
 import { Dialog } from "~/components/ui/Dialog";
 import { Field } from "~/components/ui/Field";
 import { Picture } from "~/components/ui/Picture";
-import { BESIDE, identitiesFound, identityId, identityLine, identityTitle, type IdentityEntry } from "~/lib/identities";
+import { BESIDE, identitiesFound, identityId, identityLine, identityTitle, sharesTitle, type IdentityEntry } from "~/lib/identities";
 
 export type UnlockAsking = "forgot" | "erase" | "all" | null;
 
@@ -23,10 +23,12 @@ export interface UnlockProps {
   notice: { title: string; body: string } | null;
   /** This device was removed from the identity. */
   removed: boolean;
-  /** Locked, with this identity's devices still syncing. */
-  syncing: boolean;
+  /** Locked, with this identity's devices still syncing; null until it is known. */
+  syncing: boolean | null;
   onStop$: QRL<() => void>;
   busy: boolean;
+  /** Busy with the unlock itself. */
+  opening: boolean;
   problem: string;
   /** The person typed again: what was wrong is no longer said. */
   onTyped$: QRL<() => void>;
@@ -45,21 +47,35 @@ export const Unlock = component$<UnlockProps>((props) => {
   const shown = useSignal(false);
   const find = useSignal("");
   const box = useSignal<HTMLInputElement>();
+  // Another identity has another password.
+  const before = useSignal<string>();
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ track }) => {
+    const key = track(() => props.now?.key);
+    if (before.value && before.value !== key) password.value = "";
+    before.value = key;
+  });
   // The password is what is typed next: at the start, after choosing another
-  // identity, and after a wrong one.
+  // identity, and after a wrong one. A field that is off takes no keyboard,
+  // so it waits until the work is done.
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(({ track }) => {
     track(() => props.now?.key);
     const wrong = track(() => props.problem);
     const asking = track(() => props.asking);
+    const busy = track(() => props.busy);
+    if (busy) return;
+    if (asking === "all") {
+      find.value = "";
+      setTimeout(() => document.querySelector<HTMLElement>('[data-testid="identity-find"]')?.focus());
+    }
     if (asking) return;
-    if (!wrong) password.value = "";
     box.value?.focus();
     if (wrong) box.value?.select();
   });
   const name = props.now ? identityTitle(props.now) : "";
-  const all = props.others.length + 1;
-  const found = identitiesFound(props.now ? [props.now, ...props.others] : props.others, find.value);
+  const list = props.now ? [props.now, ...props.others] : props.others;
+  const found = identitiesFound(list, find.value);
   const pick = $((key: string) => {
     find.value = "";
     return props.onPick$(key);
@@ -70,6 +86,7 @@ export const Unlock = component$<UnlockProps>((props) => {
         <h1 data-testid="identity-now" data-key={props.now?.key} data-long={name.length > 24 || undefined} data-name={props.now?.label?.display_name ?? ""}>
           {name}
         </h1>
+        {props.now && sharesTitle(props.now, list) && <p class="m-0 text-fg-2">{identityLine(props.now)}</p>}
         {props.notice && (
           <div class="v-door-tell" role="status" data-testid="unlock-notice">
             <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="flex-none">
@@ -89,7 +106,7 @@ export const Unlock = component$<UnlockProps>((props) => {
               </svg>
               <div>
                 <b>This device was removed</b>
-                It no longer signs in or syncs for this identity.
+                It no longer signs in or syncs for this identity. Adding it back starts afresh here, and your private data comes back from your other devices.
               </div>
             </div>
             {props.problem && (
@@ -129,15 +146,15 @@ export const Unlock = component$<UnlockProps>((props) => {
                   if (props.problem) return props.onTyped$();
                 }}
               />
-              <button type="button" class="v-door-eye" aria-label={shown.value ? "Hide the password" : "Show the password"} aria-pressed={shown.value} onClick$={() => (shown.value = !shown.value)}>
+              <button type="button" class="v-door-eye" aria-label={shown.value ? "Hide the password" : "Show the password"} aria-pressed={shown.value} onClick$={() => { shown.value = !shown.value; box.value?.focus(); }}>
                 <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M2.500 12s3.500-6.500 9.500-6.500 9.500 6.500 9.500 6.500-3.500 6.500-9.500 6.500S2.500 12 2.500 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" />
                   {shown.value && <path d="M4 4l16 16" />}
                 </svg>
               </button>
-              <button type="submit" class="v-door-go" disabled={props.busy || !password.value} aria-busy={props.busy || undefined} data-testid="unlock-submit">
-                {props.busy && <span aria-hidden="true" class="v-spin" />}
-                {props.busy ? "Unlocking" : "Unlock"}
+              <button type="submit" class="v-door-go" disabled={props.busy || !password.value} aria-busy={props.opening || undefined} data-testid="unlock-submit">
+                {props.opening && <span aria-hidden="true" class="v-spin" />}
+                {props.opening ? "Unlocking" : "Unlock"}
               </button>
             </div>
             <p id="unlock-problem" role="alert" class="m-0 min-h-[22px] font-semibold text-bad" data-testid="unlock-problem">
@@ -151,12 +168,12 @@ export const Unlock = component$<UnlockProps>((props) => {
             {props.others.slice(0, BESIDE).map((e) => (
               <button key={e.key} type="button" disabled={props.busy} title={identityLine(e)} data-testid="identity-row" data-key={e.key} data-name={e.label?.display_name ?? ""} onClick$={() => pick(e.key)}>
                 <Picture id={identityId(e)} size={34} label="" />
-                <span>{identityTitle(e)}</span>
+                <span>{sharesTitle(e, list) && identityLine(e) ? `${identityTitle(e)}, ${identityLine(e)}` : identityTitle(e)}</span>
               </button>
             ))}
             {props.others.length > BESIDE && (
               <button key="all" type="button" class="!px-[18px]" disabled={props.busy} data-testid="identity-all" onClick$={() => props.onAsk$("all")}>
-                <span>All {all}</span>
+                <span>All {list.length}</span>
               </button>
             )}
           </div>
@@ -171,11 +188,11 @@ export const Unlock = component$<UnlockProps>((props) => {
             Add another identity
           </button>
         </div>
-        {!props.removed && (
+        {!props.removed && props.syncing !== null && !props.opening && (
           <p class="v-door-state" data-on={props.syncing || undefined} data-testid="unlock-syncing">
             {props.syncing ? "Locked, and still syncing" : "Locked. Not syncing"}
             {props.syncing && (
-              <button type="button" class="v-door-link !px-2" data-testid="unlock-stop" onClick$={props.onStop$}>
+              <button type="button" class="v-door-link !px-2" data-testid="unlock-stop" onClick$={async () => { await props.onStop$(); box.value?.focus(); }}>
                 Stop
               </button>
             )}
@@ -185,7 +202,7 @@ export const Unlock = component$<UnlockProps>((props) => {
 
       {props.asking === "forgot" && (
         <Dialog title={`Set ${name} up again on this device?`} data-testid="unlock-ask">
-          <p class="m-0 text-fg-2">Nobody can look up a password, Flowsta included. Your 24 words bring your identity back, and you pick a new password. Your private data comes back from your other devices, or from an export.</p>
+          <p class="m-0 text-fg-2">Nobody can look up a password, Flowsta included. It is taken off this device first. Then your 24-word recovery phrase brings it back, and you pick a new password. Your private data comes back from your other devices, or from an export.{props.others.length > 0 && " Your other identities here stay as they are."}</p>
           {props.problem && <Alert tone="bad" title={props.problem} />}
           <Button q:slot="actions" size={50} disabled={props.busy} data-testid="unlock-ask-cancel" onClick$={() => props.onAsk$(null)}>
             Cancel
@@ -197,7 +214,7 @@ export const Unlock = component$<UnlockProps>((props) => {
       )}
       {props.asking === "erase" && (
         <Dialog title={`Erase ${name} from this device?`} data-testid="unlock-ask">
-          <p class="m-0 text-fg-2">The keys and private data here are deleted. Your identity stays on your other devices, and your 24 words still work.</p>
+          <p class="m-0 text-fg-2">The keys and private data here are deleted. Your identity stays on your other devices, and your recovery phrase still works.{props.others.length > 0 && " Your other identities here stay as they are."}</p>
           {props.problem && <Alert tone="bad" title={props.problem} />}
           <Button q:slot="actions" size={50} disabled={props.busy} data-testid="unlock-ask-cancel" onClick$={() => props.onAsk$(null)}>
             Cancel
@@ -224,6 +241,7 @@ export const Unlock = component$<UnlockProps>((props) => {
                     type="button"
                     aria-current={e.active || undefined}
                     data-testid="identity-listed"
+                    data-key={e.key}
                     data-name={e.label?.display_name ?? ""}
                     class="v-focus flex min-h-[60px] w-full items-center gap-3.5 rounded-[18px] px-3.5 py-1.5 text-left hover:bg-hover"
                     onClick$={() => pick(e.key)}
@@ -243,7 +261,7 @@ export const Unlock = component$<UnlockProps>((props) => {
               ))}
               {found.length === 0 && <li class="px-3.5 py-4 text-fg-2">None of your identities has that name.</li>}
             </ul>
-            <Button q:slot="actions" size={50} onClick$={() => props.onAsk$(null)}>
+            <Button q:slot="actions" size={50} data-testid="unlock-ask-cancel" onClick$={() => props.onAsk$(null)}>
               Cancel
             </Button>
             <Button q:slot="actions" size={50} onClick$={props.onAdd$}>

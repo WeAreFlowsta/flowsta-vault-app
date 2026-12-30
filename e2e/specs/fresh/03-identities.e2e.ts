@@ -70,6 +70,25 @@ describe("two identities in one Vault", () => {
     await expectEmptySecond("second-new");
   });
 
+  it("a wrong password is said, and what is typed after it stays", async () => {
+    await click("lock-vault");
+    await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
+    await chooseIdentity("UI Second");
+    await fill('[data-testid="unlock-password"]', "Not-the-one-9");
+    await click("unlock-submit");
+    await browser.waitUntil(async () => (await (await byId("unlock-problem")).getText()) === "That is not the password. Try again.", { timeout: 60_000, timeoutMsg: "nothing said the password was wrong" });
+    // The field is ready with what was typed selected: the next letters take its place, all of them.
+    await browser.waitUntil(async () => browser.execute(() => document.activeElement?.getAttribute("data-testid") === "unlock-password"), { timeout: 10_000, timeoutMsg: "the password field did not take focus after a wrong password" });
+    await browser.keys("abc");
+    await browser.pause(500);
+    expect(await (await byId("unlock-password")).getValue()).toBe("abc");
+    expect(await (await byId("unlock-problem")).getText()).toBe("");
+    await shot("i-wrong-password");
+    await fill('[data-testid="unlock-password"]', PASSWORD);
+    await click("unlock-submit");
+    await chip(300_000);
+  });
+
   it("switching back, the first identity shows its own two signatures and two devices", async () => {
     await click("lock-vault");
     await unlockAs("UI Journey");

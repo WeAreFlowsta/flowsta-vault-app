@@ -6,8 +6,8 @@
 import { $, component$, useSignal, useVisibleTask$, type QRL } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { Unlock, type UnlockAsking } from "~/components/door/Unlock";
-import { inOrder, noteUsed, readUsed, type IdentityEntry } from "~/lib/identities";
-import { NOT_ALL_REMOVED, REMOVE_FAILED, unlockError } from "~/lib/settings";
+import { identityTitle, inOrder, noteUsed, readUsed, type IdentityEntry } from "~/lib/identities";
+import { notAllRemoved, REMOVE_FAILED, unlockError } from "~/lib/settings";
 
 interface UnlockScreenProps {
   onUnlock$: QRL<(password: string) => Promise<void>>;
@@ -18,12 +18,21 @@ interface UnlockScreenProps {
   notice?: { title: string; body: string } | null;
 }
 
+/** The identity that is open was used now. Read again: an old one's folder moves as it is unlocked. */
+export const noteOpened = async () => {
+  const opened = (await invoke<IdentityEntry[]>("list_identities").catch(() => [])).find((e) => e.active);
+  if (opened) noteUsed(opened.key, Date.now());
+};
+
 export const UnlockScreen = component$<UnlockScreenProps>((props) => {
   const list = useSignal<IdentityEntry[]>([]);
   const problem = useSignal("");
   const busy = useSignal(false);
   const asking = useSignal<UnlockAsking>(null);
-  const status = useSignal({ syncing: false, removed: false });
+  // The unlock itself, which takes longer than choosing one does.
+  const opening = useSignal(false);
+  /** Null until it is read. */
+  const status = useSignal<{ syncing: boolean; removed: boolean } | null>(null);
 
   const check = $(async () => {
     const now = await invoke<{ syncing_while_locked?: boolean; removed?: boolean }>("get_vault_status").catch(() => null);
@@ -35,9 +44,10 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
     cleanup(() => clearInterval(id));
     void check();
     // Settings could not take everything off this device.
-    if (sessionStorage.getItem(REMOVE_FAILED)) {
+    const whose = sessionStorage.getItem(REMOVE_FAILED);
+    if (whose) {
       sessionStorage.removeItem(REMOVE_FAILED);
-      problem.value = NOT_ALL_REMOVED;
+      problem.value = notAllRemoved(whose);
     }
     list.value = inOrder(await invoke<IdentityEntry[]>("list_identities").catch(() => []), readUsed());
   });
@@ -48,31 +58,31 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
       now={now}
       others={list.value.filter((e) => e !== now)}
       notice={props.notice ?? null}
-      removed={status.value.removed}
-      syncing={status.value.syncing}
+      removed={!!status.value?.removed}
+      syncing={status.value?.syncing ?? null}
       onStop$={async () => {
         await invoke("stop_syncing").catch(() => {});
         await check();
       }}
       busy={busy.value}
+      opening={opening.value}
       problem={problem.value}
       onTyped$={() => {
         problem.value = "";
       }}
       onUnlock$={async (password) => {
-        [busy.value, problem.value] = [true, ""];
-        const opening = list.value.find((e) => e.active)?.key;
+        [busy.value, opening.value, problem.value] = [true, true, ""];
         try {
           await props.onUnlock$(password);
-          if (opening) noteUsed(opening, Date.now());
+          await noteOpened();
           return true;
         } catch (e) {
           console.error("The Vault was not unlocked:", e);
-          problem.value = unlockError(e);
           await check();
+          problem.value = unlockError(e) || (status.value?.removed ? "" : "This device was removed from this identity.");
           return false;
         } finally {
-          busy.value = false;
+          [busy.value, opening.value] = [false, false];
         }
       }}
       onPick$={async (key) => {
@@ -82,11 +92,11 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
         try {
           await invoke("select_identity", { key });
           list.value = list.value.map((e) => ({ ...e, active: e.key === key }));
-          await check();
         } catch (e) {
           console.error("The identity was not chosen:", e);
           problem.value = "That identity could not be opened. Try again in a moment.";
         } finally {
+          await check();
           busy.value = false;
         }
       }}
@@ -97,15 +107,20 @@ export const UnlockScreen = component$<UnlockScreenProps>((props) => {
       }}
       onReset$={async (then) => {
         [busy.value, problem.value] = [true, ""];
+        const going = list.value.find((e) => e.active);
         try {
           await props.onResetVault$(then);
         } catch (e) {
           console.error("The identity was not removed:", e);
           // Another one may be chosen by now: nothing on screen may still speak of the first.
           asking.value = null;
-          list.value = inOrder(await invoke<IdentityEntry[]>("list_identities").catch(() => []), readUsed());
+          let left = inOrder(await invoke<IdentityEntry[]>("list_identities").catch(() => []), readUsed());
+          // The Vault points at none of them: at the one that is shown, then.
+          if (left[0] && !left.some((e) => e.active) && (await invoke("select_identity", { key: left[0].key }).then(() => true, () => false)))
+            left = left.map((e, i) => ({ ...e, active: i === 0 }));
+          list.value = left;
           await check();
-          problem.value = NOT_ALL_REMOVED;
+          problem.value = notAllRemoved(going ? identityTitle(going) : "that identity");
         } finally {
           busy.value = false;
         }

@@ -95,14 +95,16 @@ export function versionSaid(u: Updates | null): string | null {
   return u.auto ? "Updates by itself" : "Does not update by itself";
 }
 
-/** Set for the unlock screen when Settings could not take everything off this device. */
+/** Set for the unlock screen when Settings could not take everything off this device: whose it was. */
 export const REMOVE_FAILED = "vault-remove-failed";
-export const NOT_ALL_REMOVED = "Some of what was on this device could not be removed. Restart your device and try again.";
+export const notAllRemoved = (whose: string): string => `Some of ${whose} could not be removed from this device. Restart your device and look again.`;
 
 /** Why the Vault did not open. */
 export function unlockError(why: unknown): string {
   const text = String(why);
   if (/wrong password|incorrect/i.test(text)) return "That is not the password. Try again.";
-  if (text.includes("device_removed")) return "This device was removed from this identity.";
+  // The screen says it above the password by then.
+  if (text.includes("device_removed")) return "";
+  if (/file is damaged/i.test(text)) return "Your password is right, but the Vault’s file on this device is damaged. Choose Forgot your password? to set it up again.";
   return "Your Vault could not be opened. Close it, open it again and try once more.";
 }

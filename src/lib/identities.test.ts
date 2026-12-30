@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { identitiesFound, identityId, identityLine, identityTitle, inOrder, type IdentityEntry } from "./identities";
+import { identitiesFound, identityId, identityLine, identityTitle, inOrder, sharesTitle, type IdentityEntry } from "./identities";
 
 const one = (key: string, label: Partial<NonNullable<IdentityEntry["label"]>> | null, display_email: string | null = null): IdentityEntry => ({
   key,
@@ -13,11 +13,16 @@ const one = (key: string, label: Partial<NonNullable<IdentityEntry["label"]>> | 
 test("what an identity is called, and the line that tells two apart", () => {
   const sam = one("a", { display_name: "Sam Rivera", username: "samrivera", email: "sam@example.com" });
   assert.deepEqual([identityTitle(sam), identityLine(sam)], ["Sam Rivera", "@samrivera"]);
-  assert.deepEqual([identityTitle(one("b", { username: "ada" })), identityLine(one("b", { username: "ada" }))], ["@ada", "No username"]);
+  assert.deepEqual([identityTitle(one("b", { username: "ada" })), identityLine(one("b", { username: "ada" }))], ["@ada", ""]);
   const old = one("legacy", null, "old@example.com");
   assert.deepEqual([identityTitle(old), identityLine(old)], ["old@example.com", "No username"]);
   assert.equal(identityTitle(one("c", {})), "Your identity");
   assert.deepEqual([identityId(sam), identityId(old)], ["did:flowsta:uhCAka", "legacy"]);
+});
+
+test("two of one name are told apart", () => {
+  const list = [one("a", { display_name: "Sam", username: "sam" }), one("b", { display_name: "Sam" }), one("c", { display_name: "Ana" })];
+  assert.deepEqual(list.map((e) => sharesTitle(e, list)), [true, true, false]);
 });
 
 test("last used first, then by name", () => {

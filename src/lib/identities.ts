@@ -30,8 +30,11 @@ export const identityTitle = (e: IdentityEntry): string => e.label?.display_name
 export function identityLine(e: IdentityEntry): string {
   const title = identityTitle(e);
   const parts = [username(e), e.label?.email || e.display_email].filter((part): part is string => !!part && part !== title);
-  return parts[0] ?? "No username";
+  return parts[0] ?? (username(e) ? "" : "No username");
 }
+
+/** Whether another identity here is called the same: then the line under its name is shown too. */
+export const sharesTitle = (e: IdentityEntry, all: IdentityEntry[]): boolean => all.some((other) => other.key !== e.key && identityTitle(other) === identityTitle(e));
 
 /** What its picture is drawn from. An identity from before labels has only its folder's name. */
 export const identityId = (e: IdentityEntry): string => (e.label?.agent_pub_key ? `did:flowsta:${e.label.agent_pub_key}` : e.key);

@@ -41,17 +41,24 @@ export async function click(id: string, timeout = 30_000) {
  *  same of them (the first by its folder), so one spec after another works
  *  on the same identity. The one chosen already stands as the heading. */
 export async function chooseIdentity(name?: string) {
-  await (await $('[data-testid="identity-now"][data-key]')).waitForDisplayed({ timeout: 90_000 });
-  const key = await browser.execute((wanted: string | null) => {
-    const all = [...document.querySelectorAll<HTMLElement>('[data-testid="identity-now"], [data-testid="identity-row"]')].map((el) => ({ key: el.dataset.key ?? "", name: el.dataset.name ?? "", now: el.dataset.testid === "identity-now" }));
-    const one = wanted === null ? all.sort((a, b) => (a.key < b.key ? -1 : 1))[0] : all.find((e) => e.name === wanted);
-    return one ? (one.now ? "" : one.key) : null;
-  }, name ?? null);
-  if (key === null) throw new Error(`no identity called "${name}" on the lock screen`);
-  if (key) {
-    await (await $(`[data-testid="identity-row"][data-key="${key}"]`)).click();
-    await browser.waitUntil(async () => (await (await byId("identity-now")).getAttribute("data-key")) === key, { timeout: 30_000, timeoutMsg: "the identity was not chosen" });
-  }
+  const now = await $('[data-testid="identity-now"][data-key]');
+  await now.waitForDisplayed({ timeout: 90_000 });
+  // With more than fit beside the password, all of them are in a list.
+  const rows = (await (await byId("identity-all")).isExisting()) ? "identity-listed" : "identity-row";
+  if (rows === "identity-listed") await click("identity-all");
+  const all: { key: string; name: string }[] = await browser.execute(
+    (id: string) => [...document.querySelectorAll<HTMLElement>(`[data-testid="identity-now"], [data-testid="${id}"]`)].map((el) => ({ key: el.dataset.key ?? "", name: el.dataset.name ?? "" })),
+    rows,
+  );
+  const named = [...new Set(all.filter((e) => name === undefined || e.name === name).map((e) => e.key))].sort();
+  if (named.length === 0) throw new Error(`no identity called "${name}" on the lock screen`);
+  if (name !== undefined && named.length > 1) throw new Error(`${named.length} identities called "${name}" on the lock screen`);
+  if (named[0] !== (await now.getAttribute("data-key"))) {
+    await (await $(`[data-testid="${rows}"][data-key="${named[0]}"]`)).click();
+    await browser.waitUntil(async () => (await (await byId("identity-now")).getAttribute("data-key")) === named[0], { timeout: 30_000, timeoutMsg: "the identity was not chosen" });
+  } else if (rows === "identity-listed") await click("unlock-ask-cancel");
+  // Choosing takes a moment; a field that is off takes no text.
+  await browser.waitUntil(async () => (await (await byId("unlock-password")).isEnabled()) || (await (await byId("unlock-removed")).isExisting()), { timeout: 60_000, timeoutMsg: "the password could not be typed" });
 }
 
 /** The devices light. It sits behind the menu's one status line, so the

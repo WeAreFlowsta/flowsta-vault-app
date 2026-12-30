@@ -97,6 +97,8 @@ test("the version says what the Vault knows, never that there is nothing newer",
 
 test("why the Vault did not open", () => {
   assert.equal(unlockError("Wrong password"), "That is not the password. Try again.");
-  assert.equal(unlockError("device_removed"), "This device was removed from this identity.");
+  // Said above the password, not under it as well.
+  assert.equal(unlockError("device_removed"), "");
+  assert.match(unlockError("Your vault file is damaged (bad nonce). Your password was right - restore this identity from its recovery phrase."), /^Your password is right/);
   assert.match(unlockError("Failed to read vault: os error 5"), /^Your Vault could not be opened\./);
 });

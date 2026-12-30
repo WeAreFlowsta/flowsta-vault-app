@@ -224,7 +224,7 @@ export default component$(() => {
       await invoke(command);
     } catch (e) {
       console.error(`${command} did not finish:`, e);
-      sessionStorage.setItem(REMOVE_FAILED, "1");
+      sessionStorage.setItem(REMOVE_FAILED, me.value?.display_name || (me.value?.web_username ? `@${me.value.web_username}` : "") || "your identity");
     }
     window.location.reload();
   });

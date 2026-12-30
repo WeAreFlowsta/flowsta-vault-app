@@ -38,6 +38,7 @@ export default component$(() => {
       syncing={state === "syncing" || state === "many"}
       onStop$={none}
       busy={state === "busy"}
+      opening={state === "busy"}
       problem={state === "bad" ? "That is not the password. Try again." : ""}
       onTyped$={none}
       onUnlock$={$(() => Promise.resolve(false))}
