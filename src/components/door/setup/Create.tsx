@@ -66,7 +66,7 @@ export const Details = component$<StepProps>(({ s, act$, invited }) => (
 ));
 
 export const Email = component$<StepProps>(({ s, act$, invited }) => (
-  <form preventdefault:submit onSubmit$={() => act$("email")}>
+  <form noValidate preventdefault:submit onSubmit$={() => act$("email")}>
     <h1 tabIndex={-1}>Add your email?</h1>
     <p>
       Your identity works without one.

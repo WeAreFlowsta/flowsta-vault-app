@@ -122,6 +122,7 @@ export const General = component$<GeneralProps>((props) => {
                 </>
               ) : (
                 <form
+                  noValidate
                   preventdefault:submit
                   class={FORM}
                   onSubmit$={async () => {

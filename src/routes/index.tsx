@@ -833,6 +833,7 @@ export default component$(() => {
           <div class="v-band-ask" data-testid="home-ask-email">
             <p>{id.web_username ? "Add the email you registered with." : "Add your email to pick a username. People use it to send you agreements and invite you to teams."}</p>
             <form
+              noValidate
               class="v-band-field"
               data-testid="email-callout"
               preventdefault:submit
