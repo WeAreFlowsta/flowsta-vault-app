@@ -41,6 +41,10 @@ export const TeamList = component$<{
   asked?: AskedToJoin[];
   /** "OK" on a team that did not let them in. */
   onAskedOk$?: QRL<(team: string) => void>;
+  /** Invites their sender took back. */
+  takenBack?: TeamInvite[];
+  /** "OK" on one of those. */
+  onTakenBackOk$?: QRL<(proposal: string) => void>;
   known: KnownPerson[];
   me: string;
   /** What is being done right now, so the buttons wait. */
@@ -52,7 +56,7 @@ export const TeamList = component$<{
   /** An invite is opened: its own page, where it is answered. */
   onInvite$: QRL<(proposal: string) => void>;
   onNew$: QRL<() => void>;
-}>(({ teams, waitingInvites, joining, starting, asked = [], onAskedOk$, known, me, busy, loading, quiet = false, onOpen$, onInvite$, onNew$ }) => {
+}>(({ teams, waitingInvites, joining, starting, asked = [], onAskedOk$, takenBack = [], onTakenBackOk$, known, me, busy, loading, quiet = false, onOpen$, onInvite$, onNew$ }) => {
   // The list: what waits on top, then the teams this person is in, then the past ones.
   const people = (n: number) => (n === 1 ? "1 person" : `${n} people`);
   const capital = (word: string) => (word ? word[0].toUpperCase() + word.slice(1) : "");
@@ -119,7 +123,7 @@ export const TeamList = component$<{
         <Card class="!p-3" data-testid="teams-loading">
           <Loading words="Getting your teams" />
         </Card>
-      ) : mine.length + joining.length + starting.length + asked.length > 0 ? (
+      ) : mine.length + joining.length + starting.length + asked.length + takenBack.length > 0 ? (
         <Card class={somethingWaits ? SECTION : "!p-3"} data-testid="teams-all">
           {somethingWaits && <SectionLabel class="mx-3.5">Your teams</SectionLabel>}
           <Rows>
@@ -153,6 +157,21 @@ export const TeamList = component$<{
                       Asked to join
                     </StateMark>
                   )}
+                </Row>
+              );
+            })}
+            {takenBack.map((invite) => {
+              const proposal = invite.proposal;
+              return (
+                <Row key={`back:${proposal}`} wrap data-testid="teams-taken-back">
+                  {lead(invite.team, true)}
+                  <RowTitle>{invite.title || "A team"}</RowTitle>
+                  <RowNote>{nameOf(invite.by, "", known)} took back their invite.</RowNote>
+                  <div q:slot="end">
+                    <Button data-testid="teams-taken-back-ok" onClick$={() => onTakenBackOk$?.(proposal)}>
+                      OK
+                    </Button>
+                  </div>
                 </Row>
               );
             })}

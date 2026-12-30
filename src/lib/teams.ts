@@ -575,6 +575,8 @@ export interface TeamInvite {
   members: string[];
   state: "waiting" | "accepted" | "declined";
   problem: string | null;
+  /** Whoever sent it took it back: said once, until this person has read it. */
+  taken_back?: boolean;
   keeping: Keeping | null;
   works: Works | null;
   is_a: string | null;

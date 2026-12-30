@@ -705,6 +705,7 @@ pub fn run() {
             team_home::team_invites_list,
             team_home::team_invite_accept,
             team_home::team_invite_decline,
+            team_home::team_invite_clear,
             team_home::team_change_sign,
             team_home::team_look_ask,
             team_home::team_members_looked,

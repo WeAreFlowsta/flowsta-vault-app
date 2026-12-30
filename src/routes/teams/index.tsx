@@ -1865,6 +1865,11 @@ export default component$(() => {
         )}
         onInvite$={(proposal) => ((answering.value = proposal), (said.value = null))}
         onNew$={() => ((making.value = true), (said.value = null))}
+        takenBack={invites.value.filter((invite) => invite.taken_back)}
+        onTakenBackOk$={async (proposal) => {
+          await invoke("team_invite_clear", { proposal }).catch(() => {});
+          await load();
+        }}
         asked={asked.value}
         onAskedOk$={async (team) => {
           await invoke("team_join_asked_dismiss", { team }).catch(() => {});

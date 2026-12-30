@@ -1525,6 +1525,15 @@ pub(crate) async fn decline(state: &Arc<AppState>, proposal: &str) -> Result<(),
     keep_invite(state, &invite).await
 }
 
+/// Puts away an invite its sender took back, once this person has read that.
+pub(crate) async fn clear_invite(state: &Arc<AppState>, proposal: &str) -> Result<(), String> {
+    let (invite, action_hash) = invites_all(state).await?.into_iter().find(|(invite, _)| invite_hash(invite).as_deref() == Some(proposal)).ok_or("This Vault holds no invite by that id.")?;
+    if !invite.says_taken_back() {
+        return Err("This invite was not taken back.".into());
+    }
+    crate::sealed::sealed_delete_inner(state, &action_hash).await
+}
+
 /// An invite as a page or a test sees it.
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct InviteOut {
@@ -1541,6 +1550,8 @@ pub(crate) struct InviteOut {
     pub answer_sent_to: Vec<String>,
     /// Why it no longer reads, when it does not.
     pub problem: Option<String>,
+    /// Whoever sent it took it back: said once, until this person has read it.
+    pub taken_back: bool,
     /// What the team's agreement says about leaving, being removed and the
     /// team ending, for the person to read before they accept.
     pub keeping: Option<KeepingOut>,
@@ -1568,6 +1579,10 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
         .filter(|(invite, _)| !invite.used)
         .map(|(invite, _)| {
             let read = invite.reads(&me, &flowsta_certificates::NoRecords);
+            // One taken back does not read as an invite any more: what it was to, and from whom, is still said.
+            let taken_back = !invite.declined && invite.says_taken_back();
+            let was_to = if taken_back { invite.history.pieces().read(&invite.team, &flowsta_certificates::NoRecords).ok().map(|record| record.state.rules.title) } else { None };
+            let was_by = if taken_back { teams::Proposal::from_value(&invite.proposal).ok().map(|proposal| proposal.by) } else { None };
             let (roles, until) = match read.as_ref().map(|(proposal, _)| &proposal.act) {
                 Ok(teams::Act::Add { roles, until, .. }) => (roles.clone(), *until),
                 _ => (Vec::new(), None),
@@ -1575,8 +1590,9 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
             InviteOut {
                 proposal: invite_hash(&invite).unwrap_or_default(),
                 team: invite.team.clone(),
-                title: read.as_ref().map(|(_, team)| team.rules.title.clone()).unwrap_or_default(),
-                by: read.as_ref().map(|(proposal, _)| proposal.by.clone()).unwrap_or_default(),
+                title: read.as_ref().ok().map(|(_, team)| team.rules.title.clone()).or(was_to).unwrap_or_default(),
+                by: read.as_ref().ok().map(|(proposal, _)| proposal.by.clone()).or(was_by).unwrap_or_default(),
+                taken_back,
                 roles,
                 until,
                 members: read.as_ref().map(|(_, team)| team.members.iter().map(|member| member.did.clone()).collect()).unwrap_or_default(),
@@ -6089,6 +6105,11 @@ pub(crate) async fn teams_list(state: tauri::State<'_, Arc<AppState>>) -> Result
 #[tauri::command]
 pub(crate) async fn team_invites_list(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<InviteOut>, String> {
     invites_out(state.inner()).await
+}
+
+#[tauri::command]
+pub(crate) async fn team_invite_clear(proposal: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    clear_invite(state.inner(), &proposal).await
 }
 
 #[tauri::command]
