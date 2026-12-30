@@ -11423,7 +11423,8 @@ async function runCompanyLeg() {
     rules?.answers?.["needed.remove_member"]?.steps?.map((x) => `${x.needed} ${x.of}`).join() === "two_thirds shareholder,1 director" &&
       rules.answers["needed.add_member"] === "more_than_half" &&
       rules.step_starts?.["needed.add_member"] === "director" &&
-      rules.roles?.join() === "director,shareholder",
+      rules.roles?.join() === "director,officer,shareholder,staff" &&
+      rules.free_roles?.join() === "officer,staff",
     short([rules?.answers, rules?.step_starts, rules?.roles]),
   );
   const pick = await ag(a, { do: "team-rule-change", team, version: rules?.version, edits: [{ rule: "needed.remove_member", value: 1 }] });
@@ -11523,6 +11524,43 @@ async function runCompanyLeg() {
     "both Vaults read the rule as changed, and its steps are the new ones",
     newA.ok && newB.ok && newB.got.answers?.["needed.remove_member"]?.steps?.[0]?.needed === "more_than_half" && newA.got.version === newB.got.version && newA.got.version !== before?.version,
     `${newA.secs} s ${newB.secs} s ${short(newB.got?.answers?.["needed.remove_member"])}`,
+  );
+  if (!newA.ok || !newB.ok) return;
+  // Its own roles and its own words for who can be a member. The role that
+  // is renamed is held by both and names who started the team.
+  const refused = await ag(a, { do: "team-rule-preview", team, version: newA.got.version, edits: [{ rule: "role.shareholder", value: "take_away" }] });
+  record("a role that names who started the team is not taken away, said in words", !refused.ok && /started the team/.test(refused.why), refused.why);
+  const own = await ag(a, {
+    do: "team-rule-change",
+    team,
+    version: newA.got.version,
+    edits: [
+      { rule: "who_can_be", value: { says: "People who work at Riverside", again_every_months: 12 } },
+      { rule: "roles.add", value: { name: "Night watch", may: ["read", "contribute"] } },
+      { rule: "role.officer", value: "take_away" },
+      { rule: "role.director", value: { name: "Trustee" } },
+    ],
+  });
+  record("A adds a role, takes one away, renames the directors and says who can be a member, in one new version", own.ok && own.data?.placed !== true, `${own.why} ${short(own.data)}`);
+  const owned = await until(async () => (await teamOn(b))?.changes?.find((x) => x.act === "change_agreement" && x.proposal !== version.got.proposal) || null, 600);
+  const told = JSON.stringify(owned.got?.changed || {});
+  record(
+    "B's Vault says what changes: the words, the new role, the renamed one with what it was called",
+    owned.ok && !owned.got.changed?.unreadable && /People who work at Riverside/.test(told) && /night_watch/.test(told) && /The version before called this role director/.test(told),
+    `${owned.secs} s ${short(owned.got?.changed)}`,
+  );
+  const agreed = owned.ok ? await ag(b, { do: "team-sign", team, proposal: owned.got.proposal }) : { ok: false, why: "never seen" };
+  record("B signs that too", agreed.ok, agreed.why);
+  const settled = async (port) => {
+    const t = await teamOn(port);
+    return t?.roles?.join() === "night_watch,shareholder,staff,trustee" && [A.did, B.did].every((did) => rolesOf(t, did).join() === "shareholder,trustee") && t.i_may?.includes("add_member") && t.who_can_be === "People who work at Riverside" ? t : null;
+  };
+  const ownA = await until(() => settled(a), 900);
+  const ownB = await until(() => settled(b), 900);
+  record(
+    "both Vaults: whoever was a director is a trustee and can do what they could, the new role is there, the other is gone",
+    ownA.ok && ownB.ok && !ownA.got.look_at_members,
+    `${ownA.secs} s ${ownB.secs} s ${short((await teamOn(b))?.roles)} ${short(rolesOf(await teamOn(b), B.did))}`,
   );
 }
 

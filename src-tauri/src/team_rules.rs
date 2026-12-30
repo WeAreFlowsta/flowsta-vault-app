@@ -1933,7 +1933,9 @@ mod tests {
         assert_eq!(says("needed.change_agreement"), "Changing this agreement takes two thirds of those who hold the role shareholder and more than half of those who hold the role director, counted as they are that day.");
         assert_eq!(says("needed.tighten"), "");
         assert_eq!(says("needed.end_team"), "Ending the team takes three quarters of those who hold the role shareholder and all of those who hold the role director, counted as they are that day.");
-        assert_eq!(says("needed.sign"), "Any one of those who hold the role director can sign for the team.");
+        assert_eq!(says("needed.sign"), "Any one of those who hold the role director or officer can sign for the team.");
+        // Two more roles to give: someone who signs and runs nothing, and staff.
+        assert_eq!((rules.may("officer"), rules.may("staff")), (&[May::Sign, May::Read, May::Contribute][..], &[May::Read, May::Contribute][..]));
         assert!(says_what_it_states(&document).is_some(), "it is shown in full");
     }
 

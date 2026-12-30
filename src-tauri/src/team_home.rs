@@ -6539,6 +6539,36 @@ mod tests {
     }
 
     #[test]
+    fn who_can_be_a_member_is_looked_at_again_after_its_months_and_not_before() {
+        let none = flowsta_certificates::NoRecords;
+        let says = |months: Option<u32>| {
+            group_with(&[1, 2], &[], &move |document| {
+                let mut said = json!({ "says": "People who bake" });
+                if let Some(months) = months {
+                    said["again_every_months"] = json!(months);
+                }
+                document["blocks"][2]["custom"]["who_can_be"] = said;
+            })
+        };
+        let pieces = says(Some(6));
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let record = pieces.read(&team, &none).unwrap();
+        // From the day the agreement was made: 2027-01-05.
+        let made = crate::team_rules::day_start("2027-01-05T09:00:00Z").unwrap();
+        assert!(!time_to_look(&pieces, &record, None, made + 6 * MONTH_MS - 1));
+        assert!(time_to_look(&pieces, &record, None, made + 6 * MONTH_MS));
+        // Once this person has looked, six months from then.
+        let looked = made + 7 * MONTH_MS;
+        assert!(!time_to_look(&pieces, &record, Some(looked), looked + 1) && time_to_look(&pieces, &record, Some(looked), looked + 6 * MONTH_MS));
+        // Never, where the team says no months.
+        let pieces = says(None);
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        assert!(!time_to_look(&pieces, &pieces.read(&team, &none).unwrap(), None, made + 600 * MONTH_MS));
+        let kept: Held = serde_json::from_value(json!({ "team": team, "generations": [] })).expect("what was kept before reads");
+        assert_eq!(kept.looked_at, None);
+    }
+
+    #[test]
     fn giving_up_a_role_that_carries_notice_waits_on_the_notice_as_a_leaving_does() {
         let none = flowsta_certificates::NoRecords;
         let proposed = |team: &str, act: teams::Act, by: u8| teams::Proposal { team: team.to_string(), act, by: did(by), at: T0 + 20_000, open_until: None, note: None, using: None, rests_on: None };
