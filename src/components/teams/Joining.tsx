@@ -21,6 +21,7 @@ import {
   firstRules,
   linkEndsLine,
   listed,
+  JOINING_TAKES,
   type JoinLook,
   type TeamJoining,
 } from "~/lib/teams";
@@ -435,8 +436,8 @@ export const JoinTeam = component$<{
                   : team.state === "declined"
                     ? "This team did not let you in. You can ask again."
                     : team.state === "entering"
-                      ? "This usually takes a few minutes once someone in the team is online, and finishes by itself. You can close this page."
-                      : "You are in once someone there lets you in."}
+                      ? `${JOINING_TAKES} You can close this page.`
+                      : "You are in once someone there lets you in. You can close this page."}
               </span>
             )}
             {canAsk ? (

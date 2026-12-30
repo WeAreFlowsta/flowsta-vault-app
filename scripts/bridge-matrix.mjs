@@ -9981,6 +9981,30 @@ async function runAgreementLeg() {
         !twice.ok && /already waiting/i.test(twice.why),
         twice.why,
       );
+      // A second address, thought better of before its link is opened.
+      const other = `ezra-${stamp}@invites.flowsta.test`;
+      const second = await ag(a, { do: "email-invite", team, email: other, roles: ["member"] });
+      const secondLink = await emailedLink(other);
+      const onPage = async () => ((await ag(a, { do: "teams" })).data || []).find((t) => t.team === team)?.emailed || [];
+      const listedBefore = await onPage();
+      const takenBack = await ag(a, { do: "team-email-back", team, code: second.data?.code });
+      const listedAfter = await onPage();
+      record(
+        "the team's page lists what was emailed and not opened, and one of them is taken back",
+        second.ok &&
+          [address, other].every((email) => listedBefore.some((i) => i.email === email)) &&
+          takenBack.ok &&
+          listedAfter.length === 1 &&
+          listedAfter[0].email === address,
+        `${second.why} ${takenBack.why} ${short(listedBefore)} ${short(listedAfter)}`,
+      );
+      const late = await ag(b, { do: "email-invite-open", link: secondLink });
+      const lateB = ((await ag(b, { do: "email-invites-waiting" })).data?.waiting || []).filter((w) => w.kind === "team");
+      record(
+        "B opens the link that was taken back, and is told it no longer works",
+        !!secondLink && late.ok && !!late.data?.closed && !late.data?.answered && lateB.length === 1 && lateB[0].closed,
+        `${short(secondLink)} ${late.why} ${short(late.data)} ${short(lateB)}`,
+      );
       const own = await ag(a, { do: "email-invite-open", link: sentRow?.link });
       record(
         "A cannot open its own invite",

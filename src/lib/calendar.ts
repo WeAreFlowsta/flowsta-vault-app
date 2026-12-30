@@ -68,3 +68,13 @@ export function today(): string {
   const now = new Date();
   return isoOf(now.getFullYear(), now.getMonth() + 1, now.getDate());
 }
+
+/** Today as a plain day in UTC, which is how a team counts its days. */
+export function utcToday(now = Date.now()): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+/** Whether a day can be picked: not before `first`, where there is one. */
+export function pickable(iso: string, first?: string): boolean {
+  return !first || iso >= first;
+}

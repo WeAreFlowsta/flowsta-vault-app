@@ -3,16 +3,30 @@
  * of actions. Only the actions that fit are put in it; what cannot be
  * undone comes last, in red, under a line (`MenuRule`).
  *
+ * It opens below the button, or above it where the window ends too soon.
  * A press outside or Escape closes it; a press on an action closes it and
  * does the action. For a test: the button carries the `data-testid`, each
  * action its own.
  */
 import { $, component$, Slot, useOnDocument, useSignal, type QRL } from "@builder.io/qwik";
+import { opensAbove } from "~/lib/menu";
 
 export const MoreMenu = component$<{ label?: string; /** Three dots in place of the word, for a row. */ dots?: boolean; "data-testid"?: string }>(({ label = "More", dots = false, ...rest }) => {
   const open = useSignal(false);
   const root = useSignal<HTMLElement>();
   const button = useSignal<HTMLButtonElement>();
+  const panel = useSignal<HTMLElement>();
+  const above = useSignal(false);
+  const toggle = $(() => {
+    above.value = false;
+    open.value = !open.value;
+    if (!open.value) return;
+    // Measured once it is drawn: what is in it decides how tall it is.
+    requestAnimationFrame(() => {
+      const [at, size] = [button.value?.getBoundingClientRect(), panel.value?.getBoundingClientRect()];
+      if (at && size) above.value = opensAbove(at, size.height, window.innerHeight);
+    });
+  });
   useOnDocument(
     "pointerdown",
     $((event) => {
@@ -43,7 +57,7 @@ export const MoreMenu = component$<{ label?: string; /** Three dots in place of 
             ? "v-focus inline-flex h-10 w-10 items-center justify-center rounded-full text-fg-2 hover:bg-hover hover:text-fg"
             : "v-focus inline-flex min-h-[50px] items-center rounded-full bg-inset px-6 text-base font-semibold text-fg hover:brightness-110"
         }
-        onClick$={() => (open.value = !open.value)}
+        onClick$={toggle}
       >
         {dots ? (
           <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
@@ -55,8 +69,9 @@ export const MoreMenu = component$<{ label?: string; /** Three dots in place of 
       </button>
       {open.value && (
         <div
+          ref={panel}
           role="menu"
-          class="v-pop-shadow absolute right-0 top-full z-30 mt-2 flex w-max min-w-[230px] max-w-[min(320px,calc(100vw-32px))] flex-col rounded-[22px] bg-pop p-2 text-fg"
+          class={`v-pop-shadow absolute right-0 z-30 flex ${above.value ? "bottom-full mb-2" : "top-full mt-2"} w-max min-w-[230px] max-w-[min(320px,calc(100vw-32px))] flex-col rounded-[22px] bg-pop p-2 text-fg`}
           onClick$={(event) => {
             if ((event.target as HTMLElement).closest('[role="menuitem"]')) open.value = false;
           }}

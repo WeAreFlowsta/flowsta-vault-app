@@ -2,6 +2,7 @@ import { $, component$, useSignal, type QRL } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "~/components/ui/Button";
 import { Field } from "~/components/ui/Field";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { Pick } from "~/components/teams/Pick";
 
 /**
@@ -114,6 +115,7 @@ export const Signals = component$<{
               {problem.value}
             </span>
           )}
+          <StillWorking when={busy.value} />
           <div class="flex gap-2.5">
             <Button
               kind="primary"

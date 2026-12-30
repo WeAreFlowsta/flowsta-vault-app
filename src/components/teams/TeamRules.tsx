@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { DateField } from "~/components/ui/DateField";
+import { utcToday } from "~/lib/calendar";
 import { Field } from "~/components/ui/Field";
 import { Pick } from "~/components/teams/Pick";
 import {
@@ -457,6 +458,7 @@ export const TeamRules = component$<{
                 <DateField
                   label="The last day this role is held (UTC)"
                   value={words.value}
+                  first={utcToday()}
                   data-testid="team-rule-until"
                   onPick$={(value) => {
                     words.value = value;
@@ -577,6 +579,7 @@ export const TeamRules = component$<{
                   <DateField
                     label="The team's last day (UTC)"
                     value={words.value}
+                    first={utcToday()}
                     data-testid="team-rule-until"
                     onPick$={(value) => {
                       words.value = value;
@@ -817,6 +820,7 @@ export const TeamRules = component$<{
               <DateField
                 label="Only until the end of a day (UTC), then as it is now. Empty for no end."
                 value={until.value}
+                first={utcToday()}
                 data-testid="team-rule-ends"
                 onPick$={(value) => {
                   until.value = value;

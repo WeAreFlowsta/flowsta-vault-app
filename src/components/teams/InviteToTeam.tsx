@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { DateField } from "~/components/ui/DateField";
+import { utcToday } from "~/lib/calendar";
 import { DropDown } from "~/components/ui/DropDown";
 import { PersonField } from "~/components/ui/PersonField";
 import { Picture } from "~/components/ui/Picture";
@@ -222,6 +223,7 @@ export const InviteToTeam = component$<{
           <DateField
             label="Their last day in the team (UTC). Leave empty for no last day."
             value={until.value}
+            first={utcToday()}
             data-testid="team-invite-until-day"
             onPick$={(value) => {
               until.value = value;

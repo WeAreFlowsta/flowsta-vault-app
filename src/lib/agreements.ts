@@ -537,7 +537,7 @@ export function sealOf(seal: Detail["seal"]): string | null {
   if (!seal) return null;
   return seal.state === "sealed"
     ? `Your seal is on the public record since ${day(seal.at)}.`
-    : "Your seal goes on the public record with the day's batch.";
+    : "Your seal goes on the public record by itself, with the day's batch. You can close this page.";
 }
 
 export interface Template {

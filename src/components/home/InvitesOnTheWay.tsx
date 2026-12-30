@@ -12,7 +12,8 @@ import { StateMark } from "~/components/ui/StateMark";
 
 export interface InvitesWaiting {
   held: number;
-  waiting: { kind: string; name: string }[];
+  /** `closed`: it no longer stands, so nothing will arrive. */
+  waiting: { kind: string; name: string; closed: boolean }[];
 }
 
 export const InvitesOnTheWay = component$(() => {
@@ -50,7 +51,7 @@ export const InvitesOnTheWay = component$(() => {
 
   return (
     <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="invites-on-the-way">
-      <SectionLabel class="mx-3.5">Invites on their way</SectionLabel>
+      <SectionLabel class="mx-3.5">{waiting.length > 0 && waiting.every((w) => w.closed) ? "Invites" : "Invites on their way"}</SectionLabel>
       <Rows>
         {held > 0 && waiting.length === 0 && (
           <Row>
@@ -63,9 +64,11 @@ export const InvitesOnTheWay = component$(() => {
             <RowTitle>{w.name || (w.kind === "team" ? "A team" : "An agreement")}</RowTitle>
             <RowNote>
               {w.kind === "team" ? "Team invite. " : "Agreement to sign. "}
-              It arrives when the sender next opens their Vault. Nothing for you to do.
+              {w.closed
+                ? "It no longer works: it was taken back, declined or ran out. Ask the sender for a new one."
+                : "It arrives when the sender next opens their Vault. Nothing for you to do."}
             </RowNote>
-            <span q:slot="end"><StateMark mark="wait" /></span>
+            {!w.closed && <span q:slot="end"><StateMark mark="wait" /></span>}
           </Row>
         ))}
       </Rows>

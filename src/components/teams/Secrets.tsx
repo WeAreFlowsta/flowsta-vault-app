@@ -12,6 +12,7 @@ import { Card, SectionLabel } from "~/components/ui/Card";
 import { Row, RowNote, RowTitle } from "~/components/ui/Row";
 import { Dialog } from "~/components/ui/Dialog";
 import { Field } from "~/components/ui/Field";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { Pick } from "~/components/teams/Pick";
 import { type KnownPerson } from "~/lib/agreements";
 import {
@@ -251,6 +252,7 @@ export const TeamSecrets = component$<{
                                 {failed.value}
                               </Alert>
                             )}
+                            <StillWorking when={busy.value} />
                             <Button
                               q:slot="actions"
                               disabled={busy.value}
@@ -318,6 +320,7 @@ export const TeamSecrets = component$<{
                   {failed.value}
                 </Alert>
               )}
+              <StillWorking when={busy.value} />
               <Button
                 q:slot="actions"
                 disabled={busy.value}
