@@ -237,19 +237,26 @@ jobs:
             Assert-Pinned $dest "$rel/$bin-$t.exe"
           }
 
-      # The build of libsodium-sys-stable downloads this file with one try, so
-      # one dropped connection fails the whole build. Fetched here with
-      # several; the build checks its signature either way. The name is the
-      # one that crate's build.rs asks for: a new version may ask for another.
+      # On Windows the build of libsodium-sys-stable ends up downloading its
+      # ready-made library with one try, so one dropped connection fails the
+      # whole build. Fetched here with several. Told of a folder, that build
+      # reads everything from it, so the source it ships is put there too.
+      # It checks the signature of both either way. The zip's name is the one
+      # that crate's build.rs asks for: a new version may ask for another.
       - name: Fetch libsodium (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           dir="$RUNNER_TEMP/libsodium"; mkdir -p "$dir"
+          cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+          version=$(grep -A1 '^name = "libsodium-sys-stable"' src-tauri/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p' | tr -d '\r')
+          home=$(cygpath -u "${CARGO_HOME:-$HOME/.cargo}")
+          cp "$home"/registry/src/*/libsodium-sys-stable-"$version"/LATEST.tar.gz* "$dir/"
           for file in libsodium-1.0.21-stable-msvc.zip libsodium-1.0.21-stable-msvc.zip.minisig; do
             curl -fsSL --retry 8 --retry-all-errors --retry-delay 10 --connect-timeout 20 --max-time 300 \
               -o "$dir/$file" "https://download.libsodium.org/libsodium/releases/$file"
           done
+          ls -l "$dir"
           echo "SODIUM_DIST_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
 
       - name: Install frontend dependencies
