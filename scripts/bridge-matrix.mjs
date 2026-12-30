@@ -92,6 +92,9 @@ import fs from "node:fs";
 
 const ORIGIN = process.env.VAULT_MATRIX_ORIGIN || "https://ourtest.flowsta.com";
 const EVIL_ORIGIN = "https://example.com";
+// A time the nodes give: each writes what it holds once in ten minutes, two
+// have to say it, and then each Vault reads it in its own round.
+const NODES_TIME_SECS = 1500;
 const API =
   process.env.VAULT_MATRIX_API || "https://auth-api-staging.flowsta.com";
 const PHASE = (
@@ -7612,8 +7615,8 @@ async function runMembersLeg() {
     const e = (await teamOn(port))?.team_ends;
     return e?.too_few_until ? e : null;
   };
-  const endA = await until(async () => endsOn(a), 900);
-  const endB = await until(async () => endsOn(b), 900);
+  const endA = await until(async () => endsOn(a), NODES_TIME_SECS);
+  const endB = await until(async () => endsOn(b), NODES_TIME_SECS);
   const fiveDays = 5 * 86400000;
   record(
     "both Vaults say the team has too few people, and the same day it ends, 5 days on",
@@ -7677,8 +7680,8 @@ async function runMembersLeg() {
     const c = (await teamOn(port))?.changes?.find((c) => c.proposal === asks.data.proposal);
     return c?.tie?.from ? c : null;
   };
-  const tiedA = await until(async () => tiedOn(a), 900);
-  const tiedB = await until(async () => tiedOn(b), 900);
+  const tiedA = await until(async () => tiedOn(a), NODES_TIME_SECS);
+  const tiedB = await until(async () => tiedOn(b), NODES_TIME_SECS);
   const threeDays = 3 * 86400000;
   record(
     "both Vaults say it stands at a tie, that A can settle it, and the same day from which, 3 days on",
