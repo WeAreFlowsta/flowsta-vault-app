@@ -264,7 +264,7 @@ describe("approval dialogs", () => {
     const warning = await text("link-elsewhere-warning");
     console.log(`e2e: a website's link dialog says: ${siteTitle} | ${warning}`);
     expect(siteTitle).toMatch(/^Let dialog-site\.example connect as .+\?$/);
-    expect(warning).toContain("It is connected from somewhere else already");
+    expect(warning).toContain("It is connected from an app on this device already");
     await click("link-deny");
     expect((await site).status).toBe(403);
   });
