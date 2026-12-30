@@ -173,6 +173,58 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
     await note("a role is short");
   });
 
+  it("the club says who can be a member, in its own words", async () => {
+    await change("who_can_be");
+    await type("team-rule-words", 'People who "row"');
+    await browser.waitUntil(async () => (await (await byId("team-rule-problem")).isExisting()) && (await text("team-rule-problem")).includes("no quotation marks"), { timeout: 60_000, timeoutMsg: "quotation marks were not refused in words" });
+    expect(await (await byId("team-rule-sign")).isEnabled()).toBe(false);
+    await type("team-rule-words", "People who row on the lake");
+    await type("team-rule-months", "12");
+    await shown("The team looks at who meets this again every year.");
+    await shot("blocks-who-preview");
+    await signed("who_can_be", "People who row on the lake (looked at again every year)");
+    await note("who can be a member");
+    await part("People");
+    await click("team-invite-open");
+    await (await byId("team-invite")).waitForDisplayed({ timeout: 30_000 });
+    expect(await text("team-invite-who-can-be")).toContain("People who row on the lake");
+    await shot("blocks-who-invite");
+    await click("team-invite-back");
+  });
+
+  it("the club makes a role of its own, calls it something else, and takes it away", async () => {
+    await part("How it works");
+    if (!(await (await byId("team-rule-role-add")).isDisplayed())) await click("team-rules-more");
+    await click("team-rule-role-add");
+    await type("team-rule-role-name", "Boat keeper");
+    await click("team-rule-power-sign");
+    await shown("Whoever holds the role boat_keeper can read what the team shares, add to it and sign for the team.");
+    await shot("blocks-role-new");
+    await note("a new role");
+    await signed("role.boat_keeper", "sign for the team");
+
+    // More than anyone who removes people can do: refused before it is signed.
+    await change("role.boat_keeper");
+    await click("team-rule-powers-more");
+    await click("team-rule-power-delete");
+    await browser.waitUntil(async () => (await (await byId("team-rule-problem")).isExisting()) && (await text("team-rule-problem")).includes("nobody could remove someone"), { timeout: 60_000, timeoutMsg: "a role beyond removal was not refused in words" });
+    expect(await (await byId("team-rule-sign")).isEnabled()).toBe(false);
+    await shot("blocks-role-refused");
+    await click("team-rule-power-delete");
+    await type("team-rule-role-name", "Boat house");
+    await shown("The version before called this role boat_keeper.");
+    await signed("role.boat_house", "sign for the team");
+    expect(await (await byId("team-rule-role.boat_keeper")).isExisting()).toBe(false);
+
+    await change("role.boat_house");
+    await click("team-rule-role-gone");
+    await browser.waitUntil(async () => (await (await byId("team-rule-preview")).isExisting()) && (await text("team-rule-preview")).includes("It would no longer say"), { timeout: 60_000, timeoutMsg: "taking the role away was not shown before signing" });
+    await shot("blocks-role-gone");
+    await click("team-rule-sign");
+    await browser.waitUntil(async () => !(await (await byId("team-rule-sign")).isExisting()) && !(await (await byId("team-rule-role.boat_house")).isExisting()), { timeout: 300_000, timeoutMsg: "the role is still there after it was taken away" });
+    await note("a role taken away");
+  });
+
   it("no screen showed wording the app must never show", async () => {
     if (problems.length) console.log("WORDING PROBLEMS:\n  " + [...new Set(problems)].join("\n  "));
     expect([...new Set(problems)]).toEqual([]);
