@@ -10,7 +10,7 @@ import { OPEN_CONNECTION } from "~/lib/connections";
 import { dataWorkContext, signaturesContext } from "~/lib/context";
 import { shown, type Creation } from "~/lib/creations";
 import type { Team } from "~/lib/teams";
-import { allHaveIt, exportSaid, holding, importFailed, importSaid, OPEN_SAVED, savedRows, type AppRow, type BackupAppSummary, type BackupMeta, type ImportResult, type Progress, type Said } from "~/lib/your-data";
+import { allHaveIt, exportFailed, exportSaid, holding, importFailed, importSaid, OPEN_SAVED, savedRows, type AppRow, type BackupAppSummary, type BackupMeta, type ImportResult, type Progress, type Said } from "~/lib/your-data";
 
 declare const __API_URL__: string;
 
@@ -145,7 +145,7 @@ export default component$(() => {
       long.said = await run();
     } catch (e) {
       console.error(`The ${what} failed:`, e);
-      long.said = what === "import" ? importFailed(String(e)) : { tone: "bad", title: "The export did not finish", more: String(e) };
+      long.said = what === "import" ? importFailed(String(e)) : exportFailed(String(e));
     } finally {
       end();
       long.working = null;
@@ -241,12 +241,15 @@ export default component$(() => {
         const name = `${(save.app_name || "app").toLowerCase().replace(/\s+/g, "-")}-${(save.label || "latest").replace(/\s+/g, "-")}-${new Date(save.created_at * 1000).toISOString().split("T")[0]}.json`;
         const path = await saveAs(name);
         if (!path) return;
+        [busy.value, long.said] = [true, null];
         try {
           await invoke("export_single_backup_to_file", { clientId: save.client_id, label: save.label, path });
           long.said = { tone: "ok", title: "Exported. Keep it somewhere safe." };
         } catch (e) {
           console.error("A save could not be exported:", e);
-          long.said = { tone: "bad", title: "That could not be exported", more: String(e) };
+          long.said = exportFailed(String(e), "That could not be exported");
+        } finally {
+          busy.value = false;
         }
       }}
       onDeleteOne$={async (save) => {
@@ -260,7 +263,14 @@ export default component$(() => {
         open.value = null;
         await remove($(() => invoke("delete_app_backup", { clientId: app.client_id })), app.moved ? "The copy of your account is deleted." : `What ${app.name} saved here is deleted.`);
       }}
-      onDocument$={() => openLink(`${__API_URL__}/did/${me.value!.agent_pub_key}`)}
+      onDocument$={async () => {
+        try {
+          await openLink(`${__API_URL__}/did/${me.value!.agent_pub_key}`);
+        } catch (e) {
+          console.error("The browser could not be opened:", e);
+          long.said = { tone: "bad", title: "Your browser could not be opened. Try again in a moment." };
+        }
+      }}
     />
   );
 });

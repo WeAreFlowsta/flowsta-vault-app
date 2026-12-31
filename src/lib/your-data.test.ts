@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allHaveIt, exportSaid, holding, howFar, importFailed, importSaid, keptWords, lastExported, namesInLine, savedRows, savesInOrder, saveWords, type BackupMeta, type ImportResult } from "./your-data";
+import { allHaveIt, exportFailed, exportSaid, holding, howFar, importFailed, importSaid, keptWords, lastExported, namesInLine, savedRows, savesInOrder, saveWords, type BackupMeta, type ImportResult } from "./your-data";
 
 const NOW = new Date(2026, 11, 30, 15).getTime();
 const secs = (year: number, month: number, day: number, hour = 0, minute = 0) => new Date(year, month, day, hour, minute).getTime() / 1000;
@@ -64,7 +64,8 @@ test("an import says how it ended, and nothing found is never all done", () => {
 test("why an import did not start, and how far one is", () => {
   assert.equal(importFailed("This export belongs to a different identity (uhCAk…)").title, "That file is from a different identity");
   assert.equal(importFailed("That file is not a valid Flowsta export").tone, "bad");
-  assert.equal(importFailed("Disk full").more, "Disk full");
+  assert.match(importFailed("Disk full").more!, /Try again.*Disk full$/);
+  assert.match(exportFailed("Disk full").more!, /still here.*Try again.*Disk full$/);
   assert.equal(howFar({ op: "export", stage: "", current: 1, total: 4, can_skip: false }), 25);
   assert.equal(howFar({ op: "export", stage: "", current: null, total: null, can_skip: true }), null);
   assert.equal(exportSaid(1, true, false).tone, "warn", "a file without the private records is never said to be everything");

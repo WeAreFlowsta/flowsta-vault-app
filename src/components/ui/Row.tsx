@@ -9,6 +9,7 @@
  * and a second line: use `RowTitle` and `RowNote`), `end` (a state, a button).
  */
 import { component$, Slot, type QRL } from "@builder.io/qwik";
+import { StillWorking } from "./StillWorking";
 
 export const Rows = component$<{ class?: string; "data-testid"?: string }>(
   ({ class: extra = "", ...rest }) => (
@@ -112,10 +113,16 @@ export const Skeleton = component$<{ lines?: number; class?: string }>(
  * lines) and a line that says what is being read, so the page never shows
  * bare bars. `words` is said to a screen reader as well.
  */
-export const Loading = component$<{ words: string; rows?: number; "data-testid"?: string }>(
-  ({ words, rows = 3, ...rest }) => (
+export const Loading = component$<{ words: string; rows?: number; explained?: boolean; "data-testid"?: string }>(
+  ({ words, rows = 3, explained = false, ...rest }) => (
     <div role="status" data-testid={rest["data-testid"]} class="flex flex-col">
       <span class="px-3.5 pb-1 pt-2 text-[14.5px] text-fg-2">{words}</span>
+      {/* `explained`: the words already say how long it can take. */}
+      {!explained && (
+        <span class="px-3.5 empty:hidden">
+          <StillWorking when line="Still getting it. It shows up here by itself." />
+        </span>
+      )}
       <div aria-hidden="true" class="v-rows flex animate-pulse flex-col motion-reduce:animate-none">
         {Array.from({ length: rows }, (_, i) => (
           <div key={i} class="v-row flex items-center gap-[15px] px-3.5 py-[13px]">

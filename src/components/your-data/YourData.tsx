@@ -15,6 +15,7 @@ import { LineIcon, type LINES } from "~/components/ui/LineIcon";
 import { MenuItem, MoreMenu } from "~/components/ui/MoreMenu";
 import { Acts, Letter, OpenRow } from "~/components/ui/OpenRow";
 import { Loading, Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { Switch } from "~/components/ui/Switch";
 import { howFar, keptWords, type AllHaveIt, lastExported, namesInLine, savesInOrder, saveWords, MOVED, type AppRow, type BackupMeta, type Progress, type Said } from "~/lib/your-data";
 
@@ -118,6 +119,7 @@ export const YourData = component$<YourDataProps>((props) => {
               <div class="v-kept-bar" role="progressbar" aria-label={working === "import" ? "Importing" : "Exporting"} aria-valuenow={far ?? undefined}>
                 <i class={far === null ? "w-full opacity-40 motion-safe:animate-pulse" : "motion-safe:transition-[width]"} style={far === null ? undefined : { width: `${far}%` }} />
               </div>
+              <p>You can leave this page. It carries on.</p>
               {progress?.can_skip && (
                 <button type="button" class="v-focus v-kept-skip" data-testid="your-data-skip" onClick$={props.onSkip$}>
                   Finish without signatures. They stay safe on the network
@@ -155,6 +157,7 @@ export const YourData = component$<YourDataProps>((props) => {
         </div>
       </section>
 
+      <StillWorking when={props.busy} />
       {props.said && (
         <Alert tone={props.said.tone} title={props.said.title} data-testid="your-data-said">
           {props.said.more}

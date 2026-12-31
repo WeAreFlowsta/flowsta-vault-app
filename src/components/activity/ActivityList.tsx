@@ -51,6 +51,7 @@ export const ActivityList = component$<{
           <Tabs
             items={CHOICES.map((c) => c.label)}
             active={choice.value}
+            label="What to show"
             data-testid="activity-choices"
             onPick$={(i) => {
               [choice.value, upTo.value] = [i, STEP];

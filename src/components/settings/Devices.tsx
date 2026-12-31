@@ -104,7 +104,7 @@ export const Devices = component$<DevicesProps>((props) => {
       <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="devices-list">
         <SectionLabel class="mx-3.5">{list?.length ? devicesCounted(list) : "Your devices"}</SectionLabel>
         {!list?.length ? (
-          <Loading words={props.starting || list ? "Your Vault is still starting. Your devices show here in a few minutes." : "Reading your devices..."} rows={2} />
+          <Loading words={props.starting || list ? "Your Vault is still starting. Your devices show here in a few minutes." : "Reading your devices..."} explained={props.starting || !!list} rows={2} />
         ) : (
           <Rows>
             {list.map((d) => {
