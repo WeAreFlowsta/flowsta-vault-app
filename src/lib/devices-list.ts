@@ -169,6 +169,15 @@ export function deviceSaid(d: DeviceRow, said: SaidHolds[], mine: number, now: n
   return { mark: "off", says, more: apart > 0 ? "It does not have the newest yet" : apart < 0 ? "It has something this device does not have yet" : quiet ? "No longer have it? Remove it" : null };
 }
 
+/** This device showed the code, and the other one was to type it. */
+export function codeHereError(e: unknown): string {
+  const msg = String(e);
+  if (/holds a different identity/i.test(msg)) return "That device has another identity. Use one that has this one.";
+  if (msg.includes("pair_timeout")) return "The code ran out before it was used. Get a new one.";
+  if (msg.includes("api_unreachable")) return "Couldn't reach Flowsta. Check your connection, or use your 24 words.";
+  return "That didn't work. Get a new code and try again.";
+}
+
 export function claimError(e: unknown): string {
   const msg = String(e);
   if (msg.includes("invalid_code"))

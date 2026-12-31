@@ -4620,6 +4620,14 @@ async fn sign_document_core(
         "origin": origin,
         "commit": req.commit,
         "amends": supersedes_bytes.is_some(),
+        // Everything else that is published with it: the person says yes to
+        // all of it, so all of it is shown.
+        "intent": req.intent,
+        "ai_generation": req.ai_generation,
+        "content_rights": req.content_rights,
+        "comment": req.comment,
+        "look_alike": req.perceptual_hash.is_some(),
+        "picture": req.thumbnail,
         // Whose quota this signature draws from - the dialog says so.
         "sponsored_by": sponsor_state.as_ref().filter(|sp| !sp.exhausted).map(|sp| sp.app_name.clone()),
         "sponsor_exhausted": sponsor_state.as_ref().map(|sp| sp.exhausted).unwrap_or(false),
@@ -5133,6 +5141,7 @@ async fn profile_update_core(
             "display_name": display_name,
             "picture_changed": picture.is_some() || reset_picture,
             "picture_reset": reset_picture,
+            "picture": picture,
         }),
         None,
     )
@@ -5238,6 +5247,10 @@ async fn cell_op_approval(
     op: &str,
     origin: Option<String>,
     detail: Option<String>,
+    // The signature it is about, and the new picture where there is one: the
+    // dialog shows both.
+    action_hash: &str,
+    picture: Option<&str>,
     test_deny: bool,
 ) -> Result<(), (StatusCode, Json<IpcError>)> {
     raise_window(&state.app_handle);
@@ -5250,6 +5263,8 @@ async fn cell_op_approval(
             "op": op,
             "origin": origin,
             "detail": detail,
+            "action_hash": action_hash,
+            "picture": picture,
         }),
         None,
     )
@@ -5472,7 +5487,7 @@ async fn revoke_signature_core(
     }
 
     set_job_stage(&state, &job_id, "awaiting_approval");
-    cell_op_approval(&state, "revoke", origin.clone(), req.reason.clone(), test_deny).await?;
+    cell_op_approval(&state, "revoke", origin.clone(), req.reason.clone(), &req.action_hash, None, test_deny).await?;
 
     set_job_stage(&state, &job_id, "publishing");
     let _commit_guard = state.app_state.commit_serial.lock().await;
@@ -5577,7 +5592,7 @@ async fn set_thumbnail_core(
     }
 
     set_job_stage(&state, &job_id, "awaiting_approval");
-    cell_op_approval(&state, "thumbnail", origin.clone(), None, test_deny).await?;
+    cell_op_approval(&state, "thumbnail", origin.clone(), None, &req.action_hash, Some(req.thumbnail.as_str()), test_deny).await?;
 
     set_job_stage(&state, &job_id, "publishing");
     let _commit_guard = state.app_state.commit_serial.lock().await;

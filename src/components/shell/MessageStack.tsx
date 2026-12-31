@@ -33,6 +33,8 @@ interface MessageStackProps {
   updateStage: Signal<"password" | "installing" | "restarting" | "failed" | null>;
   autoApprovedNotice: Signal<string | null>;
   relayApprovedFlash: Signal<boolean>;
+  /** A request went away before it was answered. */
+  tooLate: Signal<boolean>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   opActivity: Signal<any | null>;
   opRecent: Signal<any[]>;
@@ -40,7 +42,7 @@ interface MessageStackProps {
 }
 
 export const MessageStack = component$<MessageStackProps>(
-  ({ updatedFrom, updateReady, updateStage, autoApprovedNotice, relayApprovedFlash, opActivity, opRecent, opRecentOpen }) => {
+  ({ updatedFrom, updateReady, updateStage, autoApprovedNotice, relayApprovedFlash, tooLate, opActivity, opRecent, opRecentOpen }) => {
     return (
       <>
         {/* The Vault's messages, one stack at the bottom right (clear of the
@@ -118,7 +120,7 @@ export const MessageStack = component$<MessageStackProps>(
           <div class={`${INNER} ${BOX.info}`}>
             <ToneIcon tone="info" />
             <p class={TITLE}>
-              {autoApprovedNotice.value} signed in with your identity (remembered app).
+              You signed in to {autoApprovedNotice.value} without being asked, as you chose.
             </p>
           </div>
           </div>
@@ -130,8 +132,24 @@ export const MessageStack = component$<MessageStackProps>(
           <div class={`${INNER} ${BOX.ok}`}>
             <ToneIcon tone="ok" />
             <p class={TITLE}>
-              Approved - your other device is now signed in.
+              Approved. You are signed in there now.
             </p>
+          </div>
+          </div>
+        )}
+
+        {/* A window that asked is gone: its time ran out, or whoever asked stopped */}
+        {tooLate.value && (
+          <div data-testid="ask-too-late" class={GROUND}>
+          <div class={`${INNER} ${BOX.info}`}>
+            <ToneIcon tone="info" />
+            <div class="min-w-0 flex-1">
+              <p class={TITLE}>That request is no longer waiting</p>
+              <p class={LINE}>It ran out of time or was stopped, and nothing was done. Start it again where it came from.</p>
+            </div>
+            <button type="button" aria-label="Dismiss" class={CLOSE} onClick$={() => (tooLate.value = false)}>
+              ×
+            </button>
           </div>
           </div>
         )}

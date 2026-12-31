@@ -9,6 +9,8 @@
  * be at that address.
  */
 import { isFlowsta as flowstaHost, list, NAMED, profileOf } from "./connections";
+import { saidOf, type Creation } from "./creations";
+import { localDay } from "./dates";
 import { minutesWords, secretSetWords, teamAccessWords, type SecretSetRequestInfo, type TeamAccessRequestInfo } from "./teams";
 
 export interface AskWords {
@@ -194,6 +196,7 @@ export function linkAsk(r: LinkAsk, email: string | null | undefined, usedElsewh
       ...(can.length ? [fact("It can", list(can).replace(/^./, (c) => c.toUpperCase()))] : []),
       ...(other.length ? [fact("It also asks for", other.join(", "))] : []),
       ...(r.description ? [fact("About it", r.description)] : []),
+      fact("Until", "You disconnect it, in Connections"),
     ],
     says: [
       ...(checked || !r.origin ? [] : [`The maker of ${r.app_name} has not said where it connects from, so ${siteOf(r.origin) ? "this address" : "this"} is not checked.`]),
@@ -216,7 +219,18 @@ export interface FileAsk {
   sponsored_by?: string | null;
   sponsor_exhausted?: boolean;
   quota_remaining?: number | null;
+  /** What the app publishes with the signature, in the person's name. */
+  intent?: string | null;
+  ai_generation?: string | null;
+  content_rights?: Creation["content_rights"];
+  comment?: string | null;
+  picture?: string | null;
+  /** How the file looks or sounds, in short: a changed copy can be found by it. */
+  look_alike?: boolean;
 }
+
+/** A picture that can be shown in a window that asks: one that came with the request, never one to be fetched. */
+export const shownPicture = (picture: string | null | undefined): string | null => (picture && /^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml)[;,]/i.test(picture) ? picture : null);
 
 export function fileAsk(r: FileAsk): AskWords {
   const name = r.known_name || (siteOf(r.origin) && isFlowsta(r.origin!) ? r.app_name : (siteOf(r.origin) ?? pageOf(r.origin) ?? r.app_name));
@@ -226,7 +240,10 @@ export function fileAsk(r: FileAsk): AskWords {
     ...whoAsks(r, name),
     title: r.label ? `Sign “${r.label}”?` : "Sign this file?",
     facts: r.commit
-      ? [fact("Public", "That you signed it, and when"), ...(r.amends ? [fact("Replaces", "One you made before, which stays in its history")] : []), ...(uses ? [fact("Uses", uses)] : [])]
+      ? [
+          fact("Public", `That you signed it, and when${r.picture ? `. With ${shownPicture(r.picture) ? "this" : "a"} small picture of it` : ""}`),
+          ...saidOf(r).map((one) => fact(one.label, one.value)),
+          ...(r.amends ? [fact("Replaces", "One you made before, which stays in its history")] : []), ...(uses ? [fact("Uses", uses)] : [])]
       : [fact("Goes to", `${start(name)}. The Vault does not make it public`)],
     says: [],
     no: "Don't sign",
@@ -247,23 +264,33 @@ export function rawSignAsk(r: { app_name: string; origin: string | null; payload
   };
 }
 
-export function changeSignatureAsk(r: { op: string; origin: string | null; detail: string | null }): AskWords {
+export interface ChangeAsk {
+  op: string;
+  origin: string | null;
+  detail: string | null;
+  action_hash?: string | null;
+  picture?: string | null;
+}
+
+/** `creation`: the one it is about, where this Vault has it. */
+export function changeSignatureAsk(r: ChangeAsk, creation?: Creation | null): AskWords {
+  const about = creation ? [fact("Creation", `${creation.fileName ? `“${creation.fileName}”` : "A file"}${creation.signed_at ? `, signed ${localDay(creation.signed_at)}` : ""}`)] : [];
   const who = { line: "world" as const, name: "A Flowsta page", from: siteOf(r.origin) ?? "flowsta.com" };
   return r.op === "revoke"
     ? {
         ...who,
         title: "Withdraw your signature?",
         warn: ["This cannot be undone", "Anyone who checks the file will see that you withdrew it."],
-        facts: r.detail ? [fact("Reason", r.detail)] : [],
+        facts: [...about, ...(r.detail ? [fact("Reason", r.detail)] : [])],
         says: [],
         no: "Keep it",
         yes: "Withdraw",
         final: true,
       }
-    : { ...who, title: "Change the picture of a creation?", facts: [], says: ["Everyone who looks at your signature will see the new one."], no: "Not now", yes: "Change it" };
+    : { ...who, title: "Change the picture of a creation?", facts: about, says: [`Everyone who looks at your signature will see ${shownPicture(r.picture) ? "this one" : "the new one"}.`], no: "Not now", yes: "Change it" };
 }
 
-export function profileAsk(r: { origin: string | null; display_name: string | null; picture_changed: boolean; picture_reset?: boolean }): AskWords {
+export function profileAsk(r: { origin: string | null; display_name: string | null; picture_changed: boolean; picture_reset?: boolean; picture?: string | null }): AskWords {
   return {
     line: "world",
     name: "A Flowsta page",
@@ -271,7 +298,7 @@ export function profileAsk(r: { origin: string | null; display_name: string | nu
     title: "Change your profile?",
     facts: [
       ...(r.display_name ? [fact("New name", r.display_name)] : []),
-      ...(r.picture_changed ? [fact("Picture", r.picture_reset ? "Back to your own pattern" : "A new one")] : []),
+      ...(r.picture_changed ? [fact("Picture", r.picture_reset ? "Back to your own pattern" : shownPicture(r.picture) ? "This one" : /^https:/i.test(r.picture ?? "") ? `A new one, from ${siteOf(r.picture)?.split("/")[0]}` : "A new one")] : []),
     ],
     says: [],
     no: "Not now",
@@ -287,6 +314,7 @@ export function sealAsk(r: { app_name: string; origin: string | null }): AskWord
     facts: [
       fact("It can", "Prove that you held something at a certain time"),
       fact("Public", `That you sealed something, and when. Not what it was, or that it was for ${r.app_name}`),
+      fact("Until", "You disconnect it, in Connections"),
     ],
     says: [],
     no: "Not now",
@@ -324,7 +352,7 @@ export const standWords = (r: SecretUseAsk): string => (r.stand_minutes ? `Don't
 /** An app asks to see the person's teams, or to change one of them. */
 export function teamAsk(r: TeamAccessRequestInfo): AskWords {
   const { title, from, yes } = teamAccessWords(r);
-  return { name: r.app_name, from: fromWords(r.origin), title, facts: [], says: [from], no: "Not now", yes };
+  return { name: r.app_name, from: fromWords(r.origin), title, facts: r.change ? [] : [fact("Until", "You disconnect it, in Connections")], says: [from], no: "Not now", yes };
 }
 
 /** A program asks for a team's secret to be supplied; its value is typed or picked in the window. */
@@ -361,4 +389,24 @@ export function releaseManifestAsk(app: string, origin: string | null, release: 
     no: "Don't sign",
     yes: "Sign and publish",
   };
+}
+
+/** What waits behind the lock, on the unlock screen. */
+export function waitingBehindLock(w: { reason: string; origin: string | null; label?: string | null; app_name?: string | null }): { title: string; body: string } {
+  const flowsta = !!w.origin && isFlowsta(w.origin);
+  // Only Flowsta's own page may say what another site is called.
+  const named = w.app_name || (flowsta && /^sign in to (.+)$/i.exec(w.label ?? "")?.[1]) || (flowsta ? "Flowsta" : (siteOf(w.origin) ?? pageOf(w.origin) ?? "An app"));
+  const page = siteOf(w.origin) ?? "A Flowsta page";
+  switch (w.reason) {
+    case "sign-in":
+      return { title: `${start(named)} is waiting`, body: "Unlock to answer its sign-in." };
+    case "revoke":
+      return { title: "A signature is waiting to be withdrawn", body: `${page} asks for it. Unlock to look at it.` };
+    case "thumbnail":
+      return { title: "A new picture for a creation is waiting", body: `${page} asks for it. Unlock to look at it.` };
+    case "profile":
+      return { title: "A change to your profile is waiting", body: `${page} asks for it. Unlock to look at it.` };
+    default:
+      return { title: "A file is waiting to be signed", body: `${start(named)} asks for it. Unlock to look at it.` };
+  }
 }

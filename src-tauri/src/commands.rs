@@ -5118,7 +5118,14 @@ pub(crate) fn requests_changed(app: &tauri::AppHandle) {
 /// Everything waiting for the person, oldest first ("Waiting for you").
 #[tauri::command]
 pub fn get_requests(state: State<'_, Arc<AppState>>) -> Vec<crate::requests::RequestView> {
-    state.requests.waiting(crate::devices::now_ms())
+    let mut waiting = state.requests.waiting(crate::devices::now_ms());
+    for one in &mut waiting {
+        // The list is read every few seconds; a picture is for the dialog only.
+        if let Some(summary) = one.summary.as_object_mut() {
+            summary.remove("picture");
+        }
+    }
+    waiting
 }
 
 /// The person's no to any waiting request, by id. A yes is given only in the
@@ -5347,16 +5354,18 @@ pub fn respond_cell_op_request(approved: bool, id: Option<String>, app: tauri::A
 /// Respond to a pending generic /sign approval dialog.
 #[tauri::command]
 pub fn respond_raw_sign_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    answer_shown(&app, &state, crate::requests::RequestKind::RawSign, id, approved);
-    Ok(())
+    answer_shown(&app, &state, crate::requests::RequestKind::RawSign, id, approved)
+        .map(|_| ())
+        .ok_or_else(|| "No pending sign request".to_string())
 }
 
 /// Respond to a pending manifest signing dialog (a node manifest or a
 /// release manifest).
 #[tauri::command]
 pub fn respond_manifest_sign_request(approved: bool, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    answer_shown(&app, &state, crate::requests::RequestKind::Manifest, id, approved);
-    Ok(())
+    answer_shown(&app, &state, crate::requests::RequestKind::Manifest, id, approved)
+        .map(|_| ())
+        .ok_or_else(|| "No pending manifest to sign".to_string())
 }
 
 /// Get the pending document-sign request info (for the approval dialog).

@@ -2,6 +2,7 @@
  * What Settings says: the lines under its rows, and when a form can be sent.
  * Rules only, no drawing.
  */
+import { passwordProblem as newPasswordProblem } from "./setup";
 import { whenWords } from "./connections";
 import { isValidEmail, normalizeEmail } from "./email";
 import { checkVaultPassword } from "./password-strength";
@@ -57,7 +58,7 @@ export function passwordProblem(now: string, next: string): string | null {
   if (!now) return "Type the password you use now.";
   const check = checkVaultPassword(next);
   if (next.length < 10) return "The new one needs at least 10 characters.";
-  if (!check.valid) return check.hint || "Choose a stronger new password.";
+  if (!check.valid) return newPasswordProblem(next);
   if (next === now) return "The new one is the same as the old one.";
   return null;
 }

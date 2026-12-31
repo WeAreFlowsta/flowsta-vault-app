@@ -15,12 +15,26 @@ interface PasswordBoxProps {
   "data-testid"?: string;
 }
 
+/** How good a new password is, in three bars and a few words. */
+export const Strength = component$<{ password: string }>(({ password }) => {
+  const strength = strengthOf(password);
+  return (
+    <span class="flex items-center gap-3 text-[14.5px] text-fg-2" data-testid="password-strength">
+      <span aria-hidden="true" class="v-door-bars !w-[110px]">
+        {[1, 2, 3].map((bar) => (
+          <i key={bar} data-on={bar <= strength.bars || undefined} data-good={strength.bars > 1 || undefined} />
+        ))}
+      </span>
+      {strength.says}
+    </span>
+  );
+});
+
 export const PasswordBox = component$<PasswordBoxProps>(({ label, value, fresh = false, help, disabled = false, wrong = false, onInput$, ...rest }) => {
   const shown = useSignal(false);
   const box = useSignal<HTMLInputElement>();
   // Written once: a later render must not put back what stood before the last key.
   const first = useConstant(() => value);
-  const strength = strengthOf(value);
   const id = useId();
   return (
     <div class="flex flex-col gap-[7px] text-left">
@@ -60,16 +74,7 @@ export const PasswordBox = component$<PasswordBoxProps>(({ label, value, fresh =
         </button>
       </div>
       <div id={id} class="flex flex-col gap-[7px] empty:hidden">
-      {fresh && (
-        <span class="flex items-center gap-3 text-[14.5px] text-fg-2" data-testid="password-strength">
-          <span aria-hidden="true" class="v-door-bars !w-[110px]">
-            {[1, 2, 3].map((bar) => (
-              <i key={bar} data-on={bar <= strength.bars || undefined} data-good={strength.bars > 1 || undefined} />
-            ))}
-          </span>
-          {strength.says}
-        </span>
-      )}
+      {fresh && <Strength password={value} />}
       {help && <small class="text-[14.5px] text-fg-2">{help}</small>}
       </div>
     </div>

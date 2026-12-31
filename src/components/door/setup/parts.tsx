@@ -2,6 +2,7 @@
 import { component$, Slot, useConstant, type QRL } from "@builder.io/qwik";
 import { Button } from "~/components/ui/Button";
 import { LineIcon, type LINES } from "~/components/ui/LineIcon";
+import { StillWorking } from "~/components/ui/StillWorking";
 import type { SetupAct } from "~/components/door/Setup";
 import { wordCount, type SetupState, type SetupStep } from "~/lib/setup";
 
@@ -18,6 +19,8 @@ export const Problem = component$<{ s: SetupState }>(({ s }) => (
 
 /** The two buttons at the foot of a step: back, and on. `does`: what the second one asks for, so only it turns. */
 export const Foot = component$<{ s: SetupState; back?: SetupStep; backSays?: string; onBack$?: QRL<() => void>; next?: string; nextId?: string; does?: SetupAct }>(({ s, back, backSays = "Back", onBack$, next, nextId, does }) => (
+  <>
+  <StillWorking when={!!s.busy} />
   <div class="v-door-foot">
     <Slot />
     {(back || onBack$) && (
@@ -31,6 +34,7 @@ export const Foot = component$<{ s: SetupState; back?: SetupStep; backSays?: str
       </Button>
     )}
   </div>
+  </>
 ));
 
 /** One of two or three ways on, with a line that says what it is. */

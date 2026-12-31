@@ -5,6 +5,7 @@ import type { StepProps } from "~/components/door/Setup";
 import { Foot, go, PhraseBox, Problem, Way } from "~/components/door/setup/parts";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { begin } from "~/lib/setup";
 
 export const Have = component$<StepProps>(({ s }) => (
@@ -62,9 +63,10 @@ export const Code = component$<StepProps>(({ s, act$ }) => (
     {s.code && (
       <p role="status" class="flex items-center justify-center gap-3" data-testid="pair-says">
         <span aria-hidden="true" class="v-spin" />
-        {s.codeSeen ? "Code received. Choose Add device there." : "Waiting for your other device"}
+        {s.codeSeen ? "Code received. Choose Add device there, and the rest goes by itself." : "Waiting for your other device. The code works for 5 minutes."}
       </p>
     )}
+    <StillWorking when={!!s.busy} />
     <Problem s={s} />
     <div class="v-door-foot">
       <Button size={50} disabled={!!s.busy} data-testid="setup-back" onClick$={() => act$("leave-code")}>

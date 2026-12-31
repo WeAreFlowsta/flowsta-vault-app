@@ -1,6 +1,6 @@
 /**
  * The windows that ask, with example askers. Development build only.
- * ?ask=site|unknown|hidden|share|mail|nomail|held|again|code|relay|here|app|place|elsewhere|file|first|raw|withdraw|picture|profile|teams|change|seal|secret|supply|node|release,
+ * ?ask=site|unknown|hidden|share|mail|nomail|held|again|code|relay|here|app|place|elsewhere|file|full|first|raw|withdraw|picture|profile|teams|change|seal|secret|supply|node|release,
  * ?theme=light for the light look.
  */
 import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
@@ -26,6 +26,8 @@ const NOTES = { id: "1", app_name: "Field Notes", origin: "yoai://notes", organi
 const FILE = { id: "1", app_name: "Openboard", origin: "https://openboard.example", label: "Winter fair.png", known_name: "Openboard", file_hash: "9f2c".repeat(16), commit: true, quota_remaining: 1 };
 const PROGRAM = { id: "1", app_name: "Claude Code", origin: null };
 const CLAIM = { id: "1", app_name: "Openboard", ua_family: "Chrome", ip_prefix: "203.0", expires_in: 300, app_client_id: null, app_scopes: ["profile"], share_email: null };
+const PICTURE = "data:image/svg+xml;base64," + btoa(`<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="teal"/><circle cx="48" cy="40" r="18" fill="gold"/></svg>`);
+const FULL = { ...FILE, quota_remaining: 12, intent: "authorship", ai_generation: "assisted", content_rights: { license: "cc-by", ai_training: "not_allowed", contact_preference: "allow_contact_requests" }, comment: "The poster for the winter fair, second version.", look_alike: true, picture: PICTURE };
 const SHA = "4be1".repeat(16);
 
 export default component$(() => {
@@ -48,11 +50,12 @@ export default component$(() => {
       {ask.value === "code" && <RelayCode code={code} busy={false} problem={null} onCode$={none} onCancel$={none} />}
       {(ask.value === "relay" || ask.value === "here") && <RelayRequest claim={CLAIM} here={ask.value === "here"} onAnswer$={none} />}
       {ask.value === "file" && <DocumentSignRequest request={FILE} onAnswer$={none} />}
+      {ask.value === "full" && <DocumentSignRequest request={FULL} onAnswer$={none} />}
       {ask.value === "back" && <DocumentSignRequest request={{ ...FILE, commit: false, label: null }} onAnswer$={none} />}
       {ask.value === "raw" && <RawSignRequest request={{ ...PROGRAM, app_name: "Field Notes", sign_type: "bytes", payload_bytes: 2048 }} onAnswer$={none} />}
-      {ask.value === "withdraw" && <CellOpRequest request={{ id: "1", op: "revoke", origin: "https://flowsta.com", detail: "I signed the wrong file" }} onAnswer$={none} />}
-      {ask.value === "picture" && <CellOpRequest request={{ id: "1", op: "thumbnail", origin: "https://flowsta.com", detail: null }} onAnswer$={none} />}
-      {ask.value === "profile" && <ProfileUpdateRequest request={{ id: "1", origin: "https://flowsta.com", display_name: "Sam Rivera", picture_changed: true }} onAnswer$={none} />}
+      {ask.value === "withdraw" && <CellOpRequest request={{ id: "1", op: "revoke", origin: "https://flowsta.com", detail: "I signed the wrong file" }} creation={{ fileName: "Winter fair.png", signed_at: Date.UTC(2026, 11, 20, 3) }} onAnswer$={none} />}
+      {ask.value === "picture" && <CellOpRequest request={{ id: "1", op: "thumbnail", origin: "https://flowsta.com", detail: null, picture: PICTURE }} creation={{ fileName: "Winter fair.png", signed_at: Date.UTC(2026, 11, 20, 3) }} onAnswer$={none} />}
+      {ask.value === "profile" && <ProfileUpdateRequest request={{ id: "1", origin: "https://flowsta.com", display_name: "Sam Rivera", picture_changed: true, picture: PICTURE }} onAnswer$={none} />}
       {ask.value === "teams" && <TeamAccessRequest request={{ ...PROGRAM, app_name: "ProofPoll" }} onAnswer$={none} />}
       {ask.value === "change" && <TeamAccessRequest request={{ ...PROGRAM, team: "Tool Co", change: "Invite @kim-osei to “Tool Co” as member?" }} onAnswer$={none} />}
       {ask.value === "seal" && <SealAccessRequest request={{ ...PROGRAM, app_name: "Field Notes" }} onAnswer$={none} />}

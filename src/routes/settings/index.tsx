@@ -1,4 +1,4 @@
-import { $, component$, useContext, useSignal, useStore, useVisibleTask$, type QRL } from "@builder.io/qwik";
+import { $, component$, noSerialize, useContext, useSignal, useStore, useVisibleTask$, type NoSerialize, type QRL } from "@builder.io/qwik";
 import type { DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -8,10 +8,11 @@ import { Devices, type DeviceAsking } from "~/components/settings/Devices";
 import { General, type Going, type SettingsPart } from "~/components/settings/General";
 import { Alert, type Tone } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { Tabs } from "~/components/ui/Tabs";
 import { dayWords } from "~/lib/activity";
 import { autoLockContext } from "~/lib/context";
-import { claimError, removeError, wordsError, type DeviceRow, type DevicesProgress, type MoveStatus, type NewDevice, type Standing } from "~/lib/devices-list";
+import { claimError, codeHereError, removeError, wordsError, type DeviceRow, type DevicesProgress, type MoveStatus, type NewDevice, type Standing } from "~/lib/devices-list";
 import { normalizeEmail } from "~/lib/email";
 import { knocked, REMOVE_FAILED, settingsError, versionSaid, type KnockingSite, type Updates } from "~/lib/settings";
 import { clearSignaturesCache } from "~/lib/signatures-cache";
@@ -51,6 +52,7 @@ export default component$(() => {
   const tab = useSignal(GENERAL);
   const now = useSignal(0);
   const me = useSignal<Me | null>(null);
+  const unread = useSignal(false);
   const said = useSignal<{ tone: Tone; title: string; more?: string } | null>(null);
   const problem = useSignal("");
   const going = useStore<Going & { devices?: boolean }>({});
@@ -81,6 +83,7 @@ export default component$(() => {
   const asking = useSignal<DeviceAsking>(null);
   const waiting = useSignal<{ install_id: string; name: string; long: boolean } | null>(null);
   const confirm = useSignal<{ code: string; heard: boolean } | null>(null);
+  const stopConfirm = useSignal<NoSerialize<() => void>>();
   const renaming = useSignal(false);
   /** Counts the codes given: one the person turned away from says nothing any more. */
   const given = useSignal(0);
@@ -92,6 +95,7 @@ export default component$(() => {
   const loadMe = $(async () => {
     const answer = await invoke<Me>("get_identity").catch(() => null);
     if (answer) me.value = answer;
+    unread.value = !me.value;
   });
   const loadKnocks = $(async () => {
     const sites = await invoke<KnockingSite[]>("get_connected_sites").catch(() => null);
@@ -181,6 +185,7 @@ export default component$(() => {
     let round = 0;
     const again = setInterval(() => {
       void (tab.value === DEVICES || waiting.value ? loadDevices() : loadKnocks());
+      if (!me.value) void loadMe();
       // Once a minute: signing in for it is limited at Flowsta's side.
       if (++round % 12 !== 0 || me.value?.hosting_model !== "device-hosted") return;
       if (me.value.pending_email) void checkEmail();
@@ -259,6 +264,14 @@ export default component$(() => {
       {said.value && (
         <Alert key={said.value.title} tone={said.value.tone} title={said.value.title} data-testid="settings-said">
           {said.value.more ?? null}
+        </Alert>
+      )}
+
+      {/* A dialog that is open says it itself. */}
+      <StillWorking when={!asking.value && !!(going.email || going.findable || going.messages || going.days || going.devices)} />
+      {tab.value !== DEVICES && unread.value && (
+        <Alert tone="warn" title="Your settings could not be read yet" data-testid="settings-unread">
+          Your Vault keeps trying, and they show up here by themselves.
         </Alert>
       )}
 
@@ -373,22 +386,30 @@ export default component$(() => {
                     return;
                   }
                   end();
+                  stopConfirm.value = undefined;
                   confirm.value = null;
                   if (event.payload.state === "done") {
                     said.value = { tone: "ok", title: "This device is confirmed" };
                     void loadDevices();
-                  } else problem.value = claimError(event.payload.reason || "");
+                  } else said.value = { tone: "bad", title: "This device is not confirmed", more: codeHereError(event.payload.reason || "") };
                 });
+                stopConfirm.value = noSerialize(end);
                 try {
                   confirm.value = { code: await invoke<string>("pair_confirm_begin", { apiUrl: __API_URL__ }), heard: false };
                 } catch (e) {
                   end();
+                  stopConfirm.value = undefined;
                   throw e;
                 }
               }),
-              claimError,
+              codeHereError,
             )
           }
+          onConfirmStop$={async () => {
+            stopConfirm.value?.();
+            [stopConfirm.value, confirm.value] = [undefined, null];
+            await invoke("pair_cancel").catch(() => {});
+          }}
           renaming={renaming.value}
           onRenaming$={(on) => {
             [renaming.value, problem.value] = [on, ""];
@@ -464,7 +485,7 @@ export default component$(() => {
               }),
               removeError,
             );
-            if (done) asking.value = null;
+            if (done) [asking.value, said.value] = [null, { tone: "ok", title: `${device.name || "That device"} is removed` }];
             await loadDevices();
           }}
           onWords$={async (words) => {

@@ -1,5 +1,5 @@
 /** Setting up a new identity: who, the email if they like, and the 24 words. */
-import { component$, useConstant } from "@builder.io/qwik";
+import { component$, useConstant, useSignal } from "@builder.io/qwik";
 import { PasswordBox } from "~/components/door/PasswordBox";
 import type { StepProps } from "~/components/door/Setup";
 import { Foot, go, Problem } from "~/components/door/setup/parts";
@@ -104,7 +104,10 @@ export const Email = component$<StepProps>(({ s, act$, invited }) => (
   </form>
 ));
 
-export const Words = component$<StepProps>(({ s, act$, done }) => (
+export const Words = component$<StepProps>(({ s, act$, done }) => {
+  // Said for as long as they stand here: "Copied" on the button goes again.
+  const copied = useSignal(false);
+  return (
   <>
     <h1 tabIndex={-1}>Write down these 24 words</h1>
     <Alert tone="warn" title="Keep these words somewhere safe" class="mx-auto max-w-[560px]">
@@ -119,14 +122,14 @@ export const Words = component$<StepProps>(({ s, act$, done }) => (
       ))}
     </ol>
     <div class="flex flex-wrap justify-center gap-2.5">
-      <Button data-testid="phrase-copy" onClick$={() => act$("copy")}>
+      <Button data-testid="phrase-copy" onClick$={async () => { await act$("copy"); copied.value = !s.problem; }}>
         {done === "copy" ? "Copied" : "Copy"}
       </Button>
       <Button data-testid="phrase-save" onClick$={() => act$("save")}>
         {done === "save" ? "Saved" : "Save as a file"}
       </Button>
     </div>
-    {done === "copy" && (
+    {copied.value && (
       <p role="status" class="text-[14.5px]">
         Paste them somewhere safe, then copy something else. Other programs can read what was copied last.
       </p>
@@ -141,7 +144,8 @@ export const Words = component$<StepProps>(({ s, act$, done }) => (
       </Button>
     </div>
   </>
-));
+  );
+});
 
 export const CheckWords = component$<StepProps>(({ s, act$ }) => {
   // Written once: a later render must not put back what stood before the last key.

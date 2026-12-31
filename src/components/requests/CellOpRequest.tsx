@@ -3,16 +3,17 @@
  * signatures: withdraw it, or give it a new picture.
  */
 import { component$, type QRL } from "@builder.io/qwik";
-import { changeSignatureAsk } from "~/lib/asks";
+import { changeSignatureAsk, type ChangeAsk } from "~/lib/asks";
+import type { Creation } from "~/lib/creations";
 import { Ask } from "./Ask";
+import { Shown } from "./Shown";
 
-export interface CellOpRequestInfo {
+export interface CellOpRequestInfo extends ChangeAsk {
   id: string;
-  op: string;
-  origin: string | null;
-  detail: string | null;
 }
 
-export const CellOpRequest = component$<{ request: CellOpRequestInfo; onAnswer$: QRL<(approved: boolean) => void> }>(({ request, onAnswer$ }) => (
-  <Ask words={changeSignatureAsk(request)} ids={{ box: "cell-op-dialog", no: "cell-op-deny", yes: "cell-op-approve" }} onAnswer$={onAnswer$} />
+export const CellOpRequest = component$<{ request: CellOpRequestInfo; creation?: Creation | null; onAnswer$: QRL<(approved: boolean) => void> }>(({ request, creation, onAnswer$ }) => (
+  <Ask words={changeSignatureAsk(request, creation)} ids={{ box: "cell-op-dialog", no: "cell-op-deny", yes: "cell-op-approve" }} onAnswer$={onAnswer$}>
+    <Shown picture={request.picture} label="The new picture" />
+  </Ask>
 ));

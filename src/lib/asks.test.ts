@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changeSignatureAsk, emailAsk, fileAsk, fromWords, isShare, linkAsk, pageOf, profileAsk, rawSignAsk, relayAsk, sealAsk, secretSetAsk, secretUseAsk, signInAsk, signInName, siteOf, standWords, teamAsk, type AskWords } from "./asks";
+import { changeSignatureAsk, emailAsk, fileAsk, fromWords, isShare, linkAsk, pageOf, profileAsk, rawSignAsk, relayAsk, sealAsk, secretSetAsk, secretUseAsk, signInAsk, signInName, siteOf, standWords, teamAsk, waitingBehindLock, type AskWords } from "./asks";
 
 const signIn = (over = {}) => ({ app_name: "Openboard", origin: "https://openboard.example", reason: null, ...over });
 const link = (over = {}) => ({ app_name: "Field Notes", origin: "yoai://notes", organization_name: "Harbor Labs", scopes: ["display_name", "username", "holochain"], description: null, replacing_existing: false, ...over });
@@ -132,6 +132,45 @@ test("a file says what becomes public and what it uses", () => {
   const unknown = file({ app_name: "Your Bank", known_name: null, commit: false });
   assert.deepEqual([unknown.name, unknown.from], ["openboard.example", "Calls itself “Your Bank”"]);
   assert.equal(file({ app_name: "Sign It", known_name: null, origin: "https://sign-it.flowsta.com" }).name, "Sign It");
+});
+
+test("a file says everything that is published with it, and nothing where nothing is", () => {
+  const with_ = { intent: "approval", ai_generation: "assisted", content_rights: { license: "cc-by", ai_training: "not_allowed", commercial_licensing: "open_to_licensing", contact_preference: "allow_contact_requests" }, comment: " Second version ", picture: "data:image/png;base64,AAAA" };
+  const file = (over = {}) => facts(fileAsk({ app_name: "Openboard", known_name: "Openboard", label: null, origin: "https://openboard.example", commit: true, ...with_, ...over }));
+  assert.deepEqual(file(), {
+    Public: "That you signed it, and when. With this small picture of it",
+    "You sign as": "Someone who approves it",
+    "Made with AI": "In part",
+    License: "Free to share with credit",
+    "AI training on it": "Do not use it",
+    "Asking you for a license": "Yes",
+    "Writing to you about it": "Yes",
+    "Your note": "“Second version”",
+  });
+  // An answer the Vault has no words for is shown as it came, never left out.
+  assert.equal(file({ ai_generation: "partly", content_rights: { license: "house-rules" } }).License, "house-rules");
+  assert.equal(file({ intent: "authorship" })["You sign as"], undefined);
+  // A picture that cannot be shown here is still told of, and never fetched.
+  assert.match(file({ picture: "data:image/tiff;base64,AAAA" }).Public, /With a small picture/);
+  // Given to the app alone: none of it is published.
+  assert.deepEqual(Object.keys(file({ commit: false })), ["Goes to"]);
+});
+
+test("a change says which creation it is about, where the Vault has it", () => {
+  const withdraw = { op: "revoke", origin: null, detail: "Wrong file" };
+  assert.deepEqual(facts(changeSignatureAsk(withdraw)), { Reason: "Wrong file" });
+  assert.match(facts(changeSignatureAsk(withdraw, { fileName: "Harbor.jpg", signed_at: Date.UTC(2026, 11, 20, 12) })).Creation, /^“Harbor\.jpg”, signed December \d+, 2026$/);
+  assert.equal(facts(profileAsk({ origin: null, display_name: null, picture_changed: true, picture: "https://pictures.example/a/b.png" })).Picture, "A new one, from pictures.example");
+});
+
+test("what waits behind the lock is named for what it is, and by whom the Vault knows it to be", () => {
+  const site = { reason: "sign-in", origin: "https://openboard.example", label: "Sign in to Your Bank" };
+  assert.deepEqual(waitingBehindLock(site), { title: "openboard.example is waiting", body: "Unlock to answer its sign-in." });
+  assert.equal(waitingBehindLock({ ...site, app_name: "Openboard" }).title, "Openboard is waiting");
+  assert.equal(waitingBehindLock({ ...site, origin: "https://login.flowsta.com", label: "Sign in to Website-dev" }).title, "Website-dev is waiting");
+  assert.equal(waitingBehindLock({ ...site, origin: "null" }).title, "A web page that hides its address is waiting");
+  const titles = ["sign", "revoke", "thumbnail", "profile"].map((reason) => waitingBehindLock({ reason, origin: "https://flowsta.com" }).title);
+  assert.equal(new Set(titles).size, 4);
 });
 
 test("a command says what it runs, and how long a yes can stand", () => {
