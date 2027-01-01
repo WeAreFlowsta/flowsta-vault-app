@@ -930,6 +930,18 @@ pub(crate) fn departures(state: &AppState, me: &str, now: u64) -> Result<Vec<Dep
         .collect())
 }
 
+impl Departure {
+    /// Whether nothing more of the team is saved. Not where everything
+    /// stays, nor where the person may be in the team, now or again.
+    pub(crate) fn closes_saves(&self) -> bool {
+        self.caught_up
+            && match self.wait {
+                Wait::Days { .. } | Wait::Answer { .. } | Wait::Yes | Wait::Due => true,
+                Wait::Nothing | Wait::Kept | Wait::Newer | Wait::Doubt { .. } | Wait::Withdrawn { .. } => false,
+            }
+    }
+}
+
 /// Whether the mailbox answered this identity lately enough to have said what happened.
 fn hears(last: Option<&(String, u64)>, me: &str, now: u64) -> bool {
     last.is_some_and(|(whose, at)| whose == me && now.abs_diff(*at) <= AWAY_MS)
@@ -1296,6 +1308,10 @@ mod tests {
         assert_eq!(Waiting { now: Some(Shown::default()), ..pressed.clone() }.departure(NOW, true).unless_shared, None);
         let lost = Waiting { lost: vec!["lost".into()], ..waiting(gone.clone()) }.departure(NOW, true);
         assert_eq!((lost.unless_shared, lost.homes.last().map(String::as_str)), (None, Some("lost")));
+        // No more is saved of it, unless this device was off and may not know.
+        assert!(pressed.departure(NOW, true).closes_saves() && waiting(gone.clone()).departure(NOW, true).closes_saves());
+        assert!(!pressed.departure(NOW, false).closes_saves());
+        assert!(!nothing.departure(NOW, true).closes_saves() && !kept.departure(NOW, true).closes_saves());
         // No word from the mailbox for a while: asleep, or no network.
         let last = (did(3), NOW);
         let at = |now: u64| hears(Some(&last), &did(3), now);

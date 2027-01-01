@@ -2841,6 +2841,13 @@ struct BackupRequest {
     data_base64: Option<String>,
     /// MIME type hint (default: application/json).
     content_type: Option<String>,
+    /// The team all of it is of, as `/teams` names it. Left out where a
+    /// save holds more than one team's, or the person's own: then it stays
+    /// whatever becomes of the team. Name it every time: a save made again
+    /// without it is of no team. Refused with 409 `not_in_team` once the
+    /// person is no longer in the team and its data goes, where the app was
+    /// given the team's space on this device.
+    team: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -2956,14 +2963,25 @@ async fn backup_handler(
         }
     };
 
+    if let Some(team) = req.team.as_deref() {
+        if team.is_empty() || team.len() > 200 {
+            return Err((StatusCode::BAD_REQUEST, Json(IpcError { error: "invalid_team".into(), description: Some("Name the team by its id, as /teams gave it.".into()) })));
+        }
+        let link = the_link(&state.app_state, &caller_client_id, origin.as_deref());
+        if asking_program(&state.app_state).is_none() && speaks_for_its_link(&state.app_state, origin.as_deref()) && crate::team_apps::saves_closed(&state.app_state, &link, team) {
+            return Err((StatusCode::CONFLICT, Json(IpcError { error: "not_in_team".into(), description: Some("The person is no longer in this team, so nothing more of it is saved. Ask /team-past what to do.".into()) })));
+        }
+    }
+
     // Save the backup
-    let meta = crate::backup::save_backup(
+    let meta = crate::backup::save_team_backup(
         &state.app_state,
         &req.client_id,
         &req.app_name,
         req.label.as_deref(),
         &data_bytes,
         req.content_type.as_deref(),
+        req.team.as_deref(),
     )
     .map_err(|e| {
         // Surface the size limit as its own code - the SDK maps it to
