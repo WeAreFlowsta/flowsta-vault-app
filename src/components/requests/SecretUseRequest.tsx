@@ -9,6 +9,8 @@ import { Ask } from "./Ask";
 export interface SecretUseRequestInfo extends SecretUseAsk {
   id: string;
   env_name: string;
+  /** A program asked: a yes needs the Vault's password too. */
+  prove?: boolean;
 }
 
 export const SecretUseRequest = component$<{
@@ -22,6 +24,7 @@ export const SecretUseRequest = component$<{
       words={secretUseAsk(request)}
       ids={{ box: "secret-use-dialog", no: "secret-use-deny", yes: "secret-use-approve" }}
       choice={words ? { label: words, on: stand, id: "secret-use-stand" } : undefined}
+      prove={request.prove ? request.id : null}
       onAnswer$={(yes) => onAnswer$(yes, yes && stand.value)}
     />
   );

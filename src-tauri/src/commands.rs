@@ -5077,6 +5077,9 @@ fn request_payload(view: &crate::requests::RequestView) -> serde_json::Value {
     let mut payload = view.summary.clone();
     if let Some(map) = payload.as_object_mut() {
         map.insert("id".into(), serde_json::Value::String(view.id.clone()));
+        if view.prove {
+            map.insert("prove".into(), serde_json::Value::Bool(true));
+        }
     }
     payload
 }
@@ -5148,6 +5151,28 @@ pub fn answer_request(id: String, approved: bool, app: tauri::AppHandle, state: 
     answer_shown(&app, &state, kind, Some(id), approved)
         .map(|_| ())
         .ok_or_else(|| "This request is no longer waiting".to_string())
+}
+
+/// The person types the Vault's password in the window of a request a
+/// program made, before its yes counts. True when it is the password; after
+/// five that are not, the request is answered no.
+#[tauri::command(async)]
+pub fn prove_it_is_me(id: String, password: String, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+    let gone = || "This request is no longer waiting.".to_string();
+    let open = state.vault_config.lock().unwrap().as_ref().map(|config| config.agent_pub_key.clone()).ok_or("Your Vault is locked.")?;
+    state.requests.status(&id, crate::devices::now_ms()).filter(|v| v.state == crate::requests::RequestState::Waiting).ok_or_else(gone)?;
+    let path = state.vault_path.lock().unwrap().clone();
+    let kept = load_vault(&path).map_err(|e| format!("Your Vault could not be read: {e}"))?;
+    let right = match decrypt_vault(&kept, &password) {
+        Ok(config) => config.agent_pub_key == open,
+        Err(crate::vault::VaultError::Decryption) => false,
+        Err(e) => return Err(format!("Your Vault could not be read: {e}")),
+    };
+    if !state.requests.proved(&id, right, crate::devices::now_ms()) {
+        requests_changed(&app);
+        return Err(if right { gone() } else { "That was not your Vault's password five times, so this was answered with a no.".to_string() });
+    }
+    Ok(right)
 }
 
 /// Puts on screen whatever waits of every kind. The window asks for this
@@ -5266,7 +5291,7 @@ pub fn respond_secret_use_request(approved: bool, id: Option<String>, again: Opt
     // "Don't ask for an hour" is a yes, noted for the route that asked.
     if approved && again == Some(true) {
         // Noted only for the request this dialog showed, while it waits.
-        if let Some(shown) = state.requests.shown(crate::requests::RequestKind::SecretUse, id.as_deref(), crate::devices::now_ms()) {
+        if let Some(shown) = state.requests.shown(crate::requests::RequestKind::SecretUse, id.as_deref(), crate::devices::now_ms()).filter(|shown| state.requests.may_say_yes(&shown.id)) {
             crate::team_secrets::standing_wish(&shown.id);
         }
     }
@@ -5302,6 +5327,9 @@ pub async fn respond_secret_set_request(value: Option<String>, file: Option<Stri
         let (identity, team, secret) = (asked("identity").ok_or_else(gone)?, asked("team_id").ok_or_else(gone)?, asked("secret").ok_or_else(gone)?);
         if crate::agreements::me(state.inner()).as_deref() != Some(identity.as_str()) {
             return Err("This was asked of another identity. Switch to it, or say not now.".to_string());
+        }
+        if !state.requests.may_say_yes(&shown) {
+            return Err("Type your Vault's password first.".to_string());
         }
         // Only now is anything read: typed, or what the picked file holds.
         let mut bytes = crate::team_secrets::value_given(value, file)?.ok_or_else(gone)?;

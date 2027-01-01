@@ -102,6 +102,10 @@ pub struct RequestView {
     pub kept: bool,
     /// Somebody is still waiting on the answer.
     pub live: bool,
+    /// A yes counts only once the person has shown that it is them, with
+    /// the Vault's password: a program asked, and a program that controls
+    /// the screen could press the button.
+    pub prove: bool,
 }
 
 pub struct NewRequest {
@@ -111,6 +115,8 @@ pub struct NewRequest {
     pub summary: serde_json::Value,
     /// The key of the program that asks, where one does (programs.rs).
     pub asker: Option<String>,
+    /// See [`RequestView::prove`].
+    pub prove: bool,
     /// Two requests of the same kind with the same key are the same
     /// question: the second joins the first. None never joins.
     pub join_key: Option<String>,
@@ -136,11 +142,18 @@ pub enum AnswerError {
     NotFound,
     /// Already answered or expired.
     NotWaiting,
+    /// A yes to this one needs the person to show that it is them first.
+    NotProved,
 }
+
+/// Wrong passwords for one request before it is answered no.
+const TRIES: u8 = 5;
 
 struct Entry {
     view: RequestView,
     asker: Option<String>,
+    proved: bool,
+    wrong: u8,
     join_key: Option<String>,
     keep_until_ms: u64,
     waiters: Vec<oneshot::Sender<bool>>,
@@ -205,8 +218,11 @@ impl RequestQueue {
                 answered_ms: None,
                 kept: new.keep,
                 live: true,
+                prove: new.prove,
             },
             asker: new.asker,
+            proved: false,
+            wrong: 0,
             join_key: new.join_key,
             keep_until_ms: if new.keep { now_ms.saturating_add(new.keep_ms) } else { 0 },
             waiters: vec![tx],
@@ -257,6 +273,9 @@ impl RequestQueue {
             return Err(AnswerError::NotWaiting);
         }
         let entry = &mut inner.entries[at];
+        if approved && entry.view.prove && !entry.proved {
+            return Err(AnswerError::NotProved);
+        }
         entry.view.state = if approved { RequestState::Approved } else { RequestState::Declined };
         entry.view.answered_ms = Some(now_ms);
         for waiter in entry.waiters.drain(..) {
@@ -267,6 +286,31 @@ impl RequestQueue {
             inner.entries.remove(at);
         }
         Ok(view)
+    }
+
+    /// The person typed the Vault's password for this request (`right`), or
+    /// something else. After five wrong ones the request is answered no.
+    /// Returns whether the request still waits.
+    pub fn proved(&self, id: &str, right: bool, now_ms: u64) -> bool {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(entry) = inner.entries.iter_mut().find(|e| e.view.id == id && e.view.state == RequestState::Waiting) else { return false };
+            if right {
+                entry.proved = true;
+                return true;
+            }
+            entry.wrong = entry.wrong.saturating_add(1);
+            if entry.wrong < TRIES {
+                return true;
+            }
+        }
+        let _ = self.answer(id, false, now_ms);
+        false
+    }
+
+    /// Whether a yes to this request would be taken.
+    pub fn may_say_yes(&self, id: &str) -> bool {
+        self.inner.lock().unwrap().entries.iter().any(|e| e.view.id == id && (!e.view.prove || e.proved))
     }
 
     /// A kept request's asker has read the answer: remove it. Returns it.
@@ -364,6 +408,7 @@ mod tests {
             origin: Some(format!("https://{}.example", who)),
             summary: serde_json::json!({ "what": who }),
             asker: None,
+            prove: false,
             join_key: None,
             keep: false,
             keep_ms: 0,
@@ -381,6 +426,30 @@ mod tests {
         assert_eq!(q.decline_from("bot", 2), 2);
         assert_eq!((one.answer.try_recv(), kept.answer.try_recv()), (Ok(false), Ok(false)));
         assert_eq!(q.waiting(3).iter().map(|v| v.who.as_str()).collect::<Vec<_>>(), ["c", "d"]);
+    }
+
+    #[test]
+    fn a_yes_to_a_program_counts_only_after_the_password() {
+        let q = RequestQueue::new();
+        let from = |who: &str| NewRequest { prove: true, ..ask(RequestKind::DocumentSign, who) };
+        let mut one = q.push(from("a"), 1);
+        assert!(!q.may_say_yes(&one.id));
+        assert_eq!(q.answer(&one.id, true, 2).unwrap_err(), AnswerError::NotProved);
+        assert!(one.answer.try_recv().is_err(), "nothing was answered");
+        assert!(q.proved(&one.id, false, 2) && !q.may_say_yes(&one.id), "a wrong one proves nothing");
+        assert!(q.proved(&one.id, true, 2) && q.may_say_yes(&one.id));
+        q.answer(&one.id, true, 3).unwrap();
+        assert_eq!(one.answer.try_recv(), Ok(true));
+        // Proved for one request is not proved for the next.
+        let mut two = q.push(from("b"), 4);
+        assert_eq!(q.answer(&two.id, true, 5).unwrap_err(), AnswerError::NotProved);
+        assert!((0..4).all(|_| q.proved(&two.id, false, 5)));
+        assert!(!q.proved(&two.id, false, 5), "the fifth wrong one ends it");
+        assert_eq!(two.answer.try_recv(), Ok(false));
+        // A no never needs it.
+        let mut three = q.push(from("c"), 6);
+        q.answer(&three.id, false, 7).unwrap();
+        assert_eq!(three.answer.try_recv(), Ok(false));
     }
 
     #[test]

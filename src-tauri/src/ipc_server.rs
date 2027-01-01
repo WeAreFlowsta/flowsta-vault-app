@@ -308,6 +308,7 @@ mod sign_in_join_tests {
             origin: i.origin.clone(),
             summary: serde_json::to_value(i).unwrap(),
             asker: None,
+            prove: false,
             join_key: Some(sign_in_join_key(i)),
             keep: false,
             keep_ms: 0,
@@ -419,6 +420,21 @@ fn same_identity_as_asked(asked: Option<&str>, now: Option<&str>) -> bool {
     matches!((asked, now), (Some(a), Some(b)) if a == b)
 }
 
+/// Whether a yes needs the Vault's password as well: for what acts as the
+/// person (signing, a team's secret, a change to a team), when it was asked
+/// through the `flowsta` tool. An AI can start the tool under any name or
+/// none, and one that controls the screen could press the button itself. An
+/// app's own requests are started by the person in that app.
+fn needs_the_person(kind: RequestKind, origin: Option<&str>, payload: &serde_json::Value) -> bool {
+    origin == Some(crate::programs::TOOL_ORIGIN)
+        && match kind {
+            RequestKind::DocumentSign | RequestKind::RawSign | RequestKind::Manifest | RequestKind::SecretUse | RequestKind::SecretSet => true,
+            // Seeing the teams changes nothing; a change to one does.
+            RequestKind::TeamAccess => payload.get("change").is_some_and(|change| !change.is_null()),
+            _ => false,
+        }
+}
+
 /// [`ask_person`], with `keep_secs` for a request that stays in "Waiting
 /// for you" through a lock and after its asker stops listening.
 fn ask_person_for(
@@ -443,11 +459,13 @@ fn ask_person_for(
         join_key = join_key.take().map(|same| format!("{same} {key}"));
         key
     });
+    let prove = needs_the_person(kind, origin.as_deref(), &payload);
     let pushed = state.app_state.requests.push(
         crate::requests::NewRequest {
             kind,
             who,
             asker,
+            prove,
             origin: origin.clone(),
             summary: payload,
             join_key,
@@ -8366,6 +8384,21 @@ mod identity_gate_tests {
             seals_allowed: false,
             program: Some(crate::programs::Program { name: "Claude Code".into(), runs_from: None, used_at: unix_now(), paused }),
         });
+    }
+
+    #[test]
+    fn what_a_program_asks_for_in_the_persons_name_needs_the_password() {
+        let tool = Some(crate::programs::TOOL_ORIGIN);
+        let none = serde_json::json!({});
+        for kind in [RequestKind::DocumentSign, RequestKind::Manifest, RequestKind::SecretUse, RequestKind::SecretSet] {
+            assert!(needs_the_person(kind, tool, &none), "{kind:?}");
+            assert!(!needs_the_person(kind, Some("yoai://notes"), &none) && !needs_the_person(kind, None, &none), "{kind:?}");
+        }
+        assert!(needs_the_person(RequestKind::TeamAccess, tool, &serde_json::json!({ "change": "Invite @kim?" })));
+        for see in [none.clone(), serde_json::json!({ "change": null })] {
+            assert!(!needs_the_person(RequestKind::TeamAccess, tool, &see));
+        }
+        assert!(!needs_the_person(RequestKind::Link, tool, &none));
     }
 
     /// A program reaches what the tool offers and nothing of an app's;

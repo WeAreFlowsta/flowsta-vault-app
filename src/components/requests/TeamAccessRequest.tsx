@@ -12,5 +12,5 @@ export const TeamAccessRequest = component$<{
   request: TeamAccessRequestInfo;
   onAnswer$: QRL<(approved: boolean) => void>;
 }>(({ request, onAnswer$ }) => (
-  <Ask words={teamAsk(request)} ids={{ box: "team-access-dialog", no: "team-access-deny", yes: "team-access-approve" }} onAnswer$={onAnswer$} />
+  <Ask words={teamAsk(request)} ids={{ box: "team-access-dialog", no: "team-access-deny", yes: "team-access-approve" }} prove={request.prove ? request.id : null} onAnswer$={onAnswer$} />
 ));

@@ -855,6 +855,7 @@ pub fn run() {
             commands::revoke_signature,
             commands::get_linked_third_party_apps,
             commands::pause_program,
+            commands::prove_it_is_me,
             commands::get_all_linked_app_scopes,
             commands::revoke_linked_third_party_app,
             commands::get_backup_stats,

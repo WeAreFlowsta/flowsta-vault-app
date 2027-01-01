@@ -1297,6 +1297,8 @@ export function standingLine(standing: SecretStanding, now = Date.now()): string
 /** A program on this computer asks the person to supply one of a team's secrets. */
 export interface SecretSetRequestInfo {
   id: string;
+  /** A program asked: a yes needs the Vault's password too. */
+  prove?: boolean;
   app_name: string;
   origin: string | null;
   team: string;
@@ -1329,6 +1331,8 @@ export function secretSetWords(request: SecretSetRequestInfo): {
 /** What the Vault asks a person about their teams for an app or a program. */
 export interface TeamAccessRequestInfo {
   id: string;
+  /** A program asked: a yes needs the Vault's password too. */
+  prove?: boolean;
   app_name: string;
   origin: string | null;
   /** A program on this computer asks for every team, not only those that use it. */
