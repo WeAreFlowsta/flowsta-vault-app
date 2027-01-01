@@ -3347,10 +3347,11 @@ fn not_written(why: String) -> String {
     NOT_WRITTEN.to_string()
 }
 
-/// True for a reason a change was not made that passes by itself: the same
-/// change can be made a little later.
-pub(crate) fn passes(why: &str) -> bool {
-    [NOT_WRITTEN, LOCKED, NOT_REGISTERED].contains(&why)
+/// True for a reason a change was not made that passes by itself. Where a part
+/// of it may be written already, only the very same change is made again
+/// (`same`): another one each time would leave one more behind.
+pub(crate) fn passes(why: &str, same: bool) -> bool {
+    [LOCKED, NOT_REGISTERED].contains(&why) || (same && why == NOT_WRITTEN)
 }
 
 /// This identity's signature on a change that waits, where it may sign it.
@@ -4579,7 +4580,8 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                     // Showing a change, objecting and withdrawing are one person's word, placed at once: never a change that waits for others.
                     .filter(|(proposal, _)| !matches!(proposal.act, teams::Act::Open { .. } | teams::Act::Object { .. } | teams::Act::Withdraw { .. }))
                     .map(|(proposal, signatures)| {
-                        let signed_by: Vec<String> = signatures.iter().map(|signature| signature.signer.clone()).collect();
+                        // Those that hold: one that does not would keep the person it names from being asked.
+                        let signed_by: Vec<String> = signatures_to_place(&record.state.team, &proposal, signatures, crate::agreements::now_ms()).into_iter().map(|signature| signature.signer).collect();
                         let progress = record.state.progress(&proposal.act, &signed_by);
                         let tie = tie_out(&record.state, &known, &proposal, &signed_by);
                         // At a tie, the person who settles it is one more who could sign.
@@ -4593,13 +4595,14 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
                         if let Some(tie) = tie.as_ref().filter(|tie| !signed_by.contains(&tie.who) && !progress.could_sign.contains(&tie.who)) {
                             progress.could_sign.push(tie.who.clone());
                         }
+                        let shown = shown_out(&record.state, &known, &proposal, &signed_by);
                         ChangeOut { tie, note: proposal.note.clone(), proposal: proposal.hash(), act: proposal.act.name(), by: proposal.by.clone(), signed_by, have: progress.have, needed: progress.needed, could_sign: progress.could_sign, must_sign: progress.must_sign, steps: steps_out(progress.steps), stage: match &proposal.act {
                             teams::Act::Happened { event, .. } => record.state.rules.later.iter().find(|stage| stage.id == *event).map(|stage| stage.says.clone()),
                             _ => None,
                         }, changed: match &proposal.act {
                             teams::Act::ChangeAgreement { document, .. } => current_agreement(pieces, record).map(|current| shown_change(&current, Some(&record.state), document)),
                             _ => None,
-                        }, stale: made_under_another(&proposal.act, &record.state), shown: shown_out(&record.state, &known, &proposal, &signatures_to_place(&record.state.team, &proposal, signatures.clone(), crate::agreements::now_ms()).into_iter().map(|signature| signature.signer).collect::<Vec<_>>()), about: match &proposal.act {
+                        }, stale: made_under_another(&proposal.act, &record.state), shown, about: match &proposal.act {
                             teams::Act::Add { member, .. } | teams::Act::Remove { member } | teams::Act::GiveRole { member, .. } | teams::Act::TakeRole { member, .. } | teams::Act::RenewRole { member, .. } | teams::Act::EndTerm { member, .. } | teams::Act::RenewMember { member, .. } | teams::Act::EndMember { member, .. } | teams::Act::Suspend { member, .. } | teams::Act::Unsuspend { member, .. } => Some(member.clone()),
                             _ => None,
                         }, role: match &proposal.act {

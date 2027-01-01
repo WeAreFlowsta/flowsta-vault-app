@@ -988,7 +988,7 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
             Ok((proposal, _)) => sent.proposal = Some(proposal),
             // Nothing is wrong with it: the answer stays in the mailbox, and
             // the next round makes the change.
-            Err(why) if crate::team_home::passes(&why) => return Ok(Taken::NotYet),
+            Err(why) if crate::team_home::passes(&why, as_sent.is_some()) => return Ok(Taken::NotYet),
             // Made and signed before, and this was not noted here in time.
             Err(why) if why == crate::team_home::SIGNED_ALREADY && as_sent.is_some() => sent.proposal = as_sent,
             Err(why) => {
