@@ -176,7 +176,7 @@ pub(crate) fn app_id(kept: &Kept, home: &KeptHome) -> String {
     if home.cause.is_empty() {
         return plain;
     }
-    format!("{plain}_{}", &hex::encode(Sha256::digest(home.cause.as_bytes()))[..8])
+    format!("{plain}_{}", &hex::encode(Sha256::digest(home.cause.as_bytes()))[..32])
 }
 
 pub(crate) async fn kept_all(state: &Arc<AppState>) -> Result<Vec<(Kept, String)>, String> {
