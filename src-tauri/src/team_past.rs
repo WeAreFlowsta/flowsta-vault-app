@@ -48,6 +48,9 @@ const ANSWER_GOOD_MS: u64 = 2 * DAY_MS;
 /// The question goes out again after a day, then after two, four and so on.
 const ASK_AGAIN_MS: u64 = DAY_MS;
 const ASK_AGAIN_MOST: u32 = 5;
+/// An app that asked what to do is waited for this long: the next time it
+/// is opened there should be an answer that is still good.
+const WANTED_MS: u64 = 30 * DAY_MS;
 /// An answer to one of this many questions asked last is taken.
 const QUESTIONS_KEPT: usize = 3;
 /// A member's Vault answers this long after its first look at a team: what
@@ -56,6 +59,8 @@ const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// A device that had no word from the mailbox for this long was asleep or
 /// without a network, and has to catch up again.
 const AWAY_MS: u64 = 15 * 60 * 1000;
+/// Nothing acts on a departure unless every home of the team read within this.
+const READ_LATELY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// A leaving pressed on this device is known as that for this long. Until
 /// the team has it, or another change goes first: the same words placed
 /// again later, by a device that was stolen, are not this press.
@@ -239,6 +244,10 @@ pub(crate) struct Waiting {
     /// none of them, and what an app was given from one goes with the rest.
     #[serde(default)]
     pub lost: Vec<String>,
+    /// When an app that holds something of this team last asked what to do
+    /// with it, to the day.
+    #[serde(default)]
+    pub wanted: Option<u64>,
     /// What this device had written down could not be read: only the
     /// person's own yes counts.
     #[serde(default)]
@@ -378,8 +387,8 @@ impl Waiting {
     /// True when the question goes out now: only where something would come
     /// off and an answer could still decide it, and less and less often.
     /// Not before the days are over: the answer is what shows that they are.
-    /// `wanted`: an app waits for the answer, so the question goes out again after a day.
-    fn asks(&self, now: u64, wanted: bool) -> bool {
+    /// While an app waits for the answer it goes out again after a day.
+    fn asks(&self, now: u64) -> bool {
         if self.past.keeps || self.keep || self.said_now() || self.unsure || self.past.ask.is_empty() {
             return false;
         }
@@ -389,6 +398,7 @@ impl Waiting {
         if now < self.until() && self.now.is_none() {
             return false;
         }
+        let wanted = self.wanted.is_some_and(|at| now.abs_diff(at) < WANTED_MS);
         let again = if wanted { ASK_AGAIN_MS } else { ASK_AGAIN_MS << self.asked.saturating_sub(1).min(ASK_AGAIN_MOST) };
         self.questions.first().is_none_or(|question| question.at > now || now - question.at >= again)
     }
@@ -418,7 +428,7 @@ pub(crate) fn looked(kept: Option<Waiting>, past: Option<Past>, pressed: bool, n
             kept.past = past;
             Some(kept)
         }
-        _ => Some(Waiting { past, seen: now, pressed, questions: Vec::new(), asked: 0, heard: None, now: None, keep: false, newer: BTreeSet::new(), lost: Vec::new(), unsure: false, told: BTreeMap::new(), stood: BTreeMap::new(), withdrawn: None, doubt: None }),
+        _ => Some(Waiting { past, seen: now, pressed, questions: Vec::new(), asked: 0, heard: None, now: None, keep: false, newer: BTreeSet::new(), lost: Vec::new(), wanted: None, unsure: false, told: BTreeMap::new(), stood: BTreeMap::new(), withdrawn: None, doubt: None }),
     }
 }
 
@@ -767,8 +777,8 @@ struct Look {
     /// Whose questions are worth a reading of the history ([`ever_in`]).
     /// None while it has not read whole: then nobody is turned away.
     people: Option<BTreeSet<String>>,
-    /// Every home of it read, the last time.
-    whole: bool,
+    /// When every home of it read, the last time.
+    whole: Option<std::time::Instant>,
 }
 
 /// Each team's look, and when mail with a home's key last waited for a team.
@@ -784,24 +794,29 @@ pub(crate) fn forget_conductor() {
     LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
 }
 
-/// The mailbox answered, at this time by this device's clock. After a long
-/// silence, asleep or without a network, every team has to catch up again.
-pub(crate) fn mailbox_answered(now: u64) {
-    if now.abs_diff(MAILBOX.swap(now, std::sync::atomic::Ordering::Relaxed)) > AWAY_MS {
+/// The mailbox answered for this identity, at this time by this device's
+/// clock. After a long silence, asleep or without a network, and where
+/// another identity was open in between, every team has to catch up again.
+pub(crate) fn mailbox_answered(me: &str, now: u64) {
+    let mut last = MAILBOX.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !hears(last.as_ref(), me, now) {
+        // Before the new time is there to be read.
         forget_conductor();
     }
+    *last = Some((me.to_string(), now));
 }
 
-/// When the mailbox answered last, by this device's clock.
-static MAILBOX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// The teams an app waits for an answer about ([`wanted`]).
-static WANTED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+/// For whom the mailbox answered last, and when, by this device's clock.
+static MAILBOX: std::sync::Mutex<Option<(String, u64)>> = std::sync::Mutex::new(None);
 
 /// An app that holds something of this team asked what to do with it: the
-/// next round asks the team again, where the last question is a day old.
-pub(crate) fn wanted(me: &str, team: &str) {
-    WANTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(of(me, team));
+/// team is asked again, where the last question is a day old.
+pub(crate) fn wanted(state: &AppState, team: &str, now: u64) {
+    with_book(state, |book| {
+        if let Some(waiting) = book.waiting.get_mut(team).filter(|waiting| waiting.wanted.is_none_or(|at| now.abs_diff(at) >= DAY_MS)) {
+            waiting.wanted = Some(now);
+        }
+    });
 }
 
 /// The key of a home this device has no reason for yet waits in the mail.
@@ -818,9 +833,11 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
     let people = (!pieces.missed).then(|| ever_in(pieces, record, &records));
     {
         let mut looked = LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let look = looked.entry(of(me, &held.team)).or_insert_with(|| Look { since: std::time::Instant::now(), people: None, whole: false });
+        let look = looked.entry(of(me, &held.team)).or_insert_with(|| Look { since: std::time::Instant::now(), people: None, whole: None });
         look.people = people.or(look.people.take());
-        look.whole = !pieces.missed;
+        if !pieces.missed {
+            look.whole = Some(std::time::Instant::now());
+        }
     }
     // In doubt: nothing begins or ends, and what waits goes on waiting.
     if pieces.missed {
@@ -842,8 +859,7 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
         waiting.lost = lost;
         waiting.keep = book.keeps.contains_key(&held.team);
         waiting.unsure = book.unsure;
-        let wanted = WANTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&of(me, &held.team));
-        let asks = waiting.asks(now, wanted).then(|| waiting.clone());
+        let asks = waiting.asks(now).then(|| waiting.clone());
         book.waiting.insert(held.team.clone(), waiting);
         asks
     })
@@ -903,20 +919,20 @@ pub(crate) struct Departure {
 pub(crate) fn departures(state: &AppState, me: &str, now: u64) -> Result<Vec<Departure>, String> {
     let all = with_book(state, |book| book.waiting.values().cloned().collect::<Vec<_>>()).ok_or("Your Vault could not read this just now. Try again in a moment.")?;
     // Asleep, or without a network: what was due then is not known to be due now.
-    let hears = hears(MAILBOX.load(std::sync::atomic::Ordering::Relaxed), now);
+    let hears = hears(MAILBOX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref(), me, now);
     let looked = LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     Ok(all
         .into_iter()
         .map(|waiting| {
-            let caught_up = hears && looked.get(&of(me, &waiting.past.team)).is_some_and(|look| look.whole && look.since.elapsed() >= CATCH_UP);
+            let caught_up = hears && looked.get(&of(me, &waiting.past.team)).is_some_and(|look| look.whole.is_some_and(|at| at.elapsed() < READ_LATELY) && look.since.elapsed() >= CATCH_UP);
             waiting.departure(now, caught_up)
         })
         .collect())
 }
 
-/// Whether the mailbox answered lately enough to have said what happened.
-fn hears(last: u64, now: u64) -> bool {
-    last != 0 && now.abs_diff(last) <= AWAY_MS
+/// Whether the mailbox answered this identity lately enough to have said what happened.
+fn hears(last: Option<&(String, u64)>, me: &str, now: u64) -> bool {
+    last.is_some_and(|(whose, at)| whose == me && now.abs_diff(*at) <= AWAY_MS)
 }
 
 /// The people a question goes to: as many as it takes, from a place in the
@@ -1207,7 +1223,7 @@ mod tests {
         assert_eq!(said(none.clone(), by(1), None).wait(NOW), Wait::Withdrawn { by: did(1) });
         assert_eq!(said(Shown { withdrawn: by(1), ..none.clone() }, by(1), None).wait(NOW), Wait::Due);
         assert_eq!(said(none.clone(), None, by(2)).wait(NOW), Wait::Doubt { by: did(2) });
-        assert!(said(none.clone(), None, by(2)).asks(NOW, false), "and it asks again");
+        assert!(said(none.clone(), None, by(2)).asks(NOW), "and it asks again");
         assert_eq!(said(Shown { doubt: by(2), ..none.clone() }, None, by(2)).wait(NOW), Wait::Due);
         assert_eq!(said(Shown { doubt: by(2), ..none }, None, by(1)).wait(NOW), Wait::Doubt { by: did(1) });
     }
@@ -1219,7 +1235,7 @@ mod tests {
         let gone = past(&out, 3).unwrap();
         let mut one = waiting(gone.clone());
         assert_eq!(one.wait(NOW), Wait::Days { until: NOW + DAY_MS });
-        assert!(!one.asks(NOW + DAY_MS - 1, false) && one.asks(NOW + DAY_MS, false), "asked once the days are over");
+        assert!(!one.asks(NOW + DAY_MS - 1) && one.asks(NOW + DAY_MS), "asked once the days are over");
         // A change dated later than this device saw it: its clock was behind.
         let dated = |at: u64, placed: u64| Waiting { past: Past { at, placed, ..one.past.clone() }, ..one.clone() }.wait(NOW);
         assert_eq!(dated(NOW + 40 * DAY_MS, 0), Wait::Days { until: NOW + 41 * DAY_MS }, "as the nodes say");
@@ -1230,7 +1246,7 @@ mod tests {
         let mut often = one.clone();
         let mut at = NOW;
         for days in [1, 2, 4, 8, 16, 32, 32] {
-            assert!(!often.asks(at + days * DAY_MS - 1, false) && often.asks(at + days * DAY_MS, false), "{days}");
+            assert!(!often.asks(at + days * DAY_MS - 1) && often.asks(at + days * DAY_MS), "{days}");
             at += days * DAY_MS;
             often.asked_now(question(&format!("at {days}"), at));
         }
@@ -1239,33 +1255,34 @@ mod tests {
         // An answer from before the days were over is none: here the clock was set forward since.
         one.heard = Some(Heard { by: did(1), at: NOW + DAY_MS - 1 });
         assert_eq!(one.wait(NOW + DAY_MS - 1), Wait::Days { until: NOW + DAY_MS }, "an answer does not shorten the days");
-        assert!(one.wait(NOW + DAY_MS) == Wait::Answer { since: Some(NOW) } && one.asks(NOW + DAY_MS, false));
+        assert!(one.wait(NOW + DAY_MS) == Wait::Answer { since: Some(NOW) } && one.asks(NOW + DAY_MS));
         one.heard = Some(Heard { by: did(1), at: NOW + DAY_MS });
         assert_eq!(one.wait(NOW + DAY_MS), Wait::Due);
         // Off for months: the answer is old, and it asks again.
         assert_eq!(one.wait(NOW + 90 * DAY_MS), Wait::Answer { since: Some(NOW) });
-        assert!(one.asks(NOW + 90 * DAY_MS, false));
+        assert!(one.asks(NOW + 90 * DAY_MS));
         // The clock went back behind the answer, and behind the start.
         assert_eq!(one.wait(NOW + 999), Wait::Days { until: NOW + DAY_MS });
         assert_eq!(one.wait(NOW - 50 * DAY_MS), Wait::Days { until: NOW + DAY_MS });
 
         // Someone says otherwise: in doubt, whoever else said it stands, and it asks on.
         let doubt = Waiting { doubt: Some(did(2)), ..one.clone() };
-        assert!(doubt.wait(NOW + DAY_MS) == Wait::Doubt { by: did(2) } && doubt.asks(NOW + DAY_MS, false));
+        assert!(doubt.wait(NOW + DAY_MS) == Wait::Doubt { by: did(2) } && doubt.asks(NOW + DAY_MS));
         // What was written down here could not be read: only their own yes.
         let unsure = Waiting { unsure: true, ..one.clone() };
-        assert!(unsure.wait(NOW + DAY_MS) == Wait::Yes && !unsure.asks(NOW + DAY_MS, false));
+        assert!(unsure.wait(NOW + DAY_MS) == Wait::Yes && !unsure.asks(NOW + DAY_MS));
         // Nothing comes off by the agreement: nothing to wait or ask for.
         let nothing = looked(None, Some(Past { keeps: true, ..gone.clone() }), false, NOW).unwrap();
-        assert!(nothing.wait(NOW + 90 * DAY_MS) == Wait::Nothing && !nothing.asks(NOW, false));
+        assert!(nothing.wait(NOW + 90 * DAY_MS) == Wait::Nothing && !nothing.asks(NOW));
 
         // By hand: now, or never. "Keep everything" goes before "now".
         assert_eq!(Waiting { now: Some(Shown::default()), ..waiting(gone.clone()) }.wait(NOW), Wait::Due);
         let kept = Waiting { now: Some(Shown::default()), keep: true, ..one.clone() };
-        assert!(kept.wait(NOW + DAY_MS) == Wait::Kept && !kept.asks(NOW + 90 * DAY_MS, false));
+        assert!(kept.wait(NOW + DAY_MS) == Wait::Kept && !kept.asks(NOW + 90 * DAY_MS));
         // An app waits for the answer: asked again after a day, however often it was.
         let often = Waiting { asked: 9, heard: None, ..one.clone() };
-        assert!(!often.asks(NOW + 2 * DAY_MS, false) && often.asks(NOW + 2 * DAY_MS, true));
+        assert!(!often.asks(NOW + 2 * DAY_MS) && Waiting { wanted: Some(NOW + DAY_MS), ..often.clone() }.asks(NOW + 2 * DAY_MS));
+        assert!(!Waiting { wanted: Some(NOW - WANTED_MS), ..often }.asks(NOW + 2 * DAY_MS), "an app that was not opened for a month");
         // Leave pressed here: no days, and still an answer.
         let mut left = group(&[1, 2, 3]);
         change(&mut left, teams::Act::Leave, 3, &[3], 3);
@@ -1280,15 +1297,18 @@ mod tests {
         let lost = Waiting { lost: vec!["lost".into()], ..waiting(gone.clone()) }.departure(NOW, true);
         assert_eq!((lost.unless_shared, lost.homes.last().map(String::as_str)), (None, Some("lost")));
         // No word from the mailbox for a while: asleep, or no network.
-        assert!(hears(NOW, NOW + AWAY_MS) && !hears(NOW, NOW + AWAY_MS + 1) && !hears(0, NOW) && !hears(NOW, NOW - AWAY_MS - 1));
+        let last = (did(3), NOW);
+        let at = |now: u64| hears(Some(&last), &did(3), now);
+        assert!(at(NOW + AWAY_MS) && !at(NOW + AWAY_MS + 1) && !at(NOW - AWAY_MS - 1) && !hears(None, &did(3), NOW));
+        assert!(!hears(Some(&last), &did(1), NOW), "another identity was open");
         // A removal is never one's own, whatever is written down.
         assert_eq!(Waiting { pressed: true, ..waiting(gone.clone()) }.wait(NOW), Wait::Days { until: NOW + DAY_MS });
         // The team ended: a week. Nobody left to ask: only the person's yes.
         let ended = waiting(Past { how: How::Ended, ..gone.clone() });
         assert_eq!(ended.wait(NOW), Wait::Days { until: NOW + 7 * DAY_MS });
-        assert!(!ended.asks(NOW + 7 * DAY_MS - 1, false) && ended.asks(NOW + 7 * DAY_MS, false));
+        assert!(!ended.asks(NOW + 7 * DAY_MS - 1) && ended.asks(NOW + 7 * DAY_MS));
         let alone = waiting(Past { ask: Vec::new(), ..gone });
-        assert!(alone.wait(NOW + 90 * DAY_MS) == Wait::Yes && !alone.asks(NOW + 90 * DAY_MS, false));
+        assert!(alone.wait(NOW + 90 * DAY_MS) == Wait::Yes && !alone.asks(NOW + 90 * DAY_MS));
     }
 
     #[test]
@@ -1394,7 +1414,7 @@ mod tests {
         let withdrawn = weighed(Some(told), &mine, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
         assert_eq!(withdrawn.wait(NOW + 90 * DAY_MS), Wait::Withdrawn { by: did(1) });
         assert_eq!(withdrawn.seen, NOW);
-        assert!(withdrawn.asks(NOW + DAY_MS, false), "and it goes on asking now and then");
+        assert!(withdrawn.asks(NOW + DAY_MS), "and it goes on asking now and then");
         // A history that adds nothing is not kept, nor one that does not read.
         let mut same = first.clone();
         assert!(!take_in(&mut same, did(1), NOW, Some(History::of(&mine, &record).unwrap()), &did(3), &NONE) && !take_in(&mut same, did(1), NOW, Some(History::default()), &did(3), &NONE));

@@ -18,7 +18,7 @@ use crate::team_home::Space;
 use crate::team_past::{Departure, Wait};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How long what an app is told counts.
 const GOOD_MS: u64 = 5 * 60 * 1000;
@@ -39,6 +39,10 @@ pub(crate) struct Link {
 }
 
 impl Link {
+    fn is_own(&self, origin: &str) -> bool {
+        self.origin == origin
+    }
+
     /// Whether what was given there is for this connection to answer for:
     /// its own, and what an address of the same app held that is connected
     /// no more.
@@ -68,6 +72,18 @@ struct Given {
     /// When it was first told to remove it.
     #[serde(default)]
     told: Option<u64>,
+    /// Other addresses of the app that answered for it while its own was
+    /// not connected. What they say closes it for them alone: the own one
+    /// may still hold it, and hears once it is connected again.
+    #[serde(default)]
+    passed: Vec<String>,
+}
+
+impl Given {
+    /// Whether this connection still has to hear of it.
+    fn open_to(&self, link: &Link) -> bool {
+        link.answers_for(&self.client_id, &self.origin) && self.removed.is_none() && !self.passed.contains(&link.origin)
+    }
 }
 
 /// The copy an app handed over for a departure, on this device.
@@ -95,6 +111,11 @@ struct Book {
     given: Vec<Given>,
     #[serde(default)]
     copies: Vec<Copy>,
+    /// When an earlier list did not read and this one was begun: apps that
+    /// hold something of a team their person had left by then do not hear.
+    /// The person is told, on the page.
+    #[serde(default)]
+    begun_anew: Option<u64>,
 }
 
 const BOOK_VERSION: u32 = 1;
@@ -143,15 +164,15 @@ pub(crate) struct Said {
 
 impl Book {
     fn of<'a>(&'a self, link: &'a Link, team: &'a str, homes: &'a [String]) -> impl Iterator<Item = &'a Given> + 'a {
-        self.given.iter().filter(move |given| link.answers_for(&given.client_id, &given.origin) && given.team == team && given.removed.is_none() && homes.contains(&given.home))
+        self.given.iter().filter(move |given| given.open_to(link) && given.team == team && homes.contains(&given.home))
     }
 
     fn gave(&mut self, link: &Link, space: &Space, now: u64) {
         match self.given.iter_mut().find(|given| given.client_id == link.client_id && given.origin == link.origin && given.team == space.team && given.space == space.space) {
             // Given again after it was removed: it is there again.
-            Some(given) if given.removed.is_some() => (given.removed, given.count, given.told, given.at) = (None, None, None, now),
+            Some(given) if given.removed.is_some() => (given.removed, given.count, given.told, given.at, given.passed) = (None, None, None, now, Vec::new()),
             Some(_) => {}
-            None => self.given.push(Given { client_id: link.client_id.clone(), origin: link.origin.clone(), team: space.team.clone(), home: space.home.clone(), generation: space.generation, space: space.space.clone(), at: now, removed: None, count: None, told: None }),
+            None => self.given.push(Given { client_id: link.client_id.clone(), origin: link.origin.clone(), team: space.team.clone(), home: space.home.clone(), generation: space.generation, space: space.space.clone(), at: now, removed: None, count: None, told: None, passed: Vec::new() }),
         }
         while self.given.len() > SPACES_KEPT {
             // One that is still there is never let go: its app would not hear.
@@ -174,6 +195,8 @@ impl Book {
                 let past = &departure.past;
                 let mut spaces: Vec<(u32, String)> = self.of(link, &past.team, &departure.homes).map(|given| (given.generation, given.space.clone())).collect();
                 spaces.sort();
+                // Two addresses of an app can have been given the same one.
+                spaces.dedup();
                 let generation = spaces.last()?.0;
                 let what = match &departure.wait {
                     Wait::Nothing | Wait::Kept => return None,
@@ -195,7 +218,7 @@ impl Book {
 
     /// Writes down that the app was told to remove these.
     fn told(&mut self, link: &Link, told: &Told, now: u64) {
-        for given in self.given.iter_mut().filter(|given| link.answers_for(&given.client_id, &given.origin) && given.team == told.team && given.removed.is_none() && told.spaces.contains(&given.space)) {
+        for given in self.given.iter_mut().filter(|given| given.open_to(link) && given.team == told.team && told.spaces.contains(&given.space)) {
             given.told = given.told.or(Some(now));
         }
     }
@@ -203,12 +226,16 @@ impl Book {
     /// The app removed these spaces: how many of them it was given and told
     /// to remove. One it was not told to remove it is told of again.
     fn removed(&mut self, link: &Link, team: &str, spaces: &[String], count: Option<u64>, now: u64) -> usize {
-        let mut gone = 0;
-        for given in self.given.iter_mut().filter(|given| link.answers_for(&given.client_id, &given.origin) && given.team == team && given.removed.is_none() && given.told.is_some() && spaces.contains(&given.space)) {
-            (given.removed, given.count) = (Some(now), count);
-            gone += 1;
+        let mut gone = BTreeSet::new();
+        for given in self.given.iter_mut().filter(|given| given.open_to(link) && given.team == team && given.told.is_some() && spaces.contains(&given.space)) {
+            if link.is_own(&given.origin) {
+                (given.removed, given.count) = (Some(now), count);
+            } else {
+                given.passed.push(link.origin.clone());
+            }
+            gone.insert(given.space.clone());
         }
-        gone
+        gone.len()
     }
 }
 
@@ -285,12 +312,13 @@ fn with_book<T>(state: &AppState, me: &str, change: impl FnOnce(&mut Book) -> T)
             Read::Whole(book) => book,
             Read::Later => return Err("This device's list of apps was written by a later version of Flowsta Vault. Update the Vault.".into()),
             // Put aside and begun anew: an app is written down again the
-            // next time it asks for its space. Otherwise none would ever be
-            // given one again.
+            // next time it asks for its space, in a team its person is in.
+            // Otherwise none would ever be given one again.
             Read::Not => {
-                std::fs::rename(&file, at.root.join("teams_apps.unread")).map_err(|why| quiet(format!("what apps were given does not read, and could not be put aside: {why}")))?;
+                let now = crate::agreements::now_ms();
+                std::fs::rename(&file, at.root.join(format!("teams_apps.unread-{now}"))).map_err(|why| quiet(format!("what apps were given does not read, and could not be put aside: {why}")))?;
                 log::warn!("[team apps] what apps were given did not read, and was put aside");
-                Book::default()
+                Book { begun_anew: Some(now), ..Default::default() }
             }
         },
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => Book::default(),
@@ -323,18 +351,27 @@ pub(crate) fn tell(state: &AppState, link: &Link, nonce: &str, said: &Said) -> R
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let now = crate::agreements::now_ms();
     let departures = crate::team_past::departures(state, &me, now)?;
-    let (mut told, labels) = with_book(state, &me, |book| (book.tells(link, &departures, said), book.copies.iter().map(|copy| (copy.hash.clone(), copy.label.clone())).collect::<BTreeMap<_, _>>()))?;
+    let (mut told, labels) = with_book(state, &me, |book| {
+        let change = |team: &str| departures.iter().find(|departure| departure.past.team == team).map(|departure| departure.past.change.clone());
+        let label = |told: &Told| match &told.what {
+            Do::Remove { copy: Some(hash) } => Some((told.team.clone(), book.copy(link, &told.team, &change(&told.team)?, hash)?.label.clone())),
+            _ => None,
+        };
+        let told = book.tells(link, &departures, said);
+        let labels: BTreeMap<String, String> = told.iter().filter_map(label).collect();
+        (told, labels)
+    })?;
     // The copy is looked at once more: a file can be deleted, or go bad.
     for one in told.iter_mut() {
         let Do::Remove { copy: Some(hash) } = &one.what else { continue };
-        let kept = labels.get(hash).and_then(|label| crate::backup::retrieve_backup(state, &link.client_id, Some(label)).ok());
+        let kept = labels.get(&one.team).and_then(|label| crate::backup::retrieve_backup(state, &link.client_id, Some(label)).ok());
         if !kept.is_some_and(|(data, _)| sha256(&data) == *hash) {
             one.what = Do::CopyAndRemove;
         }
     }
     for one in &told {
         match &one.what {
-            Do::Wait { .. } => crate::team_past::wanted(&me, &one.team),
+            Do::Wait { .. } => crate::team_past::wanted(state, &one.team, now),
             // Written down before it is said.
             Do::Remove { .. } => with_book(state, &me, |book| book.told(link, one, now))?,
             Do::CopyAndRemove => {}
@@ -453,7 +490,18 @@ mod tests {
         // Connected from that address no more: the same app at another one answers for it.
         let moved = Link { connected: vec!["polls://new".into()], ..link("polls://new") };
         assert_eq!(book.tells(&moved, &[departure(false, Wait::Due)], &Said::default())[0].spaces, ["a", "b"]);
-        // So does one from a home whose change lost its place.
+        // What that one says closes it for itself: the first address still
+        // holds its own, and hears of it once it is connected again.
+        let mut back = book.clone();
+        back.told(&moved, &due, 4);
+        assert_eq!(back.removed(&moved, "team", &due.spaces, None, 5), 2);
+        assert!(back.tells(&moved, &[departure(false, Wait::Due)], &Said::default()).is_empty());
+        assert_eq!(told(&back, "polls://here", departure(false, Wait::Due), None).unwrap().spaces, ["a", "b"]);
+        // One space given to two addresses is named once.
+        let mut both = book.clone();
+        both.gave(&moved, &space("one", 1, "a"), 1);
+        assert_eq!(both.tells(&moved, &[departure(false, Wait::Due)], &Said::default())[0].spaces, ["a", "b"]);
+        // A home whose change lost its place is part of it.
         let mut lost = book.clone();
         lost.gave(&app, &space("lost", 2, "x"), 1);
         assert_eq!(told(&lost, "polls://here", departure(false, Wait::Due), None).unwrap().spaces, ["a", "b", "x"]);

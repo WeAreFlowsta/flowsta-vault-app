@@ -586,7 +586,7 @@ async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected
         let (_, signature) = crate::device_registry::sign_as_device(collect_message("waiting", &identity_b64, &device_b64, at, &[]).as_bytes()).ok_or("locked")?;
         let answer = api.post("waiting", json!({ "identity": me, "device": device_b64, "at": at, "signature": B64.encode(signature), "after": after })).await?;
         if after.is_none() {
-            crate::team_past::mailbox_answered(at);
+            crate::team_past::mailbox_answered(me, at);
         }
         let items = not_read(&answer, &mut read);
         if items.is_empty() {
