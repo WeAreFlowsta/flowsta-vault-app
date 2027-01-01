@@ -5911,14 +5911,16 @@ fn out_of_hands(state: &teams::State, new: &teams::Rules) -> Option<String> {
                 && could_make(state, rules, kind, power)
                 && match rules.path(kind) {
                     Some(path) => rules.covered(&[role], &path.counted_roles()),
-                    // Those who can do all the role can are counted, against the number all who may are asked for.
+                    // Counted as the library counts it (`State::count`): those who
+                    // can do all the role can. A share is a share of them; a number
+                    // is never more than the people who give roles at all.
                     None => {
                         let all: Vec<&teams::Member> = here(&next).into_iter().filter(|member| rules.may_of(&member.roles).contains(&power)).collect();
                         let could = all.iter().filter(|member| rules.covered(&[role], &member.roles)).count();
                         could > 0 && could >= match rules.needed(power) {
-                            Some(flowsta_agreements::Needed::Count(count)) => count as usize,
-                            Some(flowsta_agreements::Needed::Share(share)) => share.of(all.len()),
-                            Some(flowsta_agreements::Needed::All) | None => all.len(),
+                            Some(flowsta_agreements::Needed::Share(share)) => share.of(could),
+                            Some(needed) => needed.of(all.len()).min(all.len()),
+                            None => all.len(),
                         }
                     }
                 }
@@ -8017,6 +8019,11 @@ mod tests {
         new.roles.push(("clerk".into(), vec![teams::May::Read, teams::May::Contribute, teams::May::Sign]));
         new.set_needed("give_role", Some(flowsta_agreements::Needed::Count(2)));
         assert_eq!(out_of_hands(&two, &new), Some("clerk".into()));
+        // More than half is of those who can do all a clerk can, and two are never asked of one person.
+        new.set_needed("give_role", Some(flowsta_agreements::Needed::Share(flowsta_agreements::Share::MoreThanHalf)));
+        assert_eq!(out_of_hands(&two, &new), None);
+        new.set_needed("give_role", Some(flowsta_agreements::Needed::Count(2)));
+        assert_eq!(out_of_hands(&simple, &new), None);
     }
 
     #[test]
