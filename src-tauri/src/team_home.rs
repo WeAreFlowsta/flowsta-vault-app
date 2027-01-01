@@ -110,13 +110,18 @@ impl Secrets {
 
     /// The home's app on the conductor: one per team, generation and cause.
     pub(crate) fn app_id(&self) -> String {
-        let short: String = self.team.chars().filter(|c| c.is_ascii_alphanumeric()).rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
-        if self.generation == 1 || self.unnamed || self.cause.is_empty() {
-            return format!("team_home_{}_g{}", short, self.generation);
-        }
-        use sha2::{Digest, Sha256};
-        format!("team_home_{}_g{}_{}", short, self.generation, &hex::encode(Sha256::digest(self.cause.as_bytes()))[..32])
+        home_app_id(&self.team, self.generation, &self.cause, self.unnamed)
     }
+}
+
+/// [`Secrets::app_id`], for a home whose key is held no more.
+pub(crate) fn home_app_id(team: &str, generation: u32, cause: &str, unnamed: bool) -> String {
+    let short: String = team.chars().filter(|c| c.is_ascii_alphanumeric()).rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
+    if generation == 1 || unnamed || cause.is_empty() {
+        return format!("team_home_{short}_g{generation}");
+    }
+    use sha2::{Digest, Sha256};
+    format!("team_home_{short}_g{generation}_{}", &hex::encode(Sha256::digest(cause.as_bytes()))[..32])
 }
 
 /// The label of what a member signs when handing a home's secrets over.
@@ -380,23 +385,28 @@ impl Held {
 
     /// True for a home that was let go of when this person was no longer in
     /// the team. It is never taken in again.
-    pub(crate) fn has_let_go(&self, cause: &str) -> bool {
-        self.left.as_ref().is_some_and(|left| left.homes.iter().any(|home| home == cause))
+    pub(crate) fn has_let_go(&self, home: &Secrets) -> bool {
+        self.left.as_ref().is_some_and(|left| left.covers(&home.cause, home.generation))
     }
 
-    /// Lets go of the homes `left` names: their keys, and what was noted
+    /// The same record, whichever home this device last read the team in.
+    pub(crate) fn same_as(&self, other: &Held) -> bool {
+        Held { now: None, ..self.clone() } == Held { now: None, ..other.clone() }
+    }
+
+    /// Lets go of the homes `left` covers: their keys, and what was noted
     /// of them. A newer one stays.
     pub(crate) fn let_go(&mut self, left: crate::team_left::Left) {
         let left = match self.left.take() {
             Some(before) => before.with(left),
             None => left,
         };
-        let goes = |cause: &str| left.homes.iter().any(|home| home == cause);
-        self.generations.retain(|home| !goes(&home.cause));
-        self.made.retain(|cause| !goes(cause));
-        self.handed.retain(|handed| !goes(&handed.cause));
-        self.now.take_if(|now| goes(now));
-        if self.generations.is_empty() {
+        let went: Vec<String> = self.generations.iter().filter(|home| left.covers(&home.cause, home.generation)).map(|home| home.cause.clone()).collect();
+        self.generations.retain(|home| !left.covers(&home.cause, home.generation));
+        self.made.retain(|cause| !went.contains(cause));
+        self.handed.retain(|handed| !left.covers(&handed.cause, handed.generation));
+        self.now.take_if(|now| went.contains(now));
+        if !went.is_empty() && self.generations.is_empty() {
             *self = Held { team: std::mem::take(&mut self.team), ..Default::default() };
         }
         self.left = Some(left);
@@ -504,7 +514,7 @@ impl Held {
     /// Nor is one network held as two homes.
     pub(crate) fn take(&mut self, secrets: Secrets) -> bool {
         let held = |home: &Secrets| home.seed == secrets.seed || (home.generation == secrets.generation && (home.cause == secrets.cause || home.cause.is_empty()));
-        if secrets.team != self.team || !secrets.holds() || self.has_let_go(&secrets.cause) || self.generations.iter().any(held) {
+        if secrets.team != self.team || !secrets.holds() || self.has_let_go(&secrets) || self.generations.iter().any(held) {
             return false;
         }
         self.generations.push(secrets);
@@ -1448,7 +1458,7 @@ pub(crate) async fn read(state: &Arc<AppState>, held: &Held) -> Result<Pieces, S
     }
     let mut pieces = Pieces::gather(found);
     // What was kept of the homes that were let go of.
-    if let Some(history) = held.left.as_ref().and_then(crate::team_left::Left::history) {
+    if let Some(history) = held.left.as_ref().filter(|left| left.reads()).and_then(crate::team_left::Left::history) {
         if pieces.founding.is_none() {
             pieces.founding = Some(history.founding.clone());
             pieces.founding_signed = history.signed.clone();
@@ -1463,13 +1473,26 @@ pub(crate) async fn read(state: &Arc<AppState>, held: &Held) -> Result<Pieces, S
 
 /// Every team this identity holds secrets for, with its record's hash.
 pub(crate) async fn held_all(state: &Arc<AppState>) -> Result<Vec<(Held, String)>, String> {
+    let me = crate::agreements::me(state);
     Ok(crate::sealed::sealed_list_inner(state)
         .await?
         .into_iter()
         .filter(|item| item.entry_type == SECRETS_ENTRY)
         .filter_map(|item| serde_json::from_value::<Held>(item.body).ok().map(|held| (held, item.action_hash)))
-        .map(|(held, hash)| (Held { now: NOW.lock().unwrap().get(&now_key(state, &held.team)).cloned(), ..held }, hash))
+        .map(|(mut held, hash)| {
+            held.now = NOW.lock().unwrap().get(&now_key(state, &held.team)).cloned();
+            // What says that homes were let go of counts as far as its own history says so.
+            if let (Some(left), Some(me)) = (held.left.as_mut(), me.as_ref()) {
+                left.check(&held.team, me);
+            }
+            (held, hash)
+        })
         .collect())
+}
+
+/// A team this device holds no home of any more.
+pub(crate) fn stands_nowhere(state: &AppState, team: &str) {
+    NOW.lock().unwrap().remove(&now_key(state, team));
 }
 
 /// Which home each team is in, as its history last read on this device.
@@ -1490,7 +1513,7 @@ pub(crate) async fn keep_held(state: &Arc<AppState>, held: &Held) -> Result<(), 
     let held = &have.as_ref().map_or_else(|| held.clone(), |(have, _)| held.beside(have));
     let body = serde_json::to_value(held).map_err(|e| e.to_string())?;
     match have {
-        Some((have, _)) if have == *held => Ok(()),
+        Some((have, _)) if have.same_as(held) => Ok(()),
         Some((_, action_hash)) => crate::sealed::sealed_replace_inner(state, &action_hash, SECRETS_ENTRY.to_string(), body, Vec::new(), now).await.map(|_| ()),
         None => crate::sealed::sealed_store_spec(
             state,
@@ -1580,7 +1603,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     let maker = match &have {
         // Already in this team: its history is read from its home.
         Some(held) => {
-            if held.generations.iter().any(|home| home.cause == secrets.cause) || held.has_let_go(&secrets.cause) {
+            if held.generations.iter().any(|home| home.cause == secrets.cause) || held.has_let_go(&secrets) {
                 return Ok(Taken::No);
             }
             let Ok(pieces) = read(state, held).await else { return Ok(Taken::NotYet) };
@@ -1616,9 +1639,12 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         return Ok(Taken::No);
     }
     let mut held = have.unwrap_or_else(|| Held { team: secrets.team.clone(), ..Default::default() });
-    if !held.take(secrets) {
+    if !held.take(secrets.clone()) {
         return Ok(Taken::No);
     }
+    // Here too: its mail is cleared, and another device writing at the same
+    // moment can put the record back to one without it.
+    crate::team_past::took_key(state, secrets);
     keep_held(state, &held).await?;
     Ok(Taken::Yes)
 }
@@ -2058,6 +2084,15 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
         match send_answer(state, &me, invite).await {
             Ok(sent) => changed |= sent,
             Err(why) => log::info!("[team home] an answer to an invite waits: {}", why),
+        }
+    }
+    // A key taken in from the mail that is missing from the record again.
+    for secrets in crate::team_past::keys_taken(state) {
+        if let Some(held) = all.iter_mut().find(|held| held.team == secrets.team) {
+            if held.take(secrets) {
+                keep_held(state, held).await?;
+                changed = true;
+            }
         }
     }
     for held in &mut all {

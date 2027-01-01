@@ -886,28 +886,26 @@ fn delete_app_backups_but(data_dir: &Path, client_id: &str, stays: &dyn Fn(Optio
 
 /// Removes the saves that name this team from this device, its own and the
 /// copies of other devices', of each app `may` says yes for. Never a copy
-/// of what the person added there. How many went.
-pub(crate) fn delete_a_teams(root: &Path, team: &str, may: &dyn Fn(&str) -> bool) -> Result<usize, String> {
+/// of what the person added there. How many went, and how many `may` held back.
+pub(crate) fn delete_a_teams(root: &Path, team: &str, may: &dyn Fn(&str) -> bool) -> Result<(usize, usize), String> {
     use sha2::{Digest, Sha256};
-    // Not while an app writes one: a save in the same place could be of no team.
-    let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let own = backups_dir(root);
     let of_the_team = |file: &PathBuf| {
         let bytes = crate::at_rest::read_backup(file).ok()?;
         let meta = serde_json::from_slice::<EncryptedBackup>(&bytes).ok()?.meta;
         let label = meta.label.as_deref()?;
-        (meta.team.as_deref() == Some(team) && !label.starts_with(crate::team_apps::COPY_LABEL) && may(&meta.client_id)).then(|| hex::encode(Sha256::digest(&bytes)))
+        (meta.team.as_deref() == Some(team) && !label.starts_with(crate::team_apps::COPY_LABEL)).then(|| (may(&meta.client_id), hex::encode(Sha256::digest(&bytes))))
     };
-    let mut found = Vec::new();
+    // Looked through while apps go on saving: there can be many, and large ones.
+    let (mut found, mut held_back) = (Vec::new(), 0);
     for device in device_dirs(root) {
         for file in folders_in(&device).iter().flat_map(|app| files_in(app)) {
-            if let Some(sha256) = of_the_team(&file) {
-                found.push((file, device != own, sha256));
+            match of_the_team(&file) {
+                Some((true, sha256)) => found.push((file, device != own, sha256)),
+                Some((false, _)) => held_back += 1,
+                None => {}
             }
         }
-    }
-    if found.is_empty() {
-        return Ok(0);
     }
     // First, so that a copy is not fetched again in between.
     let copies: Vec<String> = found.iter().filter(|(_, copy, _)| *copy).map(|(_, _, sha256)| sha256.clone()).collect();
@@ -915,7 +913,12 @@ pub(crate) fn delete_a_teams(root: &Path, team: &str, may: &dyn Fn(&str) -> bool
         crate::backup_sync::copies_let_go(root, team, &copies)?;
     }
     let (mut deleted, mut stayed) = (0, 0);
-    for (file, _, _) in found {
+    for (file, _, sha256) in found {
+        let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+        // Written anew since: what it is of is looked at next time.
+        if of_the_team(&file).is_none_or(|(_, now)| now != sha256) {
+            continue;
+        }
         match std::fs::remove_file(&file) {
             Ok(()) => deleted += 1,
             Err(e) => {
@@ -925,14 +928,14 @@ pub(crate) fn delete_a_teams(root: &Path, team: &str, may: &dyn Fn(&str) -> bool
         }
         let _ = file.parent().map(std::fs::remove_dir); // only if empty
     }
-    log::info!("Deleted {} saves of a team this person is no longer in", deleted);
     if deleted > 0 {
+        log::info!("Deleted {} saves of a team this person is no longer in", deleted);
         crate::backup_sync::note_saved();
     }
     if stayed > 0 {
         return Err(format!("{} of {} saves could not be deleted", stayed, stayed + deleted));
     }
-    Ok(deleted)
+    Ok((deleted, held_back))
 }
 
 /// Delete a specific backup by label.

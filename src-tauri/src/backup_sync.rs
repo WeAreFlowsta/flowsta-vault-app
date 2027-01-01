@@ -1496,12 +1496,12 @@ mod tests {
         assert_eq!(held("polls"), [all(false, &["a", "b", "c", "f"]), all(true, &["a", "b", "c", "f"])].concat());
 
         // Only of the apps it is asked for, and never the copy of what the person added.
-        assert_eq!(crate::backup::delete_a_teams(here.path(), "team", &|app| app == "polls"), Ok(2));
+        assert_eq!(crate::backup::delete_a_teams(here.path(), "team", &|app| app == "polls"), Ok((2, 2)));
         assert_eq!(held("polls"), [all(false, &["b", "c", "f"]), all(true, &["b", "c", "f"])].concat());
         assert_eq!(held("notes").len(), 2);
         assert!(plan(here.path(), ME, &indexes).is_empty(), "the other device still lists it");
-        assert_eq!(crate::backup::delete_a_teams(here.path(), "team", &|_| true), Ok(2));
-        assert_eq!(crate::backup::delete_a_teams(here.path(), "team", &|_| true), Ok(0));
+        assert_eq!(crate::backup::delete_a_teams(here.path(), "team", &|_| true), Ok((2, 0)));
+        assert_eq!(crate::backup::delete_a_teams(here.path(), "team", &|_| true), Ok((0, 0)));
         // In the team again: fetched again.
         copies_wanted_again(here.path(), "another");
         assert!(plan(here.path(), ME, &indexes).is_empty());
