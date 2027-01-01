@@ -563,6 +563,7 @@ test("an invited person reads when they would join", () => {
   assert.match(joinsWhen({ shown_days: 1 }), /for 1 day before/);
   assert.match(joiningLine({ shown_days: null }), /^You accepted\. The team shows up here/);
   assert.match(joiningLine({ shown_days: 2 }), /^You accepted\. This team shows a new member/);
+  assert.match(joiningLine({ shown_days: 2, problem: "It does not sign it." }), /^You accepted\. The team's agreement holds something/);
 });
 
 test("what someone said of a waiting change reads as one line", () => {

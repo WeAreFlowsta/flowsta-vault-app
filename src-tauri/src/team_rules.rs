@@ -1050,7 +1050,8 @@ pub(crate) const IS_SHAPE: &str = "What the team calls itself is one line, with 
 pub(crate) fn plain_title(title: &str) -> bool {
     // Two apostrophes side by side read as the end of a quote too.
     let small = |c: &char| ['\'', '`', '\u{b4}', '\u{2b9}', '\u{2bb}', '\u{2bc}', '\u{2bd}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}', '\u{2032}', '\u{2035}', '\u{ff07}'].contains(c);
-    let two = title.chars().zip(title.chars().skip(1)).any(|(one, next)| small(&one) && small(&next));
+    let seen: Vec<char> = title.chars().filter(|c| !crate::team_words::joins(*c)).collect();
+    let two = seen.windows(2).any(|two| small(&two[0]) && small(&two[1]));
     !two && !crate::team_words::hidden(title) && !title.chars().any(|c| c.is_control() || ['"', '\u{2ba}', '\u{2ee}', '\u{3003}', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
 }
 

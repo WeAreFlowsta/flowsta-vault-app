@@ -83,8 +83,15 @@ pub(crate) fn hidden(text: &str) -> bool {
 }
 
 /// A letter that takes no room by itself, and that some writing needs.
-fn joins(c: char) -> bool {
-    matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
+pub(crate) fn joins(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// Whether one sentence ends inside a text and another goes on: a full
+/// stop, or what ends one in other writing, with room after it.
+pub(crate) fn two_sentences(text: &str) -> bool {
+    let seen: Vec<char> = text.chars().filter(|c| !joins(*c)).collect();
+    seen.windows(2).any(|two| matches!(two[0], '.' | '!' | '?' | '\u{2026}') && two[1].is_whitespace()) || seen.iter().any(|c| matches!(c, '\u{3002}' | '\u{ff01}' | '\u{ff1f}' | '\u{ff61}' | '\u{ff0e}' | '\u{61f}' | '\u{6d4}' | '\u{964}' | '\u{965}'))
 }
 
 /// Whether more blank letters stand side by side than anyone types.
@@ -134,13 +141,13 @@ pub(crate) fn problem(words: &[WordsOut]) -> Option<String> {
         if heading.is_some_and(|heading| empty(heading) || heading.chars().count() > MAX_HEADING || heading.chars().any(char::is_control) || hidden(heading) || far(heading)) {
             return Some("A heading is one line of letters that can be seen.".into());
         }
-        if empty(&one.text) || one.text.chars().count() > MAX_TEXT {
-            return Some(format!("A written part is 1 to {MAX_TEXT} characters."));
-        }
         // Lines end as some systems write them too, and the two marks that
         // say which way a word runs are in much that is pasted in Arabic
         // and Hebrew.
         let text = one.text.replace("\r\n", "\n").replace(['\u{200e}', '\u{200f}'], "");
+        if empty(&text) || one.text.chars().count() > MAX_TEXT {
+            return Some(format!("A written part is 1 to {MAX_TEXT} characters."));
+        }
         if text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') || hidden(&text) {
             return Some("A written part holds a letter that cannot be seen. Type it again.".into());
         }
@@ -554,6 +561,11 @@ mod tests {
         assert!(!fine(&format!("End.{}Each owes Dana 1,000 a month.", "\u{a0}".repeat(60))));
         assert!(!fine(&format!("End.{}Each owes Dana 1,000 a month.", " \u{200d}".repeat(60))));
         assert!(problem(&words(&[(Some(&format!("A{}b", " ".repeat(9))), "x")])).is_some());
+        // The letters that pick another shape of the one before them are not seen either.
+        assert!(!fine(&format!("End.{}\nEach owes Dana 1,000 a month.", "\n\u{e0100}".repeat(100))));
+        assert!(!fine(&format!("End.{}Each owes Dana 1,000 a month.", format!("{}\u{e0100}", "\u{a0}".repeat(8)).repeat(20))));
+        assert!(fine("\u{845b}\u{e0100}\u{98fe}"));
+        assert!(!fine("\u{200e}"), "nothing to see");
         // What people paste, and what their own writing needs.
         for text in ["One\r\nTwo\r\n", "\t- a point", "    indented", "\u{200f}\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{200e} (1)", "\u{1820}\u{180b}", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f} Wales"] {
             assert!(fine(text), "{text:?}");
@@ -566,6 +578,16 @@ mod tests {
         assert!(problem(&vec![WordsOut { heading: None, text: "x".into() }; MAX_WORDS + 1]).is_some());
         assert!(problem(&vec![WordsOut { heading: None, text: "x".repeat(MAX_TEXT) }; 7]).is_some());
         assert!(problem(&words(&[(Some("Two\nlines"), "x")])).is_some());
+    }
+
+    #[test]
+    fn a_second_sentence_is_found_however_it_is_spaced() {
+        for text in ["It is registered. Each owes Dana", "It is registered.\u{a0}Each owes Dana", "It is registered.\u{200d} Each", "Is it?\u{2003}Yes", "\u{767b}\u{8a18}\u{3002}Each owes"] {
+            assert!(two_sentences(text), "{text:?}");
+        }
+        for text in ["it is registered", "it has 1.5 acres", "it is registered at example.org", "it is registered."] {
+            assert!(!two_sentences(text), "{text:?}");
+        }
     }
 
     #[test]

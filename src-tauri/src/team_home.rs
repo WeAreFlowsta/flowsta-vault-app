@@ -4242,7 +4242,7 @@ struct StepIn {
 /// Whether this can stand as what a step's people confirm: one line with
 /// no sentence inside it and nothing that reads as the end of one.
 fn happens(what: &str) -> bool {
-    !what.is_empty() && what.trim() == what && what.chars().count() <= MAX_WHAT && ![". ", "! ", "? "].iter().any(|end| what.contains(end)) && crate::team_rules::plain_title(what)
+    !what.is_empty() && what.trim() == what && what.chars().count() <= MAX_WHAT && !crate::team_words::two_sentences(what) && crate::team_rules::plain_title(what)
 }
 
 fn confirms(owner_says: &str) -> String {

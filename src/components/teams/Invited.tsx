@@ -86,7 +86,7 @@ export const Invited = component$<{
             <SectionLabel>{accepted ? "You accepted" : `${nameOf(invite.by, "", known)} invited you`}</SectionLabel>
             {accepted ? (
               <span class="text-[15.5px] text-fg-2" data-testid="team-invited-joining">
-                {invite.problem ?? joiningLine(invite).replace(/^You accepted\. /, "")}
+                {joiningLine(invite).replace(/^You accepted\. /, "")}
               </span>
             ) : (
               <>

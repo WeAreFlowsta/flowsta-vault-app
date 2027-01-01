@@ -613,7 +613,9 @@ export function joinsWhen(invite: Pick<TeamInvite, "shown_days">): string {
 }
 
 /** What a person who accepted an invite reads while they are not in the team yet. */
-export function joiningLine(invite: Pick<TeamInvite, "shown_days">): string {
+export function joiningLine(invite: Pick<TeamInvite, "shown_days"> & { problem?: string | null }): string {
+  // Accepted before this Vault looked for it: it is signed already, so it is only said.
+  if (invite.problem) return "You accepted. The team's agreement holds something Flowsta Vault cannot show you. Ask whoever invited you what it is.";
   return invite.shown_days === null ? "You accepted. The team shows up here by itself once the person who invited you is next online. You can close this page." : `You accepted. ${joinsWhen(invite)}`;
 }
 

@@ -131,7 +131,7 @@ export const TeamList = component$<{
               <Row key={invite.proposal} wrap data-testid="teams-joining" onClick$={() => onInvite$(invite.proposal)}>
                 {lead(invite.team)}
                 <RowTitle>{invite.title || "A team"}</RowTitle>
-                <RowNote>{invite.problem ?? joiningLine(invite)}</RowNote>
+                <RowNote>{joiningLine(invite)}</RowNote>
                 <StateMark q:slot="end" mark="wait" class={UNDER}>
                   Joining
                 </StateMark>

@@ -198,6 +198,12 @@ impl Asked {
         self.title == rules.title && self.is_a == rules.is_a && self.sentences == says_of(said) && self.words == said.words && self.about == said.about && self.named == said.named
     }
 
+    /// Whether the role the link said is the one its agreement has anyone
+    /// with the link join as, where it does.
+    fn joins_as(&self, rules: &teams::Rules) -> bool {
+        rules.join_open.as_ref().is_none_or(|role| self.roles == [role.clone()])
+    }
+
     /// True once the ask has waited as long as the link said one does.
     fn over(&self, now: u64) -> bool {
         let days = self.ask_days.unwrap_or_else(|| teams::Lengths::default().join_ask_days());
@@ -1102,8 +1108,7 @@ async fn says_as_the_link(state: &Arc<AppState>, asked: &Asked) -> Option<bool> 
     // or a later step that had come by then left them; and those may have
     // changed again since. It says one of the two.
     let stands = (record.state.rules.hash == rules.hash).then_some(&record.state.rules);
-    let as_role = rules.join_open.as_ref().is_none_or(|role| asked.roles == [role.clone()]);
-    Some(as_role && std::iter::once(&rules).chain(stands).any(|rules| crate::team_words::said(document, Some(rules)).is_some_and(|said| asked.is_said_by(rules, &said))))
+    Some(asked.joins_as(&rules) && std::iter::once(&rules).chain(stands).any(|rules| crate::team_words::said(document, Some(rules)).is_some_and(|said| asked.is_said_by(rules, &said))))
 }
 
 /// The round's part: an invite that arrived for a team this identity
@@ -1403,6 +1408,30 @@ mod tests {
         let out = asks_out(&kept, &state, &did(1), T0 + 60_000);
         assert_eq!(out.iter().map(|ask| ask.by.clone()).collect::<Vec<_>>(), vec![did(4), did(3)]);
         assert!(asks_out(&kept, &state, &did(2), T0 + 60_000).is_empty());
+    }
+
+    #[test]
+    fn a_team_that_says_something_else_than_its_link_did_is_told_apart() {
+        let template = crate::team_rules::templates().into_iter().next().unwrap();
+        let (document, _) = crate::team_rules::from_template(&template, "Acme", &did(1)).unwrap();
+        let (mut rules, _) = teams::rules(&document).unwrap();
+        let said = crate::team_words::said(&document, None).unwrap();
+        let asked = Asked { team: "t".into(), title: "Acme".into(), agreement: rules.hash.clone(), sentences: says_of(&said), roles: vec!["member".into()], asked: vec![did(1)], at: T0, state: "asked".into(), ask_days: None, words: Vec::new(), about: Vec::new(), named: Vec::new(), is_a: None };
+        assert!(asked.is_said_by(&rules, &said) && asked.joins_as(&rules));
+        let one = || WordsOut { heading: None, text: "Each owes Dana 1,000 a month.".into() };
+        for other in [
+            Asked { title: "Acne".into(), ..asked.clone() },
+            Asked { is_a: Some("club".into()), ..asked.clone() },
+            Asked { words: vec![one()], ..asked.clone() },
+            Asked { about: vec![AboutOut { role: "member".into(), says: "Helps".into() }], ..asked.clone() },
+            Asked { named: vec![NamedOut { what: "takes_over".into(), who: did(2) }], ..asked.clone() },
+            Asked { sentences: asked.sentences[1..].to_vec(), ..asked.clone() },
+        ] {
+            assert!(!other.is_said_by(&rules, &said), "{other:?}");
+        }
+        assert!(!asked.is_said_by(&rules, &Said { words: vec![one()], ..said.clone() }), "words the link did not have");
+        rules.join_open = Some("member".into());
+        assert!(asked.joins_as(&rules) && !Asked { roles: vec!["organizer".into()], ..asked.clone() }.joins_as(&rules));
     }
 
     #[test]
