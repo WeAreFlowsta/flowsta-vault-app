@@ -10,8 +10,8 @@
 //! who should not write is either unreadable or refused by the library's
 //! own check: the home itself decides nothing.
 //!
-//! A removal is ignored at once by the library, and then the home moves to
-//! a new seed and key that the removed person never receives. Each
+//! Someone who is no longer in the team is ignored at once by the library,
+//! and then the home moves to a new seed and key that they never receive. Each
 //! generation of the seed and key has a number; a record says which one it
 //! was written with, and the old home keeps one pointer to the new one,
 //! sealed with the new key.
@@ -970,15 +970,28 @@ fn someone_went(before: &teams::State, after: &teams::State) -> bool {
     before.members.iter().any(|member| after.member(&member.did).is_none())
 }
 
+/// Who makes the home that follows a change someone went with: whoever
+/// proposed the change, when they are still a person in the team who can
+/// act, and otherwise the person who can whose identity sorts first. Not
+/// whoever placed it: two people may each place the same change, and which
+/// copy a Vault reads first would then decide who the maker is. Someone
+/// marked away or suspended is chosen only where there is nobody else.
+fn maker_after(state: &teams::State, by: &str) -> Option<String> {
+    let acts = |member: &&teams::Member| member.kind == teams::Kind::Person && member.away.is_none() && !state.is_suspended(&member.did);
+    if state.member(by).filter(acts).is_some() {
+        return Some(by.to_string());
+    }
+    let first = |can: &dyn Fn(&&teams::Member) -> bool| state.members.iter().filter(can).map(|member| member.did.clone()).min();
+    first(&acts).or_else(|| first(&|member| member.kind == teams::Kind::Person))
+}
+
 impl Pieces {
     /// Who makes each generation of the home, oldest first: the first is
     /// made by whoever made the founding agreement; one more follows each
-    /// change after which someone is no longer in the team, made by whoever
-    /// placed that change in the history, or, when that is someone who
-    /// went, by the person still in the team whose identity sorts first. One rule every member's
-    /// Vault works out alike from the history, so two people never make
-    /// two homes for one team, and nobody who has been removed can hand
-    /// the others a home of their own.
+    /// change after which someone is no longer in the team ([`maker_after`]).
+    /// One rule every member's Vault works out alike from the history, so
+    /// two people never make two homes for one team, and nobody who has
+    /// been removed can hand the others a home of their own.
     pub(crate) fn makers(&self, record: &teams::Record, records: &impl flowsta_certificates::Records) -> Vec<Option<String>> {
         self.makers_and_causes(record, records).into_iter().map(|(maker, _)| maker).collect()
     }
@@ -999,13 +1012,7 @@ impl Pieces {
             let went = someone_went(&state, &next);
             state = next;
             if went {
-                let placer = applied.entry.placed.signer.as_str();
-                let maker = if state.person(placer).is_some() {
-                    Some(placer.to_string())
-                } else {
-                    state.members.iter().filter(|member| member.kind == teams::Kind::Person).map(|member| member.did.clone()).min()
-                };
-                out.push((maker, applied.hash.clone()));
+                out.push((maker_after(&state, &applied.entry.proposal.by), applied.hash.clone()));
             }
         }
         out
@@ -5727,10 +5734,10 @@ pub(crate) async fn check_for_app(state: &Arc<AppState>, team: &str, app: &str, 
 /// same id would be handed another space, whatever Flowsta's registry
 /// says of who holds the id.
 ///
-/// The space follows the team's home. When someone is removed the team
+/// The space follows the team's home. When someone goes the team
 /// moves to a new home, and from then each member's Vault gives the new
 /// space as soon as it holds the new home: until every member's Vault
-/// has it, members can be on different spaces, and the removed person
+/// has it, members can be on different spaces, and whoever went
 /// still knows the old one. An app moves its data when `generation`
 /// goes up. A space of an earlier generation is not given again.
 #[derive(Serialize, Clone, PartialEq)]
@@ -9029,17 +9036,40 @@ mod tests {
         let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
         let makers = |pieces: &Pieces| pieces.makers(&pieces.read(&team, &none).unwrap(), &none);
         assert_eq!(makers(&pieces), vec![Some(did(1))], "the first home is made by whoever made the agreement");
-        // Two remove the third; the one who placed it makes the next home.
-        change(&mut pieces, teams::Act::Remove { member: did(3) }, 1, &[1, 2], 2);
+        // Two remove the third; the one who proposed it makes the next home.
+        change(&mut pieces, teams::Act::Remove { member: did(3) }, 2, &[1, 2], 1);
         let record = pieces.read(&team, &none).unwrap();
         assert_eq!(record.applied.len(), 1, "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
         assert_eq!(makers(&pieces), vec![Some(did(1)), Some(did(2))]);
         assert_eq!(pieces.makers_and_causes(&record, &none)[1].1, record.applied[0].hash, "caused by that change");
-        // Someone leaves and places it themselves: whoever is left, first
-        // by identity, makes the next.
+        // Placed by both of them, and by the one removed: the same maker,
+        // whichever copy is read first.
+        let head = record.applied[0].entry.previous.clone();
+        for first in [0, 1] {
+            let mut twice = pieces.clone();
+            let hash = twice.entries[0].proposal.hash();
+            for placer in [2, 3] {
+                let at = twice.entries[0].placed.at + 5;
+                let copy = teams::Entry { placed: sign(placer, &teams::place_text(&team, &hash, &head, 1, &did(placer), at), at), ..twice.entries[0].clone() };
+                twice.entries.insert(if first == 0 { 0 } else { twice.entries.len() }, copy);
+            }
+            assert_eq!(makers(&twice), vec![Some(did(1)), Some(did(2))]);
+        }
+        // Someone leaves: whoever is left, first by identity, makes the next.
         change(&mut pieces, teams::Act::Leave, 2, &[2], 2);
         assert_eq!(makers(&pieces), vec![Some(did(1)), Some(did(2)), Some(did(1))]);
-        // A change that removes nobody makes no home.
+        // Nobody who cannot act, while someone else can.
+        let mut state = group(&[1, 2, 3]).read(&team, &none).unwrap().state;
+        let mut people = [did(1), did(2), did(3)];
+        people.sort();
+        assert_eq!(maker_after(&state, &people[2]), Some(people[2].clone()));
+        assert_eq!(maker_after(&state, &did(9)), Some(people[0].clone()));
+        state.suspended.push(people[0].clone());
+        assert_eq!(maker_after(&state, &people[0]), Some(people[1].clone()));
+        state.suspended.push(people[1].clone());
+        state.suspended.push(people[2].clone());
+        assert_eq!(maker_after(&state, &people[1]), Some(people[0].clone()), "everyone is, so the first by identity");
+        // The one who left makes none.
         let mut other = group(&[1, 2, 3]);
         change(&mut other, teams::Act::Leave, 1, &[1], 1);
         let left = [did(2), did(3)].into_iter().min();
@@ -9081,30 +9111,33 @@ mod tests {
         assert_eq!(pieces.makers(&record, &none).len(), 1, "someone who comes moves no home");
 
         // A version that keeps their role keeps them, and the home.
+        let last: u8 = if did(1) > did(2) { 1 } else { 2 };
         let version = |edit: &dyn Fn(&mut Value)| {
             let mut next = pieces.founding.clone().unwrap();
             next["replaces"] = json!(agreement);
+            next["made_by"] = json!(did(last));
             edit(&mut next);
-            teams::Act::ChangeAgreement { document: next, stage: None }
+            teams::Proposal::from_value(&json!({ "format": teams::CHANGE_FORMAT, "team": team, "change": { "act": "change_agreement", "document": next }, "by": did(last), "at": T0 })).expect("the change reads").act
         };
         let mut kept = pieces.clone();
-        change(&mut kept, version(&|next| next["title"] = json!("The three of us, and guests")), 1, &[1, 2], 2);
+        change(&mut kept, version(&|next| next["title"] = json!("The three of us, and guests")), last, &[1, 2], 2);
         let record = now(&kept);
         assert!(record.state.member(&did(3)).is_some());
         assert_eq!(kept.makers(&record, &none).len(), 1);
 
         // One without it drops them: nobody removed them, and the home
-        // moves all the same, made by whoever placed the version.
+        // moves all the same, made by whoever proposed the version: here
+        // the one who would not be chosen by identity.
         let mut dropped = pieces.clone();
         let without = version(&|next| {
             next["blocks"][1]["custom"]["roles"].as_object_mut().unwrap().remove("guest");
             next["blocks"][2]["custom"]["join"].as_object_mut().unwrap().remove("anyone_as");
         });
-        change(&mut dropped, without, 1, &[1, 2], 2);
+        change(&mut dropped, without, last, &[1, 2], 3 - last);
         let record = now(&dropped);
         assert!(record.state.member(&did(3)).is_none());
         let makers = dropped.makers_and_causes(&record, &none);
-        assert_eq!(makers[1..], [(Some(did(2)), record.applied.last().unwrap().hash.clone())]);
+        assert_eq!(makers[1..], [(Some(did(last)), record.applied.last().unwrap().hash.clone())]);
     }
 
     #[test]
