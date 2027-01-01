@@ -1273,6 +1273,8 @@ impl Pieces {
         }
         let Some(mut state) = self.founding.as_ref().and_then(|document| teams::found(document, &self.founding_signed, records).ok()) else { return Vec::new() };
         let sealed = |hash: &str| known.get(hash).copied();
+        // By its hash: the same change placed again by somebody else is the same one.
+        let is_there: std::collections::BTreeSet<String> = there.iter().map(teams::Entry::hash).collect();
         let mut of: BTreeMap<&str, usize> = BTreeMap::new();
         for entry in there {
             *of.entry(&entry.proposal.by).or_default() += 1;
@@ -1287,7 +1289,7 @@ impl Pieces {
                     if seen.contains(hash.as_str()) {
                         continue;
                     }
-                    let is_there = there.contains(entry);
+                    let is_there = is_there.contains(hash);
                     let by = of.entry(&entry.proposal.by).or_default();
                     if !is_there && (*by >= BESIDE_EACH || there.len() + out.len() >= BESIDE_MAX) {
                         continue;
@@ -6590,9 +6592,10 @@ fn could_in(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u6
     // it, what was made since would be a no today and a yes later.
     let line: std::collections::BTreeSet<&str> = record.applied.iter().map(|applied| applied.hash.as_str()).collect();
     let all = Pieces { entries: entries.clone(), ..Pieces::default() };
-    let beside: Vec<String> = entries.iter().map(teams::Entry::hash).filter(|hash| !line.contains(hash.as_str())).collect();
-    let lost = all.lost(record, beside.iter().map(String::as_str));
-    let waits = |point: &str| beside.iter().any(|hash| hash == point) && !lost.iter().any(|hash| hash == point);
+    let here: std::collections::BTreeSet<String> = entries.iter().map(teams::Entry::hash).collect();
+    let named: std::collections::BTreeSet<&str> = asked.iter().flat_map(|one| [one.at.as_str()].into_iter().chain(one.not_before.iter().map(String::as_str))).filter(|point| here.contains(*point) && !line.contains(point)).collect();
+    let lost: std::collections::BTreeSet<String> = all.lost(record, named.iter().copied()).into_iter().collect();
+    let waits = |point: &str| named.contains(point) && !lost.contains(point);
     // A home this history has not come to yet: its change may be on the way.
     let here: Vec<(usize, Did)> = asked
         .iter()
@@ -8115,6 +8118,12 @@ pub(crate) mod tests {
         assert_eq!(place(&mut held, &both), Some(two.clone()));
         assert!(read(&both).state.member(&kept_out).is_some());
         assert_eq!(held.to_hand_over(&homes(&both)), None);
+        // What was made in the home that lost its place is a no, as it was
+        // made at a point from before the one that stands began.
+        let (record, known) = both.read_timed(&team, &none).unwrap();
+        let made = |at: &str, generation| Made { who: did(1), power: None, at: at.into(), made: T0 + DAY, generation, not_before: Vec::new(), person: true };
+        let asked = [made(&two.cause, 2), made(&stands, 2), made(&two.cause, 1)];
+        assert_eq!(could_in(&both, &record, &known, &asked, T0 + DAY).unwrap(), ["no", "yes", "yes"]);
         // Before the first round of a device, what it read says where the team is.
         let next = Secrets { cause: stands, ..Secrets::new(&team, 2) };
         assert!(held.take(next.clone()));
