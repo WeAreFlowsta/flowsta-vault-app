@@ -5,7 +5,7 @@
 // picture is kept of each step.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, devOp, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -152,10 +152,11 @@ describe("creations", () => {
       { timeout: 240_000, interval: 3_000, timeoutMsg: "the name was never kept in the private data" },
     );
     // What this device remembers of its signatures is thrown away and the window loaded again, as a device that never saw the file.
-    await browser.execute(() => {
-      for (const key of Object.keys(localStorage)) if (key.startsWith("flowsta_vault_sigs_v2_")) localStorage.removeItem(key);
+    const { agent_pub_key: agent } = await devOp(PORT_A, { op: "status" });
+    await browser.execute(async (agent: string) => {
+      await (window as any).__TAURI_INTERNALS__.invoke("keep_signature_list", { agent, signatures: [] });
       location.reload();
-    });
+    }, agent);
     const link = await $('a[href="/sign-it/"]');
     await link.waitForDisplayed({ timeout: 180_000, timeoutMsg: "the menu never came back after the window was loaded again" });
     await link.click();

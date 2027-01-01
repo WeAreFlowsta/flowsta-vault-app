@@ -789,12 +789,8 @@ pub struct Person {
 
 /// The usernames this Vault has found by looking people up, by identity.
 /// Public facts, kept so a party is named before they have signed anything.
-fn found_path(root: &std::path::Path) -> std::path::PathBuf {
-    root.join("people_found.json")
-}
-
 pub(crate) fn found_names(root: &std::path::Path) -> std::collections::HashMap<String, String> {
-    std::fs::read_to_string(found_path(root)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    crate::at_rest::read(root, crate::paths::PEOPLE_FOUND)
 }
 
 /// Keeps the newest 500; a lookup that fails to be kept changes nothing else.
@@ -812,9 +808,7 @@ pub(crate) fn remember_found(root: &std::path::Path, did: &str, username: &str) 
         }
     }
     names.insert(did.to_string(), username.to_string());
-    if let Ok(text) = serde_json::to_string(&names) {
-        let _ = std::fs::write(found_path(root), text);
-    }
+    let _ = crate::at_rest::write(root, crate::paths::PEOPLE_FOUND, &names);
 }
 
 /// A person the identity network named, when Flowsta gave no card for them.
@@ -866,15 +860,11 @@ async fn card_from_flowsta(who: &str) -> Result<Option<Person>, String> {
     Ok(Some(person))
 }
 
-fn shown_path(root: &std::path::Path) -> std::path::PathBuf {
-    root.join("people_shown.json")
-}
-
 /// The names people show themselves by, as this Vault has seen them when
 /// looking people up, by identity. A name is whatever its owner typed: it
 /// is shown beside the identity, never in its place.
 pub(crate) fn shown_names(root: &std::path::Path) -> std::collections::HashMap<String, String> {
-    std::fs::read_to_string(shown_path(root)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    crate::at_rest::read(root, crate::paths::PEOPLE_SHOWN)
 }
 
 /// A shown name as it is kept: one line, no control characters, 64 characters at most.
@@ -897,9 +887,7 @@ pub(crate) fn remember_shown(root: &std::path::Path, did: &str, name: &str) {
         }
     }
     names.insert(did.to_string(), name);
-    if let Ok(text) = serde_json::to_string(&names) {
-        let _ = std::fs::write(shown_path(root), text);
-    }
+    let _ = crate::at_rest::write(root, crate::paths::PEOPLE_SHOWN, &names);
 }
 
 /// How each person this Vault has looked up is named on a screen: the name

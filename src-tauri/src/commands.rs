@@ -1211,7 +1211,7 @@ pub(crate) fn setup_vault_from_keys(
     // Encrypt and save (with unencrypted display identifier for unlock screen)
     let mut encrypted =
         encrypt_vault(&config, &password).map_err(|e| format!("Encryption failed: {}", e))?;
-    encrypted.display_email = config.web_email.clone().or(config.web_username.clone());
+    encrypted.display_email = config.name_at_the_door();
     save_vault(&vault_path, &encrypted).map_err(|e| format!("Save failed: {}", e))?;
     // The public label the unlock screen lists this identity by (the
     // unlock refreshes it; this is what the picker shows right away).
@@ -1353,13 +1353,21 @@ pub(crate) fn unlock_vault_inner(
     crate::own_key::before_start(&state.identity_root(), &config);
     if state.open_own_files(&mut config) {
         let noted = encrypt_vault(&config, &password).map_err(|e| e.to_string()).and_then(|mut encrypted| {
-            encrypted.display_email = config.web_email.clone().or(config.web_username.clone());
+            encrypted.display_email = config.name_at_the_door();
             let path = state.vault_path.lock().unwrap().clone();
             save_vault(&path, &encrypted).map_err(|e| e.to_string())
         });
         if let Err(e) = noted {
             log::warn!("which files are encrypted was not noted (tried again at the next unlock): {}", e);
         }
+    }
+    {
+        // Backups can be hundreds of megabytes: beside the unlock, not in it.
+        let root = state.identity_root();
+        std::thread::spawn(move || match crate::backup::put_away_from_before(&root) {
+            0 => {}
+            n => log::info!("{n} app backups from before now say nothing of their app on the disk"),
+        });
     }
 
     // Extract conductor startup params before storing config
@@ -1388,7 +1396,7 @@ pub(crate) fn unlock_vault_inner(
             .or(config.web_username.clone().map(|u| format!("@{}", u)))
             .or(config.web_email.clone())
             .unwrap_or_else(|| "another identity".to_string());
-        log::info!("Identity switch on unlock: {} → {}", from, to);
+        log::info!("Identity switch on unlock: {} → {}", crate::logged::mark(from), crate::logged::mark(&to));
         // Not which one it was before: this line is kept with, and exported
         // by, the identity switched to, and goes to its other devices.
         state.activity.record("identity_switched", format!("Switched to {}", to), None, None, None);
@@ -2644,8 +2652,8 @@ async fn devices_round(devices_state: &Arc<AppState>, devices_app: &tauri::AppHa
                 for name in &added {
                     let shown = crate::notice::show(&devices_app, format!("{} was added to your identity. Not you? Remove it in Settings, Devices.", name));
                     match shown {
-                        Ok(()) => log::info!("Told: {} was added to the identity (notification shown)", name),
-                        Err(e) => log::warn!("Told: {} was added to the identity (notification not shown: {})", name, e),
+                        Ok(()) => log::info!("Told: a device was added to the identity (notification shown)"),
+                        Err(e) => log::warn!("Told: a device was added to the identity (notification not shown: {})", e),
                     }
                 }
                 let _ = devices_app.emit("devices-changed", serde_json::json!({ "added": added }));
@@ -3196,8 +3204,7 @@ async fn check_dna_updates(
                     Some(pw) => {
                         let vault_path = state.vault_path.lock().unwrap().clone();
                         if let Ok(mut encrypted) = encrypt_vault(cfg, &pw) {
-                            encrypted.display_email =
-                                cfg.web_email.clone().or(cfg.web_username.clone());
+                            encrypted.display_email = cfg.name_at_the_door();
                             let _ = save_vault(&vault_path, &encrypted);
                             log::info!("VaultConfig saved with updated DNA versions");
                         }
@@ -4051,7 +4058,7 @@ pub async fn refresh_cached_profile(
             }
 
             if let Ok(mut encrypted) = encrypt_vault(cfg, &password) {
-                encrypted.display_email = cfg.web_email.clone().or_else(|| cfg.web_username.clone());
+                encrypted.display_email = cfg.name_at_the_door();
                 let _ = save_vault(&vault_path, &encrypted);
             }
         }
@@ -4268,10 +4275,7 @@ pub(crate) async fn change_vault_password_inner(
             .map_err(|e| format!("Encrypt task failed: {}", e))?
             .map_err(|e| format!("Encryption failed: {}", e))?
     };
-    new_encrypted.display_email = config_snapshot
-        .web_email
-        .clone()
-        .or(config_snapshot.web_username.clone());
+    new_encrypted.display_email = config_snapshot.name_at_the_door();
 
     // 3. Stop the conductor + lair. Bind the handle first so the state lock
     // is not held across the blocking kill/wait.
@@ -4749,8 +4753,7 @@ async fn auto_link_web_account(state: &Arc<AppState>) -> Result<LinkResult, Stri
                         if let (Some(config), Some(password)) = (config.as_ref(), live_pw.as_deref()) {
                             let vault_path = state.vault_path.lock().unwrap().clone();
                             if let Ok(mut encrypted) = encrypt_vault(config, password) {
-                                encrypted.display_email =
-                                    config.web_email.clone().or(config.web_username.clone());
+                                encrypted.display_email = config.name_at_the_door();
                                 let _ = save_vault(&vault_path, &encrypted);
                                 log::info!("Profile data synced from web account.");
                             }
@@ -5580,7 +5583,7 @@ async fn stop_email_on_server(state: &Arc<AppState>, client_id: &str) {
         Ok(()) => {}
         // An account whose email Flowsta holds itself has no copy filed here to take back.
         Err(e) if e == "not device-hosted" => owe_email_stop(&root, client_id, false),
-        Err(e) => log::warn!("Flowsta was not told yet to stop sharing the email with {}: {}", client_id, e),
+        Err(e) => log::warn!("Flowsta was not told yet to stop sharing the email with {}: {}", crate::logged::mark(&client_id), e),
     }
 }
 
@@ -5606,7 +5609,7 @@ pub(crate) async fn record_email_grant(state: &Arc<AppState>, client_id: &str, a
             }
             state.save_email_grants();
         }
-        Err(e) => log::warn!("email grant for {} not yet filed with the server: {}", client_id, e),
+        Err(e) => log::warn!("email grant for {} not yet filed with the server: {}", crate::logged::mark(&client_id), e),
     }
 }
 
@@ -7521,6 +7524,24 @@ async fn fetch_linked_agent_keys(
     (linked_keys, dht_settled)
 }
 
+/// The folder of the open identity, if that is the one `agent` names.
+fn folder_of_open(state: &AppState, agent: &str) -> Option<std::path::PathBuf> {
+    let config = state.vault_config.lock().unwrap();
+    (config.as_ref()?.agent_pub_key == agent).then(|| state.identity_root())
+}
+
+/// The signature list the page kept last, to show while it reads a new one.
+#[tauri::command(async)]
+pub fn kept_signature_list(state: State<'_, Arc<AppState>>, agent: String) -> Vec<serde_json::Value> {
+    folder_of_open(&state, &agent).map(|root| crate::at_rest::read(&root, crate::paths::SIGNATURE_LIST)).unwrap_or_default()
+}
+
+#[tauri::command(async)]
+pub fn keep_signature_list(state: State<'_, Arc<AppState>>, agent: String, signatures: Vec<serde_json::Value>) -> Result<(), String> {
+    let root = folder_of_open(&state, &agent).ok_or("vault_locked")?;
+    crate::at_rest::write(&root, crate::paths::SIGNATURE_LIST, &signatures)
+}
+
 /// Every key that signs as this identity, in the form a signature record
 /// carries its signer: the identity key, this device's own key, the key of
 /// an earlier web account, and the key of every device this one has known.
@@ -7701,7 +7722,7 @@ pub(crate) fn persist_web_agent_pub_key(state: &Arc<AppState>, key_b64: &str) {
         cfg.web_agent_pub_key = Some(key_b64.to_string());
         match crate::vault::encrypt_vault(cfg, &pw) {
             Ok(mut encrypted) => {
-                encrypted.display_email = cfg.web_email.clone().or(cfg.web_username.clone());
+                encrypted.display_email = cfg.name_at_the_door();
                 if let Err(e) = crate::vault::save_vault(&vault_path, &encrypted) {
                     log::warn!("web agent key persist failed (non-fatal): {}", e);
                 }
@@ -9039,7 +9060,7 @@ pub fn set_web_email(state: State<'_, Arc<AppState>>, email: String) -> Result<(
         let vault_path = state.vault_path.lock().unwrap().clone();
         match crate::vault::encrypt_vault(cfg, &pw) {
             Ok(mut encrypted) => {
-                encrypted.display_email = cfg.web_email.clone().or(cfg.web_username.clone());
+                encrypted.display_email = cfg.name_at_the_door();
                 if let Err(e) = crate::vault::save_vault(&vault_path, &encrypted) {
                     log::warn!("Email config persist failed (non-fatal): {}", e);
                 }
@@ -9251,8 +9272,7 @@ pub(crate) async fn claim_web_username_inner(state: &Arc<AppState>, api_url: Str
                 let vault_path = state.vault_path.lock().unwrap().clone();
                 match crate::vault::encrypt_vault(cfg, &pw) {
                     Ok(mut encrypted) => {
-                        encrypted.display_email =
-                            cfg.web_email.clone().or(cfg.web_username.clone());
+                        encrypted.display_email = cfg.name_at_the_door();
                         if let Err(e) = crate::vault::save_vault(&vault_path, &encrypted) {
                             log::warn!("Username config persist failed (non-fatal): {}", e);
                         }
@@ -9285,7 +9305,7 @@ pub(crate) fn persist_config_now(state: &Arc<AppState>) -> Result<(), String> {
     let pw = live_passphrase(state).ok_or("Vault is locked")?; // under the config lock
     let cfg = config.as_ref().ok_or("Vault is locked")?;
     let mut encrypted = crate::vault::encrypt_vault(cfg, &pw).map_err(|e| e.to_string())?;
-    encrypted.display_email = cfg.web_email.clone().or(cfg.web_username.clone());
+    encrypted.display_email = cfg.name_at_the_door();
     crate::vault::save_vault(&vault_path, &encrypted).map_err(|e| e.to_string())
 }
 
@@ -10096,8 +10116,7 @@ pub(crate) async fn write_profile_records(
                 let vault_path = state.vault_path.lock().unwrap().clone();
                 match crate::vault::encrypt_vault(cfg, &pw) {
                     Ok(mut encrypted) => {
-                        encrypted.display_email =
-                            cfg.web_email.clone().or(cfg.web_username.clone());
+                        encrypted.display_email = cfg.name_at_the_door();
                         if let Err(e) = crate::vault::save_vault(&vault_path, &encrypted) {
                             log::warn!("Profile config persist failed (non-fatal): {}", e);
                         }
@@ -10261,7 +10280,7 @@ pub(crate) async fn apply_profile_from_other_devices(state: &Arc<AppState>) -> R
             let vault_path = state.vault_path.lock().unwrap().clone();
             match crate::vault::encrypt_vault(cfg, &pw) {
                 Ok(mut encrypted) => {
-                    encrypted.display_email = cfg.web_email.clone().or(cfg.web_username.clone());
+                    encrypted.display_email = cfg.name_at_the_door();
                     if let Err(e) = crate::vault::save_vault(&vault_path, &encrypted) {
                         log::warn!("Profile config persist failed (non-fatal): {}", e);
                     }

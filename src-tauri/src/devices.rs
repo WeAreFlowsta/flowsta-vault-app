@@ -286,7 +286,7 @@ pub async fn rename_this_device(state: tauri::State<'_, Arc<AppState>>, name: St
     if state.vault_config.lock().unwrap().is_some() {
         match publish_own(state.inner()).await {
             Ok(_) => announce_again(),
-            Err(e) => log::info!("Device renamed to {:?}; its record follows at the next round: {}", name, e),
+            Err(e) => log::info!("Device renamed; its record follows at the next round: {}", e),
         }
     }
     Ok(name)

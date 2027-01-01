@@ -212,6 +212,12 @@ impl VaultConfig {
         <[u8; 32]>::try_from(seed.as_slice()).ok()
     }
 
+    /// What the unlock screen can call this identity when it has no label:
+    /// outside the encryption, so the email only where there is no username.
+    pub fn name_at_the_door(&self) -> Option<String> {
+        self.web_username.clone().or(self.web_email.clone())
+    }
+
     /// Whether this device's conductor has a key of its own.
     pub fn has_own_conductor_key(&self) -> bool {
         self.conductor_seed.is_some()

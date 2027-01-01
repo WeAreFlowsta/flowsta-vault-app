@@ -164,21 +164,23 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// The SHA-256 of a file, remembered while the file's size and modified
-/// time stay the same (backups can be tens of megabytes).
+/// The size and SHA-256 of a backup as the devices pass it between them,
+/// remembered while the file's size and modified time stay the same
+/// (backups can be tens of megabytes).
 fn file_sha256(path: &Path) -> Option<(u64, String)> {
     use std::sync::Mutex;
-    static SEEN: Mutex<BTreeMap<PathBuf, (u64, std::time::SystemTime, String)>> = Mutex::new(BTreeMap::new());
+    static SEEN: Mutex<BTreeMap<PathBuf, (u64, std::time::SystemTime, u64, String)>> = Mutex::new(BTreeMap::new());
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
-    if let Some((len, at, sha)) = SEEN.lock().unwrap().get(path) {
+    if let Some((len, at, size, sha)) = SEEN.lock().unwrap().get(path) {
         if *len == meta.len() && *at == modified {
-            return Some((*len, sha.clone()));
+            return Some((*size, sha.clone()));
         }
     }
-    let sha = sha256_hex(&std::fs::read(path).ok()?);
-    SEEN.lock().unwrap().insert(path.to_path_buf(), (meta.len(), modified, sha.clone()));
-    Some((meta.len(), sha))
+    let bytes = crate::at_rest::read_backup(path).ok()?;
+    let (size, sha) = (bytes.len() as u64, sha256_hex(&bytes));
+    SEEN.lock().unwrap().insert(path.to_path_buf(), (meta.len(), modified, size, sha.clone()));
+    Some((size, sha))
 }
 
 /// The `.enc` files of one app folder with what is stored beside each.
@@ -199,22 +201,19 @@ pub fn local_index(identity_root: &Path, install_id: &str) -> Vec<AppIndex> {
     let Ok(apps) = std::fs::read_dir(crate::paths::backups_dir(identity_root)) else {
         return Vec::new();
     };
-    let mut indexes = Vec::new();
-    for app_dir in apps.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-        let mut slots = Vec::new();
-        let mut client_id = None;
-        let mut app_name = String::new();
-        for (path, meta) in slots_in(&app_dir) {
-            let Some((size, sha256)) = file_sha256(&path) else { continue };
-            let Some(label) = meta.label.clone() else { continue };
-            client_id.get_or_insert(meta.client_id.clone());
-            app_name = meta.app_name.clone();
-            slots.push(SlotInfo { label, created_at: meta.created_at, size, sha256 });
-        }
-        if let Some(client_id) = client_id {
-            slots.sort_by(|a, b| a.label.cmp(&b.label));
-            indexes.push(AppIndex { install_id: install_id.to_string(), client_id, app_name, slots });
-        }
+    // By app and not by folder: for a moment after an update an app's
+    // backups are in two.
+    let mut by_app: BTreeMap<String, AppIndex> = BTreeMap::new();
+    for (path, meta) in apps.flatten().map(|e| e.path()).filter(|p| p.is_dir()).flat_map(|dir| slots_in(&dir)) {
+        let Some((size, sha256)) = file_sha256(&path) else { continue };
+        let Some(label) = meta.label.clone() else { continue };
+        let index = by_app.entry(meta.client_id.clone()).or_insert_with(|| AppIndex { install_id: install_id.to_string(), client_id: meta.client_id.clone(), app_name: String::new(), slots: Vec::new() });
+        index.app_name = meta.app_name.clone();
+        index.slots.push(SlotInfo { label, created_at: meta.created_at, size, sha256 });
+    }
+    let mut indexes: Vec<AppIndex> = by_app.into_values().collect();
+    for index in &mut indexes {
+        index.slots.sort_by(|a, b| a.label.cmp(&b.label));
     }
     indexes.sort_by(|a, b| a.client_id.cmp(&b.client_id));
     indexes
@@ -289,14 +288,15 @@ pub fn records_to_write(mine: &[AppIndex], recorded: &[SlotRecord], install_id: 
 
 // ── Copies of other devices' backups ────────────────────────────────────────
 
-fn copies_app_dir(identity_root: &Path, install_id: &str, client_id: &str) -> PathBuf {
-    crate::paths::backup_copies_dir(identity_root)
-        .join(install_id)
-        .join(crate::backup::sanitize_id(client_id))
+/// The copies kept of one other device's backups.
+fn copies_of(identity_root: &Path, install_id: &str) -> PathBuf {
+    crate::paths::backup_copies_dir(identity_root).join(install_id)
 }
 
+/// Where a copy is, or where it would be written.
 pub fn copy_path(identity_root: &Path, install_id: &str, client_id: &str, label: &str) -> PathBuf {
-    copies_app_dir(identity_root, install_id, client_id).join(format!("{}.enc", crate::backup::sanitize_id(label)))
+    let device = copies_of(identity_root, install_id);
+    crate::backup::find_in(identity_root, &device, client_id, label).unwrap_or_else(|| crate::backup::place_in(identity_root, &device, client_id, label))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -319,7 +319,8 @@ pub fn plan(identity_root: &Path, my_install_id: &str, indexes: &[AppIndex]) -> 
                 steps.push(CopyStep::Fetch { install_id: index.install_id.clone(), client_id: index.client_id.clone(), slot: (*slot).clone() });
             }
         }
-        for (path, _) in slots_in(&copies_app_dir(identity_root, &index.install_id, &index.client_id)) {
+        let here = crate::backup::app_dirs_in(identity_root, &copies_of(identity_root, &index.install_id), &index.client_id);
+        for (path, _) in here.iter().flat_map(|dir| slots_in(dir)) {
             if !wanted.contains_key(&path) {
                 steps.push(CopyStep::Drop { path });
             }
@@ -336,12 +337,7 @@ pub fn store_copy(identity_root: &Path, install_id: &str, client_id: &str, slot:
     if sha256_hex(bytes) != slot.sha256 {
         return Err("the copy does not match its index".into());
     }
-    let path = copy_path(identity_root, install_id, client_id, &slot.label);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    crate::vault::write_atomic(&path, bytes).map_err(|e| e.to_string())?;
-    Ok(path)
+    crate::backup::write_in(identity_root, &copies_of(identity_root, install_id), client_id, &slot.label, bytes)
 }
 
 /// The encrypted file of one of this device's own backups, for a sibling
@@ -351,9 +347,8 @@ pub fn own_file_for(identity_root: &Path, client_id: &str, slot: &SlotInfo) -> O
 }
 
 pub fn own_file_matching(identity_root: &Path, client_id: &str, label: &str, sha256: &str) -> Option<Vec<u8>> {
-    let dir = crate::paths::backups_dir(identity_root).join(crate::backup::sanitize_id(client_id));
-    let path = dir.join(format!("{}.enc", crate::backup::sanitize_id(label)));
-    let bytes = std::fs::read(path).ok()?;
+    let path = crate::backup::find_in(identity_root, &crate::paths::backups_dir(identity_root), client_id, label)?;
+    let bytes = crate::at_rest::read_backup(&path).ok()?;
     (sha256_hex(&bytes) == sha256).then_some(bytes)
 }
 
@@ -366,7 +361,7 @@ pub fn held_file_matching(identity_root: &Path, client_id: &str, label: &str, sh
     }
     let installs = std::fs::read_dir(crate::paths::backup_copies_dir(identity_root)).ok()?;
     installs.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|id| is_install_id(id)).find_map(|install_id| {
-        let bytes = std::fs::read(copy_path(identity_root, &install_id, client_id, label)).ok()?;
+        let bytes = crate::at_rest::read_backup(&copy_path(identity_root, &install_id, client_id, label)).ok()?;
         (sha256_hex(&bytes) == sha256).then_some(bytes)
     })
 }
@@ -382,8 +377,8 @@ pub struct Held {
 
 /// Every backup of an app this device holds, its own and the copies.
 pub fn held_across_devices(identity_root: &Path, client_id: &str) -> Vec<Held> {
-    let app = crate::backup::sanitize_id(client_id);
-    let mut held: Vec<Held> = slots_in(&crate::paths::backups_dir(identity_root).join(&app))
+    let of_app = |device_dir: &Path| crate::backup::app_dirs_in(identity_root, device_dir, client_id).iter().flat_map(|dir| slots_in(dir)).collect::<Vec<_>>();
+    let mut held: Vec<Held> = of_app(&crate::paths::backups_dir(identity_root))
         .into_iter()
         .map(|(path, meta)| Held { path, from_install: None, meta })
         .collect();
@@ -393,7 +388,7 @@ pub fn held_across_devices(identity_root: &Path, client_id: &str) -> Vec<Held> {
             if !is_install_id(&install) {
                 continue;
             }
-            for (path, meta) in slots_in(&device.path().join(&app)) {
+            for (path, meta) in of_app(&device.path()) {
                 held.push(Held { path, from_install: Some(install.clone()), meta });
             }
         }
@@ -466,7 +461,7 @@ pub fn import_copies(
                 .and_then(|bytes| {
                     crate::backup::write_backup_file(
                         state,
-                        &path,
+                        &copies_of(&root, install_id),
                         client_id,
                         text("app_name").unwrap_or(client_id),
                         label,
@@ -1007,7 +1002,7 @@ async fn copy_from_others(
                     match lane.fetch(&root, &from, lane.line_for(&generation), &client_id, &slot.label, slot.size, &slot.sha256, heard, |_, _| {}).await {
                         Ok(got) => bytes = Some(got),
                         Err(e) => {
-                            log::info!("[backups] {}/{} not fetched this time: {}", client_id, slot.label, e);
+                            log::info!("[backups] {}/{} not fetched this time: {}", crate::logged::mark(&client_id), crate::logged::mark(&slot.label), e);
                             if e != crate::backup_lane::NO_LONGER_HELD {
                                 unanswered.insert(install_id.clone());
                             }
@@ -1030,7 +1025,7 @@ async fn copy_from_others(
                                 note_not_held(&holder, &slot.sha256);
                             }
                             Err(e) => {
-                                log::info!("[backups] {}/{} not fetched from {}… this time: {}", client_id, slot.label, holder.chars().take(8).collect::<String>(), e);
+                                log::info!("[backups] {}/{} not fetched from {}… this time: {}", crate::logged::mark(&client_id), crate::logged::mark(&slot.label), holder.chars().take(8).collect::<String>(), e);
                                 unanswered.insert(holder.clone());
                             }
                         }

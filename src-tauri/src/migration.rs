@@ -1051,7 +1051,7 @@ pub(crate) async fn migrate_custodial_account_inner(
                 }
                 let mut encrypted = crate::vault::encrypt_vault(cfg, &vault_pw)
                     .map_err(|e| format!("Vault save failed: {}", e))?;
-                encrypted.display_email = cfg.web_email.clone().or(cfg.web_username.clone());
+                encrypted.display_email = cfg.name_at_the_door();
                 crate::vault::save_vault(&vault_path, &encrypted)
                     .map_err(|e| format!("Vault save failed: {}", e))?;
             }
@@ -1170,7 +1170,7 @@ pub(crate) async fn migrate_custodial_account_inner(
             cfg.web_email = Some(mapped.email.clone());
             let mut encrypted = crate::vault::encrypt_vault(cfg, &vault_pw)
                 .map_err(|e| format!("Vault save failed: {}", e))?;
-            encrypted.display_email = cfg.web_email.clone().or(cfg.web_username.clone());
+            encrypted.display_email = cfg.name_at_the_door();
             crate::vault::save_vault(&vault_path, &encrypted)
                 .map_err(|e| format!("Vault save failed: {}", e))?;
         }
@@ -1232,7 +1232,7 @@ pub(crate) async fn migrate_custodial_account_inner(
             cfg.web_agent_pub_key = Some(export.web_agent_b64.clone());
             match crate::vault::encrypt_vault(cfg, &vault_pw) {
                 Ok(mut encrypted) => {
-                    encrypted.display_email = cfg.web_email.clone().or(cfg.web_username.clone());
+                    encrypted.display_email = cfg.name_at_the_door();
                     if let Err(e) = crate::vault::save_vault(&vault_path, &encrypted) {
                         log::warn!("[migration] web agent key persist failed (non-fatal): {}", e);
                     }

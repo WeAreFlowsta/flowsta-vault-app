@@ -42,7 +42,11 @@ pub fn read_label(root: &Path) -> Option<IdentityLabel> {
 }
 
 /// Written at unlock (the only moment the name is certain). Atomic, never fatal.
+/// The label is readable without the password, by design: it is how the
+/// unlock screen names an identity. So the email is in it only for an
+/// identity that has no username to go by.
 pub fn write_label(root: &Path, label: &IdentityLabel) {
+    let label = &IdentityLabel { email: label.email.clone().filter(|_| label.username.is_none()), ..label.clone() };
     if let Ok(s) = serde_json::to_vec_pretty(label) {
         if let Err(e) = crate::vault::write_atomic(&label_path(root), &s) {
             log::warn!("could not write the identity label: {}", e);

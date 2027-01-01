@@ -395,7 +395,7 @@ pub fn record_mau_event_if_needed(app_state: &AppState, client_id: &str) {
         event.hmac = compute_event_hmac(&integrity_key, &event);
 
         store.events.push(event);
-        log::info!("MAU event recorded for client_id: {}", client_id);
+        log::info!("MAU event recorded for {}", crate::logged::mark(client_id));
     }
 
     // Persist to disk (fire-and-forget - non-critical if it fails)
@@ -567,11 +567,11 @@ pub async fn sync_mau_to_api(app_state: &AppState) -> Result<usize, String> {
     for e in body["errors"].as_array().into_iter().flatten() {
         let Some(client_id) = e.get("client_id").and_then(|c| c.as_str()) else { continue };
         let reason = e.get("error").and_then(|r| r.as_str()).unwrap_or("no reason given");
-        let short: String = client_id.chars().take(12).collect();
+        let short = crate::logged::mark(client_id);
         if skip_is_permanent(reason) {
-            log::warn!("MAU sync: the server refuses the event for {}… and always will ({}) - dropped", short, reason);
+            log::warn!("MAU sync: the server refuses the event for {} and always will ({}) - dropped", short, reason);
         } else {
-            log::info!("MAU sync: the server skipped the event for {}… ({}) - kept for retry", short, reason);
+            log::info!("MAU sync: the server skipped the event for {} ({}) - kept for retry", short, reason);
             skipped.insert(client_id.to_string());
         }
     }

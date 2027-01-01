@@ -54,6 +54,11 @@ pub const EMAIL_STOPS_OWED: &str = "email-stops-owed.json";
 /// Device removals whose public record on identity 1.5 is still to be
 /// published (see `devices::publish_owed_removals`).
 pub const REMOVALS_OWED: &str = "removals-to-publish.json";
+/// The usernames and the shown names of people this Vault looked up.
+pub const PEOPLE_FOUND: &str = "people_found.json";
+pub const PEOPLE_SHOWN: &str = "people_shown.json";
+/// The signature list as the page last had it, to show at once.
+pub const SIGNATURE_LIST: &str = "signature-list.json";
 /// What can be told of the connections before the unlock (`at_rest`).
 pub const KNOWN_LINKS: &str = "known-links.json";
 
@@ -121,6 +126,7 @@ pub const IDENTITY_STORE_FILES: &[&str] = &[
     ACTIVITY_SYNCED,
     EMAIL_STOPS_OWED,
     REMOVALS_OWED,
+    SIGNATURE_LIST,
     KNOWN_LINKS,
     DEVICE_CERTIFICATE,
     DEVICE_SHOWN,
@@ -274,6 +280,8 @@ pub fn settings_path(device_root: &Path) -> PathBuf { device_root.join(SETTINGS_
 pub fn updates_path(device_root: &Path) -> PathBuf { device_root.join(UPDATES_FILE) }
 pub fn show_after_restart_path(device_root: &Path) -> PathBuf { device_root.join(SHOW_AFTER_RESTART_FILE) }
 pub fn install_id_path(device_root: &Path) -> PathBuf { device_root.join(INSTALL_ID_FILE) }
+/// Written once the logs from before they said no names are gone.
+pub fn logs_cleared_path(device_root: &Path) -> PathBuf { device_root.join("logs-say-no-names") }
 /// The name the person gave this device (Settings → Devices); absent, the
 /// computer's hostname names it.
 pub fn device_name_path(device_root: &Path) -> PathBuf { device_root.join("device-name") }

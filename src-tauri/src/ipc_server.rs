@@ -1434,6 +1434,7 @@ async fn authenticate_handler(
 ) -> Result<axum::response::Response, (StatusCode, Json<IpcError>)> {
     let origin = extract_origin(&headers).unwrap_or_else(|| "-".into());
     let client = req.client_id.clone().unwrap_or_else(|| "-".into());
+    let (origin, client) = (crate::logged::mark(&origin), crate::logged::mark(&client));
     let started = std::time::Instant::now();
     let out = authenticate_inner(State(state), headers, Json(req)).await;
     match &out {
@@ -1578,7 +1579,7 @@ async fn authenticate_inner(
         can_remember = !hides_its_address(orig)
             && silent_signature_allowed(true, email_grant_needed && !email_grant_recordable, orig, asker, linked_key.as_deref(), req.app_agent_pub_key.as_deref());
         if remembered && !email_grant_needed && !ok {
-            log::info!("[ipc] /authenticate from remembered origin {} without its link key - asking instead of signing silently", orig);
+            log::info!("[ipc] /authenticate from remembered origin {} without its link key - asking instead of signing silently", crate::logged::mark(orig));
         }
         ok
     } else {
@@ -1635,7 +1636,7 @@ async fn authenticate_inner(
             Some(sign_in_join_key(&info)),
         );
         if pushed.joined {
-            log::info!("[auth] the same sign-in again from {:?} - waiting on the dialog already open", origin);
+            log::info!("[auth] the same sign-in again from {} - waiting on the dialog already open", crate::logged::mark(origin.as_deref().unwrap_or("-")));
         }
         let asked = pushed.id.clone();
         let rx = pushed.answer;
@@ -2007,7 +2008,7 @@ async fn link_identity_handler(
         let device_root = state.app_state.data_dir.clone();
         let current_root = state.app_state.identity_root();
         if let Some(hit) = crate::identities::app_agent_linked_elsewhere(&device_root, &current_root, &req.app_agent_pub_key) {
-            log::warn!("[link-identity] refused: app agent already linked under {}", hit.identity_name);
+            log::warn!("[link-identity] refused: app agent already linked under another identity on this device");
             return Err((
                 StatusCode::CONFLICT,
                 Json(IpcError {
@@ -2150,7 +2151,7 @@ async fn link_identity_handler(
         let cache = state.app_state.verified_apps.lock().unwrap();
         match cache.get(&req.client_id).cloned() {
             Some(cached) => {
-                log::debug!("Falling back to cached app info for client_id: {}", req.client_id);
+                log::debug!("Falling back to cached app info for {}", crate::logged::mark(&req.client_id));
                 cached
             }
             None => return Err((
@@ -2173,7 +2174,7 @@ async fn link_identity_handler(
     // whose maker says it never calls from there.
     let origin_registered = registered_origin(&app_info.allowed_origins, origin.as_deref());
     if origin_registered == Some(false) {
-        log::warn!("[ipc] /link-identity for {} from an origin its registration does not list", req.client_id);
+        log::warn!("[ipc] /link-identity for {} from an origin its registration does not list", crate::logged::mark(&req.client_id));
         return Err((
             StatusCode::FORBIDDEN,
             Json(IpcError {
@@ -7153,7 +7154,7 @@ async fn dev_setup_legacy_handler(
                     Json(IpcError { error: "save_failed".into(), description: Some(e.to_string()) }),
                 )
             })?;
-            encrypted.display_email = cfg.web_email.clone().or(cfg.web_username.clone());
+            encrypted.display_email = cfg.name_at_the_door();
             crate::vault::save_vault(&vault_path, &encrypted).map_err(|e| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -7867,7 +7868,7 @@ async fn approve_and_sign_manifest(
     }
 
     let signature = sign_with_device_seed(&seed_arr, statement.as_bytes());
-    log::info!("[manifest] signed {} for {}", statement, app_name);
+    log::info!("[manifest] signed {} for {}", statement, crate::logged::mark(&app_name));
     Ok(Json(SignNodeManifestResponse {
         success: true,
         signature: base64_standard_encode(&signature),
