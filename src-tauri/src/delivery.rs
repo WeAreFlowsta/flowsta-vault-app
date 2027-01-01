@@ -379,20 +379,18 @@ struct Collected {
     asks: usize,
     /// How many asks to keep copies for a team arrived.
     keeps: usize,
-    /// How many keys of a team's home wait here, by who sent them and the
-    /// team: nobody fills the mailbox with homes that never come.
+    /// How many pieces of team mail wait here for something that has not
+    /// arrived, by what [`crate::team_home::Taken::Waits`] counts them
+    /// under: nobody fills the mailbox with what never comes.
     waits: std::collections::BTreeMap<String, usize>,
 }
 
-/// How many keys from one person, for one team, wait in the mailbox at once.
-const MAX_WAITING_KEYS: usize = 10;
-
 impl Collected {
     /// Whether one more of them waits.
-    fn one_waits(&mut self, from: String) -> Handled {
+    fn one_waits(&mut self, from: String, most: usize) -> Handled {
         let waiting = self.waits.entry(from).or_default();
         *waiting += 1;
-        if *waiting > MAX_WAITING_KEYS {
+        if *waiting > most {
             return Handled::Cleared { answered: false };
         }
         Handled::NotYet
@@ -466,7 +464,7 @@ async fn handle(state: &Arc<AppState>, me: &str, root: &std::path::Path, seed: &
             }
             Ok(crate::team_home::Taken::No) => Handled::Cleared { answered: false },
             Ok(crate::team_home::Taken::NotYet) => Handled::NotYet,
-            Ok(crate::team_home::Taken::Waits { from }) => collected.one_waits(from),
+            Ok(crate::team_home::Taken::Waits { from, most }) => collected.one_waits(from, most),
             Err(why) => {
                 log::info!("[mail] a team's key could not be kept this round: {}", why);
                 Handled::NotYet
@@ -1061,11 +1059,11 @@ mod tests {
         assert!(not_read(&second, &mut read).is_empty());
 
         let mut collected = Collected::default();
-        for _ in 0..MAX_WAITING_KEYS {
-            assert_eq!(collected.one_waits("ada tool-co".into()), Handled::NotYet);
+        for _ in 0..10 {
+            assert_eq!(collected.one_waits("ada tool-co".into(), 10), Handled::NotYet);
         }
-        assert_eq!(collected.one_waits("ada tool-co".into()), Handled::Cleared { answered: false });
-        assert_eq!(collected.one_waits("ada the-shop".into()), Handled::NotYet);
+        assert_eq!(collected.one_waits("ada tool-co".into(), 10), Handled::Cleared { answered: false });
+        assert_eq!(collected.one_waits("ada the-shop".into(), 10), Handled::NotYet);
     }
 
     #[test]

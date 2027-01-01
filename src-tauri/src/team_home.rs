@@ -1495,8 +1495,9 @@ pub(crate) enum Taken {
     /// the invite it belongs to has not arrived): left in the mailbox.
     NotYet,
     /// The same, for a home the history here gives no reason for yet. Only
-    /// so many from one person about one team wait at once.
-    Waits { from: String },
+    /// so many of one kind, from one person about one team or from everyone
+    /// about it, wait at once (`most`).
+    Waits { from: String, most: usize },
     /// Not taken, for good: nobody in the team signed for it, or another
     /// seed for that generation is already held.
     No,
@@ -1539,7 +1540,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
             let carried = mail.get("history").and_then(|history| serde_json::from_value::<History>(history.clone()).ok());
             match held_maker(&pieces, &record, carried.as_ref(), &secrets, &by, me, &records) {
                 Maker::Is(maker) => Some(maker),
-                Maker::Later => return Ok(Taken::Waits { from: format!("{by} {}", secrets.team) }),
+                Maker::Later => return Ok(Taken::Waits { from: format!("{by} {}", secrets.team), most: 10 }),
                 Maker::No => return Ok(Taken::No),
             }
         }
@@ -1718,10 +1719,14 @@ async fn take_accept(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Ta
     if record.state.person(me).is_none() {
         return Ok(Taken::No);
     }
-    // The change may not have reached this device yet.
-    let Some(proposal) = pieces.proposals.iter().find(|proposal| proposal.hash() == hash) else { return Ok(Taken::NotYet) };
-    let theirs = matches!(&proposal.act, teams::Act::Add { member, kind: teams::Kind::Person, .. } if *member == signature.signer);
-    if !theirs || signature.holds(&teams::sign_text(team, hash, &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_err() {
+    if signature.holds(&teams::sign_text(team, hash, &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_err() {
+        return Ok(Taken::No);
+    }
+    // The change may not have reached this device yet. Counted for the
+    // team as a whole: whoever sends these to fill the mailbox can sign
+    // each as somebody new.
+    let Some(proposal) = pieces.proposals.iter().find(|proposal| proposal.hash() == hash) else { return Ok(Taken::Waits { from: format!("answers {team}"), most: 20 }) };
+    if !matches!(&proposal.act, teams::Act::Add { member, kind: teams::Kind::Person, .. } if *member == signature.signer) {
         return Ok(Taken::No);
     }
     if pieces.signatures.iter().any(|(of, have)| of == hash && have.signer == signature.signer) {
