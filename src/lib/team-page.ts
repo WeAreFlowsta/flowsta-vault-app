@@ -4,7 +4,7 @@
  * by the Vault, from the rules it makes of the whole page; the page here
  * only holds the answers and their order.
  */
-import { PART_NAMES, partLabel, roleTitle, type PagePart } from "./team-words";
+import { appTitle, PART_NAMES, partLabel, roleTitle, type PagePart } from "./team-words";
 import { listed, roleNameOf, roleSays, type Changed, type PartChange, type RuleAnswer, type RuleStep } from "./teams";
 
 export interface Sentence {
@@ -15,6 +15,13 @@ export interface Sentence {
 /** How many, of whom. Several roles in one are counted together. */
 export interface Taken {
   needed: string | number;
+  of: string[];
+}
+
+/** One thing an app lets people do, in the app's own words, and the roles that may. */
+export interface InApp {
+  power: string;
+  says: string;
   of: string[];
 }
 
@@ -43,6 +50,8 @@ export interface Block {
   term?: HeldFor | null;
   steps?: Taken[];
   answers?: Record<string, Answer>;
+  /** What an app lets people do: only in its own block, `app.<id>`. */
+  powers?: InApp[];
 }
 
 /** One block, as the Vault gives it: with what its rules say. */
@@ -222,7 +231,7 @@ export const whoChanges = (blocks: Block[]): string[] => [...new Set(stepsOfChan
 /** The blocks as the Vault takes them: without what is the page's own. */
 export function sentBlocks(blocks: Block[]): Block[] {
   return structuredCloned(blocks).map((block) => {
-    const { part, heading, text, name, about, at_least, at_most, term, steps, answers } = block;
+    const { part, heading, text, name, about, at_least, at_most, term, steps, answers, powers } = block;
     const sent: Block = { part };
     if (heading) sent.heading = heading;
     if (text != null) sent.text = text;
@@ -233,6 +242,7 @@ export function sentBlocks(blocks: Block[]): Block[] {
     if (term) sent.term = term;
     if (steps?.length) sent.steps = steps;
     if (answers && Object.keys(answers).length > 0) sent.answers = answers;
+    if (powers?.length) sent.powers = powers;
     return sent;
   });
 }
@@ -283,12 +293,14 @@ export function roleOnPage(blocks: Block[], key: string): string {
   return key.startsWith(NEW_ROLE) ? "A role" : roleTitle(key);
 }
 
+const PAUSING_BOTH = "Pausing an AI or an app";
+
 /** The heading of a block. */
 export function blockTitle(block: Block, blocks: Block[], is_a: string | null): string {
   const role = roleKey(block.part);
   if (role !== null) return roleOnPage(blocks, role) || "A role";
   if (block.part === "words") return block.heading?.trim() || "Words";
-  const name = PART_NAMES[block.part] ?? "Another part";
+  const name = appTitle(block.part) ?? (block.part === "pause_ais" && blocks.some(isApp) ? PAUSING_BOTH : PART_NAMES[block.part]) ?? "Another part";
   return block.part === "end_team" || block.part === "sign" ? name.replace("team", thingOf(is_a)) : name;
 }
 
@@ -353,6 +365,7 @@ const NOT_READ = "Shown once everything is filled in.";
 export function shownSays(block: BlockOut, blocks: Block[], all = false, settled = true): string[] {
   if (all && block.says.length > 0) return block.says.map((one) => one.says);
   if (roleKey(block.part) !== null) return settled && block.short ? [block.short] : roleLines(block);
+  if (isApp(block)) return appLines(block, blocks);
   const loud = block.says.filter((one) => !(one.id in QUIET) || ordered(block.answers?.[one.id] ?? null) !== ordered(QUIET[one.id]));
   if (isDecision(block)) {
     // Said in full where a few words are not all of it: a count that holds until a day.
@@ -360,6 +373,23 @@ export function shownSays(block: BlockOut, blocks: Block[], all = false, settled
     return [decisionLine(block, blocks, settled), ...loud.filter((one) => one.id !== `needed.${block.part}`).map((one) => one.says)];
   }
   return block.says.length === 0 ? [NOT_READ] : loud.map((one) => one.says);
+}
+
+export const isApp = (block: Block): boolean => block.part.startsWith("app.");
+
+/** One thing in an app's block: in quote marks where the words are the app's own, and without where they are the Vault's. */
+export const powerSays = (block: Block, one: InApp): string => (block.part === "app.secrets" ? one.says : `\u201c${one.says}\u201d`);
+
+/** Whether every role on the page may do it. */
+export const everyoneMay = (one: InApp, blocks: Block[]): boolean => rolesOn(blocks).every((role) => one.of.includes(role.key));
+
+/** Who may do each thing in an app. */
+export function appLines(block: Block, blocks: Block[]): string[] {
+  const roles = rolesOn(blocks);
+  return (block.powers ?? []).map((one) => {
+    const who = roles.filter((role) => one.of.includes(role.key)).map((role) => roleSays(roleNameOf(role.name, "")));
+    return `${powerSays(block, one)}: ${who.length === 0 ? "nobody" : who.length === roles.length ? "everyone in the team" : `those with the role ${who.length > 1 ? `${who.slice(0, -1).join(", ")} or ${who[who.length - 1]}` : who[0]}`}.`;
+  });
 }
 
 /** How many a role has and for how long. What it may do is said where it is decided. */
@@ -386,7 +416,8 @@ export function restSays(block: BlockOut, blocks: Block[], all = false): string[
   if (isDecision(block)) return [decisionLine(block, blocks)];
   if (block.short) return [block.short];
   const main = { pause_ais: "pause.ais", cannot_act: "cannot_act", keeping: "keeping.added" }[block.part] ?? block.part;
-  return [(block.says.find((one) => one.id === main) ?? block.says[0])?.says ?? NOT_READ];
+  const apps = block.part === "pause_ais" ? block.says.filter((one) => one.id === "pause.tools").map((one) => one.says) : [];
+  return [(block.says.find((one) => one.id === main) ?? block.says[0])?.says ?? NOT_READ, ...apps];
 }
 
 /** The usual answers: those shown at once, and those on asking. One that says nothing is offered in the card alone. */
@@ -485,9 +516,26 @@ export function palette(blocks: Block[]): { what: string; name: string; about: s
   ];
 }
 
-/** Takes a role out of every step that counts it: the decision then asks whom. */
+/** Says who may do one thing in an app. Nobody is an answer too, and what was asked about it is answered. */
+export function appMay(block: Placed, power: string, of: string[]): void {
+  block.powers = (block.powers ?? []).map((one) => (one.power === power ? { ...one, of: [...of].sort() } : one));
+  reads(block, `can:${power}`, null);
+}
+
+/** A role that is new on the page may do in apps what everyone may. Beside the only role there is, it may not until someone says so: that role runs the team too. Call it before the role is there. */
+export function withNewRole(blocks: Placed[], key: string): void {
+  if (rolesOn(blocks).length < 2) return;
+  for (const block of blocks) for (const one of block.powers ?? []) if (everyoneMay(one, blocks)) appMay(block, one.power, [...one.of, key]);
+}
+
+/** Takes a role out of every step that counts it: the decision then asks whom. So does what only that role could do in an app. */
 export function withoutRole(blocks: Placed[], key: string): void {
   for (const block of blocks) {
+    for (const one of (block.powers ?? []).filter((one) => one.of.includes(key))) {
+      const left = one.of.filter((role) => role !== key);
+      appMay(block, one.power, left);
+      if (left.length === 0) reads(block, `can:${one.power}`, `Say who can do this, or that nobody can: ${powerSays(block, one)}`);
+    }
     if (!block.steps?.some((step) => step.of.includes(key))) continue;
     block.steps = block.steps.map((step) => ({ needed: step.needed, of: step.of.filter((role) => role !== key) }));
   }
@@ -562,12 +610,13 @@ export interface ReviewPart {
 export function reviewParts(was: PageStore | null, is: PageStore | null, rules: PartChange[], changed: Changed | null): ReviewPart[] {
   const [base, now] = [{ blocks: was?.blocks ?? [] }, { blocks: is?.blocks ?? [] }];
   const parts = new Map<string, ReviewPart>();
+  const pausing = [...base.blocks, ...now.blocks].some(isApp) || rules.some((one) => one.part?.startsWith("app.")) ? PAUSING_BOTH : PART_NAMES.pause_ais;
   const at = (part: string | null): ReviewPart => {
     const id = part ?? "team";
     const have = parts.get(id);
     if (have) return have;
     const role = part === null ? null : roleKey(part);
-    const title = part === null ? "The team as a whole" : role !== null ? (was && is ? roleTitle(role) : `The role ${roleTitle(role)}`) : (PART_NAMES[part] ?? "Another part");
+    const title = part === null ? "The team as a whole" : role !== null ? (was && is ? roleTitle(role) : `The role ${roleTitle(role)}`) : part === "pause_ais" ? pausing : (appTitle(part) ?? PART_NAMES[part] ?? "Another part");
     const made: ReviewPart = { id, title, what: "Changed", words: false, lines: [], note: null, follows: false };
     parts.set(id, made);
     return made;
@@ -584,6 +633,11 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
       // A rule is never new: only what differs of it is given here, and the
       // rest of it stands. A role is, and what it is there for can be new
       // where the role is not.
+      if (part.id.startsWith("app.")) {
+        if (changed?.apps_new?.includes(part.id)) part.what = "New";
+        else if (changed?.apps_gone?.includes(part.id)) part.what = "Taken out";
+        continue;
+      }
       if (roleKey(part.id) === null) continue;
       const said = rules.filter((one) => one.part === part.id);
       if (said.length > 0 && said.every((one) => one.before === null)) part.what = "New";

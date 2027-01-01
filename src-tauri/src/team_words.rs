@@ -265,11 +265,13 @@ pub(crate) fn said(document: &Value, stands: Option<&Rules>) -> Option<Said> {
     if name_problem(&rules).is_some() {
         return None;
     }
-    let apps = if team_rules::says_what_it_states(document).is_some() { Vec::new() } else { crate::team_home::said_by_setup(document).or_else(|| crate::team_home::said_by_group(document))? };
+    // In this Vault's words as they are now, as the setup screen wrote
+    // them, or a group's: what is shown is made from the rules either way.
+    if team_rules::says_what_it_states(document).is_none() && !crate::team_home::said_by_setup(document) && !crate::team_home::said_by_group(document) {
+        return None;
+    }
     let stands = stands.unwrap_or(&rules);
-    let mut sentences = team_rules::shown(stands);
-    sentences.extend(apps);
-    Some(Said { sentences, words, about: about_of(&rules), named: named_in(stands) })
+    Some(Said { sentences: team_rules::shown(stands), words, about: about_of(&rules), named: named_in(stands) })
 }
 
 fn name_problem(rules: &Rules) -> Option<&'static str> {
@@ -351,8 +353,9 @@ pub(crate) const PARTS: [&str; 15] = ["who_can_be", "join", "add_member", "remov
 /// The order of an agreement's page: each part once, by name, and
 /// `words.0`, `words.1` for its clauses. The list it was signed with is a
 /// hint: a name that is no part is skipped, a role or a rule it leaves out
-/// stands in its usual place, and clauses left over come last.
-pub(crate) fn laid_out(page: &[String], roles: &[String], words: usize) -> Vec<String> {
+/// stands in its usual place, apps it leaves out come after the rules, and
+/// clauses left over come last.
+pub(crate) fn laid_out(page: &[String], roles: &[String], apps: &[String], words: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut next = 0;
     for name in page {
@@ -361,7 +364,7 @@ pub(crate) fn laid_out(page: &[String], roles: &[String], words: usize) -> Vec<S
                 out.push(format!("words.{next}"));
                 next += 1;
             }
-        } else if (name.strip_prefix("role.").is_some_and(|role| roles.iter().any(|have| have == role)) || PARTS.iter().any(|part| *part == name.as_str())) && !out.contains(name) {
+        } else if (name.strip_prefix("role.").is_some_and(|role| roles.iter().any(|have| have == role)) || name.strip_prefix("app.").is_some_and(|app| apps.iter().any(|have| have == app)) || PARTS.iter().any(|part| *part == name.as_str())) && !out.contains(name) {
             out.push(name.clone());
         }
     }
@@ -371,6 +374,11 @@ pub(crate) fn laid_out(page: &[String], roles: &[String], words: usize) -> Vec<S
     for part in PARTS {
         if !out.iter().any(|name| name == part) {
             out.push(part.to_string());
+        }
+    }
+    for name in apps.iter().map(|app| format!("app.{app}")) {
+        if !out.contains(&name) {
+            out.push(name);
         }
     }
     out.extend((next..words).map(|n| format!("words.{n}")));
@@ -432,7 +440,7 @@ pub(crate) fn beside(current: &Value, proposed: &Value, held_more: bool) -> Opti
 
     let of = matched(&old, &new);
     let roles = |rules: &Rules| -> Vec<String> { rules.roles.iter().map(|(role, _)| role.clone()).collect() };
-    let order = laid_out(&rules.page, &roles(&rules), new.len());
+    let order = laid_out(&rules.page, &roles(&rules), &crate::team_page::apps_of(&rules), new.len());
     let part = |name: &str| match name.strip_prefix("words.").and_then(|n| n.parse::<usize>().ok()) {
         Some(n) => PartOut { part: "words".into(), heading: new.get(n).and_then(|one| one.heading.clone()) },
         None => PartOut { part: name.into(), heading: None },
@@ -463,7 +471,7 @@ pub(crate) fn beside(current: &Value, proposed: &Value, held_more: bool) -> Opti
         let blocks = |rules: &Rules| -> Vec<String> { crate::team_page::page_of(rules, &[]).blocks.into_iter().map(|one| one.block.part).collect() };
         let (had, has) = (blocks(&before), blocks(&rules));
         // Both orders in the new version's names, as far as both have them.
-        let old_order: Vec<String> = laid_out(&before.page, &roles(&before), old.len())
+        let old_order: Vec<String> = laid_out(&before.page, &roles(&before), &crate::team_page::apps_of(&before), old.len())
             .into_iter()
             .filter_map(|name| match (name.strip_prefix("words.").and_then(|n| n.parse::<usize>().ok()), name.strip_prefix("role.")) {
                 (Some(o), _) => of.iter().position(|of| *of == Some(o)).map(|n| format!("words.{n}")),
@@ -631,14 +639,14 @@ mod tests {
     fn a_page_is_laid_out_as_signed_and_leaves_no_rule_out() {
         let list = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
         let roles = list(&["committee", "member"]);
-        let usual = laid_out(&[], &roles, 1);
+        let usual = laid_out(&[], &roles, &[], 1);
         assert_eq!(usual[..3], ["role.committee", "role.member", "who_can_be"]);
         assert_eq!(usual[usual.len() - 2..], ["keeping", "words.0"]);
-        let signed = laid_out(&list(&["words", "role.member", "join", "a_later_block", "role.gone", "join", "words", "words"]), &roles, 2);
+        let signed = laid_out(&list(&["words", "role.member", "join", "a_later_block", "role.gone", "join", "words", "words"]), &roles, &[], 2);
         assert_eq!(signed[..5], ["words.0", "role.member", "role.committee", "join", "words.1"]);
         assert_eq!(signed.len(), 2 + 2 + PARTS.len(), "every part once");
         // More clauses than the list says come last.
-        assert_eq!(laid_out(&list(&["words"]), &roles, 3).last().map(String::as_str), Some("words.2"));
+        assert_eq!(laid_out(&list(&["words"]), &roles, &[], 3).last().map(String::as_str), Some("words.2"));
     }
 
     #[test]

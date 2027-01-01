@@ -23,6 +23,8 @@ function says(block: Block, blocks: Block[]): { id: string; says: string }[] {
       return [line("cannot_act", "After 30 days the others can replace them.")];
     case "pause_ais":
       return [line("pause.ais", "Any person in the team can pause an AI.")];
+    case "app.proof-poll":
+      return (block.powers ?? []).filter((one) => one.of.length > 0).map((one) => line(`app.${one.power}`, `In the app proof-poll, ${one.of.length === blocks.filter((other) => other.part.startsWith("role.")).length ? "everyone in the team" : `whoever holds the role ${one.of.join(" or ")}`} can do this: "${one.says}" (${one.power}).`));
     case "remind_days":
       return [line("lengths.remind_days", "Those who can change this agreement are reminded 14 days before a rule or a role ends.")];
     case "keeping":
@@ -83,13 +85,17 @@ export const SAMPLE_TEMPLATES: PageTemplate[] = [
 ];
 
 // As the Vault gives a team's own: a role by its part alone.
-const OWN = CLUB.map((block) => (block.part === "words" ? { ...block, text: "We come together to grow vegetables on the corner of Hill Street." } : { ...block, name: undefined }));
+const OWN: Block[] = [
+  ...CLUB.map((block) => (block.part === "words" ? { ...block, text: "We come together to grow vegetables on the corner of Hill Street." } : { ...block, name: undefined })),
+  { part: "app.proof-poll", powers: [{ power: "app:proof-poll:create", says: "Create a poll", of: ["committee"] }, { power: "app:proof-poll:vote", says: "Vote in a poll", of: ["committee", "member"] }] },
+];
 export const SAMPLE_PAGE: TeamPageOut = { title: "Garden Club", is_a: "a club", blocks: withSays(OWN), rest: rest(OWN), version: "v1", i_may_change: true, held: ["committee", "member"], made_at: "2026-10-12T09:30:00Z", signed_by: [] };
 
 const missing = (blocks: Block[]): Looked["missing"] =>
   blocks.flatMap((block, at) => {
     if (block.steps && block.steps.some((step) => step.of.length === 0)) return [{ at, says: "Say who decides this." }];
     if (block.part.startsWith("role.new_") && !block.name?.trim()) return [{ at, says: "Say what this role is called." }];
+    if (block.powers?.every((one) => one.of.length === 0)) return [{ at, says: "Say who can do something in this app, or take it off the page." }];
     if (block.part !== "words") return [];
     const gaps = [...`${block.heading ?? ""} ${block.text ?? ""}`.matchAll(/\[([^\][]+)\]/g)].map((found) => found[1]);
     return !block.text?.trim() ? [{ at, says: "Nothing is written here yet." }] : gaps.length > 0 ? [{ at, says: `\u201c${gaps[0]}\u201d is still to be filled in.` }] : [];

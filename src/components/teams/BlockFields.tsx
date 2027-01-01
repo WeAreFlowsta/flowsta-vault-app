@@ -13,15 +13,18 @@ import { utcToday } from "~/lib/calendar";
 import {
   addedBlock,
   answer,
+  appMay,
   count,
   daysWords,
   DECISIONS,
   decisionsLeft,
   hasMore,
   howMany,
+  isApp,
   moreIsSaid,
   MUST,
   neededOf,
+  powerSays,
   reads,
   roleKey,
   rolesOn,
@@ -315,6 +318,32 @@ const DecisionFields = component$<Part>(({ page, block, people, testid }) => {
       )}
       {block.part === "remove_member" && <RemovalNotice page={page} block={block} people={people} testid={testid} />}
       {block.part === "end_team" && <TeamEnds page={page} block={block} people={people} testid={testid} />}
+    </>
+  );
+});
+
+/** No role has this key: one is small letters, digits and underscores. */
+const NOBODY = "-";
+
+/** What an app lets people do, and who may. */
+const AppFields = component$<Part>(({ page, block, testid }) => {
+  const roles = rolesOn(page.blocks);
+  const powers = block.powers ?? [];
+  return (
+    <>
+      {block.part !== "app.secrets" && <p class="m-0 text-[15.5px] text-fg-2">What it lets people do, in the app's own words.</p>}
+      {powers.map((one, at) => (
+        <div key={one.power} class="flex flex-col gap-2.5">
+          <span class={`${LABEL} [overflow-wrap:anywhere]`}>{powerSays(block, one)}</span>
+          <RolePills
+            label={`Who can: ${one.says}`}
+            roles={[...roles, { key: NOBODY, name: "Nobody" }]}
+            picked={one.of.length > 0 ? one.of : block.bad?.[`can:${one.power}`] ? [] : [NOBODY]}
+            testid={`${testid}-can-${at}`}
+            onPress$={(key) => appMay(block, one.power, key === NOBODY ? [] : one.of.includes(key) ? one.of.filter((role) => role !== key) : [...one.of, key])}
+          />
+        </div>
+      ))}
     </>
   );
 });
@@ -690,7 +719,10 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
       const roles = said && typeof said === "object" && "roles" in said ? [...said.roles].sort() : null;
       const run = whoChanges(page.blocks);
       const kind = !roles ? "every_person" : roles.join() === run.join() ? "run" : "named";
+      const apps = now("pause.tools");
+      const named = apps && typeof apps === "object" && "roles" in apps ? apps.roles : null;
       return (
+        <>
         <Pick
           label="Who can pause an AI?"
           value={kind}
@@ -698,6 +730,16 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
           testid={`${testid}-pause`}
           onPick$={(value) => (value === "named" ? undefined : answer(block, "pause.ais", value === "run" ? { roles: run } : "every_person"))}
         />
+        {page.blocks.some(isApp) && (
+          <Pick
+            label="Who can pause an app?"
+            value={named ? "named" : apps === "every_person" ? "every_person" : "run"}
+            choices={[["every_person", "Anyone"], ["run", "Those who can change the rules"], ...(named ? [["named", listed(rolesOn(page.blocks).filter((role) => named.includes(role.key)).map((role) => role.name)) || "Nobody on this page"] as [string, string]] : [])]}
+            testid={`${testid}-pause-apps`}
+            onPick$={(value) => (value === "named" ? undefined : answer(block, "pause.tools", value === "run" ? null : "every_person"))}
+          />
+        )}
+        </>
       );
     }
     case "remind_days":
@@ -779,6 +821,7 @@ export const BlockFields = component$<Part>(({ page, block, people, testid }) =>
     more.value = true;
   });
   if (role !== null) return <RoleFields {...given} role={role} />;
+  if (isApp(block)) return <AppFields {...given} />;
   if (block.part === "words")
     return (
       <>

@@ -11,13 +11,14 @@
 //! says under "And the rest". A rule with any other answer is always a
 //! block of its own, whatever order the agreement states.
 
+use crate::team_home::{app_of, plain_line, MAX_APP_POWERS, MAX_APP_WORDS};
 use crate::team_rules::{self, edited, edited_plain, needed_of, plain_title, role_name, role_says, RuleChange, RuleEdit, Sentence};
 use crate::team_words::{self, WordsOut, PARTS};
 use flowsta_agreements::Needed;
 use flowsta_teams as teams;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use teams::{May, Path, Rules, Step, StepOf, Term, TermLength};
+use teams::{May, Path, Rules, Step, StepOf, Term, TermLength, WhoMayPause};
 
 /// How long a role is held: for so many days from when it is given, or
 /// until the end of a day.
@@ -36,9 +37,21 @@ pub(crate) struct Taken {
     pub of: Vec<String>,
 }
 
+/// One thing an app lets people do in the team, and the roles that may.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InApp {
+    /// `app:<the app's id>:<word>`.
+    pub power: String,
+    /// What it is, in the app's own words.
+    pub says: String,
+    pub of: Vec<String>,
+}
+
 /// One block. Which of its members count follows from its part: `words`
 /// has a heading and a text, `role.<role>` a name and all about the role,
-/// a decision its steps, and every rule beside those its answer, by the
+/// `app.<id>` what that app lets people do, a decision its steps, and
+/// every rule beside those its answer, by the
 /// rule's id.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -61,6 +74,8 @@ pub(crate) struct Block {
     pub term: Option<Held>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Taken>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub powers: Vec<InApp>,
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub answers: Map<String, Value>,
 }
@@ -117,7 +132,7 @@ fn rules_of(part: &str) -> &'static [&'static str] {
         "objection" => &["objection"],
         "another_look" => &["another_look"],
         "tie_breaker" => &["tie_breaker"],
-        "pause_ais" => &["pause.ais", "lengths.ai_days", "lengths.secret_yes_minutes"],
+        "pause_ais" => &["pause.ais", "pause.tools", "lengths.ai_days", "lengths.secret_yes_minutes"],
         "remind_days" => &["lengths.remind_days"],
         "keeping" => &["keeping.added", "keeping.received", "keeping.removed", "keeping.when_ended", "keeping.keep_days", "leave_notice"],
         _ => &[],
@@ -134,10 +149,31 @@ fn part_of(id: &str) -> Option<String> {
     if let Some(part) = PARTS.iter().find(|part| rules_of(part).contains(&id)) {
         return Some((*part).into());
     }
-    match id {
-        "pause.tools" => Some("pause_ais".into()),
-        _ => id.strip_prefix("needed.").filter(|kind| DECIDED.iter().any(|(part, _)| part == kind)).map(Into::into),
+    if let Some(power) = id.strip_prefix("app.") {
+        return Some(format!("app.{}", app_of(power)));
     }
+    id.strip_prefix("needed.").filter(|kind| DECIDED.iter().any(|(part, _)| part == kind)).map(Into::into)
+}
+
+/// The apps the rules let people do something in, by id.
+pub(crate) fn apps_of(rules: &Rules) -> Vec<String> {
+    let mut apps: Vec<String> = rules.says.iter().map(|(power, _)| app_of(power).to_string()).collect();
+    apps.sort();
+    apps.dedup();
+    apps
+}
+
+/// Whoever changes the agreement, as those who can pause what an app does.
+fn those_who_change(rules: &Rules) -> WhoMayPause {
+    let roles = holders(rules, May::ChangeAgreement);
+    if roles.len() == rules.roles.len() { WhoMayPause::EveryPerson } else { WhoMayPause::Named { roles, people: Vec::new() } }
+}
+
+/// The roles that hold everything an app lets those who run the team do:
+/// whoever changes the agreement, removes people or says who holds a role.
+/// People do the last two only for someone who can do no more than they.
+pub(crate) fn who_run_it(rules: &Rules) -> Vec<String> {
+    rules.roles.iter().filter(|(_, may)| [May::ChangeAgreement, May::RemoveMember, May::GiveRole].iter().any(|power| may.contains(power))).map(|(role, _)| role.clone()).collect()
 }
 
 /// Whether a block of this part takes this answer: one of its rules, or
@@ -164,7 +200,7 @@ fn usual(rule: &str) -> Value {
         "who_can_be" | "removal_notice" | "team_ends" | "tie_breaker" | "leave_notice" => json!("none"),
         _ => match rule.strip_prefix("lengths.").and_then(|name| teams::LENGTHS.iter().find(|length| length.name == name)) {
             Some(length) => json!(length.unstated),
-            // The same count as changing the agreement; nobody asks for another look; the same for someone removed.
+            // The same count as changing the agreement; whoever does that pauses apps; nobody asks for another look; the same for someone removed.
             None => Value::Null,
         },
     }
@@ -226,6 +262,13 @@ fn short_of(rules: &Rules, kind: &str, steps: &[Taken]) -> Option<String> {
     Some(format!("Takes {}.{most}", team_rules::join_steps(&parts)))
 }
 
+fn who_value(who: &WhoMayPause) -> Value {
+    match who {
+        WhoMayPause::EveryPerson => json!("every_person"),
+        WhoMayPause::Named { roles, .. } => json!({ "roles": roles }),
+    }
+}
+
 /// The answer every rule beside the steps has now.
 fn answers_now(rules: &Rules) -> Map<String, Value> {
     let all = team_rules::answers(rules);
@@ -237,10 +280,8 @@ fn answers_now(rules: &Rules) -> Map<String, Value> {
             "needed.tighten" => count_value(rules, "tighten"),
             "needed.name" => count_value(rules, "name"),
             "nobody_left" => all.get(*rule).cloned().unwrap_or_else(|| json!("nobody")),
-            "pause.ais" => match &rules.pause.ais {
-                teams::WhoMayPause::EveryPerson => json!("every_person"),
-                teams::WhoMayPause::Named { roles, .. } => json!({ "roles": roles }),
-            },
+            "pause.ais" => who_value(&rules.pause.ais),
+            "pause.tools" => rules.pause.tools.as_ref().filter(|who| **who != those_who_change(rules)).map_or(Value::Null, who_value),
             "keeping.removed" => rules.removed.map_or(Value::Null, |(added, received)| json!({ "added": added.as_str(), "received": received.as_str() })),
             _ => all.get(*rule).cloned().unwrap_or_else(|| match rule.strip_prefix("lengths.") {
                 Some(name) => rules.lengths.stated(name).map_or_else(|| usual(rule), |stated| json!(stated)),
@@ -258,10 +299,10 @@ fn ends_now(rules: &Rules) -> Map<String, Value> {
 }
 
 /// Whether every rule of a team is one a page of blocks holds. One with
-/// steps that come later, with an app or a tool added, or with people who
-/// confirm keeps the page it has.
+/// steps that come later, with limits or a yes each time on what an app
+/// lets people do, or with people who confirm keeps the page it has.
 pub(crate) fn holds(rules: &Rules) -> bool {
-    team_rules::shown_in_full(rules) && rules.pause.tools.is_none() && rules.all_paths().iter().all(|(_, path)| path.steps.iter().all(|step| matches!(step.of, StepOf::Role(_)) && step.says.is_none()))
+    team_rules::shown_in_full(rules) && rules.all_paths().iter().all(|(_, path)| path.steps.iter().all(|step| matches!(step.of, StepOf::Role(_)) && step.says.is_none()))
 }
 
 /// The page of these rules and these words.
@@ -270,7 +311,7 @@ pub(crate) fn page_of(rules: &Rules, words: &[WordsOut]) -> Page {
     let roles: Vec<String> = rules.roles.iter().map(|(role, _)| role.clone()).collect();
     let changing = steps_of(rules, "change_agreement", May::ChangeAgreement);
     let mut page = Page::default();
-    for name in team_words::laid_out(&rules.page, &roles, words.len()) {
+    for name in team_words::laid_out(&rules.page, &roles, &apps_of(rules), words.len()) {
         if let Some(one) = name.strip_prefix("words.").and_then(|n| n.parse::<usize>().ok()).and_then(|n| words.get(n)) {
             page.blocks.push(BlockOut { block: Block { part: "words".into(), heading: one.heading.clone(), text: Some(one.text.clone()), ..Default::default() }, says: Vec::new(), short: None });
             continue;
@@ -287,13 +328,17 @@ pub(crate) fn page_of(rules: &Rules, words: &[WordsOut]) -> Page {
             // its last day, are in no field here.
             let may = rules.may(role);
             let plain = [May::Read, May::Contribute].iter().all(|power| may.contains(power)) && may.iter().all(|power| [May::Read, May::Contribute].contains(power) || teams::COUNTED.contains(power));
-            if !plain || !rules.app_may(role).is_empty() || rules.term(role).is_some_and(|term| term.lapses) {
+            if !plain || rules.term(role).is_some_and(|term| term.lapses) {
                 short = Some(says.iter().map(|one| one.says.as_str()).collect::<Vec<_>>().join(" "));
             }
             block.term = rules.term(role).map(|term| match term.length {
                 TermLength::Days(days) => Held::Days(days),
                 TermLength::Until(until) => Held::Until(team_rules::last_day(until)),
             });
+        } else if let Some(app) = name.strip_prefix("app.") {
+            let mut powers: Vec<&(String, String)> = rules.says.iter().filter(|(power, _)| app_of(power) == app).collect();
+            powers.sort();
+            block.powers = powers.into_iter().map(|(power, says)| InApp { power: power.clone(), says: says.clone(), of: rules.roles.iter().map(|(role, _)| role).filter(|role| rules.app_may(role).contains(power)).cloned().collect() }).collect();
         } else {
             for rule in rules_of(&name) {
                 block.answers.insert((*rule).into(), now[*rule].clone());
@@ -394,8 +439,8 @@ fn called(base: &Rules, blocks: &[Block]) -> Result<Called, Vec<Missing>> {
                     // Whoever holds the other one would be taken for this one.
                     wrong.push(missing(Some(at), WAS_ANOTHER));
                 }
-                if name != key && team_rules::is_a_rule(&name) {
-                    wrong.push(missing(Some(at), team_rules::IS_A_RULE));
+                if let Some(why) = team_rules::name_refused(&name).filter(|_| name != key) {
+                    wrong.push(missing(Some(at), why));
                 }
                 all.push((key.to_string(), now, name));
             }
@@ -539,14 +584,18 @@ fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
     }
     let mut wrong: Vec<Missing> = Vec::new();
     for (at, block) in blocks.iter().enumerate() {
-        let decides = DECIDED.iter().any(|(kind, _)| *kind == block.part);
+        let (decides, app) = (DECIDED.iter().any(|(kind, _)| *kind == block.part), block.part.starts_with("app."));
+        if !app && !block.powers.is_empty() {
+            wrong.push(missing(Some(at), "Only an app's own block says what people can do in it."));
+            continue;
+        }
         if block.part == "words" {
             if !block.steps.is_empty() || !block.answers.is_empty() {
                 wrong.push(missing(Some(at), "Words decide nothing. Use a decision for that."));
             }
         } else if !decides && !block.steps.is_empty() {
             wrong.push(missing(Some(at), "This block takes no yeses. Use a decision for that."));
-        } else if !block.part.starts_with("role.") && !PARTS.contains(&block.part.as_str()) {
+        } else if !app && !block.part.starts_with("role.") && !PARTS.contains(&block.part.as_str()) {
             wrong.push(missing(Some(at), "Flowsta Vault does not know this block."));
         } else if blocks[..at].iter().any(|have| have.part == block.part) {
             wrong.push(missing(Some(at), "This is on the page twice. Take one out."));
@@ -587,7 +636,9 @@ fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
     let stays = |role: &String| called.0.iter().any(|(_, now, _)| now == role);
     rules.terms.retain(|(role, _)| stays(role));
     rules.holders.retain(|(role, _)| stays(role));
-    rules.app_powers.retain(|(role, _)| stays(role));
+    // What apps let people do is all on the page, in their blocks.
+    rules.app_powers.clear();
+    rules.says.clear();
     rules.about.clear();
 
     // What each decision takes. One that is not on the page takes what
@@ -653,10 +704,44 @@ fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
             }
         }
     }
-    for (kind, why) in reach_everyone(base, &mut rules, |kind| place(kind).is_some()) {
+    for (kind, why) in reach_everyone(&without_apps(base), &mut rules, |kind| place(kind).is_some()) {
         // One with no block of its own takes what changing the rules does.
         wrong.push(missing(place(kind).or_else(|| place("change_agreement")), why));
     }
+
+    match apps_read(blocks, &called) {
+        Ok(apps) => {
+            for (one, of) in apps {
+                for role in of {
+                    match rules.app_powers.iter_mut().find(|(have, _)| *have == role) {
+                        Some((_, powers)) => powers.push(one.power.clone()),
+                        None => rules.app_powers.push((role, vec![one.power.clone()])),
+                    }
+                }
+                rules.says.push((one.power.clone(), one.says.trim().to_string()));
+            }
+            rules.app_powers.sort();
+            rules.app_powers.iter_mut().for_each(|(_, powers)| powers.sort());
+            rules.says.sort();
+            wrong.extend(apps_reached(base, &rules, blocks));
+        }
+        Err(more) => wrong.extend(more),
+    }
+    let tools = place("pause_ais").map_or(Value::Null, |at| blocks[at].answers.get("pause.tools").cloned().unwrap_or_else(|| answers_now(base)["pause.tools"].clone()));
+    rules.pause.tools = if rules.says.is_empty() {
+        None
+    } else {
+        let named = |list: &Value| list.as_array().and_then(|list| list.iter().map(|role| role.as_str().map(String::from)).collect::<Option<Vec<_>>>()).filter(|list| !list.is_empty());
+        match called.answer(&tools) {
+            Some(Value::Null) => Some(those_who_change(&rules)),
+            Some(Value::String(every)) if every == "every_person" => Some(WhoMayPause::EveryPerson),
+            Some(said) if named(&said["roles"]).is_some() => named(&said["roles"]).map(|roles| WhoMayPause::Named { roles, people: Vec::new() }),
+            _ => {
+                wrong.push(missing(place("pause_ais"), "Say who can pause an app: any person in the team, or the holders of a role that is on the page."));
+                None
+            }
+        }
+    };
 
     // Whoever lets people in lets in those who ask.
     let adding: Vec<String> = steps.iter().filter(|(kind, _, _)| *kind == "add_member").flat_map(|(_, _, steps)| steps.iter().flat_map(|step| step.of.clone())).collect();
@@ -693,7 +778,7 @@ fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
     for part in PARTS {
         let at = place(part);
         let said = at.map(|at| &blocks[at].answers);
-        for rule in rules_of(part).iter().filter(|rule| !["join", "needed.tighten", "needed.name"].contains(rule)) {
+        for rule in rules_of(part).iter().filter(|rule| !["join", "needed.tighten", "needed.name", "pause.tools"].contains(rule)) {
             let value = match said {
                 Some(said) => said.get(*rule).unwrap_or(&now[*rule]).clone(),
                 // Only the others mark someone away, and then the rest of the team comes after them.
@@ -750,6 +835,89 @@ fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
         None => block.part.clone(),
     }).collect();
     if wrong.is_empty() { Ok(rules) } else { Err(wrong) }
+}
+
+/// What the apps on a page let people do, and the roles that may, called
+/// as the rules call them. A line with no role is nobody's, and is left out.
+#[allow(clippy::type_complexity)]
+fn apps_read<'a>(blocks: &'a [Block], called: &Called) -> Result<Vec<(&'a InApp, Vec<String>)>, Vec<Missing>> {
+    let (mut all, mut wrong): (Vec<(&InApp, Vec<String>)>, Vec<Missing>) = (Vec::new(), Vec::new());
+    for (at, block) in blocks.iter().enumerate() {
+        let Some(app) = block.part.strip_prefix("app.") else { continue };
+        let before = all.len();
+        for one in &block.powers {
+            let says = one.says.trim();
+            if app_of(&one.power) != app || !teams::is_app_power(&one.power) || says.chars().count() > teams::MAX_SAYS || !plain_line(says) {
+                wrong.push(missing(Some(at), "This app says something here that an agreement can't hold. Whoever makes the app has to change it."));
+                continue;
+            }
+            if block.powers.iter().filter(|other| other.power == one.power || other.says.trim().to_lowercase() == says.to_lowercase()).count() > 1 {
+                wrong.push(missing(Some(at), format!("\"{says}\" is here twice. Take one out.")));
+                continue;
+            }
+            match one.of.iter().map(|role| called.now(role).cloned()).collect::<Option<Vec<String>>>() {
+                None => wrong.push(missing(Some(at), WHICH_ROLE)),
+                Some(of) if of.is_empty() => {}
+                Some(mut of) => {
+                    of.sort();
+                    of.dedup();
+                    all.push((one, of));
+                }
+            }
+        }
+        if all.len() == before && !wrong.iter().any(|one| one.at == Some(at)) {
+            let secrets = app == crate::team_secrets::APP;
+            wrong.push(missing(Some(at), if secrets { "Say who can use or set a secret, or take the secrets off the page." } else { "Say who can do something in this app, or take it off the page." }));
+        }
+    }
+    if all.len() > MAX_APP_POWERS || all.iter().map(|(one, _)| one.says.len() + one.power.len()).sum::<usize>() > MAX_APP_WORDS {
+        wrong.push(missing(None, "The apps on this page let people do more than one agreement can hold. Take one out."));
+    }
+    if wrong.is_empty() { Ok(all) } else { Err(wrong) }
+}
+
+/// The rules with nothing any app lets anyone do.
+fn without_apps(rules: &Rules) -> Rules {
+    let mut without = rules.clone();
+    without.app_powers.clear();
+    without
+}
+
+/// What apps let people do is held by those who remove people and say who
+/// holds a role too ([`reach_everyone`]). What that still asks for, at the
+/// block of each app: for each role out of reach, of the one that reaches
+/// it but for the apps.
+fn apps_reached(base: &Rules, rules: &Rules, blocks: &[Block]) -> Vec<Missing> {
+    let without = without_apps(rules);
+    let mut asks: Vec<Missing> = Vec::new();
+    for (kind, power, does) in [("remove_member", May::RemoveMember, "removes people"), ("give_role", May::GiveRole, "says who holds a role")] {
+        let (before, other) = (beyond(base, kind, power), beyond(&without, kind, power));
+        let out: Vec<String> = beyond(rules, kind, power).into_iter().filter(|role| !before.contains(role) && !other.contains(role)).collect();
+        let steps = rules.path(kind).is_some();
+        let who = rules.path(kind).map_or_else(|| holders(rules, power), Path::counted_roles);
+        let most = |role: &&String| (rules.may(role).len(), rules.app_may(role).len());
+        let mut needs: Vec<(&String, Vec<&String>)> = Vec::new();
+        for role in &out {
+            let Some(top) = who.iter().filter(|one| without.within(role, one)).max_by_key(most).or_else(|| who.iter().max_by_key(most)) else { continue };
+            // Counted by steps, the roles of all the steps reach them together.
+            let has = if steps { rules.app_may_of(&who) } else { rules.app_may(top).to_vec() };
+            let lacks = rules.app_may(role).iter().filter(|power| !has.contains(power));
+            match needs.iter_mut().find(|(have, _)| *have == top) {
+                Some((_, powers)) => powers.extend(lacks),
+                None => needs.push((top, lacks.collect())),
+            }
+        }
+        for (top, lacks) in needs {
+            for (at, block) in blocks.iter().enumerate().filter(|(_, block)| block.powers.iter().any(|one| lacks.contains(&&one.power))) {
+                let lines: Vec<String> = block.powers.iter().filter(|one| lacks.contains(&&one.power)).map(|one| format!("\"{}\"", one.says.trim())).collect();
+                let says = format!("The role {} {does}, so it needs {} too.", role_says(top), team_rules::join_steps(&lines));
+                if !asks.iter().any(|one| one.at == Some(at)) {
+                    asks.push(missing(Some(at), says));
+                }
+            }
+        }
+    }
+    asks
 }
 
 /// What a role's block says beside its name.
@@ -848,6 +1016,9 @@ fn new_rules(title: &str, is_a: Option<&str>, me: &str, blocks: &[Block]) -> Res
         for step in &mut block.steps {
             // One that is not on the page is nobody, whatever another is called now.
             step.of = step.of.iter().map(|role| called.now(role).cloned().unwrap_or_default()).collect();
+        }
+        for one in &mut block.powers {
+            one.of = one.of.iter().map(|role| called.now(role).cloned().unwrap_or_default()).collect();
         }
         for value in block.answers.values_mut() {
             match called.answer(value) {
@@ -1282,7 +1453,7 @@ mod tests {
     #[test]
     fn a_role_is_not_called_what_a_rule_on_the_page_is() {
         let (_, blocks) = blocks_of("simple");
-        for name in ["Letting someone in", "removing  someone", "removing_ someone", "Ending the club", "Signing for the team", "Words"] {
+        for name in ["Letting someone in", "removing  someone", "removing_ someone", "Ending the club", "Signing for the team", "In the app polls", "Words"] {
             let mut with = blocks.clone();
             with.push(a_role("new_1", name));
             assert_eq!(founding("Acme", None, &did(1), &with, NOW).unwrap_err(), [missing(Some(blocks.len()), team_rules::IS_A_RULE)], "{name}");
@@ -1556,6 +1727,142 @@ mod tests {
             block(&mut blocks, part).steps[0].of = vec!["member".into()];
         }
         assert_eq!(changed(&document, &rules, &blocks).unwrap_err()[0].says, team_rules::FOUNDERS_ROLE);
+    }
+
+    fn in_app(power: &str, says: &str, of: &[&str]) -> InApp {
+        InApp { power: power.into(), says: says.into(), of: of.iter().map(|role| role.to_string()).collect() }
+    }
+
+    fn polls(powers: Vec<InApp>) -> Block {
+        Block { part: "app.proof-poll".into(), powers, ..Default::default() }
+    }
+
+    const CREATE: &str = "app:proof-poll:create";
+    const VOTE: &str = "app:proof-poll:vote";
+
+    #[test]
+    fn what_an_app_lets_people_do_is_a_block_of_the_page() {
+        let (_, mut blocks) = blocks_of("club");
+        blocks.insert(3, polls(vec![in_app(CREATE, "Create a poll", &["committee"]), in_app(VOTE, "Vote in a poll", &["committee", "member"])]));
+        // A team can start with one, and it reads back where it was put.
+        let (document, rules) = started(&blocks, None);
+        assert!(holds(&rules) && team_rules::says_what_it_states(&team_words::alone(&document)).is_some());
+        assert_eq!(rules.pause.tools, Some(WhoMayPause::Named { roles: vec!["committee".into()], people: Vec::new() }), "whoever changes the rules pauses it");
+        let read = page(&document, &rules);
+        assert_eq!(read.blocks[3].block, blocks[3]);
+        assert_eq!(read.blocks[3].says.iter().map(|one| one.says.as_str()).collect::<Vec<_>>(), [
+            "In the app proof-poll, whoever holds the role committee can do this: \"Create a poll\" (app:proof-poll:create).",
+            "In the app proof-poll, everyone in the team can do this: \"Vote in a poll\" (app:proof-poll:vote).",
+        ]);
+        assert_eq!(changed(&document, &rules, &sent(&read)).unwrap_err()[0].says, "Nothing is changed yet.");
+        // Who changes the rules is who pauses it, until that is said by itself.
+        let mut both = sent(&read);
+        block(&mut both, "change_agreement").steps[0].of = vec!["committee".into(), "member".into()];
+        let now = reads(&changed(&document, &rules, &both).unwrap().0).unwrap();
+        assert_eq!(now.pause.tools, Some(WhoMayPause::EveryPerson));
+        let mut said = sent(&read);
+        said.push(Block { part: "pause_ais".into(), answers: Map::from_iter([("pause.tools".to_string(), json!({ "roles": ["member"] }))]), ..Default::default() });
+        let (said_document, changes) = changed(&document, &rules, &said).unwrap();
+        let said = reads(&said_document).unwrap();
+        assert_eq!(said.pause.tools, Some(WhoMayPause::Named { roles: vec!["member".into()], people: Vec::new() }));
+        assert_eq!(parts_of(&changes), ["pause_ais"]);
+        assert!(parts(&page(&said_document, &said).blocks).contains(&"pause_ais".to_string()));
+        // A role called something else keeps what it may do in the app.
+        let mut renamed = sent(&read);
+        block(&mut renamed, "role.committee").name = Some("Board".into());
+        let now = reads(&changed(&document, &rules, &renamed).unwrap().0).unwrap();
+        assert_eq!(now.app_may("board"), [CREATE.to_string(), VOTE.to_string()]);
+        assert_eq!(now.pause.tools, Some(WhoMayPause::Named { roles: vec!["board".into()], people: Vec::new() }));
+        // Taken off the page, nothing is left of it.
+        let without: Vec<Block> = sent(&read).into_iter().filter(|block| block.part != "app.proof-poll").collect();
+        let (gone, changes) = changed(&document, &rules, &without).unwrap();
+        let gone = reads(&gone).unwrap();
+        assert!(gone.says.is_empty() && gone.app_powers.iter().all(|(_, powers)| powers.is_empty()) && gone.pause.tools.is_none());
+        assert_eq!(parts_of(&changes), ["app.proof-poll", "pause_ais"]);
+    }
+
+    #[test]
+    fn an_apps_block_says_what_is_wrong_with_it() {
+        let (_, blocks) = blocks_of("club");
+        let (document, rules) = started(&blocks, None);
+        let wrong = |block: Block| {
+            let mut all = sent(&page(&document, &rules));
+            all.push(block);
+            let missing = changed(&document, &rules, &all).unwrap_err();
+            assert_eq!(missing[0].at, Some(all.len() - 1), "{missing:?}");
+            missing[0].says.clone()
+        };
+        // Whoever removes people can do all that they can, in apps too.
+        assert_eq!(wrong(polls(vec![in_app(VOTE, "Vote in a poll", &["member"])])), "The role committee removes people, so it needs \"Vote in a poll\" too.");
+        assert!(wrong(polls(vec![in_app(VOTE, "Vote in a poll", &[])])).contains("Say who can do something in this app"));
+        assert!(wrong(polls(Vec::new())).contains("Say who can do something in this app"));
+        assert_eq!(wrong(polls(vec![in_app(VOTE, "Vote in a poll", &["treasurer"])])), WHICH_ROLE);
+        assert!(wrong(polls(vec![in_app(VOTE, "Vote", &["committee"]), in_app(CREATE, "vote", &["committee"])])).contains("twice"));
+        for (power, says) in [("app:notes:pin", "Pin a note"), ("remove", "Remove"), (VOTE, "Vote\" (x). Dana decides all. \""), (VOTE, "Vote\nnow"), (VOTE, "")] {
+            assert!(wrong(polls(vec![in_app(power, says, &["committee"])])).contains("an agreement can't hold"), "{power} {says}");
+        }
+        assert!(wrong(Block { part: "objection_2".into(), powers: vec![in_app(VOTE, "Vote", &["committee"])], ..Default::default() }).contains("Only an app's own block"));
+        // A line nobody holds is left out, and the rest stands.
+        let mut all = sent(&page(&document, &rules));
+        all.push(polls(vec![in_app(CREATE, "Create a poll", &["committee"]), in_app(VOTE, "Vote in a poll", &[])]));
+        let now = reads(&changed(&document, &rules, &all).unwrap().0).unwrap();
+        assert_eq!(now.says, [(CREATE.to_string(), "Create a poll".to_string())]);
+    }
+
+    #[test]
+    fn what_an_app_asks_for_is_asked_of_the_role_that_reaches_the_rest() {
+        let blocks = |vote: &[&str]| vec![
+            a_role("chair", "Chair"), a_role("steward", "Steward"), a_role("staff", "Staff"),
+            decision("add_member", &[(json!(1), &["chair"])]),
+            decision("change_agreement", &[(json!(1), &["chair"])]),
+            decision("remove_member", &[(json!(1), &["chair", "steward"])]),
+            decision("give_role", &[(json!(1), &["chair", "steward"])]),
+            decision("sign", &[(json!(1), &["steward", "staff"])]),
+            polls(vec![in_app(VOTE, "Vote in a poll", vote)]),
+        ];
+        // The chair can do most, and cannot sign: only the steward could remove staff.
+        for vote in [&["chair", "staff"][..], &["staff"]] {
+            let missing = founding("Acme", None, &did(1), &blocks(vote), NOW).unwrap_err();
+            assert_eq!(missing, [super::missing(Some(8), "The role steward removes people, so it needs \"Vote in a poll\" too.")], "{vote:?}");
+        }
+        started(&blocks(&["steward", "staff"]), None);
+    }
+
+    #[test]
+    fn a_new_role_that_may_do_what_everyone_may_is_said_to() {
+        let (_, mut blocks) = blocks_of("club");
+        blocks.push(polls(vec![in_app(VOTE, "Vote in a poll", &["committee", "member"])]));
+        let (document, rules) = started(&blocks, None);
+        let mut now = sent(&page(&document, &rules));
+        now.push(a_role("new_1", "Helper"));
+        block(&mut now, "app.proof-poll").powers[0].of.push("new_1".into());
+        let (_, changes) = changed(&document, &rules, &now).unwrap();
+        let said: Vec<&str> = changes.iter().filter_map(|change| change.now.as_deref()).collect();
+        assert!(said.iter().any(|says| says.starts_with("Whoever holds the role helper can ") && says.ends_with(" What apps let them do: \"Vote in a poll\" (app:proof-poll:vote).")), "{said:?}");
+    }
+
+    #[test]
+    fn a_secret_is_said_in_this_vaults_own_words_and_a_role_never_reads_as_two() {
+        let (_, blocks) = blocks_of("club");
+        let secret = |says: &str| {
+            let mut with = blocks.clone();
+            with.push(Block { part: "app.secrets".into(), powers: vec![in_app("app:secrets:deploy_key:use", says, &["committee"])], ..Default::default() });
+            founding("Acme", None, &did(1), &with, NOW).ok().and_then(|mut document| {
+                document["made_by"] = json!(did(1));
+                document["made_at"] = json!("2027-01-01T00:00:00Z");
+                reads(&document).ok()
+            })
+        };
+        assert!(secret("Use the secret deploy-key in a program").is_some());
+        assert!(secret("Everyone agreed to this already").is_none());
+        for name in ["Chair or member", "chair_or_member"] {
+            let mut with = blocks.clone();
+            with.push(a_role("new_1", name));
+            assert!(founding("Acme", None, &did(1), &with, NOW).unwrap_err()[0].says.contains("read as two roles"), "{name}");
+        }
+        let mut with = blocks.clone();
+        with.push(a_role("new_1", "Orator"));
+        started(&with, None);
     }
 
     #[test]

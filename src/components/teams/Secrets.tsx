@@ -2,25 +2,30 @@ import {
   $,
   component$,
   useSignal,
+  useTask$,
   useVisibleTask$,
   type QRL,
 } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
-import { Card, SectionLabel } from "~/components/ui/Card";
+import { Card, Inset, SectionLabel } from "~/components/ui/Card";
 import { Row, RowNote, RowTitle } from "~/components/ui/Row";
 import { Dialog } from "~/components/ui/Dialog";
 import { Field } from "~/components/ui/Field";
 import { StillWorking } from "~/components/ui/StillWorking";
+import { ChangedLines } from "~/components/teams/ChangeTeam";
 import { Pick } from "~/components/teams/Pick";
 import { type KnownPerson } from "~/lib/agreements";
 import {
+  nameOf,
   secretLine,
   secretName,
   secretNoLonger,
   secretUseLine,
   standingLine,
+  thoseWith,
+  type AppPreview,
   type SecretStanding,
   type SecretUse,
   type TeamSecret,
@@ -47,6 +52,9 @@ export const TeamSecrets = component$<{
   const naming = useSignal(false);
   const newName = useSignal("");
   const newWho = useSignal("run");
+  const run = useSignal<string[]>([]);
+  const change = useSignal<AppPreview | null>(null);
+  const problem = useSignal<string | null>(null);
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
 
@@ -83,6 +91,33 @@ export const TeamSecrets = component$<{
     busy.value = false;
   });
 
+  // What naming it would change, before anything is signed.
+  useTask$(({ track, cleanup }) => {
+    const [open, typedName, who] = track(() => [naming.value, newName.value, newWho.value] as const);
+    [change.value, problem.value] = [null, null];
+    const name = secretName(typedName);
+    if (!open || !name) return;
+    let gone = false;
+    const wait = setTimeout(async () => {
+      try {
+        const next = await invoke<AppPreview>("team_secret_preview", { team, name, who });
+        if (!gone) change.value = next;
+      } catch (e) {
+        if (gone) return;
+        const why = String(e);
+        problem.value = why === "Nothing is changed yet." ? "The agreement already says this." : why;
+      }
+    }, 300);
+    cleanup(() => {
+      gone = true;
+      clearTimeout(wait);
+    });
+  });
+  const openNaming = $(async () => {
+    naming.value = true;
+    run.value = await invoke<string[]>("team_who_runs", { team }).catch(() => []);
+  });
+
   const save = $((name: string) =>
     act(async () => {
       if (!typed.value) throw "Type the value, or pick a file that holds it.";
@@ -111,11 +146,12 @@ export const TeamSecrets = component$<{
   const add = $(() =>
     act(async () => {
       const name = secretName(newName.value);
-      if (!name) throw "Give the secret a name.";
+      if (!name || !change.value) throw "Give the secret a name.";
       const placed = await invoke<boolean>("team_secret_name", {
         team,
         name,
         who: newWho.value,
+        seen: change.value.seen,
       });
       naming.value = false;
       newName.value = "";
@@ -155,7 +191,7 @@ export const TeamSecrets = component$<{
                 </Button>
               )}
               {canName && (
-                <Button data-testid="team-secret-name-open" onClick$={() => (naming.value = true)}>
+                <Button data-testid="team-secret-name-open" onClick$={openNaming}>
                   Add a secret
                 </Button>
               )}
@@ -308,13 +344,23 @@ export const TeamSecrets = component$<{
                 label="Who can use it?"
                 value={newWho.value}
                 choices={[
-                  ["run", "Those who run the team"],
+                  ["run", thoseWith(run.value)],
                   ["everyone", "Everyone in the team"],
                 ]}
                 testid="team-secret-who"
                 onPick$={(v) => (newWho.value = v)}
               />
               <span class="text-[15px] text-fg-2">You set its value once the team has it.</span>
+              {problem.value && (
+                <span class="text-[15px] text-fg-2" data-testid="team-secret-problem">
+                  {problem.value}
+                </span>
+              )}
+              {change.value && (
+                <Inset data-testid="team-secret-preview">
+                  <ChangedLines changed={change.value} tense="would" takesOver={change.value.takes_over ? nameOf(change.value.takes_over, me, known) : null} />
+                </Inset>
+              )}
               {failed.value && (
                 <Alert tone="warn" title="Not done">
                   {failed.value}
@@ -332,8 +378,8 @@ export const TeamSecrets = component$<{
               >
                 Cancel
               </Button>
-              <Button q:slot="actions" kind="primary" disabled={busy.value} data-testid="team-secret-name-send" onClick$={add}>
-                {busy.value ? "Adding…" : "Add"}
+              <Button q:slot="actions" kind="primary" disabled={busy.value || !change.value || change.value.unreadable} data-testid="team-secret-name-send" onClick$={add}>
+                {busy.value ? "Signing…" : "Sign the change"}
               </Button>
             </Dialog>
           )}

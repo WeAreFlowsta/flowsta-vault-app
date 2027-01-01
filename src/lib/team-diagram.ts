@@ -4,7 +4,7 @@
  * lets them in. It is made from the blocks of the page alone, so it can't
  * say anything else than the page does.
  */
-import { blockTitle, daysWords, DECISIONS, howMany, roleKey, roleOnPage, stepsSay, type Block, type BlockOut, type PageStore, type Taken } from "./team-page";
+import { blockTitle, daysWords, DECISIONS, everyoneMay, howMany, isApp, powerSays, roleKey, roleOnPage, stepsSay, type Block, type BlockOut, type PageStore, type Taken } from "./team-page";
 import { listed } from "./teams";
 
 /** Where something stands on the page: a block by its key, or a usual answer by its part. */
@@ -13,7 +13,7 @@ export interface Spot {
   part: string;
 }
 
-/** What a role has a say in. */
+/** What a role has a say in, or may do in an app. */
 export interface Decides extends Spot {
   title: string;
   /** How many of them, and who else it takes. */
@@ -79,14 +79,22 @@ export function diagramOf(page: Pick<PageStore, "blocks" | "rest" | "is_a">): Di
         ? `${say ? "Chosen" : role === byLink ? "Anyone with the team's link joins by themselves. Others are let in" : "Let in"} by ${listed(stepsSay(steps, blocks))}${until(say ? "give_role" : "add_member")}${term}.`
         : `It is still to be said who ${say ? "chooses them" : "lets them in"}.`,
       says: block.short ?? null,
-      decides: decisions.flatMap((one) => {
-        const step = one.steps?.find((step) => step.of.includes(role));
-        return step ? [{ ...spot(one), title: blockTitle(one, blocks, page.is_a), line: `${shareOf(step, role, one.steps!, blocks)}${until(one.part)}` }] : [];
-      }),
+      decides: [
+        ...decisions.flatMap((one) => {
+          const step = one.steps?.find((step) => step.of.includes(role));
+          return step ? [{ ...spot(one), title: blockTitle(one, blocks, page.is_a), line: `${shareOf(step, role, one.steps!, blocks)}${until(one.part)}` }] : [];
+        }),
+        ...blocks.filter(isApp).flatMap((one) => {
+          // What everyone may stands once, with what holds for everyone.
+          const may = (one.powers ?? []).filter((power) => power.of.includes(role) && !everyoneMay(power, blocks)).map((power) => powerSays(one, power));
+          return may.length > 0 ? [{ ...spot(one), title: blockTitle(one, blocks, page.is_a), line: listed(may) }] : [];
+        }),
+      ],
       // Those who choose stand on top, whoever else among them has to agree.
       up: say ? (choosing.includes(role) ? [] : choosing) : counted(steps),
     };
   };
+  const inBoxes = (block: Block) => (block.powers ?? []).some((power) => power.of.length > 0) && (block.powers ?? []).every((power) => !everyoneMay(power, blocks));
   const boxes = blocks.filter((block) => roleKey(block.part) !== null).map(box);
   const there = new Set(boxes.map((one) => one.role));
   for (const one of boxes) one.up = one.up.filter((role) => there.has(role) && role !== one.role);
@@ -96,7 +104,7 @@ export function diagramOf(page: Pick<PageStore, "blocks" | "rest" | "is_a">): Di
   for (const one of boxes) (rows[row(one)] ??= []).push(one);
   return {
     rows: rows.filter(Boolean),
-    everyone: blocks.filter((block) => roleKey(block.part) === null && !DECISIONS.includes(block.part)).map((block) => ({ ...spot(block), title: blockTitle(block as Block, blocks, page.is_a), words: block.part === "words" })),
+    everyone: blocks.filter((block) => roleKey(block.part) === null && !(isApp(block) && inBoxes(block)) && !DECISIONS.includes(block.part)).map((block) => ({ ...spot(block), title: blockTitle(block as Block, blocks, page.is_a), words: block.part === "words" })),
   };
 }
 

@@ -15,6 +15,7 @@ test("a part of a team's page has the name a person sees on it", () => {
   // Words headed like a rule are still words.
   assert.equal(label("words", "Removing someone"), "the words \u201cRemoving someone\u201d");
   assert.equal(label("words"), "words with no heading");
+  assert.equal(label("app.proof-poll"), "In the app proof-poll");
   assert.equal(label("something_later"), "another part");
   assert.equal(roleTitle("member"), "Member");
 });

@@ -14,12 +14,15 @@ import { Inset } from "~/components/ui/Card";
 import { type KnownPerson } from "~/lib/agreements";
 import {
   appBy,
+  listed,
   nameOf,
+  thoseWith,
   withWho,
+  type AppPreview,
   type AppsOffered,
   type AppSetup,
-  type Changed,
 } from "~/lib/teams";
+import { roleTitle } from "~/lib/team-words";
 import { ChangedLines } from "./ChangeTeam";
 import { Pick } from "./Pick";
 
@@ -37,7 +40,7 @@ export const AddApp = component$<{
 }>(({ team, me, known, onDone$ }) => {
   const offered = useSignal<AppsOffered | null | undefined>(undefined);
   const app = useSignal<AppSetup | null>(null);
-  const changed = useSignal<Changed | null>(null);
+  const changed = useSignal<AppPreview | null>(null);
   const problem = useSignal<string | null>(null);
   const failed = useSignal<string | null>(null);
   const busy = useSignal(false);
@@ -62,7 +65,7 @@ export const AddApp = component$<{
     [changed.value, problem.value] = [null, null];
     if (!picked) return;
     try {
-      const next = await invoke<Changed>("team_app_preview", {
+      const next = await invoke<AppPreview>("team_app_preview", {
         team,
         app: picked,
       });
@@ -79,13 +82,14 @@ export const AddApp = component$<{
   });
 
   const sign = $(async () => {
-    if (busy.value || !app.value) return;
+    if (busy.value || !app.value || !changed.value) return;
     busy.value = true;
     failed.value = null;
     try {
       const inForce = await invoke<boolean>("team_app_add", {
         team,
         app: app.value,
+        seen: changed.value.seen,
       });
       busy.value = false;
       await onDone$(true, inForce);
@@ -121,6 +125,8 @@ export const AddApp = component$<{
   }
   const picked = app.value;
   const offer = list.apps.find((one) => one.setup.app === picked?.app);
+  // Held by some role of its own now: that can stay so.
+  const asItIs = (power: string) => offer?.setup.powers.some((one) => one.power === power && one.who === "as_it_is");
   return (
     <div class="flex flex-col gap-3" data-testid="team-app">
       <StillWorking when={busy.value} />
@@ -164,8 +170,9 @@ export const AddApp = component$<{
                   value={one.who}
                   testid="team-app-who"
                   choices={[
-                    ["run", "Those who run the team"],
+                    ["run", thoseWith(list.run ?? [])],
                     ["everyone", "Everyone in the team"],
+                    ...(asItIs(one.power) ? ([["as_it_is", `${listed((list.held?.[one.power] ?? []).map(roleTitle)) || "The same roles"}, as now`]] as [string, string][]) : []),
                   ]}
                   onPick$={(who) =>
                     (app.value = withWho(picked, one.power, who))

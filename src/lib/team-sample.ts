@@ -162,7 +162,7 @@ export const SAMPLE_JOINING = {
 } as unknown as TeamJoining;
 
 export const SAMPLE_SECRETS: TeamSecret[] = [
-  { name: "deploy_key", who: "run", set: true, set_by: NOOR, set_at: Date.UTC(2026, 10, 3), i_can_use: true, i_can_set: true, here: true, waiting: [], no_longer: [], paused: false },
+  { name: "deploy_key", who: "run", roles: ["organizer"], set: true, set_by: NOOR, set_at: Date.UTC(2026, 10, 3), i_can_use: true, i_can_set: true, here: true, waiting: [], no_longer: [], paused: false },
   { name: "newsletter_token", who: "everyone", set: false, set_by: null, set_at: null, i_can_use: true, i_can_set: true, here: false, waiting: [], no_longer: [], paused: false },
 ];
 

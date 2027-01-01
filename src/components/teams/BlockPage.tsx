@@ -35,6 +35,7 @@ import {
   stays,
   stillMissing,
   withGaps,
+  withNewRole,
   withoutRole,
   type Block,
   type BlockOut,
@@ -224,6 +225,8 @@ export const BlockPage = component$<{
   const put = $((block: BlockOut | null, at: number | null) => {
     if (!block) return;
     const placed: Placed = { ...block, key: page.next++ };
+    const role = roleKey(block.part);
+    if (role !== null) withNewRole(page.blocks, role);
     const index = at === null || at > page.blocks.length ? page.blocks.length : at;
     page.blocks = [...page.blocks.slice(0, index), placed, ...page.blocks.slice(index)];
     // What it says is read by the Vault; until then it does not stand in both places.

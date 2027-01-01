@@ -44,6 +44,23 @@ pub(crate) fn set_power(name: &str) -> String {
     format!("app:{APP}:{name}:set")
 }
 
+/// What an agreement says of a secret: of using it, or of setting its
+/// value. Its sentences take no underscore, so the name is said with hyphens.
+pub(crate) fn says(name: &str, setting: bool) -> String {
+    let said = name.replace('_', "-");
+    if setting { format!("Set the secret {said}") } else { format!("Use the secret {said} in a program") }
+}
+
+/// The words this Vault writes for a power of secrets. None for any other:
+/// these are its own words, and nobody else's stand in their place.
+pub(crate) fn said(power: &str) -> Option<String> {
+    let (name, does) = power.strip_prefix(&format!("app:{APP}:"))?.split_once(':')?;
+    match does {
+        "use" | "set" if name_ok(name) => Some(says(name, does == "set")),
+        _ => None,
+    }
+}
+
 /// The identities that hold a secret's value now: those who may use it or
 /// set it. Sorted, each once.
 ///
@@ -888,10 +905,17 @@ pub(crate) async fn team_secrets_list(team: String, state: tauri::State<'_, std:
     crate::team_home::secrets_out(state.inner(), &team).await
 }
 
-/// Names a secret in the team's agreement. True when it holds at once.
+/// What naming a secret in the team's agreement would change.
 #[tauri::command]
-pub(crate) async fn team_secret_name(team: String, name: String, who: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<bool, String> {
-    crate::team_home::secret_name(state.inner(), &team, &name, &who).await
+pub(crate) async fn team_secret_preview(team: String, name: String, who: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<crate::team_home::AppPreview, String> {
+    crate::team_home::secret_preview(state.inner(), &team, &name, &who).await
+}
+
+/// Names a secret in the team's agreement, as it was shown (`seen`). True
+/// when it holds at once.
+#[tauri::command]
+pub(crate) async fn team_secret_name(team: String, name: String, who: String, seen: String, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<bool, String> {
+    crate::team_home::secret_name(state.inner(), &team, &name, &who, Some(&seen)).await
 }
 
 /// A file picked to be a secret's value, opened to be read: a file itself
