@@ -5,6 +5,7 @@
  */
 import { $, component$, type QRL } from "@builder.io/qwik";
 import { AllSentences, FactRows } from "~/components/teams/RuleRows";
+import { TeamWords } from "~/components/teams/TeamWords";
 import { ToolRow } from "~/components/teams/ToolRow";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
@@ -58,6 +59,7 @@ export const Invited = component$<{
               <SectionLabel>How this team works</SectionLabel>
               <FactRows facts={invite.facts ?? []} />
               {(invite.sentences?.length ?? 0) > 0 && <AllSentences sentences={invite.sentences ?? []} />}
+              <TeamWords words={invite.words} about={invite.about} />
             </Card>
           )}
           {(leaving.length > 0 || tools.length > 0) && (

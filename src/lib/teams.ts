@@ -4,6 +4,7 @@
  * page decides nothing.
  */
 import { shortDid, type KnownPerson } from "./agreements";
+import type { PagePart, RoleAbout, TeamWordsPart, WordsChange } from "./team-words";
 export { agreedDay as dayWords, localDay } from "./dates";
 import { agreedDay as dayWords, localDay, shortDay } from "./dates";
 
@@ -242,7 +243,7 @@ export function firstRules<S extends { id: string; says: string }>(sentences: S[
 /** The sentences of a team's agreement under a few headings, in the order a person reads them. A heading with nothing under it is left out. */
 export function ruleGroups<S extends { id: string }>(sentences: S[]): { heading: string; sentences: S[] }[] {
   const of = (id: string) =>
-    id === "title" || id === "is" ? 0 : id === "run" || id.startsWith("role.") ? 1 : id.startsWith("keeping.") ? 3 : id.startsWith("pause.") || id === "lengths.ai_days" || id === "lengths.secret_yes_minutes" ? 4 : id.startsWith("later.") ? 5 : 2;
+    id === "title" || id === "is" ? 0 : id === "run" || id.startsWith("role.") ? 1 : id.startsWith("keeping.") ? 3 : id.startsWith("pause.") || id.startsWith("app.") || id === "lengths.ai_days" || id === "lengths.secret_yes_minutes" ? 4 : id.startsWith("later.") ? 5 : 2;
   return ["Name", "Who does what", "Deciding", "Leaving and ending", "AIs and apps", "What changes later"]
     .map((heading, index) => ({ heading, sentences: sentences.filter((sentence) => of(sentence.id) === index) }))
     .filter((group) => group.sentences.length > 0);
@@ -277,6 +278,14 @@ export interface Changed {
   takes_over: string | null;
   /** Who settles a tie under the new version, when that is someone else than before. */
   settles_ties?: string | null;
+  /** Written words that are new, changed or taken out. */
+  words?: WordsChange[];
+  /** What a role is there for, where that changes. */
+  about?: { role: string; before: string | null; now: string | null }[];
+  /** Parts that are the same and stand somewhere else. */
+  moved?: { what: PagePart; after: PagePart | null }[];
+  /** The version before held something that cannot be shown: everything the new one says is listed. */
+  held_more?: boolean;
   /** What it changes cannot be shown: the Vault does not sign it. */
   unreadable: boolean;
 }
@@ -585,6 +594,8 @@ export interface TeamInvite {
   facts?: RuleFact[];
   /** Everything the team's agreement says, a sentence each. */
   sentences?: { id: string; says: string }[];
+  words?: TeamWordsPart[];
+  about?: RoleAbout[];
 }
 
 /** What an invited person reads about when they would join. Nothing where they join as soon as they accept. */
@@ -1734,6 +1745,8 @@ export interface JoinLook {
   title: string;
   is_a: string | null;
   sentences: { id: string; says: string }[];
+  words?: TeamWordsPart[];
+  about?: RoleAbout[];
   roles: string[];
   by: string;
   ends: number;
@@ -1746,8 +1759,8 @@ export interface JoinLook {
 export interface AskedToJoin {
   team: string;
   title: string;
-  /** "entering": a joining of their own on its way; "lapsed": one that did not go through in time. */
-  state: "asked" | "declined" | "entering" | "lapsed";
+  /** "entering": a joining of their own on its way; "lapsed": one that did not go through in time; "differs": they are in, and the team's agreement says something else than its link did. */
+  state: "asked" | "declined" | "entering" | "lapsed" | "differs";
   at: number;
 }
 

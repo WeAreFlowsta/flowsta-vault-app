@@ -814,6 +814,26 @@ export default component$(() => {
             {said.value.line}
           </Alert>
         )}
+        {asked.value.some((one) => one.team === teamId && one.state === "differs") && (
+          <Alert tone="warn" title="This team's agreement says something else than its link did" data-testid="team-link-differs">
+            <span>Read how this team works. If it is not what you joined for, leave.</span>
+            <div class="mt-3 flex flex-wrap justify-end gap-2.5">
+              <Button
+                disabled={busy.value !== null}
+                data-testid="team-link-differs-ok"
+                onClick$={async () => {
+                  await invoke("team_join_asked_dismiss", { team: teamId }).catch(() => {});
+                  asked.value = asked.value.filter((one) => one.team !== teamId);
+                }}
+              >
+                Stay
+              </Button>
+              <Button kind="danger" disabled={busy.value !== null} data-testid="team-link-differs-leave" onClick$={() => (confirming.value = "leave")}>
+                Leave
+              </Button>
+            </div>
+          </Alert>
+        )}
         {team.waiting && (
           <Alert
             tone="info"
@@ -1683,7 +1703,7 @@ export default component$(() => {
                         <span class="text-sm text-fg">{change.stage}</span>
                       )}
                       {change.changed && (
-                        <details data-testid="team-change-what">
+                        <details open={!change.stale} data-testid="team-change-what">
                           <summary class="v-focus cursor-pointer list-none rounded-xl text-[14.5px] font-semibold text-link">
                             What it changes
                           </summary>
@@ -1875,7 +1895,7 @@ export default component$(() => {
           await invoke("team_invite_clear", { proposal }).catch(() => {});
           await load();
         }}
-        asked={asked.value}
+        asked={asked.value.filter((one) => one.state !== "differs")}
         onAskedOk$={async (team) => {
           await invoke("team_join_asked_dismiss", { team }).catch(() => {});
           await load();

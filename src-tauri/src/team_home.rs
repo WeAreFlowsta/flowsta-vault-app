@@ -216,6 +216,14 @@ pub(crate) struct Invite {
 }
 
 impl Invite {
+    /// Everything the agreement it is to says, with the rules in force in
+    /// `team`. `None` where it holds something no page shows.
+    pub(crate) fn says(&self, team: &teams::State) -> Option<crate::team_words::Said> {
+        let pieces = self.history.pieces();
+        let record = pieces.read(&self.team, &flowsta_certificates::NoRecords).ok()?;
+        crate::team_words::said(&current_agreement(&pieces, &record)?, Some(&team.rules))
+    }
+
     /// True when `record` has this invite's change in it.
     pub(crate) fn used_in(&self, record: &teams::Record) -> bool {
         self.team == record.state.team && teams::Proposal::from_value(&self.proposal).is_ok_and(|proposal| record.applied.iter().any(|applied| applied.entry.proposal.hash() == proposal.hash()))
@@ -1505,6 +1513,8 @@ pub(crate) async fn accept(state: &Arc<AppState>, proposal: &str) -> Result<(), 
     }
     let (found, team) = invite.reads(&me, &flowsta_certificates::NoRecords)?;
     if invite.answer.is_none() {
+        // Nobody joins a team by an agreement that was not shown whole.
+        invite.says(&team).ok_or(crate::team_words::NOT_SHOWN)?;
         let now = crate::agreements::now_ms().max(found.at);
         if found.open_until.is_some_and(|until| now > until) {
             return Err("This invite is no longer open.".into());
@@ -1568,8 +1578,11 @@ pub(crate) struct InviteOut {
     pub shown_days: Option<u32>,
     /// The few rules a page shows first, each in a few words.
     pub facts: Vec<crate::team_rules::Fact>,
-    /// Everything the team's agreement says, a sentence each.
+    /// Everything the team's agreement says: its rules, a sentence each,
+    /// the words its people wrote, and what each role is there for.
     pub sentences: Vec<crate::team_rules::Sentence>,
+    pub words: Vec<crate::team_words::WordsOut>,
+    pub about: Vec<crate::team_words::AboutOut>,
 }
 
 pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>, String> {
@@ -1588,6 +1601,8 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
                 Ok(teams::Act::Add { roles, until, .. }) => (roles.clone(), *until),
                 _ => (Vec::new(), None),
             };
+            let said = read.as_ref().ok().and_then(|(_, team)| invite.says(team));
+            let not_shown = read.is_ok() && said.is_none();
             InviteOut {
                 proposal: invite_hash(&invite).unwrap_or_default(),
                 team: invite.team.clone(),
@@ -1608,8 +1623,10 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
                     _ => None,
                 }),
                 facts: read.as_ref().map(|(_, team)| crate::team_rules::facts(&team.rules)).unwrap_or_default(),
-                sentences: read.as_ref().map(|(_, team)| crate::team_rules::shown(&team.rules)).unwrap_or_default(),
-                problem: read.err(),
+                sentences: said.as_ref().map(|said| said.sentences.clone()).unwrap_or_default(),
+                words: said.as_ref().map(|said| said.words.clone()).unwrap_or_default(),
+                about: said.map(|said| said.about).unwrap_or_default(),
+                problem: read.err().or_else(|| not_shown.then(|| crate::team_words::NOT_SHOWN.to_string())),
             }
         })
         .collect())
@@ -3671,12 +3688,16 @@ pub(crate) struct WrittenOut {
     pub pause_ais: WhoOut,
     /// What the agreement says changes later, in its order.
     pub later: Vec<LaterOut>,
+    /// What each role is there for, in the team's own words.
+    pub about: Vec<crate::team_words::AboutOut>,
+    /// Why it is not signed here: it holds something no page shows.
+    pub not_signed: Option<&'static str>,
 }
 
 pub(crate) fn written(document: &Value) -> Option<WrittenOut> {
     let (rules, founders) = teams::rules(document).ok()?;
     let holders = |role: &String| founders.iter().filter(|(_, roles)| roles.contains(role)).map(|(did, _)| did.clone()).collect();
-    Some(WrittenOut { tools: tools_out(&rules, "", &holders, &|_, _| (None, Vec::new())), keeping: keeping(&rules), pause_ais: who_out(&rules.pause.ais), later: later_written(&rules) })
+    Some(WrittenOut { tools: tools_out(&rules, "", &holders, &|_, _| (None, Vec::new())), keeping: keeping(&rules), pause_ais: who_out(&rules.pause.ais), later: later_written(&rules), about: crate::team_words::about_of(&rules), not_signed: crate::team_words::not_signed(document) })
 }
 
 pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
@@ -4622,6 +4643,14 @@ fn read_as(blocks: &[Value], owner: &str, member: &str) -> Option<Written> {
     (again.as_slice() == rules).then_some(Written { owner: owner.to_string(), member: member.to_string(), setup, stages, holds: after, says })
 }
 
+/// What an agreement the setup screen wrote says beside the sentences its
+/// rules give: what each app lets people do. `None` for any other.
+pub(crate) fn said_by_setup(document: &Value) -> Option<Vec<crate::team_rules::Sentence>> {
+    let written = read_document(document)?;
+    let powers = written.setup.apps.iter().flat_map(|app| &app.powers);
+    Some(powers.map(|one| crate::team_rules::Sentence { id: format!("app.{}", one.power), says: app_sentence(&AppPower { power: one.power.clone(), says: one.says.clone(), everyone: one.who == "everyone" }, one.who == "everyone") }).collect())
+}
+
 /// The stage in force, as its place among the agreement's stages.
 fn in_force(written: &Written, state: &teams::State) -> Option<usize> {
     written.stages.iter().rposition(|stage| state.happened.iter().any(|(id, _)| Some(id) == stage.id.as_ref()))
@@ -4737,6 +4766,15 @@ pub(crate) struct ChangedOut {
     pub takes_over: Option<String>,
     /// Who settles a tie under the new version, when that is someone else than before.
     pub settles_ties: Option<String>,
+    /// The words its people wrote that are new, changed or taken out.
+    pub words: Vec<crate::team_words::WordsChangeOut>,
+    /// What a role is there for, where that changes.
+    pub about: Vec<crate::team_words::AboutChangeOut>,
+    /// Parts that are the same and stand somewhere else.
+    pub moved: Vec<crate::team_words::MovedOut>,
+    /// The version before held something this Vault cannot show, so
+    /// everything the new one says is given as new.
+    pub held_more: bool,
     /// The new version is not one whose every rule is stated by its
     /// sentences as this Vault writes them: what it changes cannot be
     /// shown, and this Vault does not sign it.
@@ -4770,6 +4808,8 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
     if !crate::team_rules::only_known_members(proposed) || !crate::team_rules::keeps_the_people(current, proposed) {
         return ChangedOut { unreadable: true, ..Default::default() };
     }
+    let held_more = crate::team_words::said(current, None).is_none();
+    let Some(beside) = crate::team_words::beside(current, proposed, held_more) else { return ChangedOut { unreadable: true, ..Default::default() } };
     let Some(next) = read_document(proposed) else {
         // Not written by the setup screen: it is shown when its words
         // are exactly what its rules say, sentence by sentence from the
@@ -4782,7 +4822,7 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         if new.title != old.title && !crate::team_rules::plain_title(&new.title) {
             return ChangedOut { unreadable: true, ..Default::default() };
         }
-        let changed = crate::team_rules::changes(&old, &new);
+        let changed: Vec<crate::team_rules::RuleChange> = if beside.held_more { crate::team_rules::shown(&new).into_iter().map(|sentence| crate::team_rules::RuleChange { id: sentence.id, before: None, now: Some(sentence.says) }).collect() } else { crate::team_rules::changes(&old, &new) };
         let named = |rules: &teams::Rules| match &rules.if_someone_cannot_act {
             teams::IfSomeoneCannotAct::Named { who, .. } => Some(who.clone()),
             _ => None,
@@ -4791,10 +4831,10 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         let settles = |rules: &teams::Rules| rules.tie_breaker.as_ref().map(|tie| tie.who.clone());
         let settles_ties = settles(&new).filter(|who| Some(who) != settles(&old).as_ref());
         // Rules that differ where no sentence does are not shown as no change.
-        if changed.is_empty() && takes_over.is_none() && settles_ties.is_none() && !crate::team_rules::same_rules(&old, &new) {
+        if changed.is_empty() && takes_over.is_none() && settles_ties.is_none() && beside.nothing() && !crate::team_rules::same_rules(&old, &new) {
             return ChangedOut { unreadable: true, ..Default::default() };
         }
-        return ChangedOut { now: changed.iter().filter_map(|change| change.now.clone()).collect(), before: changed.iter().filter_map(|change| change.before.clone()).collect(), takes_over, settles_ties, unreadable: false };
+        return ChangedOut { now: changed.iter().filter_map(|change| change.now.clone()).collect(), before: changed.iter().filter_map(|change| change.before.clone()).collect(), takes_over, settles_ties, words: beside.words, about: beside.about, moved: beside.moved, held_more: beside.held_more, unreadable: false };
     };
     // Written by the setup screen, its sentences do not say the team's
     // name: a version that changes it is not shown from them.
@@ -4808,6 +4848,10 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         before: old.iter().filter(|sentence| !new.contains(sentence)).cloned().collect(),
         takes_over: next.setup.successor.filter(|who| Some(who) != named.as_ref()),
         settles_ties: None,
+        words: beside.words,
+        about: beside.about,
+        moved: beside.moved,
+        held_more: beside.held_more,
         unreadable: false,
     }
 }
@@ -5684,6 +5728,11 @@ pub(crate) struct RulesOut {
     pub free_roles: Vec<String>,
     /// For each count that can become steps: the role its first step would be of.
     pub step_starts: serde_json::Map<String, Value>,
+    /// The words its people wrote, and what each role is there for.
+    pub words: Vec<crate::team_words::WordsOut>,
+    pub about: Vec<crate::team_words::AboutOut>,
+    /// The agreement holds something that is not shown here.
+    pub holds_more: bool,
 }
 
 pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesOut, String> {
@@ -5695,7 +5744,11 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
     let people = record.state.members.iter().filter(|member| member.kind == teams::Kind::Person).count();
     let founders = current_agreement(&pieces, &record).map(|current| crate::team_rules::founders_roles(&current)).unwrap_or_default();
     let free_roles = if here && rules.roles.len() > 1 { rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| !founders.contains(role) && !role_is_held(&record.state, role)).collect() } else { Vec::new() };
+    let said = current_agreement(&pieces, &record).and_then(|current| crate::team_words::said(&current, Some(rules)));
     Ok(RulesOut {
+        holds_more: said.is_none(),
+        words: said.as_ref().map(|said| said.words.clone()).unwrap_or_default(),
+        about: crate::team_words::about_of(rules),
         free_roles,
         sentences: crate::team_rules::shown(rules),
         facts: crate::team_rules::facts(rules),
@@ -7937,7 +7990,7 @@ mod tests {
 
         // Another person named to take over: no sentence names them, so it is said beside the sentences.
         let named = changed_agreement(&document, &state, &me, &Setup { successor: Some(erin.clone()), ..stands.setup.clone() }, &all, T0 + 5000).expect("a new version");
-        assert_eq!(shown_change(&document, Some(&state), &named), ChangedOut { now: vec![], before: vec![], takes_over: Some(erin.clone()), settles_ties: None, unreadable: false });
+        assert_eq!(shown_change(&document, Some(&state), &named), ChangedOut { now: vec![], before: vec![], takes_over: Some(erin.clone()), ..Default::default() });
         // Nobody picked: whoever is named now stays, and that is no change.
         assert_eq!(changed_agreement(&document, &state, &me, &Setup { successor: None, ..stands.setup.clone() }, &all, T0 + 5000).unwrap_err(), "Nothing is changed yet.");
         // Only those who run the team change its agreement.

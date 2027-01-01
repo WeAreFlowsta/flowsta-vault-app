@@ -13,6 +13,8 @@ import { DateField } from "~/components/ui/DateField";
 import { utcToday } from "~/lib/calendar";
 import { Field } from "~/components/ui/Field";
 import { Pick } from "~/components/teams/Pick";
+import { TeamWords } from "~/components/teams/TeamWords";
+import type { RoleAbout, TeamWordsPart } from "~/lib/team-words";
 import {
   heldUntilDay,
   holdersOf,
@@ -59,6 +61,11 @@ interface Rules {
   ask_who_takes_over: boolean;
   /** The team's roles, for a step to be of. */
   roles: string[];
+  /** The words its people wrote, and what each role is there for. */
+  words?: TeamWordsPart[];
+  about?: RoleAbout[];
+  /** The agreement holds something that is not shown here. */
+  holds_more?: boolean;
   /** Those of them that can be taken away. */
   free_roles?: string[];
   /** For each count that can become steps: the role its first step would be of. */
@@ -1078,6 +1085,16 @@ export const TeamRules = component$<{
             {shown ? "Show less" : "Show everything"}
           </button>
         </>
+      )}
+      {(all.words?.length ?? 0) + (all.about?.length ?? 0) > 0 && (
+        <div class="mx-3.5 my-2">
+          <TeamWords words={all.words} about={all.about} />
+        </div>
+      )}
+      {all.holds_more && (
+        <span class="mx-3.5 my-2 text-[14.5px] text-fg-2" data-testid="team-rules-holds-more">
+          This agreement holds more than Flowsta Vault can show here.
+        </span>
       )}
       {/* An agreement that holds more than is changed sentence by sentence
           keeps the way to change it that the page gives. */}

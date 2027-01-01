@@ -23,6 +23,7 @@ mod team_keeper;
 mod team_home;
 mod team_rules;
 mod team_secrets;
+mod team_words;
 mod seals;
 mod node_time;
 mod certificate;

@@ -23,6 +23,7 @@ import {
 import { Pick } from "./Pick";
 import { SetupRules } from "./SetupRules";
 import { Steps } from "./Steps";
+import { WordsChanges } from "./TeamWords";
 
 /** The answers as the Vault takes them. */
 function answersOut(setup: Setup): object {
@@ -294,6 +295,7 @@ export const ChangedLines = component$<{
         {tense === "would" ? `${settlesTies} would settle a tie.` : `${settlesTies} settles a tie.`}
       </span>
     )}
+    <WordsChanges changed={changed} tense={tense} />
     {changed.now.length > 0 && (
       <div class="flex flex-col gap-1">
         <span class="text-[13px] font-bold text-fg-2">

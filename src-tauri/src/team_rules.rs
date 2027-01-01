@@ -118,6 +118,10 @@ pub(crate) fn roles_said(document: &Value) -> Option<Value> {
     names.sort_by_key(|name| std::cmp::Reverse(name.len()));
     let mut said = document.clone();
     for block in said["blocks"].as_array_mut()? {
+        // Words people wrote are never touched.
+        if !["roles", "who_may", "keeping"].contains(&block["block"].as_str().unwrap_or_default()) {
+            continue;
+        }
         if let Some(text) = block["text"].as_str() {
             block["text"] = names.iter().fold(text.to_string(), |text, name| text.replace(name.as_str(), &role_says(name))).into();
         }
@@ -530,6 +534,8 @@ fn take_away(rules: &mut Rules, role: &str) -> Result<(), String> {
     rules.terms.retain(|(name, _)| name != role);
     rules.holders.retain(|(name, _)| name != role);
     rules.app_powers.retain(|(name, _)| name != role);
+    rules.about.retain(|(name, _)| name != role);
+    rules.page.retain(|part| part.strip_prefix("role.") != Some(role));
     Ok(())
 }
 
@@ -964,7 +970,8 @@ fn shown_in_full(rules: &Rules) -> bool {
         && rules.all_paths().iter().all(|(_, path)| path.steps.iter().all(|step| match &step.of {
             StepOf::Role(_) => true,
             StepOf::Confirmed(who) => no_people(who),
-        }))
+        } && step.says.as_deref().is_none_or(plain_title)))
+        && rules.about.iter().all(|(_, says)| plain_title(says))
         && rules.roles.iter().all(|(role, _)| plain_name(role))
         && rules.was.iter().all(|(_, before)| plain_name(before))
         && rules.who_can_be.as_ref().is_none_or(|who| plain_title(&who.says))
@@ -981,7 +988,7 @@ fn shown_in_full(rules: &Rules) -> bool {
 
 /// What an agreement may hold beside its blocks, for this Vault to show
 /// it in full.
-const MEMBERS: [&str; 7] = ["format", "title", "made_by", "made_at", "open_until", "replaces", "blocks"];
+const MEMBERS: [&str; 8] = ["format", "title", "made_by", "made_at", "open_until", "replaces", "blocks", "if_words_and_rules_disagree"];
 
 /// Whether an agreement holds nothing beside its name, who made it and
 /// when, what it replaces, and its blocks.
@@ -989,9 +996,10 @@ pub(crate) fn only_known_members(document: &Value) -> bool {
     document.as_object().is_some_and(|map| map.keys().all(|member| MEMBERS.contains(&member.as_str())))
 }
 
-/// The rules of an agreement whose words are exactly what its rules say,
-/// and that holds nothing else: it has the people who started it and the
-/// three rule blocks and no other, every rule in it is one a sentence
+/// The rules of an agreement whose rule blocks are exactly what its rules
+/// say, and that holds nothing else: it has the people who started it, the
+/// three rule blocks, and after them only words its people wrote
+/// ([`crate::team_words::words_of`]); every rule in it is one a sentence
 /// states ([`shown_in_full`]), and each rule block is what this Vault
 /// writes from the rules it reads as. `None` for any other, whose words
 /// cannot be taken to state all it holds.
@@ -1004,11 +1012,12 @@ fn words_are_rules(document: &Value) -> Option<Rules> {
         return None;
     }
     let blocks = document["blocks"].as_array()?;
-    if blocks.iter().map(|block| block["block"].as_str().unwrap_or_default()).collect::<Vec<_>>() != ["parties", "roles", "who_may", "keeping"] {
+    if blocks.iter().take(4).map(|block| block["block"].as_str().unwrap_or_default()).collect::<Vec<_>>() != ["parties", "roles", "who_may", "keeping"] {
         return None;
     }
+    crate::team_words::words_of(document)?;
     let (rules, _) = teams::rules(document).ok()?;
-    if !shown_in_full(&rules) || (rules.blocks(&block_text) != blocks[1..] && rules.blocks(&block_text_before) != blocks[1..]) {
+    if !shown_in_full(&rules) || (rules.blocks(&block_text) != blocks[1..4] && rules.blocks(&block_text_before) != blocks[1..4]) {
         return None;
     }
     Some(rules)
@@ -1020,9 +1029,6 @@ pub(crate) fn could_change(current: &Value) -> bool {
     let Ok((rules, _)) = teams::rules(current) else { return false };
     let mut written = current.clone();
     let Some(blocks) = written["blocks"].as_array_mut() else { return false };
-    if blocks.len() != 4 {
-        return false;
-    }
     for (block, now) in blocks.iter_mut().skip(1).zip(rules.blocks(&block_text)) {
         *block = now;
     }
@@ -1036,9 +1042,10 @@ pub(crate) fn keeps_the_rest(current: &Value, proposed: &Value) -> bool {
 }
 
 /// Whether a team's name, set in quotation marks, can never read as the
-/// end of its sentence and the start of another.
+/// end of its sentence and the start of another, and holds nothing that
+/// cannot be seen.
 pub(crate) fn plain_title(title: &str) -> bool {
-    !title.chars().any(|c| c.is_control() || ['"', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
+    !title.chars().any(|c| c.is_control() || crate::team_words::hides(c) || ['"', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
 }
 
 /// Whether a new version leaves alone the people the team was started

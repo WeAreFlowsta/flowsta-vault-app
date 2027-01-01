@@ -21,6 +21,7 @@
 
 use crate::commands::AppState;
 use crate::team_home::Taken;
+use crate::team_words::{AboutOut, Said, WordsOut};
 use flowsta_teams as teams;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -98,6 +99,19 @@ pub(crate) struct Described {
     /// when theirs is over.
     #[serde(default)]
     pub ask_days: Option<u32>,
+    /// The words the team's people wrote beside its rules.
+    #[serde(default)]
+    pub words: Vec<WordsOut>,
+    /// What each role is there for, in their words.
+    #[serde(default)]
+    pub about: Vec<AboutOut>,
+}
+
+impl Described {
+    /// The hash of everything it says about the team.
+    fn said(&self) -> String {
+        said_hash(&self.title, self.is_a.as_deref(), &self.sentences, &self.words, &self.about)
+    }
 }
 
 /// A link as its maker keeps it.
@@ -148,11 +162,16 @@ struct Asked {
     roles: Vec<String>,
     asked: Vec<String>,
     at: u64,
-    /// "asked", "joining" or "declined".
+    /// "asked", "joining", "declined", "entering", or "differs": they are
+    /// in, and the team's agreement says something else than the link did.
     state: String,
     /// How many days the link said an ask waits for an answer.
     #[serde(default)]
     ask_days: Option<u32>,
+    #[serde(default)]
+    words: Vec<WordsOut>,
+    #[serde(default)]
+    about: Vec<AboutOut>,
 }
 
 /// How long an ask is shown and can be answered under these rules.
@@ -161,6 +180,16 @@ fn ask_open_ms(rules: &teams::Rules) -> u64 {
 }
 
 impl Asked {
+    /// The ask as it starts, from what the link said.
+    fn of(described: &Described, at: u64, state: &str) -> Asked {
+        Asked { team: described.team.clone(), title: described.title.clone(), agreement: described.agreement.clone(), sentences: described.sentences.clone(), roles: described.roles.clone(), asked: described.ask.clone(), at, state: state.into(), ask_days: described.ask_days, words: described.words.clone(), about: described.about.clone() }
+    }
+
+    /// Whether the team's agreement says what the link said, all of it.
+    fn is_said_by(&self, title: &str, said: &Said) -> bool {
+        self.title == title && self.sentences == says_of(said) && self.words == said.words && self.about == said.about
+    }
+
     /// True once the ask has waited as long as the link said one does.
     fn over(&self, now: u64) -> bool {
         let days = self.ask_days.unwrap_or_else(|| teams::Lengths::default().join_ask_days());
@@ -194,9 +223,13 @@ pub(crate) fn no_text(team: &str, asker: &str, asked_at: u64, by: &str, at: u64)
     format!("Flowsta team: not let in\nteam: {team}\nasker: {asker}\nasked: {asked_at}\nby: {by}\nat: {at}")
 }
 
+fn says_of(said: &Said) -> Vec<Says> {
+    said.sentences.iter().map(|sentence| Says { id: sentence.id.clone(), says: sentence.says.clone() }).collect()
+}
+
 /// The hash of what a description says about the team: its name, what it
-/// calls itself, and each sentence, in order.
-pub(crate) fn said_hash(title: &str, is_a: Option<&str>, sentences: &[Says]) -> String {
+/// calls itself, each sentence, and the words beside them, in order.
+pub(crate) fn said_hash(title: &str, is_a: Option<&str>, sentences: &[Says], words: &[WordsOut], about: &[AboutOut]) -> String {
     let mut hasher = Sha256::new();
     for part in [title, is_a.unwrap_or("")] {
         hasher.update((part.len() as u64).to_be_bytes());
@@ -204,6 +237,15 @@ pub(crate) fn said_hash(title: &str, is_a: Option<&str>, sentences: &[Says]) -> 
     }
     for sentence in sentences {
         for part in [&sentence.id, &sentence.says] {
+            hasher.update((part.len() as u64).to_be_bytes());
+            hasher.update(part.as_bytes());
+        }
+    }
+    // Each list with its length, so that one never reads as another.
+    if !words.is_empty() || !about.is_empty() {
+        hasher.update((words.len() as u64).to_be_bytes());
+        let words = words.iter().flat_map(|one| [one.heading.as_deref().map_or("none", |_| "heading"), one.heading.as_deref().unwrap_or(""), &one.text]);
+        for part in words.chain(about.iter().flat_map(|one| [one.role.as_str(), &one.says])) {
             hasher.update((part.len() as u64).to_be_bytes());
             hasher.update(part.as_bytes());
         }
@@ -308,8 +350,14 @@ pub(crate) fn reads(described: &Described, link: &str, now: u64) -> Result<(Stri
         && described.roles.iter().all(|role| (1..=64).contains(&role.len()))
         && described.agreement.len() <= 128
         && (1..=MAX_ASKED).contains(&described.ask.len())
-        && described.ask.iter().all(|did| valid_did(did));
-    if !sized {
+        && described.ask.iter().all(|did| valid_did(did))
+        && described.about.len() <= MAX_SENTENCES
+        && described.about.iter().all(|one| one.role.len() <= 64 && one.says.chars().count() <= 200);
+    // What a link's maker wrote is shown, so nothing in it may hide.
+    let seen = [Some(&described.title), described.is_a.as_ref()].into_iter().flatten().chain(described.sentences.iter().map(|sentence| &sentence.says)).all(|text| !text.chars().any(|c| c.is_control() || crate::team_words::hides(c)))
+        && described.about.iter().all(|one| crate::team_rules::plain_title(&one.says))
+        && crate::team_words::problem(&described.words).is_none();
+    if !sized || !seen {
         return Err("This link does not read.".into());
     }
     let signature = teams::Signature::from_value(&described.signed)?;
@@ -320,7 +368,7 @@ pub(crate) fn reads(described: &Described, link: &str, now: u64) -> Result<(Stri
     if at > now + AHEAD_MS || described.ends > at.saturating_add(LINK_DAYS_MOST * DAY_MS) || now >= described.ends {
         return Err("This link is no longer open.".into());
     }
-    let said = said_hash(&described.title, described.is_a.as_deref(), &described.sentences);
+    let said = described.said();
     signature.holds(&link_text(&described.team, link, &described.agreement, &described.roles, described.ends, &said, &asks_hash(&described.ask), &by, at), &flowsta_certificates::NoRecords)?;
     Ok((by, at))
 }
@@ -435,7 +483,7 @@ pub(crate) async fn end(state: &Arc<AppState>, team: &str) -> Result<(), String>
 
 /// Makes a team's link, in place of any this identity made before.
 pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, String> {
-    let (me, _, _, _, record) = crate::team_home::open_team(state, team).await?;
+    let (me, _, _, pieces, record) = crate::team_home::open_team(state, team).await?;
     let team_state = &record.state;
     if !lets_in(team_state, &me) {
         return Err("Only someone who may add people to this team can make its link.".into());
@@ -452,10 +500,11 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
     // The maker first, then others who may let people in, a few at most.
     let mut ask = vec![me.clone()];
     ask.extend(team_state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != me && lets_in(team_state, &member.did)).map(|member| member.did.clone()).take(MAX_ASKED - 1));
-    let sentences: Vec<Says> = crate::team_rules::shown(rules).into_iter().map(|sentence| Says { id: sentence.id, says: sentence.says }).collect();
+    let everything = crate::team_home::current_agreement(&pieces, &record).and_then(|document| crate::team_words::said(&document, Some(rules))).ok_or("This team's agreement holds something Flowsta Vault cannot show, so there is no link to join it with. Invite people instead.")?;
+    let sentences = says_of(&everything);
     // Whoever opens the link reads all of how the team works, or there is no link.
     if sentences.len() > MAX_SENTENCES {
-        return Err("This team's agreement is too long to describe in a link.".into());
+        return Err("This team's agreement is too long to describe in a link. Invite people instead.".into());
     }
     let code = new_code();
     let (id, key) = id_and_key(&code);
@@ -463,12 +512,12 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
     let days = u64::from(rules.lengths.join_link_days()).min(LINK_DAYS_MOST);
     let ends = at + days * DAY_MS;
     let roles = vec![role];
-    let said = said_hash(&rules.title, rules.is_a.as_deref(), &sentences);
+    let said = said_hash(&rules.title, rules.is_a.as_deref(), &sentences, &everything.words, &everything.about);
     let signed = crate::team_home::sign_as(state, &me, &link_text(team, &id, &rules.hash, &roles, ends, &said, &asks_hash(&ask), &me, at), at)?;
-    let described = Described { team: team.to_string(), title: rules.title.clone(), is_a: rules.is_a.clone(), sentences, roles, agreement: rules.hash.clone(), ask, ends, signed: signed.to_value(), anyone, ask_days: Some(rules.lengths.join_ask_days()) };
+    let described = Described { team: team.to_string(), title: rules.title.clone(), is_a: rules.is_a.clone(), sentences, roles, agreement: rules.hash.clone(), ask, ends, signed: signed.to_value(), anyone, ask_days: Some(rules.lengths.join_ask_days()), words: everything.words, about: everything.about };
     let plain = serde_json::to_vec(&described).map_err(|e| e.to_string())?;
     if plain.len() > MAX_BODY {
-        return Err("This team's agreement is too long to describe in a link.".into());
+        return Err("This team's agreement is too long to describe in a link. Invite people instead.".into());
     }
     let mut token = [0u8; 32];
     {
@@ -508,6 +557,8 @@ pub(crate) struct LookOut {
     pub title: String,
     pub is_a: Option<String>,
     pub sentences: Vec<Says>,
+    pub words: Vec<WordsOut>,
+    pub about: Vec<AboutOut>,
     pub roles: Vec<String>,
     pub by: String,
     pub ends: u64,
@@ -552,7 +603,7 @@ pub(crate) async fn look(state: &Arc<AppState>, code: &str) -> Result<LookOut, S
         (false, Some(asked)) => asked.state,
         (false, None) => "open".to_string(),
     };
-    Ok(LookOut { team: described.team, title: described.title, is_a: described.is_a, sentences: described.sentences, roles: described.roles, by, ends: described.ends, state: state_now, anyone: described.anyone })
+    Ok(LookOut { team: described.team, title: described.title, is_a: described.is_a, sentences: described.sentences, words: described.words, about: described.about, roles: described.roles, by, ends: described.ends, state: state_now, anyone: described.anyone })
 }
 
 /// Asks to join the team a link is for. Gives how many people were asked.
@@ -568,7 +619,7 @@ pub(crate) async fn ask(state: &Arc<AppState>, code: &str) -> Result<usize, Stri
     }
     let at = crate::agreements::now_ms();
     let signed = crate::team_home::sign_as(state, &me, &ask_text(&described.team, &id, &me, at), at)?;
-    let said = said_hash(&described.title, described.is_a.as_deref(), &described.sentences);
+    let said = described.said();
     let mail = json!({
         "mail": crate::delivery::MAIL_FORMAT, "kind": KIND, "team": described.team, "link": id, "roles": described.roles, "agreement": described.agreement,
         "ends": described.ends, "said": said, "asks": asks_hash(&described.ask), "link_signed": described.signed, "signed": signed.to_value(),
@@ -586,7 +637,7 @@ pub(crate) async fn ask(state: &Arc<AppState>, code: &str) -> Result<usize, Stri
         return Err("It could not be sent. Try again in a moment.".into());
     }
     let held = all::<Asked>(state, ASKED_ENTRY).await?;
-    let asked = Asked { team: described.team.clone(), title: described.title.clone(), agreement: described.agreement.clone(), sentences: described.sentences.clone(), roles: described.roles.clone(), asked: described.ask.clone(), at, state: "asked".into(), ask_days: described.ask_days };
+    let asked = Asked::of(&described, at, "asked");
     keep(state, ASKED_ENTRY, &described.team, &asked, held.iter().find(|(have, _)| have.team == described.team).map(|(_, action_hash)| action_hash)).await?;
     Ok(left)
 }
@@ -632,7 +683,7 @@ pub(crate) async fn join_now(state: &Arc<AppState>, code: &str) -> Result<usize,
         return Err("It could not be sent. Try again in a moment.".into());
     }
     let held = all::<Asked>(state, ASKED_ENTRY).await?;
-    let asked = Asked { team: described.team.clone(), title: described.title.clone(), agreement: described.agreement.clone(), sentences: described.sentences.clone(), roles: described.roles.clone(), asked: described.ask.clone(), at, state: "entering".into(), ask_days: described.ask_days };
+    let asked = Asked::of(&described, at, "entering");
     keep(state, ASKED_ENTRY, &described.team, &asked, held.iter().find(|(have, _)| have.team == described.team).map(|(_, action_hash)| action_hash)).await?;
     Ok(left)
 }
@@ -951,7 +1002,9 @@ pub(crate) struct AskedOut {
     pub team: String,
     pub title: String,
     /// "asked", "declined", "entering" (a joining of this identity's own
-    /// on its way) or "lapsed" (one that was not carried in in time).
+    /// on its way), "lapsed" (one that was not carried in in time) or
+    /// "differs" (they are in, and the team's agreement says something
+    /// else than the link they joined with).
     pub state: String,
     pub at: u64,
 }
@@ -977,7 +1030,7 @@ pub(crate) async fn asked_list(state: &Arc<AppState>) -> Result<Vec<AskedOut>, S
     Ok(held
         .into_iter()
         .map(|(asked, _)| asked)
-        .filter(|asked| !in_teams.contains(&asked.team) && asked.state != "joining" && !asked.over(now))
+        .filter(|asked| if asked.state == "differs" { in_teams.contains(&asked.team) } else { !in_teams.contains(&asked.team) && asked.state != "joining" && !asked.over(now) })
         .map(|asked| AskedOut { team: asked.team, title: asked.title, state: if asked.state == "entering" && now.saturating_sub(asked.at) > JOIN_OPEN_MS { "lapsed".into() } else { asked.state }, at: asked.at })
         .collect())
 }
@@ -1009,6 +1062,21 @@ fn follows(asked: &Asked, proposal: &teams::Proposal, me: &str) -> bool {
         && *agreement == asked.agreement
 }
 
+/// Whether the team this identity joined by a link says what the link
+/// said, where its history has arrived. It signed what the link's maker
+/// described, before it could read the agreement itself. `None`: not here yet.
+async fn says_as_the_link(state: &Arc<AppState>, asked: &Asked) -> Option<bool> {
+    let (_, _, _, pieces, record) = crate::team_home::open_team(state, &asked.team).await.ok()?;
+    let (document, rules) = pieces
+        .founding
+        .iter()
+        .chain(record.applied.iter().filter_map(|applied| if let teams::Act::ChangeAgreement { document } = &applied.entry.proposal.act { Some(document) } else { None }))
+        .find_map(|document| teams::rules(document).ok().filter(|(rules, _)| rules.hash == asked.agreement).map(|(rules, _)| (document, rules)))?;
+    // A later step in force may have changed the rules it opens with.
+    let stands = if record.state.rules.hash == rules.hash { &record.state.rules } else { &rules };
+    Some(crate::team_words::said(document, Some(stands)).is_some_and(|said| asked.is_said_by(&rules.title, &said)))
+}
+
 /// The round's part: an invite that arrived for a team this identity
 /// asked to join is signed without asking again, when it comes from one
 /// of the people asked, is for the agreement the link described, and
@@ -1032,6 +1100,21 @@ pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {
     let invites = crate::team_home::invites_all(state).await?;
     let mut changed = false;
     for (asked, action_hash) in &held {
+        if in_teams.contains(&asked.team) && asked.state == "differs" {
+            continue;
+        }
+        if in_teams.contains(&asked.team) && asked.state == "entering" {
+            match says_as_the_link(state, asked).await {
+                Some(false) => {
+                    keep(state, ASKED_ENTRY, &asked.team, &Asked { state: "differs".into(), ..asked.clone() }, Some(action_hash)).await?;
+                    changed = true;
+                    continue;
+                }
+                Some(true) => {}
+                // Its history is still on its way.
+                None => continue,
+            }
+        }
         if in_teams.contains(&asked.team) || asked.over(now) {
             crate::sealed::sealed_delete_inner(state, action_hash).await?;
             changed = true;
@@ -1042,8 +1125,8 @@ pub(crate) async fn round(state: &Arc<AppState>) -> Result<bool, String> {
         }
         for (invite, _) in invites.iter().filter(|(invite, _)| invite.team == asked.team && invite.answer.is_none() && !invite.declined) {
             let Ok((proposal, team)) = invite.reads(&me, &flowsta_certificates::NoRecords) else { continue };
-            let said: Vec<Says> = crate::team_rules::shown(&team.rules).into_iter().map(|sentence| Says { id: sentence.id, says: sentence.says }).collect();
-            if !follows(asked, &proposal, &me) || team.rules.hash != asked.agreement || team.rules.title != asked.title || said != asked.sentences {
+            let Some(said) = invite.says(&team) else { continue };
+            if !follows(asked, &proposal, &me) || team.rules.hash != asked.agreement || !asked.is_said_by(&team.rules.title, &said) {
                 continue;
             }
             match crate::team_home::accept(state, &proposal.hash()).await {
@@ -1152,9 +1235,9 @@ mod tests {
     fn described(state: &teams::State, link: &str, maker: u8, at: u64, ends: u64) -> Described {
         let sentences = vec![Says { id: "a".into(), says: "Owners add members.".into() }];
         let roles = vec![joiners_role(&state.rules).unwrap()];
-        let said = said_hash(&state.rules.title, None, &sentences);
+        let said = said_hash(&state.rules.title, None, &sentences, &[], &[]);
         let text = link_text(&state.team, link, &state.rules.hash, &roles, ends, &said, &asks_hash(&[did(maker)]), &did(maker), at);
-        Described { team: state.team.clone(), title: state.rules.title.clone(), is_a: None, sentences, roles, agreement: state.rules.hash.clone(), ask: vec![did(maker)], ends, signed: signed(maker, &text, at), anyone: false, ask_days: None }
+        Described { team: state.team.clone(), title: state.rules.title.clone(), is_a: None, sentences, roles, agreement: state.rules.hash.clone(), ask: vec![did(maker)], ends, signed: signed(maker, &text, at), anyone: false, ask_days: None, words: Vec::new(), about: Vec::new() }
     }
 
     fn ask_from(described: &Described, link: &str, asker: u8, at: u64) -> Ask {
@@ -1164,7 +1247,7 @@ mod tests {
             roles: described.roles.clone(),
             agreement: described.agreement.clone(),
             ends: described.ends,
-            said: said_hash(&described.title, None, &described.sentences),
+            said: described.said(),
             asks: asks_hash(&described.ask),
             link_signed: described.signed.clone(),
             signed: signed(asker, &ask_text(&described.team, link, &did(asker), at), at),
@@ -1296,7 +1379,7 @@ mod tests {
     #[test]
     fn only_the_invite_an_ask_was_for_is_signed_without_being_read() {
         let (sam, me, other) = (did(1), did(3), did(4));
-        let asked = Asked { team: "t".into(), title: "Acme".into(), agreement: "h".into(), sentences: Vec::new(), roles: vec!["member".into()], asked: vec![sam.clone()], at: T0, state: "asked".into(), ask_days: None };
+        let asked = Asked { team: "t".into(), title: "Acme".into(), agreement: "h".into(), sentences: Vec::new(), roles: vec!["member".into()], asked: vec![sam.clone()], at: T0, state: "asked".into(), ask_days: None, words: Vec::new(), about: Vec::new() };
         let add = |by: &str, roles: &[&str], until: Option<u64>, answers_to: Option<&str>, at: u64| teams::Proposal {
             team: "t".into(),
             act: teams::Act::Add { member: me.clone(), kind: teams::Kind::Person, roles: roles.iter().map(|role| role.to_string()).collect(), answers_to: answers_to.map(str::to_string), answers_to_role: None, until, agreement: "h".into() },
