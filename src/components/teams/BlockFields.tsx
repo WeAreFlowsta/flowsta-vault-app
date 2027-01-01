@@ -108,6 +108,13 @@ const NumberField = component$<{
   );
 });
 
+/**
+ * What is picked, as a list of its own. A list handed over as it stands in
+ * the page is kept as that one list, and the buttons would go on showing it
+ * after another has taken its place.
+ */
+const asPicked = (list: string[]): string[] => [...list];
+
 /** Roles to pick from by name. */
 const RolePills = component$<{ label: string; roles: { key: string; name: string }[]; picked: string[]; testid: string; onPress$: QRL<(key: string) => void> }>(({ label, roles, picked, testid, onPress$ }) => (
   <div class="flex flex-wrap gap-2" role="group" aria-label={label} data-testid={testid}>
@@ -314,7 +321,7 @@ const StepFields = component$<Part>(({ page, block, testid, onInside$ }) => {
           <RolePills
             label="Of whom"
             roles={[...roles.filter((role) => may.includes(role.key) || (!anyone && by.includes(role.key))), ...(may.length < roles.length ? [{ key: ANYONE, name: "Anyone in the team" }] : [])]}
-            picked={anyone ? [ANYONE] : by}
+            picked={asPicked(anyone ? [ANYONE] : by)}
             testid={`${testid}-confirm`}
             onPress$={(key) => {
               const all = rolesOn(page.blocks).map((role) => role.key);
@@ -442,7 +449,7 @@ const DecisionFields = component$<Part>(({ page, block, people, testid, stays })
                   <RolePills
                     label="Of whom"
                     roles={roles}
-                    picked={step.of}
+                    picked={asPicked(step.of)}
                     testid={`${testid}-of`}
                     onPress$={(key) => count(block, [{ ...step, of: step.of.includes(key) ? step.of.filter((one) => one !== key) : [...step.of, key] }])}
                   />
@@ -482,7 +489,7 @@ const AppFields = component$<Part>(({ page, block, testid }) => {
           <RolePills
             label={`Who can: ${one.says}`}
             roles={[...roles, { key: NOBODY, name: "Nobody" }]}
-            picked={one.of.length > 0 ? one.of : block.bad?.[`can:${one.power}`] ? [] : [NOBODY]}
+            picked={asPicked(one.of.length > 0 ? one.of : block.bad?.[`can:${one.power}`] ? [] : [NOBODY])}
             testid={`${testid}-can-${at}`}
             onPress$={(key) => appMay(block, one.power, key === NOBODY ? [] : one.of.includes(key) ? one.of.filter((role) => role !== key) : [...one.of, key])}
           />
@@ -637,7 +644,7 @@ const More = component$<Part>(({ page, block, people, testid }) => {
               <RolePills
                 label="Only these give notice"
                 roles={rolesOn(page.blocks)}
-                picked={notice.roles}
+                picked={asPicked(notice.roles)}
                 testid={`${testid}-notice-of`}
                 onPress$={(key) => answerPart(block, "leave_notice", { roles: notice.roles.includes(key) ? notice.roles.filter((one) => one !== key) : [...notice.roles, key] })}
               />

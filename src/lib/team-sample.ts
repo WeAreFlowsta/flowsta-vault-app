@@ -87,7 +87,10 @@ export const SAMPLE_TEAMS: Team[] = [
       past(4, "change_agreement", SAMPLE_ME, 79, { signed_by: [SAMPLE_ME, NOOR, KIM], changed: { now: ["Until January 31, one person can sign for the team."], before: [], takes_over: null, unreadable: false } }),
       past(1, "create", SAMPLE_ME, 196),
     ],
-    later: [],
+    later: [
+      { id: "step_1", says: "When this has happened: \u201cwe open a second garden\u201d, confirmed by any one person with the role committee, these rules change.", when: "confirmed", from: null, people: null, by: null, needed: 1, share: null, state: "to_come", can_confirm: [], i_can_confirm: true, due: false, waits: [] },
+      { id: "step_2", says: "Once the team has 50 people, these rules change.", when: "people", from: null, people: 50, by: null, needed: null, share: null, state: "to_come", can_confirm: [], i_can_confirm: false, due: false, waits: ["The change before it comes first."] },
+    ],
     pause_asks: [],
     timing: [],
     replacing: [],

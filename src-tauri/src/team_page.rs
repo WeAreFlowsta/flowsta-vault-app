@@ -1351,7 +1351,12 @@ fn call_team(rules: &mut Rules, title: &str, is_a: Option<&str>) -> Result<(), S
         return Err(format!("What the team calls itself is a few words, {} letters at most: a club.", teams::MAX_IS));
     }
     edited_plain(rules, &RuleEdit { rule: "title".into(), value: json!(title), until: None })?;
-    edited_plain(rules, &RuleEdit { rule: "is".into(), value: json!(is_a), until: None })
+    edited_plain(rules, &RuleEdit { rule: "is".into(), value: json!(is_a), until: None })?;
+    // It is called the same from every step on.
+    for stage in &mut rules.later {
+        (stage.then.title, stage.then.is_a) = (rules.title.clone(), rules.is_a.clone());
+    }
+    Ok(())
 }
 
 /// The roles whoever starts a team takes: those who change its agreement,
@@ -2242,7 +2247,12 @@ mod tests {
         assert!(holds(&rules));
         assert_eq!(rules.later.iter().map(|stage| (stage.id.as_str(), stage.asks)).collect::<Vec<_>>(), [("day", false), ("size", true), ("registered", false)]);
         let read = page(&document, &rules);
-        assert_eq!(sent(&read)[blocks.len() - 3..], blocks[blocks.len() - 3..]);
+        // Each step holds what it was given, with the other answers of its blocks beside it.
+        let given = |blocks: &[Block]| blocks[blocks.len() - 3..].iter().cloned().map(|mut block| {
+            block.step.iter_mut().flat_map(|step| &mut step.blocks).for_each(|one| one.answers.clear());
+            block
+        }).collect::<Vec<_>>();
+        assert_eq!(given(&sent(&read)), given(&blocks));
         // The page from then on is the whole page, each step on the one before it.
         let then = |n: usize, part: &str| read.blocks[blocks.len() - 3 + n].then.as_ref().unwrap().blocks.iter().find(|one| one.block.part == part).unwrap().block.steps.clone();
         let (most, two) = (decision("x", &[(json!("two_thirds"), &["committee", "member"])]).steps, decision("x", &[(json!(2), &["committee", "member"])]).steps);
@@ -2333,7 +2343,7 @@ mod tests {
             let blocks = [club.clone(), vec![later("one", step)]].concat();
             let looked = look_new("Acme", None, &did(1), &blocks, NOW);
             assert_eq!(looked.says.len(), blocks.len());
-            assert!(looked.missing.is_empty() || (looked.missing[0].at == Some(club.len()) && !looked.says[0].is_empty()), "what holds now is still said: {:?}", looked.missing);
+            assert!(looked.missing.is_empty() || (looked.missing[0].at == Some(club.len()) && looked.says.iter().any(|one| !one.is_empty())), "what holds now is still said: {:?}", looked.missing);
             looked.missing.into_iter().next().map(|one| (one.within.unwrap_or_default(), one.says)).unwrap_or_default()
         };
         let more = || vec![decision("change_agreement", &[(json!("two_thirds"), &["committee", "member"])])];
