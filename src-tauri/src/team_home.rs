@@ -303,9 +303,23 @@ impl Invite {
 /// Whether the signature of whoever proposes a change is with it, and holds.
 /// Asked by whoever gets an invite, and before one is sent: a change and the
 /// signature on it are two writes, and an invite sent between them is refused
-/// where it arrives and never sent again.
+/// where it arrives and never sent again. Any of theirs that holds will do:
+/// anyone in the team can write one in their name that does not.
 fn signed_by_its_maker(proposal: &teams::Proposal, signatures: &[teams::Signature], records: &impl flowsta_certificates::Records) -> Result<(), String> {
-    signatures.iter().find(|signature| signature.signer == proposal.by).ok_or("Whoever invites has not signed the invite.")?.holds_on(proposal, records)
+    let mut why = "Whoever invites has not signed the invite.".to_string();
+    for signature in signatures.iter().filter(|signature| signature.signer == proposal.by) {
+        match signature.holds_on(proposal, records) {
+            Ok(()) => return Ok(()),
+            Err(not) => why = not,
+        }
+    }
+    Err(why)
+}
+
+/// Whether a signature by `who` that holds is among those written for a
+/// change. One in their name that does not hold counts for nothing.
+pub(crate) fn has_signed(team: &str, hash: &str, who: &str, signatures: &[(String, teams::Signature)]) -> bool {
+    signatures.iter().any(|(of, signature)| of == hash && signature.signer == who && signature.holds(&teams::sign_text(team, hash, who, signature.at), &flowsta_certificates::NoRecords).is_ok())
 }
 
 /// The secrets a piece of mail hands over and who signed for them, if it
@@ -1641,13 +1655,16 @@ fn sign_hand_over(state: &AppState, me: &str, secrets: &Secrets, at: u64) -> Res
     sign_as(state, me, &hand_over_text(secrets, me, at), at)
 }
 
+const LOCKED: &str = "Unlock your Vault first.";
+const NOT_REGISTERED: &str = "This device has not finished registering with your identity yet.";
+
 /// This device's signature over `text`, as the identity, dated `at`.
 pub(crate) fn sign_as(state: &AppState, me: &str, text: &str, at: u64) -> Result<teams::Signature, String> {
-    let (device_key, signature) = crate::device_registry::sign_as_device(text.as_bytes()).ok_or("Unlock your Vault first.")?;
+    let (device_key, signature) = crate::device_registry::sign_as_device(text.as_bytes()).ok_or(LOCKED)?;
     let mut signed = teams::Signature { signer: me.to_string(), at, device_key: None, certificate: None, signature };
     if flowsta_agreements::did_key(me) != Some(device_key) {
         signed.device_key = Some(device_key);
-        signed.certificate = Some(crate::certificate::held(state).ok_or("This device has not finished registering with your identity yet.")?);
+        signed.certificate = Some(crate::certificate::held(state).ok_or(NOT_REGISTERED)?);
     }
     Ok(signed)
 }
@@ -1917,7 +1934,7 @@ async fn take_accept(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Ta
     if !matches!(&proposal.act, teams::Act::Add { member, kind: teams::Kind::Person, .. } if *member == signature.signer) {
         return Ok(Taken::No);
     }
-    if pieces.signatures.iter().any(|(of, have)| of == hash && have.signer == signature.signer) {
+    if has_signed(team, hash, &signature.signer, &pieces.signatures) {
         return Ok(Taken::No);
     }
     write(state, &current, &Piece::Signature { proposal: hash.to_string(), signature }).await?;
@@ -2544,7 +2561,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             continue;
         }
         let Some(history) = History::of(&pieces, &record) else { continue };
-        let mail = json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": INVITE_KIND, "team": held.team, "proposal": proposal.to_value(), "signatures": signatures.iter().map(teams::Signature::to_value).collect::<Vec<_>>(), "history": history });
+        let mail = json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": INVITE_KIND, "team": held.team, "proposal": proposal.to_value(), "signatures": signatures.iter().filter(|signature| signature.holds_on(&proposal, &records).is_ok()).map(teams::Signature::to_value).collect::<Vec<_>>(), "history": history });
         match crate::delivery::leave(member, mail.to_string().as_bytes()).await {
             Ok(_) => {
                 held.invited.push(hash);
@@ -3127,15 +3144,25 @@ pub(crate) async fn title_for(state: &Arc<AppState>, team: &str) -> Result<(Stri
 /// The team as held here, for a change this identity is about to make.
 pub(crate) async fn open_team(state: &Arc<AppState>, team: &str) -> Result<(String, Held, Secrets, Pieces, teams::Record), String> {
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
-    let held = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team).ok_or("This Vault holds no team by that id.")?;
+    let held = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team).ok_or(NOT_HELD)?;
     let pieces = read(state, &held).await?;
     let record = pieces.read(team, &flowsta_certificates::NoRecords)?;
     // Someone who came in through the team's link is in it too: they read it, and may leave.
     if !record.state.member(&me).is_some_and(|mine| matches!(mine.kind, teams::Kind::Person | teams::Kind::ByLink)) {
-        return Err("You are not in this team.".into());
+        return Err(NOT_IN_IT.into());
     }
-    let current = held.current_by(&pieces, &record).ok_or(if record.state.ended { "This team has ended." } else { "This team has no home here yet." })?;
+    let current = held.current_by(&pieces, &record).ok_or(if record.state.ended { HAS_ENDED } else { "This team has no home here yet." })?;
     Ok((me, held, current, pieces, record))
+}
+
+const NOT_HELD: &str = "This Vault holds no team by that id.";
+const NOT_IN_IT: &str = "You are not in this team.";
+const HAS_ENDED: &str = "This team has ended.";
+
+/// True where [`open_team`] says that this person takes no part in the team,
+/// and not that it can't be read just now.
+pub(crate) fn not_in_it(why: &str) -> bool {
+    [NOT_HELD, NOT_IN_IT, HAS_ENDED].contains(&why)
 }
 
 const BY_LINK_WAITS: &str = "You joined with the team's link, so you take no part in its changes until the team gives you a role.";
@@ -3235,7 +3262,7 @@ pub(crate) async fn agreement_of(state: &Arc<AppState>, team: &str) -> Result<St
 /// Proposes a change written earlier, word for word, so it has the hash
 /// it had then: an invite by email fixes its change when it is sent.
 pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value: &Value) -> Result<(String, bool), String> {
-    let (me, _, current, pieces, record) = open_team(state, team).await?;
+    let (me, held, current, pieces, record) = open_team(state, team).await?;
     let proposal = teams::Proposal::from_value(value)?;
     if proposal.by != me || proposal.team != team {
         return Err("That change was written by someone else, or for another team.".into());
@@ -3299,11 +3326,61 @@ pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value:
             return Err(why);
         }
     }
-    if !pieces.proposals.iter().any(|have| have.hash() == hash) {
-        write(state, &current, &Piece::Proposal(proposal)).await?;
+    if pieces.proposals.iter().any(|have| have.hash() == hash) {
+        let placed = sign_change(state, team, &hash).await?;
+        return Ok((hash, placed));
     }
-    let placed = sign_change(state, team, &hash).await?;
+    // Signed before either is written, and both written one after the other:
+    // where this device can't sign, no change is left without its signature.
+    let signature = signed_now(state, &me, &pieces, &record, &proposal)?;
+    write(state, &current, &Piece::Proposal(proposal)).await.map_err(not_written)?;
+    let placed = write_and_place(state, &me, &held, &current, &hash, signature).await?;
     Ok((hash, placed))
+}
+
+/// What an error begins with when a change or its signature could not be
+/// written just now. Nothing about the change is wrong.
+const NOT_WRITTEN: &str = "That could not be written just now. Try again in a moment.";
+
+fn not_written(why: String) -> String {
+    log::warn!("[team home] a change was not written: {}", why);
+    NOT_WRITTEN.to_string()
+}
+
+/// True for a reason a change was not made that passes by itself: the same
+/// change can be made a little later.
+pub(crate) fn passes(why: &str) -> bool {
+    [NOT_WRITTEN, LOCKED, NOT_REGISTERED].contains(&why)
+}
+
+/// This identity's signature on a change that waits, where it may sign it.
+fn signed_now(state: &Arc<AppState>, me: &str, pieces: &Pieces, record: &teams::Record, found: &teams::Proposal) -> Result<teams::Signature, String> {
+    if sits_out(&record.state, me) && !(found.by == me && matches!(found.act, teams::Act::Leave)) {
+        return Err(sits_out_why(&record.state, me).into());
+    }
+    if made_under_another(&found.act, &record.state) {
+        return Err("The team's agreement changed since this was proposed. It has to be proposed again.".into());
+    }
+    // A new version of the agreement is signed only when what it changes can be shown.
+    if let teams::Act::ChangeAgreement { document, .. } = &found.act {
+        if current_agreement(pieces, record).is_none_or(|stands| shown_change(&stands, Some(&record.state), document).unreadable) {
+            return Err("This new version of the team's agreement was written another way, so Flowsta Vault cannot show what it changes and does not sign it.".into());
+        }
+    }
+    let now = crate::agreements::now_ms().max(found.at);
+    if found.open_until.is_some_and(|until| now > until) {
+        return Err("This change is no longer open.".into());
+    }
+    sign_as(state, me, &teams::sign_text(&found.team, &found.hash(), me, now), now)
+}
+
+/// Writes this identity's signature beside a change, and places the change
+/// when that completed it.
+async fn write_and_place(state: &Arc<AppState>, me: &str, held: &Held, current: &Secrets, proposal: &str, signature: teams::Signature) -> Result<bool, String> {
+    write(state, current, &Piece::Signature { proposal: proposal.to_string(), signature }).await.map_err(not_written)?;
+    let pieces = read(state, held).await?;
+    let (record, known) = pieces.read_timed(&held.team, &flowsta_certificates::NoRecords)?;
+    place_ready(state, me, current, &pieces, &record, &known).await
 }
 
 /// Takes a change of this identity's own off its list, once the team's
@@ -3367,32 +3444,15 @@ pub(crate) async fn history_for(state: &Arc<AppState>, team: &str) -> Option<His
 /// and it went into the history.
 pub(crate) async fn sign_change(state: &Arc<AppState>, team: &str, proposal: &str) -> Result<bool, String> {
     let (me, held, current, pieces, record) = open_team(state, team).await?;
-    let (found, signatures) = pieces.waiting(&record).into_iter().find(|(waiting, _)| waiting.hash() == proposal).ok_or("That change is not waiting in this team: it was made already, or has not arrived here yet.")?;
-    if signatures.iter().any(|signature| signature.signer == me) {
-        return Err("You signed this change already.".into());
+    let (found, _) = pieces.waiting(&record).into_iter().find(|(waiting, _)| waiting.hash() == proposal).ok_or("That change is not waiting in this team: it was made already, or has not arrived here yet.")?;
+    if has_signed(team, proposal, &me, &pieces.signatures) {
+        return Err(SIGNED_ALREADY.into());
     }
-    if sits_out(&record.state, &me) && !(found.by == me && matches!(found.act, teams::Act::Leave)) {
-        return Err(sits_out_why(&record.state, &me).into());
-    }
-    if made_under_another(&found.act, &record.state) {
-        return Err("The team's agreement changed since this was proposed. It has to be proposed again.".into());
-    }
-    // A new version of the agreement is signed only when what it changes can be shown.
-    if let teams::Act::ChangeAgreement { document, .. } = &found.act {
-        if current_agreement(&pieces, &record).is_none_or(|stands| shown_change(&stands, Some(&record.state), document).unreadable) {
-            return Err("This new version of the team's agreement was written another way, so Flowsta Vault cannot show what it changes and does not sign it.".into());
-        }
-    }
-    let now = crate::agreements::now_ms().max(found.at);
-    if found.open_until.is_some_and(|until| now > until) {
-        return Err("This change is no longer open.".into());
-    }
-    let signature = sign_as(state, &me, &teams::sign_text(team, proposal, &me, now), now)?;
-    write(state, &current, &Piece::Signature { proposal: proposal.to_string(), signature }).await?;
-    let pieces = read(state, &held).await?;
-    let (record, known) = pieces.read_timed(team, &flowsta_certificates::NoRecords)?;
-    place_ready(state, &me, &current, &pieces, &record, &known).await
+    let signature = signed_now(state, &me, &pieces, &record, &found)?;
+    write_and_place(state, &me, &held, &current, proposal, signature).await
 }
+
+pub(crate) const SIGNED_ALREADY: &str = "You signed this change already.";
 
 /// One team as this Vault holds it, for a page or a test: read from the
 /// home, with the founding agreement this identity holds as a fallback
@@ -10509,8 +10569,16 @@ pub(crate) mod tests {
         assert!(!goes_out(&waits));
         waits.signatures.push((proposal.hash(), sign(2, &teams::sign_text(&team, &proposal.hash(), &did(2), T0 + 5001), T0 + 5001)));
         assert!(!goes_out(&waits), "somebody else's is not theirs");
+        assert!(!has_signed(&team, &proposal.hash(), &did(1), &waits.signatures));
+        // One in their name that does not hold neither counts nor is in the way.
+        let bad = teams::Signature { signer: did(1), ..sign(2, &teams::sign_text(&team, &proposal.hash(), &did(1), T0 + 5001), T0 + 5001) };
+        waits.signatures.push((proposal.hash(), bad.clone()));
+        assert!(!goes_out(&waits) && !has_signed(&team, &proposal.hash(), &did(1), &waits.signatures));
         waits.signatures.push((proposal.hash(), teams::Signature::from_value(&invite.signatures[0]).unwrap()));
-        assert!(goes_out(&waits));
+        assert!(goes_out(&waits) && has_signed(&team, &proposal.hash(), &did(1), &waits.signatures));
+        let mut both = invite.clone();
+        both.signatures.insert(0, bad.to_value());
+        assert!(both.reads(&did(3), &none).is_ok());
         // An invite made under another version of the agreement than the one it shows is not answered.
         let mut stale = invite.clone();
         let mut other = teams::Proposal::from_value(&stale.proposal).unwrap();

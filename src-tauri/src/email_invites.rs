@@ -971,14 +971,26 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
         // The change fixed when the invite was sent, so it is the one a
         // locked Vault may already have sent them.
         // One fixed under an earlier version of the agreement is made again under this one.
-        let under = crate::team_home::agreement_of(state, &team).await.ok();
+        let under = match crate::team_home::agreement_of(state, &team).await {
+            Ok(agreement) => Some(agreement),
+            // Said to the person below.
+            Err(why) if crate::team_home::not_in_it(&why) => None,
+            // The team does not read here just now.
+            Err(_) => return Ok(Taken::NotYet),
+        };
         let fixed = sent.prepared.as_ref().and_then(|prepared| team_change(prepared, &who)).filter(|fixed| matches!(&fixed.act, teams::Act::Add { agreement, .. } if Some(agreement) == under.as_ref()));
+        let as_sent = fixed.as_ref().map(|fixed| fixed.hash());
         let proposed = match fixed {
             Some(fixed) => crate::team_home::propose_as_written(state, &team, &fixed.to_value()).await,
             None => crate::team_home::propose(state, &team, crate::team_home::invite_change(&who, &sent.roles, sent.until), None).await,
         };
         match proposed {
             Ok((proposal, _)) => sent.proposal = Some(proposal),
+            // Nothing is wrong with it: the answer stays in the mailbox, and
+            // the next round makes the change.
+            Err(why) if crate::team_home::passes(&why) => return Ok(Taken::NotYet),
+            // Made and signed before, and this was not noted here in time.
+            Err(why) if why == crate::team_home::SIGNED_ALREADY && as_sent.is_some() => sent.proposal = as_sent,
             Err(why) => {
                 sent.state = if why.contains("already in the team") { "already_in".into() } else { sent.state };
                 sent.problem = Some(why);
