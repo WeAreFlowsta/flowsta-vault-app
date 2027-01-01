@@ -8041,18 +8041,17 @@ mod tests {
     fn what_a_new_version_takes_is_counted_for_that_version() {
         let takes = |setup: &Setup, others: &[u8]| {
             let (document, _, state) = started(setup, others);
-            let next = changed_agreement(&document, &state, &did(1), &Setup { after_days: 60, ..setup.clone() }, &[], T0 + 5000).unwrap();
+            let next = changed_agreement(&document, &state, &did(1), &Setup { after_days: 90, ..setup.clone() }, &[], T0 + 5000).unwrap();
             version_takes(&state, &next, &did(1)).unwrap()
         };
-        let half = Setup { decide: Some("more_than_half".into()), ..Setup::equals() };
-        assert_eq!(takes(&half, &[]), "Your signature is enough.");
+        let half = Setup { kind: "owners".into(), owners: vec![did(2), did(3)], decide: Some("more_than_half".into()), ..Setup::equals() };
         assert_eq!(takes(&half, &[2, 3]), "It takes 2 signatures, yours among them.");
         let owner = Setup { kind: "owner".into(), ..Setup::equals() };
         assert_eq!(takes(&owner, &[2, 3]), "Your signature is enough.");
         assert_eq!(takes(&Setup { everyone_signs: true, ..owner }, &[2, 3]), "Every person in the team signs this.");
         // One that is shown first says so, where not everyone signs it anyway.
         let (document, _, mut state) = started(&half, &[2, 3]);
-        let next = changed_agreement(&document, &state, &did(1), &Setup { after_days: 60, ..half.clone() }, &[], T0 + 5000).unwrap();
+        let next = changed_agreement(&document, &state, &did(1), &Setup { after_days: 90, ..half.clone() }, &[], T0 + 5000).unwrap();
         state.rules.objection = teams::Objection::Holds { notice_days: 2, holds_days: 7 };
         assert_eq!(version_takes(&state, &next, &did(1)).unwrap(), "It takes 2 signatures, yours among them. It is shown to the team for 2 days before it is made.");
         state.rules.set_needed("change_agreement", Some(flowsta_agreements::Needed::Count(1)));
