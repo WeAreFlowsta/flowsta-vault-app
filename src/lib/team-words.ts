@@ -1,5 +1,5 @@
 /** The words in a team's agreement, and the names of the parts of its page. */
-import { roleSays, ruleLabel } from "./teams";
+import { roleSays } from "./teams";
 
 /** One written part, as typed. */
 export interface TeamWordsPart {
@@ -63,12 +63,37 @@ export function roleTitle(role: string): string {
   return says ? says[0].toUpperCase() + says.slice(1) : "A role";
 }
 
+/** The name of each part of a team's page, as its heading says it. */
+export const PART_NAMES: Record<string, string> = {
+  add_member: "Letting someone in",
+  remove_member: "Removing someone",
+  give_role: "Choosing who holds a role",
+  change_agreement: "Changing these rules",
+  sign: "Signing for the team",
+  end_team: "Ending the team",
+  join: "Joining",
+  who_can_be: "Who can be a member",
+  objection: "Time to object",
+  another_look: "Another look",
+  cannot_act: "Someone who goes quiet",
+  tie_breaker: "A tie",
+  pause_ais: "Pausing an AI",
+  remind_days: "Reminders",
+  keeping: "When someone leaves",
+};
+
+/** A heading people wrote, to stand in quote marks: it ends none of them, and is no longer than a line. */
+function quoted(heading: string): string {
+  // The same marks a team's name can't have (`plain_title` in `team_rules.rs`), and two small ones side by side.
+  const plain = heading
+    .replace(/["\u02ba\u02ee\u3003\u201c-\u201f\u00ab\u00bb\uff02\u275d\u275e\u300c-\u300f\u301d-\u301f\u2033\u2036\u2039\u203a\u{1f676}-\u{1f678}]/gu, "'")
+    .replace(/['`\u00b4\u02b9\u02bb-\u02bd\u2018-\u201b\u2032\u2035\uff07]{2,}/g, "'");
+  return `\u201c${plain.length > 60 ? `${plain.slice(0, 60).trimEnd()} \u2026` : plain}\u201d`;
+}
+
 /** A part of the page by the name a person sees on it. Words are always in quote marks, so they never pass for a rule. */
 export function partLabel(part: PagePart): string {
-  if (part.part === "words") return part.heading ? `the words \u201c${part.heading}\u201d` : "words with no heading";
+  if (part.part === "words") return part.heading ? `the words ${quoted(part.heading)}` : "words with no heading";
   if (part.part.startsWith("role.")) return `the role ${roleTitle(part.part.slice(5))}`;
-  if (part.part === "pause_ais") return ruleLabel("pause.ais");
-  if (part.part === "keeping") return "What people keep";
-  if (part.part === "remind_days") return ruleLabel("lengths.remind_days");
-  return ruleLabel(part.part) || ruleLabel(`needed.${part.part}`) || "another part";
+  return PART_NAMES[part.part] ?? "another part";
 }

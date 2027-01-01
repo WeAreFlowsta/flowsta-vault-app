@@ -91,7 +91,7 @@ pub(crate) fn facts(rules: &Rules) -> Vec<Fact> {
     all
 }
 
-fn list(words: &[String]) -> String {
+pub(crate) fn list(words: &[String]) -> String {
     match words {
         [] => String::new(),
         [one] => role_says(one),
@@ -144,7 +144,7 @@ fn among(rules: &Rules, may: May) -> String {
     }
 }
 
-fn share_words(share: Share) -> &'static str {
+pub(crate) fn share_words(share: Share) -> &'static str {
     match share.as_str() {
         "more_than_half" => "more than half",
         "two_thirds" => "two thirds",
@@ -182,7 +182,7 @@ fn step_words(step: &teams::Step, short: bool) -> String {
 }
 
 /// "a", "a and b", "a, b and c".
-fn join_steps(parts: &[String]) -> String {
+pub(crate) fn join_steps(parts: &[String]) -> String {
     match parts {
         [] => String::new(),
         [one] => one.clone(),
@@ -555,6 +555,23 @@ pub(crate) fn role_name(typed: &Value) -> Result<String, String> {
     let name = typed.as_str().ok_or(ROLE_NAME)?.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join("_");
     let plain = name.len() <= 40 && name.bytes().next().is_some_and(|first| first.is_ascii_lowercase()) && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') && name != "every_person";
     if plain { Ok(name) } else { Err(ROLE_NAME.into()) }
+}
+
+pub(crate) const IS_A_RULE: &str = "That is what a rule on the team's page is called. Pick another name for the role.";
+
+/// Whether a role would be called what a part of a team's page is: its
+/// heading and the rule's would read the same. The names are those of
+/// `PART_NAMES` in `src/lib/team-words.ts`; "Ending the club" is one too.
+pub(crate) fn is_a_rule(name: &str) -> bool {
+    const NAMES: [&str; 17] = ["letting someone in", "removing someone", "choosing who holds a role", "changing these rules", "joining", "who can be a member", "time to object", "another look", "someone who goes quiet", "a tie", "pausing an ai", "reminders", "when someone leaves", "the team as a whole", "the name", "the order", "words"];
+    // However the words are set apart.
+    let name = name.split(['_', '-', ' ']).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    NAMES.contains(&name.as_str()) || name.starts_with("ending the ") || name.starts_with("signing for the ")
+}
+
+/// The name of a role that is new, or is called something new.
+fn new_role_name(typed: &Value) -> Result<String, String> {
+    role_name(typed).and_then(|name| if is_a_rule(&name) { Err(IS_A_RULE.into()) } else { Ok(name) })
 }
 
 fn months_words(months: u32) -> String {
@@ -1060,7 +1077,7 @@ pub(crate) fn plain_title(title: &str) -> bool {
     let small = |c: &char| ['\'', '`', '\u{b4}', '\u{2b9}', '\u{2bb}', '\u{2bc}', '\u{2bd}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}', '\u{2032}', '\u{2035}', '\u{ff07}'].contains(c);
     let seen: Vec<char> = title.chars().filter(|c| !crate::team_words::joins(*c)).collect();
     let two = seen.windows(2).any(|two| small(&two[0]) && small(&two[1]));
-    !two && !crate::team_words::hidden(title) && !title.chars().any(|c| c.is_control() || ['"', '\u{2ba}', '\u{2ee}', '\u{3003}', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
+    !two && !crate::team_words::hidden(title) && !crate::team_words::piled(title) && !title.chars().any(|c| c.is_control() || ['"', '\u{2ba}', '\u{2ee}', '\u{3003}', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
 }
 
 /// Whether a new version leaves alone the people the team was started
@@ -1374,7 +1391,7 @@ pub(crate) fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), Str
         }
         // A role of the team's own.
         "roles.add" => {
-            let name = role_name(value.get("name").unwrap_or(&Value::Null))?;
+            let name = new_role_name(value.get("name").unwrap_or(&Value::Null))?;
             if rules.roles.iter().any(|(have, _)| *have == name) {
                 return Err("The team has a role by that name already.".into());
             }
@@ -1465,6 +1482,9 @@ pub(crate) fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), Str
                     // What it is called, last: every rule that names it follows.
                     if let Some(typed) = choice.get("name") {
                         let name = role_name(typed)?;
+                        if name != role && is_a_rule(&name) {
+                            return Err(IS_A_RULE.into());
+                        }
                         if name != role && !rules.rename_role(&role, &name) {
                             return Err("The team has a role by that name already.".into());
                         }
@@ -1727,6 +1747,23 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
 pub(crate) const FOUNDERS_ROLE: &str = "The agreement names the people who started the team by this role, so it stays. It can be called something else.";
 const STAGED: &str = "A later step of this agreement is in force, and changing a rule from here does not cover that yet.";
 
+/// What the team library says of rules it does not take, for a person: it
+/// names places in the agreement's text, which nobody here sees.
+pub(crate) fn in_plain_words(why: String) -> String {
+    const PLACES: [&str; 3] = ["blocks[", "who_may", "custom."];
+    if why.contains("nobody could remove a holder of the role") {
+        OUT_OF_REACH.into()
+    } else if why.contains("while some role could be held by a person nobody may remove") {
+        let rule = if why.contains("asks every person to sign") { "Everyone signs a new version" } else { "An objection stops a change" };
+        format!("{rule}, so there has to be someone who can remove anyone: otherwise one person could hold everything up for good. Let those who remove people do everything the other roles do.")
+    } else if PLACES.iter().any(|place| why.contains(place)) {
+        log::debug!("[team rules] the agreement does not take these rules: {why}");
+        "These rules do not fit together, so they cannot be signed. Go back on what you changed last.".into()
+    } else {
+        why
+    }
+}
+
 fn reads(document: &Value) -> Result<Rules, String> {
     teams::rules(document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "))
 }
@@ -1804,21 +1841,19 @@ pub(crate) fn written_next(current: &Value, hash: &str, me: &str, before: &Rules
         return Err("This team's agreement holds more than can be changed from here yet.".into());
     }
     let mut changed = changes(before, &now);
-    if changed.is_empty() {
-        // Only who is named to take over, or to settle a tie, differs: the sentence reads the same.
-        let (old, new) = (crate::team_words::named_in(before), crate::team_words::named_in(&now));
-        let says = sentences(&now);
-        for (what, id) in [("takes_over", "cannot_act"), ("settles_ties", "tie_breaker")] {
-            let who = |list: &[crate::team_words::NamedOut]| list.iter().find(|one| one.what == what).map(|one| one.who.clone());
-            if who(&old) != who(&new) {
-                let says = says.iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says.clone());
-                changed.push(RuleChange { id: id.into(), before: says.clone(), now: says });
-            }
+    // Where only who is named to take over, or to settle a tie, differs, the sentence reads the same.
+    let (old, new) = (crate::team_words::named_in(before), crate::team_words::named_in(&now));
+    let says = sentences(&now);
+    for (what, id) in [("takes_over", "cannot_act"), ("settles_ties", "tie_breaker")] {
+        let who = |list: &[crate::team_words::NamedOut]| list.iter().find(|one| one.what == what).map(|one| one.who.clone());
+        if who(&old) != who(&new) && !changed.iter().any(|change| change.id == id) {
+            let says = says.iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says.clone());
+            changed.push(RuleChange { id: id.into(), before: says.clone(), now: says });
         }
-        if changed.is_empty() && !worded() {
-            // A page whose order was never stated, stated as it is laid out anyway.
-            return Err(if words.is_some() { "Nothing is changed yet.".into() } else { "That rule cannot be changed from here yet.".into() });
-        }
+    }
+    if changed.is_empty() && !worded() {
+        // A page whose order was never stated, stated as it is laid out anyway.
+        return Err(if words.is_some() { "Nothing is changed yet.".into() } else { "That rule cannot be changed from here yet.".into() });
     }
     Ok((document, changed))
 }

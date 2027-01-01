@@ -2,6 +2,7 @@ import {
   $,
   component$,
   useSignal,
+  useStore,
   useTask$,
   useVisibleTask$,
   type QRL,
@@ -30,6 +31,7 @@ import { AddApp } from "~/components/teams/AddApp";
 import { Pick } from "~/components/teams/Pick";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { TeamLife } from "~/components/teams/Life";
+import { TeamPage, type Writing } from "~/components/teams/TeamPage";
 import { TeamRules } from "~/components/teams/TeamRules";
 import { Signals } from "~/components/teams/Signals";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
@@ -137,6 +139,8 @@ export default component$(() => {
   const open = useSignal<string | null>(null);
   const busy = useSignal<string | null>(null);
   const changing = useSignal(false);
+  /** The changes being written to a team's page of blocks, by team: kept while anything else is looked at. */
+  const writing = useStore<Record<string, Writing>>({});
   // Which part of a team's page is open: team, agreement, apps or history.
   const tab = useSignal("team");
   const adding = useSignal(false);
@@ -212,7 +216,8 @@ export default component$(() => {
       changing.value ||
       adding.value ||
       inviting.value ||
-      confirming.value
+      confirming.value ||
+      (open.value && tab.value === "agreement" && writing[open.value])
     )
       return;
     said.value = null;
@@ -671,7 +676,8 @@ export default component$(() => {
     const saidIsOver =
       (said.value?.until_gone !== undefined && !team.people.some((p) => p.did === said.value?.until_gone)) ||
       (said.value?.until_people !== undefined && team.people.length >= said.value.until_people);
-    const side = mine.length + others.length + emailed.length > 0 && (at === "team" || at === "agreement");
+    // A page being written has a card of its own there.
+    const side = mine.length + others.length + emailed.length > 0 && (at === "team" || (at === "agreement" && !writing[teamId]));
     const headLine = [
       team.is_a ? team.is_a[0].toUpperCase() + team.is_a.slice(1) : "",
       persons === 1 ? "1 person" : `${persons} people`,
@@ -1398,42 +1404,35 @@ export default component$(() => {
           />
         )}
         {at === "agreement" && team.in_team && !team.ended && (
-          <Card class={changing.value ? "" : "!gap-2 !px-3.5 !pb-3 !pt-[22px]"} data-testid="team-works">
-            {changing.value ? (
-              <ChangeTeam
-                team={teamId}
-                me={me}
-                known={known.value}
-                onDone$={async (signed, inForce) => {
-                  changing.value = false;
-                  if (!signed) return;
-                  said.value = {
-                    tone: "ok",
-                    title: inForce
-                      ? "The team's agreement changed"
-                      : "You signed the change",
-                    line: inForce
-                      ? "The new version holds from now. It is in the team's history."
-                      : WAITS_LINE,
-                  };
-                  await load();
-                }}
-              />
-            ) : (
-              <>
-                <SectionLabel class="mx-3.5">How this team works</SectionLabel>
-                <TeamRules
-                  key={teamId}
+          <TeamPage
+            key={teamId}
+            team={teamId}
+            number={team.number}
+            me={me}
+            people={team.people.filter((p) => !p.ai && !p.keeper && !p.by_link).map((p) => ({ did: p.did, name: nameOf(p.did, me, known.value), me: p.did === me, roles: p.roles }))}
+            known={known.value}
+            can={mayChange}
+            writing={writing}
+            onDone$={async (inForce) => {
+              // Another team can be open by now: this is said on the page of the one it is about.
+              if (open.value === teamId) said.value = {
+                tone: "ok",
+                title: inForce ? "The team's agreement changed" : "You signed the change",
+                line: inForce ? "The new version holds from now. It is in the team's history." : WAITS_LINE,
+              };
+              await load();
+            }}
+          >
+            {/* An agreement with later steps, apps or tools in it: more than a page of blocks holds yet. */}
+            <Card class={changing.value ? "" : "!gap-2 !px-3.5 !pb-3 !pt-[22px]"} data-testid="team-works">
+              {changing.value ? (
+                <ChangeTeam
                   team={teamId}
-                  number={team.number}
-                  people={team.people
-                    .filter((p) => !p.ai && !p.keeper && !p.by_link && p.did !== me)
-                    .map((p) => ({
-                      did: p.did,
-                      name: nameOf(p.did, me, known.value),
-                    }))}
-                  me={{ did: me, name: nameOf(me, me, known.value) }}
-                  onDone$={async (inForce) => {
+                  me={me}
+                  known={known.value}
+                  onDone$={async (signed, inForce) => {
+                    changing.value = false;
+                    if (!signed) return;
                     said.value = {
                       tone: "ok",
                       title: inForce
@@ -1445,23 +1444,51 @@ export default component$(() => {
                     };
                     await load();
                   }}
-                >
-                  {mayChange && (
-                    <div class="flex justify-end px-3.5 pb-1">
-                      <Button
-                        kind="secondary"
-                        disabled={busy.value !== null}
-                        data-testid="team-change-open"
-                        onClick$={() => (changing.value = true)}
-                      >
-                        Change how this team works
-                      </Button>
-                    </div>
-                  )}
-                </TeamRules>
-              </>
-            )}
-          </Card>
+                />
+              ) : (
+                <>
+                  <SectionLabel class="mx-3.5">How this team works</SectionLabel>
+                  <TeamRules
+                    key={teamId}
+                    team={teamId}
+                    number={team.number}
+                    people={team.people
+                      .filter((p) => !p.ai && !p.keeper && !p.by_link && p.did !== me)
+                      .map((p) => ({
+                        did: p.did,
+                        name: nameOf(p.did, me, known.value),
+                      }))}
+                    me={{ did: me, name: nameOf(me, me, known.value) }}
+                    onDone$={async (inForce) => {
+                      said.value = {
+                        tone: "ok",
+                        title: inForce
+                          ? "The team's agreement changed"
+                          : "You signed the change",
+                        line: inForce
+                          ? "The new version holds from now. It is in the team's history."
+                          : WAITS_LINE,
+                      };
+                      await load();
+                    }}
+                  >
+                    {mayChange && (
+                      <div class="flex justify-end px-3.5 pb-1">
+                        <Button
+                          kind="secondary"
+                          disabled={busy.value !== null}
+                          data-testid="team-change-open"
+                          onClick$={() => (changing.value = true)}
+                        >
+                          Change how this team works
+                        </Button>
+                      </div>
+                    )}
+                  </TeamRules>
+                </>
+              )}
+            </Card>
+          </TeamPage>
         )}
 
         {at === "agreement" && team.in_team && !team.ended && !changing.value && (

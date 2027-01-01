@@ -1,9 +1,10 @@
 // A club started by one person, through the real window: the Club
 // template from its name alone, the link people ask to join by, asking
-// for another look at the agreement and answering it, and a rule changed
-// until a day, then kept. Nobody else is in the club, so nothing is sent
-// to anybody.
-import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
+// for another look at the agreement and answering it, and a count that
+// holds until a day, then kept. Nobody else is in the club, so nothing is
+// sent to anybody.
+import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { blockSays, change, how, look, openBlock, part, reads, settled, sign, startWith, text, there } from "../_team-page";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -22,14 +23,6 @@ async function ensureIdentity() {
   }
   await chip(300_000);
 }
-const says = async (id: string) => String((await (await $(`[data-testid="team-rule-${id}"] span`)).getProperty("textContent")) ?? "");
-const text = async (id: string) => String((await (await byId(id)).getProperty("textContent")) ?? "");
-const part = async (label: string) => {
-  for (const tab of await $$('[data-testid="team-tabs"] button')) {
-    if ((await tab.getText()) === label) return tab.click();
-  }
-  throw new Error(`the team's page has no part named ${label}`);
-};
 const inWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 let until = "";
 
@@ -43,13 +36,11 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
     const link = await $('a[href="/teams/"]');
     await link.waitForDisplayed({ timeout: 30_000 });
     await link.click();
-    await click("team-new-open", 120_000);
-    await (await byId("team-new")).waitForDisplayed({ timeout: 30_000 });
-    await browser.waitUntil(async () => (await $$('[data-testid="team-new-templates"] button')).length === 4, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
-    const club = (await $$('[data-testid="team-new-templates"] button'))[1];
-    expect(await club.getText()).toBe("Club");
-    await club.click();
-    await browser.waitUntil(async () => (await text("rule-fact-run")).includes("committee"), { timeout: 15_000, timeoutMsg: "the rows did not change to the club's" });
+    await startWith("club", "A committee looks after it");
+    // What it starts with is listed by name; a place to fill in is left out until it is written.
+    const starts = await text("team-new-blocks");
+    for (const name of ["Committee", "Member", "Joining", "If someone leaves"]) expect(starts).toContain(name);
+    expect(await text("team-new-gaps")).toContain("Purpose");
     await shot("club-new");
     await note("new team, club");
     await fill('[data-testid="team-new-title"]', TITLE);
@@ -98,73 +89,57 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
     await note("another look answered");
   });
 
-  it("a count is changed until a day: the agreement says the day and what comes after", async () => {
-    await part("How it works");
-    await (await byId("team-rules")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "the Agreement part shows no rows" });
-    await click("team-rules-more");
-    expect(await says("another_look")).toContain("look at it again");
-    // The sentence about another look is read here, not changed here.
-    expect(await (await byId("team-rule-change-another_look")).isExisting()).toBe(false);
-    await click("team-rule-change-needed.remove_member");
-    const answer = await byId("team-rule-pick");
-    await answer.waitForDisplayed({ timeout: 15_000 });
-    // No day is asked for until there is an answer.
-    expect(await (await byId("team-rule-ends")).isExisting()).toBe(false);
-    await pick("team-rule-pick", "all");
-    await (await byId("team-rule-preview")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "the change was not shown before signing" });
-    await click("team-rule-ends");
-    const calendar = await byId("team-rule-ends-calendar");
-    await calendar.waitForDisplayed({ timeout: 10_000, timeoutMsg: "the calendar did not open" });
-    // The 15th of the month after: the first cell of a month's grid is a
-    // day of the month before, which is past in a month's last days.
-    const first = await calendar.$('[data-testid="team-rule-ends-day"]');
-    const shown = String(await first.getAttribute("data-day"));
-    await click("team-rule-ends-after");
-    await browser.waitUntil(async () => String(await (await calendar.$('[data-testid="team-rule-ends-day"]')).getAttribute("data-day")) !== shown, { timeout: 10_000, timeoutMsg: "the calendar did not move a month on" });
-    const day = await calendar.$('[data-testid="team-rule-ends-day"][data-day$="-15"]');
-    until = String(await day.getAttribute("data-day"));
-    await day.click();
-    await browser
-      .waitUntil(async () => (await text("team-rule-preview")).includes(`Until the end of ${inWords(until)}, UTC, this holds:`), { timeout: 60_000 })
-      .catch(async () => {
-        // Say what the page showed in its place: the reason is the finding.
-        const problem = await byId("team-rule-problem");
-        throw new Error(`the day ${until} was not shown before signing: ${(await problem.isExisting()) ? await problem.getText() : "no reason on the page"}`);
-      });
-    expect(await text("team-rule-preview")).toContain("After that:");
-    await shot("club-rule-until-preview");
-    await note("rule until a day, preview");
-    await click("team-rule-sign");
-    await browser.waitUntil(async () => (await says("ends.needed.remove_member")).includes(`Until the end of ${inWords(until)}, UTC`), { timeout: 300_000, timeoutMsg: "the agreement does not say the day" });
-    expect(String((await (await byId("team-rule-change-ends.needed.remove_member")).getProperty("textContent")) ?? "").trim()).toBe("Keep it");
+  it("a count that holds until a day: the page says the day", async () => {
+    // Set through the Vault's own port: a day on a count is not set from the page.
+    const ag = async (body: Record<string, unknown>) => (await vault(PORT_A, "/dev/agreement", body)).data;
+    const team = ((await ag({ do: "teams" }))?.data ?? []).find((one: any) => one.title === TITLE)?.team;
+    const rules = (await ag({ do: "team-rules", team }))?.data;
+    // Ten days ahead: near enough to be under Coming up.
+    until = new Date(Date.now() + 10 * DAY).toISOString().slice(0, 10);
+    const set = await ag({ do: "team-rule-change", team, version: rules?.version, edits: [{ rule: "needed.add_member", value: "all", until }] });
+    expect(set?.data?.placed).toBe(true);
+    await how();
+    await reads("add_member", `Until the end of ${inWords(until)}, UTC`);
     await shot("club-rule-until");
     await note("rule until a day");
+    // Opened and closed again, the day is still there and nothing is changed.
+    await change();
+    await openBlock("add_member");
+    await settled();
+    expect(await there("team-page-count")).toBe(false);
+    expect(await (await byId("team-page-look")).isEnabled()).toBe(false);
+    await click("team-page-cancel");
+    await how();
   });
 
   it("Keep it: the day goes and the rule stays as changed", async () => {
-    const soon = Date.parse(`${until}T00:00:00Z`) + DAY - Date.now() <= 14 * DAY;
-    if (soon) {
-      // Within 14 days: How it works shows it under Coming up, to those who can change the agreement.
-      await (await byId("team-life-soon")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "a rule whose day comes within 14 days is not under Coming up" });
-      expect(await text("team-life-end")).toContain(`Until the end of ${inWords(until)}, UTC`);
-      await shot("club-coming-up");
-      await note("coming up");
-      await click("team-life-keep");
-      await (await byId("team-life-soon")).waitForDisplayed({ reverse: true, timeout: 300_000, timeoutMsg: "the rule was still coming up after Keep it" });
-      await part("How it works");
-      await (await byId("team-rules")).waitForDisplayed({ timeout: 120_000 });
-    } else {
-      // Further off: its line is with the rest, under "Show everything".
-      if (!(await (await byId("team-rule-change-ends.needed.remove_member")).isDisplayed())) await click("team-rules-more");
-      await click("team-rule-change-ends.needed.remove_member");
-      await (await byId("team-rule-preview")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "keeping it was not shown before signing" });
-      await click("team-rule-sign");
-    }
-    await browser.waitUntil(async () => !(await (await byId("team-rule-ends.needed.remove_member")).isExisting()), { timeout: 300_000, timeoutMsg: "the agreement still says the day" });
-    expect(await says("needed.remove_member")).toContain("Everyone with the role committee");
+    await (await byId("team-life-soon")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "a rule whose day comes within 14 days is not under Coming up" });
+    expect(await text("team-life-end")).toContain(`Until the end of ${inWords(until)}, UTC`);
+    await shot("club-coming-up");
+    await note("coming up");
+    await click("team-life-keep");
+    await (await byId("team-life-soon")).waitForDisplayed({ reverse: true, timeout: 300_000, timeoutMsg: "the rule was still coming up after Keep it" });
+    await how();
+    await browser.waitUntil(async () => !(await blockSays("add_member")).includes("Until the end of"), { timeout: 300_000, timeoutMsg: "the agreement still says the day" });
+    expect(await blockSays("add_member")).toMatch(/everyone with the role committee|all of those who hold the role committee/i);
     expect(await visibleText()).not.toMatch(/owner|made_by|ask_again|one_in/i);
     await shot("club-rule-kept");
     await note("rule kept");
+  });
+
+  it("the committee's place to fill in: a purpose is written from words ready to use", async () => {
+    await change();
+    await click("team-page-add-words").catch(async () => {
+      for (const tab of await $$('[data-testid="team-page-tabs"] button')) if ((await tab.getText()) === "Words") await tab.click();
+      await click("team-page-add-words");
+    });
+    await fill('[data-testid="team-block-heading"]', "Purpose");
+    await fill('[data-testid="team-block-text"]', "We come together to walk the hills.");
+    await look("We come together to walk the hills.", "Words only");
+    await shot("club-words-preview");
+    await note("words, preview");
+    await sign();
+    await reads("words", "We come together to walk the hills.");
   });
 
   it("no screen showed wording the app must never show", async () => {

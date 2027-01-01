@@ -4409,6 +4409,9 @@ fn role_name(typed: Option<&str>, filled: &str) -> Result<String, String> {
     if name.chars().count() > 32 || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
         return Err("A role's name is letters and numbers, 32 at most.".into());
     }
+    if crate::team_rules::is_a_rule(&name) {
+        return Err(crate::team_rules::IS_A_RULE.into());
+    }
     Ok(name)
 }
 
@@ -5892,6 +5895,47 @@ fn could_make(state: &teams::State, rules: &teams::Rules, kind: &str, power: tea
     }
 }
 
+/// A role these rules have that nobody in the team holds and nobody
+/// there could ever give, or let someone in with: people do so only for
+/// a role that can do no more than they can. One that was so already is
+/// left as it is.
+fn out_of_hands(state: &teams::State, new: &teams::Rules) -> Option<String> {
+    let could = |rules: &teams::Rules, role: &str| {
+        let next = under(state, rules);
+        // Letting someone in with a role that has a say takes what giving
+        // that role takes too, so being able to let people in is not enough.
+        let by_steps = rules.path("give_role").is_some();
+        let given = by_steps || rules.roles.iter().any(|(_, may)| may.contains(&teams::May::GiveRole));
+        let has_a_say = given && (rules.may(role).iter().any(|power| teams::COUNTED.contains(power) && (by_steps || *power != teams::May::AddMember)) || rules.all_paths().iter().any(|(_, path)| path.roles().iter().any(|have| have == role)));
+        [("give_role", teams::May::GiveRole), ("add_member", teams::May::AddMember)].into_iter().any(|(kind, power)| {
+            (kind == "give_role" || !has_a_say)
+                && could_make(state, rules, kind, power)
+                && match rules.path(kind) {
+                    Some(path) => rules.covered(&[role], &path.counted_roles()),
+                    // Counted as the library counts it (`State::count`): those who
+                    // can do all the role can. A share is a share of them; a number
+                    // is never more than the people who give roles at all.
+                    None => {
+                        let all: Vec<&teams::Member> = here(&next).into_iter().filter(|member| rules.may_of(&member.roles).contains(&power)).collect();
+                        let could = all.iter().filter(|member| rules.covered(&[role], &member.roles)).count();
+                        could > 0 && could >= match rules.needed(power) {
+                            Some(flowsta_agreements::Needed::Share(share)) => share.of(could),
+                            Some(needed) => needed.of(all.len()).min(all.len()),
+                            None => all.len(),
+                        }
+                    }
+                }
+        })
+    };
+    let next = under(state, new);
+    let before = |role: &String| new.was.iter().find(|(now, _)| now == role).map_or_else(|| role.clone(), |(_, before)| before.clone());
+    new.roles
+        .iter()
+        .map(|(role, _)| role)
+        .find(|role| !role_is_held(&next, role) && !could(new, role) && (!state.rules.has_role(&before(role)) || could(&state.rules, &before(role))))
+        .cloned()
+}
+
 /// Whether the team, with the people it has, could go on under these
 /// rules: what it would refuse once everyone had signed is said before
 /// anyone does. Each person holds their roles by the names the new
@@ -6005,8 +6049,13 @@ pub(crate) struct PageChangeOut {
     pub missing: Vec<crate::team_page::Missing>,
     /// The parts whose rules differ.
     pub parts: Vec<String>,
+    /// Every sentence that differs, at its part.
+    pub rules: Vec<crate::team_page::PartChange>,
     /// All that whoever signs it is shown.
     pub changed: Option<ChangedOut>,
+    /// What this version takes to be in force once whoever looks at it
+    /// has signed, as it is counted for this very version.
+    pub takes: String,
     /// The mark of the version this shows. It is signed with that, and
     /// not where the version would be another one by then.
     pub seen: String,
@@ -6028,6 +6077,44 @@ pub(crate) async fn page_of(state: &Arc<AppState>, team: &str) -> Result<Option<
         i_may_change: !record.state.ended && record.state.may_change(&me),
         held: rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| founders.contains(role) || role_is_held(&record.state, role)).collect(),
     }))
+}
+
+/// What a new version takes, counted for that version and for the person
+/// who would sign it first. Refused where no signatures would be enough.
+fn version_takes(state: &teams::State, document: &Value, me: &str) -> Result<String, String> {
+    let act = teams::Act::ChangeAgreement { document: document.clone() };
+    let progress = state.progress(&act, &[me.to_string()]);
+    // A step nobody is left to sign asks for nobody, and is never met.
+    if progress.needed == 0 {
+        return Err("Nobody can change this agreement as it stands: a step of it is for a role that nobody in the team holds now. Give someone that role first.".into());
+    }
+    // Everyone in the team signing is the one way past the days it is shown for.
+    let people = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.away.is_none()).count();
+    let days = match state.rules.objection {
+        teams::Objection::Holds { notice_days, .. } | teams::Objection::Stops { notice_days } if state.showing(&act, "", &[me.to_string()]) != teams::Showing::Free => Some(notice_days),
+        _ => None,
+    };
+    let shown = |by_all: bool| days.filter(|_| !by_all).map(|days| format!(" It is shown to the team for {days} {} before it is made.", if days == 1 { "day" } else { "days" })).unwrap_or_default();
+    if progress.complete() {
+        return Ok(format!("Your signature is enough.{}", shown(false)));
+    }
+    if !progress.must_sign.is_empty() {
+        return Ok("Every person in the team signs this.".into());
+    }
+    // One person can count in two steps, so steps are said one by one.
+    let steps: Vec<String> = progress
+        .steps
+        .iter()
+        .filter(|step| !step.passed_over)
+        .filter_map(|step| match &step.of {
+            teams::StepOf::Role(role) => Some(format!("{} with the role {}", step.needed, crate::team_rules::role_says(role))),
+            teams::StepOf::Confirmed(_) => None,
+        })
+        .collect();
+    if steps.is_empty() {
+        return Ok(format!("It takes {} signatures, yours among them.{}", progress.needed, shown(progress.needed >= people)));
+    }
+    Ok(format!("It takes these signatures: {}.{}", crate::team_rules::join_steps(&steps), shown(false)))
 }
 
 /// The next version of a team's agreement with this page: the document,
@@ -6060,13 +6147,19 @@ async fn page_change_of(state: &Arc<AppState>, team: &str, version: &str, title:
     if could_make(&record.state, &record.state.rules, "give_role", teams::May::GiveRole) && !could_make(&record.state, &now, "give_role", teams::May::GiveRole) {
         return Err("Then nobody in the team could say who holds a role. Give someone a role that can first.".into());
     }
+    if let Some(role) = out_of_hands(&record.state, &now) {
+        let role = crate::team_rules::role_says(&role);
+        return Err(format!("Then nobody in the team could give anyone the role {role}: people give a role only if they can do at least as much. Add a role someone holds where {role} decides."));
+    }
     let seen = crate::team_page::mark_of(&document);
     // What is signed is what can be shown, all of it.
     let changed = shown_change(&current, Some(&record.state), &document);
     if changed.unreadable {
         return Err("What this changes cannot be shown in full, so it is not signed.".into());
     }
-    Ok(Ok((document, PageChangeOut { missing: Vec::new(), parts: crate::team_page::parts_of(&changes), changed: Some(changed), seen })))
+    let rules = crate::team_page::by_part(&changes, &changed.now, &changed.before);
+    let takes = version_takes(&record.state, &document, &me)?;
+    Ok(Ok((document, PageChangeOut { missing: Vec::new(), parts: crate::team_page::parts_of(&changes), rules, changed: Some(changed), takes, seen })))
 }
 
 /// What a team can start from: pages with their blocks.
@@ -7881,6 +7974,78 @@ mod tests {
         // A team started simple says nothing of either.
         let (_, _, simple) = founded_from(template_draft("Garden", &did(1), "simple").unwrap(), &[]);
         assert!(held_until(&simple.rules).is_empty() && ends_out(&simple.rules).is_empty() && look_out(&simple, &did(1)).is_none());
+    }
+
+    #[test]
+    fn a_role_nobody_holds_is_one_somebody_there_could_give() {
+        let (_, _, simple) = founded_from(template_draft("Garden", &did(1), "simple").unwrap(), &[]);
+        assert_eq!(out_of_hands(&simple, &simple.rules), None);
+        // A clerk who signs for the team, as whoever runs it does too.
+        let mut new = simple.rules.clone();
+        new.roles.push(("clerk".into(), vec![teams::May::Read, teams::May::Contribute, teams::May::Sign]));
+        assert_eq!(out_of_hands(&simple, &new), None);
+        // Only the clerk signs: nobody could make anyone the first.
+        for (role, may) in &mut new.roles {
+            if role != "clerk" {
+                may.retain(|power| *power != teams::May::Sign);
+            }
+        }
+        assert_eq!(out_of_hands(&simple, &new), Some("clerk".into()));
+        // Someone who holds it already is somebody it can go on with, and what was so before is no reason to refuse.
+        let mut held = simple.clone();
+        held.members[0].roles.push("clerk".into());
+        assert_eq!(out_of_hands(&held, &new), None);
+        let mut stuck = simple.clone();
+        stuck.rules = new.clone();
+        assert_eq!(out_of_hands(&stuck, &new), None);
+        // Organizers let people in and sign, and a registrar nobody is yet
+        // says who holds a role. Letting someone in as one who signs takes
+        // the registrar too, so nobody could be the first of them.
+        let all = vec![teams::May::Read, teams::May::Contribute, teams::May::AddMember, teams::May::RemoveMember, teams::May::ChangeAgreement, teams::May::EndTeam, teams::May::Sign];
+        let mut new = simple.rules.clone();
+        new.roles = vec![("member".into(), vec![teams::May::Read, teams::May::Contribute]), ("organizer".into(), all.clone()), ("registrar".into(), all.into_iter().chain([teams::May::GiveRole]).collect())];
+        let mut organizer = simple.clone();
+        organizer.members[0].roles = vec!["organizer".into()];
+        assert_eq!(out_of_hands(&organizer, &new), Some("registrar".into()));
+        // A role with no say is one they can let someone in with.
+        new.roles.retain(|(role, _)| role != "registrar");
+        new.roles.push(("helper".into(), vec![teams::May::Read]));
+        assert_eq!(out_of_hands(&organizer, &new), None);
+        // Giving a role takes two, and only one of the two who may can do all a clerk can.
+        let mut two = simple.clone();
+        two.members.push(teams::Member { did: did(2), roles: vec!["registrar".into()], ..two.members[0].clone() });
+        let mut new = simple.rules.clone();
+        new.roles.push(("registrar".into(), vec![teams::May::Read, teams::May::Contribute, teams::May::GiveRole]));
+        assert_eq!(out_of_hands(&two, &new), None);
+        new.roles.push(("clerk".into(), vec![teams::May::Read, teams::May::Contribute, teams::May::Sign]));
+        new.set_needed("give_role", Some(flowsta_agreements::Needed::Count(2)));
+        assert_eq!(out_of_hands(&two, &new), Some("clerk".into()));
+        // More than half is of those who can do all a clerk can, and two are never asked of one person.
+        new.set_needed("give_role", Some(flowsta_agreements::Needed::Share(flowsta_agreements::Share::MoreThanHalf)));
+        assert_eq!(out_of_hands(&two, &new), None);
+        new.set_needed("give_role", Some(flowsta_agreements::Needed::Count(2)));
+        assert_eq!(out_of_hands(&simple, &new), None);
+    }
+
+    #[test]
+    fn what_a_new_version_takes_is_counted_for_that_version() {
+        let takes = |setup: &Setup, others: &[u8]| {
+            let (document, _, state) = started(setup, others);
+            let next = changed_agreement(&document, &state, &did(1), &Setup { after_days: 90, ..setup.clone() }, &[], T0 + 5000).unwrap();
+            version_takes(&state, &next, &did(1)).unwrap()
+        };
+        let half = Setup { kind: "owners".into(), owners: vec![did(2), did(3)], decide: Some("more_than_half".into()), ..Setup::equals() };
+        assert_eq!(takes(&half, &[2, 3]), "It takes 2 signatures, yours among them.");
+        let owner = Setup { kind: "owner".into(), ..Setup::equals() };
+        assert_eq!(takes(&owner, &[2, 3]), "Your signature is enough.");
+        assert_eq!(takes(&Setup { everyone_signs: true, ..owner }, &[2, 3]), "Every person in the team signs this.");
+        // One that is shown first says so, where not everyone signs it anyway.
+        let (document, _, mut state) = started(&half, &[2, 3]);
+        let next = changed_agreement(&document, &state, &did(1), &Setup { after_days: 90, ..half.clone() }, &[], T0 + 5000).unwrap();
+        state.rules.objection = teams::Objection::Holds { notice_days: 2, holds_days: 7 };
+        assert_eq!(version_takes(&state, &next, &did(1)).unwrap(), "It takes 2 signatures, yours among them. It is shown to the team for 2 days before it is made.");
+        state.rules.set_needed("change_agreement", Some(flowsta_agreements::Needed::Count(1)));
+        assert_eq!(version_takes(&state, &next, &did(1)).unwrap(), "Your signature is enough. It is shown to the team for 2 days before it is made.");
     }
 
     /// A team started from these answers by seed 1, with the seeds in

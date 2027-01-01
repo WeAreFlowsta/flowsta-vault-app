@@ -19,13 +19,16 @@ export const Steps = component$<{
   can?: number[];
   onGo$?: QRL<(step: 1 | 2 | 3 | 4) => void>;
   disabled?: boolean;
-}>(({ at, can = [], onGo$, disabled = false }) => (
+  /** Steps of another kind: their names, and what a test calls them. */
+  names?: readonly string[];
+  testid?: string;
+}>(({ at, can = [], onGo$, disabled = false, names = STEP_NAMES, testid = "agreement-step" }) => (
   <ol
     class="flex flex-wrap items-center gap-2"
     aria-label="Steps"
-    data-testid="agreement-steps"
+    data-testid={`${testid}s`}
   >
-    {STEP_NAMES.map((name, i) => {
+    {names.map((name, i) => {
       const n = (i + 1) as 1 | 2 | 3 | 4;
       const here = n === at;
       const go = !here && can.includes(n) && !!onGo$;
@@ -82,12 +85,12 @@ export const Steps = component$<{
               disabled={disabled}
               class={["v-focus transition-shadow", shape, look]}
               onClick$={() => onGo$?.(n)}
-              data-testid={`agreement-step-${n}`}
+              data-testid={`${testid}-${n}`}
             >
               {inside}
             </button>
           ) : (
-            <span class={[shape, look]} data-testid={`agreement-step-${n}`}>
+            <span class={[shape, look]} data-testid={`${testid}-${n}`}>
               {inside}
             </span>
           )}
