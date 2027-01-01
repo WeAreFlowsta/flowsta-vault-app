@@ -9719,12 +9719,12 @@ mod tests {
         assert_eq!(maker(&before, Some(&now), &third, 1), Maker::Is(did(1)));
         // Where what is sent along takes the history another way, and
         // whoever sent it is out of the team by the one here, it waits.
-        let out = |act: teams::Act, by: u8| {
+        let out = |act: teams::Act, signers: &[u8]| {
             let mut pieces = before.clone();
-            change(&mut pieces, act, by, &[by], by);
+            change(&mut pieces, act, 1, signers, 1);
             pieces
         };
-        let (gone, mut other) = (out(teams::Act::Leave, 1), out(teams::Act::Leave, 2));
+        let (gone, mut other) = (out(teams::Act::Leave, &[1]), out(teams::Act::Remove { member: did(2) }, &[1, 3]));
         let cause = other.entries.last().unwrap().hash();
         // Enough say the other way stands, whichever hash is lower.
         for voucher in [2, 3] {
@@ -9742,6 +9742,8 @@ mod tests {
         let mut mine = before.clone();
         change(&mut mine, teams::Act::Leave, 2, &[2], 2);
         let second = Secrets { cause: read(&mine).applied.last().unwrap().hash.clone(), ..Secrets::new(&team, 2) };
-        assert_eq!(maker(&mine, None, &second, 1), Maker::Is(did(1)), "read from their own");
+        // 2 went by themselves, so whoever of the two left sorts first makes it.
+        let first = [did(1), did(3)].into_iter().min().unwrap();
+        assert_eq!(maker(&mine, None, &second, 1), Maker::Is(first), "read from their own");
     }
 }
