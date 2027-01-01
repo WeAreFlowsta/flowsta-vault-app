@@ -4,7 +4,7 @@
  * window says which, and whose allowance pays for it.
  */
 import { component$, type QRL } from "@builder.io/qwik";
-import { fileAsk, type FileAsk } from "~/lib/asks";
+import { fileAsk, toProve, type FileAsk } from "~/lib/asks";
 import { Ask } from "./Ask";
 import { Shown } from "./Shown";
 
@@ -19,7 +19,7 @@ export const DocumentSignRequest = component$<{
   request: DocumentSignRequestInfo;
   onAnswer$: QRL<(approved: boolean) => void>;
 }>(({ request, onAnswer$ }) => (
-  <Ask words={fileAsk(request)} ids={{ box: "document-sign-dialog", no: "document-sign-deny", yes: "sign-approve" }} prove={request.prove ? request.id : null} onAnswer$={onAnswer$}>
+  <Ask words={fileAsk(request)} ids={{ box: "document-sign-dialog", no: "document-sign-deny", yes: "sign-approve" }} prove={toProve(request)} onAnswer$={onAnswer$}>
     {request.commit && <Shown picture={request.picture} label="The small picture that is shown with your signature" />}
     <details class="v-ask-more">
       <summary class="v-focus">Details</summary>

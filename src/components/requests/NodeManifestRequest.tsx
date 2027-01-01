@@ -3,7 +3,7 @@
  * names every item the manifest carries before the identity key signs it.
  */
 import { component$, type QRL } from "@builder.io/qwik";
-import { nodeManifestAsk } from "~/lib/asks";
+import { nodeManifestAsk, toProve } from "~/lib/asks";
 import { Ask } from "./Ask";
 import { Fact } from "./Row";
 
@@ -28,7 +28,7 @@ export const NodeManifestRequest = component$<{
   request: NodeManifestRequestInfo;
   onAnswer$: QRL<(approved: boolean) => void>;
 }>(({ request, onAnswer$ }) => (
-  <Ask wide words={nodeManifestAsk(request.app_name, request.origin, request.summary.channel)} ids={{ box: "node-manifest-dialog", no: "node-manifest-deny", yes: "node-manifest-approve" }} prove={request.prove ? request.id : null} onAnswer$={onAnswer$}>
+  <Ask wide words={nodeManifestAsk(request.app_name, request.origin, request.summary.channel)} ids={{ box: "node-manifest-dialog", no: "node-manifest-deny", yes: "node-manifest-approve" }} prove={toProve(request)} onAnswer$={onAnswer$}>
     <div class="flex max-h-[45vh] flex-col gap-3 overflow-y-auto rounded-[18px] border border-inset-line bg-inset px-4 py-3.5">
       <Fact label="Channel · sequence" value={`${request.summary.channel} #${request.summary.sequence}`} mono />
       {request.summary.generations.map((g) => (

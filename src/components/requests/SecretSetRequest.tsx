@@ -9,7 +9,7 @@ import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Inset } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
-import { secretSetAsk } from "~/lib/asks";
+import { secretSetAsk, toProve } from "~/lib/asks";
 import type { SecretSetRequestInfo } from "~/lib/teams";
 import { Ask } from "./Ask";
 import { Fact } from "./Row";
@@ -56,7 +56,7 @@ export const SecretSetRequest = component$<{
       ids={{ box: "secret-set-dialog", no: "secret-set-deny", yes: "secret-set-approve" }}
       busy={busy.value}
       notYet={typed.value.length === 0 && !picked.value}
-      prove={request.prove ? request.id : null}
+      prove={toProve(request)}
       proveLast
       onAnswer$={async (yes) => {
         if (!yes) return void (await onAnswer$(id, null));
