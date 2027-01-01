@@ -41,7 +41,7 @@ pub struct Peer {
     /// The program behind a request from the `flowsta` tool (`caller.rs`).
     program: Arc<tokio::sync::OnceCell<Option<String>>>,
     /// Whether the process at the other end is a browser.
-    browser: Arc<tokio::sync::OnceCell<Option<bool>>>,
+    browser: Arc<tokio::sync::OnceCell<bool>>,
 }
 
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_>> for Peer {
@@ -76,7 +76,9 @@ impl Peer {
     pub fn of_a_browser(is: Option<bool>) -> Self {
         let mut peer = Peer::known(Verdict::Mine);
         let cell = tokio::sync::OnceCell::new();
-        let _ = cell.set(is);
+        if let Some(is) = is {
+            let _ = cell.set(is);
+        }
         peer.browser = Arc::new(cell);
         peer
     }
@@ -92,13 +94,15 @@ impl Peer {
     }
 
     /// Whether a browser is at the other end; None where it cannot be told.
-    /// Looked up once per connection.
+    /// An answer is kept for the connection. No answer is not: the next
+    /// request looks again, so one slow look does not follow a page around.
     pub async fn is_a_browsers(&self) -> Option<bool> {
         let (remote, local_port) = (self.remote, self.local_port);
-        *self
-            .browser
-            .get_or_init(|| async move { tokio::task::spawn_blocking(move || crate::caller::connection_is_a_browsers(remote.port(), local_port)).await.ok().flatten() })
+        self.browser
+            .get_or_try_init(|| async move { tokio::task::spawn_blocking(move || crate::caller::connection_is_a_browsers(remote.port(), local_port)).await.ok().flatten().ok_or(()) })
             .await
+            .ok()
+            .copied()
     }
 
     /// Whose connection this is. Looked up on first use, then remembered for

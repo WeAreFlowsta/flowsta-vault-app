@@ -4,7 +4,7 @@
 //   1. Two requests at once: one dialog on screen; the second shows when the
 //      first is answered.
 //   2. A sign-in sent while the Vault is locked shows its dialog after unlock.
-//   3. A remembered desktop app signs silently only with its link key.
+//   3. A remembered desktop app signs silently only with its link token and key.
 //   4. The same sign-in sent twice at once (a page that started twice): one
 //      dialog, one answer, both requests get it (Windows, 2026-10-16).
 //   5. A website's and a desktop app's connect dialogs; a signature asked
@@ -18,6 +18,7 @@ import { byId, chooseIdentity, chip, click, devOp, fill, PASSWORD, PORT_A, vault
 const FIXTURE_CLIENT = "flowsta_app_2f0660aa9c7afdda85e8e8fc88e59cbcce79921cdecf9c81a2cbba8e34420a9b"; // staging fixture app
 const KEY_CLIENT = "dialog_key_app";
 const KEY_ORIGIN = "yoai://dialog-key";
+const KEY_TOKEN = "dialog-key-token";
 const LINK_KEY = "uhCAk" + randomBytes(36).toString("base64url").slice(0, 48);
 
 const ipc = (path: string, origin: string, body: unknown, showDialog = true) =>
@@ -198,36 +199,46 @@ describe("approval dialogs", () => {
     expect((await program).status).toBe(403);
   });
 
-  it("a remembered desktop app signs silently only with its link key", async function () {
+  it("a remembered desktop app signs silently only with its link token and key", async function () {
     this.timeout(180_000);
-    const linked = await devOp(PORT_A, { op: "connect", client_id: KEY_CLIENT, app_name: "Dialog key test", origin: KEY_ORIGIN, app_agent_pub_key: LINK_KEY });
+    const linked = await devOp(PORT_A, { op: "connect", client_id: KEY_CLIENT, app_name: "Dialog key test", origin: KEY_ORIGIN, app_agent_pub_key: LINK_KEY, give_link_token: KEY_TOKEN });
     expect(linked.connected).toBe(true);
     try {
       // Remember the app: approve once with the remember box ticked.
-      const first = signIn(KEY_ORIGIN, { app_agent_pub_key: LINK_KEY });
+      const shows = { app_agent_pub_key: LINK_KEY, link_token: KEY_TOKEN };
+      const first = signIn(KEY_ORIGIN, shows);
       await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "the first sign-in showed no dialog" });
       await (await byId("auth-remember")).click();
-      // An app that shows no link token is a program like any other.
-      await fill('[data-testid="prove-password"]', PASSWORD);
+      expect(await shown("prove-password")).toBe(false);
       await click("auth-allow");
       expect((await first).status).toBe(200);
 
-      // Remembered, but no link key: the dialog shows instead of a silent signature.
-      const noKey = signIn(KEY_ORIGIN);
+      // The key alone: anyone can read it, so it shows nothing. An app that
+      // shows no link token is a program like any other: the password, and
+      // nothing to remember.
+      const keyOnly = signIn(KEY_ORIGIN, { app_agent_pub_key: LINK_KEY });
+      await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "a remembered app WITHOUT its token was signed silently" });
+      expect(await shown("prove-password")).toBe(true);
+      expect(await shown("auth-remember")).toBe(false);
+      await click("auth-deny");
+      expect((await keyOnly).status).toBe(403);
+
+      // The token without the key: the dialog shows too.
+      const noKey = signIn(KEY_ORIGIN, { link_token: KEY_TOKEN });
       await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "a remembered app WITHOUT its key was signed silently" });
       console.log("e2e: remembered app without its key -> dialog");
       await click("auth-deny");
       expect((await noKey).status).toBe(403);
 
       // Remembered, with the key: signed with no dialog.
-      const withKey = await signIn(KEY_ORIGIN, { app_agent_pub_key: LINK_KEY });
+      const withKey = await signIn(KEY_ORIGIN, shows);
       console.log(`e2e: remembered app with its key -> ${withKey.status}`);
       expect(withKey.status).toBe(200);
       expect(typeof withKey.data?.signature).toBe("string");
       expect(await shown("auth-dialog")).toBe(false);
 
       // A wrong key is no key.
-      const wrongKey = signIn(KEY_ORIGIN, { app_agent_pub_key: LINK_KEY.slice(0, -2) + "zz" });
+      const wrongKey = signIn(KEY_ORIGIN, { ...shows, app_agent_pub_key: LINK_KEY.slice(0, -2) + "zz" });
       await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "a remembered app with the WRONG key was signed silently" });
       await click("auth-deny");
       expect((await wrongKey).status).toBe(403);

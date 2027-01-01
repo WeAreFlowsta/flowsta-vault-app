@@ -447,13 +447,17 @@ enum Asker {
 /// other end, None where it could not be told. A site's address counts only
 /// from a browser: a link token shows which connection it is, and anything
 /// can have connected under a site's address. Not told is not a browser: a
-/// program can keep itself from being looked at.
+/// program can keep itself from being looked at. An app may run its window
+/// from this device's own address, or from a file: there its token makes it
+/// the app it connected as, and never the page a remembered yes is for.
 fn asker_of(origin: Option<&str>, app: bool, browser: Option<bool>) -> Asker {
     match origin {
         Some(crate::programs::TOOL_ORIGIN) => Asker::Program,
         Some(o) if says_page(o) => {
             if browser == Some(true) {
                 Asker::Page
+            } else if app && is_this_devices_own(o) {
+                Asker::App
             } else {
                 Asker::Program
             }
@@ -468,6 +472,18 @@ fn says_page(origin: &str) -> bool {
     is_browser_origin(origin) || hides_its_address(origin)
 }
 
+/// Whether this is no site on the internet: this device's own address, or
+/// none at all.
+fn is_this_devices_own(origin: &str) -> bool {
+    hides_its_address(origin)
+        || url::Url::parse(origin).ok().is_some_and(|url| match url.host() {
+            Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        })
+}
+
 /// Whether what the person allowed a connection before counts for this
 /// request: it is from a page, or it showed the link token of the
 /// connection. A program that only names an app's address is asked about.
@@ -476,10 +492,45 @@ fn speaks_for_its_link(origin: Option<&str>) -> bool {
     facts.asker != Asker::Program || (facts.link_key.is_some() && origin == Some(crate::programs::TOOL_ORIGIN))
 }
 
-/// Who asks, as part of a job's key: two askers never share a job.
+/// Who asks, as part of a job's key: two askers never share a job. A
+/// program that shows no connection cannot be told from the next one, so
+/// what it asks for is its own each time.
 fn asked_by(state: &AppState, origin: Option<&str>) -> serde_json::Value {
     let facts = captured_expectation();
-    serde_json::json!([origin, origin_to_client_id(state, origin), facts.client_id, facts.link_key, format!("{:?}", facts.asker)])
+    let only_once = (facts.asker == Asker::Program && facts.link_key.is_none()).then(|| format!("{:032x}", rand::random::<u128>()));
+    serde_json::json!([origin, origin_to_client_id(state, origin), facts.client_id, facts.link_key, format!("{:?}", facts.asker), only_once])
+}
+
+/// A signature's job key: everything that is shown, signed or published,
+/// and who asks. Two requests that differ in any of it are two questions.
+fn sign_job_key(req: &SignDocumentRequest, by: serde_json::Value) -> String {
+    serde_json::json!([
+        "sign",
+        req.file_hash,
+        req.commit,
+        req.supersedes,
+        req.app_name,
+        req.client_id,
+        req.label,
+        req.intent,
+        req.comment,
+        req.ai_generation,
+        req.content_rights,
+        req.perceptual_hash,
+        short_of(req.thumbnail.as_deref()),
+        by,
+    ])
+    .to_string()
+}
+
+/// The one connection an address leads to, when there is one: for taking a
+/// question away with the connection it names. It allows nothing.
+fn link_it_names(state: &AppState, origin: Option<&str>) -> Option<String> {
+    let origin = origin?;
+    let linked = state.linked_third_party_apps.lock().unwrap();
+    let mut from_there = linked.iter().filter(|a| a.program.is_none() && a.origin.as_deref() == Some(origin));
+    let only = from_there.next().filter(|_| from_there.next().is_none());
+    only.map(|link| link.app_agent_pub_key.clone())
 }
 
 /// A picture or any other long text, in a job's key.
@@ -549,7 +600,7 @@ fn ask_person_for(
         key
     });
     // A program that asks to connect has no token yet: its key says which it is.
-    let asker = asker.or_else(|| payload.get("program")?.get("key")?.as_str().map(String::from)).or(facts.link_key);
+    let asker = asker.or_else(|| payload.get("program")?.get("key")?.as_str().map(String::from)).or(facts.link_key).or_else(|| link_it_names(&state.app_state, origin.as_deref()));
     let prove = needs_the_person(kind, facts.asker, &payload);
     let pushed = state.app_state.requests.push(
         crate::requests::NewRequest {
@@ -4550,15 +4601,7 @@ async fn sign_document_handler(
         // → join its job instead of publishing twice.
         // Only the same asker's: a job's answer is the signature, and another
         // app that names the same file is asked about by itself.
-        let fingerprint = serde_json::json!([
-            "sign",
-            req.file_hash,
-            req.commit,
-            req.supersedes,
-            req.app_name,
-            asked_by(&state.app_state, origin.as_deref()),
-        ])
-        .to_string();
+        let fingerprint = sign_job_key(&req, asked_by(&state.app_state, origin.as_deref()));
         let (job_id, joined) = state.op_jobs.create_or_join_for("sign", &fingerprint, keep_secs);
         let started = serde_json::json!({ "job_id": job_id, "kept": keep_secs.is_some(), "keep_secs": keep_secs });
         if joined {
@@ -8599,6 +8642,18 @@ mod identity_gate_tests {
         assert_eq!(asker_of(Some("yoai://notes"), true, None), Asker::App);
         assert_eq!(asker_of(Some("yoai://notes"), false, None), Asker::Program, "an app that did not show its token");
         assert_eq!(asker_of(Some("http://tauri.localhost"), false, Some(true)), Asker::Program);
+        // An app whose window runs from this device: its token says which it is.
+        for own in ["http://localhost:3000", "http://127.0.0.1:5173", "http://[::1]:80", "null", "file://"] {
+            assert_eq!(asker_of(Some(own), true, Some(false)), Asker::App, "{own}");
+            assert_eq!(asker_of(Some(own), true, None), Asker::App, "{own}");
+            assert_eq!(asker_of(Some(own), false, Some(false)), Asker::Program, "{own}");
+            assert_eq!(asker_of(Some(own), true, Some(true)), Asker::Page, "{own}");
+        }
+        // A yes remembered for the page is the page's.
+        assert!(!silent_signature_allowed(true, false, "http://localhost:3000", Asker::App, Some("k"), Some("k")));
+        for site in ["https://localhost.example", "http://127.0.0.1.example", "https://a.example"] {
+            assert_eq!(asker_of(Some(site), true, Some(false)), Asker::Program, "{site}");
+        }
         for app in [true, false] {
             assert_eq!(asker_of(tool, app, Some(true)), Asker::Program);
         }
@@ -8652,6 +8707,58 @@ mod identity_gate_tests {
         assert_eq!(ask_as(Some(true), "POST", "/sign-document").await, (200, "Page".into()));
         assert_eq!(ask_as(Some(false), "GET", "/connections").await.0, 403);
         assert_eq!(ask_as(Some(true), "GET", "/connections").await.0, 200);
+    }
+
+    /// Two requests share a job only when they are one: the same asker, and
+    /// the same in everything that is shown, signed or published.
+    #[tokio::test]
+    async fn a_signature_is_shared_only_by_the_same_request_twice() {
+        let (_dir, app) = vault(Some(HELD));
+        let req = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({ "file_hash": "aa", "commit": true });
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<SignDocumentRequest>(body).unwrap()
+        };
+        let none = serde_json::json!({});
+        assert_eq!(sign_job_key(&req(none.clone()), none.clone()), sign_job_key(&req(none.clone()), none.clone()));
+        for other in [
+            serde_json::json!({ "comment": "mine" }),
+            serde_json::json!({ "intent": "approval" }),
+            serde_json::json!({ "label": "a.pdf" }),
+            serde_json::json!({ "ai_generation": "full" }),
+            serde_json::json!({ "content_rights": { "license": "x" } }),
+            serde_json::json!({ "perceptual_hash": { "h": 1 } }),
+            serde_json::json!({ "thumbnail": "data:image/png;base64,AA" }),
+            serde_json::json!({ "client_id": "another" }),
+        ] {
+            assert_ne!(sign_job_key(&req(none.clone()), none.clone()), sign_job_key(&req(other.clone()), none.clone()), "{other}");
+        }
+        let by = |asker: Asker, link_key: Option<&str>| REQUEST_EXPECTED_IDENTITY.scope(ExpectedIdentity { asker, link_key: link_key.map(String::from), ..Default::default() }, async { asked_by(&app, Some("yoai://notes")) });
+        assert_eq!(by(Asker::App, Some("k")).await, by(Asker::App, Some("k")).await);
+        assert_eq!(by(Asker::Program, Some("k")).await, by(Asker::Program, Some("k")).await);
+        assert_eq!(by(Asker::Page, None).await, by(Asker::Page, None).await);
+        assert_ne!(by(Asker::Program, None).await, by(Asker::Program, None).await, "two that cannot be told apart");
+    }
+
+    /// An app that leaves its token out is still asked about as what it
+    /// names, so its question goes when the connection does.
+    #[test]
+    fn an_address_leads_to_its_connection_only_when_there_is_one() {
+        let (_dir, app) = vault(Some(HELD));
+        with_program(&app, false);
+        let tool = Some(crate::programs::TOOL_ORIGIN);
+        assert_eq!(link_it_names(&app, tool), None, "the tool's address is every program's");
+        let mut one = app.linked_third_party_apps.lock().unwrap()[0].clone();
+        one.program = None;
+        one.origin = Some("yoai://notes".into());
+        one.app_agent_pub_key = "its-key".into();
+        app.linked_third_party_apps.lock().unwrap().push(one.clone());
+        assert_eq!(link_it_names(&app, Some("yoai://notes")).as_deref(), Some("its-key"));
+        assert_eq!(link_it_names(&app, Some("yoai://other")), None);
+        assert_eq!(link_it_names(&app, None), None);
+        one.app_agent_pub_key = "another".into();
+        app.linked_third_party_apps.lock().unwrap().push(one);
+        assert_eq!(link_it_names(&app, Some("yoai://notes")), None, "either of two");
     }
 
     /// What was allowed a connection counts for who shows its token.
