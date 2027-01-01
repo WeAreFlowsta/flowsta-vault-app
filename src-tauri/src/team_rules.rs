@@ -563,7 +563,7 @@ pub(crate) const IS_A_RULE: &str = "That is what a rule on the team's page is ca
 /// heading and the rule's would read the same. The names are those of
 /// `PART_NAMES` in `src/lib/team-words.ts`; "Ending the club" is one too.
 fn is_a_rule(name: &str) -> bool {
-    const NAMES: [&str; 17] = ["letting someone in", "removing someone", "choosing who holds a role", "changing these rules", "joining", "who can be a member", "time to object", "another look", "someone who goes quiet", "a tie", "pausing an ai", "reminders", "when someone leaves", "the team as a whole", "the name", "the order", "words"];
+    const NAMES: [&str; 18] = ["what changes later", "letting someone in", "removing someone", "choosing who holds a role", "changing these rules", "joining", "who can be a member", "time to object", "another look", "someone who goes quiet", "a tie", "pausing an ai", "reminders", "when someone leaves", "the team as a whole", "the name", "the order", "words"];
     // However the words are set apart.
     let name = name.split(['_', '-', ' ']).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
     NAMES.contains(&name.as_str()) || ["ending the ", "signing for the ", "in the app "].iter().any(|start| name.starts_with(start))
@@ -876,10 +876,185 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
         None => "Nothing is deleted after a set time.".into(),
         Some(days) => format!("What the team holds is kept for {days} days."),
     }));
+    all.extend(later_sentences(rules));
+    all
+}
+
+// ---- What changes later ----
+
+/// The longest a step says what has to happen.
+pub(crate) const MAX_EVENT: usize = 200;
+
+pub(crate) const EVENT_SHAPE: &str = "What has to happen is one line of 200 characters at most, with no quotation marks.";
+
+/// Whether what has to happen can stand in quotation marks and be nothing
+/// but that.
+pub(crate) fn plain_event(event: &str) -> bool {
+    !event.is_empty() && event.chars().count() <= MAX_EVENT && plain_title(event) && event.split(' ').all(|word| !word.is_empty() && !word.chars().any(char::is_whitespace))
+}
+
+/// Who confirms that something happened, in words. None where a person is
+/// named: a name is not a sentence.
+fn who_confirms(by: &WhoMayPause, needed: Needed) -> Option<String> {
+    let whom = match by {
+        WhoMayPause::EveryPerson => "in the team".to_string(),
+        WhoMayPause::Named { roles, people } if people.is_empty() && !roles.is_empty() => format!("with the role {}", list(roles)),
+        WhoMayPause::Named { .. } => return None,
+    };
+    Some(match needed {
+        Needed::Count(1) => format!("any one person {whom}"),
+        Needed::Count(count) => format!("any {count} people {whom}"),
+        Needed::All => format!("everyone {whom}"),
+        Needed::Share(share) => format!("{} of those {whom}", share_words(share)),
+    })
+}
+
+/// What is said before and after what has to happen, where people confirm it.
+fn around_event(when: &teams::When, asks: bool) -> Option<(String, String)> {
+    let teams::When::Confirmed { by, needed } = when else { return None };
+    Some(("When this has happened: \u{201c}".into(), format!("\u{201d}, confirmed by {}, {}", who_confirms(by, *needed)?, what_then(asks))))
+}
+
+fn what_then(asks: bool) -> &'static str {
+    if asks { "those who change this agreement are asked to make this change." } else { "these rules change." }
+}
+
+/// What a step of an agreement says of when it comes, letter for letter as
+/// it is signed. `event` is what has to happen, for one that people
+/// confirm. None for a step this Vault has no words for.
+pub(crate) fn step_says(when: &teams::When, asks: bool, event: Option<&str>) -> Option<String> {
+    let then = what_then(asks);
+    match when {
+        teams::When::From(at) => {
+            // The start of a day a calendar can show.
+            let day = at / teams::DAY_MS;
+            let (year, month, date) = day_of(day);
+            (event.is_none() && at % teams::DAY_MS == 0 && days_to(&last_day(at + 1)) == Some(day)).then(|| format!("{} {} {date}, {year} (UTC), {then}", if asks { "On" } else { "From" }, MONTHS[(month - 1) as usize]))
+        }
+        teams::When::People(people) => event.is_none().then(|| format!("Once the team has {people} people, {then}")),
+        teams::When::Confirmed { .. } => {
+            let (before, after) = around_event(when, asks)?;
+            event.filter(|event| plain_event(event)).map(|event| format!("{before}{event}{after}"))
+        }
+    }
+}
+
+/// What has to happen for a step, read from what it says. None for one
+/// that waits on a day or a number of people.
+pub(crate) fn event_of(stage: &teams::Later) -> Option<&str> {
+    let (before, after) = around_event(&stage.when, stage.asks)?;
+    stage.says.strip_prefix(before.as_str())?.strip_suffix(after.as_str())
+}
+
+/// The words that come with a step, as a team's agreement holds its own.
+pub(crate) fn step_words(stage: &teams::Later) -> Vec<crate::team_words::WordsOut> {
+    stage.words.iter().map(|one| crate::team_words::WordsOut { heading: one.heading.clone(), text: one.text.clone(), step: Some(stage.id.clone()) }).collect()
+}
+
+/// The rules a step is compared with: those that hold just before it.
+fn without_steps(rules: &Rules) -> Rules {
+    let mut rules = rules.for_the_next_version();
+    rules.later = Vec::new();
+    rules
+}
+
+/// What a step changes, as sentences: each rule that reads differently
+/// from then on, under the id it has now.
+pub(crate) fn step_changes(before: &Rules, then: &Rules) -> Vec<Sentence> {
+    let (old, new) = (shown(&without_steps(before)), shown(&without_steps(then)));
+    let same = |one: &Sentence, all: &[Sentence]| all.iter().any(|other| other.id == one.id && other.says == one.says);
+    let gone = old.iter().filter(|was| !new.iter().any(|now| now.id == was.id)).map(|was| Sentence { id: was.id.clone(), says: format!("No longer: {}", was.says) });
+    new.iter().filter(|now| !same(now, &old)).map(|now| Sentence { id: now.id.clone(), says: format!("From then on: {}", now.says) }).chain(gone).collect()
+}
+
+/// What a step waits for while the team could not go on under it, said
+/// from all that [`teams::State::waits_for`] can answer.
+fn waits_words(then: &Rules) -> String {
+    let has = |may: May| then.path(may.as_str()).is_some() || then.roles.iter().any(|(_, can)| can.contains(&may));
+    let mut can = vec!["change this agreement", "let someone in"];
+    can.extend([(May::RemoveMember, "remove someone"), (May::GiveRole, "say who holds a role")].iter().filter(|(may, _)| has(*may)).map(|(_, does)| *does));
+    let last = can.pop().unwrap_or_default();
+    let also = match &then.if_someone_cannot_act {
+        IfSomeoneCannotAct::TheOthers { .. } => "",
+        IfSomeoneCannotAct::Named { .. } => " It waits too while the person named to take over could change this agreement themselves then.",
+        IfSomeoneCannotAct::NobodyYet => " It waits too while more than one person could change this agreement then, as nobody is named to take over.",
+    };
+    format!("It waits while nobody in the team could {} or {last} then.{also}", can.join(", "))
+}
+
+/// Everything an agreement says of what changes later: each step, what it
+/// waits for and what it changes, and then what is so for all of them.
+fn later_sentences(rules: &Rules) -> Vec<Sentence> {
+    let mut all: Vec<Sentence> = Vec::new();
+    let mut before = rules;
+    let mut earlier: Option<String> = None;
     for stage in &rules.later {
-        say(&format!("later.{}", stage.id), Some(format!("Later: {}", stage.says)));
+        let id = format!("later.{}", stage.id);
+        // In words of this Vault's own, or as whoever wrote it says it.
+        let own = step_says(&stage.when, stage.asks, event_of(stage)).as_deref() == Some(stage.says.as_str());
+        all.push(Sentence { id: id.clone(), says: if own { stage.says.clone() } else { format!("Later: {}", stage.says) } });
+        // Each is written on the one before it, so which one that is is said.
+        if let Some(earlier) = &earlier {
+            all.push(Sentence { id: format!("{id}.after"), says: format!("It comes only after this: {earlier}") });
+        }
+        earlier = Some(stage.says.clone());
+        if let Some((role, least)) = &stage.first {
+            let role = role_says(role);
+            let hold = if *least == 1 { format!("at least one person holds the role {role}") } else { format!("at least {least} people hold the role {role}") };
+            all.push(Sentence { id: format!("{id}.first"), says: format!("It waits until {hold}. Someone away or suspended is not counted.") });
+        }
+        all.push(Sentence { id: format!("{id}.waits"), says: waits_words(&stage.then) });
+        all.extend(step_changes(before, &stage.then).into_iter().map(|one| Sentence { id: format!("{id}.{}", one.id), says: one.says }));
+        match stage.words.len() {
+            0 => {}
+            1 => all.push(Sentence { id: format!("{id}.words"), says: "One written part is added to this agreement then.".into() }),
+            many => all.push(Sentence { id: format!("{id}.words"), says: format!("{many} written parts are added to this agreement then.") }),
+        }
+        before = &stage.then;
+    }
+    let (several, asks) = (rules.later.len() > 1, rules.later.iter().any(|stage| stage.asks));
+    let mut says: Vec<&str> = Vec::new();
+    if several {
+        says.push("These changes come in this order. One that does not happen holds back those after it until the team signs a new version.");
+    }
+    if rules.later.iter().any(|stage| !stage.asks) {
+        says.push(if asks { "Nobody signs again when one comes by itself." } else if several { "Nobody signs again when one comes." } else { "Nobody signs again when it comes." });
+    }
+    if asks {
+        says.push("Where those who change this agreement are asked, nothing changes unless they sign it.");
+    }
+    if rules.later.iter().any(|stage| matches!(stage.when, teams::When::Confirmed { .. })) {
+        says.push("What someone confirms is their word, and nobody checks it.");
+    }
+    if !says.is_empty() {
+        all.push(Sentence { id: "later".into(), says: says.join(" ") });
     }
     all
+}
+
+/// Whether every step of these rules is one [`later_sentences`] says all
+/// of: when it comes in this Vault's own words, rules that are each shown
+/// in full, and nobody named who is not named today. One that changes
+/// nothing is not among them.
+fn steps_shown(rules: &Rules) -> bool {
+    let mut before = rules;
+    rules.later.iter().all(|stage| {
+        let (held, then) = (before, &stage.then);
+        before = then;
+        step_says(&stage.when, stage.asks, event_of(stage)).as_deref() == Some(stage.says.as_str())
+            && shown_in_full(then)
+            && crate::team_words::named_in(then).iter().all(|one| crate::team_words::named_in(rules).contains(one))
+            && crate::team_words::problem(&step_words(stage)).is_none()
+            && !(stage.words.is_empty() && step_changes(held, then).is_empty())
+    })
+}
+
+/// The rules in force in a team, with the steps that can still come and
+/// none that came: what its page shows, and what a new version starts from.
+pub(crate) fn rules_now(state: &teams::State) -> Rules {
+    let mut rules = state.rules.clone();
+    rules.later = state.to_come().into_iter().cloned().collect();
+    rules
 }
 
 /// The words of one block of a team's agreement: the sentences of the
@@ -1002,8 +1177,8 @@ pub(crate) fn templates_out(me: &str) -> Vec<TemplateOut> {
 
 /// Whether every one of these rules is stated by one of [`sentences`],
 /// so that two sets of them that differ always read differently. Rules
-/// that hold more are not shown from here yet: steps that come later,
-/// limits on what an app lets people do, a yes it takes each time, what of
+/// that hold more are not shown from here yet: a step that comes later in
+/// other words than this Vault's, limits on what an app lets people do, a yes it takes each time, what of
 /// it an AI may hold, people named to pause, a role or a word for the team that could pass for part of a
 /// sentence, or a role that ends by itself.
 pub(crate) fn shown_in_full(rules: &Rules) -> bool {
@@ -1015,7 +1190,7 @@ pub(crate) fn shown_in_full(rules: &Rules) -> bool {
     // A count has a sentence only for a power that is counted and that some role holds.
     let held = |may: May| rules.roles.iter().any(|(_, can)| can.contains(&may));
     let counted = |kind: &str| if kind == "tighten" || kind == "name" { held(May::ChangeAgreement) } else { teams::COUNTED.iter().any(|may| may.as_str() == kind && held(*may)) };
-    rules.later.is_empty()
+    steps_shown(rules)
         && teams::LENGTHS.iter().all(|length| rules.lengths.stated(length.name).is_none() || length_words(length.name, 1).is_some())
         && rules.life.iter().all(|(rule, life)| life.ends.as_ref().is_none_or(|end| plain_end(end) && end_sides(rules, rule).is_some()))
         && rules.terms.iter().all(|(_, term)| plain_term(term))
@@ -1107,8 +1282,12 @@ fn words_are_rules(document: &Value) -> Option<Rules> {
     if blocks.iter().take(4).map(|block| block["block"].as_str().unwrap_or_default()).collect::<Vec<_>>() != ["parties", "roles", "who_may", "keeping"] {
         return None;
     }
-    crate::team_words::words_of(document)?;
+    let words = crate::team_words::words_of(document)?;
     let (rules, _) = teams::rules(document).ok()?;
+    // All of them together are no more than one agreement holds.
+    if crate::team_words::problem(&[words, crate::team_words::words_to_come(&rules)].concat()).is_some() {
+        return None;
+    }
     let earlier = |text: String| text.replace(NOBODY_LEFT, NOBODY_LEFT_BEFORE);
     let written = [
         rules.blocks(&block_text),
@@ -1821,7 +2000,7 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
     for edit in edits {
         edited(&mut rules, edit)?;
     }
-    written_next(current, hash, me, &before, &rules, None, made_at)
+    written_next(current, hash, me, &before, &[], &rules, None, made_at)
 }
 
 pub(crate) const FOUNDERS_ROLE: &str = "The agreement names the people who started the team by this role, so it stays. It can be called something else.";
@@ -1833,6 +2012,12 @@ pub(crate) fn in_plain_words(why: String) -> String {
     const PLACES: [&str; 3] = ["blocks[", "who_may", "custom."];
     if why.contains("nobody could remove a holder of the role") {
         OUT_OF_REACH.into()
+    } else if why.contains("nobody could be given it until then") {
+        "From then on a role can do something that nobody who says who holds a role can do, so nobody could be given that role before. Let those who say who holds a role do it too.".into()
+    } else if why.contains("nobody could open a link") {
+        "From then on people who join with a link can do something that nobody who lets people in can do, so nobody could open a link. Let those who let people in do it too.".into()
+    } else if why.contains("takes changing the agreement away from every role that starts with it") {
+        "At least one role that changes the rules now has to go on changing them.".into()
     } else if why.contains("while some role could be held by a person nobody may remove") {
         let rule = if why.contains("asks every person to sign") { "Everyone signs a new version" } else { "An objection stops a change" };
         format!("{rule}, so there has to be someone who can remove anyone: otherwise one person could hold everything up for good. Let those who remove people do everything the other roles do.")
@@ -1866,7 +2051,11 @@ pub(crate) fn stands(current: &Value, staged: bool, ended: &[String]) -> Result<
 /// The next version with these rules, and with these words in place of
 /// the ones there are where they are given: written, read back, and
 /// compared with what stands.
-pub(crate) fn written_next(current: &Value, hash: &str, me: &str, before: &Rules, rules: &Rules, words: Option<&[crate::team_words::WordsOut]>, made_at: &str) -> Result<(Value, Vec<RuleChange>), String> {
+///
+/// `came`: the words that came with the steps that have, which the new
+/// version has as its own.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn written_next(current: &Value, hash: &str, me: &str, before: &Rules, came: &[crate::team_words::WordsOut], rules: &Rules, words: Option<&[crate::team_words::WordsOut]>, made_at: &str) -> Result<(Value, Vec<RuleChange>), String> {
     // A day a rule holds until is a day still to come when the version
     // is written: one already past would read as history and hold on.
     let written_on = made_at.get(..10).and_then(days_to).ok_or("This version has no day it was written.")?;
@@ -1906,13 +2095,14 @@ pub(crate) fn written_next(current: &Value, hash: &str, me: &str, before: &Rules
         map.remove("open_until");
         map.remove("written_by");
         match words {
-            Some([]) => map.remove("if_words_and_rules_disagree"),
+            Some([]) if crate::team_words::words_to_come(rules).is_empty() => map.remove("if_words_and_rules_disagree"),
             Some(_) => map.insert("if_words_and_rules_disagree".into(), json!("rules")),
             None => None,
         };
     }
     let now = reads(&document).map_err(|why| if why.contains("nobody could remove a holder of the role") { OUT_OF_REACH.into() } else { why })?;
-    let worded = || crate::team_words::beside(current, &document, false).is_some_and(|beside| !beside.held_more && !beside.nothing());
+    let stands = crate::team_words::Stands { rules: before.clone(), came: came.to_vec() };
+    let worded = || crate::team_words::beside(current, Some(&stands), &document, false).is_some_and(|beside| !beside.held_more && !beside.nothing());
     if same_rules(before, &now) && !worded() {
         return Err("Nothing is changed yet.".into());
     }

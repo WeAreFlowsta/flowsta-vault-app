@@ -28,10 +28,53 @@ const MAX_HEADING: usize = 200;
 pub(crate) const NOT_SHOWN: &str = "This team's agreement holds something Flowsta Vault cannot show you, so it does not sign it.";
 
 /// One written clause, as typed.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WordsOut {
     pub heading: Option<String>,
     pub text: String,
+    /// The step it comes with, by its name in the agreement, where it is
+    /// not part of the agreement yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+}
+
+/// A team's agreement as it stands: the rules in force with the steps
+/// that can still come, and the words that came with those that did.
+#[derive(Clone, Debug)]
+pub(crate) struct Stands {
+    pub rules: Rules,
+    pub came: Vec<WordsOut>,
+}
+
+impl Stands {
+    pub(crate) fn of(state: &teams::State) -> Stands {
+        let came = state.words_that_came().into_iter().map(|one| WordsOut { heading: one.heading.clone(), text: one.text.clone(), step: None }).collect();
+        Stands { rules: team_rules::rules_now(state), came }
+    }
+
+    /// An agreement as it stands from the start, and once each step that
+    /// comes by itself has.
+    pub(crate) fn each(rules: &Rules) -> Vec<Stands> {
+        let mut all = vec![Stands { rules: rules.clone(), came: Vec::new() }];
+        for (n, stage) in rules.later.iter().enumerate() {
+            if stage.asks {
+                break;
+            }
+            let mut then = stage.then.clone();
+            then.later = rules.later[n + 1..].to_vec();
+            let mut came = all[n].came.clone();
+            came.extend(team_rules::step_words(stage).into_iter().map(|one| WordsOut { step: None, ..one }));
+            all.push(Stands { rules: then, came });
+        }
+        all
+    }
+
+    /// An agreement with this step of it in force. `None` where it has no
+    /// such step, or one that does not come by itself.
+    pub(crate) fn at(rules: &Rules, step: &str) -> Option<Stands> {
+        let came = rules.later.iter().position(|stage| stage.id == step)? + 1;
+        Self::each(rules).into_iter().nth(came)
+    }
 }
 
 /// What a role is there for, in the team's own words.
@@ -54,8 +97,9 @@ pub(crate) struct NamedOut {
 pub(crate) struct Said {
     /// Its rules, a sentence each, made from the rules themselves.
     pub sentences: Vec<Sentence>,
-    /// Its written clauses, in order. Where there are any, it says that
-    /// the rules win if the two disagree.
+    /// Its written clauses, in order, those that came with a step after
+    /// them, and then those that come with a step still to come. Where it
+    /// has any of its own, it says that the rules win if the two disagree.
     pub words: Vec<WordsOut>,
     pub about: Vec<AboutOut>,
     pub named: Vec<NamedOut>,
@@ -192,7 +236,9 @@ pub(crate) fn problem(words: &[WordsOut]) -> Option<String> {
 pub(crate) fn words_of(document: &Value) -> Option<Vec<WordsOut>> {
     let words = clauses(document)?;
     let wins = document.get("if_words_and_rules_disagree");
-    let says_so = if words.is_empty() { wins.is_none() } else { wins.is_some_and(|wins| wins == "rules") };
+    // So it is where the only words are those that come with a step.
+    let to_come = document["blocks"][2]["custom"]["later"].as_array().into_iter().flatten().any(|stage| stage["blocks"].as_array().is_some_and(|blocks| blocks.len() > 3));
+    let says_so = if words.is_empty() && !to_come { wins.is_none() } else { wins.is_some_and(|wins| wins == "rules") };
     (says_so && problem(&words).is_none()).then_some(words)
 }
 
@@ -209,9 +255,14 @@ fn clauses(document: &Value) -> Option<Vec<WordsOut>> {
                 Some(heading) => Some(heading.as_str()?.to_string()),
             };
             (only && block["block"] == "clause").then_some(())?;
-            Some(WordsOut { heading, text: block["text"].as_str()?.to_string() })
+            Some(WordsOut { heading, text: block["text"].as_str()?.to_string(), step: None })
         })
         .collect()
+}
+
+/// The words that come with the steps of these rules, each naming its step.
+pub(crate) fn words_to_come(rules: &Rules) -> Vec<WordsOut> {
+    rules.later.iter().flat_map(team_rules::step_words).collect()
 }
 
 pub(crate) fn about_of(rules: &Rules) -> Vec<AboutOut> {
@@ -255,11 +306,11 @@ pub(crate) fn clause(words: &WordsOut) -> Value {
 }
 
 /// Everything a team's agreement says, or `None` where it holds anything
-/// that would be left out. `stands`: the rules in force, where a later
-/// step of the agreement changed them.
-pub(crate) fn said(document: &Value, stands: Option<&Rules>) -> Option<Said> {
+/// that would be left out. `stands`: how it stands in its team, where a
+/// day or a step that came has changed it.
+pub(crate) fn said(document: &Value, stands: Option<&Stands>) -> Option<Said> {
     let document = &alone(document);
-    let words = words_of(document).filter(|_| team_rules::only_known_members(document))?;
+    let mut words = words_of(document).filter(|_| team_rules::only_known_members(document))?;
     let (rules, _) = teams::rules(document).ok()?;
     // Both are said in quote marks, and neither may end them.
     if name_problem(&rules).is_some() {
@@ -270,7 +321,9 @@ pub(crate) fn said(document: &Value, stands: Option<&Rules>) -> Option<Said> {
     if team_rules::says_what_it_states(document).is_none() && !crate::team_home::said_by_setup(document) && !crate::team_home::said_by_group(document) {
         return None;
     }
-    let stands = stands.unwrap_or(&rules);
+    words.extend(stands.into_iter().flat_map(|stands| stands.came.iter().cloned()));
+    let stands = stands.map_or(&rules, |stands| &stands.rules);
+    words.extend(words_to_come(stands));
     Some(Said { sentences: team_rules::shown(stands), words, about: about_of(&rules), named: named_in(stands) })
 }
 
@@ -289,7 +342,7 @@ pub(crate) fn not_signed(document: &Value) -> Option<String> {
         return None;
     }
     // What a person can put right is said.
-    name_problem(&rules).map(str::to_string).or_else(|| problem(&clauses(document)?)).or_else(|| Some(NOT_SHOWN.to_string()))
+    name_problem(&rules).map(str::to_string).or_else(|| problem(&[clauses(document)?, words_to_come(&rules)].concat())).or_else(|| Some(NOT_SHOWN.to_string()))
 }
 
 // ---- What a new version changes beside its rules ----
@@ -430,11 +483,12 @@ fn out_of_order(old: &[String], new: &[String]) -> Vec<String> {
 
 /// What `proposed` changes beside its rules. `None` where its own words
 /// cannot be shown. `held_more`: nothing of the version before is taken as
-/// shown, so everything here is new.
-pub(crate) fn beside(current: &Value, proposed: &Value, held_more: bool) -> Option<Beside> {
+/// shown, so everything here is new. `stands`: how that version stands in
+/// its team, where a step of it has come.
+pub(crate) fn beside(current: &Value, stands: Option<&Stands>, proposed: &Value, held_more: bool) -> Option<Beside> {
     let new = words_of(proposed)?;
     let (rules, _) = teams::rules(proposed).ok()?;
-    let before = if held_more { None } else { teams::rules(current).ok().map(|(rules, _)| rules).zip(words_of(current)) };
+    let before = if held_more { None } else { teams::rules(current).ok().map(|(rules, _)| stands.map_or(rules, |stands| stands.rules.for_the_next_version())).zip(words_of(current).map(|own| own.into_iter().chain(stands.into_iter().flat_map(|stands| stands.came.iter().cloned())).collect::<Vec<_>>())) };
     let held_more = before.is_none();
     let (old_rules, old) = before.map_or((None, Vec::new()), |(rules, words)| (Some(rules), words));
 
@@ -455,6 +509,29 @@ pub(crate) fn beside(current: &Value, proposed: &Value, held_more: bool) -> Opti
         }
     }
     words.extend(old.iter().enumerate().filter(|(o, _)| !of.contains(&Some(*o))).map(|(_, gone)| WordsChangeOut { before: Some(gone.clone()), now: None, after: None }));
+    // Words that come with a step are compared with those of the same step,
+    // and are said to be of it.
+    let (to_come, had_to_come) = (words_to_come(&rules), old_rules.as_ref().map(words_to_come).unwrap_or_default());
+    let mut steps: Vec<&Option<String>> = to_come.iter().chain(&had_to_come).map(|one| &one.step).collect();
+    steps.dedup();
+    let mut seen: Vec<&Option<String>> = Vec::new();
+    for step in steps {
+        if seen.contains(&step) {
+            continue;
+        }
+        seen.push(step);
+        let of_step = |list: &[WordsOut]| -> Vec<WordsOut> { list.iter().filter(|one| one.step == *step).cloned().collect() };
+        let (was, is) = (of_step(&had_to_come), of_step(&to_come));
+        // In another order they read otherwise, so then all of them are said again.
+        let same = was == is;
+        if !same && was.len() == is.len() && was.iter().all(|one| is.contains(one)) {
+            words.extend(is.iter().map(|one| WordsChangeOut { before: None, now: Some(one.clone()), after: None }));
+            continue;
+        }
+        let of = matched(&was, &is);
+        words.extend(is.iter().enumerate().filter(|(n, now)| of[*n].map(|o| &was[o]) != Some(*now)).map(|(n, now)| WordsChangeOut { before: of[n].map(|o| was[o].clone()), now: Some(now.clone()), after: None }));
+        words.extend(was.iter().enumerate().filter(|(o, _)| !of.contains(&Some(*o))).map(|(_, gone)| WordsChangeOut { before: Some(gone.clone()), now: None, after: None }));
+    }
 
     // A role is the same role by its new name.
     let called = |role: &String| rules.was.iter().find(|(_, before)| before == role).map_or_else(|| role.clone(), |(now, _)| now.clone());
@@ -517,7 +594,7 @@ mod tests {
     }
 
     fn words(list: &[(Option<&str>, &str)]) -> Vec<WordsOut> {
-        list.iter().map(|(heading, text)| WordsOut { heading: heading.map(str::to_string), text: text.to_string() }).collect()
+        list.iter().map(|(heading, text)| WordsOut { heading: heading.map(str::to_string), text: text.to_string(), step: None }).collect()
     }
 
     fn a_role(document: &Value) -> String {
@@ -563,7 +640,7 @@ mod tests {
         }
         assert_eq!(more(&|d| d["blocks"][4]["text"] = json!("The fee is [amount].")).2.as_deref(), Some("\u{201c}amount\u{201d} is still to be filled in."));
         // Marks piled on a letter reach over the lines around it; the two some writing needs do not.
-        let on = |text: String| problem(&[WordsOut { heading: None, text }]);
+        let on = |text: String| problem(&[WordsOut { text, ..Default::default() }]);
         assert!(on(format!("Dues{} are due.", "\u{301}".repeat(4))).is_some_and(|why| why.contains("too many marks")));
         assert_eq!(on("Vie\u{302}\u{323}t Nam.".into()), None);
         // That its maker pays for a signer who ran out is no rule of the team.
@@ -620,8 +697,8 @@ mod tests {
         assert!(!fine("See [[fee]]."));
         assert!(fine("An empty list is [] here, and 3] too."));
         assert!(!fine("   ") && !fine(&"x".repeat(MAX_TEXT + 1)));
-        assert!(problem(&vec![WordsOut { heading: None, text: "x".into() }; MAX_WORDS + 1]).is_some());
-        assert!(problem(&vec![WordsOut { heading: None, text: "x".repeat(MAX_TEXT) }; 7]).is_some());
+        assert!(problem(&vec![WordsOut { text: "x".into(), ..Default::default() }; MAX_WORDS + 1]).is_some());
+        assert!(problem(&vec![WordsOut { text: "x".repeat(MAX_TEXT), ..Default::default() }; 7]).is_some());
         assert!(problem(&words(&[(Some("Two\nlines"), "x")])).is_some());
     }
 
@@ -654,23 +731,23 @@ mod tests {
         let role = a_role(&with(&[], json!({})));
         let named = format!("role.{role}");
         let before = with(&[(Some("Tools"), "Bring them back."), (Some("Money"), "Each pays 10.")], json!({ "page": [named, "words", "join", "words"] }));
-        let same = beside(&before, &before, false).unwrap();
+        let same = beside(&before, None, &before, false).unwrap();
         assert!(same.nothing() && !same.held_more);
 
         let after = with(&[(Some("Tools"), "Bring them back clean."), (Some("Money"), "Each pays 10."), (None, "Be kind.")], json!({ "page": [named, "words", "join", "words", "words"] }));
-        let changed = beside(&before, &after, false).unwrap();
+        let changed = beside(&before, None, &after, false).unwrap();
         assert!(changed.moved.is_empty());
         assert_eq!(changed.words.len(), 2);
         assert_eq!((changed.words[0].before.as_ref().unwrap().text.as_str(), changed.words[0].now.as_ref().unwrap().text.as_str()), ("Bring them back.", "Bring them back clean."));
         assert_eq!(changed.words[1], WordsChangeOut { before: None, now: words(&[(None, "Be kind.")]).pop(), after: Some(PartOut { part: "words".into(), heading: Some("Money".into()) }) });
 
         // Back again: one is changed and one is gone.
-        let back = beside(&after, &before, false).unwrap();
+        let back = beside(&after, None, &before, false).unwrap();
         assert_eq!(back.words.iter().map(|one| one.now.is_some()).collect::<Vec<_>>(), [true, false]);
 
         // The same words above another rule are said as moved.
         let moved = with(&[(Some("Money"), "Each pays 10."), (Some("Tools"), "Bring them back.")], json!({ "page": ["words", named, "words", "join"] }));
-        let moved = beside(&before, &moved, false).unwrap();
+        let moved = beside(&before, None, &moved, false).unwrap();
         assert!(moved.words.is_empty());
         assert_eq!(moved.moved, [MovedOut { what: PartOut { part: "words".into(), heading: Some("Money".into()) }, after: None }]);
 
@@ -678,13 +755,13 @@ mod tests {
         let pages = |page: Value| with(&[(Some("Tools"), "Bring them back."), (Some("Money"), "Each pays 10.")], json!({ "page": page }));
         let (long, short) = (pages(json!([named, "end_team", "words", "join", "words"])), pages(json!([named, "words", "join", "words"])));
         for (from, to) in [(&long, &short), (&short, &long)] {
-            assert_eq!(beside(from, to, false).unwrap().moved, []);
+            assert_eq!(beside(from, None, to, false).unwrap().moved, []);
         }
         let other = pages(json!([named, "words", "join", "words", "end_team"]));
-        assert_eq!(beside(&long, &other, false).unwrap().moved.iter().map(|one| one.what.part.as_str()).collect::<Vec<_>>(), ["end_team"]);
+        assert_eq!(beside(&long, None, &other, false).unwrap().moved.iter().map(|one| one.what.part.as_str()).collect::<Vec<_>>(), ["end_team"]);
 
         // Where the version before could not be shown, every word is new.
-        let all = beside(&before, &after, true).unwrap();
+        let all = beside(&before, None, &after, true).unwrap();
         assert!(all.held_more && all.moved.is_empty() && all.words.iter().all(|one| one.before.is_none()));
         assert_eq!(all.words.len(), 3);
     }
@@ -697,9 +774,9 @@ mod tests {
             map.insert(role.clone(), json!(says));
             with(&[], json!({ "about": map }))
         };
-        let changed = beside(&about("Keeps the books"), &about("Looks after people"), false).unwrap();
+        let changed = beside(&about("Keeps the books"), None, &about("Looks after people"), false).unwrap();
         assert_eq!(changed.about, [AboutChangeOut { role: role.clone(), before: Some("Keeps the books".into()), now: Some("Looks after people".into()) }]);
-        let gone = beside(&about("Keeps the books"), &with(&[], json!({})), false).unwrap();
+        let gone = beside(&about("Keeps the books"), None, &with(&[], json!({})), false).unwrap();
         assert_eq!(gone.about[0].now, None);
     }
 }
