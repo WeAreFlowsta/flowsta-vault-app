@@ -96,7 +96,8 @@ export const BlockBody = component$<{ block: BlockOut; blocks: Block[]; all?: bo
 
 const Heading = component$<{ block: Block; title: string; id?: string }>(({ block, title, id }) => (
   <h2 id={id} class="m-0 flex flex-wrap items-center gap-[9px] py-[9.5px] text-[18px] font-bold leading-[1.3] text-fg [overflow-wrap:anywhere]">
-    {title}
+    {/* A place to fill in stands in one piece with the words around it. */}
+    {block.part === "words" ? <span><Gaps text={title} /></span> : title}
     {block.part === "words" && <WordsOnly />}
   </h2>
 ));
@@ -382,6 +383,7 @@ export const BlockPage = component$<{
                       </span>
                       <div id={`team-block-says-${block.key}`} class={`max-w-[66ch] gap-1.5 pb-1.5 text-[16.5px] leading-[1.55] ${BODY}`}>
                         <BlockBody block={block} blocks={page.blocks} all={all.value} settled={page.settled} folded={folded && open.value === block.key} />
+                        {roleKey(block.part) !== null && <Holders role={roleKey(block.part)!} people={people} />}
                       </div>
                     </div>
                   )}

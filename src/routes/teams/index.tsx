@@ -2,6 +2,7 @@ import {
   $,
   component$,
   useSignal,
+  useStore,
   useTask$,
   useVisibleTask$,
   type QRL,
@@ -30,7 +31,7 @@ import { AddApp } from "~/components/teams/AddApp";
 import { Pick } from "~/components/teams/Pick";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { TeamLife } from "~/components/teams/Life";
-import { TeamPage } from "~/components/teams/TeamPage";
+import { TeamPage, type Writing } from "~/components/teams/TeamPage";
 import { TeamRules } from "~/components/teams/TeamRules";
 import { Signals } from "~/components/teams/Signals";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
@@ -138,8 +139,8 @@ export default component$(() => {
   const open = useSignal<string | null>(null);
   const busy = useSignal<string | null>(null);
   const changing = useSignal(false);
-  /** The team whose page of blocks is being changed: it is kept while another part is looked at. */
-  const writing = useSignal<string | null>(null);
+  /** The changes being written to a team's page of blocks, by team: kept while anything else is looked at. */
+  const writing = useStore<Record<string, Writing>>({});
   // Which part of a team's page is open: team, agreement, apps or history.
   const tab = useSignal("team");
   const adding = useSignal(false);
@@ -215,7 +216,8 @@ export default component$(() => {
       changing.value ||
       adding.value ||
       inviting.value ||
-      confirming.value
+      confirming.value ||
+      (open.value && tab.value === "agreement" && writing[open.value])
     )
       return;
     said.value = null;
@@ -674,7 +676,8 @@ export default component$(() => {
     const saidIsOver =
       (said.value?.until_gone !== undefined && !team.people.some((p) => p.did === said.value?.until_gone)) ||
       (said.value?.until_people !== undefined && team.people.length >= said.value.until_people);
-    const side = mine.length + others.length + emailed.length > 0 && (at === "team" || at === "agreement");
+    // A page being written has a card of its own there.
+    const side = mine.length + others.length + emailed.length > 0 && (at === "team" || (at === "agreement" && !writing[teamId]));
     const headLine = [
       team.is_a ? team.is_a[0].toUpperCase() + team.is_a.slice(1) : "",
       persons === 1 ? "1 person" : `${persons} people`,
@@ -1400,8 +1403,7 @@ export default component$(() => {
             }}
           />
         )}
-        {(at === "agreement" || writing.value === teamId) && team.in_team && !team.ended && (
-          <div class={at === "agreement" ? "contents" : "hidden"}>
+        {at === "agreement" && team.in_team && !team.ended && (
           <TeamPage
             key={teamId}
             team={teamId}
@@ -1412,7 +1414,8 @@ export default component$(() => {
             can={mayChange}
             writing={writing}
             onDone$={async (inForce) => {
-              said.value = {
+              // Another team can be open by now: this is said on the page of the one it is about.
+              if (open.value === teamId) said.value = {
                 tone: "ok",
                 title: inForce ? "The team's agreement changed" : "You signed the change",
                 line: inForce ? "The new version holds from now. It is in the team's history." : WAITS_LINE,
@@ -1486,7 +1489,6 @@ export default component$(() => {
               )}
             </Card>
           </TeamPage>
-          </div>
         )}
 
         {at === "agreement" && team.in_team && !team.ended && !changing.value && (

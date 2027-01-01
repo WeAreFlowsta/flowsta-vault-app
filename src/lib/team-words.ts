@@ -84,7 +84,10 @@ export const PART_NAMES: Record<string, string> = {
 
 /** A heading people wrote, to stand in quote marks: it ends none of them, and is no longer than a line. */
 function quoted(heading: string): string {
-  const plain = heading.replace(/["\u201c-\u201f\u00ab\u00bb\u2018-\u201b\u2039\u203a\u300c-\u300f\uff02]/g, "'");
+  // The same marks a team's name can't have (`plain_title` in `team_rules.rs`), and two small ones side by side.
+  const plain = heading
+    .replace(/["\u02ba\u02ee\u3003\u201c-\u201f\u00ab\u00bb\uff02\u275d\u275e\u300c-\u300f\u301d-\u301f\u2033\u2036\u2039\u203a\u{1f676}-\u{1f678}]/gu, "'")
+    .replace(/['`\u00b4\u02b9\u02bb-\u02bd\u2018-\u201b\u2032\u2035\uff07]{2,}/g, "'");
   return `\u201c${plain.length > 60 ? `${plain.slice(0, 60).trimEnd()} \u2026` : plain}\u201d`;
 }
 
