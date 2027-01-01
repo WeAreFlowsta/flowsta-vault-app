@@ -28,6 +28,17 @@ const LAUNCHERS: &[&str] = &[
     "sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "busybox", "cmd", "powershell", "pwsh", "env", "sudo", "doas", "nice", "timeout", "xargs", "time", "nohup", "setsid", "stdbuf", "script", "conhost", "npx", "npm", "bunx", "pnpm",
 ];
 
+/// Those of them that run a script of the person's own.
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "pwsh", "powershell"];
+
+/// What a script is started from, by hand or on a timer: the script is the
+/// program then, wherever it was started. Past anything else (an AI that
+/// runs scripts it wrote) the one that runs it is.
+const STARTED_FROM: &[&str] = &[
+    "gnome-terminal-server", "gnome-terminal", "ptyxis", "ptyxis-agent", "kgx", "konsole", "xterm", "alacritty", "kitty", "wezterm-gui", "wezterm-mux-server", "ghostty", "foot", "tilix", "terminator", "xfce4-terminal", "iterm2", "terminal", "warp", "windowsterminal", "explorer",
+    "tmux", "screen", "login", "sshd", "sshd-session", "cron", "crond", "systemd", "launchd", "init",
+];
+
 /// Programs that run a script: the script is the program.
 const RUNNERS: &[&str] = &["node", "deno", "bun", "python", "python2", "python3", "ruby", "perl"];
 
@@ -42,34 +53,79 @@ fn file_name(path: &str) -> String {
 }
 
 /// The script a runner runs, where its arguments say: the first one that is
-/// a path and not a choice.
-fn script(process: &Process) -> Option<&str> {
-    process.args.iter().skip(1).map(String::as_str).find(|arg| !arg.starts_with('-')).filter(|arg| arg.contains(['/', '\\']))
+/// a path and not a choice. None when it was given code to run instead of a
+/// file: what follows is not a path, whatever it looks like.
+fn script(process: &Process, shell: bool) -> Option<&str> {
+    for arg in process.args.iter().skip(1).map(String::as_str) {
+        let Some(choice) = arg.strip_prefix('-') else { return Some(arg).filter(|arg| arg.contains(['/', '\\'])) };
+        let code = match choice.strip_prefix('-') {
+            Some(long) => ["eval", "print", "command"].iter().any(|word| long == *word || long.starts_with(&format!("{word}="))),
+            // Joined choices ("-lc") end with the one that takes the code. "-e" in a shell is another choice.
+            None if shell => choice.ends_with('c') || choice.eq_ignore_ascii_case("command"),
+            None => choice.ends_with(['c', 'e', 'm', 'p']),
+        };
+        if code {
+            return None;
+        }
+    }
+    None
 }
 
 /// The program behind the tool: up from the tool's own process, past what
 /// only starts others. `look` says what the system knows of a process.
 pub fn behind(tool: u32, look: &dyn Fn(u32) -> Option<Process>) -> Option<String> {
     let mut at = look(tool)?.parent;
+    let mut own_script = None;
     for _ in 0..STEPS {
-        if at <= 1 {
-            return None;
-        }
-        let process = look(at)?;
+        let Some(process) = (at > 1).then(|| look(at)).flatten() else { break };
         let name = file_name(&process.path);
         if RUNNERS.contains(&name.as_str()) {
-            return Some(script(&process).unwrap_or(&process.path).to_string());
+            return Some(script(&process, false).unwrap_or(&process.path).to_string());
+        }
+        if STARTED_FROM.contains(&name.as_str()) && own_script.is_some() {
+            break;
         }
         if !LAUNCHERS.contains(&name.as_str()) && !process.path.is_empty() {
             return Some(process.path);
         }
+        if SHELLS.contains(&name.as_str()) {
+            own_script = script(&process, true).map(String::from).or(own_script);
+        }
         at = process.parent;
     }
-    None
+    own_script
 }
 
-/// A path as the person reads it: their own folder is "~".
+/// Names of what people read the web with, or part of them: the browser
+/// itself, its helpers, and the web view an app shows a page in.
+const BROWSERS: &[&str] = &[
+    "firefox", "plugin-container", "chrome", "chromium", "headless_shell", "brave", "msedge", "microsoft edge", "vivaldi", "safari", "webkit", "librewolf", "waterfox", "floorp", "mullvad", "tor browser", "duckduckgo", "epiphany", "falkon", "konqueror", "qtwebengine", "thorium", "palemoon", "seamonkey", "yandex", "samsunginternet", "iridium", "cromite", "iexplore",
+];
+/// The same, for names too short to look for inside another.
+const BROWSERS_BY_FULL_NAME: &[&str] = &["zen", "zen-bin", "arc", "arc helper", "dia", "comet", "helium", "orion", "orion rc", "ladybird", "midori", "opera", "opera helper", "opera gx"];
+
+/// Whether this process can be the one a web page's request comes from.
+pub fn is_browser(process: &Process) -> bool {
+    let name = file_name(&process.path);
+    BROWSERS.iter().any(|part| name.contains(part)) || BROWSERS_BY_FULL_NAME.contains(&name.as_str())
+}
+
+/// Whether a browser is at the other end of a connection. Only a browser
+/// keeps a page from naming another site than its own; any other program
+/// writes what it likes. None where the process cannot be told.
+pub fn connection_is_a_browsers(peer_port: u16, local_port: u16) -> Option<bool> {
+    let process = platform::look(platform::client(peer_port, local_port)?)?;
+    (!process.path.is_empty()).then(|| is_browser(&process))
+}
+
+/// The longest place that is shown.
+const SHOWN_MAX: usize = 200;
+
+/// A path as the person reads it: their own folder is "~", one line, and
+/// nothing in it that hides or turns text around.
 pub fn shown(path: &str, home: Option<&str>) -> String {
+    let path: String = path.chars().filter(|c| !crate::programs::hides(*c)).take(SHOWN_MAX).collect();
+    let path = path.as_str();
     match home.filter(|home| home.len() > 1).and_then(|home| path.strip_prefix(home.trim_end_matches(['/', '\\']))) {
         Some(rest) if rest.starts_with(['/', '\\']) => format!("~{rest}"),
         _ => path.to_string(),
@@ -299,6 +355,48 @@ mod tests {
     }
 
     #[test]
+    fn code_given_on_the_line_is_not_a_path() {
+        let run = |path: &'static str, args: &'static [&'static str]| behind(10, &tree(&[(10, 9, "/usr/bin/flowsta", &[]), (9, 8, path, args), (8, 1, "/opt/ai/agent", &[])]));
+        assert_eq!(run("/usr/bin/python3", &["python3", "-c", "open('/tmp/x')"]).as_deref(), Some("/usr/bin/python3"));
+        assert_eq!(run("/usr/bin/python3", &["python3", "-Ic", "a/b"]).as_deref(), Some("/usr/bin/python3"));
+        assert_eq!(run("/usr/bin/node", &["node", "--eval", "a/b"]).as_deref(), Some("/usr/bin/node"));
+        assert_eq!(run("/usr/bin/bash", &["bash", "-lc", "/opt/x/run me"]).as_deref(), Some("/opt/ai/agent"));
+    }
+
+    #[test]
+    fn a_persons_own_script_is_named_wherever_it_was_started() {
+        let from = |last: &'static str| behind(10, &tree(&[(10, 9, "/usr/bin/flowsta", &[]), (9, 8, "/usr/bin/bash", &["bash", "-e", "/home/ada/release.sh"]), (8, 7, "/usr/bin/zsh", &["zsh"]), (7, 1, last, &[])]));
+        assert_eq!(from("/usr/bin/konsole").as_deref(), Some("/home/ada/release.sh"));
+        assert_eq!(from("/usr/sbin/cron").as_deref(), Some("/home/ada/release.sh"));
+        // One an AI runs is the AI's.
+        assert_eq!(from("/home/ada/.local/bin/claude").as_deref(), Some("/home/ada/.local/bin/claude"));
+        // Started by hand with no script: where it was typed.
+        let typed = tree(&[(10, 9, "/usr/bin/flowsta", &[]), (9, 8, "/usr/bin/bash", &["bash"]), (8, 1, "/usr/bin/konsole", &[])]);
+        assert_eq!(behind(10, &typed).as_deref(), Some("/usr/bin/konsole"));
+    }
+
+    #[test]
+    fn a_browser_is_told_from_another_program() {
+        let browser = |path: &str| is_browser(&Process { parent: 1, path: path.into(), args: Vec::new() });
+        for yes in [
+            "/usr/lib/firefox/firefox",
+            "/opt/google/chrome/chrome",
+            "/app/brave/brave",
+            "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking",
+            "/Applications/Google Chrome.app/Contents/Frameworks/x/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper",
+            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+            "C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\msedgewebview2.exe",
+            "/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/WebKitNetworkProcess",
+            "/opt/zen/zen",
+        ] {
+            assert!(browser(yes), "{yes}");
+        }
+        for no in ["/usr/bin/curl", "/usr/bin/python3.12", "/usr/bin/node", "/home/ada/.local/bin/claude", "/home/ada/firefox/agent", "/usr/bin/zenity", "/opt/operator", "/opt/knowledge"] {
+            assert!(!browser(no), "{no}");
+        }
+    }
+
+    #[test]
     fn what_cannot_be_told_is_not_told() {
         assert_eq!(behind(10, &tree(&[])), None);
         assert_eq!(behind(10, &tree(&[(10, 1, "/usr/bin/flowsta", &[])])), None);
@@ -313,6 +411,8 @@ mod tests {
         assert_eq!(shown("/home/adam/claude", Some("/home/ada")), "/home/adam/claude");
         assert_eq!(shown("C:\\Users\\ada\\x.exe", Some("C:\\Users\\ada")), "~\\x.exe");
         assert_eq!(shown("/opt/x", None), "/opt/x");
+        assert_eq!(shown("/opt/\u{202E}x\n\u{3164}y", None), "/opt/xy");
+        assert_eq!(shown(&format!("/{}", "x".repeat(500)), None).chars().count(), SHOWN_MAX);
         assert_eq!(shown("/opt/x", Some("/")), "/opt/x");
     }
 
@@ -348,5 +448,6 @@ mod tests {
         let process = process.expect("the process is there to look at");
         assert!(file_name(&process.path).starts_with("curl"), "{}", process.path);
         assert_eq!(process.parent, std::process::id());
+        assert!(!is_browser(&process), "{}", process.path);
     }
 }

@@ -34,7 +34,7 @@ interface MessageStackProps {
   autoApprovedNotice: Signal<string | null>;
   relayApprovedFlash: Signal<boolean>;
   /** A request went away before it was answered. */
-  tooLate: Signal<boolean>;
+  tooLate: Signal<boolean | "passwords">;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   opActivity: Signal<any | null>;
   opRecent: Signal<any[]>;
@@ -144,8 +144,8 @@ export const MessageStack = component$<MessageStackProps>(
           <div class={`${INNER} ${BOX.info}`}>
             <ToneIcon tone="info" />
             <div class="min-w-0 flex-1">
-              <p class={TITLE}>That request is no longer waiting</p>
-              <p class={LINE}>It ran out of time or was stopped, and nothing was done. Start it again where it came from.</p>
+              <p class={TITLE}>{tooLate.value === "passwords" ? "Answered with a no" : "That request is no longer waiting"}</p>
+              <p class={LINE}>{tooLate.value === "passwords" ? "The password was wrong five times, so nothing was done. Start it again where it came from." : "It ran out of time or was stopped, and nothing was done. Start it again where it came from."}</p>
             </div>
             <button type="button" aria-label="Dismiss" class={CLOSE} onClick$={() => (tooLate.value = false)}>
               ×

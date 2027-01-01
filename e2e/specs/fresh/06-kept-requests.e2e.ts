@@ -63,6 +63,9 @@ describe("a request a program leaves waiting", () => {
     await shot("k-01-kept-after-unlock");
     await note("kept request, after unlock");
 
+    // A program asked, so the yes needs the Vault's password.
+    expect(await (await byId("sign-approve")).isEnabled()).toBe(false);
+    await fill('[data-testid="prove-password"]', PASSWORD);
     await click("sign-approve");
     await browser.waitUntil(async () => ["done", "failed"].includes((await standing(id)).stage), { timeout: 120_000, timeoutMsg: "the kept request was approved and never settled" });
     const answer = await standing(id);

@@ -17,6 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import { Logo } from "~/components/ui/Logo";
 import { Picture } from "~/components/ui/Picture";
+import { isHere } from "~/lib/here";
 import { isPaid, planButton, type PlanInfo } from "~/lib/plan";
 import type { StatusLine } from "~/lib/status-line";
 
@@ -63,7 +64,7 @@ const TONE_DOT: Record<StatusLine["tone"], string> = {
 export const TopBar = component$<TopBarProps>(
   ({ displayName, userProfile, profileMenuOpen, identityCount, planInfo, updateReady, updateStage, status, refreshIdentityCount, refreshPlan, onLock$, onAddIdentity$ }) => {
     const nav = useNavigate();
-    const onHome = useLocation().url.pathname === "/";
+    const onHome = isHere(useLocation().url.pathname, "/");
     const plan = planButton(planInfo.value);
     return (
     <header class="relative z-40 flex flex-wrap items-center justify-end gap-x-3 gap-y-2.5">

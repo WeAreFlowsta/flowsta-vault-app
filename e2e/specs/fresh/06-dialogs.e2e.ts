@@ -177,6 +177,27 @@ describe("approval dialogs", () => {
     expect((await asked).status).toBe(403);
   });
 
+  it("a program that names a site in place of itself needs the password; a page does not", async function () {
+    this.timeout(180_000);
+    const site = "https://dialog-named.example";
+    const page = signIn(site);
+    await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "the page's sign-in showed no dialog" });
+    expect(await shown("prove-password")).toBe(false);
+    await click("auth-deny");
+    expect((await page).status).toBe(403);
+    // This test is a Node program, and here the Vault is left to find that out.
+    const program = fetch(`http://127.0.0.1:${PORT_A}/authenticate`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: site, "x-flowsta-test-dialog": "1", "x-flowsta-test-program": "1" },
+      body: JSON.stringify({ app_name: "Dialog test", challenge: Buffer.from("named by a program").toString("base64") }),
+    });
+    await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "the program's sign-in showed no dialog" });
+    expect(await shown("prove-password")).toBe(true);
+    expect(await (await byId("auth-allow")).isEnabled()).toBe(false);
+    await click("auth-deny");
+    expect((await program).status).toBe(403);
+  });
+
   it("a remembered desktop app signs silently only with its link key", async function () {
     this.timeout(180_000);
     const linked = await devOp(PORT_A, { op: "connect", client_id: KEY_CLIENT, app_name: "Dialog key test", origin: KEY_ORIGIN, app_agent_pub_key: LINK_KEY });
@@ -186,6 +207,8 @@ describe("approval dialogs", () => {
       const first = signIn(KEY_ORIGIN, { app_agent_pub_key: LINK_KEY });
       await browser.waitUntil(() => shown("auth-dialog"), { timeout: 30_000, timeoutMsg: "the first sign-in showed no dialog" });
       await (await byId("auth-remember")).click();
+      // An app that shows no link token is a program like any other.
+      await fill('[data-testid="prove-password"]', PASSWORD);
       await click("auth-allow");
       expect((await first).status).toBe(200);
 
@@ -248,6 +271,8 @@ describe("approval dialogs", () => {
     expect(no.data?.error).toBe("user_denied");
     const allowed = sign("dialog test payload two");
     await browser.waitUntil(() => shown("raw-sign-dialog"), { timeout: 30_000, timeoutMsg: "the second signing dialog never showed" });
+    // It showed the token it was given: no password.
+    expect(await shown("prove-password")).toBe(false);
     await click("raw-sign-approve");
     const yes = await allowed;
     expect(yes.status).toBe(200);
@@ -333,6 +358,7 @@ describe("approval dialogs", () => {
       await browser.waitUntil(() => shown("release-manifest-dialog"), { timeout: 30_000, timeoutMsg: "the second request showed no dialog" });
       // The list is longer than its box: signing waits until its end has been in view.
       const approve = await byId("release-sign-approve");
+      await fill('[data-testid="prove-password"]', PASSWORD);
       expect(await approve.isEnabled()).toBe(false);
       expect(await (await byId("release-sign-scroll-first")).getText()).toContain("Scroll to its end to sign");
       await browser.execute(() => { const el = document.querySelector('[data-testid="release-sign-details"]')!; el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); });

@@ -29,6 +29,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { VaultLogo } from "~/components/ui/Logo";
 import { Link, useLocation } from "@builder.io/qwik-city";
+import { isHere } from "~/lib/here";
 import { DevicesChip } from "~/components/vault/DevicesChip";
 import {
   StatusIndicator,
@@ -205,10 +206,7 @@ export const SideMenu = component$<SideMenuProps>(
 
         <nav aria-label="Main" class="flex flex-col gap-1">
           {navItems.map((item, at) => {
-            const isActive =
-              item.href === "/"
-                ? loc.url.pathname === "/"
-                : loc.url.pathname.startsWith(item.href);
+            const isActive = isHere(loc.url.pathname, item.href);
             const href = item.href;
             return (
               <Link

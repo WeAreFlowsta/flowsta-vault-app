@@ -7,6 +7,7 @@
  */
 import { component$, type Signal } from "@builder.io/qwik";
 import { Link, useLocation } from "@builder.io/qwik-city";
+import { isHere } from "~/lib/here";
 import { IN_BAR, MenuIcon, navItems } from "~/components/shell/SideMenu";
 
 const ITEM =
@@ -15,8 +16,7 @@ const ITEM =
 export const BottomBar = component$<{ moreOpen: Signal<boolean> }>(({ moreOpen }) => {
   const loc = useLocation();
   const inBar = navItems.slice(0, IN_BAR);
-  const here = (href: string) =>
-    href === "/" ? loc.url.pathname === "/" : loc.url.pathname.startsWith(href);
+  const here = (href: string) => isHere(loc.url.pathname, href);
   // A page from the sheet is open: More is where the person is.
   const elsewhere = !inBar.some((item) => here(item.href));
   return (
@@ -34,8 +34,8 @@ export const BottomBar = component$<{ moreOpen: Signal<boolean> }>(({ moreOpen }
         class="v-bottom-bar fixed inset-x-0 bottom-0 z-40 flex items-stretch bg-page px-1 pb-1.5 pt-1.5 min-[800px]:hidden"
       >
         {inBar.map((item) => {
-          const isHere = here(item.href);
-          const on = isHere && !moreOpen.value;
+          const open = here(item.href);
+          const on = open && !moreOpen.value;
           const href = item.href;
           return (
             <Link
@@ -45,7 +45,7 @@ export const BottomBar = component$<{ moreOpen: Signal<boolean> }>(({ moreOpen }
               data-testid={`bar-${item.label.toLowerCase()}`}
               onClick$={() => {
                 moreOpen.value = false;
-                if (isHere)
+                if (open)
                   window.dispatchEvent(new CustomEvent("vault-menu-home", { detail: href }));
               }}
               class={`${ITEM} ${on ? "font-semibold text-fg" : "font-medium text-fg-2 hover:text-fg"}`}

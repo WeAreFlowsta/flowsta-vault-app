@@ -615,7 +615,7 @@ export default component$(() => {
   // The request the person just answered: its window goes because of them.
   const answered = useSignal<string | undefined>();
   // A window that asked is gone without an answer, or the answer came too late.
-  const tooLate = useSignal(false);
+  const tooLate = useSignal<boolean | "passwords">(false);
   const relayCodeInput = useSignal("");
   // A sign-in from elsewhere stands for as long as its code does.
   // eslint-disable-next-line qwik/no-use-visible-task
@@ -1106,7 +1106,7 @@ export default component$(() => {
       invoke<SecretSetRequestInfo | null>("get_pending_secret_set")
         .then((p) => {
           if (!pendingSecretSet.value || pendingSecretSet.value.id === p?.id) return;
-          if (pendingSecretSet.value.id !== answered.value) tooLate.value = true;
+          if (pendingSecretSet.value.id !== answered.value) tooLate.value ||= true;
           pendingSecretSet.value = p ?? null;
         })
         .catch(() => {});
@@ -1144,7 +1144,7 @@ export default component$(() => {
               d.value = null;
               closed = true;
               // The three that report how they ended say it themselves.
-              if (open !== answered.value && d !== pendingDocumentSign && d !== pendingCellOp && d !== pendingProfileUpdate) tooLate.value = true;
+              if (open !== answered.value && d !== pendingDocumentSign && d !== pendingCellOp && d !== pendingProfileUpdate) tooLate.value ||= true;
             }
           });
           // What waited behind a dialog that went takes the screen.
@@ -1153,6 +1153,7 @@ export default component$(() => {
         .catch(() => {});
     };
     const unlistenRequestGone = listen("requests-changed", closeGone);
+    const unlistenProofRefused = listen("proof-refused", () => { tooLate.value = "passwords"; });
     // A program that simply goes away sends no word of it, so an open
     // dialog is also checked every few seconds.
     const requestGoneTimer = setInterval(closeGone, 3000);
@@ -1324,6 +1325,7 @@ export default component$(() => {
       unlistenSecretSet.then((unlisten) => unlisten());
       unlistenSecretSetGone.then((unlisten) => unlisten());
       unlistenRequestGone.then((unlisten) => unlisten());
+      unlistenProofRefused.then((unlisten) => unlisten());
       clearInterval(requestGoneTimer);
       unlistenPublished.then((unlisten) => unlisten());
       unlistenDevicesChanged.then((unlisten) => unlisten());

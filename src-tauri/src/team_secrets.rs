@@ -745,6 +745,9 @@ pub(crate) struct Standing {
     /// How long it stands from then.
     #[serde(skip)]
     pub lasts: std::time::Duration,
+    /// Whose yes it is (`programs::asker_key`): it ends with the connection.
+    #[serde(skip)]
+    pub asker: String,
 }
 
 impl Standing {
@@ -792,6 +795,10 @@ impl Standings {
     pub(crate) fn stop(&mut self, id: &str) {
         self.0.retain(|one| one.id != id);
     }
+
+    pub(crate) fn stop_from(&mut self, asker: &str) {
+        self.0.retain(|one| one.asker != asker);
+    }
 }
 
 pub(crate) fn minutes_of(minutes: u32) -> std::time::Duration {
@@ -816,6 +823,11 @@ pub(crate) fn standing_of(identity: &str, team: &str) -> Vec<Standing> {
 
 pub(crate) fn standing_stop(id: &str) {
     STANDING.lock().unwrap().stop(id);
+}
+
+/// Every standing yes of one app or program ends: it is no longer connected.
+pub(crate) fn standing_stop_from(asker: &str) {
+    STANDING.lock().unwrap().stop_from(asker);
 }
 
 /// Every standing yes ends: the Vault is locked.
@@ -1104,7 +1116,7 @@ mod tests {
         let after = |ms: u64| start + std::time::Duration::from_millis(ms);
         const HOUR: u64 = 60 * 60 * 1000;
         let hour = minutes_of(60);
-        let standing = |id: &str, team: &str, given_ms: u64| Standing { id: id.into(), identity: "me".into(), team: team.into(), secret: "deploy_key".into(), app_name: "Tool".into(), command: "x".into(), cwd: "/".into(), until: 1_000_000 + given_ms + HOUR, given: after(given_ms), lasts: minutes_of(60) };
+        let standing = |id: &str, team: &str, given_ms: u64| Standing { id: id.into(), identity: "me".into(), team: team.into(), secret: "deploy_key".into(), app_name: "Tool".into(), command: "x".into(), cwd: "/".into(), until: 1_000_000 + given_ms + HOUR, given: after(given_ms), lasts: minutes_of(60), asker: format!("asks {id}") };
         let mut held = Standings::default();
         held.add(standing("a", "team", 0), 1_000_000, after(0));
         held.add(standing("b", "other", 0), 1_000_000, after(0));
@@ -1120,6 +1132,11 @@ mod tests {
         assert!(!held.covers("a", minutes_of(0), 1_000_000, after(0)));
         held.stop("a");
         assert!(!held.covers("a", hour, 1_000_001, after(1)) && held.covers("b", hour, 1_000_001, after(1)));
+        held.stop_from("asks another");
+        assert!(held.covers("b", hour, 1_000_001, after(1)));
+        let mut without = held.clone_for_test();
+        without.stop_from("asks b");
+        assert!(!without.covers("b", hour, 1_000_001, after(1)), "it ends with the connection");
         // No more than fifty are held: the oldest goes.
         for n in 0..STANDING_MAX {
             held.add(standing(&format!("n{n}"), "team", 2), 1_000_002, after(2));

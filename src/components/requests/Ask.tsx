@@ -60,8 +60,12 @@ export const Ask = component$<AskProps>(({ words, ids, onAnswer$, choice, notYet
     try {
       const right = await invoke<boolean>("prove_it_is_me", { id: prove, password: password.value });
       password.value = "";
-      if (right) await onAnswer$(true);
-      else wrong.value = "That is not your Vault's password.";
+      if (right) {
+        await onAnswer$(true);
+        // Still here: it could not be done. What is in the slot says why and
+        // can be changed, so it is shown again; the next yes asks again.
+        last.value = false;
+      } else wrong.value = "That is not your Vault's password.";
     } catch (e) {
       password.value = "";
       wrong.value = typeof e === "string" ? e : "Your Vault could not check that. Try again.";

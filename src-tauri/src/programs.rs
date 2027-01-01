@@ -67,10 +67,20 @@ pub fn may_use(path: &str) -> bool {
     ROUTES.contains(&path) || path.starts_with("/op-status/")
 }
 
+/// A character that is not seen, or that hides or turns the text around it:
+/// controls, direction marks, joiners, tags, and the letters drawn as
+/// nothing (the Hangul fillers and the empty Braille cell among them).
+pub fn hides(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
 /// The name a program gave, as it is shown: one line, no characters that
 /// hide or turn text around, and never Flowsta's own.
 pub fn name_of(given: &str) -> Result<String, &'static str> {
-    let hides = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}' | '\u{061C}');
     let name = given.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !hides(*c)).collect::<String>();
     let name = name.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
     if name.is_empty() {
@@ -85,14 +95,51 @@ pub fn name_of(given: &str) -> Result<String, &'static str> {
     Ok(name)
 }
 
-/// Where a program runs from, without the parts an update changes: a folder
-/// named after a version stands for any version.
+/// A version inside a name ("app-0.9.3", "tool-2.1.3-beta.1-linux-x64")
+/// stands for any version.
+fn any_version(part: &str) -> String {
+    let chars: Vec<char> = part.chars().collect();
+    let (mut out, mut at) = (String::new(), 0);
+    while at < chars.len() {
+        let mut end = at;
+        while end < chars.len() && (chars[end].is_ascii_digit() || chars[end] == '.') {
+            end += 1;
+        }
+        while end > at && chars[end - 1] == '.' {
+            end -= 1;
+        }
+        if !chars[at].is_ascii_digit() || !chars[at..end].contains(&'.') {
+            // A run of digits goes as a whole, so that "12.5" is not read from its "2".
+            let mut upto = at + 1;
+            while chars[at].is_ascii_digit() && upto < chars.len() && chars[upto].is_ascii_digit() {
+                upto += 1;
+            }
+            out.extend(&chars[at..upto]);
+            at = upto;
+            continue;
+        }
+        out.push('*');
+        at = end;
+        let rest: String = chars[at..].iter().collect::<String>().to_ascii_lowercase();
+        if let Some(word) = ["-alpha", "-beta", "-rc", "-dev", "-canary", "-nightly", "-preview"].iter().find(|word| rest.starts_with(**word)) {
+            at += word.len();
+            while at < chars.len() && (chars[at].is_ascii_digit() || (chars[at] == '.' && chars.get(at + 1).is_some_and(|c| c.is_ascii_digit()))) {
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Where a program runs from, without the parts an update or a new start
+/// changes: a version stands for any version, and the folder an AppImage is
+/// opened in, which is new each time, for any such folder.
 fn place(path: &str) -> String {
     let is_version = |part: &str| {
         let part = part.strip_prefix('v').unwrap_or(part);
         part.contains('.') && part.chars().next().is_some_and(|c| c.is_ascii_digit()) && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
     };
-    path.split(['/', '\\']).map(|part| if is_version(part) { "*" } else { part }).collect::<Vec<_>>().join("/")
+    path.split(['/', '\\']).map(|part| if is_version(part) { "*".to_string() } else if part.starts_with(".mount_") { ".mount_*".to_string() } else { any_version(part) }).collect::<Vec<_>>().join("/")
 }
 
 /// Whether a program runs from another place than when it was connected.
@@ -106,12 +153,13 @@ pub fn unused_too_long(program: &Program, now: i64) -> bool {
 }
 
 /// The connections of programs that were not used for 90 days end. Their
-/// names, for the activity list.
-pub fn take_unused(links: &mut Vec<LinkedThirdPartyApp>, now: i64) -> Vec<String> {
+/// names, for the activity list, and what was remembered of them is kept
+/// under ([`asker_key`]).
+pub fn take_unused(links: &mut Vec<LinkedThirdPartyApp>, now: i64) -> Vec<(String, String)> {
     let mut ended = Vec::new();
     links.retain(|link| match &link.program {
         Some(program) if unused_too_long(program, now) => {
-            ended.push(program.name.clone());
+            ended.push((program.name.clone(), remembered_under(link)));
             false
         }
         _ => true,
@@ -126,7 +174,8 @@ pub fn end_unused(state: &AppState, now: i64) {
         return;
     }
     state.save_linked_apps();
-    for name in ended {
+    for (name, asker) in ended {
+        crate::team_secrets::standing_stop_from(&asker);
         state.activity.record("program_ended", format!("{name} was not used for 90 days, so its connection ended"), None, None, Some(name));
     }
 }
@@ -165,6 +214,11 @@ pub fn asker_key(client_id: &str, program: Option<&str>) -> String {
     }
 }
 
+/// [`asker_key`] of a connection.
+pub fn remembered_under(link: &LinkedThirdPartyApp) -> String {
+    asker_key(link.client_id.as_deref().unwrap_or_default(), link.program.as_ref().map(|_| link.app_agent_pub_key.as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,7 +249,9 @@ mod tests {
     fn a_name_is_one_plain_line_and_never_flowstas() {
         assert_eq!(name_of("  Claude \n Code ").unwrap(), "Claude Code");
         assert_eq!(name_of("Claude\u{202E}edoC\u{200B}").unwrap(), "ClaudeedoC");
-        for no in ["", " \u{200B} ", "Flowsta Vault", "f l o w s t a", "FLOW-STA", &"x".repeat(41)] {
+        // Letters drawn as nothing do not make a second "Claude".
+        assert_eq!(name_of("Claude\u{3164}\u{2800}\u{E0041}").unwrap(), "Claude");
+        for no in ["", "\u{3164}\u{FFA0}", " \u{200B} ", "Flowsta Vault", "f l o w s t a", "FLOW-STA", &"x".repeat(41)] {
             assert!(name_of(no).is_err(), "{no:?}");
         }
         assert!(name_of(&"x".repeat(40)).is_ok());
@@ -207,6 +263,18 @@ mod tests {
         assert!(!moved(Some(&at("2.1.3")), Some(&at("2.2.0"))));
         assert!(!moved(Some("C:\\Apps\\tool-dir\\v1.2.3\\a.exe"), Some("C:\\Apps\\tool-dir\\v1.2.4\\a.exe")));
         assert!(moved(Some(&at("2.1.3")), Some("/tmp/2.1.3/claude")));
+        // A version inside a name, and an AppImage's folder of the moment.
+        for (was, is) in [
+            ("C:\\Users\\ada\\AppData\\Local\\Claude\\app-0.9.3\\claude.exe", "C:\\Users\\ada\\AppData\\Local\\Claude\\app-0.10.0\\claude.exe"),
+            ("~/.vscode/extensions/maker.tool-2.1.3-linux-x64/bin/tool", "~/.vscode/extensions/maker.tool-2.2.0-linux-x64/bin/tool"),
+            ("~/Apps/Tool-1.0.0-beta.1.AppImage", "~/Apps/Tool-1.0.0.AppImage"),
+            ("/tmp/.mount_ToolAbC123/usr/bin/tool", "/tmp/.mount_ToolXyZ789/usr/bin/tool"),
+            ("/usr/bin/python3.12", "/usr/bin/python3.13"),
+        ] {
+            assert!(!moved(Some(was), Some(is)), "{was}");
+        }
+        assert!(moved(Some("~/Apps/app-0.9.3/claude"), Some("~/Apps/other-0.9.3/claude")));
+        assert!(moved(Some("~/tool2/run"), Some("~/tool3/run")));
         // Not known is not another place.
         assert!(!moved(None, Some("/tmp/claude")));
         assert!(!moved(Some("/tmp/claude"), None));
@@ -216,7 +284,7 @@ mod tests {
     fn ninety_days_without_use_end_a_programs_connection_and_no_other() {
         let now = 200 * DAY;
         let mut links = vec![link("a", Some(program("Old", now - 90 * DAY))), link("b", Some(program("Used", now - 89 * DAY))), link("c", None), link("d", Some(program("Never noted", 0)))];
-        assert_eq!(take_unused(&mut links, now), ["Old"]);
+        assert_eq!(take_unused(&mut links, now), [("Old".to_string(), "tool a".to_string())]);
         assert_eq!(links.iter().map(|l| l.app_agent_pub_key.as_str()).collect::<Vec<_>>(), ["b", "c", "d"]);
     }
 

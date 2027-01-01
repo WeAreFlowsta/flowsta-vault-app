@@ -183,6 +183,13 @@ fn test_dialog_requested(headers: &HeaderMap) -> bool {
             == Some("1")
 }
 
+/// Test runs only: the harness is a Node program that plays the pages of a
+/// browser, so what it says of itself stands, unless the request carries
+/// `x-flowsta-test-program: 1`.
+fn stands_in_for_a_page(headers: &HeaderMap) -> bool {
+    auto_approve_enabled() && headers.get("x-flowsta-test-program").and_then(|v| v.to_str().ok()) != Some("1")
+}
+
 /// A test run answers "don't ask for an hour" where a person would.
 fn test_stand_requested(headers: &HeaderMap) -> bool {
     auto_approve_enabled() && headers.get("x-flowsta-test-stand").and_then(|v| v.to_str().ok()) == Some("1")
@@ -420,19 +427,57 @@ fn same_identity_as_asked(asked: Option<&str>, now: Option<&str>) -> bool {
     matches!((asked, now), (Some(a), Some(b)) if a == b)
 }
 
-/// Whether a yes needs the Vault's password as well: for what acts as the
-/// person (signing, a team's secret, a change to a team), when it was asked
-/// through the `flowsta` tool. An AI can start the tool under any name or
-/// none, and one that controls the screen could press the button itself. An
-/// app's own requests are started by the person in that app.
-fn needs_the_person(kind: RequestKind, origin: Option<&str>, payload: &serde_json::Value) -> bool {
-    origin == Some(crate::programs::TOOL_ORIGIN)
+/// What kind of asker a request comes from, as far as the Vault can tell.
+/// Settled in the gate, from what the request shows and not from what it
+/// says of itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Asker {
+    /// A page in a browser: the browser puts the site's address on it.
+    Page,
+    /// A connected app that showed the link token it was given.
+    App,
+    /// Any other program on this device: the `flowsta` tool, by any name or
+    /// none, and whatever names a site or an app it cannot show to be.
+    #[default]
+    Program,
+}
+
+/// Which kind of asker this is. `app` is whether the request's own link
+/// token led to a connected app; `browser` whether a browser is at the
+/// other end, None where it could not be told.
+fn asker_of(origin: Option<&str>, app: bool, browser: Option<bool>) -> Asker {
+    match origin {
+        Some(crate::programs::TOOL_ORIGIN) => Asker::Program,
+        _ if app => Asker::App,
+        Some(o) if (is_browser_origin(o) || hides_its_address(o)) && browser != Some(false) => Asker::Page,
+        _ => Asker::Program,
+    }
+}
+
+/// Whether a yes needs the Vault's password as well: for everything that
+/// acts as the person, when a program asked. An AI can start a program
+/// under any name, and one that controls the screen could press the button
+/// itself. What a page or a connected app asks for is started by the
+/// person there.
+fn needs_the_person(kind: RequestKind, asker: Asker, payload: &serde_json::Value) -> bool {
+    asker == Asker::Program
         && match kind {
-            RequestKind::DocumentSign | RequestKind::RawSign | RequestKind::Manifest | RequestKind::SecretUse | RequestKind::SecretSet => true,
+            // Connecting gives nothing yet: what is asked for next is asked about.
+            RequestKind::Link => false,
             // Seeing the teams changes nothing; a change to one does.
             RequestKind::TeamAccess => payload.get("change").is_some_and(|change| !change.is_null()),
-            _ => false,
+            _ => true,
         }
+}
+
+/// Whether the connection this request came with is no longer one that may
+/// ask: removed, ended or paused since the request arrived.
+fn connection_is_over(state: &AppState, origin: Option<&str>) -> bool {
+    let facts = captured_expectation();
+    let Some(token) = facts.link_token.as_deref() else { return false };
+    let linked = state.linked_third_party_apps.lock().unwrap();
+    (origin.is_some() && resolve_app(&linked, origin, facts.client_id.as_deref(), Some(token)) == AppResolution::InvalidToken)
+        || program_of_token(&linked, origin, Some(token)).is_some_and(|(_, program)| program.paused)
 }
 
 /// [`ask_person`], with `keep_secs` for a request that stays in "Waiting
@@ -446,6 +491,11 @@ fn ask_person_for(
     join_key: Option<String>,
     keep_secs: Option<u64>,
 ) -> crate::requests::Pushed {
+    // Removed or paused while this request was being made ready: the person
+    // is not asked.
+    if connection_is_over(&state.app_state, origin.as_deref()) {
+        return crate::requests::Pushed::refused();
+    }
     // A program is named by its own name in everything it asks for, and
     // never shares a question with another.
     let (mut who, mut payload, mut join_key) = (who.to_string(), payload, join_key);
@@ -459,7 +509,9 @@ fn ask_person_for(
         join_key = join_key.take().map(|same| format!("{same} {key}"));
         key
     });
-    let prove = needs_the_person(kind, origin.as_deref(), &payload);
+    // A program that asks to connect has no token yet: its key says which it is.
+    let asker = asker.or_else(|| payload.get("program")?.get("key")?.as_str().map(String::from));
+    let prove = needs_the_person(kind, captured_expectation().asker, &payload);
     let pushed = state.app_state.requests.push(
         crate::requests::NewRequest {
             kind,
@@ -667,6 +719,12 @@ fn program_of_token(linked: &[crate::commands::LinkedThirdPartyApp], origin: Opt
     let hash = link_token_hash(token.filter(|t| !t.is_empty())?);
     let link = linked.iter().find(|a| a.origin.as_deref() == origin && a.link_token_hash.as_deref() == Some(hash.as_str()))?;
     Some((link.app_agent_pub_key.clone(), link.program.clone()?))
+}
+
+/// Whether this is the link token of a program that connected by name.
+fn token_is_a_programs(state: &AppState, token: &str) -> bool {
+    let hash = link_token_hash(token);
+    state.linked_third_party_apps.lock().unwrap().iter().any(|a| a.program.is_some() && a.link_token_hash.as_deref() == Some(hash.as_str()))
 }
 
 /// The program the request being answered is from, where it is from one
@@ -1164,12 +1222,13 @@ fn is_browser_origin(origin: &str) -> bool {
 /// other origin is a native process, which must also present the link key
 /// the Vault handed its app at /link-identity (VAULT_CONNECTION_UX.md fix
 /// 15). A mismatch is not a refusal: the dialog shows instead.
-fn silent_signature_allowed(remembered: bool, email_grant_needed: bool, origin: &str, linked_key: Option<&str>, presented_key: Option<&str>) -> bool {
-    if !remembered || email_grant_needed {
+fn silent_signature_allowed(remembered: bool, email_grant_needed: bool, origin: &str, asker: Asker, linked_key: Option<&str>, presented_key: Option<&str>) -> bool {
+    if !remembered || email_grant_needed || origin == crate::programs::TOOL_ORIGIN {
         return false;
     }
     if is_browser_origin(origin) {
-        return true;
+        // A program that names a site is not that site.
+        return asker != Asker::Program;
     }
     matches!((linked_key, presented_key), (Some(l), Some(p)) if !l.is_empty() && l == p)
 }
@@ -1483,6 +1542,7 @@ async fn authenticate_inner(
     // Check if this origin is already auto-approved. A remembered site does
     // NOT cover a first request for the email: that is a new thing being
     // shared, so the dialog shows once more.
+    let asker = captured_expectation().asker;
     let mut can_remember = false;
     let auto_approved = if let Some(ref orig) = origin {
         let remembered = state.app_state.approved_apps.lock().unwrap().contains(orig);
@@ -1498,11 +1558,11 @@ async fn authenticate_inner(
                 .or_else(|| from_here().next())
                 .map(|a| a.app_agent_pub_key.clone())
         };
-        let ok = !hides_its_address(orig) && silent_signature_allowed(remembered, email_grant_needed, orig, linked_key.as_deref(), req.app_agent_pub_key.as_deref());
+        let ok = !hides_its_address(orig) && silent_signature_allowed(remembered, email_grant_needed, orig, asker, linked_key.as_deref(), req.app_agent_pub_key.as_deref());
         // Offered only where a yes would be kept to: the email of an app
         // that is not connected from here is asked about each time.
         can_remember = !hides_its_address(orig)
-            && silent_signature_allowed(true, email_grant_needed && !email_grant_recordable, orig, linked_key.as_deref(), req.app_agent_pub_key.as_deref());
+            && silent_signature_allowed(true, email_grant_needed && !email_grant_recordable, orig, asker, linked_key.as_deref(), req.app_agent_pub_key.as_deref());
         if remembered && !email_grant_needed && !ok {
             log::info!("[ipc] /authenticate from remembered origin {} without its link key - asking instead of signing silently", orig);
         }
@@ -2146,7 +2206,7 @@ async fn link_identity_handler(
         "already_linked_from": already_linked_from,
         // A program by its own name: where it runs from, where it ran from
         // before if that changed, and whether another goes by that name.
-        "program": program.as_ref().map(|p| serde_json::json!({ "name": p.name, "runs_from": p.runs_from, "again": program_before.is_some(), "ran_from": ran_from, "namesake": namesake })),
+        "program": program.as_ref().map(|p| serde_json::json!({ "key": req.app_agent_pub_key, "name": p.name, "runs_from": p.runs_from, "again": program_before.is_some(), "ran_from": ran_from, "namesake": namesake })),
     });
 
     // Headless dev runs resolve the dialog automatically, exactly as
@@ -2186,6 +2246,10 @@ async fn link_identity_handler(
             Err(_) => {
                 // Timeout - clean up pending request and tuck Vault back.
                 restore_window(&state.app_handle, prior);
+                // A program that tries again at once does not bring the window back.
+                if let Some(name) = &declined {
+                    mark_now(&PROGRAMS_DENIED, name);
+                }
                 show_next(&state, RequestKind::Link);
                 return Err((
                     StatusCode::REQUEST_TIMEOUT,
@@ -2217,14 +2281,19 @@ async fn link_identity_handler(
         ));
     }
 
+    // Paused while the question stood: a yes to connecting does not undo it.
+    if program.is_some() && state.app_state.linked_third_party_apps.lock().unwrap().iter().any(|a| a.app_agent_pub_key == req.app_agent_pub_key && a.program.as_ref().is_some_and(|p| p.paused)) {
+        return Err(program_paused());
+    }
+
     // Linking is the stronger consent: treat it as an authenticate
     // approval for this session too (same in-memory lifetime as the
     // dialog's "remember" option), so a link immediately followed by an
     // /authenticate - the standard third-party sign-in sequence - shows
     // ONE dialog instead of two.
-    // Never for a program: every program that uses the tool shares its
-    // origin, and a yes for one is not a yes for another.
-    if let Some(orig) = origin.as_ref().filter(|o| !hides_its_address(o) && program.is_none()) {
+    // Never for the tool, with a name or without: every program that uses
+    // it shares its origin, and a yes for one is not a yes for another.
+    if let Some(orig) = origin.as_ref().filter(|o| !hides_its_address(o) && o.as_str() != crate::programs::TOOL_ORIGIN) {
         let mut apps = state.app_state.approved_apps.lock().unwrap();
         if !apps.contains(orig) {
             apps.push(orig.clone());
@@ -2434,6 +2503,7 @@ async fn revoke_identity_handler(
     // for this origin closes; the activity list says what happened.
     let gone_name = gone.program.as_ref().map_or(gone.app_name.clone(), |p| p.name.clone());
     state.app_state.requests.decline_from(&gone.app_agent_pub_key, crate::devices::now_ms());
+    crate::team_secrets::standing_stop_from(&crate::programs::remembered_under(&gone));
     let another_install = gone.client_id.as_ref().is_some_and(|cid| {
         state.app_state.linked_third_party_apps.lock().unwrap().iter().any(|a| a.client_id.as_ref() == Some(cid))
     });
@@ -3677,7 +3747,7 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
     if approved && wish && same && !lasts.is_zero() {
         if let Some(id) = mark {
             let now = crate::agreements::now_ms();
-            crate::team_secrets::standing_add(crate::team_secrets::Standing { id, identity: me, team: team.clone(), secret: secret.clone(), app_name: app_name.clone(), command: run.line(), cwd: run.cwd.to_string_lossy().to_string(), until: now + lasts.as_millis() as u64, given: std::time::Instant::now(), lasts });
+            crate::team_secrets::standing_add(crate::team_secrets::Standing { id, identity: me, team: team.clone(), secret: secret.clone(), app_name: app_name.clone(), command: run.line(), cwd: run.cwd.to_string_lossy().to_string(), until: now + lasts.as_millis() as u64, given: std::time::Instant::now(), lasts, asker: asker_id(&state.app_state, &client_id) });
         }
     }
     match crate::team_secrets::run(&run, &opened.value).await {
@@ -4286,7 +4356,7 @@ pub(crate) fn linked_app_may_sign_web_login(client_id: Option<&str>, companion: 
 
 #[cfg(test)]
 mod silent_signature_tests {
-    use super::{connected_name, hides_its_address, silent_signature_allowed};
+    use super::{connected_name, hides_its_address, silent_signature_allowed, Asker};
 
     /// A connected app's name is given to its own website, and to a program
     /// only where the program is known to be that app.
@@ -4318,17 +4388,22 @@ mod silent_signature_tests {
 
     #[test]
     fn browser_origins_ride_on_the_remembered_origin() {
-        assert!(silent_signature_allowed(true, false, "https://login.flowsta.com", None, None));
-        assert!(!silent_signature_allowed(false, false, "https://login.flowsta.com", None, None));
-        assert!(!silent_signature_allowed(true, true, "https://login.flowsta.com", None, None));
+        assert!(silent_signature_allowed(true, false, "https://login.flowsta.com", Asker::Page, None, None));
+        assert!(!silent_signature_allowed(false, false, "https://login.flowsta.com", Asker::Page, None, None));
+        assert!(!silent_signature_allowed(true, true, "https://login.flowsta.com", Asker::Page, None, None));
+        // Another program that names the site does not.
+        assert!(!silent_signature_allowed(true, false, "https://login.flowsta.com", Asker::Program, None, None));
     }
 
     #[test]
     fn native_origins_need_the_link_key() {
-        assert!(!silent_signature_allowed(true, false, "yoai://app", Some("uhCAk-link"), None));
-        assert!(!silent_signature_allowed(true, false, "yoai://app", Some("uhCAk-link"), Some("uhCAk-other")));
-        assert!(!silent_signature_allowed(true, false, "yoai://app", None, Some("uhCAk-link")));
-        assert!(silent_signature_allowed(true, false, "yoai://app", Some("uhCAk-link"), Some("uhCAk-link")));
+        let allowed = |linked, shown| silent_signature_allowed(true, false, "yoai://app", Asker::Program, linked, shown);
+        assert!(!allowed(Some("uhCAk-link"), None));
+        assert!(!allowed(Some("uhCAk-link"), Some("uhCAk-other")));
+        assert!(!allowed(None, Some("uhCAk-link")));
+        assert!(allowed(Some("uhCAk-link"), Some("uhCAk-link")));
+        // The tool is shared by every program that uses it: never silent, whatever it shows.
+        assert!(!silent_signature_allowed(true, false, crate::programs::TOOL_ORIGIN, Asker::Program, Some("uhCAk-link"), Some("uhCAk-link")));
     }
 }
 
@@ -4424,13 +4499,22 @@ async fn sign_document_handler(
     if req.job || keep_secs.is_some() {
         // Identical request already in flight (double-submit / double-click)
         // → join its job instead of publishing twice.
-        let fingerprint = format!(
-            "sign|{}|{}|{}|{}",
+        // Only the same asker's: a job's answer is the signature, and another
+        // app that names the same file is asked about by itself.
+        let facts = captured_expectation();
+        let fingerprint = serde_json::json!([
+            "sign",
             req.file_hash,
             req.commit,
-            req.supersedes.as_deref().unwrap_or(""),
-            asking_program(&state.app_state).map(|(key, _)| key).unwrap_or_default()
-        );
+            req.supersedes,
+            origin,
+            origin_to_client_id(&state.app_state, origin.as_deref()),
+            req.client_id,
+            req.app_name,
+            facts.link_token.as_deref().map(link_token_hash),
+            format!("{:?}", facts.asker),
+        ])
+        .to_string();
         let (job_id, joined) = state.op_jobs.create_or_join_for("sign", &fingerprint, keep_secs);
         let started = serde_json::json!({ "job_id": job_id, "kept": keep_secs.is_some(), "keep_secs": keep_secs });
         if joined {
@@ -4482,6 +4566,10 @@ async fn sign_document_handler(
     result.map(|v| axum::response::IntoResponse::into_response(Json(v)))
 }
 
+fn made_to_another_identity() -> (StatusCode, Json<IpcError>) {
+    (StatusCode::CONFLICT, Json(IpcError { error: "identity_mismatch".into(), description: Some("This request was made to another identity than the one that is open now. Nothing was signed.".into()) }))
+}
+
 async fn sign_document_core(
     state: Arc<IpcState>,
     origin: Option<String>,
@@ -4497,6 +4585,9 @@ async fn sign_document_core(
     // 1. Verify vault is unlocked. For Flowsta pages, surface the locked
     // vault and WAIT through the unlock - the approval dialog then appears
     // immediately and the page's original click completes on its own.
+    // A kept request can outlive a lock, and whoever unlocks next may be
+    // another identity: it is put to, and signed by, the one it was made to.
+    let made_to = keep_secs.and_then(|_| active_identity_for_gate(&state.app_state));
     let locked = state.app_state.vault_config.lock().unwrap().is_none();
     if locked {
         set_job_stage(&state, &job_id, "waiting_unlock");
@@ -4526,6 +4617,9 @@ async fn sign_document_core(
             ));
         }
         let _ = state.app_handle.emit("unlock-attention-clear", serde_json::json!({}));
+        if made_to.is_some() && !same_identity_as_asked(made_to.as_deref(), active_identity_for_gate(&state.app_state).as_deref()) {
+            return Err(made_to_another_identity());
+        }
     }
 
     recheck_expected_identity(&state)?;
@@ -4757,9 +4851,7 @@ async fn sign_document_core(
     set_job_stage(&state, &job_id, "awaiting_approval");
     raise_window(&state.app_handle);
     // 5. Ask the person
-    // A kept request can outlive a lock, and whoever unlocks next may be
-    // another identity: it is signed only by the identity it was put to.
-    let asked_as = keep_secs.and_then(|_| active_identity_for_gate(&state.app_state));
+    let asked_as = made_to.or_else(|| keep_secs.and_then(|_| active_identity_for_gate(&state.app_state)));
     let rx = ask_person_for(&state, RequestKind::DocumentSign, &app_name, &origin, event_payload, None, keep_secs).answer;
 
     // 6. Wait for user response (jobs can wait longer - nothing is held
@@ -4807,13 +4899,7 @@ async fn sign_document_core(
         recheck_expected_identity_after_consent(&state)?;
     }
     if approved && keep_secs.is_some() && !same_identity_as_asked(asked_as.as_deref(), active_identity_for_gate(&state.app_state).as_deref()) {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(IpcError {
-                error: "identity_mismatch".into(),
-                description: Some("This request was made to another identity than the one that answered it. Nothing was signed.".into()),
-            }),
-        ));
+        return Err(made_to_another_identity());
     }
     if !approved {
         return Err((
@@ -7495,6 +7581,8 @@ struct ExpectedIdentity {
     /// what `resolve_app` reads to tell which linked app is asking.
     client_id: Option<String>,
     link_token: Option<String>,
+    /// What kind of asker it is from.
+    asker: Asker,
 }
 
 /// The request's expected identity, if it carried one (None outside a
@@ -8218,6 +8306,19 @@ async fn identity_gate(
         req
     };
 
+    // The tool, by a name or without one, reaches what it offers and
+    // nothing of an app's.
+    let not_for_programs = || (StatusCode::FORBIDDEN, Json(IpcError { error: "not_for_programs".into(), description: Some("A program cannot use this. It is for apps that connect as themselves.".into()) }));
+    if origin.as_deref() == Some(crate::programs::TOOL_ORIGIN) && !crate::programs::may_use(req.uri().path()) {
+        return Err(not_for_programs());
+    }
+    // A link token says which connection a request is from only together
+    // with the origin it was made from: without one it is not looked up
+    // below, and a paused program would go unseen.
+    if origin.is_none() && expected.link_token.as_deref().is_some_and(|token| token_is_a_programs(&app, token)) {
+        return Err((StatusCode::FORBIDDEN, Json(IpcError { error: "invalid_link_token".into(), description: Some("This link token was not issued for this origin.".into()) })));
+    }
+
     // A program that connected by name: what it may use, whether it is
     // paused, and whether it is still the program the person said yes to.
     if expected.link_token.is_some() {
@@ -8226,7 +8327,7 @@ async fn identity_gate(
         if let Some((key, program)) = asking {
             let path = req.uri().path().to_string();
             if !crate::programs::may_use(&path) {
-                return Err((StatusCode::FORBIDDEN, Json(IpcError { error: "not_for_programs".into(), description: Some("A program cannot use this. It is for apps that connect as themselves.".into()) })));
+                return Err(not_for_programs());
             }
             let asks = !matches!(path.as_str(), "/status" | "/link-status" | "/revoke-identity");
             if asks && program.paused {
@@ -8249,6 +8350,7 @@ async fn identity_gate(
         }
     }
 
+    let by_its_token;
     // Which linked app is asking, settled before any route runs: a token
     // that matches no link is refused everywhere; on the routes that act
     // for a linked app, so is a request that does not say which of several
@@ -8259,6 +8361,7 @@ async fn identity_gate(
             resolve_app(&linked, origin.as_deref(), expected.client_id.as_deref(), expected.link_token.as_deref())
         };
         let for_linked_app = LINKED_APP_ROUTES.contains(&req.uri().path());
+        let is_an_app = matches!(resolution, AppResolution::App { .. });
         // A token this Vault issued under ANOTHER identity on this device
         // is not a bad token: the Vault holds a different identity than the
         // one the app is linked under. Saying so (and not "invalid") keeps
@@ -8285,7 +8388,23 @@ async fn identity_gate(
         if let Some((error, description)) = refusal {
             return Err((StatusCode::FORBIDDEN, Json(IpcError { error: error.into(), description: Some(description.into()) })));
         }
+        by_its_token = expected.link_token.is_some() && is_an_app;
     }
+
+    // What kind of asker it is. Who is at the other end is looked up only
+    // for a request that says it is from a page, and only where something
+    // can be asked for.
+    let says_page = origin.as_deref().is_some_and(|o| is_browser_origin(o) || hides_its_address(o));
+    let browser = if says_page && !by_its_token && req.method() == Method::POST && !stands_in_for_a_page(req.headers()) {
+        let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::peer_owner::Peer>>().map(|c| c.0.clone());
+        match peer {
+            Some(peer) => peer.is_a_browsers().await,
+            None => None,
+        }
+    } else {
+        None
+    };
+    expected.asker = asker_of(origin.as_deref(), by_its_token, browser);
 
     let mut resp = REQUEST_EXPECTED_IDENTITY.scope(expected, next.run(req)).await;
 
@@ -8346,7 +8465,7 @@ mod identity_gate_tests {
     /// was left for after consent, the client id, and the body as sent.
     async fn seen(body: String) -> Json<serde_json::Value> {
         let e = REQUEST_EXPECTED_IDENTITY.try_with(|e| e.clone()).unwrap_or_default();
-        Json(serde_json::json!({ "ran": true, "expected": e.key, "after_consent_only": e.after_consent_only, "client_id": e.client_id, "body": body }))
+        Json(serde_json::json!({ "ran": true, "expected": e.key, "after_consent_only": e.after_consent_only, "client_id": e.client_id, "asker": format!("{:?}", e.asker), "body": body }))
     }
 
     fn router(app: Arc<AppState>) -> Router {
@@ -8388,17 +8507,87 @@ mod identity_gate_tests {
 
     #[test]
     fn what_a_program_asks_for_in_the_persons_name_needs_the_password() {
-        let tool = Some(crate::programs::TOOL_ORIGIN);
         let none = serde_json::json!({});
-        for kind in [RequestKind::DocumentSign, RequestKind::Manifest, RequestKind::SecretUse, RequestKind::SecretSet] {
-            assert!(needs_the_person(kind, tool, &none), "{kind:?}");
-            assert!(!needs_the_person(kind, Some("yoai://notes"), &none) && !needs_the_person(kind, None, &none), "{kind:?}");
+        for kind in [RequestKind::SignIn, RequestKind::DocumentSign, RequestKind::RawSign, RequestKind::ProfileUpdate, RequestKind::CellOp, RequestKind::SealAccess, RequestKind::Manifest, RequestKind::SecretUse, RequestKind::SecretSet] {
+            assert!(needs_the_person(kind, Asker::Program, &none), "{kind:?}");
+            assert!(!needs_the_person(kind, Asker::App, &none) && !needs_the_person(kind, Asker::Page, &none), "{kind:?}");
         }
-        assert!(needs_the_person(RequestKind::TeamAccess, tool, &serde_json::json!({ "change": "Invite @kim?" })));
+        assert!(needs_the_person(RequestKind::TeamAccess, Asker::Program, &serde_json::json!({ "change": "Invite @kim?" })));
         for see in [none.clone(), serde_json::json!({ "change": null })] {
-            assert!(!needs_the_person(RequestKind::TeamAccess, tool, &see));
+            assert!(!needs_the_person(RequestKind::TeamAccess, Asker::Program, &see));
         }
-        assert!(!needs_the_person(RequestKind::Link, tool, &none));
+        assert!(!needs_the_person(RequestKind::Link, Asker::Program, &none));
+    }
+
+    /// What a request says of itself does not make it a page or an app.
+    #[test]
+    fn who_asks_is_found_out_and_not_taken_at_its_word() {
+        let tool = Some(crate::programs::TOOL_ORIGIN);
+        let site = Some("https://flowsta.com");
+        assert_eq!(asker_of(site, false, Some(true)), Asker::Page);
+        // Could not be told: a page, so that nobody's browser is taken for a program.
+        assert_eq!(asker_of(site, false, None), Asker::Page);
+        assert_eq!(asker_of(site, false, Some(false)), Asker::Program, "a program that names a site");
+        assert_eq!(asker_of(Some(BROWSER_WITHOUT_ORIGIN), false, Some(true)), Asker::Page);
+        assert_eq!(asker_of(Some("yoai://notes"), true, None), Asker::App);
+        assert_eq!(asker_of(Some("yoai://notes"), false, None), Asker::Program, "an app that did not show its token");
+        assert_eq!(asker_of(Some("http://tauri.localhost"), false, Some(true)), Asker::Program);
+        for app in [true, false] {
+            assert_eq!(asker_of(tool, app, Some(true)), Asker::Program);
+        }
+        assert_eq!(asker_of(None, false, None), Asker::Program);
+        assert_eq!(Asker::default(), Asker::Program, "not settled is not trusted");
+    }
+
+    /// The gate says so to the handler, from the connection itself.
+    #[tokio::test]
+    async fn a_program_that_names_a_site_is_a_program_to_the_handler() {
+        let (_dir, app) = vault(Some(HELD));
+        let asker = |browser: Option<bool>| {
+            let app = app.clone();
+            async move {
+                let mut req = axum::http::Request::builder().method("POST").uri("/sign-document").header("origin", "https://flowsta.com").body(axum::body::Body::from("{}")).unwrap();
+                req.extensions_mut().insert(axum::extract::ConnectInfo(crate::peer_owner::Peer::of_a_browser(browser)));
+                let r = router(app).oneshot(req).await.unwrap();
+                let bytes = axum::body::to_bytes(r.into_body(), 65536).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["asker"].as_str().unwrap().to_string()
+            }
+        };
+        assert_eq!(asker(Some(true)).await, "Page");
+        assert_eq!(asker(Some(false)).await, "Program");
+    }
+
+    /// The tool without a name is held to what it offers too: no route of
+    /// an app's, with a token or without one.
+    #[tokio::test]
+    async fn the_tool_reaches_nothing_of_an_apps_by_leaving_its_token_out() {
+        let (_dir, app) = vault(Some(HELD));
+        with_program(&app, true);
+        let tool = Some(crate::programs::TOOL_ORIGIN);
+        for body in ["{}", r#"{"client_id":"tool"}"#] {
+            let (status, v, _) = ask(&app, "POST", "/sign", tool, body).await;
+            assert_eq!((status, v["error"].as_str()), (403, Some("not_for_programs")), "{body}");
+        }
+        // A paused program does not get past its pause by leaving out where it is from.
+        let (status, v, _) = ask(&app, "POST", "/sign-document", None, r#"{"client_id":"tool","link_token":"its-token"}"#).await;
+        assert_eq!((status, v["error"].as_str()), (403, Some("invalid_link_token")));
+    }
+
+    /// A pause or a removal while a request is being made ready counts.
+    #[tokio::test]
+    async fn a_connection_that_ended_meanwhile_asks_nothing() {
+        let (_dir, app) = vault(Some(HELD));
+        with_program(&app, false);
+        let tool = Some(crate::programs::TOOL_ORIGIN);
+        let facts = ExpectedIdentity { link_token: Some("its-token".into()), ..Default::default() };
+        let over = || REQUEST_EXPECTED_IDENTITY.scope(facts.clone(), async { connection_is_over(&app, tool) });
+        assert!(!over().await);
+        app.linked_third_party_apps.lock().unwrap()[0].program.as_mut().unwrap().paused = true;
+        assert!(over().await);
+        app.linked_third_party_apps.lock().unwrap().clear();
+        assert!(over().await);
+        // A request without a token is no connection's.
+        assert!(!REQUEST_EXPECTED_IDENTITY.scope(ExpectedIdentity::default(), async { connection_is_over(&app, tool) }).await);
     }
 
     /// A program reaches what the tool offers and nothing of an app's;

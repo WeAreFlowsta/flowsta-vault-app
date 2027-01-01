@@ -136,6 +136,15 @@ pub struct Pushed {
     pub joined: bool,
 }
 
+impl Pushed {
+    /// A question that is not put to the person: answered no.
+    pub fn refused() -> Pushed {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(false);
+        Pushed { id: String::new(), answer: rx, joined: false }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum AnswerError {
     /// No request with this id (never existed, or already removed).

@@ -5169,6 +5169,11 @@ pub fn prove_it_is_me(id: String, password: String, app: tauri::AppHandle, state
         Err(e) => return Err(format!("Your Vault could not be read: {e}")),
     };
     if !state.requests.proved(&id, right, crate::devices::now_ms()) {
+        if !right {
+            // Its window closes with the next line: the message beside it says why.
+            use tauri::Emitter;
+            let _ = app.emit("proof-refused", ());
+        }
         requests_changed(&app);
         return Err(if right { gone() } else { "That was not your Vault's password five times, so this was answered with a no.".to_string() });
     }
@@ -5439,6 +5444,10 @@ pub fn revoke_linked_third_party_app(
             .and_then(|a| a.client_id.clone())
     };
 
+    // A standing yes to run without asking goes with the connection.
+    if let Some(gone) = state.linked_third_party_apps.lock().unwrap().iter().find(|a| a.app_agent_pub_key == app_agent_pub_key) {
+        crate::team_secrets::standing_stop_from(&crate::programs::remembered_under(gone));
+    }
     let unlinked_name = {
         let apps = state.linked_third_party_apps.lock().unwrap();
         apps.iter().find(|a| a.app_agent_pub_key == app_agent_pub_key).map(|a| (a.app_name.clone(), a.program.as_ref().map(|p| p.name.clone())))
