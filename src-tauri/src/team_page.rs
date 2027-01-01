@@ -1036,7 +1036,8 @@ mod tests {
         let now = reads(&changed(&document, &rules, &blocks).unwrap().0).unwrap();
         assert!(now.objection == teams::Objection::Said && now.another_look().is_none() && now.join.is_none());
         // An answer that is not the usual one is a block, whatever the order says.
-        let hidden = Rules { page: vec!["role.committee".into(), "add_member".into()], ..rules };
+        let mut hidden = rules;
+        hidden.page = vec!["role.committee".into(), "add_member".into()];
         let read = page_of(&hidden, &[]);
         assert!(["objection", "another_look", "join", "change_agreement", "role.member"].iter().all(|part| parts(&read.blocks).contains(&part.to_string())));
     }
