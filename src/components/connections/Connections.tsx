@@ -19,7 +19,8 @@ import { StillWorking } from "~/components/ui/StillWorking";
 import { Switch } from "~/components/ui/Switch";
 import { Tabs } from "~/components/ui/Tabs";
 import { stateWord } from "~/lib/agreement-list";
-import { appLine, disconnectWords, isFlowsta, knowsLine, sharedLine, siteLine, type AppRow, type SharedWith, type Site, type SiteRow } from "~/lib/connections";
+import { appLine, disconnectWords, isFlowsta, knowsLine, programMay, programsLine, programUsed, sharedLine, siteLine, type AppRow, type ProgramRow, type SharedWith, type Site, type SiteRow } from "~/lib/connections";
+import { VAULT_ROW } from "~/lib/linked-apps";
 import { sanitizeImageUrl } from "~/lib/safe-url";
 
 /** The flowsta.com account: `none` for a person whose account is this Vault, with nothing to link. */
@@ -30,6 +31,8 @@ interface ConnectionsProps {
   /** People whose names are not known are named by their identity. */
   blocked: { did: string; name: string }[];
   apps: AppRow[];
+  /** Programs, such as an AI, that use the Vault through the `flowsta` tool. */
+  programs: ProgramRow[];
   sites: SiteRow[];
   now: number;
   /** The people are still being read. */
@@ -59,6 +62,8 @@ interface ConnectionsProps {
   onTrust$: QRL<(origin: string, trusted: boolean) => void>;
   onStopEmail$: QRL<(client_id: string, name: string) => void>;
   onDisconnectApp$: QRL<(app: AppRow) => void>;
+  onPauseProgram$: QRL<(program: ProgramRow, paused: boolean) => void>;
+  onRemoveProgram$: QRL<(program: ProgramRow) => void>;
   onDisconnectSite$: QRL<(site: SiteRow) => void>;
 }
 
@@ -70,7 +75,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
   const part = useSignal(0);
   const open = useSignal<string | null>(null);
   const find = useSignal("");
-  const asking = useSignal<{ kind: "app"; app: AppRow } | { kind: "site"; site: SiteRow } | null>(null);
+  const asking = useSignal<{ kind: "app"; app: AppRow } | { kind: "site"; site: SiteRow } | { kind: "program"; program: ProgramRow } | null>(null);
   useTask$(({ track }) => {
     const one = track(() => props.asked);
     if (one) [part.value, open.value] = [one.part, one.row];
@@ -78,13 +83,14 @@ export const Connections = component$<ConnectionsProps>((props) => {
   const flip = $((key: string) => (open.value = open.value === key ? null : key));
   const wanted = find.value.trim().toLowerCase().replace(/^@/, "");
   const fits = (...words: (string | null)[]) => !wanted || words.some((word) => word?.toLowerCase().includes(wanted));
-  const { people, apps, sites, now, busy } = props;
-  const total = [people.length, apps.length, sites.length][part.value];
+  const { people, apps, programs, sites, now, busy } = props;
+  const total = [people.length, apps.length + Math.min(programs.length, 1), sites.length][part.value];
   const finding = !(part.value === 0 ? props.loading : props.linksLoading) && total > MANY;
   const shownPeople = people.filter((p) => !finding || fits(p.name, p.username, p.did, ...p.teams.map((t) => t.title), ...p.agreements.map((a) => a.title)));
   const shownApps = apps.filter((a) => !finding || fits(a.name));
+  const shownVault = programs.length > 0 && (!finding || fits(VAULT_ROW, ...programs.map((p) => p.name)));
   const shownSites = sites.filter((s) => !finding || fits(s.name, s.address));
-  const none = finding && [shownPeople, shownApps, shownSites][part.value].length === 0;
+  const none = finding && [shownPeople.length, shownApps.length + (shownVault ? 1 : 0), shownSites.length][part.value] === 0;
   const linked = props.link === "none" || props.link === "linked";
 
   return (
@@ -199,7 +205,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
           )}
         </>
       ) : part.value === 1 ? (
-        apps.length === 0 ? (
+        apps.length + programs.length === 0 ? (
           <Card data-testid="connections-no-apps">
             <Empty title="No apps yet">
               <span q:slot="note">Apps on this device that you connect to your Vault show up here.</span>
@@ -208,6 +214,30 @@ export const Connections = component$<ConnectionsProps>((props) => {
         ) : (
           <Card class="!p-3" data-testid="connections-apps">
             <Rows>
+              {shownVault && (
+                <OpenRow key={VAULT_ROW} name={VAULT_ROW} line={programsLine(programs)} open={open.value === VAULT_ROW} onFlip$={() => flip(VAULT_ROW)} data-testid="vault-programs">
+                  <FlowstaMark q:slot="lead" />
+                  <p class="m-0 text-fg-2">Programs that can use your Vault for you, such as an AI. They can ask. They can't approve anything.</p>
+                  {programs.map((p) => (
+                    <div key={p.key} class="flex flex-wrap items-center gap-x-3.5 gap-y-2.5" data-testid="program" data-name={p.name} data-paused={p.paused || undefined}>
+                      <span class="flex min-w-[200px] flex-1 flex-col gap-0.5 [overflow-wrap:anywhere]">
+                        <span class="text-base font-semibold text-fg">{p.name}</span>
+                        <span class="text-fg-2">{programUsed(p, now)}</span>
+                        {!p.paused && <span class="text-fg-2">{programMay(p)}</span>}
+                        {p.runs_from && <span class="text-fg-2">Runs from {p.runs_from}</span>}
+                      </span>
+                      <Acts>
+                        <Button busy={busy === p.key} disabled={busy !== null} label={`${p.paused ? "Resume" : "Pause"} ${p.name}`} data-testid="program-pause" onClick$={() => props.onPauseProgram$(p, !p.paused)}>
+                          {p.paused ? "Resume" : "Pause"}
+                        </Button>
+                        <Button kind="danger" disabled={busy !== null} label={`Remove ${p.name}`} data-testid="program-remove" onClick$={() => (asking.value = { kind: "program", program: p })}>
+                          Remove
+                        </Button>
+                      </Acts>
+                    </div>
+                  ))}
+                </OpenRow>
+              )}
               {shownApps.map((app) => (
                 <OpenRow key={app.key} name={app.name} line={appLine(app, now)} open={open.value === app.key} onFlip$={() => flip(app.key)} data-testid="linked-app">
                   <Letter q:slot="lead" name={app.name} />
@@ -238,14 +268,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
                   {sanitizeImageUrl(site.logo) ? (
                     <img q:slot="lead" src={sanitizeImageUrl(site.logo)!} alt="" width={44} height={44} class="h-11 w-11 shrink-0 rounded-[14px] object-cover" />
                   ) : site.kind === "flowsta" ? (
-                    <span q:slot="lead" aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-accent text-on-accent">
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-                        <circle cx="12" cy="5" r="4" />
-                        <circle cx="12" cy="19" r="4" />
-                        <circle cx="5" cy="12" r="4" />
-                        <circle cx="19" cy="12" r="4" />
-                      </svg>
-                    </span>
+                    <FlowstaMark q:slot="lead" />
                   ) : (
                     <Letter q:slot="lead" name={site.name} />
                   )}
@@ -292,8 +315,15 @@ export const Connections = component$<ConnectionsProps>((props) => {
         </>
       )}
       {asking.value && (
-        <Dialog title={`Disconnect ${asking.value.kind === "app" ? asking.value.app.name : asking.value.site.name}?`} data-testid="disconnect-confirm">
-          <p class="m-0 text-fg-2">{disconnectWords(asking.value.kind, asking.value.kind === "app" ? asking.value.app.email : asking.value.site.email)}</p>
+        <Dialog
+          title={asking.value.kind === "program" ? `Remove ${asking.value.program.name}?` : `Disconnect ${asking.value.kind === "app" ? asking.value.app.name : asking.value.site.name}?`}
+          data-testid="disconnect-confirm"
+        >
+          <p class="m-0 text-fg-2">
+            {asking.value.kind === "program"
+              ? "It can't use your Vault after this. What it has already read stays with it."
+              : disconnectWords(asking.value.kind, asking.value.kind === "app" ? asking.value.app.email : asking.value.site.email)}
+          </p>
           <Button q:slot="actions" size={50} data-testid="disconnect-cancel" onClick$={() => (asking.value = null)}>
             Cancel
           </Button>
@@ -307,11 +337,12 @@ export const Connections = component$<ConnectionsProps>((props) => {
               if (!it) return;
               asking.value = null;
               // The row stays open while it goes, so its button shows that it is.
-              if (it.kind === "app") await props.onDisconnectApp$(it.app);
+              if (it.kind === "program") await props.onRemoveProgram$(it.program);
+              else if (it.kind === "app") await props.onDisconnectApp$(it.app);
               else await props.onDisconnectSite$(it.site);
             }}
           >
-            Disconnect
+            {asking.value.kind === "program" ? "Remove" : "Disconnect"}
           </Button>
         </Dialog>
       )}
@@ -323,6 +354,17 @@ const Icon = component$<{ path: string }>(({ path }) => (
   <span class="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d={path} />
+    </svg>
+  </span>
+));
+
+const FlowstaMark = component$(() => (
+  <span aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-accent text-on-accent">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+      <circle cx="12" cy="5" r="4" />
+      <circle cx="12" cy="19" r="4" />
+      <circle cx="5" cy="12" r="4" />
+      <circle cx="19" cy="12" r="4" />
     </svg>
   </span>
 ));

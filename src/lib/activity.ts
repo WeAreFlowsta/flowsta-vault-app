@@ -15,6 +15,7 @@
 import { OPEN_AGREEMENT } from "./agreements";
 import { isFlowsta, OPEN_CONNECTION } from "./connections";
 import { OPEN_CREATION } from "./creations";
+import { VAULT_ROW } from "./linked-apps";
 import { OPEN_SAVED } from "./your-data";
 import { dayOfYear, localDay, shortDay } from "./dates";
 
@@ -54,6 +55,8 @@ export interface LinkedAppLike {
   app_name: string;
   linked_at: number;
   client_id?: string | null;
+  /** The row in Connections it is under, when that is not its own name. */
+  row?: string;
 }
 
 /** One line of `agreements_activity`: who did what to which agreement. */
@@ -163,6 +166,10 @@ const LOG: Record<string, (e: ActivityLogEntry) => Partial<FeedItem>> = {
   email_shared: (e) => ({ kind: "apps", icon: "email", says: `You shared your email address with ${e.app_name ?? "an app"}`, detail: null, goes: e.app_name ? { to: "app", name: e.app_name } : null }),
   email_unshared: (e) => ({ kind: "apps", icon: "email", says: `You stopped sharing your email address with ${e.app_name ?? "an app"}`, detail: null }),
   app_unlinked: (e) => ({ kind: "apps", icon: "app", says: e.label.endsWith("disconnected itself") ? e.label : `You disconnected ${e.app_name ?? "an app"}`, detail: null }),
+  program_removed: (e) => ({ kind: "apps", icon: "app", says: `You removed ${e.app_name ?? "a program"}`, detail: null }),
+  program_paused: (e) => ({ kind: "apps", icon: "app", says: `You paused ${e.app_name ?? "a program"}`, detail: null, goes: { to: "app", name: VAULT_ROW } }),
+  program_resumed: (e) => ({ kind: "apps", icon: "app", says: `You let ${e.app_name ?? "a program"} ask again`, detail: null, goes: { to: "app", name: VAULT_ROW } }),
+  program_ended: (e) => ({ kind: "apps", icon: "app", says: `${e.app_name ?? "A program"} is no longer connected`, detail: "It was not used for 90 days" }),
   email_changed: () => ({ icon: "email", says: "You changed your email address" }),
   email_added: () => ({ icon: "email", says: "You added your email address on this device", detail: null }),
   password_changed: () => ({ icon: "key", says: "You changed your password" }),
@@ -289,7 +296,7 @@ export function buildFeed(input: {
     }
   }
   input.linkedApps.forEach((app, i) => {
-    if (app.linked_at > 0) items.push({ key: `l${i}`, kind: "apps", icon: "app", timestamp: app.linked_at, says: `You connected ${app.app_name}`, detail: null, goes: { to: "app", name: app.app_name } });
+    if (app.linked_at > 0) items.push({ key: `l${i}`, kind: "apps", icon: "app", timestamp: app.linked_at, says: `You connected ${app.app_name}`, detail: null, goes: { to: "app", name: app.row ?? app.app_name } });
   });
   items.sort((a, b) => b.timestamp - a.timestamp);
   return items;

@@ -16,6 +16,10 @@ export interface RawLinkedApp {
   app_agent_pub_key: string;
   linked_at: number;
   client_id?: string | null;
+  /** The person let it see every team they are in. */
+  teams_listed?: boolean;
+  /** A program that connected by a name of its own, through the `flowsta` tool. */
+  program?: { name: string; runs_from?: string | null; used_at: number; paused: boolean } | null;
 }
 
 export interface DedupedLinkedApp {
@@ -30,10 +34,12 @@ export interface DedupedLinkedApp {
 /**
  * Group linked apps by `client_id` (the stable per-app id from dev.flowsta.com),
  * falling back to `app_name` for legacy entries with no client_id. Newest first.
+ * A program is no app: each is listed by itself, under Flowsta Vault.
  */
 export function dedupeLinkedApps(apps: RawLinkedApp[]): DedupedLinkedApp[] {
   const groups = new Map<string, DedupedLinkedApp>();
   for (const a of apps) {
+    if (a.program) continue;
     const key = a.client_id ?? `name:${a.app_name}`;
     const existing = groups.get(key);
     if (existing) {
@@ -50,3 +56,12 @@ export function dedupeLinkedApps(apps: RawLinkedApp[]): DedupedLinkedApp[] {
   }
   return [...groups.values()].sort((a, b) => b.linked_at - a.linked_at);
 }
+
+/** The row in Connections that programs are listed under. */
+export const VAULT_ROW = "Flowsta Vault";
+
+/** What was connected and when, for the activity list: each app once, and each program. */
+export const connectedOnes = (apps: RawLinkedApp[]): { app_name: string; linked_at: number; row?: string }[] => [
+  ...dedupeLinkedApps(apps),
+  ...apps.flatMap((a) => (a.program ? [{ app_name: a.program.name, linked_at: a.linked_at, row: VAULT_ROW }] : [])),
+];

@@ -12,6 +12,8 @@ import { Fact } from "./Row";
 /** A /sign-release-manifest request: what every install of an app on a channel updates to. */
 export interface ReleaseManifestSign {
   id: string;
+  /** A program asked: a yes needs the Vault's password too. */
+  prove?: boolean;
   app_name: string;
   origin: string | null;
   summary: {
@@ -45,6 +47,7 @@ export const ReleaseManifestRequest = component$<{
     words={releaseManifestAsk(request.app_name, request.origin, request.summary)}
     ids={{ box: "release-manifest-dialog", no: "release-sign-deny", yes: "release-sign-approve" }}
     notYet={!read.value}
+    prove={request.prove ? request.id : null}
     onAnswer$={onAnswer$}
   >
     <div

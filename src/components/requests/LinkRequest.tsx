@@ -11,6 +11,8 @@ export interface LinkRequestInfo extends LinkAsk {
   id: string;
   logo_url: string | null;
   client_id?: string | null;
+  /** A program asks under a site's address: the yes needs the password. */
+  prove?: boolean;
 }
 
 interface Props {
@@ -23,5 +25,5 @@ interface Props {
 }
 
 export const LinkRequest = component$<Props>(({ request, usedElsewhere, email, onAnswer$ }) => (
-  <Ask words={linkAsk(request, email, usedElsewhere)} ids={{ box: "link-dialog", no: "link-deny", yes: "link-allow", title: "link-title", warn: "link-elsewhere-warning" }} onAnswer$={onAnswer$} />
+  <Ask words={linkAsk(request, email, usedElsewhere)} ids={{ box: "link-dialog", no: "link-deny", yes: "link-allow", title: "link-title", warn: "link-elsewhere-warning" }} prove={request.prove ? request.id : null} onAnswer$={onAnswer$} />
 ));

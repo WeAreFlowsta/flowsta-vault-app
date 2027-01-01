@@ -28,6 +28,7 @@ import { connectionStatusContext, devicesLightContext, pendingSignPathsContext, 
 import { NEW_AGREEMENT } from "~/lib/agreements";
 import { allowanceNearlyUsed, asUsername, usernameProblem, usernameSay, USERNAME_MAX, type UsernameCheck } from "~/lib/home";
 import { normalizeEmail, isValidEmail, EMAIL_INVALID } from "~/lib/email";
+import { connectedOnes, type RawLinkedApp } from "~/lib/linked-apps";
 import { asksForExport, homeAsks } from "~/lib/home-asks";
 import { addEmail, sendLinkAgain } from "~/lib/email-link";
 import { settingsError } from "~/lib/settings";
@@ -77,14 +78,6 @@ interface BackupStats {
     latest_summary?: BackupRecordSummary | null;
   }[];
 }
-
-interface LinkedApp {
-  app_name: string;
-  app_agent_pub_key: string;
-  linked_at: number;
-  client_id?: string | null;
-}
-
 
 export default component$(() => {
   const identity = useSignal<VaultIdentity | null>(null);
@@ -235,7 +228,7 @@ export default component$(() => {
     cleanup(() => { unlisten(); unlistenProfile(); unlistenDevices(); unlistenSetup(); clearInterval(everyHalfMinute); });
   });
   const backupStats = useSignal<BackupStats | null>(null);
-  const linkedApps = useSignal<LinkedApp[]>([]);
+  const linkedApps = useSignal<RawLinkedApp[]>([]);
   const loading = useSignal(true);
   // Plan/quota status - public endpoint, keyed to the account the
   // subscription is attached to. Upgrading is a web (Stripe) flow.
@@ -522,7 +515,7 @@ export default component$(() => {
       const [id, stats, apps, choicePending, log] = await Promise.all([
         invoke<VaultIdentity>("get_identity"),
         invoke<BackupStats>("get_backup_stats"),
-        invoke<LinkedApp[]>("get_linked_third_party_apps"),
+        invoke<RawLinkedApp[]>("get_linked_third_party_apps"),
         invoke<boolean>("restore_choice_pending").catch(() => false),
         invoke<ActivityLogEntry[]>("get_activity", { limit: 20 }).catch(() => []),
       ]);
@@ -577,7 +570,7 @@ export default component$(() => {
     // links or is revoked, so refetch instead of waiting for a manual reload.
     const refreshApps = async () => {
       try {
-        linkedApps.value = await invoke<LinkedApp[]>("get_linked_third_party_apps");
+        linkedApps.value = await invoke<RawLinkedApp[]>("get_linked_third_party_apps");
       } catch { /* Vault may be locked */ }
     };
     const unlistenAdded = await listen("linked-app-added", refreshApps);
@@ -711,7 +704,7 @@ export default component$(() => {
     sigs: currentSigs,
     sigsLoaded,
     stats: backupStats.value,
-    linkedApps: linkedApps.value,
+    linkedApps: connectedOnes(linkedApps.value),
     agreements: agreed.value,
   }).slice(0, 3);
   // What this device knows, and the card that follows from it. No timer

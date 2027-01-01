@@ -14,13 +14,15 @@ export interface ProfileUpdateRequestInfo {
   picture_changed: boolean;
   picture_reset?: boolean;
   picture?: string | null;
+  /** A program asked: a yes needs the Vault's password too. */
+  prove?: boolean;
 }
 
 export const ProfileUpdateRequest = component$<{
   request: ProfileUpdateRequestInfo;
   onAnswer$: QRL<(approved: boolean) => void>;
 }>(({ request, onAnswer$ }) => (
-  <Ask words={profileAsk(request)} ids={{ box: "profile-update-dialog", no: "profile-update-deny", yes: "profile-update-approve" }} onAnswer$={onAnswer$}>
+  <Ask words={profileAsk(request)} ids={{ box: "profile-update-dialog", no: "profile-update-deny", yes: "profile-update-approve" }} prove={request.prove ? request.id : null} onAnswer$={onAnswer$}>
     <Shown picture={request.picture} label="Your new picture" />
   </Ask>
 ));

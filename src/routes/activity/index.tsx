@@ -3,9 +3,9 @@ import { useNavigate, type DocumentHead } from "@builder.io/qwik-city";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ActivityList } from "~/components/activity/ActivityList";
-import { buildFeed, goTo, type ActivityLogEntry, type AgreementActivity, type BackupStatsLike, type LinkedAppLike } from "~/lib/activity";
+import { buildFeed, goTo, type ActivityLogEntry, type AgreementActivity, type BackupStatsLike } from "~/lib/activity";
 import { signaturesContext } from "~/lib/context";
-import { dedupeLinkedApps, type RawLinkedApp } from "~/lib/linked-apps";
+import { connectedOnes, type RawLinkedApp } from "~/lib/linked-apps";
 
 /**
  * Everything that happened, on all the person's devices, newest first. All
@@ -16,7 +16,7 @@ export default component$(() => {
   const sigs = useContext(signaturesContext);
   const log = useSignal<ActivityLogEntry[]>([]);
   const stats = useSignal<BackupStatsLike | null>(null);
-  const apps = useSignal<LinkedAppLike[]>([]);
+  const apps = useSignal<RawLinkedApp[]>([]);
   const agreements = useSignal<AgreementActivity[] | null>(null);
   const loading = useSignal(true);
   const slow = useSignal(false);
@@ -30,7 +30,7 @@ export default component$(() => {
     ]);
     if (entries) log.value = entries;
     if (saved) stats.value = saved;
-    if (linked) apps.value = dedupeLinkedApps(linked);
+    if (linked) apps.value = linked;
     now.value = Date.now();
     loading.value = false;
   });
@@ -72,7 +72,7 @@ export default component$(() => {
     sigs: sigs.signatures.value.filter((s: any) => !s.superseded_by),
     sigsLoaded: sigs.loaded.value,
     stats: stats.value,
-    linkedApps: apps.value,
+    linkedApps: connectedOnes(apps.value),
     agreements: agreements.value ?? [],
   });
 

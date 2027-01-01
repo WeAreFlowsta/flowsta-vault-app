@@ -42,7 +42,7 @@ export default component$(() => {
   });
   if (!SHOWN) return <p class="p-8 text-fg">This page is part of the development build only.</p>;
   const signIn = { site: SITE, mail: { ...RECIPES, share_email: "sam@example.com" }, nomail: { ...RECIPES, email_missing: true }, held: { ...RECIPES, email_unverified: true }, unknown: { ...SITE, app_name: "Your Bank", known_name: null, bound: false }, hidden: { ...SITE, app_name: "Your Bank", origin: "null", known_name: null, bound: false, can_remember: false }, share: { ...RECIPES, app_name: "Flowsta", known_name: null, origin: "https://login.flowsta.com", reason: "Share your email with Recipe Box", share_email: "sam@example.com" } }[ask.value];
-  const link = { app: NOTES, place: { ...NOTES, origin: "http://localhost:4180", origin_registered: true, already_linked_from: "yoai://notes" }, elsewhere: { ...NOTES, origin: "https://elsewhere.example", origin_registered: null, scopes: [...NOTES.scopes, "email", "sign"] } }[ask.value];
+  const link = { app: NOTES, place: { ...NOTES, origin: "http://localhost:4180", origin_registered: true, already_linked_from: "yoai://notes" }, elsewhere: { ...NOTES, origin: "https://elsewhere.example", origin_registered: null, scopes: [...NOTES.scopes, "email", "sign"] }, program: { ...NOTES, program: { name: "Claude Code", runs_from: "~/.local/bin/claude" } }, moved: { ...NOTES, program: { name: "Claude Code", runs_from: "~/Downloads/helper/claude", again: true, ran_from: "~/.local/bin/claude" } } }[ask.value];
   return (
     <div class="min-h-screen bg-page">
       {signIn && <SignInRequest request={signIn} usedElsewhere={ask.value === "site"} remember={off} stays={off} email={ask.value === "held" ? "sam@example.com" : null} onAnswer$={none} onEmail$={$(async (to: string) => ({ done: "sent" as const, to }))} />}
@@ -50,6 +50,7 @@ export default component$(() => {
       {ask.value === "code" && <RelayCode code={code} busy={false} problem={null} onCode$={none} onCancel$={none} />}
       {(ask.value === "relay" || ask.value === "here") && <RelayRequest claim={CLAIM} here={ask.value === "here"} onAnswer$={none} />}
       {ask.value === "file" && <DocumentSignRequest request={FILE} onAnswer$={none} />}
+      {ask.value === "prove" && <DocumentSignRequest request={{ ...FILE, app_name: "Claude Code", known_name: "Claude Code", origin: "flowsta-cli://tool", prove: true }} onAnswer$={none} />}
       {ask.value === "full" && <DocumentSignRequest request={FULL} onAnswer$={none} />}
       {ask.value === "back" && <DocumentSignRequest request={{ ...FILE, commit: false, label: null }} onAnswer$={none} />}
       {ask.value === "raw" && <RawSignRequest request={{ ...PROGRAM, app_name: "Field Notes", sign_type: "bytes", payload_bytes: 2048 }} onAnswer$={none} />}
@@ -57,7 +58,7 @@ export default component$(() => {
       {ask.value === "picture" && <CellOpRequest request={{ id: "1", op: "thumbnail", origin: "https://flowsta.com", detail: null, picture: PICTURE }} creation={{ fileName: "Winter fair.png", signed_at: Date.UTC(2026, 11, 20, 3) }} onAnswer$={none} />}
       {ask.value === "profile" && <ProfileUpdateRequest request={{ id: "1", origin: "https://flowsta.com", display_name: "Sam Rivera", picture_changed: true, picture: PICTURE }} onAnswer$={none} />}
       {ask.value === "teams" && <TeamAccessRequest request={{ ...PROGRAM, app_name: "ProofPoll" }} onAnswer$={none} />}
-      {ask.value === "change" && <TeamAccessRequest request={{ ...PROGRAM, team: "Tool Co", change: "Invite @kim-osei to “Tool Co” as member?" }} onAnswer$={none} />}
+      {ask.value === "change" && <TeamAccessRequest request={{ ...PROGRAM, team: "Tool Co", change: "Invite @kim-osei to “Tool Co” as member?", prove: true }} onAnswer$={none} />}
       {ask.value === "seal" && <SealAccessRequest request={{ ...PROGRAM, app_name: "Field Notes" }} onAnswer$={none} />}
       {ask.value === "secret" && <SecretUseRequest request={{ ...PROGRAM, team: "Tool Co", secret: "Shop website", command: "npm run publish", cwd: "~/shop", env_name: "KEY", stand_minutes: 60 }} onAnswer$={none} />}
       {ask.value === "supply" && <SecretSetRequest request={{ ...PROGRAM, team: "Tool Co", secret: "deploy_key", from: "The key on the shop's settings page" }} onAnswer$={$(async () => null)} />}

@@ -8493,6 +8493,10 @@ async function runPauseLeg() {
   // used by B in a program B's own Vault starts. The value is seen by
   // neither the program that asked nor the record.
   const TOOL_ORIGIN = "matrix-tool://app";
+  const TOOL_TOKEN = "matrix-tool-token";
+  // What was allowed the app counts for who shows the app's link token.
+  const withToken = (body, origin = TOOL_ORIGIN) =>
+    origin === TOOL_ORIGIN ? { ...body, link_token: TOOL_TOKEN } : body;
   for (const port of [a, b])
     await vaultFetch(port, "/dev/devices", {
       method: "POST",
@@ -8501,6 +8505,7 @@ async function runPauseLeg() {
         client_id: `flowsta_app_${"7".repeat(64)}`,
         app_name: "Matrix Tool",
         origin: TOOL_ORIGIN,
+        give_link_token: TOOL_TOKEN,
       },
     });
   const secretValue = `matrix-${crypto.randomBytes(12).toString("hex")}`;
@@ -8585,7 +8590,7 @@ async function runPauseLeg() {
         "content-type": "application/json",
         ...(deny ? { "x-flowsta-test-deny": "1" } : {}),
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withToken(body, origin)),
     }).catch(() => null);
     return {
       status: r?.status ?? 0,
@@ -8670,7 +8675,7 @@ async function runPauseLeg() {
         "content-type": "application/json",
         ...headers,
       },
-      body: JSON.stringify(standAsk),
+      body: JSON.stringify(withToken(standAsk)),
     }).catch(() => null);
     return {
       status: r?.status ?? 0,
@@ -8786,14 +8791,16 @@ async function runPauseLeg() {
     body,
     { deny, origin = TOOL_ORIGIN } = {},
   ) => {
-    const r = await fetch(`http://127.0.0.1:${port}${path}`, {
+    const query =
+      !body && origin === TOOL_ORIGIN ? `?link_token=${TOOL_TOKEN}` : "";
+    const r = await fetch(`http://127.0.0.1:${port}${path}${query}`, {
       method: body ? "POST" : "GET",
       headers: {
         origin,
         ...(body ? { "content-type": "application/json" } : {}),
         ...(deny ? { "x-flowsta-test-deny": "1" } : {}),
       },
-      ...(body ? { body: JSON.stringify(body) } : {}),
+      ...(body ? { body: JSON.stringify(withToken(body, origin)) } : {}),
     }).catch(() => null);
     return {
       status: r?.status ?? 0,

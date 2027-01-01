@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgreementRow, PartyRow } from "./agreements";
-import { appRows, asked, disconnectWords, isFlowsta, knowsLine, peopleShared, sharedLine, siteLine, siteRows, whenWords, type Site, type WebSite } from "./connections";
-import { dedupeLinkedApps } from "./linked-apps";
+import { appRows, asked, disconnectWords, isFlowsta, knowsLine, peopleShared, programMay, programRows, programsLine, programUsed, sharedLine, siteLine, siteRows, whenWords, type Site, type WebSite } from "./connections";
+import { connectedOnes, dedupeLinkedApps, VAULT_ROW } from "./linked-apps";
 import type { Team } from "./teams";
 
 const party = (who: string, over: Partial<PartyRow> = {}): PartyRow => ({ role: "r", kind: "person", who, name: null, state: "signed", is_me: false, delivery: null, ...over });
@@ -101,4 +101,26 @@ test("what another page asked for opens its row, wherever it is listed now", () 
   assert.deepEqual(asked("app:Openboard", apps, rows), { part: 2, row: "web:7" }, "a website the email was shared with");
   assert.deepEqual(asked("site:polls.example", apps, rows), { part: 1, row: "polls" }, "an address of an app");
   assert.deepEqual(asked("app:Gone", apps, rows), { part: 1, row: null });
+});
+
+test("programs are listed under Flowsta Vault, each by itself, and are no apps", () => {
+  const day = 24 * 60 * 60;
+  const now = new Date(2026, 11, 30, 12).getTime();
+  const tool = { app_name: "Flowsta command line", client_id: "tool", linked_at: 5 };
+  const program = (name: string, over = {}) => ({ name, runs_from: "~/bin/x", used_at: now / 1000, paused: false, ...over });
+  const linked = [
+    { ...tool, app_agent_pub_key: "k0" },
+    { ...tool, app_agent_pub_key: "k1", linked_at: 9, program: program("Release script", { paused: true }) },
+    { ...tool, app_agent_pub_key: "k2", linked_at: 8, teams_listed: true, program: program("Claude Code", { used_at: now / 1000 - day }) },
+  ];
+  assert.deepEqual(dedupeLinkedApps(linked).map((a) => a.agent_keys), [["k0"]]);
+  const rows = programRows(linked);
+  assert.deepEqual(rows.map((p) => [p.key, p.name, p.teams]), [["k2", "Claude Code", true], ["k1", "Release script", false]]);
+  assert.equal(programsLine(rows), "Used by Claude Code and Release script");
+  assert.equal(programsLine([...rows, rows[0]]), "Used by 3 programs");
+  assert.deepEqual(rows.map((p) => programUsed(p, now)), ["Used yesterday", "Paused. It can't ask you for anything."]);
+  assert.match(programMay(rows[0]), /^It sees your teams/);
+  assert.match(programMay(rows[1]), /asks before it sees your teams/);
+  assert.deepEqual(connectedOnes(linked).map((a) => [a.app_name, a.row]), [["Flowsta command line", undefined], ["Release script", VAULT_ROW], ["Claude Code", VAULT_ROW]]);
+  assert.deepEqual(asked(`app:${VAULT_ROW}`, [], []), { part: 1, row: VAULT_ROW });
 });

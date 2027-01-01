@@ -56,6 +56,8 @@ export const SecretSetRequest = component$<{
       ids={{ box: "secret-set-dialog", no: "secret-set-deny", yes: "secret-set-approve" }}
       busy={busy.value}
       notYet={typed.value.length === 0 && !picked.value}
+      prove={request.prove ? request.id : null}
+      proveLast
       onAnswer$={async (yes) => {
         if (!yes) return void (await onAnswer$(id, null));
         busy.value = true;

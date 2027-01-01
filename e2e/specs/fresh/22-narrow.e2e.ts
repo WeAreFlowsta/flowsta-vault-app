@@ -48,6 +48,7 @@ const look = async (name: string) => {
   const under = await clearsTheBar();
   if (under) problems.push(`${name}: ${under}`);
 };
+const isLit = (name: string) => browser.waitUntil(async () => (await (await byId(`bar-${name}`)).getAttribute("aria-current")) === "page", { timeout: 10_000, timeoutMsg: `"${name}" is open and the bar does not say so` });
 const at = (path: string) => browser.waitUntil(async () => (await browser.execute(() => location.pathname)) === path, { timeout: 30_000, timeoutMsg: `never reached ${path}` });
 
 describe("The smallest window", () => {
@@ -73,6 +74,8 @@ describe("The smallest window", () => {
   it("the four pages of the bottom bar fit", async () => {
     for (const name of BAR) {
       await click(`bar-${name}`);
+      // Home too, pressed while it is the page the window opened with.
+      await isLit(name);
       await look(name);
     }
   });
@@ -106,6 +109,17 @@ describe("The smallest window", () => {
         for (const one of await $$(`[data-testid="${tabs}"] button`)) if ((await one.getText()) === part) { await one.click(); break; }
         await look(`${page}-${part.toLowerCase()}`);
       }
+    }
+  });
+
+  it("the bar says which page is open, also coming from a page behind More", async () => {
+    await click("bar-more");
+    await (await $('[data-testid="side-menu"] a[href="/settings/"]')).click();
+    await at("/settings/");
+    for (const name of BAR) {
+      await click(`bar-${name}`);
+      await isLit(name);
+      expect(await browser.execute(() => getComputedStyle(document.querySelector('[data-testid="bar-more"]')!).fontWeight)).toBe("500");
     }
   });
 

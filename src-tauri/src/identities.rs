@@ -260,6 +260,7 @@ mod tests {
                 teams_allowed_as: None,
                 teams_listed: false,
                 seals_allowed: false,
+                program: None,
             }];
             std::fs::write(crate::paths::store_path(root, crate::paths::LINKED_APPS), serde_json::to_vec(&apps).unwrap()).unwrap();
         };

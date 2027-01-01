@@ -198,3 +198,20 @@ test("no window uses words the Vault does not use, and each has a question and t
     assert.ok(one.no && one.yes);
   }
 });
+
+test("a program says what it is called, and the Vault says where it runs from", () => {
+  const first = linkAsk(link({ program: { name: "Claude Code", runs_from: "~/.local/bin/claude" } }), null);
+  assert.deepEqual([first.title, first.name, first.from, first.no, first.yes, first.warn], ["A new program wants to connect", "Claude Code", "On this device", "Not now", "Connect", undefined]);
+  assert.deepEqual([facts(first)["Calls itself"], facts(first)["Runs from"]], ["Claude Code", "~/.local/bin/claude"]);
+  assert.match(first.says.join(" "), /can't approve anything/);
+  // Nothing of the tool's own registration is shown as if it were the program's.
+  assert.doesNotMatch(JSON.stringify(first), /Field Notes|Harbor Labs/);
+  assert.equal(facts(linkAsk(link({ program: { name: "x", runs_from: null } }), null))["Runs from"], "Your Vault could not tell");
+});
+
+test("a program that moved, or that uses another's name, is warned about", () => {
+  const moved = linkAsk(link({ program: { name: "Claude Code", runs_from: "/tmp/claude", again: true, ran_from: "~/.local/bin/claude" } }), null);
+  assert.deepEqual([moved.title, moved.warn?.[0]], ["Connect Claude Code again?", "It ran from ~/.local/bin/claude before"]);
+  const second = linkAsk(link({ program: { name: "Claude Code", runs_from: "/tmp/claude", namesake: true } }), null);
+  assert.equal(second.warn?.[0], "Another program called Claude Code is connected already");
+});

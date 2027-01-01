@@ -11,13 +11,15 @@ import { Shown } from "./Shown";
 export interface DocumentSignRequestInfo extends FileAsk {
   id: string;
   file_hash: string;
+  /** A program asked: a yes needs the Vault's password too. */
+  prove?: boolean;
 }
 
 export const DocumentSignRequest = component$<{
   request: DocumentSignRequestInfo;
   onAnswer$: QRL<(approved: boolean) => void>;
 }>(({ request, onAnswer$ }) => (
-  <Ask words={fileAsk(request)} ids={{ box: "document-sign-dialog", no: "document-sign-deny", yes: "sign-approve" }} onAnswer$={onAnswer$}>
+  <Ask words={fileAsk(request)} ids={{ box: "document-sign-dialog", no: "document-sign-deny", yes: "sign-approve" }} prove={request.prove ? request.id : null} onAnswer$={onAnswer$}>
     {request.commit && <Shown picture={request.picture} label="The small picture that is shown with your signature" />}
     <details class="v-ask-more">
       <summary class="v-focus">Details</summary>
