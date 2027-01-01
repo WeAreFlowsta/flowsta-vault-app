@@ -2433,7 +2433,7 @@ mod tests {
         step.blocks = vec![everyone(&["new_1"])];
         let (_, changes) = changed(&document, &rules, &now).unwrap();
         let guest = changes.iter().find(|change| change.id == "role.guest").and_then(|change| change.now.clone()).unwrap();
-        assert!(guest.contains("When this has happened: \u{201c}The club is registered\u{201d}, these rules change. What apps let them do then: \"Vote in a poll\" (app:proof-poll:vote)."), "{guest}");
+        assert!(guest.contains("When this has happened: \u{201c}The club is registered\u{201d}, confirmed by any one person in the team, these rules change. What apps let them do then: \"Vote in a poll\" (app:proof-poll:vote)."), "{guest}");
         assert!(guest.ends_with("They can confirm that this has happened: \u{201c}The club is registered\u{201d}."), "{guest}");
     }
 
