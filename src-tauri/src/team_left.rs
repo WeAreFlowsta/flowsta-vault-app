@@ -147,8 +147,11 @@ impl Left {
         crate::team_past::past_of(&pieces, &record, &known, me, records).filter(|past| past.change == self.change)
     }
 
-    /// Reads its history, once for each time it is written. Whoever can
-    /// write this person's private data can write a mark, and no history.
+    /// Reads its history, once for each time it is written. A mark alone,
+    /// or one beside another history, has no effect. A device of this
+    /// person's that was stolen can still sign a leaving as them: what is
+    /// read then is a leaving like any other, and the page lets the person
+    /// say that it was not theirs.
     pub(crate) fn check(&mut self, team: &str, me: &str) {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
@@ -220,8 +223,20 @@ fn notes_file(at: &crate::news::Place) -> std::path::PathBuf {
     at.root.join("teams_left.bin")
 }
 
-fn notes_in(at: &crate::news::Place) -> BTreeMap<String, Left> {
-    std::fs::read(notes_file(at)).ok().and_then(|bytes| crate::news::opened(&bytes, at.key())).and_then(|plain| serde_json::from_slice(&plain).ok()).unwrap_or_default()
+fn notes_in(at: &crate::news::Place) -> Result<BTreeMap<String, Left>, String> {
+    let file = notes_file(at);
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(why) => return Err(format!("what was written down could not be read: {why}")),
+    };
+    if let Some(notes) = crate::news::opened(&bytes, at.key()).and_then(|plain| serde_json::from_slice(&plain).ok()) {
+        return Ok(notes);
+    }
+    // Put aside and begun anew: the record the devices share has it too.
+    std::fs::rename(&file, at.root.join(format!("teams_left.unread-{}", crate::agreements::now_ms()))).map_err(|why| format!("what was written down does not read, and could not be put aside: {why}"))?;
+    log::warn!("[team left] what was written down did not read, and was put aside");
+    Ok(BTreeMap::new())
 }
 
 /// What this device let go of in this team, as its own history proves it.
@@ -229,7 +244,7 @@ fn noted(state: &AppState, me: &str, team: &str) -> Option<Left> {
     let at = crate::news::place(state)?;
     let mut left = {
         let _one = lock(&NOTES);
-        notes_in(&at).remove(team)?
+        notes_in(&at).ok()?.remove(team)?
     };
     left.check(team, me);
     left.reads().then_some(left)
@@ -238,7 +253,7 @@ fn noted(state: &AppState, me: &str, team: &str) -> Option<Left> {
 fn note(state: &AppState, team: &str, left: &Left) -> Result<(), String> {
     let at = crate::news::place(state).ok_or("the Vault is locked")?;
     let _one = lock(&NOTES);
-    let mut notes = notes_in(&at);
+    let mut notes = notes_in(&at)?;
     if notes.get(team) == Some(left) {
         return Ok(());
     }

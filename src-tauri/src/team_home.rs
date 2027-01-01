@@ -2088,12 +2088,23 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
     }
     // A key taken in from the mail that is missing from the record again.
     for secrets in crate::team_past::keys_taken(state) {
-        if let Some(held) = all.iter_mut().find(|held| held.team == secrets.team) {
-            if held.take(secrets) {
-                keep_held(state, held).await?;
-                changed = true;
-            }
+        // Both were read for one identity: with another open, neither is its.
+        if crate::agreements::me(state).as_ref() != Some(&me) {
+            return Ok(changed);
         }
+        let Some(held) = all.iter_mut().find(|held| held.team == secrets.team) else { continue };
+        // A mark that does not read here yet may read on another device,
+        // which would take the key out again.
+        if held.left.as_ref().is_some_and(|left| !left.reads() && secrets.generation <= left.generation) || !held.take(secrets) {
+            continue;
+        }
+        match keep_held(state, held).await {
+            Ok(()) => changed = true,
+            Err(why) => log::info!("[team home] a key that came in the mail is not in the record yet: {}", why),
+        }
+    }
+    if crate::agreements::me(state).as_ref() != Some(&me) {
+        return Ok(changed);
     }
     for held in &mut all {
         match round_one(state, resources, &me, held, &founded, &accepted).await {

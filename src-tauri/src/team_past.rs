@@ -53,6 +53,7 @@ const ASK_AGAIN_MOST: u32 = 5;
 const WANTED_MS: u64 = 30 * DAY_MS;
 /// The Vault's own part rests on an answer given this lately.
 const FRESH_MS: u64 = 60 * 60 * 1000;
+const ASKED_LONG_MS: u64 = 7 * DAY_MS;
 /// Homes that were let go of run on this long where someone in the team may
 /// still have to learn something there.
 const RUNS_ON_MS: u64 = 90 * DAY_MS;
@@ -447,7 +448,10 @@ impl Waiting {
     /// what it drops, it drops for the person's other devices too, and one
     /// of them may know since that they are in the team again.
     fn fresh(&self, now: u64) -> bool {
-        self.said_now() || self.heard.as_ref().is_some_and(|heard| heard.at <= now && now - heard.at <= FRESH_MS)
+        // Two people who are never there in the same hour: after a week of
+        // asking, an answer that an app may act on is enough here too.
+        let long_asked = now >= self.until().saturating_add(ASKED_LONG_MS) && self.answered(now);
+        self.said_now() || long_asked || self.heard.as_ref().is_some_and(|heard| heard.at <= now && now - heard.at <= FRESH_MS)
     }
 
     /// Whether the homes run on after they were let go of, unread. Someone
@@ -1024,7 +1028,9 @@ impl Waiting {
         let due = departure.caught_up && departure.wait == Wait::Due && departure.unless_shared.is_none() && self.fresh(now);
         let gone = self.gone.is_some() && !matches!(departure.wait, Wait::Kept | Wait::Nothing);
         let against = matches!(departure.wait, Wait::Newer | Wait::Doubt { .. } | Wait::Withdrawn { .. });
-        (due || gone).then(|| ToLetGo { saves: due || !against, past: departure.past, homes: departure.homes, gone, told: self.told.values().map(|told| told.history.clone()).collect(), runs_on: self.gone.is_none() && Waiting { gone: Some(now), ..self.clone() }.runs_on(now) || self.runs_on(now) })
+        // The saves only by what this device knows now: after a sleep the
+        // person may be in the team again, and an app saved for it since.
+        (due || gone).then(|| ToLetGo { saves: due || (gone && departure.caught_up && !against), past: departure.past, homes: departure.homes, gone, told: self.told.values().map(|told| told.history.clone()).collect(), runs_on: self.gone.is_none() && Waiting { gone: Some(now), ..self.clone() }.runs_on(now) || self.runs_on(now) })
     }
 }
 
@@ -1036,7 +1042,13 @@ pub(crate) fn to_let_go(state: &AppState, me: &str, team: &str, now: u64) -> Opt
 /// Writes down that it was done. False where it could not be, or where
 /// what waits is another departure by now.
 pub(crate) fn has_let_go(state: &AppState, team: &str, change: &str, now: u64) -> bool {
-    with_book(state, |book| book.waiting.get_mut(team).filter(|waiting| waiting.past.change == change).map(|waiting| waiting.gone = Some(now))).flatten().is_some()
+    with_book(state, |book| {
+        // No key of it is kept for the record to lose.
+        book.taken.retain(|taken| taken.secrets.team != team);
+        book.waiting.get_mut(team).filter(|waiting| waiting.past.change == change).map(|waiting| waiting.gone = Some(now))
+    })
+    .flatten()
+    .is_some()
 }
 
 /// A home's key came in the mail.
@@ -1044,14 +1056,20 @@ pub(crate) fn took_key(state: &AppState, secrets: crate::team_home::Secrets) {
     with_book(state, |book| {
         let now = crate::agreements::now_ms();
         book.taken.retain(|taken| now.abs_diff(taken.at) < TAKEN_KEPT_MS);
-        book.taken.push(TakenKey { at: now, secrets });
+        if !book.taken.iter().any(|taken| taken.secrets == secrets) {
+            book.taken.push(TakenKey { at: now, secrets });
+        }
     });
 }
 
 /// The keys that came in the mail lately.
 pub(crate) fn keys_taken(state: &AppState) -> Vec<crate::team_home::Secrets> {
     let now = crate::agreements::now_ms();
-    with_book(state, |book| book.taken.iter().filter(|taken| now.abs_diff(taken.at) < TAKEN_KEPT_MS).map(|taken| taken.secrets.clone()).collect()).unwrap_or_default()
+    with_book(state, |book| {
+        book.taken.retain(|taken| now.abs_diff(taken.at) < TAKEN_KEPT_MS);
+        book.taken.iter().map(|taken| taken.secrets.clone()).collect()
+    })
+    .unwrap_or_default()
 }
 
 /// Counts what was removed and what waits, for the page.
@@ -1451,6 +1469,9 @@ mod tests {
         // An answer from yesterday lets an app act, and not the Vault: it asks again first.
         let later = NOW + DAY_MS;
         assert!(heard.departure(later, true).wait == Wait::Due && heard.to_let_go(later, true).is_none() && heard.asks(later));
+        let week = NOW + ASKED_LONG_MS;
+        let slow = Waiting { heard: Some(Heard { by: did(1), at: week - DAY_MS }), ..heard.clone() };
+        assert!(slow.to_let_go(week, true).is_some() && slow.to_let_go(week - 1, true).is_none(), "asked for a week");
         let again = Waiting { heard: Some(Heard { by: did(1), at: later }), questions: vec![question("again", later)], asked: 2, ..heard.clone() };
         let going = again.to_let_go(later, true).unwrap();
         assert!(going.saves && !going.gone && !going.runs_on && !again.asks(later + FRESH_MS + 1));
@@ -1474,7 +1495,7 @@ mod tests {
         assert_eq!(Waiting { heard: Some(Heard { by: did(1), at: long + 1 }), ..wants.clone() }.wait(long + 1), Wait::Due);
         assert_eq!(Waiting { doubt: Some(did(1)), ..wants }.wait(long + 2 * DAY_MS), Wait::Doubt { by: did(1) });
         // Not once they may be in the team again; a key that comes back goes again either way.
-        assert!(done.to_let_go(long, false).unwrap().saves);
+        assert!(done.to_let_go(long, true).unwrap().saves && !done.to_let_go(long, false).unwrap().saves);
         let maybe = Waiting { newer: ["key".to_string()].into(), ..done.clone() };
         assert!(maybe.wait(later) == Wait::Newer && !maybe.to_let_go(later, true).unwrap().saves);
         assert_eq!(Waiting { keep: true, ..done }.to_let_go(later, true), None);
