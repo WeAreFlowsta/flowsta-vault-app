@@ -72,7 +72,10 @@ pub(crate) struct BlockOut {
     #[serde(flatten)]
     pub block: Block,
     pub says: Vec<Sentence>,
-    /// What a decision takes, in a few words ([`short_of`]).
+    /// What it says in a few words, where its sentences say more: what a
+    /// decision takes ([`short_of`]), and what happens when someone goes
+    /// quiet. For a role it is all of its sentence, where that says
+    /// something the fields of the block do not.
     pub short: Option<String>,
 }
 
@@ -202,7 +205,7 @@ fn steps_of(rules: &Rules, kind: &str, power: May) -> Vec<Taken> {
 /// What a decision takes, in a few words: how many, and of whom. The page
 /// writes the same words while a decision is being filled in (`shortWords`
 /// in `src/lib/team-page.ts`). None where someone is still to be picked.
-fn short_of(rules: &Rules, steps: &[Taken]) -> Option<String> {
+fn short_of(rules: &Rules, kind: &str, steps: &[Taken]) -> Option<String> {
     if steps.is_empty() || steps.iter().any(|step| step.of.is_empty()) {
         return None;
     }
@@ -219,7 +222,8 @@ fn short_of(rules: &Rules, steps: &[Taken]) -> Option<String> {
             })
         })
         .collect::<Option<_>>()?;
-    Some(format!("Takes {}.", team_rules::join_steps(&parts)))
+    let most = if kind == "give_role" { " Nobody gives a role that can do more than theirs." } else { "" };
+    Some(format!("Takes {}.{most}", team_rules::join_steps(&parts)))
 }
 
 /// The answer every rule beside the steps has now.
@@ -279,6 +283,13 @@ pub(crate) fn page_of(rules: &Rules, words: &[WordsOut]) -> Page {
             let held = rules.holders(role);
             block.about = rules.about.iter().find(|(have, _)| have == role).map(|(_, says)| says.clone());
             (block.at_least, block.at_most) = (held.and_then(|held| held.at_least), held.and_then(|held| held.at_most));
+            // Powers that are in no decision, and a role that is lost after
+            // its last day, are in no field here.
+            let may = rules.may(role);
+            let plain = [May::Read, May::Contribute].iter().all(|power| may.contains(power)) && may.iter().all(|power| [May::Read, May::Contribute].contains(power) || teams::COUNTED.contains(power));
+            if !plain || !rules.app_may(role).is_empty() || rules.term(role).is_some_and(|term| term.lapses) {
+                short = Some(says.iter().map(|one| one.says.as_str()).collect::<Vec<_>>().join(" "));
+            }
             block.term = rules.term(role).map(|term| match term.length {
                 TermLength::Days(days) => Held::Days(days),
                 TermLength::Until(until) => Held::Until(team_rules::last_day(until)),
@@ -291,8 +302,11 @@ pub(crate) fn page_of(rules: &Rules, words: &[WordsOut]) -> Page {
             if let Some((kind, power)) = DECIDED.iter().find(|(kind, _)| *kind == name) {
                 block.steps = steps_of(rules, kind, *power);
                 // A count that holds until a day is said in full, with its day.
-                short = short_of(rules, &block.steps).filter(|_| !ends.contains_key(&format!("ends.needed.{kind}")));
+                short = short_of(rules, kind, &block.steps).filter(|_| !ends.contains_key(&format!("ends.needed.{kind}")));
                 is_usual &= same_steps(&block.steps, &changing) && !MUST.iter().any(|(must, _)| must == kind);
+            }
+            if let ("cannot_act", teams::IfSomeoneCannotAct::TheOthers { days }) = (name.as_str(), &rules.if_someone_cannot_act) {
+                short = Some(format!("After {days} {} the others can mark them away, until they say they are back.", if *days == 1 { "day" } else { "days" }));
             }
             for (rule, until) in &ends {
                 if part_of(rule).as_deref() == Some(name.as_str()) {
@@ -355,16 +369,6 @@ impl Called {
 
 const WAS_ANOTHER: &str = "That was the name of another role until now. Pick another.";
 const WHOM: &str = "Say who decides this.";
-const IS_A_RULE: &str = "That is what a rule on this page is called. Pick another name for the role.";
-
-/// Whether a role would be called what a part of the page is: its heading
-/// and the rule's would read the same. The names are those of `PART_NAMES`
-/// in `src/lib/team-words.ts`, and "Ending the club" is one too.
-fn is_a_rule(name: &str) -> bool {
-    const NAMES: [&str; 17] = ["letting someone in", "removing someone", "choosing who holds a role", "changing these rules", "joining", "who can be a member", "time to object", "another look", "someone who goes quiet", "a tie", "pausing an ai", "reminders", "when someone leaves", "the team as a whole", "the name", "the order", "words"];
-    let name = role_says(name);
-    NAMES.contains(&name.as_str()) || name.starts_with("ending the ") || name.starts_with("signing for the ")
-}
 const WHICH_ROLE: &str = "This names a role that is not on the page. Say whom.";
 
 /// Each role of a page, by its key there. A role the rules do not have
@@ -390,8 +394,8 @@ fn called(base: &Rules, blocks: &[Block]) -> Result<Called, Vec<Missing>> {
                     // Whoever holds the other one would be taken for this one.
                     wrong.push(missing(Some(at), WAS_ANOTHER));
                 }
-                if name != key && is_a_rule(&name) {
-                    wrong.push(missing(Some(at), IS_A_RULE));
+                if name != key && team_rules::is_a_rule(&name) {
+                    wrong.push(missing(Some(at), team_rules::IS_A_RULE));
                 }
                 all.push((key.to_string(), now, name));
             }
@@ -1021,7 +1025,7 @@ pub(crate) struct Looked {
     /// The sentences of each block. Empty while something keeps the page
     /// from being read.
     pub says: Vec<Vec<Sentence>>,
-    /// The same for what a decision takes, in a few words.
+    /// The few words of each ([`BlockOut::short`]).
     pub short: Vec<Option<String>>,
     pub rest: Vec<BlockOut>,
     pub missing: Vec<Missing>,
@@ -1262,16 +1266,26 @@ mod tests {
         // What is no decision has none, and what goes without a block has it too.
         let looked = look_new("Acme", None, &did(1), &blocks, NOW);
         assert!(blocks.iter().zip(&looked.short).all(|(block, short)| short.is_some() == DECIDED.iter().any(|(kind, _)| *kind == block.part)));
-        assert_eq!(looked.rest.iter().find(|one| one.block.part == "remove_member").unwrap().short.as_deref(), Some("Takes everyone with the role manager."));
+        let rest = |part: &str| looked.rest.iter().find(|one| one.block.part == part).unwrap().short.clone().unwrap();
+        assert_eq!(rest("remove_member"), "Takes everyone with the role manager.");
+        assert_eq!(rest("give_role"), "Takes everyone with the role manager. Nobody gives a role that can do more than theirs.");
+        assert_eq!(rest("cannot_act"), "After 30 days the others can mark them away, until they say they are back.");
+        // A role that can do what no decision on the page says is read in full.
+        let (_, mut rules) = started(&blocks, None);
+        let role = |rules: &Rules| page_of(rules, &[]).blocks.into_iter().find(|one| one.block.part == "role.staff").unwrap();
+        assert_eq!(role(&rules).short, None);
+        rules.roles.iter_mut().find(|(role, _)| role == "staff").unwrap().1.retain(|power| *power != May::Contribute);
+        let odd = role(&rules);
+        assert_eq!(odd.short, Some(odd.says[0].says.clone()));
     }
 
     #[test]
     fn a_role_is_not_called_what_a_rule_on_the_page_is() {
         let (_, blocks) = blocks_of("simple");
-        for name in ["Letting someone in", "removing  someone", "Ending the club", "Signing for the team", "Words"] {
+        for name in ["Letting someone in", "removing  someone", "removing_ someone", "Ending the club", "Signing for the team", "Words"] {
             let mut with = blocks.clone();
             with.push(a_role("new_1", name));
-            assert_eq!(founding("Acme", None, &did(1), &with, NOW).unwrap_err(), [missing(Some(blocks.len()), IS_A_RULE)], "{name}");
+            assert_eq!(founding("Acme", None, &did(1), &with, NOW).unwrap_err(), [missing(Some(blocks.len()), team_rules::IS_A_RULE)], "{name}");
         }
         let mut with = blocks.clone();
         with.push(a_role("new_1", "Door keeper"));
@@ -1280,7 +1294,7 @@ mod tests {
         let (document, rules) = started(&blocks, None);
         let mut now = sent(&page(&document, &rules));
         block(&mut now, "role.member").name = Some("Joining".into());
-        assert_eq!(changed(&document, &rules, &now).unwrap_err()[0].says, IS_A_RULE);
+        assert_eq!(changed(&document, &rules, &now).unwrap_err()[0].says, team_rules::IS_A_RULE);
         block(&mut now, "role.member").name = Some("Member".into());
         assert_eq!(changed(&document, &rules, &now).unwrap_err()[0].says, NOTHING_CHANGED);
     }

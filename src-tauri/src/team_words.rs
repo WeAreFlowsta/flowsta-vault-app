@@ -129,13 +129,13 @@ fn gap(text: &str) -> Option<&str> {
 
 /// A mark that stands on the letter before it.
 fn on_top(c: char) -> bool {
-    matches!(c, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5bd}' | '\u{610}'..='\u{61a}' | '\u{64b}'..='\u{65f}' | '\u{6d6}'..='\u{6dc}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+    matches!(c, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5bd}' | '\u{610}'..='\u{61a}' | '\u{64b}'..='\u{65f}' | '\u{6d6}'..='\u{6dc}' | '\u{e31}' | '\u{e34}'..='\u{e3a}' | '\u{e47}'..='\u{e4e}' | '\u{eb1}' | '\u{eb4}'..='\u{ebc}' | '\u{ec8}'..='\u{ece}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
 }
 
 /// The most marks on one letter. More of them reach over the lines around.
 const MAX_ON_TOP: usize = 3;
 
-fn piled(text: &str) -> bool {
+pub(crate) fn piled(text: &str) -> bool {
     let mut marks = 0;
     text.chars().filter(|c| !joins(*c)).any(|c| {
         marks = if on_top(c) { marks + 1 } else { 0 };
@@ -458,6 +458,10 @@ pub(crate) fn beside(current: &Value, proposed: &Value, held_more: bool) -> Opti
     let about = named.into_iter().map(|role| AboutChangeOut { role: role.clone(), before: says(&had, role), now: says(&rules.about, role) }).filter(|one| one.before != one.now).collect();
 
     let moved = old_rules.map_or_else(Vec::new, |before| {
+        // A rule with no block on one of the two pages has no place on it:
+        // its block was taken out or is new, and nobody moved it.
+        let blocks = |rules: &Rules| -> Vec<String> { crate::team_page::page_of(rules, &[]).blocks.into_iter().map(|one| one.block.part).collect() };
+        let (had, has) = (blocks(&before), blocks(&rules));
         // Both orders in the new version's names, as far as both have them.
         let old_order: Vec<String> = laid_out(&before.page, &roles(&before), old.len())
             .into_iter()
@@ -466,7 +470,7 @@ pub(crate) fn beside(current: &Value, proposed: &Value, held_more: bool) -> Opti
                 (None, Some(role)) => Some(format!("role.{}", called(&role.to_string()))),
                 (None, None) => Some(name),
             })
-            .filter(|name| order.contains(name))
+            .filter(|name| order.contains(name) && (name.starts_with("words.") || name.starts_with("role.") || had.contains(name) && has.contains(name)))
             .collect();
         let in_both: Vec<String> = order.iter().filter(|name| old_order.contains(name)).cloned().collect();
         out_of_order(&old_order, &in_both).into_iter().map(|name| MovedOut { what: part(&name), after: after(&name) }).collect()
@@ -551,8 +555,9 @@ mod tests {
         }
         assert_eq!(more(&|d| d["blocks"][4]["text"] = json!("The fee is [amount].")).2.as_deref(), Some("\u{201c}amount\u{201d} is still to be filled in."));
         // Marks piled on a letter reach over the lines around it; the two some writing needs do not.
-        assert!(!fine(&format!("Dues{} are due.", "\u{301}".repeat(4))));
-        assert!(fine("Vie\u{302}\u{323}t Nam."));
+        let on = |text: String| problem(&[WordsOut { heading: None, text }]);
+        assert!(on(format!("Dues{} are due.", "\u{301}".repeat(4))).is_some_and(|why| why.contains("too many marks")));
+        assert_eq!(on("Vie\u{302}\u{323}t Nam.".into()), None);
         // That its maker pays for a signer who ran out is no rule of the team.
         let covered = more(&|d| {
             for (member, value) in [("made_by", json!(me())), ("made_at", json!("2027-01-01T00:00:00Z")), ("open_until", json!("2027-01-31T00:00:00Z")), ("cover", json!({ "when": "signer_is_out", "up_to": 1 })), ("public", json!("sealed"))] {
@@ -660,6 +665,15 @@ mod tests {
         let moved = beside(&before, &moved, false).unwrap();
         assert!(moved.words.is_empty());
         assert_eq!(moved.moved, [MovedOut { what: PartOut { part: "words".into(), heading: Some("Money".into()) }, after: None }]);
+
+        // A rule whose block is taken out, or is new, was moved by nobody, and nor was what stood beside it.
+        let pages = |page: Value| with(&[(Some("Tools"), "Bring them back."), (Some("Money"), "Each pays 10.")], json!({ "page": page }));
+        let (long, short) = (pages(json!([named, "remove_member", "words", "join", "words"])), pages(json!([named, "words", "join", "words"])));
+        for (from, to) in [(&long, &short), (&short, &long)] {
+            assert_eq!(beside(from, to, false).unwrap().moved, []);
+        }
+        let other = pages(json!([named, "words", "join", "words", "remove_member"]));
+        assert_eq!(beside(&long, &other, false).unwrap().moved.iter().map(|one| one.what.part.as_str()).collect::<Vec<_>>(), ["remove_member"]);
 
         // Where the version before could not be shown, every word is new.
         let all = beside(&before, &after, true).unwrap();

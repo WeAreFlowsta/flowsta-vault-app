@@ -557,6 +557,23 @@ pub(crate) fn role_name(typed: &Value) -> Result<String, String> {
     if plain { Ok(name) } else { Err(ROLE_NAME.into()) }
 }
 
+pub(crate) const IS_A_RULE: &str = "That is what a rule on the team's page is called. Pick another name for the role.";
+
+/// Whether a role would be called what a part of a team's page is: its
+/// heading and the rule's would read the same. The names are those of
+/// `PART_NAMES` in `src/lib/team-words.ts`; "Ending the club" is one too.
+pub(crate) fn is_a_rule(name: &str) -> bool {
+    const NAMES: [&str; 17] = ["letting someone in", "removing someone", "choosing who holds a role", "changing these rules", "joining", "who can be a member", "time to object", "another look", "someone who goes quiet", "a tie", "pausing an ai", "reminders", "when someone leaves", "the team as a whole", "the name", "the order", "words"];
+    // However the words are set apart.
+    let name = name.split(['_', '-', ' ']).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    NAMES.contains(&name.as_str()) || name.starts_with("ending the ") || name.starts_with("signing for the ")
+}
+
+/// The name of a role that is new, or is called something new.
+fn new_role_name(typed: &Value) -> Result<String, String> {
+    role_name(typed).and_then(|name| if is_a_rule(&name) { Err(IS_A_RULE.into()) } else { Ok(name) })
+}
+
 fn months_words(months: u32) -> String {
     match (months / 12, months % 12) {
         (0, 1) => "month".into(),
@@ -1060,7 +1077,7 @@ pub(crate) fn plain_title(title: &str) -> bool {
     let small = |c: &char| ['\'', '`', '\u{b4}', '\u{2b9}', '\u{2bb}', '\u{2bc}', '\u{2bd}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}', '\u{2032}', '\u{2035}', '\u{ff07}'].contains(c);
     let seen: Vec<char> = title.chars().filter(|c| !crate::team_words::joins(*c)).collect();
     let two = seen.windows(2).any(|two| small(&two[0]) && small(&two[1]));
-    !two && !crate::team_words::hidden(title) && !title.chars().any(|c| c.is_control() || ['"', '\u{2ba}', '\u{2ee}', '\u{3003}', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
+    !two && !crate::team_words::hidden(title) && !crate::team_words::piled(title) && !title.chars().any(|c| c.is_control() || ['"', '\u{2ba}', '\u{2ee}', '\u{3003}', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
 }
 
 /// Whether a new version leaves alone the people the team was started
@@ -1374,7 +1391,7 @@ pub(crate) fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), Str
         }
         // A role of the team's own.
         "roles.add" => {
-            let name = role_name(value.get("name").unwrap_or(&Value::Null))?;
+            let name = new_role_name(value.get("name").unwrap_or(&Value::Null))?;
             if rules.roles.iter().any(|(have, _)| *have == name) {
                 return Err("The team has a role by that name already.".into());
             }
@@ -1465,6 +1482,9 @@ pub(crate) fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), Str
                     // What it is called, last: every rule that names it follows.
                     if let Some(typed) = choice.get("name") {
                         let name = role_name(typed)?;
+                        if name != role && is_a_rule(&name) {
+                            return Err(IS_A_RULE.into());
+                        }
                         if name != role && !rules.rename_role(&role, &name) {
                             return Err("The team has a role by that name already.".into());
                         }

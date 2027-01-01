@@ -250,6 +250,11 @@ export const focusOpen = $((testid: string) => {
   }, 80);
 });
 
+/** Puts the focus on something that was just drawn, without moving the page. */
+export const focusOn = $((testid: string) => {
+  setTimeout(() => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`)?.focus({ preventScroll: true }), 80);
+});
+
 /** Puts the focus on the block at a place, or on the last one. */
 export const focusBlock = $((at: number) => {
   setTimeout(() => {
