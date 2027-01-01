@@ -84,6 +84,7 @@ import {
   emailedLine,
   type Emailed,
   saidLine,
+  inviteShown,
   joinsWhen,
   joiningLine,
   type Ai,
@@ -526,13 +527,13 @@ export default component$(() => {
 
   const team = teams.value.find((t) => t.team === open.value) ?? null;
   const waitingInvites = invites.value.filter(
-    (invite) => invite.state === "waiting" && !invite.problem,
+    (invite) => invite.state === "waiting" && inviteShown(invite),
   );
   // Accepted, and the team is not here yet: the person is told what it waits for.
   const joining = invites.value.filter(
     (invite) =>
       invite.state === "accepted" &&
-      !invite.problem &&
+      inviteShown(invite) &&
       !teams.value.some((t) => t.team === invite.team && t.in_team),
   );
 
@@ -1775,7 +1776,7 @@ export default component$(() => {
   }
 
   // An invite is a page of its own, where it is answered.
-  const asked_to = invites.value.find((invite) => invite.proposal === answering.value && !invite.problem && invite.state !== "declined");
+  const asked_to = invites.value.find((invite) => invite.proposal === answering.value && inviteShown(invite) && invite.state !== "declined");
   if (asked_to && !teams.value.some((t) => t.team === asked_to.team && t.in_team))
     return (
       <Invited

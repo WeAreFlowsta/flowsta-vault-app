@@ -4,7 +4,7 @@
  * page decides nothing.
  */
 import { shortDid, type KnownPerson } from "./agreements";
-import type { PagePart, RoleAbout, TeamWordsPart, WordsChange } from "./team-words";
+import type { NamedPerson, PagePart, RoleAbout, TeamWordsPart, WordsChange } from "./team-words";
 export { agreedDay as dayWords, localDay } from "./dates";
 import { agreedDay as dayWords, localDay, shortDay } from "./dates";
 
@@ -596,7 +596,15 @@ export interface TeamInvite {
   sentences?: { id: string; says: string }[];
   words?: TeamWordsPart[];
   about?: RoleAbout[];
+  named?: NamedPerson[];
 }
+
+/**
+ * Whether an invite is shown. One that could not be read says nothing of
+ * who sent it; one that reads but cannot be signed here is shown with the
+ * reason, so nobody waits for an answer that never comes.
+ */
+export const inviteShown = (invite: Pick<TeamInvite, "problem" | "by" | "taken_back">): boolean => !invite.problem || (invite.by !== "" && !invite.taken_back);
 
 /** What an invited person reads about when they would join. Nothing where they join as soon as they accept. */
 export function joinsWhen(invite: Pick<TeamInvite, "shown_days">): string {
@@ -1747,6 +1755,7 @@ export interface JoinLook {
   sentences: { id: string; says: string }[];
   words?: TeamWordsPart[];
   about?: RoleAbout[];
+  named?: NamedPerson[];
   roles: string[];
   by: string;
   ends: number;

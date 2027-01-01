@@ -13,6 +13,36 @@ export interface RoleAbout {
   says: string;
 }
 
+/** Someone the agreement names, where a sentence says only "the person it names". */
+export interface NamedPerson {
+  what: string;
+  who: string;
+  /** The name to show, where the page has one. */
+  name?: string | null;
+}
+
+/** What someone is named for: "@kim settles a tie." */
+export function namedLine(what: string, name: string): string {
+  const you = name === "You";
+  if (what === "takes_over") return `${name} ${you ? "take" : "takes"} over if whoever runs the team can no longer take part.`;
+  if (what === "settles_ties") return `${name} ${you ? "settle" : "settles"} a tie.`;
+  return `The agreement names ${you ? "you" : name}.`;
+}
+
+/** What a role is there for, in the team's words and in quote marks. */
+export function aboutLine(one: RoleAbout): string {
+  return `${roleTitle(one.role)} is there for: \u201c${one.says}\u201d`;
+}
+
+/** What a section of an agreement is. In a team's, words its people wrote never pass for a rule, and its rule blocks are rules only where the Vault can say they state what they do. */
+export function sectionIs(section: { kind: string; written: boolean }, team: { not_signed?: string | null } | null | undefined): "words" | "author" | "promise" | "rule" {
+  if (section.kind === "promise" && !section.written) return "promise";
+  if (!section.written) return "rule";
+  if (!team) return "author";
+  if (section.kind === "clause" || section.kind === "table") return "words";
+  return ["roles", "who_may", "keeping"].includes(section.kind) && !team.not_signed ? "rule" : "author";
+}
+
 /** A part of an agreement's page: `role.member`, `add_member`, or `words` with its heading. */
 export interface PagePart {
   part: string;

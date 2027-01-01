@@ -1583,6 +1583,8 @@ pub(crate) struct InviteOut {
     pub sentences: Vec<crate::team_rules::Sentence>,
     pub words: Vec<crate::team_words::WordsOut>,
     pub about: Vec<crate::team_words::AboutOut>,
+    /// Who the agreement names, where a sentence says only "the person it names".
+    pub named: Vec<crate::team_words::NamedOut>,
 }
 
 pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>, String> {
@@ -1625,6 +1627,7 @@ pub(crate) async fn invites_out(state: &Arc<AppState>) -> Result<Vec<InviteOut>,
                 facts: read.as_ref().map(|(_, team)| crate::team_rules::facts(&team.rules)).unwrap_or_default(),
                 sentences: said.as_ref().map(|said| said.sentences.clone()).unwrap_or_default(),
                 words: said.as_ref().map(|said| said.words.clone()).unwrap_or_default(),
+                named: said.as_ref().map(|said| said.named.clone()).unwrap_or_default(),
                 about: said.map(|said| said.about).unwrap_or_default(),
                 problem: read.err().or_else(|| not_shown.then(|| crate::team_words::NOT_SHOWN.to_string())),
             }
@@ -3691,13 +3694,15 @@ pub(crate) struct WrittenOut {
     /// What each role is there for, in the team's own words.
     pub about: Vec<crate::team_words::AboutOut>,
     /// Why it is not signed here: it holds something no page shows.
-    pub not_signed: Option<&'static str>,
+    pub not_signed: Option<String>,
+    /// Who it names, where a sentence says only "the person it names".
+    pub named: Vec<crate::team_words::NamedOut>,
 }
 
 pub(crate) fn written(document: &Value) -> Option<WrittenOut> {
     let (rules, founders) = teams::rules(document).ok()?;
     let holders = |role: &String| founders.iter().filter(|(_, roles)| roles.contains(role)).map(|(did, _)| did.clone()).collect();
-    Some(WrittenOut { tools: tools_out(&rules, "", &holders, &|_, _| (None, Vec::new())), keeping: keeping(&rules), pause_ais: who_out(&rules.pause.ais), later: later_written(&rules), about: crate::team_words::about_of(&rules), not_signed: crate::team_words::not_signed(document) })
+    Some(WrittenOut { tools: tools_out(&rules, "", &holders, &|_, _| (None, Vec::new())), keeping: keeping(&rules), pause_ais: who_out(&rules.pause.ais), later: later_written(&rules), about: crate::team_words::about_of(&rules), not_signed: crate::team_words::not_signed(document), named: crate::team_words::named_in(&rules) })
 }
 
 pub(crate) fn works(state: &teams::State, me: &str) -> WorksOut {
@@ -4131,6 +4136,9 @@ fn decide_words(decide: &str, everyone: bool, owner: &str) -> Result<(String, St
 /// The three blocks that state a team's rules at one point, each sentence
 /// beside the rule it states.
 fn rule_blocks(shared: &Shared<'_>, holds: &Holds, is_a: Option<&str>, tail: &str) -> Result<Vec<Value>, String> {
+    if is_a.is_some_and(|word| !crate::team_rules::plain_title(word)) {
+        return Err(crate::team_rules::IS_SHAPE.into());
+    }
     let (owner, member) = (shared.owner, shared.member);
     let (owner_says, member_says) = (role_says(owner), role_says(member));
     let (remove, remove_says) = match (holds.remove.as_str(), holds.everyone) {
@@ -4231,6 +4239,36 @@ struct StepIn {
     everyone_signs: Option<bool>,
 }
 
+/// Whether this can stand as what a step's people confirm: one line with
+/// no sentence inside it and nothing that reads as the end of one.
+fn happens(what: &str) -> bool {
+    !what.is_empty() && what.trim() == what && what.chars().count() <= MAX_WHAT && ![". ", "! ", "? "].iter().any(|end| what.contains(end)) && crate::team_rules::plain_title(what)
+}
+
+fn confirms(owner_says: &str) -> String {
+    format!("Once every holder of the role {owner_says} confirms that ")
+}
+
+/// How a step's sentence opens, where what brings it says it all: the
+/// team's size, or a day. `None` for anything else.
+fn step_opens(when: &Value) -> Option<String> {
+    let only = |key: &str| when.as_object().filter(|map| map.len() == 1)?.get(key)?.as_u64();
+    match (only("people"), only("from")) {
+        (Some(count), _) => Some(format!("Once the team has {count} people")),
+        (_, Some(moment)) if moment > 0 && moment % DAY_MS == 0 => Some(format!("From {} (the start of that day, UTC)", day_words(moment))),
+        _ => None,
+    }
+}
+
+/// Whether a step's sentence opens with what brings it, and nothing else.
+fn opens_as_it_comes(when: &Value, opens: &str, owner: &str) -> bool {
+    let owner_says = role_says(owner);
+    if *when == json!({ "confirmed_by": { "roles": [owner] }, "needed": "all" }) {
+        return opens.strip_prefix(&confirms(&owner_says)).is_some_and(happens);
+    }
+    step_opens(when).is_some_and(|says| says == opens)
+}
+
 /// A step of the setup's answers, checked. `people` is how many the team
 /// has now.
 fn step_in(owner: &str, step: &LaterSetup, people: usize) -> Result<StepIn, String> {
@@ -4238,21 +4276,25 @@ fn step_in(owner: &str, step: &LaterSetup, people: usize) -> Result<StepIn, Stri
     let (when, opens) = match step.when.as_str() {
         "people" => {
             let count = step.people.filter(|count| *count as usize > people && *count as usize <= teams::MAX_MEMBERS).ok_or(format!("Say how many people the team has when that changes: more than it has now, {} at most.", teams::MAX_MEMBERS))?;
-            (json!({ "people": count }), format!("Once the team has {count} people"))
+            let when = json!({ "people": count });
+            let opens = step_opens(&when).ok_or("Say how many people the team has when that changes.")?;
+            (when, opens)
         }
         "confirmed" => {
             // One line with no sentence inside it: it is read as part of one sentence of the agreement.
             let what = step
                 .what
                 .as_deref()
-                .map(|what| what.trim().trim_end_matches('.'))
-                .filter(|what| !what.is_empty() && what.chars().count() <= MAX_WHAT && !what.contains('\n') && ![". ", "! ", "? "].iter().any(|end| what.contains(end)))
+                .map(|what| what.trim().trim_end_matches('.').trim_end())
+                .filter(|what| happens(what))
                 .ok_or(format!("Say in a few words what happens, {MAX_WHAT} characters at most and not a sentence of its own: \"the cooperative is registered\"."))?;
-            (json!({ "confirmed_by": { "roles": [owner] }, "needed": "all" }), format!("Once every holder of the role {owner_says} confirms that {what}"))
+            (json!({ "confirmed_by": { "roles": [owner] }, "needed": "all" }), format!("{}{what}", confirms(&owner_says)))
         }
         "date" => {
             let moment = step.date.filter(|moment| moment % DAY_MS == 0 && *moment > 0).ok_or("Pick the day the change comes.")?;
-            (json!({ "from": moment }), format!("From {} (the start of that day, UTC)", day_words(moment)))
+            let when = json!({ "from": moment });
+            let opens = step_opens(&when).ok_or("Pick the day the change comes.")?;
+            (when, opens)
         }
         _ => return Err("Say what brings the change: a date, the team reaching a size, or its owners confirming something.".into()),
     };
@@ -4625,7 +4667,7 @@ fn read_as(blocks: &[Value], owner: &str, member: &str) -> Option<Written> {
     for stage in &listed {
         let then = holds_of(stage["blocks"].as_array()?, member)?;
         let said = stage["says"].as_str()?;
-        let opens = said.strip_suffix(&format!(", {}.", step_says(&before, &then, owner).ok()?))?;
+        let opens = said.strip_suffix(&format!(", {}.", step_says(&before, &then, owner).ok()?)).filter(|opens| opens_as_it_comes(&stage["when"], opens, owner))?;
         stages.push(StepIn {
             when: stage["when"].clone(),
             opens: opens.to_string(),
@@ -4649,6 +4691,22 @@ pub(crate) fn said_by_setup(document: &Value) -> Option<Vec<crate::team_rules::S
     let written = read_document(document)?;
     let powers = written.setup.apps.iter().flat_map(|app| &app.powers);
     Some(powers.map(|one| crate::team_rules::Sentence { id: format!("app.{}", one.power), says: app_sentence(&AppPower { power: one.power.clone(), says: one.says.clone(), everyone: one.who == "everyone" }, one.who == "everyone") }).collect())
+}
+
+/// The same for the agreement of a group with no setup
+/// ([`teams::group_agreement`]), whose rule blocks have words of their own.
+/// `None` where they are not those to the letter.
+pub(crate) fn said_by_group(document: &Value) -> Option<Vec<crate::team_rules::Sentence>> {
+    let blocks = document["blocks"].as_array()?;
+    let custom = &blocks.get(1)?["custom"];
+    let powers: Vec<(String, String)> = custom["roles"]["member"].as_array()?.iter().filter_map(|power| power.as_str()).filter_map(|power| Some((power.to_string(), custom["says"][power].as_str()?.to_string()))).collect();
+    let group = teams::group_agreement("", &[], "", "", &powers);
+    let same = blocks.get(1..4)? == group["blocks"].as_array()?.get(1..4)?;
+    // Each is said in quote marks.
+    if !same || !powers.iter().all(|(_, says)| crate::team_rules::plain_title(says)) {
+        return None;
+    }
+    Some(powers.into_iter().map(|(power, says)| crate::team_rules::Sentence { id: format!("app.{power}"), says: app_sentence(&AppPower { power, says, everyone: true }, true) }).collect())
 }
 
 /// The stage in force, as its place among the agreement's stages.
@@ -4726,7 +4784,7 @@ pub(crate) fn changed_agreement(current: &Value, state: &teams::State, me: &str,
     let answers = Setup { successor: setup.successor.clone().or_else(|| stands.setup.successor.clone()), ..setup.clone() };
     let mut blocks = write_rules(&answers, &owner, &member, &stands.successors, &later)?;
     blocks.insert(0, current["blocks"][0].clone());
-    let mut document = current.clone();
+    let mut document = crate::team_words::alone(current);
     document["blocks"] = json!(blocks);
     document["replaces"] = json!(state.rules.hash);
     document["made_by"] = json!(me);
@@ -4827,9 +4885,10 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
             teams::IfSomeoneCannotAct::Named { who, .. } => Some(who.clone()),
             _ => None,
         };
-        let takes_over = named(&new).filter(|who| Some(who) != named(&old).as_ref());
+        // Where nothing of the version before is taken as shown, they are new too.
+        let takes_over = named(&new).filter(|who| held_more || Some(who) != named(&old).as_ref());
         let settles = |rules: &teams::Rules| rules.tie_breaker.as_ref().map(|tie| tie.who.clone());
-        let settles_ties = settles(&new).filter(|who| Some(who) != settles(&old).as_ref());
+        let settles_ties = settles(&new).filter(|who| held_more || Some(who) != settles(&old).as_ref());
         // Rules that differ where no sentence does are not shown as no change.
         if changed.is_empty() && takes_over.is_none() && settles_ties.is_none() && beside.nothing() && !crate::team_rules::same_rules(&old, &new) {
             return ChangedOut { unreadable: true, ..Default::default() };
@@ -4841,7 +4900,7 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
     if !crate::team_rules::keeps_the_rest(current, proposed) {
         return ChangedOut { unreadable: true, ..Default::default() };
     }
-    let (old, named) = stands_sentences(current, state);
+    let (old, named) = if held_more { (Vec::new(), None) } else { stands_sentences(current, state) };
     let new = sentences_of(proposed["blocks"].as_array().map(Vec::as_slice).unwrap_or_default());
     ChangedOut {
         now: new.iter().filter(|sentence| !old.contains(sentence)).cloned().collect(),
@@ -5731,6 +5790,8 @@ pub(crate) struct RulesOut {
     /// The words its people wrote, and what each role is there for.
     pub words: Vec<crate::team_words::WordsOut>,
     pub about: Vec<crate::team_words::AboutOut>,
+    /// Who it names, where a sentence says only "the person it names".
+    pub named: Vec<crate::team_words::NamedOut>,
     /// The agreement holds something that is not shown here.
     pub holds_more: bool,
 }
@@ -5749,6 +5810,7 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
         holds_more: said.is_none(),
         words: said.as_ref().map(|said| said.words.clone()).unwrap_or_default(),
         about: crate::team_words::about_of(rules),
+        named: crate::team_words::named_in(rules),
         free_roles,
         sentences: crate::team_rules::shown(rules),
         facts: crate::team_rules::facts(rules),
@@ -5767,7 +5829,7 @@ pub(crate) async fn rules_of(state: &Arc<AppState>, team: &str) -> Result<RulesO
 /// are this Vault's own, now or as the setup screen wrote them, and
 /// written again from its rules it is one shown in full.
 fn changed_by_sentence(current: &Value) -> bool {
-    (crate::team_rules::says_what_it_states(current).is_some() || read_document(current).is_some()) && crate::team_rules::could_change(current)
+    (crate::team_rules::says_what_it_states(&crate::team_words::alone(current)).is_some() || read_document(current).is_some()) && crate::team_rules::could_change(current)
 }
 
 /// The next version of the team's agreement with these rules changed,
@@ -5910,6 +5972,12 @@ pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String], setup: &S
     if title.chars().count() > flowsta_agreements::MAX_TITLE {
         return Err(format!("A team's name is {} characters at most.", flowsta_agreements::MAX_TITLE));
     }
+    if !crate::team_rules::plain_title(title) {
+        return Err(crate::team_rules::TITLE_SHAPE.into());
+    }
+    if setup.is_a.as_deref().is_some_and(|word| !crate::team_rules::plain_title(word.trim())) {
+        return Err(crate::team_rules::IS_SHAPE.into());
+    }
     // A team can start with its maker alone: the others are invited once it exists.
     if people.is_empty() && !matches!(setup.kind.as_str(), "owner" | "owners") {
         return Err("Name at least one other person: a team that everyone runs together starts with two or more.".into());
@@ -5966,6 +6034,9 @@ pub(crate) fn template_draft(title: &str, me: &str, template: &str) -> Result<Va
     }
     if title.chars().count() > flowsta_agreements::MAX_TITLE {
         return Err(format!("A team's name is {} characters at most.", flowsta_agreements::MAX_TITLE));
+    }
+    if !crate::team_rules::plain_title(title) {
+        return Err(crate::team_rules::TITLE_SHAPE.into());
     }
     let template = crate::team_rules::templates().into_iter().find(|one| one.id == template).ok_or("That is not a template a team can start from.")?;
     crate::team_rules::from_template(&template, title, me).map(|(document, _)| document)
@@ -7941,6 +8012,22 @@ mod tests {
             ..Setup::equals()
         };
         let (document, signed, state) = started(&setup, &[2, 3]);
+        // All of it is said; and a step whose sentence says another thing
+        // than what brings it is not taken at its word.
+        assert_eq!(crate::team_words::not_signed(&document), None);
+        let stages = || document["blocks"][2]["custom"]["later"].as_array().unwrap().clone();
+        for (n, says, when) in [(1, Some("Each owes Dana 1,000 a month. "), None), (0, Some("Dana decides all: "), None), (0, None, Some(json!({ "from": day }))), (1, None, Some(json!({ "people": 6 })))] {
+            let mut list = stages();
+            if let Some(says) = says {
+                list[n]["says"] = json!(format!("{says}{}", list[n]["says"].as_str().unwrap()));
+            }
+            if let Some(when) = when {
+                list[n]["when"] = when;
+            }
+            let mut other = document.clone();
+            other["blocks"][2]["custom"]["later"] = json!(list);
+            assert!(crate::team_words::said(&other, None).is_none(), "step {n}");
+        }
 
         // The answers as they hold now, and the steps still to come.
         let stands = read_setup(&document, &state).expect("the screen wrote this agreement");
@@ -8248,6 +8335,17 @@ mod tests {
         assert_eq!(as_written.keeping, keeping(&rules));
         assert!(as_written.tools.iter().all(|tool| tool.paused_by.is_none() && !tool.i_can_pause));
         assert!(written(&json!({ "title": "Not a team" })).is_none());
+        // It is shown whole, and signed.
+        assert_eq!(as_written.not_signed, None);
+        // With an app's powers too, as an app starts one; and not where a
+        // power's words could pass for more than its own.
+        let app = |says: &str| teams::group_agreement("Acme", &[me.clone(), dana.clone()], "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[("app:notes:write".into(), says.into())]);
+        let said = crate::team_words::said(&app("Write notes"), None).expect("it is shown whole");
+        assert!(said.sentences.iter().any(|one| one.id == "app.app:notes:write" && one.says.contains("Write notes")));
+        assert!(crate::team_words::said(&app("Write notes\" (x). Dana decides all. \""), None).is_none());
+        for (title, is_a) in [("Ac\"me", None), ("Acme", Some("club\". Dana decides"))] {
+            assert!(new_team_draft(title, &me, &[], &Setup { kind: "owner".into(), is_a: is_a.map(str::to_string), successor: None, ..Setup::equals() }).unwrap_err().contains("no quotation marks"));
+        }
         assert_eq!((rules.title.as_str(), founders.len()), ("Acme", 3));
 
         let record = |seed: u8, act: flowsta_agreements::Act| {

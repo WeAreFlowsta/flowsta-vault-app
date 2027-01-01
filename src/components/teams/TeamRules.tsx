@@ -14,7 +14,7 @@ import { utcToday } from "~/lib/calendar";
 import { Field } from "~/components/ui/Field";
 import { Pick } from "~/components/teams/Pick";
 import { TeamWords } from "~/components/teams/TeamWords";
-import type { RoleAbout, TeamWordsPart } from "~/lib/team-words";
+import type { NamedPerson, RoleAbout, TeamWordsPart } from "~/lib/team-words";
 import {
   heldUntilDay,
   holdersOf,
@@ -64,6 +64,7 @@ interface Rules {
   /** The words its people wrote, and what each role is there for. */
   words?: TeamWordsPart[];
   about?: RoleAbout[];
+  named?: NamedPerson[];
   /** The agreement holds something that is not shown here. */
   holds_more?: boolean;
   /** Those of them that can be taken away. */
@@ -1086,9 +1087,13 @@ export const TeamRules = component$<{
           </button>
         </>
       )}
-      {(all.words?.length ?? 0) + (all.about?.length ?? 0) > 0 && (
+      {(all.words?.length ?? 0) + (all.about?.length ?? 0) + (all.named?.length ?? 0) > 0 && (
         <div class="mx-3.5 my-2">
-          <TeamWords words={all.words} about={all.about} />
+          <TeamWords
+            words={all.words}
+            about={all.about}
+            named={all.named?.map((one) => ({ ...one, name: [me, ...people].find((person) => person.did === one.who)?.name }))}
+          />
         </div>
       )}
       {all.holds_more && (

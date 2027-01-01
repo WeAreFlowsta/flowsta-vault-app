@@ -1028,7 +1028,7 @@ pub(crate) async fn make_final_with(state: &Arc<AppState>, key: &str, sign: bool
     let mut signed = vec![signed_record(&agreement, format::Act::Made, &me, now, username.clone(), None, None, false, &signer, certificate.clone())?];
     if sign {
         if let Some(why) = crate::team_words::not_signed(&document) {
-            return Ok(Err(vec![ProblemOut { at: String::new(), says: why.into() }]));
+            return Ok(Err(vec![ProblemOut { at: String::new(), says: why }]));
         }
         let blocking = agreement.before_signing();
         if !blocking.is_empty() {
@@ -1090,7 +1090,7 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
     }
     if act == format::Act::Sign {
         if let Some(why) = crate::team_words::not_signed(&kept.document) {
-            return Err(why.into());
+            return Err(why);
         }
         let left = attachments_left(&agreement, &kept.seen);
         if !left.is_empty() {

@@ -4,7 +4,7 @@
  */
 import type { Mark } from "~/components/ui/StateMark";
 import type { Keeping, Later, Tool, Who } from "./teams";
-import type { RoleAbout } from "./team-words";
+import type { NamedPerson, RoleAbout } from "./team-words";
 import { dayOfYear, localDay } from "./dates";
 
 export interface PartyRow {
@@ -389,7 +389,7 @@ export interface Detail {
   /** The document a draft's words were pulled in from. */
   brought_from: { name: string; sha256: string; left_out: string[] } | null;
   /** When it is a team's agreement: its tools and what it says is kept. */
-  team: { tools: Tool[]; keeping: Keeping; pause_ais: Who; later: Later[]; about?: RoleAbout[]; not_signed?: string | null } | null;
+  team: { tools: Tool[]; keeping: Keeping; pause_ais: Who; later: Later[]; about?: RoleAbout[]; named?: NamedPerson[]; not_signed?: string | null } | null;
   /** Its signed records, oldest first: who did what, when. */
   happened?: { kind: string; who: string; who_name: string | null; mine: boolean; at: number }[];
   /** Where its review stands, when it asks for one and is in force. */

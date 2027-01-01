@@ -394,7 +394,7 @@ export const JoinTeam = component$<{
                 </span>
               ))
             )}
-            <TeamWords words={team.words} about={team.about} />
+            <TeamWords words={team.words} about={team.about} named={team.named} />
           </Card>
           {leaving.length > 0 && (
             <Card class="!gap-2.5" data-testid="team-join-leaving">

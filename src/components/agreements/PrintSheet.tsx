@@ -11,9 +11,11 @@ import {
   stateOf,
   type Detail,
   type PartyRow,
+  type Section,
 } from "~/lib/agreements";
 import { LineWords } from "./ClauseList";
 import { localDay } from "~/lib/dates";
+import { aboutLine, namedLine, sectionIs } from "~/lib/team-words";
 
 const SIGNED: Record<PartyRow["state"], string> = {
   waiting: "Not signed yet",
@@ -76,7 +78,20 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
             `"${t.term}" is defined in clause ${t.defined_at}${t.heading ? ` (${t.heading})` : ""}.`,
         ),
       },
+      {
+        title: "What each role is there for",
+        lines: (detail.team?.about ?? []).map(aboutLine),
+      },
+      {
+        title: "Who it names",
+        lines: (detail.team?.named ?? []).map((one) => namedLine(one.what, fullDid(one.who))),
+      },
     ].filter((c) => c.lines.length > 0);
+    // In a team's agreement, what its people wrote is marked at both ends.
+    const marks = (section: Section) => {
+      const is = detail.team ? sectionIs(section, detail.team) : null;
+      return { start: is === "words" ? "Words only" : is === "rule" ? "A rule" : null, end: is === "words" ? "Words only" : null };
+    };
     return (
       <div
         class="v-print-sheet hidden print:block"
@@ -120,6 +135,7 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
             <div class="v-print-heading">
               {section.number}. {section.heading ?? ""}
             </div>
+            {marks(section).start && <p class="v-print-soft v-print-small">{marks(section).start}</p>}
             {section.lines.map((line) => (
               <div
                 key={line.reference + line.level}
@@ -148,6 +164,7 @@ export const PrintSheet = component$<{ detail: Detail; now: number }>(
                 </tbody>
               </table>
             )}
+            {marks(section).end && <p class="v-print-soft v-print-small">{marks(section).end}</p>}
           </div>
         ))}
 

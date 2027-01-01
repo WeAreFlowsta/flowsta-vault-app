@@ -4,8 +4,9 @@
  * says "Words only" where it starts and where it ends.
  */
 import { component$ } from "@builder.io/qwik";
-import { partLabel, roleTitle, type RoleAbout, type TeamWordsPart, type WordsChange } from "~/lib/team-words";
-import type { Changed } from "~/lib/teams";
+import { fullDid, type KnownPerson } from "~/lib/agreements";
+import { namedLine, partLabel, roleTitle, type NamedPerson, type RoleAbout, type TeamWordsPart, type WordsChange } from "~/lib/team-words";
+import { nameOf, type Changed } from "~/lib/teams";
 
 const Only = component$(() => <span class="text-[13px] font-semibold text-fg-2">Words only</span>);
 
@@ -19,10 +20,16 @@ export const WordsPart = component$<{ part: TeamWordsPart; gone?: boolean }>(({ 
   </div>
 ));
 
-/** Everything a team's agreement says beside its rules. Nothing where there is nothing. */
-export const TeamWords = component$<{ words?: TeamWordsPart[]; about?: RoleAbout[] }>(({ words = [], about = [] }) =>
-  words.length + about.length === 0 ? null : (
+/** Everything a team's agreement says beside its rules, and who it names. Nothing where there is nothing. */
+export const TeamWords = component$<{ words?: TeamWordsPart[]; about?: RoleAbout[]; named?: NamedPerson[]; me?: string; known?: KnownPerson[] }>(({ words = [], about = [], named = [], me = "", known = [] }) =>
+  words.length + about.length + named.length === 0 ? null : (
     <div class="flex flex-col gap-3" data-testid="team-words">
+      {named.map((one) => (
+        <span key={one.what} class="flex flex-col text-[15px] text-fg [overflow-wrap:anywhere]" data-testid="team-words-named">
+          {namedLine(one.what, one.name || nameOf(one.who, me, known))}
+          <span class="break-all text-[13px] text-fg-2">{fullDid(one.who)}</span>
+        </span>
+      ))}
       {about.map((one) => (
         <span key={one.role} class="text-[15px] text-fg [overflow-wrap:anywhere]" data-testid="team-words-about">
           <b class="font-semibold">{roleTitle(one.role)}</b> is there for: {`\u201c${one.says}\u201d`}

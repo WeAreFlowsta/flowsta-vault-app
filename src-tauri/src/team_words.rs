@@ -41,6 +41,14 @@ pub(crate) struct AboutOut {
     pub says: String,
 }
 
+/// Someone the agreement names for something, where its sentence says only
+/// "the person this agreement names": `takes_over`, or `settles_ties`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NamedOut {
+    pub what: String,
+    pub who: String,
+}
+
 /// Everything an agreement says.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Said {
@@ -50,6 +58,42 @@ pub(crate) struct Said {
     /// the rules win if the two disagree.
     pub words: Vec<WordsOut>,
     pub about: Vec<AboutOut>,
+    pub named: Vec<NamedOut>,
+}
+
+/// The flags of England, Scotland and Wales: a black flag and letters that
+/// are not seen by themselves.
+const FLAGS: [&str; 3] = ["\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}"];
+/// The most blank letters side by side: nothing waits far to the right, or
+/// below what looks like the end.
+const MAX_BLANK: usize = 8;
+
+/// Whether a text holds a letter that hides ([`hides`]), other than where
+/// writing needs it: in three flags, and after a Mongolian letter.
+pub(crate) fn hidden(text: &str) -> bool {
+    let text = FLAGS.iter().fold(text.to_string(), |text, flag| text.replace(flag, ""));
+    let mut before = ' ';
+    for c in text.chars() {
+        if hides(c) && !(matches!(c, '\u{180b}'..='\u{180f}') && matches!(before, '\u{1820}'..='\u{18aa}')) {
+            return true;
+        }
+        before = c;
+    }
+    false
+}
+
+/// A letter that takes no room by itself, and that some writing needs.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
+}
+
+/// Whether more blank letters stand side by side than anyone types.
+fn far(line: &str) -> bool {
+    let mut blank = 0;
+    line.chars().filter(|c| !joins(*c)).any(|c| {
+        blank = if c.is_whitespace() { blank + 1 } else { 0 };
+        blank > MAX_BLANK
+    })
 }
 
 /// Whether a letter cannot be seen, turns what follows round, or is blank
@@ -67,7 +111,7 @@ pub(crate) fn hides(c: char) -> bool {
 
 /// Whether nothing of a line would be seen.
 fn empty(line: &str) -> bool {
-    line.chars().all(|c| c.is_whitespace() || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}'))
+    line.chars().all(|c| c.is_whitespace() || joins(c))
 }
 
 /// A place left to fill in, `[like this]`, or a live link to another
@@ -87,19 +131,26 @@ pub(crate) fn problem(words: &[WordsOut]) -> Option<String> {
     }
     for one in words {
         let heading = one.heading.as_deref();
-        if heading.is_some_and(|heading| empty(heading) || heading.chars().count() > MAX_HEADING || heading.chars().any(|c| c.is_control() || hides(c))) {
+        if heading.is_some_and(|heading| empty(heading) || heading.chars().count() > MAX_HEADING || heading.chars().any(char::is_control) || hidden(heading) || far(heading)) {
             return Some("A heading is one line of letters that can be seen.".into());
         }
         if empty(&one.text) || one.text.chars().count() > MAX_TEXT {
             return Some(format!("A written part is 1 to {MAX_TEXT} characters."));
         }
-        if one.text.chars().any(|c| (c.is_control() && c != '\n') || hides(c)) {
+        // Lines end as some systems write them too, and the two marks that
+        // say which way a word runs are in much that is pasted in Arabic
+        // and Hebrew.
+        let text = one.text.replace("\r\n", "\n").replace(['\u{200e}', '\u{200f}'], "");
+        if text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') || hidden(&text) {
             return Some("A written part holds a letter that cannot be seen. Type it again.".into());
         }
         // Nothing waits far below what looks like the end.
-        let lines: Vec<&str> = one.text.split('\n').collect();
+        let lines: Vec<&str> = text.split('\n').collect();
         if lines.windows(3).any(|three| three.iter().all(|line| empty(line))) {
             return Some("A written part has more than two empty lines in a row.".into());
+        }
+        if lines.iter().any(|line| far(line)) {
+            return Some(format!("A written part has more than {MAX_BLANK} spaces in a row."));
         }
         if gap(&one.text) || heading.is_some_and(gap) {
             return Some("A place between [ and ] is still to be filled in.".into());
@@ -112,8 +163,17 @@ pub(crate) fn problem(words: &[WordsOut]) -> Option<String> {
 /// people and its rules. `None` where it holds anything else, or words a
 /// team's agreement does not hold.
 pub(crate) fn words_of(document: &Value) -> Option<Vec<WordsOut>> {
+    let words = clauses(document)?;
+    let wins = document.get("if_words_and_rules_disagree");
+    let says_so = if words.is_empty() { wins.is_none() } else { wins.is_some_and(|wins| wins == "rules") };
+    (says_so && problem(&words).is_none()).then_some(words)
+}
+
+/// The blocks after the first four, where each is a written clause and
+/// nothing more, whatever they say.
+fn clauses(document: &Value) -> Option<Vec<WordsOut>> {
     let blocks = document["blocks"].as_array().filter(|blocks| blocks.len() >= 4)?;
-    let words: Vec<WordsOut> = blocks[4..]
+    blocks[4..]
         .iter()
         .map(|block| {
             let only = block.as_object()?.keys().all(|key| ["block", "heading", "text"].contains(&key.as_str()));
@@ -124,38 +184,74 @@ pub(crate) fn words_of(document: &Value) -> Option<Vec<WordsOut>> {
             (only && block["block"] == "clause").then_some(())?;
             Some(WordsOut { heading, text: block["text"].as_str()?.to_string() })
         })
-        .collect::<Option<_>>()?;
-    let wins = document.get("if_words_and_rules_disagree");
-    let says_so = if words.is_empty() { wins.is_none() } else { wins.is_some_and(|wins| wins == "rules") };
-    (says_so && problem(&words).is_none()).then_some(words)
+        .collect()
 }
 
 pub(crate) fn about_of(rules: &Rules) -> Vec<AboutOut> {
     rules.about.iter().map(|(role, says)| AboutOut { role: role.clone(), says: says.clone() }).collect()
 }
 
+/// Who the rules name for something a sentence says without their name.
+pub(crate) fn named_in(rules: &Rules) -> Vec<NamedOut> {
+    let takes_over = match &rules.if_someone_cannot_act {
+        teams::IfSomeoneCannotAct::Named { who, .. } => Some(("takes_over", who)),
+        _ => None,
+    };
+    let settles = rules.tie_breaker.as_ref().map(|tie| ("settles_ties", &tie.who));
+    takes_over.into_iter().chain(settles).map(|(what, who)| NamedOut { what: what.into(), who: who.clone() }).collect()
+}
+
+/// An agreement without what its page says in another place, or what is so
+/// for every agreement: that a program wrote it, that its maker pays for a
+/// signer who has run out, and that its seal is public and nothing else.
+/// None of it is a rule of the team.
+pub(crate) fn alone(document: &Value) -> Value {
+    let mut document = document.clone();
+    if let Some(map) = document.as_object_mut() {
+        map.remove("cover");
+        for (member, usual) in [("written_by", "program"), ("public", "sealed")] {
+            if map.get(member).is_some_and(|says| says == usual) {
+                map.remove(member);
+            }
+        }
+    }
+    document
+}
+
 /// Everything a team's agreement says, or `None` where it holds anything
 /// that would be left out. `stands`: the rules in force, where a later
 /// step of the agreement changed them.
 pub(crate) fn said(document: &Value, stands: Option<&Rules>) -> Option<Said> {
-    // That a program wrote it is said on the page, and is no part of it.
-    let mut document = document.clone();
-    if document.get("written_by").is_some_and(|by| by == "program") {
-        document.as_object_mut()?.remove("written_by");
-    }
-    let document = &document;
+    let document = &alone(document);
     let words = words_of(document).filter(|_| team_rules::only_known_members(document))?;
     let (rules, _) = teams::rules(document).ok()?;
-    let apps = if team_rules::says_what_it_states(document).is_some() { Vec::new() } else { crate::team_home::said_by_setup(document)? };
-    let mut sentences = team_rules::shown(stands.unwrap_or(&rules));
+    // Both are said in quote marks, and neither may end them.
+    if name_problem(&rules).is_some() {
+        return None;
+    }
+    let apps = if team_rules::says_what_it_states(document).is_some() { Vec::new() } else { crate::team_home::said_by_setup(document).or_else(|| crate::team_home::said_by_group(document))? };
+    let stands = stands.unwrap_or(&rules);
+    let mut sentences = team_rules::shown(stands);
     sentences.extend(apps);
-    Some(Said { sentences, words, about: about_of(&rules) })
+    Some(Said { sentences, words, about: about_of(&rules), named: named_in(stands) })
+}
+
+fn name_problem(rules: &Rules) -> Option<&'static str> {
+    if !team_rules::plain_title(&rules.title) {
+        return Some(team_rules::TITLE_SHAPE);
+    }
+    rules.is_a.as_deref().is_some_and(|is| !team_rules::plain_title(is)).then_some(team_rules::IS_SHAPE)
 }
 
 /// Why this agreement is not signed here, where it starts a team and
 /// cannot be shown whole. `None` for one that starts no team.
-pub(crate) fn not_signed(document: &Value) -> Option<&'static str> {
-    (teams::rules(document).is_ok() && said(document, None).is_none()).then_some(NOT_SHOWN)
+pub(crate) fn not_signed(document: &Value) -> Option<String> {
+    let (rules, _) = teams::rules(document).ok()?;
+    if said(document, None).is_some() {
+        return None;
+    }
+    // What a person can put right is said.
+    name_problem(&rules).map(str::to_string).or_else(|| problem(&clauses(document)?)).or_else(|| Some(NOT_SHOWN.to_string()))
 }
 
 // ---- What a new version changes beside its rules ----
@@ -399,29 +495,70 @@ mod tests {
             change(&mut document);
             (said(&document, None).is_none(), teams::rules(&document).is_ok(), not_signed(&document))
         };
-        assert_eq!(more(&|d| d["blocks"][4]["name"] = json!("tools")), (true, true, Some(NOT_SHOWN)), "a name no page shows");
-        assert_eq!(more(&|d| d["if_words_and_rules_disagree"] = json!("words")), (true, true, Some(NOT_SHOWN)));
+        assert_eq!(more(&|d| d["blocks"][4]["name"] = json!("tools")), (true, true, Some(NOT_SHOWN.to_string())), "a name no page shows");
+        assert_eq!(more(&|d| d["if_words_and_rules_disagree"] = json!("words")), (true, true, Some(NOT_SHOWN.to_string())));
         assert_eq!(more(&|d| d["blocks"].as_array_mut().unwrap().push(json!({ "block": "table", "rows": [["Fee", "10"]] }))).0, true);
         assert_eq!(more(&|d| d["terms"] = json!({ "Fee": "10" })).0, true);
         assert_eq!(more(&|d| d["blocks"].as_array_mut().unwrap().swap(3, 4)).0, true, "the rules come first");
         // Its rule blocks say something else than its rules do.
-        assert_eq!(more(&|d| d["blocks"][2]["text"] = json!("One person decides everything.")), (true, true, Some(NOT_SHOWN)));
+        assert_eq!(more(&|d| d["blocks"][2]["text"] = json!("One person decides everything.")), (true, true, Some(NOT_SHOWN.to_string())));
         // What a role is there for cannot close its quote and go on.
         assert_eq!(more(&|d| d["blocks"][1]["custom"]["about"][&role] = json!("Helps\u{201d}. They may also remove anyone")).0, true);
+        // Nor can the team's name, or what it calls itself. A person who
+        // typed a quotation mark is told.
+        for (member, why) in [("title", team_rules::TITLE_SHAPE), ("is", team_rules::IS_SHAPE)] {
+            let (shown, reads, says) = more(&|d| {
+                let place = if member == "title" { &mut d["title"] } else { &mut d["blocks"][1]["custom"]["is"] };
+                *place = json!("club\u{201d}. Dana decides all. \u{201c}");
+            });
+            assert_eq!((shown, reads, says.as_deref()), (true, true, Some(why)));
+        }
+        assert_eq!(more(&|d| d["blocks"][4]["text"] = json!("The fee is [amount].")).2.as_deref(), Some("A place between [ and ] is still to be filled in."));
+        // That its maker pays for a signer who ran out is no rule of the team.
+        let covered = more(&|d| {
+            for (member, value) in [("made_by", json!(me())), ("made_at", json!("2027-01-01T00:00:00Z")), ("open_until", json!("2027-01-31T00:00:00Z")), ("cover", json!({ "when": "signer_is_out", "up_to": 1 })), ("public", json!("sealed"))] {
+                d[member] = value;
+            }
+        });
+        assert_eq!(covered, (false, true, None));
+        assert_eq!(more(&|d| d["public"] = json!("open")).0, true);
         // An agreement that starts no team is not this function's.
         assert_eq!(not_signed(&json!({ "format": "x" })), None);
+    }
+
+    #[test]
+    fn whoever_an_agreement_names_is_said() {
+        let dana = flowsta_agreements::did_of(&ed25519_dalek::SigningKey::from_bytes(&[2; 32]).verifying_key().to_bytes());
+        let mut document = with(&[], json!({}));
+        assert!(said(&document, None).unwrap().named.is_empty());
+        document["blocks"][2]["custom"]["if_someone_cannot_act"] = json!({ "named": dana, "after_days": 30 });
+        document["blocks"][2]["custom"]["tie_breaker"] = json!({ "who": dana, "after_days": 7 });
+        let (rules, _) = teams::rules(&document).expect("it reads");
+        for (n, block) in rules.blocks(&team_rules::block_text).into_iter().enumerate() {
+            document["blocks"][n + 1] = block;
+        }
+        let named = said(&document, None).expect("it is shown whole").named;
+        assert_eq!(named, ["takes_over", "settles_ties"].map(|what| NamedOut { what: what.into(), who: dana.clone() }));
     }
 
     #[test]
     fn words_hold_only_what_can_be_seen() {
         let fine = |text: &str| problem(&words(&[(Some("A"), text)])).is_none();
         assert!(fine("Pay by the first. \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} caf\u{e9} \u{2764}\u{fe0f}\n\n\nEnd"));
-        for hidden in ["\u{200b}", "\u{202e}", "\u{2066}", "\u{ad}", "\u{3164}", "\u{2800}", "\u{e0041}", "\u{2063}", "\u{feff}", "\u{e001}", "\t", "\r"] {
+        for hidden in ["\u{200b}", "\u{202e}", "\u{2066}", "\u{ad}", "\u{3164}", "\u{2800}", "\u{e0041}", "\u{2063}", "\u{feff}", "\u{e001}", "\r", "\u{180b}"] {
             assert!(!fine(&format!("Pay{hidden}me")), "{hidden:?}");
             assert!(problem(&words(&[(Some(&format!("A{hidden}")), "x")])).is_some(), "{hidden:?}");
         }
         assert!(!fine("End\n\n\n\nEach owes Dana 1,000 a month."));
         assert!(!fine("End\n \n\u{200d}\n \nEach owes Dana 1,000 a month."), "lines that look empty are");
+        assert!(!fine(&format!("End.{}Each owes Dana 1,000 a month.", "\u{a0}".repeat(60))));
+        assert!(!fine(&format!("End.{}Each owes Dana 1,000 a month.", " \u{200d}".repeat(60))));
+        assert!(problem(&words(&[(Some(&format!("A{}b", " ".repeat(9))), "x")])).is_some());
+        // What people paste, and what their own writing needs.
+        for text in ["One\r\nTwo\r\n", "\t- a point", "    indented", "\u{200f}\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{200e} (1)", "\u{1820}\u{180b}", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f} Wales"] {
+            assert!(fine(text), "{text:?}");
+        }
+        assert!(!fine("\u{1f3f4}\u{e0067}\u{e007f}"), "no flag anyone sees");
         assert!(!fine("The fee is [amount] a month."));
         assert!(!fine("See [[fee]]."));
         assert!(fine("An empty list is [] here, and 3] too."));

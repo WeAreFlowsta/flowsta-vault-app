@@ -1027,7 +1027,7 @@ fn words_are_rules(document: &Value) -> Option<Rules> {
 /// again from its rules, it is one this Vault shows in full.
 pub(crate) fn could_change(current: &Value) -> bool {
     let Ok((rules, _)) = teams::rules(current) else { return false };
-    let mut written = current.clone();
+    let mut written = crate::team_words::alone(current);
     let Some(blocks) = written["blocks"].as_array_mut() else { return false };
     for (block, now) in blocks.iter_mut().skip(1).zip(rules.blocks(&block_text)) {
         *block = now;
@@ -1041,11 +1041,17 @@ pub(crate) fn keeps_the_rest(current: &Value, proposed: &Value) -> bool {
     current["title"] == proposed["title"] && keeps_the_people(current, proposed)
 }
 
+pub(crate) const TITLE_SHAPE: &str = "A team's name is one line, with no quotation marks.";
+pub(crate) const IS_SHAPE: &str = "What the team calls itself is one line, with no quotation marks.";
+
 /// Whether a team's name, set in quotation marks, can never read as the
 /// end of its sentence and the start of another, and holds nothing that
 /// cannot be seen.
 pub(crate) fn plain_title(title: &str) -> bool {
-    !title.chars().any(|c| c.is_control() || crate::team_words::hides(c) || ['"', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
+    // Two apostrophes side by side read as the end of a quote too.
+    let small = |c: &char| ['\'', '`', '\u{b4}', '\u{2b9}', '\u{2bb}', '\u{2bc}', '\u{2bd}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}', '\u{2032}', '\u{2035}', '\u{ff07}'].contains(c);
+    let two = title.chars().zip(title.chars().skip(1)).any(|(one, next)| small(&one) && small(&next));
+    !two && !crate::team_words::hidden(title) && !title.chars().any(|c| c.is_control() || ['"', '\u{2ba}', '\u{2ee}', '\u{3003}', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}', '\u{ab}', '\u{bb}', '\u{ff02}', '\u{275d}', '\u{275e}', '\u{301d}', '\u{301e}', '\u{301f}', '\u{2033}', '\u{2036}', '\u{2039}', '\u{203a}', '\u{1f676}', '\u{1f677}', '\u{1f678}'].contains(&c))
 }
 
 /// Whether a new version leaves alone the people the team was started
@@ -1378,7 +1384,7 @@ fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
                 return Err(format!("A team's name is {} characters at most.", flowsta_agreements::MAX_TITLE));
             }
             if !plain_title(name) {
-                return Err("A team's name is one line, with no quotation marks.".into());
+                return Err(TITLE_SHAPE.into());
             }
             rules.title = name.to_string();
         }
@@ -1726,7 +1732,7 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
         return Err("Say the team's last day, a day that is still to come.".into());
     }
     let mut written = rules.blocks(&block_text).into_iter();
-    let mut document = current.clone();
+    let mut document = crate::team_words::alone(current);
     // Each of the three rule blocks is written again in its place; every
     // other block stays as it is.
     for block in document["blocks"].as_array_mut().ok_or("The team's agreement does not read.")? {

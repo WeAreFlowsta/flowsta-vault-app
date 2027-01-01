@@ -7,6 +7,7 @@ import { $, component$, type QRL } from "@builder.io/qwik";
 import { AllSentences, FactRows } from "~/components/teams/RuleRows";
 import { TeamWords } from "~/components/teams/TeamWords";
 import { ToolRow } from "~/components/teams/ToolRow";
+import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { Picture } from "~/components/ui/Picture";
@@ -54,15 +55,15 @@ export const Invited = component$<{
       </div>
       <div class="v-read">
         <div class="flex min-w-0 flex-col gap-5">
-          {((invite.facts?.length ?? 0) > 0 || (invite.sentences?.length ?? 0) > 0) && (
+          {((invite.facts?.length ?? 0) > 0 || (invite.sentences?.length ?? 0) > 0) && !invite.problem && (
             <Card class="!gap-3.5" data-testid="team-invited-works">
               <SectionLabel>How this team works</SectionLabel>
               <FactRows facts={invite.facts ?? []} />
               {(invite.sentences?.length ?? 0) > 0 && <AllSentences sentences={invite.sentences ?? []} />}
-              <TeamWords words={invite.words} about={invite.about} />
+              <TeamWords words={invite.words} about={invite.about} named={invite.named} known={known} />
             </Card>
           )}
-          {(leaving.length > 0 || tools.length > 0) && (
+          {(leaving.length > 0 || tools.length > 0) && !invite.problem && (
             <Card class="!gap-2.5" data-testid="team-invite-terms">
               <SectionLabel>If you leave</SectionLabel>
               {leaving.map((sentence) => (
@@ -85,7 +86,7 @@ export const Invited = component$<{
             <SectionLabel>{accepted ? "You accepted" : `${nameOf(invite.by, "", known)} invited you`}</SectionLabel>
             {accepted ? (
               <span class="text-[15.5px] text-fg-2" data-testid="team-invited-joining">
-                {joiningLine(invite).replace(/^You accepted\. /, "")}
+                {invite.problem ?? joiningLine(invite).replace(/^You accepted\. /, "")}
               </span>
             ) : (
               <>
@@ -96,6 +97,11 @@ export const Invited = component$<{
                     <span class="break-all text-[13px] text-fg-2">{fullDid(invite.by)}</span>
                   </span>
                 </div>
+                {invite.problem && (
+                  <Alert tone="warn" title="You cannot join from here" data-testid="team-invite-problem">
+                    {invite.problem}
+                  </Alert>
+                )}
                 <span class="text-[15.5px] text-fg-2">
                   You would join as <b class="font-semibold text-fg">{listed(invite.roles.map(roleSays))}</b>.
                 </span>
@@ -114,9 +120,11 @@ export const Invited = component$<{
                   <Button size={50} disabled={busy !== null} data-testid="team-invite-decline" onClick$={() => onAnswer$(false)}>
                     Decline
                   </Button>
-                  <Button kind="primary" size={50} disabled={busy !== null} data-testid="team-invite-accept" onClick$={() => onAnswer$(true)}>
-                    {busy === `invite:${invite.proposal}` ? "One moment…" : "Join"}
-                  </Button>
+                  {!invite.problem && (
+                    <Button kind="primary" size={50} disabled={busy !== null} data-testid="team-invite-accept" onClick$={() => onAnswer$(true)}>
+                      {busy === `invite:${invite.proposal}` ? "One moment…" : "Join"}
+                    </Button>
+                  )}
                 </div>
               </>
             )}
