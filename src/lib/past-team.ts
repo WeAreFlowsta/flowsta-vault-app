@@ -102,7 +102,7 @@ export function boxes(left: Answers, before = false, kept: "all" | "rest" | null
 
 /** Someone else's doing: since when the answers are so, where they were others before. */
 export function answeredLine(left: Left): string | null {
-  return left.answered > 0 && (left.how === "removed" || left.how === "ended") ? `The agreement says this since ${localDay(left.answered)}.` : null;
+  return left.answered > 0 && (left.how === "removed" || left.how === "ended") ? `The agreement has said this since ${localDay(left.answered)}.` : null;
 }
 
 /** What the boxes don't say: an agreement that gives no right to something that still stays on the device. */
@@ -207,7 +207,7 @@ export function appLine(app: AppHere, left: Left): string {
 export function vaultLine(left: Left): string | null {
   if (left.gone === null) return null;
   const saves = left.saves_removed;
-  return `It can’t open this team any more since ${localDay(left.gone)}.${saves > 0 ? ` It deleted ${saves === 1 ? "1 save" : `${saves} saves`} of it.` : ""}`;
+  return `Since ${localDay(left.gone)} it can no longer open this team.${saves > 0 ? ` It deleted ${saves === 1 ? "1 save" : `${saves} saves`} of it.` : ""}`;
 }
 
 /** What else the person should know: saves, and how far the list of apps goes back. */

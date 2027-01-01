@@ -83,7 +83,7 @@ describe("a team someone left", () => {
     await click("past-now-yes");
     await until("the Vault did its part", async () => (await leftOn(PORT_A))?.gone != null, 900);
     await until("the page says it", async () => (await there("past-vault")) && !(await there("past-now")) && !(await there("past-wait")));
-    expect(await text("past-vault")).toMatch(/It can\u2019t open this team any more since /);
+    expect(await text("past-vault")).toMatch(/Since .+ it can no longer open this team\./);
     await shot("left-done");
     await note("left, and done");
   });

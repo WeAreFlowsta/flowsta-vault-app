@@ -26,7 +26,7 @@ test("the three boxes say what someone has, what stayed and what comes off", () 
   const kept: Partial<Left> = { wait: { state: "kept" } };
   assert.deepEqual([keptAs(left()), keptAs(left(kept)), keptAs(left({ ...kept, gone: AT })), keptAs(left({ ...kept, apps: [app({ removed: AT })] }))], [null, "all", "rest", "rest"]);
   // Since when, where somebody else decided: a team can make its answers stricter first.
-  assert.deepEqual([answeredLine(left({ answered: AT })), answeredLine(left({ how: "removed" })), answeredLine(left({ how: "removed", answered: AT }))], [null, null, "The agreement says this since January 5, 2027."]);
+  assert.deepEqual([answeredLine(left({ answered: AT })), answeredLine(left({ how: "removed" })), answeredLine(left({ how: "removed", answered: AT }))], [null, null, "The agreement has said this since January 5, 2027."]);
 });
 
 test("every wait says what it waits for, and only what is open can be hurried", () => {
@@ -54,7 +54,7 @@ test("every wait says what it waits for, and only what is open can be hurried", 
   assert.ok(!canRemoveNow(left({ unless_shared: AT, gone: AT })));
   // Done: no wait to speak of, and the Vault's part stands beside the apps.
   assert.deepEqual([waitLines(left({ gone: AT }), name), vaultLine(left())], [[], null]);
-  assert.equal(vaultLine(left({ gone: AT, saves_removed: 3 })), "It can’t open this team any more since January 5, 2027. It deleted 3 saves of it.");
+  assert.equal(vaultLine(left({ gone: AT, saves_removed: 3 })), "Since January 5, 2027 it can no longer open this team. It deleted 3 saves of it.");
   const long: Wait = { state: "answer", since: null };
   assert.deepEqual(waitLines(left({ gone: AT, wait: long }), name), []);
   assert.ok(!canRemoveNow(left({ gone: AT, wait: long })) && canRemoveNow(left({ gone: AT, wait: long, apps: [app()] })) && waitLines(left({ gone: AT, wait: long, apps: [app()] }), name).length === 1);
