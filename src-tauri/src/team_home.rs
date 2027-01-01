@@ -960,23 +960,22 @@ impl Pieces {
     }
 }
 
-/// Who left the team with a change, when it is one after which the home
-/// moves to a new seed and key: a removal, a leaving, or the day
-/// someone was in the team until.
-fn departed(entry: &teams::Entry) -> Option<&str> {
-    match &entry.proposal.act {
-        teams::Act::Remove { member } | teams::Act::EndMember { member, .. } => Some(member),
-        teams::Act::Leave => Some(&entry.proposal.by),
-        _ => None,
-    }
+/// True when someone who was in the team before a change is not in it
+/// after: the home then moves to a new seed and key. Read from who is in
+/// the team and not from the kind of change, since more than a removal and
+/// a leaving end someone's place: a new version or a later step without
+/// the role of whoever came in through a link, and a person's AI going
+/// with a role of theirs.
+fn someone_went(before: &teams::State, after: &teams::State) -> bool {
+    before.members.iter().any(|member| after.member(&member.did).is_none())
 }
 
 impl Pieces {
     /// Who makes each generation of the home, oldest first: the first is
     /// made by whoever made the founding agreement; one more follows each
-    /// removal or leaving, made by whoever placed that change in the
-    /// history, or, when that is the person who went, by the person still
-    /// in the team whose identity sorts first. One rule every member's
+    /// change after which someone is no longer in the team, made by whoever
+    /// placed that change in the history, or, when that is someone who
+    /// went, by the person still in the team whose identity sorts first. One rule every member's
     /// Vault works out alike from the history, so two people never make
     /// two homes for one team, and nobody who has been removed can hand
     /// the others a home of their own.
@@ -985,7 +984,7 @@ impl Pieces {
     }
 
     /// The same, each with what caused that generation: the team's id for
-    /// the first, then the hash of the change that removed someone.
+    /// the first, then the hash of the change someone went with.
     pub(crate) fn makers_and_causes(&self, record: &teams::Record, records: &impl flowsta_certificates::Records) -> Vec<(Option<String>, String)> {
         let Some(document) = &self.founding else { return Vec::new() };
         let mut out = vec![(document.get("made_by").and_then(Value::as_str).map(str::to_string), record.state.team.clone())];
@@ -997,10 +996,11 @@ impl Pieces {
         let known = self.read_timed(&record.state.team, records).map(|(_, known)| known).unwrap_or_default();
         for applied in &record.applied {
             let Ok(next) = teams::apply(&state, &applied.entry, records, &|hash: &str| known.get(hash).copied()) else { break };
+            let went = someone_went(&state, &next);
             state = next;
-            if let Some(gone) = departed(&applied.entry) {
+            if went {
                 let placer = applied.entry.placed.signer.as_str();
-                let maker = if placer != gone && state.person(placer).is_some() {
+                let maker = if state.person(placer).is_some() {
                     Some(placer.to_string())
                 } else {
                     state.members.iter().filter(|member| member.kind == teams::Kind::Person).map(|member| member.did.clone()).min()
@@ -1710,7 +1710,7 @@ pub(crate) fn take_stage_notice() -> bool {
 /// agreement's maker). Then, for each team held: its home is installed and
 /// joined; the founding agreement and its signatures are written into it
 /// once; a change everyone needed has signed is placed in the history;
-/// after a removal or a leaving the home moves to a new seed and key, made
+/// after someone is no longer in the team the home moves to a new seed and key, made
 /// by the one person the history names for it; this device says once a
 /// day where the history stands; and what this identity made is handed to
 /// the others. Someone no longer in a team writes nothing more to it. True
@@ -1916,7 +1916,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         Ok(false) => {}
         Err(why) => log::info!("[team home] times were not looked for this round: {}", why),
     }
-    // Someone left or was removed: the home moves, made by one person.
+    // Someone is no longer in the team: the home moves, made by one person.
     let makers = pieces.makers_and_causes(&record, &records);
     let want = makers.len() as u32;
     if let Some((Some(maker), cause)) = makers.last() {
@@ -7030,7 +7030,8 @@ mod tests {
         let end = said.entries.last().unwrap().clone();
         assert!(needs_time(&record.state, &end.proposal, &[did(2)]));
         assert!(!due(&record.state, &known, &end.proposal, &[did(2)], day) && due(&record.state, &known, &end.proposal, &[did(2)], day + 1));
-        assert_eq!(departed(&end), Some(did(3).as_str()));
+        let ended = teams::apply(&record.state, &end, &none, &|_| Some(day + DAY)).expect("the day has come");
+        assert!(someone_went(&record.state, &ended) && ended.member(&did(3)).is_none());
         assert!(!made_under_another(&end.proposal.act, &record.state));
         assert_eq!(names(&json!({ "act": "end_member", "member": did(3) })), Some(("agreement", "end_member")));
         assert_eq!(names(&json!({ "act": "renew_member", "member": did(3) })), Some(("agreement", "renew_member")));
@@ -9043,6 +9044,67 @@ mod tests {
         change(&mut other, teams::Act::Leave, 1, &[1], 1);
         let left = [did(2), did(3)].into_iter().min();
         assert_eq!(makers(&other), vec![Some(did(1)), left]);
+    }
+
+    #[test]
+    fn the_home_moves_when_a_new_version_leaves_out_someone_who_came_by_a_link() {
+        use ed25519_dalek::Signer;
+        let none = flowsta_certificates::NoRecords;
+        let mut pieces = group_with(&[1, 2], &[], &|document| {
+            document["blocks"][1]["custom"]["roles"]["guest"] = json!(["read", "contribute"]);
+            document["blocks"][2]["custom"]["join"] = json!({ "by_link": true, "let_in": ["member"], "anyone_as": "guest" });
+        });
+        pieces.holders = Some(nodes(2));
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let now = |pieces: &Pieces| {
+            let record = pieces.read(&team, &none).unwrap();
+            assert!(record.set_aside.is_empty(), "{:?}", record.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+            record
+        };
+        let link = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
+        let key = hex::encode(link.verifying_key().to_bytes());
+        let agreement = now(&pieces).state.rules.hash.clone();
+        change(&mut pieces, teams::Act::OpenLink { key: key.clone(), until: T0 + 30 * DAY, agreement: agreement.clone() }, 1, &[1], 1);
+
+        // 3 joins with the link, by themselves, at a time the nodes held.
+        let state = now(&pieces).state;
+        let signed = hex::encode(link.sign(teams::join_text(&team, &key, &did(3), &agreement).as_bytes()).to_bytes());
+        let at = T0 + 20_000;
+        let proposal = teams::Proposal { team: team.clone(), act: teams::Act::Join { key, signed, agreement: agreement.clone() }, by: did(3), at, open_until: Some(at + 2 * DAY), note: None, using: None, rests_on: None };
+        let hash = proposal.hash();
+        let signatures = vec![sign(3, &teams::sign_text(&team, &hash, &did(3), at + 1), at + 1)];
+        let placed = sign(3, &teams::place_text(&team, &hash, &state.head, state.number + 1, &did(3), at + 2), at + 2);
+        pieces.entries.push(teams::Entry { proposal, signatures, previous: state.head.clone(), number: state.number + 1, placed });
+        pieces.timed.push(held_at(&proposal_about(&hash), at as i64));
+        let record = now(&pieces);
+        assert_eq!(record.state.member(&did(3)).map(|joined| joined.kind), Some(teams::Kind::ByLink));
+        assert_eq!(pieces.makers(&record, &none).len(), 1, "someone who comes moves no home");
+
+        // A version that keeps their role keeps them, and the home.
+        let version = |edit: &dyn Fn(&mut Value)| {
+            let mut next = pieces.founding.clone().unwrap();
+            next["replaces"] = json!(agreement);
+            edit(&mut next);
+            teams::Act::ChangeAgreement { document: next, stage: None }
+        };
+        let mut kept = pieces.clone();
+        change(&mut kept, version(&|next| next["title"] = json!("The three of us, and guests")), 1, &[1, 2], 2);
+        let record = now(&kept);
+        assert!(record.state.member(&did(3)).is_some());
+        assert_eq!(kept.makers(&record, &none).len(), 1);
+
+        // One without it drops them: nobody removed them, and the home
+        // moves all the same, made by whoever placed the version.
+        let mut dropped = pieces.clone();
+        let without = version(&|next| {
+            next["blocks"][1]["custom"]["roles"].as_object_mut().unwrap().remove("guest");
+            next["blocks"][2]["custom"]["join"].as_object_mut().unwrap().remove("anyone_as");
+        });
+        change(&mut dropped, without, 1, &[1, 2], 2);
+        let record = now(&dropped);
+        assert!(record.state.member(&did(3)).is_none());
+        let makers = dropped.makers_and_causes(&record, &none);
+        assert_eq!(makers[1..], [(Some(did(2)), record.applied.last().unwrap().hash.clone())]);
     }
 
     #[test]
