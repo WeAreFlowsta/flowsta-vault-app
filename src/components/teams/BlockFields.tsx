@@ -554,7 +554,7 @@ const TeamEnds = component$<Part>(({ page, block, testid }) => {
             value={ends.below}
             least={2}
             most={500}
-            testid={`${testid}-ends-people`}
+            testid={`${testid}-ends-fewer`}
             onSet$={(value) => {
               answerPart(block, "team_ends", { below: value });
             }}

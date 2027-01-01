@@ -5,7 +5,7 @@
 // from the agreement after. Nobody else is in the club, so nothing is
 // sent to anybody.
 import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
-import { blockSays, change, done, look, openBlock, part, reads, settled, sign, startWith, text, there, type, wrong } from "../_team-page";
+import { blockSays, change, done, look, openBlock, part, reads, sign, startWith, text, there, type, wrong } from "../_team-page";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -58,16 +58,8 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
     await change();
     await openBlock("end_team");
     await pick("team-block-ends", "people");
-    // Where a number goes missing, this says after which step.
-    const held = async () => `${await (await byId("team-block-ends-people")).getValue()}/${await (await byId("team-block-ends-days")).getValue()} says "${await text("team-page-says")}" settled ${await (await byId("team-page-edit")).getAttribute("data-settled")}`;
-    const steps = [`picked ${await held()}`];
-    await type("team-block-ends-people", "3");
-    steps.push(`people ${await held()}`);
+    await type("team-block-ends-fewer", "3");
     await type("team-block-ends-days", "10");
-    steps.push(`days ${await held()}`);
-    await settled();
-    steps.push(`read ${await held()}`);
-    console.log(`ENDS: ${steps.join(" | ")}`);
     await look("fewer than 3 people for 10 days");
     await shot("blocks-ends-preview");
     await note("team ends, looked over");
