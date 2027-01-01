@@ -6,6 +6,7 @@ mod backup_sync;
 mod bundles;
 mod agreement_days;
 mod agreements;
+mod at_rest;
 mod promises;
 mod allowance;
 mod words;

@@ -585,15 +585,45 @@ impl AppState {
     pub fn repoint_root(&self, root: &std::path::Path) {
         *self.identity_root.lock().unwrap() = root.to_path_buf();
         *self.vault_path.lock().unwrap() = crate::paths::vault_file(root);
+        self.load_own_lists(root);
+        *self.backup_key.lock().unwrap() = None;
+        *self.backup_key_identity.lock().unwrap() = None;
+        *self.grant_token_cache.lock().unwrap() = None;
+    }
+
+    /// The identity's own lists from the disk; empty ones until it is unlocked.
+    fn load_own_lists(&self, root: &std::path::Path) {
         self.activity.set_root(root);
         *self.linked_third_party_apps.lock().unwrap() = load_linked_apps(root);
         *self.verified_apps.lock().unwrap() = load_verified_apps(root);
         *self.linked_app_scopes.lock().unwrap() = load_linked_app_scopes(root);
         *self.approved_apps.lock().unwrap() = load_approved_sites(root);
         *self.email_grants.lock().unwrap() = load_email_grants(root);
-        *self.backup_key.lock().unwrap() = None;
-        *self.backup_key_identity.lock().unwrap() = None;
-        *self.grant_token_cache.lock().unwrap() = None;
+    }
+
+    /// At an unlock and at a setup, before the identity counts as unlocked:
+    /// read its own files with the key its seed gives, and encrypt the ones
+    /// that are still plain. Whether the vault file has something new to note.
+    pub(crate) fn open_own_files(&self, config: &mut VaultConfig) -> bool {
+        let root = self.identity_root();
+        let first = !crate::at_rest::is_open(&root);
+        if first {
+            crate::at_rest::open(&root, config.device_seed.as_deref(), &config.encrypted_files);
+        }
+        let encrypted = crate::at_rest::encrypt_what_is_plain(&root);
+        if first {
+            self.load_own_lists(&root);
+            crate::at_rest::write_known_links(&root, &self.linked_third_party_apps.lock().unwrap());
+        }
+        let news = encrypted != config.encrypted_files;
+        config.encrypted_files = encrypted;
+        news
+    }
+
+    /// Whether who is connected is known: it is from the first unlock after
+    /// a start, and where there is no identity yet.
+    pub(crate) fn connections_known(&self) -> bool {
+        crate::at_rest::is_open(&self.identity_root()) || !vault_exists(&self.vault_path.lock().unwrap())
     }
 
     pub fn new(data_dir: std::path::PathBuf) -> Self {
@@ -666,31 +696,27 @@ impl AppState {
         }
     }
 
+    fn save_own<T: Serialize>(&self, name: &str, value: &T) {
+        if let Err(e) = crate::at_rest::write(&self.identity_root(), name, value) {
+            log::warn!("{name} was not saved: {e}");
+        }
+    }
+
     /// Persist the verified apps cache to disk.
     pub fn save_verified_apps(&self) {
-        let json = {
-            let apps = self.verified_apps.lock().unwrap();
-            serde_json::to_string_pretty(&*apps)
-        };
-        if let Ok(json) = json {
-            let _ = crate::vault::write_atomic(&crate::paths::store_path(&self.identity_root(), crate::paths::VERIFIED_APPS), json.as_bytes());
-        }
+        let now = self.verified_apps.lock().unwrap().clone();
+        self.save_own(crate::paths::VERIFIED_APPS, &now);
     }
 
     /// Persist the current linked apps list to disk.
     pub fn save_linked_apps(&self) {
-        // Serialize under the lock, then RELEASE it before the blocking
-        // disk write - holding a std Mutex across std::fs::write makes
-        // concurrent readers (e.g. /status polling get_scopes_for_origin)
-        // block worker threads, which under load can starve the IPC
-        // accept loop. Clone-then-write keeps the critical section tiny.
-        let json = {
-            let apps = self.linked_third_party_apps.lock().unwrap();
-            serde_json::to_string_pretty(&*apps)
-        };
-        if let Ok(json) = json {
-            let _ = crate::vault::write_atomic(&crate::paths::store_path(&self.identity_root(), crate::paths::LINKED_APPS), json.as_bytes());
-        }
+        // Copied under the lock, written without it: holding a std Mutex
+        // across a disk write makes concurrent readers (/status polling
+        // get_scopes_for_origin) block worker threads, which under load can
+        // starve the IPC accept loop.
+        let apps = self.linked_third_party_apps.lock().unwrap().clone();
+        self.save_own(crate::paths::LINKED_APPS, &apps);
+        crate::at_rest::write_known_links(&self.identity_root(), &apps);
     }
 
     /// Persist the remembered sites (origins the user chose to auto-approve
@@ -699,56 +725,41 @@ impl AppState {
     /// the unlock password is what authenticated the human; a fresh dialog
     /// on every launch only trains people to click through.
     pub fn save_approved_sites(&self) {
-        let json = {
-            let apps = self.approved_apps.lock().unwrap();
-            serde_json::to_string_pretty(&*apps)
-        };
-        if let Ok(json) = json {
-            let _ = crate::vault::write_atomic(&crate::paths::store_path(&self.identity_root(), crate::paths::APPROVED_SITES), json.as_bytes());
-        }
+        let now = self.approved_apps.lock().unwrap().clone();
+        self.save_own(crate::paths::APPROVED_SITES, &now);
     }
 
     /// Persist the email grants to disk.
     pub fn save_email_grants(&self) {
-        let json = {
-            let grants = self.email_grants.lock().unwrap();
-            serde_json::to_string_pretty(&*grants)
-        };
-        if let Ok(json) = json {
-            let _ = crate::vault::write_atomic(&crate::paths::store_path(&self.identity_root(), crate::paths::EMAIL_GRANTS), json.as_bytes());
-        }
+        let now = self.email_grants.lock().unwrap().clone();
+        self.save_own(crate::paths::EMAIL_GRANTS, &now);
     }
 
     /// Persist the granted scopes store to disk.
     pub fn save_linked_app_scopes(&self) {
-        let json = {
-            let scopes = self.linked_app_scopes.lock().unwrap();
-            serde_json::to_string_pretty(&*scopes)
-        };
-        if let Ok(json) = json {
-            let _ = crate::vault::write_atomic(&crate::paths::store_path(&self.identity_root(), crate::paths::LINKED_APP_SCOPES), json.as_bytes());
-        }
+        let now = self.linked_app_scopes.lock().unwrap().clone();
+        self.save_own(crate::paths::LINKED_APP_SCOPES, &now);
     }
 }
 
 pub(crate) fn load_linked_apps(data_dir: &std::path::Path) -> Vec<LinkedThirdPartyApp> {
-    crate::vault::load_json_or_quarantine(&crate::paths::store_path(data_dir, crate::paths::LINKED_APPS))
+    crate::at_rest::read(data_dir, crate::paths::LINKED_APPS)
 }
 
 pub(crate) fn load_approved_sites(data_dir: &std::path::Path) -> Vec<String> {
-    crate::vault::load_json_or_quarantine(&crate::paths::store_path(data_dir, crate::paths::APPROVED_SITES))
+    crate::at_rest::read(data_dir, crate::paths::APPROVED_SITES)
 }
 
 fn load_linked_app_scopes(data_dir: &std::path::Path) -> HashMap<String, Vec<String>> {
-    crate::vault::load_json_or_quarantine(&crate::paths::store_path(data_dir, crate::paths::LINKED_APP_SCOPES))
+    crate::at_rest::read(data_dir, crate::paths::LINKED_APP_SCOPES)
 }
 
 fn load_email_grants(data_dir: &std::path::Path) -> HashMap<String, EmailGrant> {
-    crate::vault::load_json_or_quarantine(&crate::paths::store_path(data_dir, crate::paths::EMAIL_GRANTS))
+    crate::at_rest::read(data_dir, crate::paths::EMAIL_GRANTS)
 }
 
 fn load_verified_apps(data_dir: &std::path::Path) -> HashMap<String, VerifiedAppInfo> {
-    crate::vault::load_json_or_quarantine(&crate::paths::store_path(data_dir, crate::paths::VERIFIED_APPS))
+    crate::at_rest::read(data_dir, crate::paths::VERIFIED_APPS)
 }
 
 #[derive(Serialize)]
@@ -1151,7 +1162,7 @@ pub(crate) fn setup_vault_from_keys(
     let label_email = web_email.clone();
     let web_agent_pub_key_present = web_agent_pub_key.is_some();
     // Create vault config
-    let config = VaultConfig {
+    let mut config = VaultConfig {
         agent_pub_key: agent_pub_key.clone(),
         did: did.clone(),
         installed_app_ids: vec![],
@@ -1164,6 +1175,7 @@ pub(crate) fn setup_vault_from_keys(
         // an identity created here runs its own seed.
         conductor_seed: own_conductor_seed.map(|seed| seed.to_vec()),
         pending_conductor_seed: None,
+        encrypted_files: Vec::new(),
         joined_existing: joined,
         // Asked of the person (a phrase restore) or set by the pairing (the
         // other device approved it): never guessed from the network.
@@ -1193,6 +1205,8 @@ pub(crate) fn setup_vault_from_keys(
         pending_reconcile,
         pending_registration,
     };
+
+    state.open_own_files(&mut config);
 
     // Encrypt and save (with unencrypted display identifier for unlock screen)
     let mut encrypted =
@@ -1313,7 +1327,7 @@ pub(crate) fn unlock_vault_inner(
     // Load and decrypt
     let encrypted =
         load_vault(&vault_path).map_err(|e| format!("Failed to read vault: {}", e))?;
-    let config = decrypt_vault(&encrypted, &password).map_err(|e| match e {
+    let mut config = decrypt_vault(&encrypted, &password).map_err(|e| match e {
         crate::vault::VaultError::Decryption => "Wrong password".to_string(),
         // The key opened the box but the contents did not match the config
         // shape: the password was right, the file is damaged.
@@ -1337,6 +1351,16 @@ pub(crate) fn unlock_vault_inner(
     let _ = crate::relocate::relocate_if_legacy(state, &config.agent_pub_key);
     // An install given a key of its own that closed mid-way finishes here.
     crate::own_key::before_start(&state.identity_root(), &config);
+    if state.open_own_files(&mut config) {
+        let noted = encrypt_vault(&config, &password).map_err(|e| e.to_string()).and_then(|mut encrypted| {
+            encrypted.display_email = config.web_email.clone().or(config.web_username.clone());
+            let path = state.vault_path.lock().unwrap().clone();
+            save_vault(&path, &encrypted).map_err(|e| e.to_string())
+        });
+        if let Err(e) = noted {
+            log::warn!("which files are encrypted was not noted (tried again at the next unlock): {}", e);
+        }
+    }
 
     // Extract conductor startup params before storing config
     let conductor_seed = conductor_start_params(&config);
@@ -3280,6 +3304,7 @@ fn remove_tree(path: &std::path::Path) -> std::io::Result<()> {
 /// identity-scoped file and leftover when it is the legacy root. Each removal
 /// is attempted; the first failure is reported through `note`.
 fn remove_identity_files(root: &std::path::Path, device_root: &std::path::Path, note: &mut dyn FnMut(&str, std::io::Result<()>)) {
+    crate::at_rest::close(root);
     if root != device_root {
         note("identity partition", remove_tree(root));
         return;
@@ -5522,7 +5547,7 @@ pub(crate) fn revoke_email_grant(state: &Arc<AppState>, client_id: &str) {
 
 /// The apps Flowsta is still to be told no longer get the email address.
 fn email_stops_owed(root: &std::path::Path) -> Vec<String> {
-    crate::vault::load_json_or_quarantine(&crate::paths::email_stops_owed_path(root))
+    crate::at_rest::read(root, crate::paths::EMAIL_STOPS_OWED)
 }
 
 fn owe_email_stop(root: &std::path::Path, client_id: &str, owed: bool) {
@@ -5538,10 +5563,8 @@ fn owe_email_stop(root: &std::path::Path, client_id: &str, owed: bool) {
     if owed {
         list.push(client_id.to_string());
     }
-    if let Ok(json) = serde_json::to_string(&list) {
-        if let Err(e) = crate::vault::write_atomic(&crate::paths::email_stops_owed_path(root), json.as_bytes()) {
-            log::warn!("which apps to stop sharing the email with was not kept: {}", e);
-        }
+    if let Err(e) = crate::at_rest::write(root, crate::paths::EMAIL_STOPS_OWED, &list) {
+        log::warn!("which apps to stop sharing the email with was not kept: {}", e);
     }
 }
 
@@ -10597,6 +10620,7 @@ mod connection_tests {
     #[test]
     fn an_email_stop_is_owed_until_it_is_told_and_each_app_once() {
         let dir = tempfile::tempdir().unwrap();
+        crate::at_rest::open_for_test(dir.path());
         owe_email_stop(dir.path(), "a", true);
         owe_email_stop(dir.path(), "b", true);
         owe_email_stop(dir.path(), "a", true);

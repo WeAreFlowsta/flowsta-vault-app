@@ -386,15 +386,15 @@ pub fn changes_since(before: Option<&[KnownDevice]>, devices: &[DeviceRecord], m
 
 /// This device just added another one: it is not news here.
 pub fn remember_added(state: &AppState, install_id: &str, device_public: &[u8; 32]) {
-    let path = crate::paths::known_devices_path(&state.identity_root());
-    let mut list: Vec<KnownDevice> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let root = state.identity_root();
+    let mut list: Vec<KnownDevice> = crate::at_rest::read(&root, crate::paths::KNOWN_DEVICES);
     list.push(KnownDevice {
         install_id: install_id.to_string(),
         conductor_key: crate::key_derivation::base64_standard_encode(&crate::key_derivation::holo_agent_pub_key_bytes(device_public)),
         removed: false,
     });
-    if let Ok(bytes) = serde_json::to_vec(&list) {
-        let _ = std::fs::write(&path, bytes);
+    if let Err(e) = crate::at_rest::write(&root, crate::paths::KNOWN_DEVICES, &list) {
+        log::warn!("the added device was not noted: {}", e);
     }
 }
 
@@ -402,8 +402,7 @@ pub fn remember_added(state: &AppState, install_id: &str, device_public: &[u8; 3
 /// (removed ones and earlier keys included), from the file it keeps. No
 /// network and no cell is needed to answer.
 pub fn known_device_keys(state: &AppState) -> Vec<[u8; 32]> {
-    let path = crate::paths::known_devices_path(&state.identity_root());
-    let list: Vec<KnownDevice> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let list: Vec<KnownDevice> = crate::at_rest::read(&state.identity_root(), crate::paths::KNOWN_DEVICES);
     list.iter()
         .filter_map(|k| crate::commands::base64_standard_decode(&k.conductor_key).ok())
         .filter(|raw| raw.len() == 39)
@@ -422,8 +421,7 @@ pub fn devices_known_count(state: tauri::State<'_, Arc<AppState>>) -> usize {
 /// How many devices (this one included) this Vault knew of the last time
 /// it read the identity's list - known before the network is up.
 pub fn known_device_count(identity_root: &std::path::Path) -> usize {
-    let path = crate::paths::known_devices_path(identity_root);
-    let list: Vec<KnownDevice> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let list: Vec<KnownDevice> = crate::at_rest::read(identity_root, crate::paths::KNOWN_DEVICES);
     let mut installs: Vec<&str> = list.iter().filter(|k| !k.removed).map(|k| k.install_id.as_str()).collect();
     installs.sort();
     installs.dedup();
@@ -431,12 +429,12 @@ pub fn known_device_count(identity_root: &std::path::Path) -> usize {
 }
 
 /// Whether the agent key is a device of this identity that has not been
-/// removed, by the list this device keeps of the devices it has seen (a
-/// plain file, written each round while unlocked, so it answers on a locked
-/// Vault too). No list yet: nobody is known.
+/// removed, by the list this device keeps of the devices it has seen
+/// (written each round while unlocked, and readable through a lock). No
+/// list yet: nobody is known.
 pub fn is_current_device(identity_root: &std::path::Path, agent_39: &[u8]) -> bool {
     let wanted = crate::key_derivation::base64_standard_encode(agent_39);
-    let known: Vec<KnownDevice> = std::fs::read(crate::paths::known_devices_path(identity_root)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let known: Vec<KnownDevice> = crate::at_rest::read(identity_root, crate::paths::KNOWN_DEVICES);
     current_among(&known, &wanted)
 }
 
@@ -491,15 +489,14 @@ pub(crate) fn removal_owed(root: &std::path::Path) -> bool {
 }
 
 fn owed_removals(root: &std::path::Path) -> Vec<OwedRemoval> {
-    std::fs::read(crate::paths::removals_owed_path(root)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::at_rest::read(root, crate::paths::REMOVALS_OWED)
 }
 
 fn write_owed_removals(root: &std::path::Path, owed: &[OwedRemoval]) {
-    let path = crate::paths::removals_owed_path(root);
     if owed.is_empty() {
-        let _ = std::fs::remove_file(path);
-    } else if let Ok(bytes) = serde_json::to_vec(owed) {
-        let _ = crate::vault::write_atomic(&path, &bytes);
+        crate::at_rest::remove(root, crate::paths::REMOVALS_OWED);
+    } else if let Err(e) = crate::at_rest::write(root, crate::paths::REMOVALS_OWED, owed) {
+        log::warn!("a removal still to be published was not noted: {}", e);
     }
 }
 
@@ -569,8 +566,8 @@ pub async fn notice_changes(state: &Arc<AppState>) -> Result<Vec<DeviceChange>, 
     let devices = list(state).await?;
     keep_list(&state.identity_root(), &devices);
     let me = crate::paths::install_id(&state.data_dir).ok_or("no install id")?;
-    let path = crate::paths::known_devices_path(&state.identity_root());
-    let before: Option<Vec<KnownDevice>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let root = state.identity_root();
+    let before: Option<Vec<KnownDevice>> = crate::at_rest::read_if_there(&root, crate::paths::KNOWN_DEVICES);
     let changes = changes_since(before.as_deref(), &devices, &me);
     for change in &changes {
         match change {
@@ -594,8 +591,8 @@ pub async fn notice_changes(state: &Arc<AppState>) -> Result<Vec<DeviceChange>, 
         }
     }
     if before.as_deref() != Some(now.as_slice()) {
-        if let Ok(bytes) = serde_json::to_vec(&now) {
-            let _ = std::fs::write(&path, bytes);
+        if let Err(e) = crate::at_rest::write(&root, crate::paths::KNOWN_DEVICES, &now) {
+            log::warn!("the identity's devices were not noted: {}", e);
         }
     }
     Ok(changes)
@@ -691,7 +688,7 @@ static HEARD_LOCKED: std::sync::Mutex<Option<std::collections::HashSet<String>>>
 /// current device of the identity, by the file this device keeps.
 pub fn note_heard_here(identity_root: &std::path::Path, agent_39: &[u8]) -> bool {
     let wanted = crate::key_derivation::base64_standard_encode(agent_39);
-    let known: Vec<KnownDevice> = std::fs::read(crate::paths::known_devices_path(identity_root)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let known: Vec<KnownDevice> = crate::at_rest::read(identity_root, crate::paths::KNOWN_DEVICES);
     let Some(install_id) = install_id_among(&known, &wanted) else { return false };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     HEARD_AT.lock().unwrap().get_or_insert_with(Default::default).insert(install_id.clone(), now);
@@ -990,8 +987,7 @@ pub(crate) fn not_listed(met: Vec<String>, me: &str, listed: &[String], known: &
 async fn peers_not_listed(state: &Arc<AppState>, me: &str, siblings: &[(String, String)]) -> Vec<(String, String)> {
     use flowsta_hc_lines::Line;
     let listed: Vec<String> = siblings.iter().map(|(k, _)| k.clone()).collect();
-    let known: Vec<KnownDevice> =
-        std::fs::read(crate::paths::known_devices_path(&state.identity_root())).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let known: Vec<KnownDevice> = crate::at_rest::read(&state.identity_root(), crate::paths::KNOWN_DEVICES);
     let mut out: Vec<(String, String)> = Vec::new();
     for line in [Line::V07, Line::V06] {
         let Ok((admin_port, _)) = crate::hc::line_ports(state, line) else { continue };
@@ -1455,6 +1451,7 @@ mod tests {
         raw.extend_from_slice(&[5u8; 32]);
         raw.extend_from_slice(&[0u8; 4]);
         let conductor_key = crate::key_derivation::base64_standard_encode(&raw);
+        crate::at_rest::open_for_test(dir.path());
         assert!(!still_removing(&owed_removals(dir.path()), true, &conductor_key), "nothing owed: removed");
         owe_removal(dir.path(), &[5u8; 32], 100);
         let owed = owed_removals(dir.path());
@@ -1466,6 +1463,7 @@ mod tests {
     #[test]
     fn a_removal_is_owed_once_and_the_file_goes_when_nothing_is_owed() {
         let dir = tempfile::tempdir().unwrap();
+        crate::at_rest::open_for_test(dir.path());
         owe_removal(dir.path(), &[5u8; 32], 100);
         owe_removal(dir.path(), &[5u8; 32], 200);
         owe_removal(dir.path(), &[6u8; 32], 300);
@@ -1473,7 +1471,7 @@ mod tests {
         assert_eq!(owed.len(), 2, "one entry per device: {owed:?}");
         assert_eq!(owed[0].at_ms, 100, "the time of the removal itself is kept");
         write_owed_removals(dir.path(), &[]);
-        assert!(!crate::paths::removals_owed_path(dir.path()).exists());
+        assert!(!dir.path().join(crate::paths::REMOVALS_OWED).exists());
         assert!(owed_removals(dir.path()).is_empty());
     }
 

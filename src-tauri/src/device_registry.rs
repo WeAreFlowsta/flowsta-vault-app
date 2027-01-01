@@ -457,8 +457,7 @@ pub(crate) fn device_named_by_identity(identity_public: &[u8; 32], statement: &s
 /// are kept. An answer without the list (an older server) changes nothing.
 pub(crate) fn keep_account_devices(identity_root: &std::path::Path, identity_public: &[u8; 32], answer: &serde_json::Value) {
     let Some(listed) = answer.get("account_devices").and_then(|l| l.as_array()) else { return };
-    let path = crate::paths::account_devices_path(identity_root);
-    let mut kept: Vec<serde_json::Value> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut kept: Vec<serde_json::Value> = crate::at_rest::read(identity_root, crate::paths::ACCOUNT_DEVICES);
     kept.retain(|s| device_named_by_identity(identity_public, s).is_some());
     let before = kept.len();
     for statement in listed.iter().take(ACCOUNT_DEVICES_MAX) {
@@ -468,17 +467,8 @@ pub(crate) fn keep_account_devices(identity_root: &std::path::Path, identity_pub
         }
     }
     if kept.len() != before {
-        if let Ok(bytes) = serde_json::to_vec(&kept) {
-            // Whole or not at all, and for this person's account only.
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, bytes).is_ok() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-                }
-                let _ = std::fs::rename(&tmp, &path);
-            }
+        if let Err(e) = crate::at_rest::write(identity_root, crate::paths::ACCOUNT_DEVICES, &kept) {
+            log::warn!("the account's devices were not kept: {}", e);
         }
     }
 }
@@ -486,7 +476,7 @@ pub(crate) fn keep_account_devices(identity_root: &std::path::Path, identity_pub
 /// The keys of the identity's other devices as its account named them:
 /// each one checked against the identity's signature as it is read.
 pub(crate) fn account_device_keys(identity_root: &std::path::Path, identity_public: &[u8; 32]) -> Vec<[u8; 32]> {
-    let kept: Vec<serde_json::Value> = std::fs::read(crate::paths::account_devices_path(identity_root)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let kept: Vec<serde_json::Value> = crate::at_rest::read(identity_root, crate::paths::ACCOUNT_DEVICES);
     kept.iter().take(ACCOUNT_DEVICES_MAX).filter_map(|s| device_named_by_identity(identity_public, s)).collect()
 }
 
@@ -836,6 +826,7 @@ mod tests {
     #[test]
     fn only_proved_devices_are_kept_and_they_stay_kept() {
         let root = tempfile::tempdir().unwrap();
+        crate::at_rest::open_for_test(root.path());
         let identity = public_key_of_seed(&IDENTITY);
         let statement_for = |seed: &[u8; 32]| {
             let body = registration_body("agent", &IDENTITY, seed, INSTALL, 1_700_000_000_000, None);
@@ -855,7 +846,7 @@ mod tests {
         }
         assert_eq!(account_device_keys(root.path(), &identity).len(), 2);
         // A file someone else wrote into proves nothing.
-        std::fs::write(crate::paths::account_devices_path(root.path()), serde_json::to_vec(&serde_json::json!([{ "device_key": key32(&[9u8; 32]) }])).unwrap()).unwrap();
+        std::fs::write(root.path().join(crate::paths::ACCOUNT_DEVICES), serde_json::to_vec(&serde_json::json!([{ "device_key": key32(&[9u8; 32]) }])).unwrap()).unwrap();
         assert!(account_device_keys(root.path(), &identity).is_empty());
         // Read as another identity, the kept statements name nobody.
         keep_account_devices(root.path(), &identity, &serde_json::json!({ "account_devices": [statement_for(&DEVICE)] }));

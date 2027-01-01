@@ -454,6 +454,19 @@ fn asker_of(origin: Option<&str>, app: bool, browser: Option<bool>) -> Asker {
     }
 }
 
+/// Who the request being answered is from. For one that waited through the
+/// first unlock this is told now, when the connections are known.
+fn asker_now(state: &AppState, origin: Option<&str>) -> Asker {
+    let facts = captured_expectation();
+    let Some(seen) = &facts.before_unlock else { return facts.asker };
+    let app = facts.link_token.is_some()
+        && matches!(
+            resolve_app(&state.linked_third_party_apps.lock().unwrap(), origin, facts.client_id.as_deref(), facts.link_token.as_deref()),
+            AppResolution::App { .. }
+        );
+    asker_of(origin, app, seen.browser)
+}
+
 /// Whether a yes needs the Vault's password as well: for everything that
 /// acts as the person, when a program asked. An AI can start a program
 /// under any name, and one that controls the screen could press the button
@@ -511,7 +524,7 @@ fn ask_person_for(
     });
     // A program that asks to connect has no token yet: its key says which it is.
     let asker = asker.or_else(|| payload.get("program")?.get("key")?.as_str().map(String::from));
-    let prove = needs_the_person(kind, captured_expectation().asker, &payload);
+    let prove = needs_the_person(kind, asker_now(&state.app_state, origin.as_deref()), &payload);
     let pushed = state.app_state.requests.push(
         crate::requests::NewRequest {
             kind,
@@ -1487,6 +1500,7 @@ async fn authenticate_inner(
     // The unlock may have brought a different identity than the request
     // named - check again before the dialog.
     recheck_expected_identity(&state)?;
+    check_connection_after_unlock(&state.app_state, origin.as_deref())?;
 
     // What the app is asking for beyond the identity proof. `email` is the
     // one scope that changes the dialog and the response.
@@ -1542,7 +1556,7 @@ async fn authenticate_inner(
     // Check if this origin is already auto-approved. A remembered site does
     // NOT cover a first request for the email: that is a new thing being
     // shared, so the dialog shows once more.
-    let asker = captured_expectation().asker;
+    let asker = asker_now(&state.app_state, origin.as_deref());
     let mut can_remember = false;
     let auto_approved = if let Some(ref orig) = origin {
         let remembered = state.app_state.approved_apps.lock().unwrap().contains(orig);
@@ -2542,7 +2556,7 @@ async fn link_status_handler(
     State(state): State<Arc<IpcState>>,
     headers: HeaderMap,
     query: axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> Json<LinkStatusResponse> {
+) -> Result<Json<LinkStatusResponse>, (StatusCode, Json<IpcError>)> {
     let origin = extract_origin(&headers);
     track_request(&state.app_state, origin.as_deref(), "link-status");
     if let Some(client_id) = query.get("client_id") {
@@ -2550,6 +2564,16 @@ async fn link_status_handler(
     }
 
     let app_agent_pub_key = query.get("app_agent_pub_key").cloned().unwrap_or_default();
+
+    if !state.app_state.connections_known() {
+        // An app that hears "not linked" throws its connection away.
+        let known = crate::at_rest::known_links(&state.app_state.identity_root()).ok_or_else(not_unlocked_yet)?;
+        let linked = match origin.as_deref() {
+            Some(o) if !is_flowsta_origin(Some(o)) => known.has_link(&app_agent_pub_key, o),
+            _ => known.has_key(&app_agent_pub_key),
+        };
+        return Ok(Json(LinkStatusResponse { linked, app_name: None, paused: false }));
+    }
 
     let apps = state.app_state.linked_third_party_apps.lock().unwrap();
     // "Am I linked?" is answered for the caller's own link: the origin it
@@ -2561,7 +2585,7 @@ async fn link_status_handler(
         .iter()
         .find(|a| a.app_agent_pub_key == app_agent_pub_key && (any || (a.origin.is_some() && a.origin == origin)));
 
-    match found {
+    Ok(match found {
         Some(app) => Json(LinkStatusResponse {
             linked: true,
             app_name: Some(app.app_name.clone()),
@@ -2572,7 +2596,7 @@ async fn link_status_handler(
             app_name: None,
             paused: false,
         }),
-    }
+    })
 }
 
 // ── Utility functions ───────────────────────────────────────────────
@@ -4458,6 +4482,10 @@ fn origin_may_see_identity(state: &AppState, origin: Option<&str>) -> bool {
     if origin_is_linked(state, Some(o)) {
         return true;
     }
+    if !state.connections_known() {
+        // Until the first unlock, an app that shows the token of its link.
+        return captured_expectation().link_token.is_some_and(|token| token_in_root(&state.identity_root(), o, &link_token_hash(&token)));
+    }
     state.approved_apps.lock().unwrap().iter().any(|a| a == o)
 }
 
@@ -4623,6 +4651,7 @@ async fn sign_document_core(
     }
 
     recheck_expected_identity(&state)?;
+    check_connection_after_unlock(&state.app_state, origin.as_deref())?;
 
     // 2. Validate file_hash is valid hex and 32 bytes
     let hash_bytes = hex::decode(&req.file_hash).map_err(|_| {
@@ -7583,6 +7612,19 @@ struct ExpectedIdentity {
     link_token: Option<String>,
     /// What kind of asker it is from.
     asker: Asker,
+    /// Set for a request that came before the first unlock since the Vault
+    /// started, when nobody could say who is connected: what the gate saw,
+    /// for the same questions once that is known.
+    before_unlock: Option<SeenAtTheGate>,
+}
+
+/// What can be told of whoever is asking only while the request arrives.
+#[derive(Clone, Default, Debug)]
+struct SeenAtTheGate {
+    path: String,
+    /// The program at the other end, and whether it is a browser.
+    runs_from: Option<String>,
+    browser: Option<bool>,
 }
 
 /// The request's expected identity, if it carried one (None outside a
@@ -7603,13 +7645,15 @@ fn captured_expectation() -> ExpectedIdentity {
 /// that is an app bound to an identity the Vault has since switched away
 /// from, the case the check exists for. Any other origin could use the
 /// answer to test a guessed key, and is not told.
-fn entitled_to_identity_answer(app: &AppState, origin: Option<&str>, expected: &str) -> bool {
+fn entitled_to_identity_answer(app: &AppState, origin: Option<&str>, token: Option<&str>, expected: &str) -> bool {
     if origin_may_see_identity(app, origin) {
         return true;
     }
     let Some(o) = origin.filter(|o| !o.is_empty()) else { return true };
     let Some(partition) = crate::paths::partition_key(expected) else { return false };
-    origin_known_in_root(&crate::paths::identity_root_for(&app.data_dir, &partition), o)
+    let root = crate::paths::identity_root_for(&app.data_dir, &partition);
+    // The token says so by itself, whoever can or cannot read the lists.
+    token.is_some_and(|token| token_in_root(&root, o, &link_token_hash(token))) || origin_known_in_root(&root, o)
 }
 
 /// Whether a link token belongs to a link made from this origin under an
@@ -7623,20 +7667,39 @@ fn token_known_under_another_identity(app: &AppState, origin: &str, token: &str)
         .any(|e| token_in_root(std::path::Path::new(&e.root), origin, &hash))
 }
 
+/// Read from what an identity's folder says while it is locked.
 fn token_in_root(root: &std::path::Path, origin: &str, hash: &str) -> bool {
-    crate::commands::load_linked_apps(root)
-        .iter()
-        .any(|a| a.origin.as_deref() == Some(origin) && a.link_token_hash.as_deref() == Some(hash))
+    if let Some(known) = crate::at_rest::known_links(root) {
+        return known.has_token(origin, hash);
+    }
+    links_of_another(root).iter().any(|a| a.origin.as_deref() == Some(origin) && a.link_token_hash.as_deref() == Some(hash))
 }
 
-/// Whether an identity's own files (readable locked or unlocked) hold
-/// this origin as a linked app's or a remembered site's.
+/// The connections of an identity that is not the open one: known where it
+/// was unlocked since the Vault started, and where no Vault that encrypts
+/// has opened it yet.
+fn links_of_another(root: &std::path::Path) -> Vec<crate::commands::LinkedThirdPartyApp> {
+    if crate::at_rest::is_open(root) {
+        crate::commands::load_linked_apps(root)
+    } else {
+        crate::at_rest::still_plain(root, crate::paths::LINKED_APPS).unwrap_or_default()
+    }
+}
+
+/// Whether an identity's own files hold this origin as a linked app's or a
+/// remembered site's. Only where they can be read (see `links_of_another`):
+/// origins are never noted readably, and a page that is not told here is
+/// told once the person has answered.
 fn origin_known_in_root(root: &std::path::Path, origin: &str) -> bool {
     if !root.is_dir() {
         return false;
     }
-    crate::commands::load_linked_apps(root).iter().any(|a| a.origin.as_deref() == Some(origin))
-        || crate::commands::load_approved_sites(root).iter().any(|s| s == origin)
+    let sites = if crate::at_rest::is_open(root) {
+        crate::commands::load_approved_sites(root)
+    } else {
+        crate::at_rest::still_plain(root, crate::paths::APPROVED_SITES).unwrap_or_default()
+    };
+    links_of_another(root).iter().any(|a| a.origin.as_deref() == Some(origin)) || sites.iter().any(|s| s == origin)
 }
 
 /// Re-run the entry gate after a wait. No expected identity = nothing to
@@ -8252,6 +8315,73 @@ fn check_expected_identity(
     Ok(())
 }
 
+fn not_for_programs() -> (StatusCode, Json<IpcError>) {
+    (StatusCode::FORBIDDEN, Json(IpcError { error: "not_for_programs".into(), description: Some("A program cannot use this. It is for apps that connect as themselves.".into()) }))
+}
+
+fn invalid_link_token() -> (StatusCode, Json<IpcError>) {
+    (StatusCode::FORBIDDEN, Json(IpcError { error: "invalid_link_token".into(), description: Some("This link token is not one this Vault issued for this origin. Connect again.".into()) }))
+}
+
+fn program_moved() -> (StatusCode, Json<IpcError>) {
+    (StatusCode::FORBIDDEN, Json(IpcError { error: "program_moved".into(), description: Some("This program runs from another place than when it was connected. It has to connect again.".into()) }))
+}
+
+fn connected_under_another_identity() -> (StatusCode, Json<IpcError>) {
+    (StatusCode::CONFLICT, Json(IpcError { error: "identity_mismatch".into(), description: Some("This Vault holds a different identity than the one this app is connected under.".into()) }))
+}
+
+fn not_unlocked_yet() -> (StatusCode, Json<IpcError>) {
+    (StatusCode::FORBIDDEN, Json(IpcError { error: "vault_locked".into(), description: Some("Vault is locked. Unlock it first.".into()) }))
+}
+
+/// What a request is told before the first unlock since the Vault started,
+/// when who is connected is not known yet. None: it may go on to its route,
+/// which answers without that, or waits for the unlock and then asks
+/// [`check_connection_after_unlock`].
+fn before_the_first_unlock(app: &AppState, origin: Option<&str>, token: Option<&str>, path: &str) -> Option<(StatusCode, Json<IpcError>)> {
+    if let (Some(o), Some(t)) = (origin, token) {
+        // No note yet: the first start of a Vault that keeps one.
+        let known = crate::at_rest::known_links(&app.identity_root()).map(|known| known.has_token(o, &link_token_hash(t)));
+        if known == Some(false) {
+            return Some(if token_known_under_another_identity(app, o, t) { connected_under_another_identity() } else { invalid_link_token() });
+        }
+    }
+    if path.starts_with("/backup") {
+        return Some((StatusCode::FORBIDDEN, Json(IpcError { error: "vault_never_unlocked".into(), description: Some("Vault has never been unlocked in this session. Unlock it first.".into()) })));
+    }
+    (LINKED_APP_ROUTES.contains(&path) || path.starts_with("/agreements/") || path == "/revoke-identity").then(not_unlocked_yet)
+}
+
+/// What the gate asks of a connection, for a request that came before the
+/// first unlock and waited through it.
+fn check_connection_after_unlock(app: &AppState, origin: Option<&str>) -> Result<(), (StatusCode, Json<IpcError>)> {
+    let facts = captured_expectation();
+    let Some(seen) = &facts.before_unlock else { return Ok(()) };
+    let Some(token) = facts.link_token.as_deref() else { return Ok(()) };
+    if origin.is_none() && token_is_a_programs(app, token) {
+        return Err(invalid_link_token());
+    }
+    crate::programs::end_unused(app, unix_now());
+    let linked = app.linked_third_party_apps.lock().unwrap();
+    if let Some((_, program)) = program_of_token(&linked, origin, Some(token)) {
+        if !crate::programs::may_use(&seen.path) {
+            return Err(not_for_programs());
+        }
+        if program.paused {
+            return Err(program_paused());
+        }
+        if crate::programs::moved(program.runs_from.as_deref(), seen.runs_from.as_deref()) {
+            return Err(program_moved());
+        }
+    }
+    if origin.is_some() && resolve_app(&linked, origin, facts.client_id.as_deref(), Some(token)) == AppResolution::InvalidToken {
+        drop(linked);
+        return Err(if origin.is_some_and(|o| token_known_under_another_identity(app, o, token)) { connected_under_another_identity() } else { invalid_link_token() });
+    }
+    Ok(())
+}
+
 /// What a paused program is told. The person is asked nothing.
 fn program_paused() -> (StatusCode, Json<IpcError>) {
     (StatusCode::FORBIDDEN, Json(IpcError { error: "program_paused".into(), description: Some("This program is paused in Flowsta Vault. Its person can let it ask again, in Connections.".into()) }))
@@ -8265,8 +8395,8 @@ async fn identity_gate(
     let origin = extract_origin(req.headers());
     let mut expected = ExpectedIdentity::default();
     // An entitled caller is answered at entry; anyone else after consent.
-    let at_entry = |e: &str| -> Result<bool, (StatusCode, Json<IpcError>)> {
-        let entitled = entitled_to_identity_answer(&app, origin.as_deref(), e);
+    let at_entry = |e: &str, token: Option<&str>| -> Result<bool, (StatusCode, Json<IpcError>)> {
+        let entitled = entitled_to_identity_answer(&app, origin.as_deref(), token, e);
         if entitled {
             check_expected_identity(&app, e)?;
         }
@@ -8286,31 +8416,50 @@ async fn identity_gate(
                 )
             })?;
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-            if let Some(e) = v.get("expected_identity").and_then(|x| x.as_str()) {
-                expected.after_consent_only = at_entry(e)?;
-                expected.key = Some(e.to_string());
-            }
             expected.client_id = text(v.get("client_id"));
             expected.link_token = text(v.get("link_token"));
+            if let Some(e) = v.get("expected_identity").and_then(|x| x.as_str()) {
+                expected.after_consent_only = at_entry(e, expected.link_token.as_deref())?;
+                expected.key = Some(e.to_string());
+            }
         }
         axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))
     } else {
         // GETs (/link-status, /backup/list, /signatures, /connections, ...)
         // carry it in the query string.
-        if let Some(e) = req.uri().query().and_then(expected_identity_from_query) {
-            expected.after_consent_only = at_entry(&e)?;
-            expected.key = Some(e);
-        }
         expected.client_id = req.uri().query().and_then(|q| query_value(q, "client_id"));
         expected.link_token = req.uri().query().and_then(|q| query_value(q, "link_token"));
+        if let Some(e) = req.uri().query().and_then(expected_identity_from_query) {
+            expected.after_consent_only = at_entry(&e, expected.link_token.as_deref())?;
+            expected.key = Some(e);
+        }
         req
     };
 
     // The tool, by a name or without one, reaches what it offers and
     // nothing of an app's.
-    let not_for_programs = || (StatusCode::FORBIDDEN, Json(IpcError { error: "not_for_programs".into(), description: Some("A program cannot use this. It is for apps that connect as themselves.".into()) }));
     if origin.as_deref() == Some(crate::programs::TOOL_ORIGIN) && !crate::programs::may_use(req.uri().path()) {
         return Err(not_for_programs());
+    }
+    // Before the first unlock nobody can say who is connected: an app's
+    // routes wait for it, and what goes on is looked at again after it.
+    if !app.connections_known() {
+        if let Some(refusal) = before_the_first_unlock(&app, origin.as_deref(), expected.link_token.as_deref(), req.uri().path()) {
+            return Err(refusal);
+        }
+        let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::peer_owner::Peer>>().map(|c| c.0.clone());
+        let mut seen = SeenAtTheGate { path: req.uri().path().to_string(), ..Default::default() };
+        if let Some(peer) = peer.filter(|_| req.method() == Method::POST) {
+            if expected.link_token.is_some() {
+                seen.runs_from = peer.program().await;
+            }
+            if origin.as_deref().is_some_and(|o| is_browser_origin(o) || hides_its_address(o)) && !stands_in_for_a_page(req.headers()) {
+                seen.browser = peer.is_a_browsers().await;
+            }
+        }
+        expected.asker = asker_of(origin.as_deref(), false, seen.browser);
+        expected.before_unlock = Some(seen);
+        return Ok(answer_with_identity(&app, origin.as_deref(), expected, req, next).await);
     }
     // A link token says which connection a request is from only together
     // with the origin it was made from: without one it is not looked up
@@ -8341,7 +8490,7 @@ async fn identity_gate(
                     None => None,
                 };
                 if crate::programs::moved(program.runs_from.as_deref(), now_at.as_deref()) {
-                    return Err((StatusCode::FORBIDDEN, Json(IpcError { error: "program_moved".into(), description: Some("This program runs from another place than when it was connected. It has to connect again.".into()) })));
+                    return Err(program_moved());
                 }
             }
             if asks {
@@ -8369,18 +8518,12 @@ async fn identity_gate(
         if resolution == AppResolution::InvalidToken {
             if let (Some(o), Some(t)) = (origin.as_deref(), expected.link_token.as_deref()) {
                 if token_known_under_another_identity(&app, o, t) {
-                    return Err((
-                        StatusCode::CONFLICT,
-                        Json(IpcError {
-                            error: "identity_mismatch".into(),
-                            description: Some("This Vault holds a different identity than the one this app is connected under.".into()),
-                        }),
-                    ));
+                    return Err(connected_under_another_identity());
                 }
             }
+            return Err(invalid_link_token());
         }
         let refusal = match resolution {
-            AppResolution::InvalidToken => Some(("invalid_link_token", "This link token is not one this Vault issued for this origin. Connect again.")),
             AppResolution::TokenRequired if for_linked_app => Some(("link_token_required", "This app's connection needs its link token.")),
             AppResolution::Ambiguous if for_linked_app => Some(("app_ambiguous", "Several apps on this computer share this origin. Send client_id.")),
             _ => None,
@@ -8406,6 +8549,12 @@ async fn identity_gate(
     };
     expected.asker = asker_of(origin.as_deref(), by_its_token, browser);
 
+    Ok(answer_with_identity(&app, origin.as_deref(), expected, req, next).await)
+}
+
+/// The route's own answer, with the open identity in a header where the
+/// caller may see it.
+async fn answer_with_identity(app: &AppState, origin: Option<&str>, expected: ExpectedIdentity, req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     let mut resp = REQUEST_EXPECTED_IDENTITY.scope(expected, next.run(req)).await;
 
     // Read AFTER the handler so lock/unlock calls report their new state.
@@ -8417,12 +8566,12 @@ async fn identity_gate(
         .map(|c| c.agent_pub_key.clone());
     // Only for a caller that may see the identity on /status: the header
     // says the same thing.
-    if let Some(key) = identity.filter(|_| origin_may_see_identity(&app, origin.as_deref())) {
+    if let Some(key) = identity.filter(|_| origin_may_see_identity(app, origin)) {
         if let Ok(val) = axum::http::HeaderValue::from_str(&key) {
             resp.headers_mut().insert("x-flowsta-vault-identity", val);
         }
     }
-    Ok(resp)
+    resp
 }
 
 /// Whether a `Host` header (with or without a port) names this computer:
@@ -8608,6 +8757,69 @@ mod identity_gate_tests {
         assert_eq!((status, v["error"].as_str()), (403, Some("program_paused")));
         let (status, _, _) = ask(&app, "GET", "/status?link_token=its-token", tool, "").await;
         assert_eq!(status, 200);
+    }
+
+    /// A Vault that was not unlocked since it started: its vault file and
+    /// its note are there, its lists are not known.
+    fn not_unlocked_yet_vault(paused: bool) -> (tempfile::TempDir, Arc<AppState>) {
+        let (dir, app) = vault(Some(HELD));
+        std::fs::write(crate::paths::vault_file(dir.path()), "{}").unwrap();
+        crate::at_rest::open_for_test(dir.path());
+        with_program(&app, paused);
+        let program = app.linked_third_party_apps.lock().unwrap()[0].clone();
+        app.linked_third_party_apps.lock().unwrap().push(crate::commands::LinkedThirdPartyApp {
+            app_name: "Notes".into(),
+            app_agent_pub_key: "uhCAk-an-app".into(),
+            client_id: Some("notes".into()),
+            origin: Some("yoai://notes".into()),
+            link_token_hash: Some(link_token_hash("app-token")),
+            program: None,
+            ..program
+        });
+        app.save_linked_apps();
+        crate::at_rest::close(dir.path());
+        (dir, Arc::new(AppState::new(app.data_dir.clone())))
+    }
+
+    #[tokio::test]
+    async fn before_the_first_unlock_an_app_hears_locked_and_never_that_it_is_not_connected() {
+        let (_dir, app) = not_unlocked_yet_vault(false);
+        assert!(!app.connections_known() && app.linked_third_party_apps.lock().unwrap().is_empty());
+        let notes = Some("yoai://notes");
+        for body in ["{}", r#"{"link_token":"app-token"}"#] {
+            let (status, v, _) = ask(&app, "POST", "/sign", notes, body).await;
+            assert_eq!((status, v["error"].as_str()), (403, Some("vault_locked")), "{body}");
+        }
+        let (status, v, _) = ask(&app, "POST", "/sign-document", notes, r#"{"link_token":"not-one-of-ours"}"#).await;
+        assert_eq!((status, v["error"].as_str()), (403, Some("invalid_link_token")));
+        // What can wait for the unlock goes on.
+        let (status, v, _) = ask(&app, "POST", "/sign-document", notes, r#"{"link_token":"app-token"}"#).await;
+        assert_eq!((status, v["ran"].as_bool()), (200, Some(true)));
+        // Who holds its token may ask which identity is here; its origin alone is not enough.
+        assert!(!origin_may_see_identity(&app, notes));
+        let facts = ExpectedIdentity { link_token: Some("app-token".into()), ..Default::default() };
+        assert!(REQUEST_EXPECTED_IDENTITY.scope(facts, async { origin_may_see_identity(&app, notes) }).await);
+    }
+
+    #[tokio::test]
+    async fn what_waited_through_the_first_unlock_is_asked_about_then() {
+        for (paused, token, origin, want) in [
+            (false, "its-token", crate::programs::TOOL_ORIGIN, None),
+            (true, "its-token", crate::programs::TOOL_ORIGIN, Some("program_paused")),
+            (false, "gone", "yoai://notes", Some("invalid_link_token")),
+            (false, "app-token", "yoai://notes", None),
+        ] {
+            let (dir, app) = not_unlocked_yet_vault(paused);
+            let seen = SeenAtTheGate { path: "/sign-document".into(), ..Default::default() };
+            let facts = ExpectedIdentity { link_token: Some(token.into()), before_unlock: Some(seen), ..Default::default() };
+            crate::at_rest::open_for_test(dir.path());
+            app.repoint_root(dir.path());
+            let (answer, asker) = REQUEST_EXPECTED_IDENTITY
+                .scope(facts, async { (check_connection_after_unlock(&app, Some(origin)).err().map(|(_, Json(e))| e.error), asker_now(&app, Some(origin))) })
+                .await;
+            assert_eq!(answer.as_deref(), want, "{token}, paused: {paused}");
+            assert_eq!(asker, if token == "app-token" { Asker::App } else { Asker::Program }, "{token}");
+        }
     }
 
     /// Ninety days without use and the token opens nothing.

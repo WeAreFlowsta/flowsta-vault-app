@@ -111,7 +111,6 @@ pub struct LinkedElsewhere {
     /// How that identity is shown (display name, else @username, else
     /// "another identity").
     pub identity_name: String,
-    pub app_name: String,
 }
 
 /// One app agent attests to ONE Flowsta identity. A second `/link-identity`
@@ -127,21 +126,16 @@ pub(crate) fn app_agent_linked_elsewhere(
     current_root: &Path,
     app_agent_pub_key: &str,
 ) -> Option<LinkedElsewhere> {
-    let want = crate::key_derivation::decode_agent_pub_key_string(app_agent_pub_key);
-    let same = |stored: &str| -> bool {
-        match (want, crate::key_derivation::decode_agent_pub_key_string(stored)) {
-            (Some(a), Some(b)) => a == b,
-            _ => stored == app_agent_pub_key,
-        }
-    };
     for entry in list_on_disk(device_root, current_root) {
         if entry.active {
             continue;
         }
-        let hit = crate::commands::load_linked_apps(Path::new(&entry.root))
-            .into_iter()
-            .find(|a| same(&a.app_agent_pub_key));
-        if let Some(app) = hit {
+        // What is noted readably; without a note, the list itself, which no
+        // Vault that encrypts has opened yet.
+        let root = Path::new(&entry.root);
+        let links = || crate::at_rest::still_plain::<Vec<crate::commands::LinkedThirdPartyApp>>(root, crate::paths::LINKED_APPS).unwrap_or_default();
+        let known = crate::at_rest::known_links(root).unwrap_or_else(|| crate::at_rest::KnownLinks::of(&links()));
+        if known.has_key(app_agent_pub_key) {
             let identity_name = entry
                 .label
                 .as_ref()
@@ -152,7 +146,7 @@ pub(crate) fn app_agent_linked_elsewhere(
                         .or_else(|| l.username.clone().filter(|u| !u.trim().is_empty()).map(|u| format!("@{u}")))
                 })
                 .unwrap_or_else(|| "another identity".to_string());
-            return Some(LinkedElsewhere { identity_name, app_name: app.app_name });
+            return Some(LinkedElsewhere { identity_name });
         }
     }
     None
@@ -268,7 +262,12 @@ mod tests {
         // current = B: X is Alice's, Y is nobody's
         let hit = app_agent_linked_elsewhere(dir.path(), &b, x).expect("found under Alice");
         assert_eq!(hit.identity_name, "Alice");
-        assert_eq!(hit.app_name, "ChessChain");
+        // Opened by a Vault that encrypts, its note answers while it is locked.
+        crate::at_rest::open_for_test(&a);
+        crate::at_rest::encrypt_what_is_plain(&a);
+        crate::at_rest::write_known_links(&a, &crate::commands::load_linked_apps(&a));
+        crate::at_rest::close(&a);
+        assert_eq!(app_agent_linked_elsewhere(dir.path(), &b, x).expect("still found").identity_name, "Alice");
         assert!(app_agent_linked_elsewhere(dir.path(), &b, y).is_none());
         // current = A: X is ours, not elsewhere (re-link allowed)
         assert!(app_agent_linked_elsewhere(dir.path(), &a, x).is_none());

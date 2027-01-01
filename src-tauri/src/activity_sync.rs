@@ -93,8 +93,8 @@ pub fn merged(local_newest_first: Vec<ActivityEvent>, limit: usize) -> Vec<Activ
 /// One pass: write the local lines not yet written; read the others'.
 pub async fn round(state: &Arc<AppState>) -> Result<bool, String> {
     let my_install = crate::paths::install_id(&state.data_dir).ok_or("no install id")?;
-    let path = crate::paths::activity_synced_path(&state.identity_root());
-    let cursor: Cursor = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let root = state.identity_root();
+    let cursor: Cursor = crate::at_rest::read(&root, crate::paths::ACTIVITY_SYNCED);
 
     let mut local = state.activity.recent(usize::MAX);
     local.reverse();
@@ -120,8 +120,8 @@ pub async fn round(state: &Arc<AppState>) -> Result<bool, String> {
     }
     let wrote = !to_write.is_empty();
     if wrote {
-        if let Ok(bytes) = serde_json::to_vec(&next) {
-            let _ = std::fs::write(&path, bytes);
+        if let Err(e) = crate::at_rest::write(&root, crate::paths::ACTIVITY_SYNCED, &next) {
+            log::warn!("how far the activity was written is not kept: {}", e);
         }
     }
 

@@ -1,0 +1,442 @@
+//! The identity's own lists, encrypted on the disk: activity, connected
+//! apps and sites, who gets the email address, devices. Any program on the
+//! person's account can read the Vault's folder; what these files say is
+//! for the person only.
+//!
+//! The key comes from the identity's own seed, which is only in the
+//! encrypted vault file, so it is there from the first unlock after a
+//! start. It stays in memory through a lock, as the backup key does: the
+//! identity's devices keep syncing while the Vault is locked. Until that
+//! first unlock the lists are not known, and nothing is written: an empty
+//! list must never take the place of a real one.
+//!
+//! No other module reads or writes a file named in `FILES`.
+
+use aes_gcm::{aead::Aead, aead::Payload, Aes256Gcm, KeyInit, Nonce};
+use base64::Engine as _;
+use hmac::{Hmac, Mac};
+use rand::RngCore;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+const KEY_LABEL: &str = "flowsta-files-at-rest:v1";
+
+/// Every file kept this way.
+pub const FILES: &[&str] = &[
+    crate::paths::ACTIVITY_FILE,
+    crate::paths::LINKED_APPS,
+    crate::paths::LINKED_APP_SCOPES,
+    crate::paths::VERIFIED_APPS,
+    crate::paths::APPROVED_SITES,
+    crate::paths::EMAIL_GRANTS,
+    crate::paths::EMAIL_STOPS_OWED,
+    crate::paths::KNOWN_DEVICES,
+    crate::paths::ACCOUNT_DEVICES,
+    crate::paths::REMOVALS_OWED,
+    crate::paths::SHARED_CONNECTIONS,
+    crate::paths::ACTIVITY_SYNCED,
+];
+
+/// An identity folder whose files can be read and written.
+struct Opened {
+    /// None for a vault from before identities had a seed: its files stay as they were.
+    key: Option<[u8; 32]>,
+    /// The files that were encrypted before: a plain one in their place was
+    /// put there by someone else, and is not believed.
+    only_encrypted: Vec<String>,
+}
+
+static OPENED: LazyLock<Mutex<HashMap<PathBuf, Opened>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    flowsta_at_rest: u8,
+    nonce: String,
+    data: String,
+}
+
+fn key_from_seed(seed: &[u8]) -> Option<[u8; 32]> {
+    let seed: &[u8; 32] = seed.try_into().ok()?;
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(KEY_LABEL.as_bytes()).ok()?;
+    mac.update(seed);
+    Some(mac.finalize().into_bytes().into())
+}
+
+fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn bound_to(name: &str) -> String {
+    format!("{KEY_LABEL}|{name}")
+}
+
+fn encrypt(key: &[u8; 32], name: &str, plain: &[u8]) -> Result<Vec<u8>, String> {
+    let mut nonce = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())?;
+    let data = cipher
+        .encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad: bound_to(name).as_bytes() })
+        .map_err(|_| "could not be encrypted".to_string())?;
+    serde_json::to_vec(&Envelope { flowsta_at_rest: 1, nonce: b64(&nonce), data: b64(&data) }).map_err(|e| e.to_string())
+}
+
+fn decrypt(key: &[u8; 32], name: &str, envelope: &Envelope) -> Result<Vec<u8>, String> {
+    let decode = |text: &str| base64::engine::general_purpose::STANDARD.decode(text).map_err(|e| e.to_string());
+    let (nonce, data) = (decode(&envelope.nonce)?, decode(&envelope.data)?);
+    if envelope.flowsta_at_rest != 1 || nonce.len() != 12 {
+        return Err("written by another version".into());
+    }
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())?;
+    cipher
+        .decrypt(Nonce::from_slice(&nonce), Payload { msg: &data, aad: bound_to(name).as_bytes() })
+        .map_err(|_| "not written by this identity's Vault, or changed since".to_string())
+}
+
+fn envelope_of(bytes: &[u8]) -> Option<Envelope> {
+    serde_json::from_slice(bytes).ok()
+}
+
+/// Take up the key of the identity whose files are under `root`.
+/// `only_encrypted`: the files its vault says were encrypted before.
+pub fn open(root: &Path, seed: Option<&[u8]>, only_encrypted: &[String]) {
+    OPENED.lock().unwrap().insert(root.to_path_buf(), Opened { key: seed.and_then(key_from_seed), only_encrypted: only_encrypted.to_vec() });
+}
+
+/// Forget the key (the identity was erased, or its folder moved).
+pub fn close(root: &Path) {
+    OPENED.lock().unwrap().remove(root);
+}
+
+/// Whether the identity under `root` was unlocked since the Vault started.
+pub fn is_open(root: &Path) -> bool {
+    OPENED.lock().unwrap().contains_key(root)
+}
+
+/// Encrypt what is still plain, the copies set aside as damaged with it.
+/// Answers the files that are encrypted now, for the vault file to note;
+/// one that could not be written is left out, and tried again next time.
+pub fn encrypt_what_is_plain(root: &Path) -> Vec<String> {
+    let (key, before) = match OPENED.lock().unwrap().get(root) {
+        Some(Opened { key: Some(key), only_encrypted }) => (*key, only_encrypted.clone()),
+        _ => return Vec::new(),
+    };
+    let here: Vec<String> = std::fs::read_dir(root).map(|d| d.flatten().filter_map(|f| f.file_name().into_string().ok()).collect()).unwrap_or_default();
+    let mut done = before.clone();
+    for name in FILES.iter().filter(|name| !before.iter().any(|b| b == *name)) {
+        let aside = format!("{name}.corrupt-");
+        let all_written = here.iter().filter(|file| *file == name || file.starts_with(&aside)).all(|file| {
+            let path = root.join(file);
+            let result = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| {
+                if envelope_of(&bytes).is_some() {
+                    return Ok(());
+                }
+                let bytes = encrypt(&key, name, &bytes)?;
+                crate::vault::write_atomic(&path, &bytes).map_err(|e| e.to_string())
+            });
+            if let Err(e) = &result {
+                log::warn!("{file} is still plain: {e}");
+            }
+            result.is_ok()
+        });
+        if all_written {
+            done.push(name.to_string());
+        }
+    }
+    if let Some(opened) = OPENED.lock().unwrap().get_mut(root) {
+        opened.only_encrypted = done.clone();
+    }
+    done
+}
+
+/// One of the files, or its empty default: when there is none, and until
+/// the identity is unlocked. A file that is not what this Vault wrote is
+/// set aside, never silently taken as empty.
+pub fn read<T: Default + DeserializeOwned>(root: &Path, name: &str) -> T {
+    read_if_there(root, name).unwrap_or_default()
+}
+
+/// [`read`], with None for a file that is not there.
+pub fn read_if_there<T: DeserializeOwned>(root: &Path, name: &str) -> Option<T> {
+    let (key, only_encrypted) = {
+        let opened = OPENED.lock().unwrap();
+        let opened = opened.get(root)?;
+        (opened.key, opened.only_encrypted.iter().any(|n| n == name))
+    };
+    let path = root.join(name);
+    let bytes = std::fs::read(&path).ok()?;
+    let plain = match (envelope_of(&bytes), key) {
+        (Some(envelope), Some(key)) => decrypt(&key, name, &envelope),
+        (Some(_), None) => Err("encrypted, and this vault has no seed".into()),
+        (None, _) if only_encrypted => Err("not encrypted, as it was before".into()),
+        (None, _) => Ok(bytes),
+    };
+    match plain.and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string())) {
+        Ok(value) => Some(value),
+        Err(why) => {
+            crate::vault::quarantine_file(&path, &why);
+            None
+        }
+    }
+}
+
+/// Write one of the files. Refused until the identity is unlocked.
+pub fn write<T: Serialize + ?Sized>(root: &Path, name: &str, value: &T) -> Result<(), String> {
+    let key = match OPENED.lock().unwrap().get(root) {
+        Some(opened) => opened.key,
+        None => return Err("not unlocked since the Vault started".into()),
+    };
+    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    let bytes = match key {
+        Some(key) => encrypt(&key, name, &bytes)?,
+        None => bytes,
+    };
+    crate::vault::write_atomic(&root.join(name), &bytes).map_err(|e| e.to_string())
+}
+
+/// A file that is no longer needed.
+pub fn remove(root: &Path, name: &str) {
+    let _ = std::fs::remove_file(root.join(name));
+}
+
+/// The file of an identity that has not been unlocked by a Vault that
+/// encrypts, as it is on the disk. For telling identities on this device
+/// apart; never for what a connection may do.
+pub fn still_plain<T: DeserializeOwned>(root: &Path, name: &str) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(root.join(name)).ok()?).ok()
+}
+
+// ---- which connections an identity has, readable while locked ---------------
+
+/// What can be told of an identity's connections before it is unlocked: a
+/// fingerprint for each, of things nobody can guess or that are public
+/// already. A link token is 32 random bytes; an app's key is public on that
+/// app's own network. Never one of a site's or an app's name alone: there
+/// are so few that all could be tried. It gives away how many there are.
+#[derive(Serialize, Deserialize, Default)]
+pub struct KnownLinks {
+    salt: String,
+    /// Link token and the origin it was made from.
+    tokens: Vec<String>,
+    /// The app's key, as bytes.
+    keys: Vec<String>,
+    /// The app's key and its origin.
+    links: Vec<String>,
+}
+
+impl KnownLinks {
+    fn mark(&self, what: &str, parts: &[&[u8]]) -> String {
+        let mut h = Sha256::new();
+        for part in [self.salt.as_bytes(), what.as_bytes()].iter().chain(parts) {
+            h.update((part.len() as u64).to_le_bytes());
+            h.update(part);
+        }
+        hex::encode(h.finalize())
+    }
+
+    pub fn of(links: &[crate::commands::LinkedThirdPartyApp]) -> Self {
+        let mut salt = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut salt);
+        let mut known = KnownLinks { salt: hex::encode(salt), ..Default::default() };
+        for link in links {
+            let (key, origin) = (key_bytes(&link.app_agent_pub_key), link.origin.as_deref().unwrap_or_default());
+            if let Some(hash) = &link.link_token_hash {
+                known.tokens.push(known.mark("token", &[hash.as_bytes(), origin.as_bytes()]));
+            }
+            known.keys.push(known.mark("key", &[&key]));
+            known.links.push(known.mark("link", &[&key, origin.as_bytes()]));
+        }
+        // Not the order they were made in.
+        for list in [&mut known.tokens, &mut known.keys, &mut known.links] {
+            list.sort();
+        }
+        known
+    }
+
+    pub fn has_token(&self, origin: &str, token_hash: &str) -> bool {
+        self.tokens.contains(&self.mark("token", &[token_hash.as_bytes(), origin.as_bytes()]))
+    }
+
+    pub fn has_key(&self, app_key: &str) -> bool {
+        self.keys.contains(&self.mark("key", &[&key_bytes(app_key)]))
+    }
+
+    pub fn has_link(&self, app_key: &str, origin: &str) -> bool {
+        self.links.contains(&self.mark("link", &[&key_bytes(app_key), origin.as_bytes()]))
+    }
+}
+
+/// Keys are compared by their raw bytes, whatever spelling came.
+fn key_bytes(app_key: &str) -> Vec<u8> {
+    crate::key_derivation::decode_agent_pub_key_string(app_key).map(|k| k.to_vec()).unwrap_or_else(|| app_key.as_bytes().to_vec())
+}
+
+pub fn known_links(root: &Path) -> Option<KnownLinks> {
+    serde_json::from_slice(&std::fs::read(crate::paths::known_links_path(root)).ok()?).ok()
+}
+
+/// Written whenever the connections are.
+pub fn write_known_links(root: &Path, links: &[crate::commands::LinkedThirdPartyApp]) {
+    if !is_open(root) {
+        return;
+    }
+    let written = serde_json::to_vec(&KnownLinks::of(links)).map_err(|e| e.to_string()).and_then(|bytes| crate::vault::write_atomic(&crate::paths::known_links_path(root), &bytes).map_err(|e| e.to_string()));
+    if let Err(e) = written {
+        log::warn!("which connections there are was not noted: {e}");
+    }
+}
+
+/// For a test that works on an identity's files without a vault.
+#[cfg(test)]
+pub fn open_for_test(root: &Path) {
+    open(root, Some(&[7; 32]), &[]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEED: [u8; 32] = [7; 32];
+    const NAME: &str = crate::paths::APPROVED_SITES;
+
+    fn sites(root: &Path) -> Vec<String> {
+        read(root, NAME)
+    }
+
+    fn set_aside(root: &Path) -> usize {
+        std::fs::read_dir(root).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().contains(".corrupt-")).count()
+    }
+
+    #[test]
+    fn what_is_written_is_read_back_and_says_nothing_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path(), Some(&SEED), &[]);
+        write(dir.path(), NAME, &["https://openboard.example"]).unwrap();
+        assert!(!std::fs::read_to_string(dir.path().join(NAME)).unwrap().contains("openboard"));
+        assert_eq!(sites(dir.path()), ["https://openboard.example"]);
+    }
+
+    #[test]
+    fn until_the_unlock_nothing_is_read_and_nothing_is_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path(), Some(&SEED), &[]);
+        write(dir.path(), NAME, &["https://a.example"]).unwrap();
+        close(dir.path());
+        assert!(sites(dir.path()).is_empty() && !is_open(dir.path()));
+        assert!(write(dir.path(), NAME, &Vec::<String>::new()).is_err());
+        open(dir.path(), Some(&SEED), &[]);
+        assert_eq!(sites(dir.path()), ["https://a.example"]);
+    }
+
+    #[test]
+    fn another_identitys_file_another_name_and_a_changed_byte_are_set_aside() {
+        let other = tempfile::tempdir().unwrap();
+        open(other.path(), Some(&[8; 32]), &[]);
+        write(other.path(), NAME, &["https://theirs.example"]).unwrap();
+        write(other.path(), crate::paths::ACTIVITY_SYNCED, &["https://theirs.example"]).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path(), Some(&SEED), &[]);
+        std::fs::copy(other.path().join(NAME), dir.path().join(NAME)).unwrap();
+        assert!(sites(dir.path()).is_empty());
+        assert_eq!(set_aside(dir.path()), 1);
+
+        // The same identity, one file in the place of another.
+        open(other.path(), Some(&[8; 32]), &[]);
+        std::fs::copy(other.path().join(crate::paths::ACTIVITY_SYNCED), other.path().join(NAME)).unwrap();
+        assert!(sites(other.path()).is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path(), Some(&SEED), &[]);
+        write(dir.path(), NAME, &["https://a.example"]).unwrap();
+        let mut envelope = envelope_of(&std::fs::read(dir.path().join(NAME)).unwrap()).unwrap();
+        let mut data = base64::engine::general_purpose::STANDARD.decode(&envelope.data).unwrap();
+        data[0] ^= 1;
+        envelope.data = b64(&data);
+        std::fs::write(dir.path().join(NAME), serde_json::to_vec(&envelope).unwrap()).unwrap();
+        assert!(sites(dir.path()).is_empty());
+        assert_eq!(set_aside(dir.path()), 1);
+    }
+
+    #[test]
+    fn plain_files_are_encrypted_once_and_not_believed_after_that() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(NAME), r#"["https://old.example"]"#).unwrap();
+        std::fs::write(dir.path().join(format!("{NAME}.corrupt-12")), "https://damaged.example").unwrap();
+        std::fs::write(dir.path().join("settings.json"), "{}").unwrap();
+        open(dir.path(), Some(&SEED), &[]);
+        let done = encrypt_what_is_plain(dir.path());
+        assert_eq!(done.len(), FILES.len(), "the ones that are not there count as done");
+        assert_eq!(sites(dir.path()), ["https://old.example"]);
+        for file in [NAME.to_string(), format!("{NAME}.corrupt-12")] {
+            assert!(!std::fs::read_to_string(dir.path().join(file)).unwrap().contains("example"));
+        }
+        assert_eq!(std::fs::read_to_string(dir.path().join("settings.json")).unwrap(), "{}");
+
+        // Another program puts a plain one there, with the Vault running or not.
+        for reopened in [false, true] {
+            if reopened {
+                close(dir.path());
+                open(dir.path(), Some(&SEED), &done);
+                assert_eq!(encrypt_what_is_plain(dir.path()).len(), FILES.len());
+            }
+            std::fs::write(dir.path().join(NAME), r#"["https://planted.example"]"#).unwrap();
+            assert!(sites(dir.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_and_reads_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(NAME), b"{not json").unwrap();
+        open(dir.path(), Some(&SEED), &[]);
+        assert!(sites(dir.path()).is_empty());
+        assert!(!dir.path().join(NAME).exists(), "moved aside");
+        assert_eq!(set_aside(dir.path()), 1);
+    }
+
+    #[test]
+    fn stopped_half_way_the_next_unlock_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path(), Some(&SEED), &[]);
+        write(dir.path(), NAME, &["https://a.example"]).unwrap();
+        std::fs::write(dir.path().join(crate::paths::ACTIVITY_SYNCED), "[1]").unwrap();
+        // The vault file did not get to note the first one.
+        open(dir.path(), Some(&SEED), &[]);
+        assert_eq!(encrypt_what_is_plain(dir.path()).len(), FILES.len());
+        assert_eq!(sites(dir.path()), ["https://a.example"]);
+        assert_eq!(read::<Vec<u8>>(dir.path(), crate::paths::ACTIVITY_SYNCED), [1]);
+    }
+
+    #[test]
+    fn a_vault_without_a_seed_keeps_its_files_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path(), None, &[]);
+        assert!(encrypt_what_is_plain(dir.path()).is_empty());
+        write(dir.path(), NAME, &["https://a.example"]).unwrap();
+        assert_eq!(still_plain::<Vec<String>>(dir.path(), NAME).unwrap(), ["https://a.example"]);
+        assert_eq!(sites(dir.path()), ["https://a.example"]);
+    }
+
+    #[test]
+    fn the_known_links_answer_for_what_they_hold_and_name_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let link: crate::commands::LinkedThirdPartyApp = serde_json::from_value(serde_json::json!({
+            "app_name": "Openboard", "app_agent_pub_key": "uhCAkApp", "linked_at": 1,
+            "origin": "https://openboard.example", "link_token_hash": "aabb",
+        })).unwrap();
+        write_known_links(dir.path(), std::slice::from_ref(&link));
+        assert!(known_links(dir.path()).is_none(), "nothing is noted before the unlock");
+        open(dir.path(), Some(&SEED), &[]);
+        write_known_links(dir.path(), &[link]);
+        let text = std::fs::read_to_string(crate::paths::known_links_path(dir.path())).unwrap();
+        assert!(!text.contains("penboard") && !text.contains("uhCAkApp") && !text.contains("aabb"));
+        let known = known_links(dir.path()).unwrap();
+        assert!(known.has_token("https://openboard.example", "aabb") && known.has_key("uhCAkApp") && known.has_link("uhCAkApp", "https://openboard.example"));
+        assert!(!known.has_token("https://other.example", "aabb") && !known.has_token("https://openboard.example", "ccdd"));
+        assert!(!known.has_key("uhCAkOther") && !known.has_link("uhCAkApp", "https://other.example"));
+    }
+}

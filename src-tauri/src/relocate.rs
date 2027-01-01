@@ -103,6 +103,7 @@ pub fn relocate_if_legacy(state: &AppState, agent_pub_key: &str) -> Outcome {
         Ok(()) => {
             *state.identity_root.lock().unwrap() = new_root.clone();
             *state.vault_path.lock().unwrap() = paths::vault_file(&new_root);
+            crate::at_rest::close(&device_root);
             state.activity.set_root(&new_root);
             // Marker last: from here on startup selects the partition.
             crate::commands::write_active_identity_marker(&device_root, agent_pub_key);
@@ -182,7 +183,7 @@ mod tests {
         std::fs::write(paths::vault_file(root), b"enc").unwrap();
         std::fs::write(root.join("vault.enc.bak"), b"enc-bak").unwrap();
         std::fs::write(paths::store_path(root, paths::LINKED_APPS), b"[]").unwrap();
-        std::fs::write(paths::activity_path(root), b"[]").unwrap();
+        std::fs::write(paths::store_path(root, paths::ACTIVITY_FILE), b"[]").unwrap();
         std::fs::write(root.join("linked-apps.json.corrupt-1"), b"x").unwrap();
         std::fs::create_dir_all(paths::backups_dir(root).join("app")).unwrap();
         std::fs::write(paths::backups_dir(root).join("app/latest.enc"), b"b").unwrap();
