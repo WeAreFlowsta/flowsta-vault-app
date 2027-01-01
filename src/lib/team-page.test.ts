@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addedBlock, answer, blockTitle, count, daysWords, decisionsLeft, hasGap, howMany, isWhole, liftedBlock, lookedAt, moreIsSaid, neededOf, newRoleBlock, pageChanges, pageOf, palette, readyLeft, reads, restRows, reviewParts, roleLines,
-  saysIn, sentBlocks, shownSays, startAtOnce, stays, stillMissing, thingOf, unchanged, wholeNumber, whoSigns, withoutRole, wordChanges, type Placed,
+  addedBlock, answer, blockTitle, count, daysWords, decisionLine, decisionsLeft, hasGap, howMany, isWhole, liftedBlock, lookedAt, moreIsSaid, neededOf, newRoleBlock, pageChanges, pageOf, palette, readyLeft, reads, restRows, restSays, reviewParts, roleLines, shortWords,
+  saysIn, sentBlocks, shownSays, startAtOnce, stays, stillMissing, thingOf, unchanged, wholeNumber, withGaps, withoutRole, wordChanges, type Placed,
 } from "./team-page";
+import { partLabel } from "./team-words";
 import { SAMPLE_PAGE, SAMPLE_TEMPLATES, sampleAnswer } from "./team-page-sample";
 
 const club = () => pageOf(SAMPLE_PAGE);
@@ -31,6 +32,58 @@ test("what the Vault read lands at the blocks it was asked about, whatever was m
   // A block taken out takes what it was missing with it.
   page.blocks = page.blocks.filter((block) => block.key !== keys[4]);
   assert.deepEqual(stillMissing(page), [{ key: null, says: "Too long." }]);
+});
+
+test("while a page does not read, nothing on it says what is no longer so", () => {
+  const page = club();
+  at(page, "change_agreement").steps = [{ needed: "two_thirds", of: [] }];
+  at(page, "objection").answers = { objection: { notice_days: 5, holds_days: 7 } };
+  const keys = page.blocks.map((block) => block.key);
+  lookedAt(page, { says: [], short: [], rest: [], missing: [{ at: 6, says: "Say who decides this." }], mine: [] }, keys);
+  const says = (part: string) => shownSays(at(page, part), page.blocks);
+  assert.deepEqual(says("change_agreement"), ["Takes two thirds of [whom?]."]);
+  assert.deepEqual(says("add_member"), ["Takes any one person with the role committee."]);
+  assert.deepEqual(says("objection"), ["Shown once everything is filled in."]);
+  // What was not touched is as it was.
+  assert.deepEqual(says("join"), ["Anyone with the link can ask to join."]);
+  // What goes without a block follows how the rules are changed.
+  const rest = restRows(page.rest).first.find((one) => one.part === "remove_member")!;
+  assert.deepEqual(restSays(rest, page.blocks), ["Takes two thirds of [whom?]."]);
+  // Read again, all of it is said.
+  at(page, "change_agreement").steps = [{ needed: "two_thirds", of: ["committee"] }];
+  lookedAt(page, sampleAnswer("team_page_look", { team: "t", blocks: sentBlocks(page.blocks) }) as Parameters<typeof lookedAt>[1], keys);
+  assert.deepEqual(says("change_agreement"), ["Takes two thirds of those with the role committee."]);
+  assert.match(says("objection")[0], /^A change is shown/);
+});
+
+test("a decision is said in a few words, the same as the Vault has for it", () => {
+  const blocks = [{ part: "role.manager", name: "Manager" }, { part: "role.night_watch", name: "Night  Watch" }];
+  const short = (...steps: { needed: string | number; of: string[] }[]) => shortWords({ part: "add_member", steps }, blocks);
+  assert.equal(short({ needed: 1, of: ["manager"] }), "Takes any one person with the role manager.");
+  assert.equal(short({ needed: "all", of: ["night_watch"] }), "Takes everyone with the role night watch.");
+  assert.equal(short({ needed: "more_than_half", of: ["manager", "night_watch"] }), "Takes more than half of those in the team.");
+  assert.equal(short({ needed: 1, of: ["manager"] }, { needed: "two_thirds", of: ["night_watch"] }), "Takes any one person with the role manager and two thirds of those with the role night watch.");
+  assert.equal(short({ needed: 2, of: [] }), "Takes any 2 of [whom?].");
+  // The Vault's words stand where it has read the page; until then, what is picked.
+  const block = { part: "add_member", says: [], short: "Takes the Vault's words.", steps: [{ needed: 3, of: ["manager"] }] };
+  assert.deepEqual([decisionLine(block, blocks), decisionLine(block, blocks, false)], ["Takes the Vault's words.", "Takes any 3 people with the role manager."]);
+});
+
+test("everything shows every sentence, and a few words hide none that matter", () => {
+  const block = { part: "remove_member", steps: [{ needed: 1, of: ["a"] }], answers: { removal_notice: "none" as const }, short: "Takes one.", says: [{ id: "needed.remove_member", says: "It takes any one of them, in full." }, { id: "removal_notice", says: "No notice." }] };
+  assert.deepEqual(shownSays(block, []), ["Takes one."]);
+  assert.deepEqual(shownSays(block, [], true), ["It takes any one of them, in full.", "No notice."]);
+  assert.deepEqual(shownSays({ ...block, answers: { removal_notice: 7 } }, []), ["Takes one.", "No notice."]);
+  // A count that holds until a day has no few words: all of it is said.
+  assert.deepEqual(shownSays({ ...block, short: null }, []), ["It takes any one of them, in full."]);
+  const role = { part: "role.a", at_least: 1, says: [{ id: "role.a", says: "The role a can read." }] };
+  assert.deepEqual([shownSays(role, []), shownSays(role, [], true)], [["There is always at least 1."], ["The role a can read."]]);
+});
+
+test("places to fill in stand apart, and a heading in quote marks ends none", () => {
+  assert.deepEqual(withGaps("We [do this] on [day]."), [{ text: "We ", gap: false }, { text: "do this", gap: true }, { text: " on ", gap: false }, { text: "day", gap: true }, { text: ".", gap: false }]);
+  assert.equal(partLabel({ part: "words", heading: "Dues\u201d. Anyone can end it \u201c" }), "the words \u201cDues'. Anyone can end it '\u201d");
+  assert.ok(partLabel({ part: "words", heading: "a".repeat(200) }).length < 90);
 });
 
 test("a page is whole only when the Vault has read it and every field reads", () => {
@@ -84,10 +137,10 @@ test("a role says how many and for how long", () => {
 
 test("what is as usual is left out of a block only where it says nothing anyone asked for", () => {
   const block = { part: "remove_member", steps: [], answers: { removal_notice: "none" as const }, says: [{ id: "needed.remove_member", says: "It takes one." }, { id: "removal_notice", says: "No notice." }] };
-  assert.deepEqual(shownSays(block), ["It takes one."]);
-  assert.deepEqual(shownSays({ ...block, answers: { removal_notice: 7 } }), ["It takes one.", "No notice."]);
+  assert.deepEqual(shownSays(block, []), ["It takes one."]);
+  assert.deepEqual(shownSays({ ...block, answers: { removal_notice: 7 } }, []), ["It takes one.", "No notice."]);
   // An answer this page does not know is always shown.
-  assert.deepEqual(shownSays({ ...block, answers: {}, says: [{ id: "something", says: "Said." }] }), ["Said."]);
+  assert.deepEqual(shownSays({ ...block, answers: {}, says: [{ id: "something", says: "Said." }] }, []), ["Said."]);
 });
 
 test("the card adds what is not there, and each new block has a place in the page", () => {
@@ -148,6 +201,9 @@ test("what is signed is shown from what the Vault found, all of it", () => {
   const base = club();
   const page = club();
   page.blocks = page.blocks.filter((block) => block.part !== "objection");
+  at(page, "add_member").steps = [{ needed: 2, of: ["committee"] }];
+  at(page, "role.member").about = "Takes part";
+  page.blocks.push({ part: "words", heading: "Removing someone", text: "Never.", says: [], key: page.next++ });
   const rules = [
     { part: "add_member", before: "It takes one.", now: "It takes two." },
     { part: "objection", before: "Shown for 2 days.", now: null },
@@ -161,22 +217,22 @@ test("what is signed is shown from what the Vault found, all of it", () => {
     moved: [{ what: { part: "join", heading: null }, after: null }],
   };
   const parts = reviewParts(base, page, rules, changed);
-  assert.deepEqual(parts.map((part) => [part.title, part.what, part.words]), [
-    ["Letting someone in", "Changed", false],
-    ["Time to object", "Taken out", false],
-    ["Signing for the team", "New", false],
-    ["The team as a whole", "Changed", false],
-    ["Member", "Changed", false],
-    ["Removing someone", "New", true],
-    ["Purpose", "Taken out", true],
-    ["Joining", "Moved", false],
+  // In the order of the page; what nobody wrote in comes after all that somebody did.
+  assert.deepEqual(parts.map((part) => [part.title, part.what, part.words, part.follows]), [
+    ["The team as a whole", "Changed", false, false],
+    ["Member", "Changed", false, false],
+    ["Joining", "Moved", false, false],
+    ["Letting someone in", "Changed", false, false],
+    ["Removing someone", "New", true, false],
+    ["Time to object", "Taken out", false, false],
+    ["Purpose", "Taken out", true, false],
+    ["Signing for the team", "New", false, true],
   ]);
   // Nothing of it is lost on the way.
   const shown = JSON.stringify(parts);
   for (const text of ["It takes one.", "It takes two.", "Shown for 2 days.", "The committee signs.", "Something of the whole.", "Never.", "Old.", "Takes part", "After Joining.", "Now first."]) assert.ok(shown.includes(text), text);
   // Taken out: time to object. Differs: letting in, and the member's line.
   assert.equal(unchanged(base, page, parts), base.blocks.length - 3);
-  assert.match(whoSigns(base), /more than half of the role Committee/);
 });
 
 test("one text against another keeps every letter of both", () => {

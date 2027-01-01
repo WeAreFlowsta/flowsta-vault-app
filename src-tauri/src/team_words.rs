@@ -123,8 +123,24 @@ fn empty(line: &str) -> bool {
 
 /// A place left to fill in, `[like this]`, or a live link to another
 /// clause, `[[like_this]]`.
-fn gap(text: &str) -> bool {
-    text.lines().any(|line| line.split('[').skip(1).any(|after| after.find(']').is_some_and(|end| !after[..end].trim().is_empty())))
+fn gap(text: &str) -> Option<&str> {
+    text.lines().find_map(|line| line.split('[').skip(1).find_map(|after| after.find(']').map(|end| after[..end].trim()).filter(|gap| !gap.is_empty())))
+}
+
+/// A mark that stands on the letter before it.
+fn on_top(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5bd}' | '\u{610}'..='\u{61a}' | '\u{64b}'..='\u{65f}' | '\u{6d6}'..='\u{6dc}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+}
+
+/// The most marks on one letter. More of them reach over the lines around.
+const MAX_ON_TOP: usize = 3;
+
+fn piled(text: &str) -> bool {
+    let mut marks = 0;
+    text.chars().filter(|c| !joins(*c)).any(|c| {
+        marks = if on_top(c) { marks + 1 } else { 0 };
+        marks > MAX_ON_TOP
+    })
 }
 
 /// Why written clauses are not ones a team's agreement holds, when they
@@ -159,8 +175,12 @@ pub(crate) fn problem(words: &[WordsOut]) -> Option<String> {
         if lines.iter().any(|line| far(line)) {
             return Some(format!("A written part has more than {MAX_BLANK} spaces in a row."));
         }
-        if gap(&one.text) || heading.is_some_and(gap) {
-            return Some("A place between [ and ] is still to be filled in.".into());
+        if piled(&one.text) || heading.is_some_and(piled) {
+            return Some("A letter in a written part has too many marks on it. Type it again.".into());
+        }
+        if let Some(gap) = heading.and_then(gap).or_else(|| gap(&one.text)) {
+            let gap: String = gap.chars().take(60).collect();
+            return Some(format!("\u{201c}{gap}\u{201d} is still to be filled in."));
         }
     }
     None
@@ -529,7 +549,10 @@ mod tests {
             });
             assert_eq!((shown, reads, says.as_deref()), (true, true, Some(why)));
         }
-        assert_eq!(more(&|d| d["blocks"][4]["text"] = json!("The fee is [amount].")).2.as_deref(), Some("A place between [ and ] is still to be filled in."));
+        assert_eq!(more(&|d| d["blocks"][4]["text"] = json!("The fee is [amount].")).2.as_deref(), Some("\u{201c}amount\u{201d} is still to be filled in."));
+        // Marks piled on a letter reach over the lines around it; the two some writing needs do not.
+        assert!(!fine(&format!("Dues{} are due.", "\u{301}".repeat(4))));
+        assert!(fine("Vie\u{302}\u{323}t Nam."));
         // That its maker pays for a signer who ran out is no rule of the team.
         let covered = more(&|d| {
             for (member, value) in [("made_by", json!(me())), ("made_at", json!("2027-01-01T00:00:00Z")), ("open_until", json!("2027-01-31T00:00:00Z")), ("cover", json!({ "when": "signer_is_out", "up_to": 1 })), ("public", json!("sealed"))] {

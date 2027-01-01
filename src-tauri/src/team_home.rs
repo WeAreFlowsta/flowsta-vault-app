@@ -5899,8 +5899,14 @@ fn could_make(state: &teams::State, rules: &teams::Rules, kind: &str, power: tea
 fn out_of_hands(state: &teams::State, new: &teams::Rules) -> Option<String> {
     let could = |rules: &teams::Rules, role: &str| {
         let next = under(state, rules);
+        // Letting someone in with a role that has a say takes what giving
+        // that role takes too, so being able to let people in is not enough.
+        let by_steps = rules.path("give_role").is_some();
+        let given = by_steps || rules.roles.iter().any(|(_, may)| may.contains(&teams::May::GiveRole));
+        let has_a_say = given && (rules.may(role).iter().any(|power| teams::COUNTED.contains(power) && (by_steps || *power != teams::May::AddMember)) || rules.all_paths().iter().any(|(_, path)| path.roles().iter().any(|have| have == role)));
         [("give_role", teams::May::GiveRole), ("add_member", teams::May::AddMember)].into_iter().any(|(kind, power)| {
-            could_make(state, rules, kind, power)
+            (kind == "give_role" || !has_a_say)
+                && could_make(state, rules, kind, power)
                 && match rules.path(kind) {
                     Some(path) => rules.covered(&[role], &path.counted_roles()),
                     None => here(&next).iter().any(|member| rules.may_of(&member.roles).contains(&power) && rules.covered(&[role], &member.roles)),
@@ -6033,6 +6039,9 @@ pub(crate) struct PageChangeOut {
     pub rules: Vec<crate::team_page::PartChange>,
     /// All that whoever signs it is shown.
     pub changed: Option<ChangedOut>,
+    /// What this version takes to be in force once whoever looks at it
+    /// has signed, as it is counted for this very version.
+    pub takes: String,
     /// The mark of the version this shows. It is signed with that, and
     /// not where the version would be another one by then.
     pub seen: String,
@@ -6054,6 +6063,32 @@ pub(crate) async fn page_of(state: &Arc<AppState>, team: &str) -> Result<Option<
         i_may_change: !record.state.ended && record.state.may_change(&me),
         held: rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| founders.contains(role) || role_is_held(&record.state, role)).collect(),
     }))
+}
+
+/// What a new version takes, counted for that version and for the person
+/// who would sign it first.
+fn version_takes(state: &teams::State, document: &Value, me: &str) -> String {
+    let progress = state.progress(&teams::Act::ChangeAgreement { document: document.clone() }, &[me.to_string()]);
+    if progress.complete() {
+        return "Your signature is enough.".into();
+    }
+    if !progress.must_sign.is_empty() {
+        return "Every person in the team signs this.".into();
+    }
+    // One person can count in two steps, so steps are said one by one.
+    let steps: Vec<String> = progress
+        .steps
+        .iter()
+        .filter(|step| !step.passed_over)
+        .filter_map(|step| match &step.of {
+            teams::StepOf::Role(role) => Some(format!("{} with the role {}", step.needed, crate::team_rules::role_says(role))),
+            teams::StepOf::Confirmed(_) => None,
+        })
+        .collect();
+    if steps.is_empty() {
+        return format!("It takes {} signatures, yours among them.", progress.needed);
+    }
+    format!("It takes these signatures: {}.", crate::team_rules::join_steps(&steps))
 }
 
 /// The next version of a team's agreement with this page: the document,
@@ -6097,7 +6132,8 @@ async fn page_change_of(state: &Arc<AppState>, team: &str, version: &str, title:
         return Err("What this changes cannot be shown in full, so it is not signed.".into());
     }
     let rules = crate::team_page::by_part(&changes, &changed.now, &changed.before);
-    Ok(Ok((document, PageChangeOut { missing: Vec::new(), parts: crate::team_page::parts_of(&changes), rules, changed: Some(changed), seen })))
+    let takes = version_takes(&record.state, &document, &me);
+    Ok(Ok((document, PageChangeOut { missing: Vec::new(), parts: crate::team_page::parts_of(&changes), rules, changed: Some(changed), takes, seen })))
 }
 
 /// What a team can start from: pages with their blocks.
@@ -7936,6 +7972,34 @@ mod tests {
         let mut stuck = simple.clone();
         stuck.rules = new.clone();
         assert_eq!(out_of_hands(&stuck, &new), None);
+        // Organizers let people in and sign, and a registrar nobody is yet
+        // says who holds a role. Letting someone in as one who signs takes
+        // the registrar too, so nobody could be the first of them.
+        let all = vec![teams::May::Read, teams::May::Contribute, teams::May::AddMember, teams::May::RemoveMember, teams::May::ChangeAgreement, teams::May::EndTeam, teams::May::Sign];
+        let mut new = simple.rules.clone();
+        new.roles = vec![("member".into(), vec![teams::May::Read, teams::May::Contribute]), ("organizer".into(), all.clone()), ("registrar".into(), all.into_iter().chain([teams::May::GiveRole]).collect())];
+        let mut organizer = simple.clone();
+        organizer.members[0].roles = vec!["organizer".into()];
+        assert_eq!(out_of_hands(&organizer, &new), Some("registrar".into()));
+        // A role with no say is one they can let someone in with.
+        new.roles.retain(|(role, _)| role != "registrar");
+        new.roles.push(("helper".into(), vec![teams::May::Read]));
+        assert_eq!(out_of_hands(&organizer, &new), None);
+    }
+
+    #[test]
+    fn what_a_new_version_takes_is_counted_for_that_version() {
+        let takes = |setup: &Setup, others: &[u8]| {
+            let (document, _, state) = started(setup, others);
+            let next = changed_agreement(&document, &state, &did(1), &Setup { after_days: 60, ..setup.clone() }, &[], T0 + 5000).unwrap();
+            version_takes(&state, &next, &did(1))
+        };
+        let half = Setup { decide: Some("more_than_half".into()), ..Setup::equals() };
+        assert_eq!(takes(&half, &[]), "Your signature is enough.");
+        assert_eq!(takes(&half, &[2, 3]), "It takes 2 signatures, yours among them.");
+        let owner = Setup { kind: "owner".into(), ..Setup::equals() };
+        assert_eq!(takes(&owner, &[2, 3]), "Your signature is enough.");
+        assert_eq!(takes(&Setup { everyone_signs: true, ..owner }, &[2, 3]), "Every person in the team signs this.");
     }
 
     /// A team started from these answers by seed 1, with the seeds in

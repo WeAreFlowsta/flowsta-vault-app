@@ -41,6 +41,8 @@ export interface Person {
   name: string;
   /** Whoever is at this Vault: they never take over from themselves. */
   me?: boolean;
+  /** The roles they hold, as the agreement names them. */
+  roles?: string[];
 }
 
 const LABEL = "text-[15px] font-semibold text-fg";
@@ -568,7 +570,7 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
           {who && (
             <div class={SIDE_BY_SIDE}>
               <NumberField
-                label="Looked at again every … months"
+                label="Months between looks"
                 value={who.again_every_months}
                 least={1}
                 most={60}

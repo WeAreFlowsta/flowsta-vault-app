@@ -39,8 +39,9 @@ export const AddRow = component$<{ what: string; name: string; about: string; li
     type="button"
     data-testid={testid}
     class="v-focus flex min-h-[50px] w-full touch-none select-none items-center gap-[13px] rounded-2xl px-2.5 py-1 text-left hover:bg-inset"
-    onKeyDown$={(event) => {
-      if (event.key === "Enter" || event.key === " ") void onPress$(what);
+    onClick$={(event) => {
+      // A press with the pointer is read from the pointer; this is the keyboard's.
+      if (event.detail === 0) return onPress$(what);
     }}
     data-add-block={what}
     data-block-name={name}
@@ -208,6 +209,8 @@ export function useBlockDrag(on: {
       };
       // With the keyboard: the arrows, on what moves a block, move it.
       const key = (event: KeyboardEvent) => {
+        // The space bar presses what is not a button of its own, and scrolls nothing.
+        if (event.key === " " && (event.target as HTMLElement | null)?.matches?.("[data-move-block]:not(button)")) event.preventDefault();
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         const handle = (event.target as HTMLElement | null)?.closest?.("[data-move-block]");
         if (!handle) return;
@@ -232,9 +235,25 @@ export function useBlockDrag(on: {
   return dragging;
 }
 
-/** Puts the focus in the block that opened. */
+/**
+ * Puts the focus in the block that opened: in its first field where that
+ * is one to type in, and else on the block, so that what it is called is
+ * said first. Its fields stand in `data-open-fields`.
+ */
 export const focusOpen = $((testid: string) => {
   setTimeout(() => {
-    document.querySelector<HTMLElement>(`[data-testid="${testid}"] :is(input, textarea, [contenteditable="true"])`)?.focus();
+    const open = document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
+    if (!open) return;
+    const first = open.querySelector<HTMLElement>('[data-open-fields] :is(input, textarea, button, [tabindex="0"])');
+    (first?.matches("input, textarea") ? first : open).focus({ preventScroll: true });
+    open.scrollIntoView({ block: "nearest" });
+  }, 80);
+});
+
+/** Puts the focus on the block at a place, or on the last one. */
+export const focusBlock = $((at: number) => {
+  setTimeout(() => {
+    const all = document.querySelectorAll<HTMLElement>('[role="button"][data-move-block]');
+    (all[Math.min(at, all.length - 1)] as HTMLElement | undefined)?.focus();
   }, 80);
 });

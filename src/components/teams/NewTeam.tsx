@@ -53,20 +53,24 @@ export const NewTeam = component$<{
     }
     busy.value = true;
     failed.value = null;
+    // What is started is the page as it was when this was pressed, however
+    // long the Vault takes and whatever is typed meanwhile.
+    const sent = { title: title.value, isA: is_a, blocks: sentBlocks(blocks) };
     // Pressed before the Vault has finished starting: no error, the team
     // is made by itself once the Vault can make it. Three minutes at
     // most, then it says so.
     for (let tries = 0; ; tries++) {
+      const ready = await invoke<boolean>("cells_ready").catch(() => true);
       try {
-        const team = await invoke<string>("team_page_start", { title: title.value, isA: is_a, blocks: sentBlocks(blocks) });
+        if (!ready) throw new Error("conductor not running");
+        const team = await invoke<string>("team_page_start", sent);
         // The round that gives the team its home: the page opens on it after.
         await invoke("agreements_deliver_now").catch(() => {});
         [starting.value, busy.value] = [false, false];
         await onDone$(team);
         return;
       } catch (e) {
-        const ready = await invoke<boolean>("cells_ready").catch(() => true);
-        const notYet = !ready || /conductor not running/i.test(String(e));
+        const notYet = /conductor not running/i.test(String(e));
         if (notYet && tries < 90) {
           starting.value = true;
           await new Promise((done) => setTimeout(done, 2000));
@@ -137,7 +141,7 @@ export const NewTeam = component$<{
         />
         <Steps at={2} can={[1]} names={STEPS} testid="team-new-step" disabled={busy.value} onGo$={() => (step.value = 1)} />
         {messages}
-        <BlockPage page={page} team={null} ready={templates.value.find((one) => one.id === at.from)?.ready} open={open}>
+        <BlockPage page={page} team={null} ready={templates.value.find((one) => one.id === at.from)?.ready} open={open} nameAt="team-new-title">
           {waiting}
           <div class="mt-1 flex gap-2.5 [&>button]:flex-1 [&>button]:px-3.5">
             <Button size={50} disabled={busy.value} data-testid="team-new-back" onClick$={() => (step.value = 1)}>

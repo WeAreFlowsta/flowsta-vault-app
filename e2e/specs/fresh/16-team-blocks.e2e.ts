@@ -5,6 +5,7 @@
 // from the agreement after. Nobody else is in the club, so nothing is
 // sent to anybody.
 import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { blockSays, change, done, look, openBlock, part, reads, sign, startWith, text, there, type, wrong } from "../_team-page";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -22,47 +23,6 @@ async function ensureIdentity() {
   }
   await chip(300_000);
 }
-const text = async (id: string) => String((await (await byId(id)).getProperty("textContent")) ?? "");
-const part = async (label: string) => {
-  // The page may still be on its way back from another one.
-  await browser.waitUntil(async () => {
-    for (const tab of await $$('[data-testid="team-tabs"] button')) {
-      if ((await tab.getText()) !== label) continue;
-      await tab.click();
-      return true;
-    }
-    return false;
-  }, { timeout: 15_000, timeoutMsg: `the team's page has no part named ${label}` });
-};
-/** Opens a rule to change it: the first few are on the page, the rest under "Show everything". */
-const change = async (rule: string) => {
-  await part("How it works");
-  // Looked up afresh each time: a change that was just signed draws the page again.
-  await browser.waitUntil(async () => (await byId("team-rules")).isDisplayed().catch(() => false), { timeout: 120_000, timeoutMsg: "How it works shows no rules" });
-  const button = `team-rule-change-${rule}`;
-  if (!(await (await byId(button)).isDisplayed())) await click("team-rules-more");
-  await click(button);
-};
-const type = (id: string, value: string) => fill(`[data-testid="${id}"]`, value);
-/** Waits for the change to be shown with these words, or says what the page gave instead. */
-const shown = async (words: string) => {
-  await browser
-    .waitUntil(async () => (await (await byId("team-rule-preview")).isExisting()) && (await text("team-rule-preview")).includes(words), { timeout: 60_000 })
-    .catch(async () => {
-      const [problem, preview] = [await byId("team-rule-problem"), await byId("team-rule-preview")];
-      const instead = (await problem.isExisting()) ? await problem.getText() : (await preview.isExisting()) ? await preview.getText() : "nothing";
-      throw new Error(`"${words}" was not shown before signing; the page showed: ${instead}`);
-    });
-};
-/** Signs the open change, and waits until the rule's row reads this way. */
-const signed = async (rule: string, words: string) => {
-  await click("team-rule-sign");
-  await browser.waitUntil(async () => {
-    const row = await byId(`team-rule-${rule}`);
-    return !(await (await byId("team-rule-sign")).isExisting()) && (await row.isExisting()) && (await text(`team-rule-${rule}`)).includes(words);
-  }, { timeout: 300_000, timeoutMsg: `the agreement does not read "${words}" after signing` });
-};
-
 describe("the rules a team can add: an end of its own, notice, a tie, and places in a role", () => {
   before(async function () {
     this.timeout(900_000);
@@ -73,11 +33,7 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
     const link = await $('a[href="/teams/"]');
     await link.waitForDisplayed({ timeout: 30_000 });
     await link.click();
-    await click("team-new-open", 120_000);
-    await (await byId("team-new")).waitForDisplayed({ timeout: 30_000 });
-    await browser.waitUntil(async () => (await $$('[data-testid="team-new-templates"] button')).length === 4, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
-    await (await $$('[data-testid="team-new-templates"] button'))[1].click();
-    await browser.waitUntil(async () => (await text("rule-fact-run")).includes("committee"), { timeout: 15_000, timeoutMsg: "the rows did not change to the club's" });
+    await startWith("club", "A committee looks after it");
     await fill('[data-testid="team-new-title"]', TITLE);
     await click("team-new-start");
     // What the window shows while the team is made, each time it changes: a
@@ -99,14 +55,16 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
   });
 
   it("the team ends with too few people: shown before signing, then said on the People part", async () => {
-    await change("team_ends");
-    await pick("team-rule-pick", "people");
-    await type("team-rule-people", "3");
-    await type("team-rule-days", "10");
-    await shown("fewer than 3 people for 10 days");
+    await change();
+    await openBlock("end_team");
+    await pick("team-block-ends", "people");
+    await type("team-block-ends-people", "3");
+    await type("team-block-ends-days", "10");
+    await look("fewer than 3 people for 10 days");
     await shot("blocks-ends-preview");
-    await note("team ends, preview");
-    await signed("team_ends", "With fewer than 3 people");
+    await note("team ends, looked over");
+    await sign();
+    await reads("end_team", "fewer than 3 people for 10 days");
     await part("People");
     await (await byId("team-ends-soon")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "a club of one, below 3 people, does not say it ends by itself" });
     expect(await text("team-ends-soon")).toContain("The team has fewer than 3 people.");
@@ -114,62 +72,60 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
     await note("team ends");
   });
 
-  it("taken out again, the team no longer says it ends", async () => {
-    await change("team_ends");
-    await pick("team-rule-pick", "none");
-    await shown("The team goes on until the people who can end it do.");
-    // Off the short list, so its row is under "Show everything"; the page
-    // is drawn anew for the new version, so wait for that before leaving.
-    await click("team-rule-sign");
-    await browser.waitUntil(async () => {
-      const row = await byId("team-rule-team_ends");
-      return !(await (await byId("team-rule-sign")).isExisting()) && (await row.isExisting()) && (await text("team-rule-team_ends")).includes("The team goes on until");
-    }, { timeout: 300_000, timeoutMsg: "the agreement still says the team ends by itself" });
+  it("taken out again, the block is gone and the team no longer says it ends", async () => {
+    await change();
+    await openBlock("end_team");
+    await click("team-page-remove");
+    await look("The team goes on until the people who can end it do.");
+    await sign();
+    expect(await blockSays("end_team")).toBe("");
     await part("People");
     await (await byId("team-ends-soon")).waitForDisplayed({ reverse: true, timeout: 300_000, timeoutMsg: "the team still says it ends by itself" });
   });
 
-  it("a removal is shown to the team first", async () => {
-    await change("removal_notice");
-    await pick("team-rule-pick", "days");
-    await type("team-rule-days", "5");
-    await shown("shown to the team with the reason for 5 days");
-    await signed("removal_notice", "Shown to the team for 5 days");
-    await shot("blocks-removal-notice");
-    await note("removal notice");
-  });
-
-  it("notice before leaving: a number that does not read cannot be signed", async () => {
-    await change("leave_notice");
-    await pick("team-rule-pick", "everyone");
-    await type("team-rule-days", "soon");
-    await browser.waitUntil(async () => !(await (await byId("team-rule-sign")).isEnabled()), { timeout: 15_000, timeoutMsg: "days that are no number could be signed" });
-    await type("team-rule-days", "7");
-    await shown("A person says they will leave 7 days before they do.");
-    await shot("blocks-leave-notice-preview");
-    await signed("leave_notice", "7 days of notice");
-    await note("notice before leaving");
-  });
-
-  it("someone in the team settles a tie", async () => {
-    await change("tie_breaker");
-    await pick("team-rule-pick", "named");
-    await type("team-rule-days", "4");
-    await shown("exactly half have signed it 4 days after it was shown to the team");
-    // The one making the change can be named, as anyone in the team can.
-    expect(await text("team-rule-preview")).toContain("That is you.");
-    await shot("blocks-tie-preview");
-    await note("tie, preview");
-    await signed("tie_breaker", "Settled by one person after 4 days");
+  it("notice before a removal, before leaving, and who settles a tie: three blocks, one signature", async () => {
+    await change();
+    await openBlock("remove_member");
+    await pick("team-block-notice", "days");
+    await type("team-block-notice-days", "5");
+    await openBlock("keeping");
+    // A number that does not read can't be looked over.
+    await type("team-block-notice", "soon");
+    await browser.waitUntil(async () => !(await (await byId("team-page-look")).isEnabled()), { timeout: 15_000, timeoutMsg: "days that are no number could be looked over" });
+    await type("team-block-notice", "7");
+    await openBlock("tie_breaker");
+    const mine = (await vault(PORT_A, "/status")).data?.did ?? "";
+    const choices = await $$('[data-testid^="team-block-who-did:"]');
+    if (await choices.length) await choices[0].click();
+    else {
+      await click("team-block-who");
+      await (await $('[data-testid="team-block-who-choice"][data-value^="did:"]')).click();
+    }
+    await type("team-block-days", "4");
+    await look("shown to the team with the reason for 5 days", "7 days before they do", "exactly half have signed it 4 days after it was shown to the team");
+    // The one making the change can be named, as anyone in the team can; never as a key.
+    const shown = await text("team-page-review");
+    expect(shown).not.toMatch(/did:key|z6Mk/);
+    if (mine) expect(shown).not.toContain(mine);
+    expect(await text("team-changed-lines")).toMatch(/would settle a tie/);
+    await shot("blocks-three-preview");
+    await note("three blocks, looked over");
+    await sign();
+    await reads("remove_member", "for 5 days");
+    await reads("keeping", "7 days before they do");
+    await reads("tie_breaker", "4 days");
+    await note("three blocks, signed");
   });
 
   it("a role needs people: the People part says how many more", async () => {
-    await change("role.member");
-    await type("team-rule-least", "2");
-    await type("team-rule-most", "5");
-    await shown("The team needs at least 2 in it. It has room for 5.");
+    await change();
+    await openBlock("role.member");
+    await type("team-block-least", "2");
+    await type("team-block-most", "5");
+    await look("The team needs at least 2 in it. It has room for 5.");
     await shot("blocks-seats-preview");
-    await signed("role.member", "It has room for 5.");
+    await sign();
+    await reads("role.member", "There are 2 to 5.");
     await part("People");
     await (await byId("team-short")).waitForDisplayed({ timeout: 120_000, timeoutMsg: "a role with nobody in it that needs 2 is not said to be short" });
     expect(await text("team-short")).toContain("The role member needs 2 more people.");
@@ -179,15 +135,16 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
   });
 
   it("the club says who can be a member, in its own words", async () => {
-    await change("who_can_be");
-    await type("team-rule-words", 'People who "row"');
-    await browser.waitUntil(async () => (await (await byId("team-rule-problem")).isExisting()) && (await text("team-rule-problem")).includes("no quotation marks"), { timeout: 60_000, timeoutMsg: "quotation marks were not refused in words" });
-    expect(await (await byId("team-rule-sign")).isEnabled()).toBe(false);
-    await type("team-rule-words", "People who row on the lake");
-    await type("team-rule-months", "12");
-    await shown("The team looks at who meets this again every year.");
+    await change();
+    await click("team-page-add-who_can_be");
+    await type("team-block-who", 'People who "row"');
+    await wrong("no quotation marks");
+    await type("team-block-who", "People who row on the lake");
+    await type("team-block-months", "12");
+    await look("People who row on the lake", "The team looks at who meets this again every year.");
     await shot("blocks-who-preview");
-    await signed("who_can_be", "People who row on the lake (looked at again every year)");
+    await sign();
+    await reads("who_can_be", "People who row on the lake");
     await note("who can be a member");
     await part("People");
     await click("team-invite-open");
@@ -198,35 +155,50 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
   });
 
   it("the club makes a role of its own, calls it something else, and takes it away", async () => {
-    await part("How it works");
-    if (!(await (await byId("team-rule-role-add")).isDisplayed())) await click("team-rules-more");
-    await click("team-rule-role-add");
-    await type("team-rule-role-name", "Boat keeper");
-    await click("team-rule-power-sign");
-    await shown("Whoever holds the role boat keeper can read what the team shares, add to it and sign for the team.");
+    await change();
+    await click("team-page-add-role");
+    await type("team-block-name", "Boat keeper");
+    await type("team-block-about", "Looks after the boats.");
+    await done();
+    // The boat keeper alone signs: then nobody else could ever make someone the first.
+    await openBlock("sign");
+    await pick("team-block-needed-0", "1");
+    const pill = async (name: string) => {
+      for (const one of await $$('[data-testid="team-block-of"] button')) if ((await one.getText()) === name) return one.click();
+      throw new Error(`no role named ${name} to pick`);
+    };
+    await pill("Boat keeper");
+    await pill("Committee");
+    await wrong("where boat keeper decides");
+    await shot("blocks-role-refused");
+    await note("a role nobody could give");
+    await pill("Committee");
+    await look("Boat keeper", "Looks after the boats.");
     await shot("blocks-role-new");
     await note("a new role");
-    await signed("role.boat_keeper", "sign for the team");
+    await sign();
+    await reads("role.boat_keeper", "Looks after the boats.");
+    await reads("sign", "boat keeper");
 
-    // More than anyone who removes people can do: refused before it is signed.
-    await change("role.boat_keeper");
-    await click("team-rule-powers-more");
-    await click("team-rule-power-delete");
-    await browser.waitUntil(async () => (await (await byId("team-rule-problem")).isExisting()) && (await text("team-rule-problem")).includes("nobody could remove someone"), { timeout: 60_000, timeoutMsg: "a role beyond removal was not refused in words" });
-    expect(await (await byId("team-rule-sign")).isEnabled()).toBe(false);
-    await shot("blocks-role-refused");
-    await click("team-rule-power-delete");
-    await type("team-rule-role-name", "Boat house");
-    await shown("The version before called this role boat keeper.");
-    await signed("role.boat_house", "sign for the team");
-    expect(await (await byId("team-rule-role.boat_keeper")).isExisting()).toBe(false);
+    await change();
+    await openBlock("role.boat_keeper");
+    await type("team-block-name", "Boat house");
+    await look("The version before called this role boat keeper.");
+    await sign();
+    await reads("role.boat_house", "Boat house");
+    await reads("sign", "boat house");
+    expect(await blockSays("role.boat_keeper")).toBe("");
 
-    await change("role.boat_house");
-    await click("team-rule-role-gone");
-    await browser.waitUntil(async () => (await (await byId("team-rule-preview")).isExisting()) && (await text("team-rule-preview")).includes("It would no longer say"), { timeout: 60_000, timeoutMsg: "taking the role away was not shown before signing" });
+    // Taken away, it is in no decision any more.
+    await change();
+    await openBlock("role.boat_house");
+    await click("team-page-remove");
+    await look();
     await shot("blocks-role-gone");
-    await click("team-rule-sign");
-    await browser.waitUntil(async () => !(await (await byId("team-rule-sign")).isExisting()) && !(await (await byId("team-rule-role.boat_house")).isExisting()), { timeout: 300_000, timeoutMsg: "the role is still there after it was taken away" });
+    await sign();
+    expect(await blockSays("role.boat_house")).toBe("");
+    expect(await blockSays("sign")).not.toMatch(/boat/i);
+    expect(await there("team-page-failed")).toBe(false);
     await note("a role taken away");
   });
 

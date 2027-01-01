@@ -91,7 +91,7 @@ pub(crate) fn facts(rules: &Rules) -> Vec<Fact> {
     all
 }
 
-fn list(words: &[String]) -> String {
+pub(crate) fn list(words: &[String]) -> String {
     match words {
         [] => String::new(),
         [one] => role_says(one),
@@ -144,7 +144,7 @@ fn among(rules: &Rules, may: May) -> String {
     }
 }
 
-fn share_words(share: Share) -> &'static str {
+pub(crate) fn share_words(share: Share) -> &'static str {
     match share.as_str() {
         "more_than_half" => "more than half",
         "two_thirds" => "two thirds",
@@ -182,7 +182,7 @@ fn step_words(step: &teams::Step, short: bool) -> String {
 }
 
 /// "a", "a and b", "a, b and c".
-fn join_steps(parts: &[String]) -> String {
+pub(crate) fn join_steps(parts: &[String]) -> String {
     match parts {
         [] => String::new(),
         [one] => one.clone(),

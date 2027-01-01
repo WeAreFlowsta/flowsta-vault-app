@@ -82,9 +82,15 @@ export const PART_NAMES: Record<string, string> = {
   keeping: "When someone leaves",
 };
 
+/** A heading people wrote, to stand in quote marks: it ends none of them, and is no longer than a line. */
+function quoted(heading: string): string {
+  const plain = heading.replace(/["\u201c-\u201f\u00ab\u00bb\u2018-\u201b\u2039\u203a\u300c-\u300f\uff02]/g, "'");
+  return `\u201c${plain.length > 60 ? `${plain.slice(0, 60).trimEnd()} \u2026` : plain}\u201d`;
+}
+
 /** A part of the page by the name a person sees on it. Words are always in quote marks, so they never pass for a rule. */
 export function partLabel(part: PagePart): string {
-  if (part.part === "words") return part.heading ? `the words \u201c${part.heading}\u201d` : "words with no heading";
+  if (part.part === "words") return part.heading ? `the words ${quoted(part.heading)}` : "words with no heading";
   if (part.part.startsWith("role.")) return `the role ${roleTitle(part.part.slice(5))}`;
   return PART_NAMES[part.part] ?? "another part";
 }

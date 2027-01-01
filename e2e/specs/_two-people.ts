@@ -3,6 +3,7 @@
 // own data folder is the second, driven through its port, not its window.
 // A third person is a third copy, started the same way (thirdPerson).
 import { resolve } from "node:path";
+import { startWith } from "./_team-page";
 import { API, byId, chip, click, createIdentityInWizard, fill, nudge, PASSWORD, PORT_A, PORT_B, PORT_C, startSecondDevice, startThirdDevice, vault } from "./_helpers";
 
 /** The team the page and the Vaults are asked about, and the other people's identities. */
@@ -78,10 +79,7 @@ async function person(port: number, letter: string, display_name: string) {
 /** Starts a club in the window from its name alone, and leaves its page open. */
 export async function startClub(title: string) {
   await (await $('a[href="/teams/"]')).click();
-  await click("team-new-open", 120_000);
-  await browser.waitUntil(async () => (await $$('[data-testid="team-new-templates"] button')).length === 4, { timeout: 60_000, timeoutMsg: "the templates were not offered" });
-  await (await $$('[data-testid="team-new-templates"] button'))[1].click();
-  await browser.waitUntil(async () => (await text("rule-fact-run")).includes("committee"), { timeout: 15_000, timeoutMsg: "the rows did not change to the club's" });
+  await startWith("club", "A committee looks after it");
   await fill('[data-testid="team-new-title"]', title);
   await click("team-new-start");
   await (await byId("team-page")).waitForDisplayed({ timeout: 600_000, timeoutMsg: "the club's page never opened after Create" });

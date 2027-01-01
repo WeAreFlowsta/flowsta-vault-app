@@ -1,5 +1,5 @@
 /** Example pages of blocks, and a stand-in for how the Vault reads them. Development build only. */
-import { DECISIONS, pageChanges, pageOf, roleOnPage, type Answer, type Block, type BlockOut, type Looked, type PageTemplate, type PartChange, type TeamPageOut } from "./team-page";
+import { DECISIONS, pageChanges, pageOf, roleOnPage, shortWords, type Answer, type Block, type BlockOut, type Looked, type PageTemplate, type PartChange, type TeamPageOut } from "./team-page";
 import { listed } from "./teams";
 
 const KEEPS: Record<string, Answer> = { "keeping.added": "team_keeps_and_copy", "keeping.received": "keep", "keeping.removed": null, "keeping.when_ended": "keep", "keeping.keep_days": "no_limit", leave_notice: "none" };
@@ -35,12 +35,13 @@ function says(block: Block, blocks: Block[]): { id: string; says: string }[] {
   }
 }
 
-const withSays = (blocks: Block[]): BlockOut[] => blocks.map((block) => ({ ...block, says: says(block, blocks) }));
+const withSays = (blocks: Block[]): BlockOut[] => blocks.map((block) => ({ ...block, says: says(block, blocks), short: shortOf(block, blocks) }));
+const shortOf = (block: Block, blocks: Block[]) => (DECISIONS.includes(block.part) ? shortWords(block, blocks) : null);
 
 function rest(blocks: Block[]): BlockOut[] {
   const steps = blocks.find((block) => block.part === "change_agreement")?.steps ?? [];
   const usual: Block[] = [...["remove_member", "give_role", "sign", "end_team"].map((part) => ({ part, steps })), { part: "keeping", answers: KEEPS }, { part: "cannot_act", answers: { cannot_act: { the_others: true, after_days: 30 }, nobody_left: { the_rest: "three_quarters", after_days: 30 } } }, { part: "pause_ais", answers: { "pause.ais": "every_person" } }, { part: "join", answers: { join: "invite" } }, { part: "remind_days", answers: { "lengths.remind_days": 14 } }];
-  return usual.filter((one) => !blocks.some((block) => block.part === one.part)).map((block) => ({ ...block, says: says(block, blocks) }));
+  return usual.filter((one) => !blocks.some((block) => block.part === one.part)).map((block) => ({ ...block, says: says(block, blocks), short: shortOf(block, blocks) }));
 }
 
 const CLUB: Block[] = [
@@ -91,7 +92,7 @@ const missing = (blocks: Block[]): Looked["missing"] =>
     if (block.part.startsWith("role.new_") && !block.name?.trim()) return [{ at, says: "Say what this role is called." }];
     if (block.part !== "words") return [];
     const gaps = [...`${block.heading ?? ""} ${block.text ?? ""}`.matchAll(/\[([^\][]+)\]/g)].map((found) => found[1]);
-    return !block.text?.trim() ? [{ at, says: "Nothing is written here yet." }] : gaps.length > 0 ? [{ at, says: `Fill in: ${gaps.join(", ")}.` }] : [];
+    return !block.text?.trim() ? [{ at, says: "Nothing is written here yet." }] : gaps.length > 0 ? [{ at, says: `\u201c${gaps[0]}\u201d is still to be filled in.` }] : [];
   });
 
 /** What the Vault would answer, near enough to look at. */
@@ -99,7 +100,7 @@ export function sampleAnswer(command: string, args: Record<string, unknown>): un
   const blocks = (args.blocks ?? []) as Block[];
   if (command === "team_page_templates") return SAMPLE_TEMPLATES;
   if (command === "team_page") return SAMPLE_PAGE;
-  if (command === "team_page_look") return { says: withSays(blocks).map((block) => block.says), rest: rest(blocks), missing: missing(blocks), mine: args.team ? [] : blocks.flatMap((block, at) => (blocks.find((one) => one.part === "change_agreement")?.steps?.some((step) => `role.${step.of[0]}` === block.part) ? [at] : [])) } satisfies Looked;
+  if (command === "team_page_look") return { says: withSays(blocks).map((block) => block.says), short: withSays(blocks).map((block) => block.short ?? null), rest: rest(blocks), missing: missing(blocks), mine: args.team ? [] : blocks.flatMap((block, at) => (blocks.find((one) => one.part === "change_agreement")?.steps?.some((step) => `role.${step.of[0]}` === block.part) ? [at] : [])) } satisfies Looked;
   if (command === "team_page_preview") {
     const base = pageOf(SAMPLE_PAGE);
     const now = withSays(blocks);
@@ -110,7 +111,7 @@ export function sampleAnswer(command: string, args: Record<string, unknown>): un
       const before = was[at];
       return before && before.text === block.text && before.heading === block.heading ? [] : [{ before: before ? { heading: before.heading ?? null, text: before.text ?? "" } : null, now: { heading: block.heading ?? null, text: block.text ?? "" }, after: null }];
     });
-    return { missing: [], parts: rules.map((one) => one.part), rules, changed: { now: [], before: [], takes_over: null, words, unreadable: false }, seen: String(pageChanges(base, pageOf({ ...SAMPLE_PAGE, blocks: now })).length) };
+    return { missing: [], parts: rules.map((one) => one.part), rules, changed: { now: [], before: [], takes_over: null, words, unreadable: false }, takes: "It takes 2 signatures, yours among them.", seen: String(pageChanges(base, pageOf({ ...SAMPLE_PAGE, blocks: now })).length) };
   }
   throw new Error("Not in the example pages.");
 }

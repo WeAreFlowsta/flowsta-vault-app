@@ -138,6 +138,8 @@ export default component$(() => {
   const open = useSignal<string | null>(null);
   const busy = useSignal<string | null>(null);
   const changing = useSignal(false);
+  /** The team whose page of blocks is being changed: it is kept while another part is looked at. */
+  const writing = useSignal<string | null>(null);
   // Which part of a team's page is open: team, agreement, apps or history.
   const tab = useSignal("team");
   const adding = useSignal(false);
@@ -1398,14 +1400,17 @@ export default component$(() => {
             }}
           />
         )}
-        {at === "agreement" && team.in_team && !team.ended && (
+        {(at === "agreement" || writing.value === teamId) && team.in_team && !team.ended && (
+          <div class={at === "agreement" ? "contents" : "hidden"}>
           <TeamPage
             key={teamId}
             team={teamId}
             number={team.number}
             me={me}
-            people={team.people.filter((p) => !p.ai && !p.keeper && !p.by_link).map((p) => ({ did: p.did, name: nameOf(p.did, me, known.value), me: p.did === me }))}
+            people={team.people.filter((p) => !p.ai && !p.keeper && !p.by_link).map((p) => ({ did: p.did, name: nameOf(p.did, me, known.value), me: p.did === me, roles: p.roles }))}
             known={known.value}
+            can={mayChange}
+            writing={writing}
             onDone$={async (inForce) => {
               said.value = {
                 tone: "ok",
@@ -1481,6 +1486,7 @@ export default component$(() => {
               )}
             </Card>
           </TeamPage>
+          </div>
         )}
 
         {at === "agreement" && team.in_team && !team.ended && !changing.value && (

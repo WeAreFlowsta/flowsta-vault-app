@@ -2,18 +2,13 @@
 // of the one who runs it: they ask and are turned down, ask again and are
 // let in, are said to be unable to take part and cancel that, leave, and
 // come back once the team lets anyone with the link join by themselves.
-import { byId, click, copyProblems, pick, PORT_B, shot, stopSecondDevice } from "../_helpers";
+import { byId, click, copyProblems, PORT_B, shot, stopSecondDevice } from "../_helpers";
 import { ag, menu, row, rowText, startClub, teamOn, text, there, two, twoPeople, until } from "../_two-people";
+import { change, look, openBlock, part, pick, reads, sign } from "../_team-page";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
 const TITLE = `Allotments ${Date.now()}`;
-const part = async (label: string) => {
-  for (const tab of await $$('[data-testid="team-tabs"] button')) {
-    if ((await tab.getText()) === label) return tab.click();
-  }
-  throw new Error(`the team's page has no part named ${label}`);
-};
 const code = async () => (await (await byId("team-link-code")).getText()).trim();
 /** B, through its port: what it asked, or the words it was refused with. */
 const asB = async (body: Record<string, unknown>) => {
@@ -100,16 +95,14 @@ describe("coming into a team by its link: asking, joining, leaving and coming ba
   });
 
   it("anyone with the link joins: chosen on How it works, and the link says so", async () => {
-    await part("How it works");
-    await (await byId("team-rules")).waitForDisplayed({ timeout: 120_000 });
-    if (!(await (await byId("team-rule-change-join")).isDisplayed())) await click("team-rules-more");
-    await click("team-rule-change-join");
-    await pick("team-rule-pick", "anyone");
-    await browser.waitUntil(async () => (await there("team-rule-preview")) && (await text("team-rule-preview")).includes("joins by themselves"), { timeout: 60_000, timeoutMsg: "open joining was not shown before signing" });
+    await change();
+    await openBlock("join");
+    await pick("team-block-join", "anyone");
+    await look("joins by themselves");
     await shot("join-open-preview");
     await note("open joining, preview");
-    await click("team-rule-sign");
-    await browser.waitUntil(async () => !(await there("team-rule-sign")) && (await there("team-rule-join")) && (await text("team-rule-join")).includes("joins by themselves"), { timeout: 300_000, timeoutMsg: "the agreement does not say anyone with the link joins" });
+    await sign();
+    await reads("join", "joins by themselves");
     await part("People");
     await click("team-invite-open", 300_000);
     // The link made before is for the agreement as it was: a new one is made.
