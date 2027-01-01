@@ -1705,3 +1705,18 @@ label .v-door-bars,
   color: var(--v-fg-2);
   font-size: 14.5px;
 }
+
+/* Where something pressed in a team's diagram stands on its page. */
+.v-hit {
+  animation: v-hit 1.8s ease-out;
+}
+@keyframes v-hit {
+  from {
+    outline: 3px solid var(--v-focus);
+    outline-offset: 2px;
+  }
+  to {
+    outline: 3px solid transparent;
+    outline-offset: 2px;
+  }
+}

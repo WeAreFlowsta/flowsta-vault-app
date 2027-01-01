@@ -55,11 +55,11 @@ export const TeamDiagram = component$<{ page: PageStore; people?: Person[]; onGo
           <div key={n} class="relative flex flex-wrap justify-center gap-6">
             {row.map((box) => (
               <div key={box.role} data-role-box={box.role} data-up={box.up.join(" ")} data-testid="team-diagram-role" class="flex min-w-[min(260px,100%)] max-w-full flex-[0_1_340px] flex-col rounded-[20px] bg-pop px-5 py-[18px] shadow-[inset_0_0_0_1px_var(--v-control-line)]">
-                <h3 class="m-0 text-[18px] font-bold leading-[1.3]">
+                <h2 class="m-0 text-[18px] font-bold leading-[1.3]">
                   <button type="button" class={`${LINK} min-h-8 !font-bold`} onClick$={() => onGo$({ key: box.key, part: box.part })}>
                     {box.title || "No name yet"}
                   </button>
-                </h3>
+                </h2>
                 {box.about && <p class="m-0 text-[14.5px] leading-[1.45] text-fg-2 [overflow-wrap:anywhere]">{`\u201c${box.about}\u201d`}</p>}
                 <p class="m-0 text-[14.5px] leading-[1.45] text-fg-2 [overflow-wrap:anywhere]">{box.how}</p>
                 {box.says && <p class="m-0 pt-1 text-[14.5px] leading-[1.45] text-fg [overflow-wrap:anywhere]">{box.says}</p>}
@@ -83,7 +83,7 @@ export const TeamDiagram = component$<{ page: PageStore; people?: Person[]; onGo
       </div>
       {everyone.length > 0 && (
         <div class="flex flex-col gap-2.5">
-          <h3 class="m-0 text-[16px] font-bold text-fg">For everyone</h3>
+          <h2 class="m-0 text-[16px] font-bold text-fg">For everyone</h2>
           <div class="flex flex-wrap gap-2">
             {everyone.map((one) => (
               <button key={`${one.key}-${one.part}`} type="button" class="v-focus flex min-h-10 max-w-full items-center gap-2 rounded-full bg-inset px-[15px] py-1.5 text-left text-[15px] font-medium text-fg [overflow-wrap:anywhere] hover:underline" onClick$={() => onGo$({ key: one.key, part: one.part })}>

@@ -30,6 +30,7 @@ export const BottomBar = component$<{ moreOpen: Signal<boolean> }>(({ moreOpen }
       )}
       <nav
         aria-label="Main"
+        data-noprint
         data-testid="bottom-bar"
         class="v-bottom-bar fixed inset-x-0 bottom-0 z-40 flex items-stretch bg-page px-1 pb-1.5 pt-1.5 min-[800px]:hidden"
       >

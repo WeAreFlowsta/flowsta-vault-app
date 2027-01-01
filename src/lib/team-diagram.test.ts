@@ -48,6 +48,18 @@ test("people who choose one another stand side by side, and nothing is made up w
   assert.equal(diagramOf(page([role("a", { short: "Whoever holds the role a can only read." }), takes("change_agreement", [1, "a"])])).rows[0][0].says, "Whoever holds the role a can only read.");
 });
 
+test("a link anyone joins with, and a count that holds until a day, are said", () => {
+  const blocks = [role("admin"), role("day_member"), { ...takes("add_member", [1, "admin"]), answers: { "ends.needed.add_member": { until: "2027-03-31" } } }, takes("change_agreement", ["all", "admin"])];
+  const join = (answer: string): BlockOut => ({ part: "join", says: [{ id: "join", says: "Anyone who has the team's link joins by themselves, with the role day member. They take no part." }], answers: { join: answer } });
+  const how = (all: BlockOut[], rest: BlockOut[] = []) => diagramOf(page(all, rest)).rows.flat().find((box) => box.role === "day_member")!.how;
+  assert.equal(how([...blocks, join("anyone")]), "Anyone with the team's link joins by themselves. Others are let in by any one person with the role admin, until the end of 2027-03-31 (UTC).");
+  assert.equal(how(blocks, [join("ask")]), "Let in by any one person with the role admin, until the end of 2027-03-31 (UTC).");
+  // With two roles that have a say in nothing, it is the one the rule names.
+  const two = diagramOf(page([...blocks, role("guest"), join("anyone")])).rows.flat();
+  assert.deepEqual(two.filter((box) => box.how.startsWith("Anyone")).map((box) => box.role), ["day_member"]);
+  assert.equal(diagramOf(page(blocks)).rows.flat()[0].decides[0].line, "Any one of them, until the end of 2027-03-31 (UTC)");
+});
+
 test("a line goes down from one box to another, and never up", () => {
   assert.deepEqual(wire({ x: 50, bottom: 100 }, { x: 90, top: 146 }), { line: "M50 100V124H90V144", arrow: "M85 138l5 6 5-6" });
   assert.equal(wire({ x: 50, bottom: 100 }, { x: 90, top: 80 }), null);

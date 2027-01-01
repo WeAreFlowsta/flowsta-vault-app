@@ -43,6 +43,8 @@ export interface Person {
   me?: boolean;
   /** The roles they hold, as the agreement names them. */
   roles?: string[];
+  /** What else is to be said beside their name: "away", "joined with the link". */
+  note?: string;
 }
 
 const LABEL = "text-[15px] font-semibold text-fg";

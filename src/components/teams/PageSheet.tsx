@@ -5,8 +5,9 @@
  */
 import { component$ } from "@builder.io/qwik";
 import type { Person } from "~/components/teams/BlockFields";
-import { fullDid } from "~/lib/agreements";
+import { fullDid, shortDid } from "~/lib/agreements";
 import { localDay } from "~/lib/dates";
+import { LEGEND } from "~/components/teams/BlockPage";
 import { blockTitle, roleKey, shownSays, type BlockOut, type PageStore } from "~/lib/team-page";
 import { roleTitle } from "~/lib/team-words";
 import { listed } from "~/lib/teams";
@@ -21,6 +22,13 @@ export const PageSheet = component$<{
   signed: string[];
 }>(({ page, version, people, made, signed }) => {
   const day = made ? localDay(Date.parse(made)) : "";
+  const named = (one: Person) => (one.note ? `${one.name} (${one.note})` : one.name);
+  /** The people a rule names, which its sentence does not. */
+  const names = (block: BlockOut) =>
+    [block.answers?.cannot_act, block.answers?.tie_breaker].flatMap((answer) => {
+      const who = answer && typeof answer === "object" ? ((answer as { named?: string; who?: string }).named ?? (answer as { who?: string }).who) : undefined;
+      return who ? [people.find((one) => one.did === who)?.name ?? shortDid(who)] : [];
+    });
   const part = (block: BlockOut, number: number) => {
     const words = block.part === "words";
     const role = roleKey(block.part);
@@ -35,12 +43,15 @@ export const PageSheet = component$<{
         {words && <p class="v-print-soft v-print-small">End of words only</p>}
         {role !== null && block.about?.trim() && <p class="v-print-para break-words">{`\u201c${block.about.trim()}\u201d`}</p>}
         {!words &&
-          shownSays(block, page.blocks, true).map((line) => (
-            <p key={line} class="v-print-para break-words">
+          shownSays(block, page.blocks, true).map((line, n) => (
+            <p key={n} class="v-print-para break-words">
               {line}
             </p>
           ))}
-        {role !== null && <p class="v-print-para break-words">{held.length > 0 ? `Now: ${listed(held.map((one) => one.name))}.` : "Now: nobody."}</p>}
+        {names(block).map((name) => (
+          <p key={name} class="v-print-para break-words">{`Named for it: ${name}.`}</p>
+        ))}
+        {role !== null && <p class="v-print-para break-words">{held.length > 0 ? `Now: ${listed(held.map(named))}.` : "Now: nobody."}</p>}
       </div>
     );
   };
@@ -51,6 +62,7 @@ export const PageSheet = component$<{
         <h1 class="v-print-title">{page.title}</h1>
         <div class="v-print-rule mx-auto" />
         <p class="v-print-soft v-print-small">{[page.is_a ? page.is_a.replace(/^./, (letter) => letter.toUpperCase()) : "", day ? `This version was made on ${day}` : ""].filter(Boolean).join(" · ")}</p>
+        <p class="v-print-soft v-print-small">{LEGEND}</p>
         {signed.length > 0 && <p class="v-print-soft v-print-small">{`Signed by ${listed(signed)}.`}</p>}
       </div>
       {page.blocks.map((block, n) => part(block, n + 1))}
@@ -66,7 +78,7 @@ export const PageSheet = component$<{
             </tr>
             {people.map((one) => (
               <tr key={one.did}>
-                <td>{one.name}</td>
+                <td>{named(one)}</td>
                 <td>{(one.roles ?? []).map(roleTitle).join(", ")}</td>
                 <td class="v-print-tiny break-all">{fullDid(one.did)}</td>
               </tr>

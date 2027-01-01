@@ -105,13 +105,15 @@ export const TeamPage = component$<{
   number: number;
   me: string;
   people: Person[];
+  /** Who else holds a role: AIs, and people who joined with the link. Nobody names them for anything. */
+  others: Person[];
   known: KnownPerson[];
   /** Whether a new version can be written now: one at a time. */
   can: boolean;
   /** The changes being written, by team. Held by the page around this one, so that looking elsewhere loses nothing. */
   writing: Record<string, Writing>;
   onDone$: QRL<(inForce: boolean) => void>;
-}>(({ team, number, me, people, known, can, writing, onDone$ }) => {
+}>(({ team, number, me, people, others, known, can, writing, onDone$ }) => {
   /** The newest the Vault gave: not read yet; read, and there is none; or the page. */
   const newest = useSignal<{ given: TeamPageOut | null; base: PageStore | null } | undefined>(undefined);
   const failed = useSignal<string | null>(null);
@@ -121,7 +123,7 @@ export const TeamPage = component$<{
   /** The page (0), or the same as a diagram (1). */
   const view = useSignal(0);
   /** The name whoever is here has on paper. */
-  const mine = useSignal("");
+  const mine = useSignal<string | null>(null);
 
   const read = $(async () => {
     const given = await askPage<TeamPageOut | null>("team_page", { team });
@@ -203,6 +205,7 @@ export const TeamPage = component$<{
   });
 
   const now = writing[team];
+  const everyone = [...people, ...others];
   const given = now?.given ?? newest.value?.given;
   const base = now?.base ?? newest.value?.base;
   if (!now && newest.value === undefined) return failed.value ? <Alert tone="warn" title="This team's page can't be read" data-testid="team-page-failed">{failed.value}</Alert> : <StillWorking when />;
@@ -222,7 +225,7 @@ export const TeamPage = component$<{
         <div class="flex flex-wrap items-center justify-between gap-2.5">
           <PageViews view={view} />
           <div class="flex flex-wrap gap-2.5">
-            <Button size={50} data-testid="team-page-print" onClick$={print}>
+            <Button size={50} data-testid="team-page-print" disabled={mine.value === null} onClick$={print}>
               Print or save as PDF
             </Button>
             {given.i_may_change && can && (
@@ -232,8 +235,8 @@ export const TeamPage = component$<{
             )}
           </div>
         </div>
-        <ReadPage page={base} people={people} view={view} />
-        <PageSheet page={base} version={given.version} people={people.map((one) => ({ ...one, name: onPaper(one.did) }))} made={given.made_at} signed={given.signed_by.map(onPaper)} />
+        <ReadPage page={base} people={everyone} view={view} />
+        <PageSheet page={base} version={given.version} people={everyone.map((one) => ({ ...one, name: onPaper(one.did) }))} made={given.made_at} signed={given.signed_by.map(onPaper)} />
       </div>
     );
   }
@@ -262,7 +265,7 @@ export const TeamPage = component$<{
       {over.value ? (
         <LookOver base={base} page={over.value.page} change={over.value.change} me={me} known={known} busy={working} moved={moved || waits} onBack$={back} onSign$={sign} />
       ) : (
-        <BlockPage page={page} team={team} held={given.held} people={people} open={open}>
+        <BlockPage page={page} team={team} held={given.held} people={people} everyone={everyone} open={open}>
           {changes.length > 0 && (
             <div class="flex flex-col gap-1 border-t border-inset-line pt-3.5" data-testid="team-page-count">
               <b class="text-[15px] font-semibold text-fg">{changes.length === 1 ? "1 change" : `${changes.length} changes`}, one signature</b>

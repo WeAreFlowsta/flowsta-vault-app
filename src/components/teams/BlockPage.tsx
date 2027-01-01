@@ -44,7 +44,7 @@ import {
   type Words,
 } from "~/lib/team-page";
 
-const LEGEND = "Flowsta Vault holds everyone to these. Blocks marked Words only are promises people sign.";
+export const LEGEND = "Flowsta Vault holds everyone to these. Blocks marked Words only are promises people sign.";
 /** How long a pause in typing is, before the page is read again. */
 const PAUSE_MS = 250;
 
@@ -151,6 +151,9 @@ const goTo = $((page: PageStore, spot: Spot) => {
     const found = at < 0 ? document.querySelector<HTMLElement>(`[data-testid="team-page-rest-${spot.part}"]`) : document.querySelectorAll<HTMLElement>('[data-testid="team-page-block"]')[at];
     found?.scrollIntoView({ block: "center" });
     found?.focus({ preventScroll: true });
+    // Pressed with a mouse, focus alone shows nothing.
+    found?.classList.add("v-hit");
+    setTimeout(() => found?.classList.remove("v-hit"), 1800);
   }, 80);
 });
 
@@ -175,7 +178,7 @@ export const ReadPage = component$<{ page: PageStore; people?: Person[]; view?: 
     <section aria-label="How it works" class="v-card flex min-w-0 flex-col rounded-3xl px-[clamp(20px,3.5vw,40px)] pb-3 pt-1 max-sm:px-[18px]">
       <p class="m-0 border-b border-inset-line pb-3.5 pt-3 text-[14.5px] text-fg-2">{LEGEND}</p>
       {page.blocks.map((block, i) => (
-        <div key={block.key} tabIndex={-1} class={["v-focus rounded-[14px] grid grid-cols-[30px_minmax(0,1fr)] gap-x-2 py-[9px] max-sm:grid-cols-[22px_minmax(0,1fr)] max-sm:gap-x-1.5", i > 0 && "border-t border-inset-line"]} data-testid="team-page-block" data-part={block.part}>
+        <div key={block.key} tabIndex={-1} class={["v-focus focus:rounded-[14px] grid grid-cols-[30px_minmax(0,1fr)] gap-x-2 py-[9px] max-sm:grid-cols-[22px_minmax(0,1fr)] max-sm:gap-x-1.5", i > 0 && "border-t border-inset-line"]} data-testid="team-page-block" data-part={block.part}>
           <span class="font-semibold tabular-nums leading-[44px] text-fg-2">{i + 1}</span>
           <Heading block={block} title={blockTitle(block, page.blocks, page.is_a)} />
           <div class="col-start-2 flex min-w-0 max-w-[66ch] flex-col gap-1.5 pb-1.5 text-[16.5px] leading-[1.55] max-sm:col-span-2 max-sm:col-start-1">
@@ -201,11 +204,13 @@ export const BlockPage = component$<{
   ready?: Words[];
   /** Who can be named for something: the people in the team. */
   people?: Person[];
+  /** Everyone who holds a role, those nobody names for anything too. */
+  everyone?: Person[];
   /** The block that is open, by its key. */
   open: Signal<number | null>;
   /** Where the team's name is typed, by its test id, for a page that needs one still. */
   nameAt?: string;
-}>(({ page, team, held = [], ready = [], people = [], open, nameAt }) => {
+}>(({ page, team, held = [], ready = [], people = [], everyone = people, open, nameAt }) => {
   const tab = useSignal(0);
   const all = useSignal(false);
 
@@ -312,7 +317,7 @@ export const BlockPage = component$<{
         {view.value === 1 && (
           <TeamDiagram
             page={page}
-            people={people}
+            people={everyone}
             onGo$={(spot) => {
               if (spot.key !== null) return openBlock(spot.key);
               view.value = 0;
@@ -404,7 +409,7 @@ export const BlockPage = component$<{
                       </span>
                       <div id={`team-block-says-${block.key}`} class={`max-w-[66ch] gap-1.5 pb-1.5 text-[16.5px] leading-[1.55] ${BODY}`}>
                         <BlockBody block={block} blocks={page.blocks} all={all.value} settled={page.settled} folded={folded && open.value === block.key} />
-                        {roleKey(block.part) !== null && <Holders role={roleKey(block.part)!} people={people} />}
+                        {roleKey(block.part) !== null && <Holders role={roleKey(block.part)!} people={everyone} />}
                       </div>
                     </div>
                   )}

@@ -49,10 +49,20 @@ export function diagramOf(page: Pick<PageStore, "blocks" | "rest" | "is_a">): Di
   const spot = (block: Placed): Spot => ({ key: block.key ?? null, part: block.part });
   const decisions: Placed[] = DECISIONS.flatMap((part) => [...blocks, ...page.rest].filter((block) => block.part === part).slice(0, 1));
   const stepsOf = (part: string): Taken[] => decisions.find((block) => block.part === part)?.steps ?? [];
+  /** What a count says while it holds until a day only. */
+  const until = (part: string): string => {
+    const end = decisions.find((block) => block.part === part)?.answers?.[`ends.needed.${part}`] as { until?: string } | null | undefined;
+    return end?.until ? `, until the end of ${end.until} (UTC)` : "";
+  };
   const counted = (steps: Taken[]) => [...new Set(steps.flatMap((step) => step.of))];
   const choosing = counted(stepsOf("give_role"));
   // Someone who has a say in nothing is let in; a role with a say is given.
   const hasSay = (role: string) => decisions.some((block) => counted(block.steps ?? []).includes(role));
+
+  // Where anyone with the link joins, the role they get: one with a say in nothing.
+  const join = [...blocks, ...page.rest].find((block) => block.part === "join");
+  const plain = blocks.flatMap((block) => roleKey(block.part) ?? []).filter((role) => !hasSay(role));
+  const byLink = join?.answers?.join !== "anyone" ? null : plain.length === 1 ? plain[0] : (plain.find((role) => join.says.some((one) => one.says.includes(`with the role ${role.replaceAll("_", " ")}.`))) ?? null);
 
   const box = (block: Placed): Box => {
     const role = roleKey(block.part)!;
@@ -65,11 +75,13 @@ export function diagramOf(page: Pick<PageStore, "blocks" | "rest" | "is_a">): Di
       role,
       title: roleOnPage(blocks, role),
       about: block.about?.trim() || null,
-      how: whole ? `${say ? "Chosen" : "Let in"} by ${listed(stepsSay(steps, blocks))}${term}.` : `It is still to be said who ${say ? "chooses them" : "lets them in"}.`,
+      how: whole
+        ? `${say ? "Chosen" : role === byLink ? "Anyone with the team's link joins by themselves. Others are let in" : "Let in"} by ${listed(stepsSay(steps, blocks))}${until(say ? "give_role" : "add_member")}${term}.`
+        : `It is still to be said who ${say ? "chooses them" : "lets them in"}.`,
       says: block.short ?? null,
       decides: decisions.flatMap((one) => {
         const step = one.steps?.find((step) => step.of.includes(role));
-        return step ? [{ ...spot(one), title: blockTitle(one, blocks, page.is_a), line: shareOf(step, role, one.steps!, blocks) }] : [];
+        return step ? [{ ...spot(one), title: blockTitle(one, blocks, page.is_a), line: `${shareOf(step, role, one.steps!, blocks)}${until(one.part)}` }] : [];
       }),
       // Those who choose stand on top, whoever else among them has to agree.
       up: say ? (choosing.includes(role) ? [] : choosing) : counted(steps),
@@ -92,7 +104,7 @@ export function diagramOf(page: Pick<PageStore, "blocks" | "rest" | "is_a">): Di
 function shareOf(step: Taken, role: string, steps: Taken[], blocks: Block[]): string {
   const many = howMany(step.needed).find(([key]) => key === String(step.needed))![1];
   const others = step.of.filter((one) => one !== role).map((one) => roleOnPage(blocks, one));
-  const rest = stepsSay(steps.filter((one) => one !== step), blocks);
+  const rest = stepsSay(steps.filter((one) => one !== step), blocks).map((says) => says.replace("[whom?]", "people still to be picked"));
   return `${many} them${others.length > 0 ? ` and ${listed(others)}, counted together` : ""}${rest.length > 0 ? `, with ${listed(rest)}` : ""}`;
 }
 
