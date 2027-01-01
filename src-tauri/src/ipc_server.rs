@@ -3157,6 +3157,8 @@ fn a_minute_for(action: &str) -> Option<usize> {
         "team_secret_run" => Some(60),
         // A question to the person each time.
         "team_secret_set" => Some(6),
+        // Each reads every team's secrets.
+        "team_secret_check" => Some(60),
         "teams" | "team_check" | "team_space" | "team_list" => Some(600),
         // Each one is a question to the person.
         "team_change" => Some(30),
@@ -3900,6 +3902,46 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
     match crate::team_secrets::run(&run, &opened.value).await {
         Ok(out) => axum::response::IntoResponse::into_response(Json(out)),
         Err(why) => agreements_error(StatusCode::BAD_REQUEST, "not_started", &why),
+    }
+}
+
+/// POST /team-secret/check `{ pieces: [base64, ...] }`: a program on this
+/// computer (a hook before a commit) asks whether any of these pieces of
+/// text holds one of the values this person's Vault can open. Nothing is
+/// asked of the person, and the text is kept nowhere. The answer is
+/// `{ found: [{ piece, line, team, secret }], looked, not_all }`: `piece`
+/// counts from 0 and `line` from 1; `looked` is false when there was no
+/// value to look for; `not_all` is true when some secret could not be
+/// looked for (its value is under 12 characters, or has not reached this
+/// Vault). A value is never in the answer, and a team is named only where
+/// its secret was found. One program is answered for 256 MB of text an
+/// hour: 429 `too_much` after that. A web page cannot ask: 403 `not_for_web`.
+async fn team_secret_check_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<serde_json::Value>) -> axum::response::Response {
+    let (client_id, _) = match agreements_caller(&state, &headers, "team_secret_check") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    if from_a_page(extract_origin(&headers).as_deref()) {
+        return agreements_error(StatusCode::FORBIDDEN, "not_for_web", "Only a program on this computer can have text looked through for a team's secrets.");
+    }
+    let Some(pieces) = crate::secret_check::pieces_of(&req) else {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Send the text as pieces, each in base64.");
+    };
+    {
+        static AMOUNT: std::sync::Mutex<Option<crate::secret_check::Amount>> = std::sync::Mutex::new(None);
+        let more = pieces.iter().map(Vec::len).sum();
+        if !AMOUNT.lock().unwrap().get_or_insert_with(Default::default).takes(&asker_id(&state.app_state, &client_id), more, std::time::Instant::now()) {
+            return agreements_error(StatusCode::TOO_MANY_REQUESTS, "too_much", "This program had as much looked through as it can in an hour. Ask again later.");
+        }
+    }
+    let (values, missing) = match crate::team_home::secrets_opened(&state.app_state).await {
+        Ok(opened) => opened,
+        Err(why) => return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &why),
+    };
+    let looked = !values.is_empty();
+    match tokio::task::spawn_blocking(move || crate::secret_check::look(&values, &pieces)).await {
+        Ok((found, short)) => axum::response::IntoResponse::into_response(Json(serde_json::json!({ "found": found, "looked": looked, "not_all": missing || short }))),
+        Err(_) => agreements_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "The text could not be looked through."),
     }
 }
 
@@ -8379,7 +8421,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/seal", "/seal-check", "/team-secret/run", "/team-secret/set", "/team-list", "/team-change",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/seal", "/seal-check", "/team-secret/run", "/team-secret/set", "/team-secret/check", "/team-list", "/team-change",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -9537,6 +9579,7 @@ pub async fn start_ipc_server(
         .route("/seal-check", post(seal_check_handler))
         .route("/team-secret/run", post(team_secret_run_handler))
         .route("/team-secret/set", post(team_secret_set_handler))
+        .route("/team-secret/check", post(team_secret_check_handler))
         .route("/agreements/propose", post(agreement_propose_handler))
         .route("/agreements/status", get(agreement_status_handler))
         .route("/agreements/export", get(agreement_export_handler))

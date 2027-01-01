@@ -5612,6 +5612,34 @@ pub(crate) async fn secret_for_use(state: &Arc<AppState>, team: &str, name: &str
     Ok((record.state.rules.title.clone(), secret, opened, record.state.rules.lengths.secret_yes_minutes()))
 }
 
+/// Every secret's value this identity can open, in all its teams, to look
+/// for in text that is about to go out. And whether some could not be: not
+/// handed to this identity yet, or a team that did not read just now.
+pub(crate) async fn secrets_opened(state: &Arc<AppState>) -> Result<(Vec<crate::secret_check::Looked>, bool), String> {
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let seed = crate::delivery::identity_seed(state).ok_or("Unlock your Vault first.")?;
+    let now = crate::agreements::now_ms();
+    let (mut out, mut missing) = (Vec::new(), false);
+    for (held, _) in held_all(state).await? {
+        let other = async {
+            let pieces = read(state, &held).await.ok()?;
+            let record = pieces.read(&held.team, &flowsta_certificates::NoRecords).ok()?;
+            Some((pieces, record))
+        };
+        let Ok(Some((pieces, record))) = tokio::time::timeout(LOOK_THROUGH, other).await else {
+            missing = true;
+            continue;
+        };
+        for secret in crate::team_secrets::read(&record.state, &pieces.secrets, &pieces.secrets_shared, now, &flowsta_certificates::NoRecords) {
+            match secret.open(&me, &seed) {
+                Some(opened) => out.push(crate::secret_check::Looked { team: record.state.rules.title.clone(), name: secret.name.clone(), opened }),
+                None => missing = true,
+            }
+        }
+    }
+    Ok((out, missing))
+}
+
 /// Writes down one use of a secret: who, when, and the command as approved.
 pub(crate) async fn secret_used(state: &Arc<AppState>, team: &str, secret: &crate::team_secrets::Secret, command: &str) -> Result<(), String> {
     let (me, _, current, _, _) = open_team(state, team).await?;

@@ -23,6 +23,7 @@ mod team_keeper;
 mod team_home;
 mod team_page;
 mod team_rules;
+mod secret_check;
 mod team_secrets;
 mod team_words;
 mod seals;
