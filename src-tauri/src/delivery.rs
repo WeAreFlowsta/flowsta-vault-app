@@ -379,6 +379,24 @@ struct Collected {
     asks: usize,
     /// How many asks to keep copies for a team arrived.
     keeps: usize,
+    /// How many keys of a team's home wait here, by who sent them and the
+    /// team: nobody fills the mailbox with homes that never come.
+    waits: std::collections::BTreeMap<String, usize>,
+}
+
+/// How many keys from one person, for one team, wait in the mailbox at once.
+const MAX_WAITING_KEYS: usize = 10;
+
+impl Collected {
+    /// Whether one more of them waits.
+    fn one_waits(&mut self, from: String) -> Handled {
+        let waiting = self.waits.entry(from).or_default();
+        *waiting += 1;
+        if *waiting > MAX_WAITING_KEYS {
+            return Handled::Cleared { answered: false };
+        }
+        Handled::NotYet
+    }
 }
 
 /// What became of one opened mail.
@@ -448,6 +466,7 @@ async fn handle(state: &Arc<AppState>, me: &str, root: &std::path::Path, seed: &
             }
             Ok(crate::team_home::Taken::No) => Handled::Cleared { answered: false },
             Ok(crate::team_home::Taken::NotYet) => Handled::NotYet,
+            Ok(crate::team_home::Taken::Waits { from }) => collected.one_waits(from),
             Err(why) => {
                 log::info!("[mail] a team's key could not be kept this round: {}", why);
                 Handled::NotYet

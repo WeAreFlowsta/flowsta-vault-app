@@ -424,6 +424,36 @@ impl Held {
         *self != before
     }
 
+    /// [`Held::stands`], by what was read here. A home none of whose own
+    /// records is here yet is not left for an older one: what says its
+    /// change stands may be in it. It stays so a day at most, since each
+    /// member's Vault writes where the history stands into the home it is in.
+    fn placed(&mut self, pieces: &Pieces, record: &teams::Record, homes: &[(Option<String>, String)]) -> bool {
+        let last = homes.last().and_then(|(_, cause)| self.generations.iter().find(|home| home.cause == *cause)).filter(|home| !pieces.unread.contains(&home.cause)).map_or(0, |home| home.generation);
+        let may_go: Vec<&str> = self.generations.iter().filter(|home| !pieces.unread.contains(&home.cause) || home.generation <= last).map(|home| home.cause.as_str()).collect();
+        let lost = pieces.lost(record, may_go);
+        self.stands(homes, &lost)
+    }
+
+    /// The home in use, when it is the last one the history read here
+    /// names: only then is its key handed over. By a history that has not
+    /// all arrived, or that went another way, the people in the team
+    /// include whoever that home was made to keep out.
+    pub(crate) fn to_hand_over(&self, homes: &[(Option<String>, String)]) -> Option<&Secrets> {
+        self.current().filter(|home| homes.last().is_some_and(|(_, cause)| *cause == home.cause))
+    }
+
+    /// The home to write to by what was read just now, for whoever asks
+    /// before this device's first round said which it is.
+    pub(crate) fn current_by(&self, pieces: &Pieces, record: &teams::Record) -> Option<Secrets> {
+        if self.now.is_some() {
+            return self.current().cloned();
+        }
+        let mut read = self.clone();
+        read.placed(pieces, record, &pieces.makers_and_causes(record, &flowsta_certificates::NoRecords));
+        read.current().cloned()
+    }
+
     /// This, with the homes that are kept already and are not in it.
     fn beside(&self, have: &Held) -> Held {
         let mut all = self.clone();
@@ -700,6 +730,8 @@ pub(crate) struct Pieces {
     /// The nodes whose word on a time this Vault counts. Without it no
     /// time is read, and a change that needs one waits.
     pub holders: Option<crate::node_time::Holders>,
+    /// The homes, by their cause, of which nothing is here yet.
+    pub unread: Vec<String>,
 }
 
 impl Pieces {
@@ -1347,7 +1379,9 @@ pub(crate) async fn read(state: &Arc<AppState>, held: &Held) -> Result<Pieces, S
     let mut found = Vec::new();
     let mut reached = false;
     let mut last_error = String::new();
+    let mut unread = Vec::new();
     for home in &held.generations {
+        let before = found.len();
         match read_one(state, home, &held.generations).await {
             Ok(pieces) => {
                 reached = true;
@@ -1355,12 +1389,16 @@ pub(crate) async fn read(state: &Arc<AppState>, held: &Held) -> Result<Pieces, S
             }
             Err(e) => last_error = e,
         }
+        if found.len() == before {
+            unread.push(home.cause.clone());
+        }
     }
     if !reached && !held.generations.is_empty() {
         return Err(last_error);
     }
     let mut pieces = Pieces::gather(found);
     pieces.holders = crate::node_time::holders(&state.data_dir);
+    pieces.unread = unread;
     Ok(pieces)
 }
 
@@ -1376,6 +1414,7 @@ pub(crate) async fn held_all(state: &Arc<AppState>) -> Result<Vec<(Held, String)
 }
 
 /// Which home each team is in, as its history last read on this device.
+/// Only a round writes it ([`stand`]), one at a time.
 static NOW: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// By identity too: two of a person's identities can be in one team.
@@ -1387,9 +1426,6 @@ fn now_key(state: &AppState, team: &str) -> String {
 /// its other devices read it. A home another device took in meanwhile is
 /// kept: its mail is cleared, so it would not come again.
 pub(crate) async fn keep_held(state: &Arc<AppState>, held: &Held) -> Result<(), String> {
-    if let Some(cause) = &held.now {
-        NOW.lock().unwrap().insert(now_key(state, &held.team), cause.clone());
-    }
     let now = crate::agreements::now_ms();
     let have = held_all(state).await?.into_iter().find(|(have, _)| have.team == held.team);
     let held = &have.as_ref().map_or_else(|| held.clone(), |(have, _)| held.beside(have));
@@ -1447,6 +1483,9 @@ pub(crate) enum Taken {
     /// Not mail this Vault can stand behind yet (the founding agreement or
     /// the invite it belongs to has not arrived): left in the mailbox.
     NotYet,
+    /// The same, for a home the history here gives no reason for yet. Only
+    /// so many from one person about one team wait at once.
+    Waits { from: String },
     /// Not taken, for good: nobody in the team signed for it, or another
     /// seed for that generation is already held.
     No,
@@ -1487,7 +1526,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
             let carried = mail.get("history").and_then(|history| serde_json::from_value::<History>(history.clone()).ok());
             match held_maker(&pieces, &record, carried.as_ref(), &secrets, &by, me, &records) {
                 Maker::Is(maker) => Some(maker),
-                Maker::Later => return Ok(Taken::NotYet),
+                Maker::Later => return Ok(Taken::Waits { from: format!("{by} {}", secrets.team) }),
                 Maker::No => return Ok(Taken::No),
             }
         }
@@ -1538,8 +1577,8 @@ enum Maker {
 /// its maker, and then together with what is held, so that what either
 /// leaves out is there. Someone who was let in again, or who joined where
 /// the history then went another way, learns of it so.
-fn held_maker(pieces: &Pieces, record: &teams::Record, carried: Option<&History>, secrets: &Secrets, by: &str, me: &str, records: &impl flowsta_certificates::Records) -> Maker {
-    if let Some(maker) = maker_of(pieces, record, secrets, records) {
+fn held_maker(pieces: &Pieces, own: &teams::Record, carried: Option<&History>, secrets: &Secrets, by: &str, me: &str, records: &impl flowsta_certificates::Records) -> Maker {
+    if let Some(maker) = maker_of(pieces, own, secrets, records) {
         return maker.map_or(Maker::No, Maker::Is);
     }
     let Some(carried) = carried else { return Maker::No };
@@ -1548,6 +1587,12 @@ fn held_maker(pieces: &Pieces, record: &teams::Record, carried: Option<&History>
     }
     let all = pieces.with(carried);
     let Ok(record) = all.read(&secrets.team, records) else { return Maker::Later };
+    // Someone who is out of the team by this history does not take it
+    // another way by what they send along.
+    let here = own.applied.iter().all(|mine| record.applied.iter().any(|applied| applied.hash == mine.hash));
+    if !here && own.state.member(by).is_none() {
+        return Maker::Later;
+    }
     match maker_of(&all, &record, secrets, records) {
         Some(Some(maker)) if record.state.member(me).is_some() => Maker::Is(maker),
         _ => Maker::Later,
@@ -1654,9 +1699,9 @@ async fn take_invite(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Ta
 async fn take_accept(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Taken, String> {
     let (Some(team), Some(hash), Some(signature)) = (mail.get("team").and_then(Value::as_str), mail.get("proposal").and_then(Value::as_str), mail.get("signature").and_then(|signature| teams::Signature::from_value(signature).ok())) else { return Ok(Taken::No) };
     let Some(held) = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(Taken::No) };
-    let Some(current) = held.current().cloned() else { return Ok(Taken::No) };
     let Ok(pieces) = read(state, &held).await else { return Ok(Taken::NotYet) };
     let Ok(record) = pieces.read(team, &flowsta_certificates::NoRecords) else { return Ok(Taken::NotYet) };
+    let Some(current) = held.current_by(&pieces, &record) else { return Ok(Taken::No) };
     if record.state.person(me).is_none() {
         return Ok(Taken::No);
     }
@@ -1970,8 +2015,11 @@ async fn running(state: &Arc<AppState>, resources: &std::path::Path, secrets: &S
 /// Writes from here on to the home the history says the team is in. True
 /// when that is another than before.
 async fn stand(state: &Arc<AppState>, resources: &std::path::Path, held: &mut Held, current: &mut Secrets, pieces: &Pieces, record: &teams::Record, homes: &[(Option<String>, String)]) -> Result<bool, String> {
-    let lost = pieces.lost(record, held.generations.iter().map(|home| home.cause.as_str()));
-    if !held.stands(homes, &lost) {
+    let moved = held.placed(pieces, record, homes);
+    if let Some(cause) = &held.now {
+        NOW.lock().unwrap().insert(now_key(state, &held.team), cause.clone());
+    }
+    if !moved {
         return Ok(false);
     }
     keep_held(state, held).await?;
@@ -2241,8 +2289,10 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         keep_held(state, held).await?;
         changed = true;
     }
-    // What this identity made goes to every other person in the team.
-    if held.made_here(&current) {
+    // What this identity made goes to every other person in the team, once
+    // it is the home the history read here names last.
+    let named = held.to_hand_over(&makers).is_some_and(|home| home.cause == current.cause);
+    if named && held.made_here(&current) {
         let history = History::of(&pieces, &record);
         let before = held.handed.len();
         for member in record.state.members.iter().filter(|member| matches!(member.kind, teams::Kind::Person | teams::Kind::ByLink) && member.did != me) {
@@ -2262,7 +2312,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
     }
     // A computer that keeps copies gets the home's seed, and nothing else, from whoever added it.
-    if crate::team_keeper::hand_over(state, me, held, &current, &record).await? {
+    if named && crate::team_keeper::hand_over(state, me, held, &current, &record).await? {
         keep_held(state, held).await?;
         changed = true;
     }
@@ -2781,9 +2831,9 @@ pub(crate) async fn title_for(state: &Arc<AppState>, team: &str) -> Result<(Stri
 pub(crate) async fn open_team(state: &Arc<AppState>, team: &str) -> Result<(String, Held, Secrets, Pieces, teams::Record), String> {
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let held = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team).ok_or("This Vault holds no team by that id.")?;
-    let current = held.current().cloned().ok_or("This team has no home here yet.")?;
     let pieces = read(state, &held).await?;
     let record = pieces.read(team, &flowsta_certificates::NoRecords)?;
+    let current = held.current_by(&pieces, &record).ok_or("This team has no home here yet.")?;
     // Someone who came in through the team's link is in it too: they read it, and may leave.
     if !record.state.member(&me).is_some_and(|mine| matches!(mine.kind, teams::Kind::Person | teams::Kind::ByLink)) {
         return Err("You are not in this team.".into());
@@ -5931,8 +5981,9 @@ fn members_in(state: &teams::State, me: &str, app: &str, who: &[String], now: u6
 pub(crate) async fn check_for_app(state: &Arc<AppState>, team: &str, app: &str, who: &[String]) -> Result<Option<AppMembers>, String> {
     let me = crate::agreements::me(state).unwrap_or_default();
     let Some(held) = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(None) };
-    let Some(generation) = held.current().map(|current| current.generation) else { return Ok(None) };
-    let Ok(record) = read(state, &held).await.and_then(|pieces| pieces.read(&held.team, &flowsta_certificates::NoRecords)) else { return Ok(None) };
+    let Ok(pieces) = read(state, &held).await else { return Ok(None) };
+    let Ok(record) = pieces.read(&held.team, &flowsta_certificates::NoRecords) else { return Ok(None) };
+    let Some(generation) = held.current_by(&pieces, &record).map(|current| current.generation) else { return Ok(None) };
     Ok(members_in(&record.state, &me, app, who, crate::agreements::now_ms()).map(|(paused, members)| AppMembers { team: team.to_string(), generation, ended: false, paused, members }))
 }
 
@@ -6029,12 +6080,19 @@ pub(crate) async fn space_for_app(state: &Arc<AppState>, team: &str, app: &str, 
     if !teams_for_app(state, app).await?.iter().any(|one| one.team == team && !one.ended) {
         return Ok(None);
     }
-    let held = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team);
     // In the team, and its home has not reached this device: not "no such team".
-    let Some(secrets) = held.as_ref().and_then(Held::current) else {
-        return Err("This team's home has not reached this device yet.".into());
+    let not_here = || "This team's home has not reached this device yet.".to_string();
+    let held = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team).ok_or_else(not_here)?;
+    let secrets = match held.now {
+        Some(_) => held.current().cloned(),
+        // Before this device's first round: never the space of a home the team is no longer in.
+        None => {
+            let pieces = read(state, &held).await?;
+            let record = pieces.read(team, &flowsta_certificates::NoRecords)?;
+            held.current_by(&pieces, &record)
+        }
     };
-    Ok(space_of(secrets, app, client_id))
+    Ok(space_of(&secrets.ok_or_else(not_here)?, app, client_id))
 }
 
 /// Where a link from an app opens the Vault: New team, or a team's "Add
@@ -7221,6 +7279,86 @@ mod tests {
         let record = both.read(&team, &none).unwrap();
         assert_eq!((record.applied.len(), record.applied[0].hash.clone()), (1, stands));
         assert_eq!(both.lost(&record, [after.as_str()]), [after.clone()]);
+    }
+
+    #[test]
+    fn a_homes_key_is_handed_over_only_by_the_history_that_names_it() {
+        let none = flowsta_certificates::NoRecords;
+        let start = group(&[1, 2, 3, 4]);
+        let team = flowsta_agreements::check(start.founding.as_ref().unwrap()).unwrap().hash;
+        let read = |pieces: &Pieces| pieces.read(&team, &none).unwrap();
+        let homes = |pieces: &Pieces| pieces.makers_and_causes(&read(pieces), &none);
+        // Two people are removed at the same point, one in each of these.
+        let (mut first, mut second) = (start.clone(), start.clone());
+        change(&mut first, teams::Act::Remove { member: did(3) }, 1, &[1, 2, 4], 1);
+        change(&mut second, teams::Act::Remove { member: did(4) }, 2, &[1, 2, 3], 2);
+        let mut both = first.clone();
+        both.entries.extend(second.entries.clone());
+        let stands = read(&both).applied[0].hash.clone();
+        let (lost, kept_out) = if first.entries[0].hash() == stands { (second, did(4)) } else { (first, did(3)) };
+        let one = Secrets { cause: team.clone(), ..Secrets::new(&team, 1) };
+        let two = Secrets { cause: lost.entries[0].hash(), ..Secrets::new(&team, 2) };
+        let place = |held: &mut Held, pieces: &Pieces| {
+            held.placed(pieces, &read(pieces), &homes(pieces));
+            held.current().cloned()
+        };
+        let mut held = Held { team: team.clone(), generations: vec![one.clone(), two.clone()], made: vec![one.cause.clone(), two.cause.clone()], ..Default::default() };
+
+        // Another device of the maker has the home and not the change yet:
+        // it writes to that home, and whoever it keeps out still reads as
+        // someone in the team here.
+        assert_eq!(held.current_by(&start, &read(&start)), Some(two.clone()));
+        assert_eq!(place(&mut held, &start), Some(two.clone()));
+        assert!(read(&start).state.member(&kept_out).is_some());
+        assert_eq!(held.to_hand_over(&homes(&start)), None);
+        // With the change, it is handed over, and they are not in the team.
+        assert_eq!(place(&mut held, &lost), Some(two.clone()));
+        assert_eq!(held.to_hand_over(&homes(&lost)), Some(&two));
+        assert!(read(&lost).state.member(&kept_out).is_none());
+        // The other change goes first, and its home is not here: the one
+        // in use is written to and goes to nobody, since whoever it keeps
+        // out is in the team again.
+        assert_eq!(place(&mut held, &both), Some(two.clone()));
+        assert!(read(&both).state.member(&kept_out).is_some());
+        assert_eq!(held.to_hand_over(&homes(&both)), None);
+        // Before the first round of a device, what it read says where the team is.
+        let next = Secrets { cause: stands, ..Secrets::new(&team, 2) };
+        assert!(held.take(next.clone()));
+        let fresh = Held { now: None, ..held.clone() };
+        assert_eq!(fresh.current_by(&both, &read(&both)), Some(next.clone()));
+        assert_eq!(place(&mut held, &both), Some(next.clone()));
+        assert_eq!(held.to_hand_over(&homes(&both)), Some(&next));
+    }
+
+    #[test]
+    fn a_home_nothing_was_read_from_is_not_left_for_an_older_one() {
+        let none = flowsta_certificates::NoRecords;
+        let start = group(&[1, 2, 3]);
+        let team = flowsta_agreements::check(start.founding.as_ref().unwrap()).unwrap().hash;
+        // A change nobody goes with stands where the removal would.
+        let (mut removed, mut noticed) = (start.clone(), start.clone());
+        change(&mut removed, teams::Act::Remove { member: did(3) }, 1, &[1, 2], 1);
+        let agreement = start.read(&team, &none).unwrap().state.rules.hash.clone();
+        change(&mut noticed, teams::Act::Suspend { member: did(3), agreement }, 1, &[1, 2], 1);
+        let mut both = removed.clone();
+        both.entries.extend(noticed.entries.clone());
+        let (number, head) = (1, noticed.entries[0].hash());
+        for voucher in [1, 2] {
+            both.heads.push(teams::Head { team: team.clone(), number, head: head.clone(), signed: sign(voucher, &teams::head_text(&team, number, &head, &did(voucher), T0 + 90_000), T0 + 90_000) });
+        }
+        let record = both.read(&team, &none).unwrap();
+        assert_eq!(record.applied[0].hash, head);
+        let homes = both.makers_and_causes(&record, &none);
+        assert_eq!(homes.len(), 1);
+        let one = Secrets { cause: team.clone(), ..Secrets::new(&team, 1) };
+        let two = Secrets { cause: removed.entries[0].hash(), ..Secrets::new(&team, 2) };
+        let mut held = Held { team, generations: vec![one.clone(), two.clone()], ..Default::default() };
+        both.unread = vec![two.cause.clone()];
+        held.placed(&both, &record, &homes);
+        assert_eq!(held.current(), Some(&two), "what says it stands may be in it");
+        both.unread.clear();
+        held.placed(&both, &record, &homes);
+        assert_eq!(held.current(), Some(&one));
     }
 
     #[test]
@@ -9572,6 +9710,27 @@ mod tests {
         assert_eq!(maker(&own, Some(&now), &named, 1), Maker::No, "a third home, for another change than the history says");
         // So does someone whose own history has none of it yet.
         assert_eq!(maker(&before, Some(&now), &third, 1), Maker::Is(did(1)));
+        // Where what is sent along takes the history another way, and
+        // whoever sent it is out of the team by the one here, it waits.
+        let out = |act: teams::Act, by: u8| {
+            let mut pieces = before.clone();
+            change(&mut pieces, act, by, &[by], by);
+            pieces
+        };
+        let (gone, mut other) = (out(teams::Act::Leave, 1), out(teams::Act::Leave, 2));
+        let cause = other.entries.last().unwrap().hash();
+        // Enough say the other way stands, whichever hash is lower.
+        for voucher in [2, 3] {
+            let at = T0 + 90_000;
+            let number = read(&other).state.number;
+            other.heads.push(teams::Head { team: team.clone(), number, head: cause.clone(), signed: sign(voucher, &teams::head_text(&team, number, &cause, &did(voucher), at), at) });
+        }
+        let home = Secrets { cause: cause.clone(), ..Secrets::new(&team, 2) };
+        let mut sent = History::of(&other, &read(&other)).unwrap();
+        sent.heads = other.heads.iter().map(head_value).collect();
+        assert_eq!(joiner_maker(&sent, &home, &did(3), &none), Some(did(1)));
+        assert_eq!(read(&gone.with(&sent)).applied.last().unwrap().hash, cause, "read with it, the history goes the other way");
+        assert_eq!(maker(&gone, Some(&sent), &home, 1), Maker::Later, "1 has left, by the history here");
         // A home their own history names needs nothing sent along.
         let mut mine = before.clone();
         change(&mut mine, teams::Act::Leave, 2, &[2], 2);
