@@ -4,8 +4,8 @@
  * by the Vault, from the rules it makes of the whole page; the page here
  * only holds the answers and their order.
  */
-import { PART_NAMES, roleTitle } from "./team-words";
-import { roleNameOf, type RuleAnswer, type RuleStep } from "./teams";
+import { PART_NAMES, partLabel, roleTitle } from "./team-words";
+import { roleNameOf, type Changed, type RuleAnswer, type RuleStep } from "./teams";
 
 export interface Sentence {
   id: string;
@@ -157,6 +157,64 @@ export function pageOf(from: { title: string; is_a: string | null; blocks: Block
   };
 }
 
+/**
+ * Puts an answer in a block. What did not read in the rule's own fields is
+ * gone with it, and so is the day the one before held until: that day was
+ * for the answer that is not there any more.
+ */
+export function answer(block: Placed, rule: string, value: Answer): void {
+  const all: Record<string, Answer> = { ...(block.answers ?? {}), [rule]: value };
+  delete all[`ends.${rule}`];
+  block.answers = all;
+  block.bad = Object.fromEntries(Object.entries(block.bad ?? {}).filter(([field]) => field !== rule && !field.startsWith(`${rule}:`)));
+}
+
+/** Counts a decision like this. A day its count held until goes with the count before. */
+export function count(block: Placed, steps: Taken[]): void {
+  block.steps = steps;
+  const all = { ...(block.answers ?? {}) };
+  delete all[`ends.needed.${block.part}`];
+  block.answers = all;
+}
+
+/** Says what does not read in a field, or that it reads again. */
+export function reads(block: Placed, field: string, wrong: string | null): void {
+  const { [field]: _, ...others } = block.bad ?? {};
+  block.bad = wrong === null ? others : { ...others, [field]: wrong };
+}
+
+/** What stands under "More" in a block, and its usual answer. */
+const MORE: Record<string, Record<string, Answer>> = {
+  join: { "lengths.join_link_days": 90, "lengths.join_ask_days": 30 },
+  change_agreement: { "needed.tighten": null, "needed.name": null, everyone_signs: false },
+  cannot_act: { nobody_left: { the_rest: "three_quarters", after_days: 30 } },
+  pause_ais: { "lengths.ai_days": 90, "lengths.secret_yes_minutes": 60 },
+  keeping: { "keeping.keep_days": "no_limit" },
+};
+
+/** Whether a block has more to say than it shows at first. */
+export const hasMore = (block: Block): boolean => block.part in MORE;
+
+/** Whether some of that is not as usual, so that it is shown from the start. */
+export function moreIsSaid(block: Block): boolean {
+  if (block.part === "cannot_act" && !isTheOthers(block.answers?.cannot_act)) return true;
+  // A notice only some roles give is changed under "More".
+  const notice = block.answers?.leave_notice;
+  if (notice && typeof notice === "object" && "days" in notice && notice.roles.length > 0) return true;
+  return Object.entries(MORE[block.part] ?? {}).some(([rule, usual]) => {
+    const now = block.answers?.[rule];
+    return now !== undefined && ordered(now) !== ordered(usual);
+  });
+}
+
+const isTheOthers = (now: Answer | undefined): boolean => now === undefined || (!!now && typeof now === "object" && "the_others" in now);
+
+// The Vault gives an object's fields in an order of its own.
+const ordered = (value: Answer): string => (value && typeof value === "object" && !Array.isArray(value) ? JSON.stringify(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : JSON.stringify(value));
+
+/** The roles that change the rules. */
+export const whoChanges = (blocks: Block[]): string[] => [...new Set(stepsOfChanging(blocks).flatMap((step) => step.of))].sort();
+
 /** The blocks as the Vault takes them: without what is the page's own. */
 export function sentBlocks(blocks: Block[]): Block[] {
   return structuredCloned(blocks).map((block) => {
@@ -240,7 +298,7 @@ const QUIET: Record<string, Answer> = {
 /** What a block says, as the page shows it. */
 export function shownSays(block: BlockOut): string[] {
   if (roleKey(block.part) !== null) return roleLines(block);
-  return block.says.filter((one) => !(one.id in QUIET) || JSON.stringify(block.answers?.[one.id] ?? null) !== JSON.stringify(QUIET[one.id])).map((one) => one.says);
+  return block.says.filter((one) => !(one.id in QUIET) || ordered(block.answers?.[one.id] ?? null) !== ordered(QUIET[one.id])).map((one) => one.says);
 }
 
 /** How many a role has and for how long. What it may do is said where it is decided. */
@@ -371,6 +429,17 @@ export function withoutRole(blocks: Placed[], key: string): void {
   }
 }
 
+/** A block to compare: a role's name typed as it was is no change, and neither are spaces at the ends. */
+function plain(block: Block): string {
+  const [sent] = sentBlocks([block]);
+  const role = roleKey(sent.part);
+  if (role !== null && sent.name != null && (!sent.name.trim() || roleNameOf(sent.name, "") === role)) delete sent.name;
+  if (sent.about) sent.about = sent.about.trim();
+  if (!sent.about) delete sent.about;
+  if (sent.answers) sent.answers = Object.fromEntries(Object.entries(sent.answers).sort(([a], [b]) => a.localeCompare(b)));
+  return JSON.stringify(sent);
+}
+
 /** One block that differs from the page it came from. */
 export interface PageChange {
   key: number | null;
@@ -380,7 +449,7 @@ export interface PageChange {
 
 /** What differs on the page, block by block, and its name. */
 export function pageChanges(base: PageStore, now: PageStore): PageChange[] {
-  const same = (a: Block, b: Block) => JSON.stringify(sentBlocks([a])[0]) === JSON.stringify(sentBlocks([b])[0]);
+  const same = (a: Block, b: Block) => plain(a) === plain(b);
   const out: PageChange[] = [];
   if (base.title.trim() !== now.title.trim()) out.push({ key: null, title: "The name", what: "Changed" });
   if ((base.is_a ?? "").trim() !== (now.is_a ?? "").trim()) out.push({ key: null, title: "What it calls itself", what: "Changed" });
@@ -394,6 +463,80 @@ export function pageChanges(base: PageStore, now: PageStore): PageChange[] {
   const order = (page: PageStore, other: PageStore) => page.blocks.map((block) => block.key).filter((key) => other.blocks.some((block) => block.key === key)).join();
   if (order(base, now) !== order(now, base)) out.push({ key: null, title: "The order", what: "Moved" });
   return out;
+}
+
+/** One part of a change, as whoever signs it reads it. */
+export interface ReviewPart {
+  id: string;
+  title: string;
+  what: "New" | "Changed" | "Taken out" | "Moved";
+  /** Words people wrote: never a rule. */
+  words: boolean;
+  lines: { before: string | null; now: string | null }[];
+  /** Where it stands, or what moved. */
+  note: string | null;
+}
+
+/**
+ * What a change does, part by part. All of it is what the Vault found in
+ * the new version itself: the page that was written only says which parts
+ * have a block, never what they say.
+ */
+export function reviewParts(base: PageStore, now: PageStore, rules: PartChange[], changed: Changed | null): ReviewPart[] {
+  const parts = new Map<string, ReviewPart>();
+  const at = (part: string | null): ReviewPart => {
+    const id = part ?? "team";
+    const have = parts.get(id);
+    if (have) return have;
+    const role = part === null ? null : roleKey(part);
+    const title = part === null ? "The team as a whole" : role !== null ? roleTitle(role) : (PART_NAMES[part] ?? "Another part");
+    const made: ReviewPart = { id, title, what: "Changed", words: false, lines: [], note: null };
+    parts.set(id, made);
+    return made;
+  };
+  for (const one of rules) at(one.part).lines.push({ before: one.before, now: one.now });
+  for (const one of changed?.about ?? []) {
+    const says = (about: string | null) => (about === null ? null : `It is there for: \u201c${about}\u201d`);
+    at(`role.${one.role}`).lines.push({ before: says(one.before), now: says(one.now) });
+  }
+  for (const part of parts.values()) {
+    if (part.lines.every((line) => line.before === null) && !base.blocks.some((block) => block.part === part.id)) part.what = "New";
+    else if (part.id !== "team" && !now.blocks.some((block) => block.part === part.id || roleOf(block, now.blocks) === part.id) && base.blocks.some((block) => block.part === part.id)) part.what = "Taken out";
+  }
+  const all = [...parts.values()];
+  for (const [index, one] of (changed?.words ?? []).entries()) {
+    const words = one.now ?? one.before;
+    if (!words) continue;
+    const lines = [];
+    if (one.before && one.now && one.before.heading !== one.now.heading) lines.push({ before: one.before.heading, now: one.now.heading });
+    lines.push({ before: one.before?.text ?? null, now: one.now?.text ?? null });
+    all.push({ id: `words-${index}`, title: words.heading || "Words", what: !one.before ? "New" : !one.now ? "Taken out" : "Changed", words: true, lines, note: one.now && !one.before ? (one.after ? `After ${partLabel(one.after)}.` : "First on the page.") : null });
+  }
+  for (const [index, one] of (changed?.moved ?? []).entries()) {
+    const label = partLabel(one.what);
+    all.push({ id: `moved-${index}`, title: label[0].toUpperCase() + label.slice(1), what: "Moved", words: one.what.part === "words", lines: [], note: `Now ${one.after ? `after ${partLabel(one.after)}` : "first"}.` });
+  }
+  return all;
+}
+
+// A role block by the name it has on the page, as the new version calls it.
+const roleOf = (block: Block, blocks: Block[]): string | null => {
+  const key = roleKey(block.part);
+  return key === null ? null : `role.${roleNameOf(roleOnPage(blocks, key), "")}`;
+};
+
+/** How many blocks a change leaves as they are. */
+export function unchanged(base: PageStore, now: PageStore, parts: ReviewPart[]): number {
+  return base.blocks.filter((was) => {
+    const block = now.blocks.find((one) => one.key === was.key);
+    return !!block && plain(was) === plain(block) && !parts.some((part) => part.what !== "Moved" && part.id === was.part);
+  }).length;
+}
+
+/** What changing the rules takes, in the agreement's own words. */
+export function whoSigns(page: Pick<PageStore, "blocks">): string {
+  const says = page.blocks.find((block) => block.part === "change_agreement")?.says ?? [];
+  return says.filter((one) => one.id === "needed.change_agreement" || one.id === "everyone_signs").map((one) => one.says).join(" ");
 }
 
 /** Whether words still have a place to fill in, [like this]. */

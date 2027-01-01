@@ -52,7 +52,6 @@ import {
   identityOf as asIdentity,
   problemLine,
   templateStart,
-  moved,
   movedTo,
   blockLabel,
   nextRole,

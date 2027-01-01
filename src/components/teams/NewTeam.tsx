@@ -1,58 +1,51 @@
-import {
-  $,
-  component$,
-  useSignal,
-  useVisibleTask$,
-  type QRL,
-} from "@builder.io/qwik";
-import { StillWorking } from "~/components/ui/StillWorking";
+import { $, component$, useSignal, useStore, useVisibleTask$, type QRL } from "@builder.io/qwik";
 import { invoke } from "@tauri-apps/api/core";
+import { Steps } from "~/components/agreements/Steps";
+import { BlockPage } from "~/components/teams/BlockPage";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Choice } from "~/components/ui/Choice";
 import { Field } from "~/components/ui/Field";
-import { AllSentences, FactRows } from "~/components/teams/RuleRows";
-import type { RuleFact } from "~/lib/teams";
+import { StillWorking } from "~/components/ui/StillWorking";
+import { blockTitle, hasGap, isWhole, pageOf, sentBlocks, startAtOnce, thingOf, type Block, type PageStore, type PageTemplate } from "~/lib/team-page";
+import { askPage } from "~/lib/team-page-ask";
+import { listed } from "~/lib/teams";
 
-/** What a team can start from: a name, one line, and the sentences it fills in. */
-export interface Template {
-  id: string;
-  name: string;
-  line: string;
-  sentences: { id: string; says: string }[];
-  /** The few rules shown first, each in a few words. */
-  facts: RuleFact[];
-}
+const STEPS = ["Start", "How it works"] as const;
 
 /**
- * Start a team: its name, and what it starts from. "Start simple" is
- * picked already, so a name and Create is enough. A template only fills
- * in how the team works; every sentence can be changed afterward from
- * the team's own page, where people are invited too.
+ * Start a team: its name, and the blocks it starts with. "Start the team"
+ * works at once; "See its blocks" opens them to be changed first. All of it
+ * can be changed afterward from the team's own page, where people are
+ * invited too.
  */
 export const NewTeam = component$<{
   /** The new team's id, or nothing when it was not made. */
   onDone$: QRL<(team: string | null) => void>;
-  /** For the style page: templates to show without asking the Vault. */
-  sample?: Template[];
-}>(({ onDone$, sample }) => {
+}>(({ onDone$ }) => {
   const title = useSignal("");
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
-  const templates = useSignal<Template[]>(sample ?? []);
-  const picked = useSignal(0);
+  const templates = useSignal<PageTemplate[]>([]);
+  const picked = useSignal("");
+  const step = useSignal<1 | 2>(1);
+  const open = useSignal<number | null>(null);
+  /** The page being written, and the template it was made from. */
+  const at = useStore<{ page: PageStore | null; from: string }>({ page: null, from: "" });
   /** The Vault is still starting: the team is made by itself once it can be. */
   const starting = useSignal(false);
 
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async () => {
-    if (sample) return;
-    templates.value = await invoke<Template[]>("team_templates").catch(
-      () => [],
-    );
+    try {
+      templates.value = await askPage<PageTemplate[]>("team_page_templates");
+      picked.value = templates.value[0]?.id ?? "";
+    } catch (e) {
+      failed.value = String(e);
+    }
   });
 
-  const start = $(async () => {
+  const make = $(async (is_a: string | null, blocks: Block[]) => {
     if (busy.value) return;
     if (!title.value.trim()) {
       failed.value = "Give the team a name.";
@@ -65,11 +58,7 @@ export const NewTeam = component$<{
     // most, then it says so.
     for (let tries = 0; ; tries++) {
       try {
-        const team = await invoke<string>("team_new", {
-          title: title.value,
-          people: [],
-          template: templates.value[picked.value]?.id ?? "simple",
-        });
+        const team = await invoke<string>("team_page_start", { title: title.value, isA: is_a, blocks: sentBlocks(blocks) });
         // The round that gives the team its home: the page opens on it after.
         await invoke("agreements_deliver_now").catch(() => {});
         [starting.value, busy.value] = [false, false];
@@ -84,32 +73,103 @@ export const NewTeam = component$<{
           continue;
         }
         starting.value = false;
-        failed.value = notYet
-          ? "Your Vault is taking longer than usual to start. Try again in a minute."
-          : String(e);
+        failed.value = notYet ? "Your Vault is taking longer than usual to start. Try again in a minute." : String(e);
         break;
       }
     }
     busy.value = false;
   });
 
-  const chosen = templates.value[picked.value];
+  const chosen = templates.value.find((one) => one.id === picked.value);
+  /** To the blocks: what was written is kept while the same start is picked. */
+  const see = $(() => {
+    const from = templates.value.find((one) => one.id === picked.value);
+    if (!from) return;
+    if (!at.page || at.from !== from.id) {
+      at.page = pageOf({ ...from, title: title.value });
+      at.from = from.id;
+      open.value = null;
+    }
+    at.page.title = title.value;
+    failed.value = null;
+    step.value = 2;
+    window.scrollTo({ top: 0 });
+  });
+  const startNow = $(async () => {
+    const from = templates.value.find((one) => one.id === picked.value);
+    if (!from) return;
+    // Blocks written on the second step are what is started, while the same start is picked.
+    if (at.page && at.from === from.id) return make(at.page.is_a, startAtOnce(at.page.blocks));
+    return make(from.is_a, startAtOnce(from.blocks));
+  });
 
-  return (
-    <div class="flex max-w-3xl flex-col gap-5" data-testid="team-new">
-      <h1 class="m-0 text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">New team</h1>
+  const messages = (
+    <>
       <StillWorking when={busy.value} />
       {failed.value && (
         <Alert tone="warn" title="Not yet" data-testid="team-new-failed">
           {failed.value}
         </Alert>
       )}
+    </>
+  );
+  const waiting = starting.value && (
+    <p class="m-0 text-[14px] text-fg-2" data-testid="team-new-starting">
+      Your Vault is still starting. This continues by itself in a moment.
+    </p>
+  );
+
+  if (step.value === 2 && at.page) {
+    const page = at.page;
+    return (
+      <div class="flex flex-col gap-5" data-testid="team-new">
+        <input
+          aria-label="Name"
+          placeholder="Give it a name"
+          autocomplete="off"
+          value={page.title}
+          data-testid="team-new-title"
+          onInput$={(_, el) => {
+            title.value = el.value;
+            page.title = el.value;
+          }}
+          class="v-focus w-full min-w-0 rounded-[14px] bg-transparent text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg placeholder:text-fg-2"
+        />
+        <Steps at={2} can={[1]} names={STEPS} testid="team-new-step" disabled={busy.value} onGo$={() => (step.value = 1)} />
+        {messages}
+        <BlockPage page={page} team={null} ready={templates.value.find((one) => one.id === at.from)?.ready} open={open}>
+          {waiting}
+          <div class="mt-1 flex gap-2.5 [&>button]:flex-1 [&>button]:px-3.5">
+            <Button size={50} disabled={busy.value} data-testid="team-new-back" onClick$={() => (step.value = 1)}>
+              Back
+            </Button>
+            <Button kind="primary" size={50} busy={busy.value} disabled={!isWhole(page) || !title.value.trim()} data-testid="team-new-start" onClick$={() => make(page.is_a, page.blocks)}>
+              Start the {thingOf(page.is_a)}
+            </Button>
+          </div>
+        </BlockPage>
+      </div>
+    );
+  }
+
+  // What it starts with: what was written already, or what the start gives.
+  const blocks: Block[] = at.page && at.from === picked.value ? at.page.blocks : (chosen?.blocks ?? []);
+  const shown = startAtOnce(blocks);
+  const gaps = blocks.filter(hasGap);
+  const written = !!at.page && at.from === picked.value;
+  return (
+    <div class="flex max-w-3xl flex-col gap-5" data-testid="team-new">
+      <h1 class="m-0 text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg">New team</h1>
+      <Steps at={1} can={chosen ? [2] : []} names={STEPS} testid="team-new-step" disabled={busy.value} onGo$={see} />
+      {messages}
       <section class="v-card flex flex-col gap-7 rounded-3xl px-[30px] py-7 max-[700px]:px-5 max-[700px]:py-[22px]">
         <Field
           label="What is it called?"
           value={title.value}
           placeholder="Garden Club"
-          onInput$={(value) => (title.value = value)}
+          onInput$={(value) => {
+            title.value = value;
+          }}
           data-testid="team-new-title"
         />
         {templates.value.length > 0 && (
@@ -118,39 +178,50 @@ export const NewTeam = component$<{
             <Choice
               label="How do you want to start?"
               across
-              value={String(picked.value)}
-              choices={templates.value.map((one, index) => ({ value: String(index), label: one.name, testid: `team-template-${one.id}` }))}
+              value={picked.value}
+              choices={templates.value.map((one) => ({ value: one.id, label: one.name, testid: `team-template-${one.id}` }))}
               onPick$={(value) => {
-                picked.value = Number(value);
+                picked.value = value;
               }}
               disabled={busy.value}
               data-testid="team-new-templates"
             />
             {chosen && (
-              <p class="mt-1 text-fg-2" data-testid="team-new-line">
+              <p class="m-0 mt-1 text-fg-2" data-testid="team-new-line">
                 {chosen.line}
               </p>
             )}
-            {chosen && (
-              <div class="mt-1.5 flex flex-col gap-3" data-testid="team-new-filled">
-                <FactRows key={chosen.id} facts={chosen.facts} />
-                <AllSentences key={chosen.id} sentences={chosen.sentences} />
-              </div>
+          </div>
+        )}
+        {chosen && (
+          <div class="flex flex-col gap-[9px]" data-testid="team-new-blocks">
+            <span class="text-base font-semibold text-fg">
+              It starts with {shown.length} {shown.length === 1 ? "block" : "blocks"}
+            </span>
+            <ul class="m-0 flex list-none flex-wrap gap-2 p-0">
+              {shown.map((block, index) => (
+                <li key={index} class="rounded-full bg-inset px-3.5 py-2 text-[15px] leading-tight text-fg [overflow-wrap:anywhere]" data-testid="team-new-block">
+                  {blockTitle(block, blocks, written ? at.page!.is_a : chosen.is_a)}
+                </li>
+              ))}
+            </ul>
+            {gaps.length > 0 && (
+              <p class="m-0 text-[14.5px] text-fg-2" data-testid="team-new-gaps">
+                {listed(gaps.map((block) => blockTitle(block, blocks, chosen.is_a)))} {gaps.length === 1 ? "has" : "have"} a place to fill in, so {gaps.length === 1 ? "it is" : "they are"} left out until then.
+              </p>
             )}
           </div>
         )}
-        {starting.value && (
-          <p class="text-right text-[14px] text-fg-2" data-testid="team-new-starting">
-            Your Vault is still starting. This continues by itself in a moment.
-          </p>
-        )}
+        {waiting}
         <div class="flex flex-wrap items-center justify-end gap-3 max-[700px]:[&>button]:flex-1">
-          <span class="min-w-0 flex-[1_1_200px] text-fg-2 max-[700px]:basis-full">You can change all of it later.</span>
-          <Button size={50} disabled={busy.value} data-testid="team-new-cancel" onClick$={() => onDone$(null)}>
+          <Button kind="quiet" size={50} disabled={busy.value} data-testid="team-new-cancel" onClick$={() => onDone$(null)}>
             Cancel
           </Button>
-          <Button kind="primary" size={50} disabled={busy.value} data-testid="team-new-start" onClick$={start}>
-            {busy.value ? "Creating…" : "Create team"}
+          <Button size={50} disabled={busy.value || !chosen} data-testid="team-new-see" onClick$={see}>
+            See its blocks
+          </Button>
+          <Button kind="primary" size={50} busy={busy.value} disabled={!chosen} data-testid="team-new-start" onClick$={startNow}>
+            Start the team
           </Button>
         </div>
       </section>

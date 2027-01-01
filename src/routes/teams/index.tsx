@@ -30,6 +30,7 @@ import { AddApp } from "~/components/teams/AddApp";
 import { Pick } from "~/components/teams/Pick";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { TeamLife } from "~/components/teams/Life";
+import { TeamPage } from "~/components/teams/TeamPage";
 import { TeamRules } from "~/components/teams/TeamRules";
 import { Signals } from "~/components/teams/Signals";
 import { InviteToTeam } from "~/components/teams/InviteToTeam";
@@ -1398,42 +1399,32 @@ export default component$(() => {
           />
         )}
         {at === "agreement" && team.in_team && !team.ended && (
-          <Card class={changing.value ? "" : "!gap-2 !px-3.5 !pb-3 !pt-[22px]"} data-testid="team-works">
-            {changing.value ? (
-              <ChangeTeam
-                team={teamId}
-                me={me}
-                known={known.value}
-                onDone$={async (signed, inForce) => {
-                  changing.value = false;
-                  if (!signed) return;
-                  said.value = {
-                    tone: "ok",
-                    title: inForce
-                      ? "The team's agreement changed"
-                      : "You signed the change",
-                    line: inForce
-                      ? "The new version holds from now. It is in the team's history."
-                      : WAITS_LINE,
-                  };
-                  await load();
-                }}
-              />
-            ) : (
-              <>
-                <SectionLabel class="mx-3.5">How this team works</SectionLabel>
-                <TeamRules
-                  key={teamId}
+          <TeamPage
+            key={teamId}
+            team={teamId}
+            number={team.number}
+            me={me}
+            people={team.people.filter((p) => !p.ai && !p.keeper && !p.by_link).map((p) => ({ did: p.did, name: nameOf(p.did, me, known.value), me: p.did === me }))}
+            known={known.value}
+            onDone$={async (inForce) => {
+              said.value = {
+                tone: "ok",
+                title: inForce ? "The team's agreement changed" : "You signed the change",
+                line: inForce ? "The new version holds from now. It is in the team's history." : WAITS_LINE,
+              };
+              await load();
+            }}
+          >
+            {/* An agreement with later steps, apps or tools in it: more than a page of blocks holds yet. */}
+            <Card class={changing.value ? "" : "!gap-2 !px-3.5 !pb-3 !pt-[22px]"} data-testid="team-works">
+              {changing.value ? (
+                <ChangeTeam
                   team={teamId}
-                  number={team.number}
-                  people={team.people
-                    .filter((p) => !p.ai && !p.keeper && !p.by_link && p.did !== me)
-                    .map((p) => ({
-                      did: p.did,
-                      name: nameOf(p.did, me, known.value),
-                    }))}
-                  me={{ did: me, name: nameOf(me, me, known.value) }}
-                  onDone$={async (inForce) => {
+                  me={me}
+                  known={known.value}
+                  onDone$={async (signed, inForce) => {
+                    changing.value = false;
+                    if (!signed) return;
                     said.value = {
                       tone: "ok",
                       title: inForce
@@ -1445,23 +1436,51 @@ export default component$(() => {
                     };
                     await load();
                   }}
-                >
-                  {mayChange && (
-                    <div class="flex justify-end px-3.5 pb-1">
-                      <Button
-                        kind="secondary"
-                        disabled={busy.value !== null}
-                        data-testid="team-change-open"
-                        onClick$={() => (changing.value = true)}
-                      >
-                        Change how this team works
-                      </Button>
-                    </div>
-                  )}
-                </TeamRules>
-              </>
-            )}
-          </Card>
+                />
+              ) : (
+                <>
+                  <SectionLabel class="mx-3.5">How this team works</SectionLabel>
+                  <TeamRules
+                    key={teamId}
+                    team={teamId}
+                    number={team.number}
+                    people={team.people
+                      .filter((p) => !p.ai && !p.keeper && !p.by_link && p.did !== me)
+                      .map((p) => ({
+                        did: p.did,
+                        name: nameOf(p.did, me, known.value),
+                      }))}
+                    me={{ did: me, name: nameOf(me, me, known.value) }}
+                    onDone$={async (inForce) => {
+                      said.value = {
+                        tone: "ok",
+                        title: inForce
+                          ? "The team's agreement changed"
+                          : "You signed the change",
+                        line: inForce
+                          ? "The new version holds from now. It is in the team's history."
+                          : WAITS_LINE,
+                      };
+                      await load();
+                    }}
+                  >
+                    {mayChange && (
+                      <div class="flex justify-end px-3.5 pb-1">
+                        <Button
+                          kind="secondary"
+                          disabled={busy.value !== null}
+                          data-testid="team-change-open"
+                          onClick$={() => (changing.value = true)}
+                        >
+                          Change how this team works
+                        </Button>
+                      </div>
+                    )}
+                  </TeamRules>
+                </>
+              )}
+            </Card>
+          </TeamPage>
         )}
 
         {at === "agreement" && team.in_team && !team.ended && !changing.value && (
