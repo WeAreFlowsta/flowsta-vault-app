@@ -64,6 +64,7 @@ quick-xml = "0.42"
 # A PDF's words, for a document brought in as a draft agreement.
 pdf-extract = "0.12.0"
 base64 = "0.22"
+memchr = "2"
 bs58 = "0.5"
 percent-encoding = "2"
 

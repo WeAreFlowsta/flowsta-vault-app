@@ -379,6 +379,22 @@ struct Collected {
     asks: usize,
     /// How many asks to keep copies for a team arrived.
     keeps: usize,
+    /// How many pieces of team mail wait here for something that has not
+    /// arrived, by what [`crate::team_home::Taken::Waits`] counts them
+    /// under: nobody fills the mailbox with what never comes.
+    waits: std::collections::BTreeMap<String, usize>,
+}
+
+impl Collected {
+    /// Whether one more of them waits.
+    fn one_waits(&mut self, from: String, most: usize) -> Handled {
+        let waiting = self.waits.entry(from).or_default();
+        *waiting += 1;
+        if *waiting > most {
+            return Handled::Cleared { answered: false };
+        }
+        Handled::NotYet
+    }
 }
 
 /// What became of one opened mail.
@@ -448,6 +464,7 @@ async fn handle(state: &Arc<AppState>, me: &str, root: &std::path::Path, seed: &
             }
             Ok(crate::team_home::Taken::No) => Handled::Cleared { answered: false },
             Ok(crate::team_home::Taken::NotYet) => Handled::NotYet,
+            Ok(crate::team_home::Taken::Waits { from, most }) => collected.one_waits(from, most),
             Err(why) => {
                 log::info!("[mail] a team's key could not be kept this round: {}", why);
                 Handled::NotYet
@@ -558,19 +575,26 @@ async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected
     }
     let identity_b64 = B64.encode(identity);
     let mut collected = Collected::default();
-    // A long wait is read in parts; a part that clears nothing ends it.
+    // A long wait is read in parts, each after the last one: what is left
+    // waiting hides nothing behind it. A part with nothing not read
+    // already ends it, as one does from a mailbox that gives no parts.
+    let mut read = std::collections::BTreeSet::new();
+    let mut after: Option<String> = None;
     for _ in 0..20 {
         let at = agreements::now_ms();
         let device_b64 = B64.encode(crate::device_registry::device_public().ok_or("locked")?);
         let (_, signature) = crate::device_registry::sign_as_device(collect_message("waiting", &identity_b64, &device_b64, at, &[]).as_bytes()).ok_or("locked")?;
-        let answer = api.post("waiting", json!({ "identity": me, "device": device_b64, "at": at, "signature": B64.encode(signature) })).await?;
-        let items: Vec<&Value> = answer.get("items").and_then(Value::as_array).into_iter().flatten().collect();
+        let answer = api.post("waiting", json!({ "identity": me, "device": device_b64, "at": at, "signature": B64.encode(signature), "after": after })).await?;
+        if after.is_none() {
+            crate::team_past::mailbox_answered(me, at);
+        }
+        let items = not_read(&answer, &mut read);
         if items.is_empty() {
             break;
         }
         let blocked: Vec<String> = blocked(state).await?.into_iter().map(|(did, _)| did).collect();
         let mut done: Vec<String> = Vec::new();
-        for item in items {
+        for item in &items {
             let (Some(id), Some(body)) = (item.get("id").and_then(Value::as_str), item.get("body").and_then(Value::as_str)) else { continue };
             let plain = B64.decode(body).ok().and_then(|sealed| open_sealed(&seed, &sealed));
             match Box::pin(handle(state, me, &root, &seed, plain.as_deref(), &blocked, &mut collected)).await? {
@@ -578,17 +602,22 @@ async fn collect(state: &Arc<AppState>, api: &Api, me: &str) -> Result<Collected
                 Handled::NotYet => {}
             }
         }
-        if done.is_empty() {
-            break;
+        if !done.is_empty() {
+            let at = agreements::now_ms();
+            let (_, signature) = crate::device_registry::sign_as_device(collect_message("taken", &identity_b64, &device_b64, at, &done).as_bytes()).ok_or("locked")?;
+            api.post("taken", json!({ "identity": me, "device": device_b64, "at": at, "signature": B64.encode(signature), "ids": done })).await?;
         }
-        let at = agreements::now_ms();
-        let (_, signature) = crate::device_registry::sign_as_device(collect_message("taken", &identity_b64, &device_b64, at, &done).as_bytes()).ok_or("locked")?;
-        api.post("taken", json!({ "identity": me, "device": device_b64, "at": at, "signature": B64.encode(signature), "ids": done })).await?;
+        after = items.last().and_then(|item| item.get("id")).and_then(Value::as_str).map(str::to_string);
         if answer.get("more").and_then(Value::as_bool) != Some(true) {
             break;
         }
     }
     Ok(collected)
+}
+
+/// The pieces of mail in this answer that were not read already, in order.
+fn not_read<'a>(answer: &'a Value, read: &mut std::collections::BTreeSet<String>) -> Vec<&'a Value> {
+    answer.get("items").and_then(Value::as_array).into_iter().flatten().filter(|item| item.get("id").and_then(Value::as_str).is_some_and(|id| read.insert(id.to_string()))).collect()
 }
 
 /// The username the maker's own record gives, if it gives one.
@@ -1020,6 +1049,25 @@ pub async fn unblock_identity(did: String, state: State<'_, Arc<AppState>>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_waits_is_read_once_and_only_so_many_keys_from_one_person_do() {
+        // A mailbox that gives no parts answers with what was left waiting
+        // again: only what is new in it is read.
+        let page = |ids: &[&str]| json!({ "items": ids.iter().map(|id| json!({ "id": id, "body": "" })).collect::<Vec<_>>(), "more": true });
+        let mut read = std::collections::BTreeSet::new();
+        let (first, second) = (page(&["a", "b"]), page(&["a", "b", "c"]));
+        assert_eq!(not_read(&first, &mut read).len(), 2);
+        assert_eq!(not_read(&second, &mut read).iter().map(|item| item["id"].as_str().unwrap()).collect::<Vec<_>>(), ["c"]);
+        assert!(not_read(&second, &mut read).is_empty());
+
+        let mut collected = Collected::default();
+        for _ in 0..10 {
+            assert_eq!(collected.one_waits("ada tool-co".into(), 10), Handled::NotYet);
+        }
+        assert_eq!(collected.one_waits("ada tool-co".into(), 10), Handled::Cleared { answered: false });
+        assert_eq!(collected.one_waits("ada the-shop".into(), 10), Handled::NotYet);
+    }
 
     #[test]
     fn a_lookup_stands_on_the_network_and_on_a_pasted_identity_with_flowsta_unreachable() {

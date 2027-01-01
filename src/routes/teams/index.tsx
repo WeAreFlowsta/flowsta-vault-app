@@ -1517,6 +1517,9 @@ export default component$(() => {
                 .querySelector('[data-testid="team-works"]')
                 ?.scrollIntoView({ behavior: "smooth", block: "start" })
             }
+            onSecrets$={() => {
+              tab.value = "apps";
+            }}
             onChanged$={async (what, placed) => {
               said.value =
                 what === "members"

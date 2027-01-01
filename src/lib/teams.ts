@@ -430,6 +430,8 @@ export interface Team {
   who_can_be?: string | null;
   /** It is time for this person, who can remove people, to look again at who meets that. */
   look_at_members?: boolean;
+  /** The secrets this person can set whose value nobody changed for a year: each with when it was set. */
+  old_secrets?: { name: string; since: number }[];
   /** How many days one renewal keeps an AI in the team. */
   ai_days: number;
   /** How many days before a rule's or a role's day those who can act on it are reminded. */
@@ -1256,6 +1258,9 @@ export function secretNoLonger(secret: TeamSecret, me: string, known: KnownPerso
   return `${names} had this value and can no longer use it here. A value someone has had stays known to them: change it where it comes from, then set the new one.`;
 }
 
+/** Said to whoever can set a secret whose value has stood for a year. */
+export const oldSecretLine = (secret: { name: string; since: number }): string => `The secret ${secret.name} has had the same value since ${dayWords(secret.since)}. Change it where it comes from, then save the new one here.`;
+
 /** One use on the record, as a line. */
 export function secretUseLine(use: SecretUse, me: string, known: KnownPerson[]): string {
   return `${nameOf(use.by, me, known)} used ${use.name} on ${dayWords(use.at)}`;
@@ -1345,7 +1350,7 @@ export function teamAccessWords(request: TeamAccessRequestInfo): {
   if (request.all) {
     return {
       title: `Let ${app} see your teams?`,
-      from: `${app} will see the name of each team you are in, your roles there and the roles you can give. It can then ask you to invite someone or change a role, one question each time. It will not see who else is in a team.`,
+      from: `${app} will see the name of each team you are in, your roles there and the roles you can give. It can then ask you to invite someone or change a role, one question each time. It can also ask your Vault whether a text has one of your teams' secrets in it, and never sees the secret itself. It will not see who else is in a team.`,
       yes: "Allow",
     };
   }

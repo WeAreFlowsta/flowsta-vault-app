@@ -644,7 +644,8 @@ pub fn retrieve_backup(
             Some(path) => path,
             None => {
                 let metas = list_app_backups(&root, client_id)?;
-                let newest = metas.first().ok_or("No backups found for this app")?;
+                // Not a copy of what the person added to a team: an app asks for that by its label.
+                let newest = metas.iter().find(|meta| !meta.label.as_deref().unwrap_or_default().starts_with(crate::team_apps::COPY_LABEL)).ok_or("No backups found for this app")?;
                 find(newest.label.as_deref().unwrap_or("latest")).ok_or("No backups found for this app")?
             }
         }
@@ -817,11 +818,25 @@ pub fn get_backup_stats(data_dir: &Path) -> BackupStats {
 
 /// Delete all backups for a specific app.
 pub fn delete_app_backups(data_dir: &Path, client_id: &str) -> Result<usize, String> {
+    delete_app_backups_but(data_dir, client_id, &|_| false)
+}
+
+/// The same, as the app asks for it: not the copies of what its person
+/// added to a team they are no longer in, nor a save that does not say what
+/// it is, which could be one. Those are theirs to delete.
+pub fn delete_an_apps_own(data_dir: &Path, client_id: &str) -> Result<usize, String> {
+    delete_app_backups_but(data_dir, client_id, &|label| label.is_none_or(|label| label.starts_with(crate::team_apps::COPY_LABEL)))
+}
+
+fn delete_app_backups_but(data_dir: &Path, client_id: &str, stays: &dyn Fn(Option<&str>) -> bool) -> Result<usize, String> {
     // Not while one is being put away: it would be written again after.
     let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let (mut deleted, mut stayed) = (0, 0);
     for app_dir in app_dirs_in(data_dir, &backups_dir(data_dir), client_id) {
         for file in files_in(&app_dir) {
+            if stays(read_backup_meta(&file).and_then(|meta| meta.label).as_deref()) {
+                continue;
+            }
             match std::fs::remove_file(file) {
                 Ok(()) => deleted += 1,
                 Err(e) => {

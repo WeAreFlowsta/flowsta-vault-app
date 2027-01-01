@@ -58,6 +58,7 @@ const ROUTES: &[&str] = &[
     "/team-change",
     "/team-secret/run",
     "/team-secret/set",
+    "/team-secret/check",
     "/agreements/propose",
     "/agreements/status",
     "/agreements/export",
