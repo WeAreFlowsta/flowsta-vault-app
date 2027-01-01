@@ -470,6 +470,10 @@ export const BlockPage = component$<{
     return (
       <div class="flex min-w-0 flex-col gap-4">
         <BlockPage key={`step-${from.part}`} page={from.page} of={page} team={team} ready={ready} people={people} everyone={everyone} open={open} />
+        {/* Kept in place while it is not shown: left out, a dead copy of it stays behind for good. */}
+        <div hidden>
+          <Slot />
+        </div>
       </div>
     );
   if (of && !of.inside) return null;
