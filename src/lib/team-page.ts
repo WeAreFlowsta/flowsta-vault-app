@@ -500,8 +500,10 @@ export function reviewParts(base: PageStore, now: PageStore, rules: PartChange[]
     at(`role.${one.role}`).lines.push({ before: says(one.before), now: says(one.now) });
   }
   for (const part of parts.values()) {
+    // The team as a whole has no block: it is never new and never taken out.
+    if (part.id === "team") continue;
     if (part.lines.every((line) => line.before === null) && !base.blocks.some((block) => block.part === part.id)) part.what = "New";
-    else if (part.id !== "team" && !now.blocks.some((block) => block.part === part.id || roleOf(block, now.blocks) === part.id) && base.blocks.some((block) => block.part === part.id)) part.what = "Taken out";
+    else if (!now.blocks.some((block) => block.part === part.id || roleOf(block, now.blocks) === part.id) && base.blocks.some((block) => block.part === part.id)) part.what = "Taken out";
   }
   const all = [...parts.values()];
   for (const [index, one] of (changed?.words ?? []).entries()) {

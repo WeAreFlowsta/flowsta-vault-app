@@ -135,6 +135,15 @@ fn part_of(id: &str) -> Option<String> {
     }
 }
 
+/// Whether a block of this part takes this answer: one of its rules, or
+/// the day one of them holds until.
+fn answers_to(part: &str, rule: &str) -> bool {
+    match rule.strip_prefix("ends.") {
+        Some(rule) => !part.starts_with("role.") && part_of(rule).as_deref() == Some(part),
+        None => rules_of(part).contains(&rule),
+    }
+}
+
 /// The answer that goes without a block.
 fn usual(rule: &str) -> Value {
     match rule {
@@ -416,11 +425,12 @@ fn beyond(rules: &Rules, kind: &str, power: May) -> Vec<String> {
 /// as much as they. What that still asks for, each at its kind: the role
 /// to add there. Powers that decide something are never given by
 /// themselves: whoever holds one is counted in it, and is said so.
-fn reach_everyone(base: &Rules, rules: &mut Rules) -> Vec<(&'static str, String)> {
+/// `placed`: whether the page has a block for that kind.
+fn reach_everyone(base: &Rules, rules: &mut Rules, placed: impl Fn(&str) -> bool) -> Vec<(&'static str, String)> {
     let mut asks = Vec::new();
     // What is looked at next stands as it would with what was asked for.
     let mut then = rules.clone();
-    for (kind, power, whoever) in [("remove_member", May::RemoveMember, "Whoever removes someone"), ("give_role", May::GiveRole, "Whoever says who holds a role")] {
+    for (kind, power, whoever, doing) in [("remove_member", May::RemoveMember, "Whoever removes someone", "Removing someone"), ("give_role", May::GiveRole, "Whoever says who holds a role", "Saying who holds a role")] {
         let before = beyond(base, kind, power);
         let out = |rules: &Rules| -> Vec<String> { beyond(rules, kind, power).into_iter().filter(|role| !before.contains(role)).collect() };
         if out(&then).is_empty() {
@@ -456,20 +466,31 @@ fn reach_everyone(base: &Rules, rules: &mut Rules) -> Vec<(&'static str, String)
         let named: Vec<String> = add.iter().map(|role| role_says(role)).collect();
         let (roles, decide) = match named.as_slice() {
             [one] => (format!("the role {one}"), format!("{one} decides")),
-            [first @ .., last] => (format!("the roles {} and {last}", first.join(", ")), "they decide".to_string()),
+            [first @ .., last] => (format!("the roles {} and {last}", first.join(", ")), format!("{} and {last} decide", first.join(", "))),
             [] => continue,
         };
-        let or = who.iter().max_by_key(|role| rules.may(role).len()).map(|top| format!(", or the role {} where {decide}", role_says(top))).unwrap_or_default();
-        asks.push((kind, format!("{whoever} can do at least as much as the person it is about. Add {roles} there too{or}.")));
+        // First what works whoever holds which role: those who do this can
+        // then do all that the others can.
+        let top = who.iter().max_by_key(|role| rules.may(role).len()).map(|top| format!("Add the role {} where {decide}", role_says(top)));
+        let how = match (top, placed(kind)) {
+            (Some(top), true) => format!("{top}, or add {roles} there too."),
+            (None, true) => format!("Add {roles} there too."),
+            (top, false) => format!("{doing} has no block here, so the people who change the rules do it. {}", top.map_or_else(|| "Give it a block of its own.".into(), |top| format!("{top}, or give it a block of its own."))),
+        };
+        asks.push((kind, format!("{whoever} can do at least as much as the person it is about. {how}")));
     }
     asks
+}
+
+fn too_many() -> Missing {
+    missing(None, format!("A page holds {} blocks at most.", teams::MAX_PAGE))
 }
 
 /// The rules a page says, from the rules there are. The words on it are
 /// read by [`words_in`].
 fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
     if blocks.len() > teams::MAX_PAGE {
-        return Err(vec![missing(None, format!("A page holds {} blocks at most.", teams::MAX_PAGE))]);
+        return Err(vec![too_many()]);
     }
     let mut wrong: Vec<Missing> = Vec::new();
     for (at, block) in blocks.iter().enumerate() {
@@ -484,7 +505,7 @@ fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
             wrong.push(missing(Some(at), "Flowsta Vault does not know this block."));
         } else if blocks[..at].iter().any(|have| have.part == block.part) {
             wrong.push(missing(Some(at), "This is on the page twice. Take one out."));
-        } else if let Some(other) = block.answers.keys().find(|rule| part_of(rule).as_deref() != Some(block.part.as_str())) {
+        } else if let Some(other) = block.answers.keys().find(|rule| !answers_to(&block.part, rule)) {
             wrong.push(missing(Some(at), format!("This block does not answer {other}.")));
         }
     }
@@ -497,6 +518,22 @@ fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
         }
     };
     let place = |part: &str| blocks.iter().position(|block| block.part == part);
+    // A day on a rule is the one it has, or a new one this reads. Any
+    // other is said: dropped, the rule would hold for good.
+    let ends = ends_now(base);
+    for (at, block) in blocks.iter().enumerate() {
+        for (rule, day) in block.answers.iter().filter(|(rule, day)| rule.starts_with("ends.") && !day.is_null() && ends.get(*rule) != Some(*day)) {
+            let reads = day.as_object().is_some_and(|said| said.len() == 1 && said.get("until").and_then(Value::as_str).is_some_and(|day| team_rules::until_end_of(day).is_some()));
+            let why = match (rule.as_str(), ends.contains_key(rule)) {
+                ("ends.objection", _) if reads => continue,
+                ("ends.objection", _) => "Say the last day it holds, a day that is still to come.",
+                (_, true) => "This holds until a day already, and that day is not moved from here. Keep it, or take it out.",
+                (count, false) if count.starts_with("ends.needed.") => "A day this count holds until is not set from here. Take the day out.",
+                _ => "That rule cannot be changed for a time only.",
+            };
+            wrong.push(missing(Some(at), why));
+        }
+    }
 
     let mut rules = base.clone();
     rules.roles.extend(called.0.iter().filter(|(_, now, _)| !base.has_role(now)).map(|(_, now, _)| (now.clone(), vec![May::Read, May::Contribute])));
@@ -571,7 +608,7 @@ fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
             }
         }
     }
-    for (kind, why) in reach_everyone(base, &mut rules) {
+    for (kind, why) in reach_everyone(base, &mut rules, |kind| place(kind).is_some()) {
         // One with no block of its own takes what changing the rules does.
         wrong.push(missing(place(kind).or_else(|| place("change_agreement")), why));
     }
@@ -607,7 +644,7 @@ fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
 
     // Every other rule: as its block says, or as it was where the block
     // does not say; and the usual answer where there is no block.
-    let (now, ends) = (answers_now(base), ends_now(base));
+    let now = answers_now(base);
     for part in PARTS {
         let at = place(part);
         let said = at.map(|at| &blocks[at].answers);
@@ -748,6 +785,9 @@ fn reads(document: &Value) -> Result<Rules, String> {
 
 /// The rules of a new team with this name and this page.
 fn new_rules(title: &str, is_a: Option<&str>, me: &str, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
+    if blocks.len() > teams::MAX_PAGE {
+        return Err(vec![too_many()]);
+    }
     // Roles by the names they start with: there is no version before this one.
     let mut named = blocks.to_vec();
     let mut nothing = blank(&["member".to_string()], me).map_err(|why| vec![missing(None, why)])?;
@@ -791,14 +831,18 @@ fn call_team(rules: &mut Rules, title: &str, is_a: Option<&str>) -> Result<(), S
 }
 
 /// The roles whoever starts a team takes: those who change its agreement,
-/// let people in and say who holds a role, so that all of it can go on
-/// from there.
+/// let people in and say who holds a role, and any other it takes until
+/// together they can do all that every role can. People give a role only
+/// where they can do at least as much, so each can be given from there.
 fn founders(rules: &Rules) -> Vec<String> {
     let mut roles: Vec<String> = DECIDED.iter().filter(|(kind, _)| ["add_member", "give_role", "change_agreement"].contains(kind)).flat_map(|(kind, power)| {
         let steps = steps_of(rules, kind, *power);
         // Where any of several roles will do, the one that can do most is enough.
         steps.into_iter().filter_map(|step| step.of.into_iter().rev().max_by_key(|role| rules.may(role).len())).collect::<Vec<_>>()
     }).collect();
+    while let Some(role) = rules.roles.iter().map(|(role, _)| role).filter(|role| !rules.covered(&[role.as_str()], &roles)).max_by_key(|role| rules.may(role).len()) {
+        roles.push(role.clone());
+    }
     roles.sort();
     roles.dedup();
     roles
@@ -840,7 +884,7 @@ pub(crate) fn founding(title: &str, is_a: Option<&str>, me: &str, blocks: &[Bloc
     if !words.is_empty() {
         document["if_words_and_rules_disagree"] = json!("rules");
     }
-    reads(&document).map_err(alone)?;
+    reads(&document).map_err(|why| alone(team_rules::in_plain_words(why)))?;
     if team_rules::says_what_it_states(&document).is_none() {
         return Err(alone(team_words::NOT_SHOWN.into()));
     }
@@ -867,7 +911,7 @@ pub(crate) fn next(current: &Value, hash: &str, staged: bool, ended: &[String], 
     if !founders.iter().all(kept) {
         return Err(alone(team_rules::FOUNDERS_ROLE.into()));
     }
-    team_rules::written_next(current, hash, me, &before, &rules, Some(&words), made_at).map_err(alone)
+    team_rules::written_next(current, hash, me, &before, &rules, Some(&words), made_at).map_err(|why| alone(team_rules::in_plain_words(why)))
 }
 
 pub(crate) const NOTHING_CHANGED: &str = "Nothing is changed yet.";
@@ -1195,7 +1239,7 @@ mod tests {
         // Wardens alone could not remove a lead: it is said at that block, and nothing is given to them.
         let wrong = refused(&of(&["warden"]));
         assert_eq!(wrong.iter().map(|one| one.at).collect::<Vec<_>>(), [Some(4)], "{wrong:?}");
-        assert!(wrong[0].says.contains("Add the role lead there too, or the role warden where lead decides."), "{wrong:?}");
+        assert!(wrong[0].says.contains("Add the role warden where lead decides, or add the role lead there too."), "{wrong:?}");
         let blocks = of(&["lead", "warden"]);
         let (document, rules) = started(&blocks, None);
         assert_eq!(rules.may("warden"), [May::RemoveMember, May::Read, May::Contribute]);
@@ -1214,7 +1258,7 @@ mod tests {
         blocks.push(decision("sign", &[(json!(1), &["new_1"])]));
         blocks.push(decision("end_team", &[(json!(1), &["new_2"])]));
         let wrong = refused(&blocks);
-        assert!(!wrong.is_empty() && wrong.iter().all(|one| one.at == Some(3) && one.says.contains("Add the roles clerk and keeper there too, or the role organizer where they decide.")), "{wrong:?}");
+        assert!(!wrong.is_empty() && wrong.iter().all(|one| one.at == Some(3) && one.says.ends_with("has no block here, so the people who change the rules do it. Add the role organizer where clerk and keeper decide, or give it a block of its own.")), "{wrong:?}");
         // The other way it names works too.
         let last = blocks.len() - 2;
         blocks[last].steps[0].of.push("organizer".into());
@@ -1236,6 +1280,60 @@ mod tests {
         // Whoever starts it takes, of several roles that will do, the one that can do most.
         let (_, rules) = started(&[a_role("clerk", "Clerk"), a_role("lead", "Lead"), decision("add_member", &[(json!(1), &["clerk", "lead"])]), decision("change_agreement", &[(json!(1), &["clerk", "lead"])]), decision("remove_member", &[(json!(1), &["lead"])]), decision("give_role", &[(json!(1), &["lead"])]), decision("end_team", &[(json!(1), &["lead"])]), decision("sign", &[(json!(1), &["lead"])])], None);
         assert_eq!(founders(&rules), ["lead"]);
+        // And any other it takes to give every role there is: nobody else could give clerk its first holder.
+        let (document, rules) = started(&[a_role("clerk", "Clerk"), a_role("lead", "Lead"), decision("add_member", &[(json!(1), &["lead"])]), decision("change_agreement", &[(json!(1), &["lead"])]), decision("remove_member", &[(json!(1), &["clerk", "lead"])]), decision("give_role", &[(json!(1), &["clerk", "lead"])]), decision("end_team", &[(json!(1), &["clerk"])]), decision("sign", &[(json!(1), &["lead"])])], None);
+        assert!(!rules.within("clerk", "lead"));
+        assert_eq!(founders(&rules), ["clerk", "lead"]);
+        assert_eq!(document["blocks"][0]["roles"], json!({ "clerk": [did(1)], "lead": [did(1)] }));
+    }
+
+    #[test]
+    fn a_day_a_rule_holds_until_is_never_dropped_in_silence() {
+        let (_, blocks) = blocks_of("simple");
+        let (document, rules) = started(&blocks, None);
+        let page_now = sent(&page(&document, &rules));
+        let day = |day: &str| json!({ "until": day });
+        // Objections are shown for a week until the end of June.
+        let with = |blocks: &[Block], part: &str, answers: &[(&str, Value)]| {
+            let mut blocks = blocks.to_vec();
+            if !blocks.iter().any(|block| block.part == part) {
+                blocks.push(Block { part: part.into(), ..Default::default() });
+            }
+            block(&mut blocks, part).answers.extend(answers.iter().map(|(rule, value)| (rule.to_string(), value.clone())));
+            blocks
+        };
+        let week = json!({ "notice_days": 7, "holds_days": 7 });
+        let at = Some(page_now.iter().position(|block| block.part == "objection").unwrap_or(page_now.len()));
+        for odd in [json!({ "until": null }), json!({ "until": 3 }), json!({ "until": "soon" }), json!({}), json!("2027-06-30"), json!(true), json!({ "until": "2027-06-30", "then": 1 })] {
+            let wrong = changed(&document, &rules, &with(&page_now, "objection", &[("objection", week.clone()), ("ends.objection", odd.clone())])).unwrap_err();
+            assert!(wrong.iter().any(|one| one.at == at && one.says.starts_with("Say the last day it holds")), "{odd}: {wrong:?}");
+        }
+        for (part, rule) in [("join", "ends.join"), ("add_member", "ends.needed.add_member"), ("change_agreement", "ends.needed.tighten"), ("keeping", "ends.keeping.added")] {
+            assert!(changed(&document, &rules, &with(&page_now, part, &[(rule, day("2027-06-30"))])).is_err(), "{rule}");
+        }
+        // A count that holds until a day: its day stays, or is taken out, and is not moved.
+        let trial = [team_rules::RuleEdit { rule: "needed.add_member".into(), value: json!("all"), until: Some("2027-06-30".into()) }];
+        let (document, _) = team_rules::next_version(&document, &rules.hash, false, &did(1), &trial, "2027-02-01T00:00:00Z").unwrap();
+        let rules = reads(&document).unwrap();
+        let now = sent(&page(&document, &rules));
+        assert_eq!(now.iter().find(|block| block.part == "add_member").unwrap().answers["ends.needed.add_member"], day("2027-06-30"));
+        assert_eq!(changed(&document, &rules, &now).unwrap_err()[0].says, NOTHING_CHANGED);
+        for odd in [day("2027-07-31"), json!({ "until": null }), json!(3)] {
+            let wrong = changed(&document, &rules, &with(&now, "add_member", &[("ends.needed.add_member", odd.clone())])).unwrap_err();
+            assert!(wrong[0].says.contains("is not moved from here"), "{odd}: {wrong:?}");
+        }
+        let (kept, _) = changed(&document, &rules, &with(&now, "add_member", &[("ends.needed.add_member", Value::Null)])).unwrap();
+        assert!(ends_now(&reads(&kept).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_block_takes_only_answers_of_its_own() {
+        let (_, blocks) = blocks_of("simple");
+        for (part, rule) in [("role.member", "role.member"), ("role.member", "ends.role.member"), ("add_member", "needed.add_member"), ("change_agreement", "objection")] {
+            let mut with = blocks.clone();
+            block(&mut with, part).answers.insert(rule.into(), json!(2));
+            assert!(founding("Acme", None, &did(1), &with, NOW).unwrap_err().iter().any(|one| one.says == format!("This block does not answer {rule}.")), "{part} {rule}");
+        }
     }
 
     #[test]
@@ -1246,6 +1344,16 @@ mod tests {
             all.push(block);
             look_new("Acme", None, &did(1), &all, NOW).missing
         };
+        // In the block that is there already, or in one that says all else it has to.
+        let within = |block: Block| {
+            let mut all = blocks.clone();
+            match all.iter_mut().find(|have| have.part == block.part) {
+                Some(have) => have.answers.extend(block.answers),
+                None if DECIDED.iter().any(|(kind, _)| *kind == block.part) => all.push(Block { answers: block.answers, ..decision(&block.part, &[(json!(1), &["organizer"])]) }),
+                None => all.push(block),
+            }
+            look_new("Acme", None, &did(1), &all, NOW)
+        };
         let answers = |part: &str, rule: &str, value: Value| Block { part: part.into(), answers: Map::from_iter([(rule.to_string(), value)]), ..Default::default() };
         for half in [json!({ "the_others": true }), json!({ "named": did(1) }), json!({ "named": 3 }), json!({})] {
             assert_eq!(with(answers("cannot_act", "cannot_act", half.clone())).first().map(|one| one.at), Some(Some(blocks.len())), "{half}");
@@ -1253,7 +1361,10 @@ mod tests {
         for (part, rule) in PARTS.iter().flat_map(|part| rules_of(part).iter().map(move |rule| (*part, *rule))) {
             for half in [json!({}), json!([]), json!(-1), json!("?"), json!({ "roles": 3 }), json!({ "steps": [{}] })] {
                 // Whatever is in it, the page is read or says why not.
-                let _ = with(answers(part, rule, half));
+                let looked = within(answers(part, rule, half.clone()));
+                assert!(!looked.says.is_empty() || !looked.missing.is_empty(), "{rule} {half}");
+                // In words for a person, never in those of the agreement's text.
+                assert!(looked.missing.iter().all(|one| !one.says.contains("who_may") && !one.says.contains("blocks[")), "{rule} {half}: {:?}", looked.missing);
             }
         }
         // A day for a count, which is not set from here.

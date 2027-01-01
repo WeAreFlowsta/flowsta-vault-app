@@ -1727,6 +1727,23 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
 pub(crate) const FOUNDERS_ROLE: &str = "The agreement names the people who started the team by this role, so it stays. It can be called something else.";
 const STAGED: &str = "A later step of this agreement is in force, and changing a rule from here does not cover that yet.";
 
+/// What the team library says of rules it does not take, for a person: it
+/// names places in the agreement's text, which nobody here sees.
+pub(crate) fn in_plain_words(why: String) -> String {
+    const PLACES: [&str; 3] = ["blocks[", "who_may", "custom."];
+    if why.contains("nobody could remove a holder of the role") {
+        OUT_OF_REACH.into()
+    } else if why.contains("while some role could be held by a person nobody may remove") {
+        let rule = if why.contains("asks every person to sign") { "Everyone signs a new version" } else { "An objection stops a change" };
+        format!("{rule}, so there has to be someone who can remove anyone: otherwise one person could hold everything up for good. Let those who remove people do everything the other roles do.")
+    } else if PLACES.iter().any(|place| why.contains(place)) {
+        log::debug!("[team rules] the agreement does not take these rules: {why}");
+        "These rules do not fit together, so they cannot be signed. Go back on what you changed last.".into()
+    } else {
+        why
+    }
+}
+
 fn reads(document: &Value) -> Result<Rules, String> {
     teams::rules(document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "))
 }
@@ -1804,21 +1821,19 @@ pub(crate) fn written_next(current: &Value, hash: &str, me: &str, before: &Rules
         return Err("This team's agreement holds more than can be changed from here yet.".into());
     }
     let mut changed = changes(before, &now);
-    if changed.is_empty() {
-        // Only who is named to take over, or to settle a tie, differs: the sentence reads the same.
-        let (old, new) = (crate::team_words::named_in(before), crate::team_words::named_in(&now));
-        let says = sentences(&now);
-        for (what, id) in [("takes_over", "cannot_act"), ("settles_ties", "tie_breaker")] {
-            let who = |list: &[crate::team_words::NamedOut]| list.iter().find(|one| one.what == what).map(|one| one.who.clone());
-            if who(&old) != who(&new) {
-                let says = says.iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says.clone());
-                changed.push(RuleChange { id: id.into(), before: says.clone(), now: says });
-            }
+    // Where only who is named to take over, or to settle a tie, differs, the sentence reads the same.
+    let (old, new) = (crate::team_words::named_in(before), crate::team_words::named_in(&now));
+    let says = sentences(&now);
+    for (what, id) in [("takes_over", "cannot_act"), ("settles_ties", "tie_breaker")] {
+        let who = |list: &[crate::team_words::NamedOut]| list.iter().find(|one| one.what == what).map(|one| one.who.clone());
+        if who(&old) != who(&new) && !changed.iter().any(|change| change.id == id) {
+            let says = says.iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says.clone());
+            changed.push(RuleChange { id: id.into(), before: says.clone(), now: says });
         }
-        if changed.is_empty() && !worded() {
-            // A page whose order was never stated, stated as it is laid out anyway.
-            return Err(if words.is_some() { "Nothing is changed yet.".into() } else { "That rule cannot be changed from here yet.".into() });
-        }
+    }
+    if changed.is_empty() && !worded() {
+        // A page whose order was never stated, stated as it is laid out anyway.
+        return Err(if words.is_some() { "Nothing is changed yet.".into() } else { "That rule cannot be changed from here yet.".into() });
     }
     Ok((document, changed))
 }

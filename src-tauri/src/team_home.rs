@@ -5892,6 +5892,30 @@ fn could_make(state: &teams::State, rules: &teams::Rules, kind: &str, power: tea
     }
 }
 
+/// A role these rules have that nobody in the team holds and nobody
+/// there could ever give, or let someone in with: people do so only for
+/// a role that can do no more than they can. One that was so already is
+/// left as it is.
+fn out_of_hands(state: &teams::State, new: &teams::Rules) -> Option<String> {
+    let could = |rules: &teams::Rules, role: &str| {
+        let next = under(state, rules);
+        [("give_role", teams::May::GiveRole), ("add_member", teams::May::AddMember)].into_iter().any(|(kind, power)| {
+            could_make(state, rules, kind, power)
+                && match rules.path(kind) {
+                    Some(path) => rules.covered(&[role], &path.counted_roles()),
+                    None => here(&next).iter().any(|member| rules.may_of(&member.roles).contains(&power) && rules.covered(&[role], &member.roles)),
+                }
+        })
+    };
+    let next = under(state, new);
+    let before = |role: &String| new.was.iter().find(|(now, _)| now == role).map_or_else(|| role.clone(), |(_, before)| before.clone());
+    new.roles
+        .iter()
+        .map(|(role, _)| role)
+        .find(|role| !role_is_held(&next, role) && !could(new, role) && (!state.rules.has_role(&before(role)) || could(&state.rules, &before(role))))
+        .cloned()
+}
+
 /// Whether the team, with the people it has, could go on under these
 /// rules: what it would refuse once everyone had signed is said before
 /// anyone does. Each person holds their roles by the names the new
@@ -6061,6 +6085,10 @@ async fn page_change_of(state: &Arc<AppState>, team: &str, version: &str, title:
     // A role nobody holds can't be the one that says who holds roles.
     if could_make(&record.state, &record.state.rules, "give_role", teams::May::GiveRole) && !could_make(&record.state, &now, "give_role", teams::May::GiveRole) {
         return Err("Then nobody in the team could say who holds a role. Give someone a role that can first.".into());
+    }
+    if let Some(role) = out_of_hands(&record.state, &now) {
+        let role = crate::team_rules::role_says(&role);
+        return Err(format!("Then nobody in the team could give anyone the role {role}: people give a role only if they can do at least as much. Add a role someone holds where {role} decides."));
     }
     let seen = crate::team_page::mark_of(&document);
     // What is signed is what can be shown, all of it.
@@ -7884,6 +7912,30 @@ mod tests {
         // A team started simple says nothing of either.
         let (_, _, simple) = founded_from(template_draft("Garden", &did(1), "simple").unwrap(), &[]);
         assert!(held_until(&simple.rules).is_empty() && ends_out(&simple.rules).is_empty() && look_out(&simple, &did(1)).is_none());
+    }
+
+    #[test]
+    fn a_role_nobody_holds_is_one_somebody_there_could_give() {
+        let (_, _, simple) = founded_from(template_draft("Garden", &did(1), "simple").unwrap(), &[]);
+        assert_eq!(out_of_hands(&simple, &simple.rules), None);
+        // A clerk who signs for the team, as whoever runs it does too.
+        let mut new = simple.rules.clone();
+        new.roles.push(("clerk".into(), vec![teams::May::Read, teams::May::Contribute, teams::May::Sign]));
+        assert_eq!(out_of_hands(&simple, &new), None);
+        // Only the clerk signs: nobody could make anyone the first.
+        for (role, may) in &mut new.roles {
+            if role != "clerk" {
+                may.retain(|power| *power != teams::May::Sign);
+            }
+        }
+        assert_eq!(out_of_hands(&simple, &new), Some("clerk".into()));
+        // Someone who holds it already is somebody it can go on with, and what was so before is no reason to refuse.
+        let mut held = simple.clone();
+        held.members[0].roles.push("clerk".into());
+        assert_eq!(out_of_hands(&held, &new), None);
+        let mut stuck = simple.clone();
+        stuck.rules = new.clone();
+        assert_eq!(out_of_hands(&stuck, &new), None);
     }
 
     /// A team started from these answers by seed 1, with the seeds in
