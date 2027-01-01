@@ -1,5 +1,5 @@
 /** The words in a team's agreement, and the names of the parts of its page. */
-import { roleSays, ruleLabel } from "./teams";
+import { roleSays } from "./teams";
 
 /** One written part, as typed. */
 export interface TeamWordsPart {
@@ -63,12 +63,28 @@ export function roleTitle(role: string): string {
   return says ? says[0].toUpperCase() + says.slice(1) : "A role";
 }
 
+/** The name of each part of a team's page, as its heading says it. */
+export const PART_NAMES: Record<string, string> = {
+  add_member: "Letting someone in",
+  remove_member: "Removing someone",
+  give_role: "Choosing who holds a role",
+  change_agreement: "Changing these rules",
+  sign: "Signing for the team",
+  end_team: "Ending the team",
+  join: "Joining",
+  who_can_be: "Who can be a member",
+  objection: "Time to object",
+  another_look: "Another look",
+  cannot_act: "Someone who goes quiet",
+  tie_breaker: "A tie",
+  pause_ais: "Pausing an AI",
+  remind_days: "Reminders",
+  keeping: "When someone leaves",
+};
+
 /** A part of the page by the name a person sees on it. Words are always in quote marks, so they never pass for a rule. */
 export function partLabel(part: PagePart): string {
   if (part.part === "words") return part.heading ? `the words \u201c${part.heading}\u201d` : "words with no heading";
   if (part.part.startsWith("role.")) return `the role ${roleTitle(part.part.slice(5))}`;
-  if (part.part === "pause_ais") return ruleLabel("pause.ais");
-  if (part.part === "keeping") return "What people keep";
-  if (part.part === "remind_days") return ruleLabel("lengths.remind_days");
-  return ruleLabel(part.part) || ruleLabel(`needed.${part.part}`) || "another part";
+  return PART_NAMES[part.part] ?? "another part";
 }

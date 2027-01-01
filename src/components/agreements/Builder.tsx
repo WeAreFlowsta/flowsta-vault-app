@@ -82,77 +82,11 @@ import {
   undefinedTerms,
 } from "~/lib/builder";
 import { ClauseEditor } from "./ClauseEditor";
+import { AddRow, CROSS, DragName, dragged, DropLine, GRIP, Line, PENCIL, ROUND, SIDE, TRASH, useBlockDrag, Warn } from "~/components/ui/Blocks";
 import { foundLine, nameOfFound, usernameOf, type Looked } from "~/lib/people";
 
 const AREA =
   "v-focus w-full rounded-[18px] border border-control-line bg-field px-[18px] py-3 text-base text-fg placeholder:text-fg-2";
-
-/**
- * The place a block would land for a pointer at (x, y): anywhere in the
- * column counts, by the height of the pointer. Before the first block
- * whose middle is below it, at the end (null) under the last, and nowhere
- * (undefined) outside the column.
- */
-function dropPlace(x: number, y: number): number | null | undefined {
-  const column = document.querySelector<HTMLElement>("[data-drop-end]");
-  if (!column) return undefined;
-  const box = column.getBoundingClientRect();
-  if (x < box.left || x > box.right || y < box.top || y > box.bottom) return undefined;
-  for (const row of column.querySelectorAll<HTMLElement>("[data-drop-at]")) {
-    const at = row.getBoundingClientRect();
-    if (y < at.top + at.height / 2) return Number(row.dataset.dropAt);
-  }
-  return null;
-}
-
-/** When a block was last let go after being dragged: the click that follows opens nothing. */
-const dragged = { at: 0 };
-
-/** The card beside the page. */
-const SIDE = "!gap-3.5 !px-5 !py-5";
-
-/**
- * Follows the pointer from a press until it is let go, on the window: the
- * thing pressed never holds the pointer. `onMove` once it has moved away,
- * `onEnd` with where it was let go (and whether it ever moved), or with
- * nothing when the press was called off.
- */
-function followPointer(
-  start: PointerEvent,
-  onMove: (x: number, y: number, over: number | null | undefined) => void,
-  onEnd: (
-    let_go: { moved: boolean; over: number | null | undefined } | null,
-  ) => void,
-) {
-  const from = { x: start.clientX, y: start.clientY };
-  let far = false;
-  const move = (e: PointerEvent) => {
-    far =
-      far || Math.abs(e.clientX - from.x) + Math.abs(e.clientY - from.y) > 8;
-    if (far) onMove(e.clientX, e.clientY, dropPlace(e.clientX, e.clientY));
-  };
-  const stop = () => {
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
-    window.removeEventListener("pointercancel", cancel);
-    window.removeEventListener("blur", cancel);
-  };
-  const cancel = () => {
-    stop();
-    onEnd(null);
-  };
-  const up = (e: PointerEvent) => {
-    stop();
-    onEnd({
-      moved: far,
-      over: far ? dropPlace(e.clientX, e.clientY) : undefined,
-    });
-  };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
-  window.addEventListener("pointercancel", cancel);
-  window.addEventListener("blur", cancel);
-}
 
 /** What is on the builder's steps, kept while "Check and send" is open. */
 export interface BuilderHeld {
@@ -511,129 +445,18 @@ export const Builder = component$<{
       add(kind, openAt.value === null ? null : openAt.value + 1),
     );
     const moreKinds = useSignal(false);
-    // A block being dragged from the stack: which, where the pointer is, and
-    // the place it would land.
-    const dragging = useSignal<{
-      kind: BlockKind;
-      x: number;
-      y: number;
-      over: number | null;
-      moved: boolean;
-      /** A block already placed, being moved: where it was. */
-      from?: number;
-    } | null>(null);
-
     const roles = rolesOf(draft);
-    // A press on a block, to add it or to move it, is heard by one listener
-    // that is there from the moment the page is: a press never has to wait
-    // for its handler to load, which could miss the letting go.
-    // eslint-disable-next-line qwik/no-use-visible-task
-    useVisibleTask$(
-      ({ cleanup }) => {
-        const down = (event: PointerEvent) => {
-          if (event.button !== 0) return;
-          const pressed = event.target as HTMLElement | null;
-          const adds = pressed?.closest?.(
-            "[data-add-block]",
-          ) as HTMLElement | null;
-          const moves = pressed?.closest?.(
-            "[data-move-block]",
-          ) as HTMLElement | null;
-          if (adds) {
-            if (adds.getAttribute("aria-disabled") === "true") return;
-            const kind = adds.dataset.addBlock as BlockKind;
-            dragging.value = {
-              kind,
-              x: event.clientX,
-              y: event.clientY,
-              over: null,
-              moved: false,
-            };
-            followPointer(
-              event,
-              (x, y, over) => {
-                dragging.value = {
-                  kind,
-                  x,
-                  y,
-                  over: over === undefined ? -1 : over,
-                  moved: true,
-                };
-              },
-              (end) => {
-                dragging.value = null;
-                if (!end) return;
-                if (!end.moved) void addPressed(kind);
-                else if (end.over !== undefined) void add(kind, end.over);
-              },
-            );
-          } else if (moves) {
-            const from = Number(moves.dataset.moveBlock);
-            const section = draft.sections[from];
-            if (!section) return;
-            const kind = section.kind === "other" ? "words" : section.kind;
-            followPointer(
-              event,
-              (x, y, over) => {
-                dragging.value = {
-                  kind,
-                  from,
-                  x,
-                  y,
-                  over: over === undefined ? -1 : over,
-                  moved: true,
-                };
-              },
-              (end) => {
-                dragging.value = null;
-                if (!end) return;
-                // Pressed without moving: the block opens to be changed.
-                if (!end.moved) {
-                  openAt.value = from;
-                  return;
-                }
-                dragged.at = Date.now();
-                if (end.over === undefined) return;
-                openAt.value = null;
-                draft.sections = movedTo(
-                  draft.sections,
-                  from,
-                  end.over === null ? draft.sections.length : end.over,
-                );
-              },
-            );
-          }
-        };
-        // With the keyboard: the arrows, on a block's name, move it.
-        const key = (event: KeyboardEvent) => {
-          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-          const handle = (event.target as HTMLElement | null)?.closest?.(
-            "[data-move-block]",
-          );
-          if (!handle) return;
-          event.preventDefault();
-          const from = Number(handle.getAttribute("data-move-block"));
-          const by = event.key === "ArrowUp" ? -1 : 1;
-          const to = from + by;
-          if (to < 0 || to >= draft.sections.length) return;
-          openAt.value = null;
-          draft.sections = moved(draft.sections, from, by);
-          setTimeout(() => {
-            document
-              .querySelector<HTMLElement>(`[data-move-block="${to}"]`)
-              ?.focus();
-          }, 60);
-        };
-        document.addEventListener("pointerdown", down);
-        document.addEventListener("keydown", key);
-        cleanup(() => {
-          document.removeEventListener("pointerdown", down);
-          document.removeEventListener("keydown", key);
-        });
-      },
-      { strategy: "document-ready" },
-    );
-
+    const dragging = useBlockDrag({
+      onAdd$: $((what, at) => (at === undefined ? addPressed(what as BlockKind) : add(what as BlockKind, at))),
+      onMove$: $((from, to) => {
+        openAt.value = null;
+        draft.sections = movedTo(draft.sections, from, to === null ? draft.sections.length : to);
+      }),
+      // Pressed without moving: the block opens to be changed.
+      onOpen$: $((at) => {
+        if (draft.sections[at]) openAt.value = at;
+      }),
+    });
     const drag = dragging.value;
     // A new block being dragged in: the open block folds, so the places above and below it are in view.
     const folded = !!drag?.moved && drag.from === undefined;
@@ -927,7 +750,7 @@ export const Builder = component$<{
                         data-testid="builder-section"
                         class={["flex flex-col", i > 0 && !open && openAt.value !== i - 1 && "border-t border-inset-line", drag?.moved && drag.from === i && "opacity-50"]}
                       >
-                        {drag?.moved && drag.over === i && <div class="my-1 h-1 rounded-full bg-accent" data-testid="builder-drop-line" />}
+                        {drag?.moved && drag.over === i && <DropLine testid="builder-drop-line" />}
                         {open ? (
                           <div
                             class="-mx-[clamp(8px,1.5vw,18px)] grid grid-cols-[30px_minmax(0,1fr)_92px] gap-x-2 rounded-[22px] bg-open px-[clamp(8px,1.5vw,18px)] pb-5 pt-4 shadow-[inset_0_0_0_1px_var(--v-control-line)] max-sm:grid-cols-[22px_minmax(0,1fr)_92px] max-sm:gap-x-1.5"
@@ -959,6 +782,7 @@ export const Builder = component$<{
                                 aria-label={`Move this block: ${label}. Arrow up or arrow down.`}
                                 data-testid="builder-section-handle"
                                 data-move-block={i}
+                                data-block-name={blockName(section)}
                               >
                                 <Line d={GRIP} />
                               </span>
@@ -1023,6 +847,7 @@ export const Builder = component$<{
                             ]}
                             data-testid="builder-section-closed"
                             data-move-block={i}
+                            data-block-name={blockName(section)}
                             onClick$={() => {
                               // A press with the mouse is read from the pointer; this is the key and the driver's click.
                               if (Date.now() - dragged.at > 400) openAt.value = i;
@@ -1068,7 +893,7 @@ export const Builder = component$<{
                     );
                   })}
                   {drag?.moved && drag.over === null && draft.sections.length > 0 && (
-                    <div class="my-1 h-1 rounded-full bg-accent" data-testid="builder-drop-line" />
+                    <DropLine testid="builder-drop-line" />
                   )}
                   {draft.sections.length === 0 && (
                     <div
@@ -1140,24 +965,7 @@ export const Builder = component$<{
                 <SectionLabel>Add a block</SectionLabel>
                 <div class="-mx-2.5 flex flex-col gap-0.5">
                   {kindsShown.map((block) => (
-                    <button
-                      key={block.kind}
-                      type="button"
-                      data-testid={`builder-add-${block.kind}`}
-                      class="v-focus flex min-h-[50px] w-full touch-none select-none items-center gap-[13px] rounded-2xl px-2.5 py-1 text-left hover:bg-inset"
-                      onKeyDown$={(event) => {
-                        if (event.key === "Enter" || event.key === " ") void addPressed(block.kind);
-                      }}
-                      data-add-block={block.kind}
-                    >
-                      <span class="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-inset text-fg">
-                        <Line d={BLOCK_ICONS[block.kind] ?? BLOCK_ICONS.words} size={18} />
-                      </span>
-                      <span class="flex min-w-0 flex-col">
-                        <span class="text-[15.5px] font-semibold leading-tight text-fg">{block.name}</span>
-                        <span class="text-[13.5px] leading-snug text-fg-2">{block.about}</span>
-                      </span>
-                    </button>
+                    <AddRow key={block.kind} what={block.kind} name={block.name} about={block.about} line={BLOCK_ICONS[block.kind] ?? BLOCK_ICONS.words} testid={`builder-add-${block.kind}`} onPress$={(what) => addPressed(what as BlockKind)} />
                   ))}
                 </div>
                 {(kindsHidden || moreKinds.value) && (
@@ -1217,14 +1025,7 @@ export const Builder = component$<{
             </div>
           </div>
         )}
-        {drag?.moved && (
-          <div
-            class="pointer-events-none fixed z-50 rounded-full border border-selected-line bg-selected px-4 py-2 text-sm font-bold text-fg"
-            style={{ left: `${drag.x + 12}px`, top: `${drag.y + 12}px` }}
-          >
-            {BLOCKS.find((block) => block.kind === drag.kind)?.name}
-          </div>
-        )}
+        <DragName drag={drag} />
         {more.value && (
           <Dialog title="If the words and the rules disagree" data-testid="builder-wins-open">
             <Pick
@@ -1249,7 +1050,6 @@ export const Builder = component$<{
   },
 );
 
-/** The six dots that say a block can be moved. */
 /** The drawing of each kind of block, on its row in the card that adds one. */
 const BLOCK_ICONS: Record<string, string> = {
   words: "M4 6h16M4 11h16M4 16h10",
@@ -1264,22 +1064,8 @@ const BLOCK_ICONS: Record<string, string> = {
   ais: "M6 9h12v10H6zM12 9V5M9 13v2M15 13v2",
 };
 
-const Line = component$<{ d: string; size?: number }>(({ d, size = 20 }) => (
-  <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0">
-    <path d={d} />
-  </svg>
-));
-const PENCIL = "M4 20h4l10-10-4-4L4 16zM13 7l4 4";
-const TRASH = "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5";
-const CROSS = "M6 6l12 12M18 6L6 18";
-const GRIP = "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01";
-const ROUND = "flex h-11 w-11 flex-none items-center justify-center rounded-full text-fg-2 hover:bg-inset hover:text-fg";
-
-const Warn = component$(() => (
-  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="var(--v-warn)" class="shrink-0">
-    <path d="M6 1l5 9.5H1z" />
-  </svg>
-));
+/** What a block is called while it is dragged. */
+const blockName = (section: Section) => BLOCKS.find((block) => block.kind === (section.kind === "other" ? "words" : section.kind))?.name ?? "";
 
 /** One side of the agreement as a block picks it: its part, and who holds it when someone is named. */
 type Side = { role: string; did: string | null; name: string };

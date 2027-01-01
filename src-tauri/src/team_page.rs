@@ -901,6 +901,27 @@ pub(crate) fn parts_of(changes: &[RuleChange]) -> Vec<String> {
     parts
 }
 
+/// One sentence that differs in a new version, and the part of the page it
+/// is in. None: of the team as a whole.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct PartChange {
+    pub part: Option<String>,
+    pub before: Option<String>,
+    pub now: Option<String>,
+}
+
+/// What differs, part by part. `now` and `before` are all that the whole
+/// agreement says anew and no longer says: whatever of it is in no part is
+/// said by itself, so that a page shows no less than that.
+pub(crate) fn by_part(changes: &[RuleChange], now: &[String], before: &[String]) -> Vec<PartChange> {
+    let mut all: Vec<PartChange> = changes.iter().map(|change| PartChange { part: part_of(&change.id), before: change.before.clone(), now: change.now.clone() }).collect();
+    let left = |said: &[String], of: fn(&RuleChange) -> Option<&String>| -> Vec<String> { said.iter().filter(|says| !changes.iter().filter_map(of).any(|have| have.starts_with(says.as_str()))).cloned().collect() };
+    let (new, gone) = (left(now, |change| change.now.as_ref()), left(before, |change| change.before.as_ref()));
+    all.extend(new.into_iter().map(|says| PartChange { part: None, before: None, now: Some(says) }));
+    all.extend(gone.into_iter().map(|says| PartChange { part: None, before: Some(says), now: None }));
+    all
+}
+
 /// The people a page names for something, by the rule that names them.
 pub(crate) fn named_on(blocks: &[Block]) -> Vec<RuleEdit> {
     ["cannot_act", "tie_breaker"].iter().filter_map(|rule| Some(RuleEdit { rule: (*rule).into(), value: blocks.iter().find_map(|block| block.answers.get(*rule))?.clone(), until: None })).collect()
@@ -917,6 +938,8 @@ pub(crate) struct Looked {
     pub says: Vec<Vec<Sentence>>,
     pub rest: Vec<BlockOut>,
     pub missing: Vec<Missing>,
+    /// The blocks of the roles whoever starts the team is in.
+    pub mine: Vec<usize>,
 }
 
 fn looked(rules: Result<Rules, Vec<Missing>>, blocks: &[Block]) -> Looked {
@@ -935,7 +958,7 @@ fn looked(rules: Result<Rules, Vec<Missing>>, blocks: &[Block]) -> Looked {
             // A rule with no block here is not left unsaid.
             wrong.extend(page.blocks.iter().skip(blocks.len()).flat_map(|block| &block.says).map(|left| missing(None, format!("This page does not hold what the rules say: {}", left.says))));
             says.truncate(blocks.len());
-            Looked { says, rest: page.rest, missing: wrong }
+            Looked { says, rest: page.rest, missing: wrong, mine: Vec::new() }
         }
     }
 }
@@ -944,7 +967,13 @@ fn looked(rules: Result<Rules, Vec<Missing>>, blocks: &[Block]) -> Looked {
 pub(crate) fn look_new(title: &str, is_a: Option<&str>, me: &str, blocks: &[Block], now: u64) -> Looked {
     // The name is typed last by some: the page reads without one.
     let title = if title.trim().is_empty() { "A team" } else { title };
-    let mut looked = looked(new_rules(title, is_a, me, blocks), blocks);
+    let rules = new_rules(title, is_a, me, blocks);
+    // A page names its blocks in the order they were sent in.
+    let mine = rules.as_ref().map(|rules| {
+        let held = founders(rules);
+        rules.page.iter().enumerate().filter(|(_, name)| name.strip_prefix("role.").is_some_and(|role| held.iter().any(|have| have == role))).map(|(at, _)| at).collect()
+    }).unwrap_or_default();
+    let mut looked = Looked { mine, ..looked(rules, blocks) };
     // What starting it would refuse is said while it can be changed.
     if looked.missing.is_empty() {
         looked.missing = founding(title, is_a, me, blocks, now).err().unwrap_or_default();
@@ -982,6 +1011,8 @@ pub(crate) struct TemplateOut {
     pub blocks: Vec<BlockOut>,
     pub rest: Vec<BlockOut>,
     pub ready: Vec<WordsOut>,
+    /// The blocks of the roles whoever starts the team is in.
+    pub mine: Vec<usize>,
 }
 
 const TEMPLATES: [&str; 6] = [include_str!("team_pages/simple.json"), include_str!("team_pages/club.json"), include_str!("team_pages/cooperative.json"), include_str!("team_pages/nonprofit.json"), include_str!("team_pages/company.json"), include_str!("team_pages/empty.json")];
@@ -996,7 +1027,7 @@ pub(crate) fn templates_out(me: &str, now: u64) -> Vec<TemplateOut> {
         .map(|template| {
             let looked = look_new("", template.is.as_deref(), me, &template.blocks, now);
             let mut says = looked.says.into_iter();
-            TemplateOut { blocks: template.blocks.into_iter().map(|block| BlockOut { block, says: says.next().unwrap_or_default() }).collect(), rest: looked.rest, id: template.id, name: template.name, line: template.line, is_a: template.is, ready: template.ready }
+            TemplateOut { blocks: template.blocks.into_iter().map(|block| BlockOut { block, says: says.next().unwrap_or_default() }).collect(), rest: looked.rest, mine: looked.mine, id: template.id, name: template.name, line: template.line, is_a: template.is, ready: template.ready }
         })
         .collect()
 }
@@ -1084,6 +1115,8 @@ mod tests {
         for one in templates_out(&did(1), NOW) {
             assert!(one.blocks.iter().all(|block| block.block.part == "words" || !block.says.is_empty()), "{}", one.id);
             assert!(!one.rest.is_empty());
+            // Whoever starts it is in a role, and it is one that decides.
+            assert!(!one.mine.is_empty() && one.mine.iter().all(|at| one.blocks[*at].block.part.starts_with("role.")), "{}", one.id);
         }
     }
 
@@ -1103,6 +1136,11 @@ mod tests {
         let most = Some(Needed::Share(flowsta_agreements::Share::TwoThirds));
         assert_eq!((now.needed(May::RemoveMember), now.needed(May::ChangeAgreement), now.needed_to_tighten(), now.needed(May::GiveRole)), (most, most, most, half));
         assert_eq!(parts_of(&changes), ["remove_member", "change_agreement", "end_team", "sign"]);
+        // Each difference is at its part, and one that is in none is said by itself.
+        let now_says: Vec<String> = changes.iter().filter_map(|change| change.now.clone()).chain(["Something else.".to_string()]).collect();
+        let shown = by_part(&changes, &now_says, &[]);
+        assert_eq!(shown.len(), changes.len() + 1);
+        assert_eq!(shown.last().unwrap(), &PartChange { part: None, before: None, now: Some("Something else.".into()) });
         // A block taken out goes back to the usual answer.
         blocks.retain(|block| !["objection", "another_look", "join"].contains(&block.part.as_str()));
         let now = reads(&changed(&document, &rules, &blocks).unwrap().0).unwrap();

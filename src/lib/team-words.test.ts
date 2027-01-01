@@ -6,10 +6,10 @@ import { inviteShown } from "./teams";
 test("a part of a team's page has the name a person sees on it", () => {
   const label = (part: string, heading: string | null = null) => partLabel({ part, heading });
   assert.equal(label("role.night_watch"), "the role Night watch");
-  assert.equal(label("add_member"), "Inviting someone");
+  assert.equal(label("add_member"), "Letting someone in");
   assert.equal(label("join"), "Joining");
   assert.equal(label("pause_ais"), "Pausing an AI");
-  assert.equal(label("keeping"), "What people keep");
+  assert.equal(label("keeping"), "When someone leaves");
   assert.equal(label("tie_breaker"), "A tie");
   assert.equal(label("remind_days"), "Reminders");
   // Words headed like a rule are still words.

@@ -1,0 +1,465 @@
+/**
+ * A team's agreement as a page of blocks: what the Vault gives of it, and
+ * how a page is changed before it is sent back. What a block does is said
+ * by the Vault, from the rules it makes of the whole page; the page here
+ * only holds the answers and their order.
+ */
+import { PART_NAMES, roleTitle } from "./team-words";
+import { roleNameOf, type RuleAnswer, type RuleStep } from "./teams";
+
+export interface Sentence {
+  id: string;
+  says: string;
+}
+
+/** How many, of whom. Several roles in one are counted together. */
+export interface Taken {
+  needed: string | number;
+  of: string[];
+}
+
+export type HeldFor = { days: number } | { until: string };
+
+/** What a rule's answer can be; null where it follows another rule. */
+export type Answer =
+  | RuleAnswer
+  | boolean
+  | null
+  | { roles: string[] }
+  | { added: string; received: string }
+  | { from: string; one_in?: number; needed?: string | number }
+  | { steps: RuleStep[] };
+
+/** One block, as the Vault takes it. */
+export interface Block {
+  part: string;
+  heading?: string | null;
+  text?: string | null;
+  /** What a role is called, where that is not what its part says. */
+  name?: string | null;
+  about?: string | null;
+  at_least?: number | null;
+  at_most?: number | null;
+  term?: HeldFor | null;
+  steps?: Taken[];
+  answers?: Record<string, Answer>;
+}
+
+/** One block, as the Vault gives it: with what its rules say. */
+export interface BlockOut extends Block {
+  says: Sentence[];
+}
+
+/** One block on the page being changed. */
+export interface Placed extends BlockOut {
+  /** Its own on this page, whatever becomes of it. */
+  key: number;
+  /** What does not read in its fields, by field. None of it is sent. */
+  bad?: Record<string, string>;
+}
+
+/** What is still to be said, and at which block. `key` null: the page. */
+export interface Missing {
+  key: number | null;
+  says: string;
+}
+
+/** A page while it is looked at or changed. */
+export interface PageStore {
+  title: string;
+  is_a: string | null;
+  blocks: Placed[];
+  rest: BlockOut[];
+  missing: Missing[];
+  /** The roles whoever starts the team is in, by their block. */
+  mine: number[];
+  /** The Vault has read the page as it is now. */
+  settled: boolean;
+  next: number;
+}
+
+export interface Looked {
+  says: Sentence[][];
+  rest: BlockOut[];
+  missing: { at: number | null; says: string }[];
+  mine: number[];
+}
+
+/** A page to start a team from. */
+export interface PageTemplate {
+  id: string;
+  name: string;
+  line: string;
+  is_a: string | null;
+  blocks: BlockOut[];
+  rest: BlockOut[];
+  ready: Words[];
+  mine: number[];
+}
+
+export interface Words {
+  heading: string | null;
+  text: string;
+}
+
+/** The page of a team that is there. */
+export interface TeamPageOut {
+  title: string;
+  is_a: string | null;
+  blocks: BlockOut[];
+  rest: BlockOut[];
+  version: string;
+  i_may_change: boolean;
+  /** The roles that stay on the page. */
+  held: string[];
+}
+
+/** One rule that differs in a new version, and the part it is in. */
+export interface PartChange {
+  part: string | null;
+  before: string | null;
+  now: string | null;
+}
+
+/** The parts that are decisions, in the order they are offered. */
+export const DECISIONS = ["add_member", "remove_member", "give_role", "sign", "end_team", "change_agreement"];
+
+/** The two a team cannot be without. */
+export const MUST = ["add_member", "change_agreement"];
+
+/** What a page shows under the blocks at once; the other usual answers on asking. */
+const FIRST_REST = ["remove_member", "give_role", "sign", "end_team", "keeping", "cannot_act", "pause_ais"];
+
+export const roleKey = (part: string): string | null => (part.startsWith("role.") ? part.slice(5) : null);
+
+/** Blocks from the Vault, each with a key of its own. */
+export function placedBlocks(blocks: BlockOut[], from = 1): Placed[] {
+  return structuredCloned(blocks).map((block, index) => ({ ...block, key: from + index }));
+}
+
+// What the page holds can be a proxy of the store: a plain copy is taken through its text.
+function structuredCloned<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/** A page opened from what the Vault gave. */
+export function pageOf(from: { title: string; is_a: string | null; blocks: BlockOut[]; rest: BlockOut[]; mine?: number[] }): PageStore {
+  const blocks = placedBlocks(from.blocks);
+  return {
+    title: from.title,
+    is_a: from.is_a,
+    blocks,
+    rest: structuredCloned(from.rest),
+    missing: [],
+    mine: (from.mine ?? []).flatMap((at) => (blocks[at] ? [blocks[at].key] : [])),
+    settled: true,
+    next: blocks.length + 1,
+  };
+}
+
+/** The blocks as the Vault takes them: without what is the page's own. */
+export function sentBlocks(blocks: Block[]): Block[] {
+  return structuredCloned(blocks).map((block) => {
+    const { part, heading, text, name, about, at_least, at_most, term, steps, answers } = block;
+    const sent: Block = { part };
+    if (heading) sent.heading = heading;
+    if (text != null) sent.text = text;
+    if (name != null) sent.name = name;
+    if (about) sent.about = about;
+    if (at_least != null) sent.at_least = at_least;
+    if (at_most != null) sent.at_most = at_most;
+    if (term) sent.term = term;
+    if (steps?.length) sent.steps = steps;
+    if (answers && Object.keys(answers).length > 0) sent.answers = answers;
+    return sent;
+  });
+}
+
+/** What the Vault read, put at the blocks it was asked about: `keys` are those, in the order they were sent. */
+export function lookedAt(page: PageStore, looked: Looked, keys: number[]): void {
+  for (const [at, says] of looked.says.entries()) {
+    const block = page.blocks.find((one) => one.key === keys[at]);
+    if (block) block.says = says;
+  }
+  // While something keeps the page from being read, the rest is not known again.
+  if (looked.says.length > 0 || keys.length === 0) {
+    page.rest = looked.rest;
+    page.mine = looked.mine.flatMap((at) => (keys[at] === undefined ? [] : [keys[at]]));
+  }
+  page.missing = looked.missing.map((one) => ({ key: one.at === null ? null : (keys[one.at] ?? null), says: one.says }));
+}
+
+/** All that is still to be said: what the Vault asks for, and what does not read in a field. */
+export function stillMissing(page: Pick<PageStore, "blocks" | "missing">): Missing[] {
+  const bad = page.blocks.flatMap((block) => Object.values(block.bad ?? {}).map((says) => ({ key: block.key, says })));
+  const there = page.missing.filter((one) => one.key === null || page.blocks.some((block) => block.key === one.key));
+  return [...bad, ...there];
+}
+
+/** A page the Vault has read and found whole. */
+export const isWhole = (page: PageStore): boolean => page.settled && stillMissing(page).length === 0;
+
+/** What the team is, as one word to put in a sentence: "club", or "team". */
+export function thingOf(is_a: string | null): string {
+  const found = (is_a ?? "").trim().match(/^an? (.+)$/i);
+  return found ? found[1] : "team";
+}
+
+/** A role by the name it has on the page. */
+export function roleOnPage(blocks: Block[], key: string): string {
+  const block = blocks.find((one) => one.part === `role.${key}`);
+  if (!block) return "";
+  const typed = block.name?.trim();
+  if (typed) return roleTitle(roleNameOf(typed, ""));
+  return key.startsWith(NEW_ROLE) ? "A role" : roleTitle(key);
+}
+
+/** The heading of a block. */
+export function blockTitle(block: Block, blocks: Block[], is_a: string | null): string {
+  const role = roleKey(block.part);
+  if (role !== null) return roleOnPage(blocks, role) || "A role";
+  if (block.part === "words") return block.heading?.trim() || "Words";
+  const name = PART_NAMES[block.part] ?? "Another part";
+  return block.part === "end_team" || block.part === "sign" ? name.replace("team", thingOf(is_a)) : name;
+}
+
+/** What kind of block it is, over its fields while it is open. */
+export function blockKind(block: Block): string {
+  return roleKey(block.part) !== null ? "A role" : block.part === "words" ? "Words" : DECISIONS.includes(block.part) ? "A decision" : (PART_NAMES[block.part] ?? "Another part");
+}
+
+/** Sentences a block goes without while their answer is the usual one. */
+const QUIET: Record<string, Answer> = {
+  "needed.name": null,
+  removal_notice: "none",
+  team_ends: "none",
+  leave_notice: "none",
+  "keeping.keep_days": "no_limit",
+};
+
+/** What a block says, as the page shows it. */
+export function shownSays(block: BlockOut): string[] {
+  if (roleKey(block.part) !== null) return roleLines(block);
+  return block.says.filter((one) => !(one.id in QUIET) || JSON.stringify(block.answers?.[one.id] ?? null) !== JSON.stringify(QUIET[one.id])).map((one) => one.says);
+}
+
+/** How many a role has and for how long. What it may do is said where it is decided. */
+export function roleLines(block: Block): string[] {
+  const { at_least: least, at_most: most } = block;
+  const lines: string[] = [];
+  if (least && most) lines.push(least === most ? `There ${most === 1 ? "is" : "are"} always ${most}.` : `There are ${least} to ${most}.`);
+  else if (least) lines.push(`There ${least === 1 ? "is" : "are"} always at least ${least}.`);
+  else if (most) lines.push(`There ${most === 1 ? "is" : "are"} at most ${most}.`);
+  if (block.term) lines.push("days" in block.term ? `Each is chosen for ${daysWords(block.term.days)} at a time.` : `Held until the end of ${block.term.until} (UTC).`);
+  return lines;
+}
+
+/** Days as years where they are whole ones. */
+export function daysWords(days: number): string {
+  if (days === 365) return "a year";
+  if (days > 0 && days % 365 === 0) return `${days / 365} years`;
+  return days === 1 ? "a day" : `${days} days`;
+}
+
+/** The one sentence that says what a usual answer is. */
+export function restSays(block: BlockOut): string {
+  const main = { pause_ais: "pause.ais", cannot_act: "cannot_act", keeping: "keeping.added" }[block.part] ?? (DECISIONS.includes(block.part) ? `needed.${block.part}` : block.part);
+  return (block.says.find((one) => one.id === main) ?? block.says[0])?.says ?? "";
+}
+
+/** The usual answers: those shown at once, and those on asking. One that says nothing is offered in the card alone. */
+export function restRows(rest: BlockOut[]): { first: BlockOut[]; more: BlockOut[] } {
+  const said = rest.filter((one) => one.says.length > 0);
+  const place = (part: string) => FIRST_REST.indexOf(part);
+  return {
+    first: said.filter((one) => place(one.part) >= 0).sort((a, b) => place(a.part) - place(b.part)),
+    more: said.filter((one) => place(one.part) < 0),
+  };
+}
+
+/** The roles on a page, each with its key and its name. */
+export function rolesOn(blocks: Block[]): { key: string; name: string }[] {
+  return blocks.flatMap((block) => {
+    const key = roleKey(block.part);
+    return key === null ? [] : [{ key, name: roleOnPage(blocks, key) }];
+  });
+}
+
+/** What a role has a say in, by the blocks that count it. */
+export function saysIn(blocks: Block[], key: string, is_a: string | null): string[] {
+  return blocks.filter((block) => block.steps?.some((step) => step.of.includes(key))).map((block) => blockTitle(block, blocks, is_a).replace(/^./, (letter) => letter.toLowerCase()));
+}
+
+/** Whether a block has to stay: the two every team needs, a role someone holds, and the last role. */
+export function stays(block: Block, blocks: Block[], held: string[] = []): boolean {
+  const role = roleKey(block.part);
+  if (role === null) return MUST.includes(block.part);
+  return held.includes(role) || rolesOn(blocks).length === 1;
+}
+
+const NEW_ROLE = "new_";
+
+/** A role nobody has named yet. */
+export function newRoleBlock(blocks: Block[]): BlockOut {
+  let count = 1;
+  while (blocks.some((block) => block.part === `role.${NEW_ROLE}${count}`)) count++;
+  return { part: `role.${NEW_ROLE}${count}`, name: "", says: [] };
+}
+
+/** The answers a block starts with where the usual one would say nothing new. */
+const STARTS: Record<string, Record<string, Answer>> = {
+  objection: { objection: { notice_days: 2, holds_days: 7 } },
+  another_look: { another_look: { from: "every_person", one_in: 10 } },
+  join: { join: "ask" },
+};
+
+/**
+ * A block added from the card: a role, words, a decision (the first that
+ * has no block), or a rule under "And the rest". Null where there is none
+ * left to add.
+ */
+export function addedBlock(what: string, page: Pick<PageStore, "blocks" | "rest">, ready: Words[] = []): BlockOut | null {
+  if (what === "role") return newRoleBlock(page.blocks);
+  if (what === "words") return { part: "words", heading: "", text: "", says: [] };
+  if (what.startsWith("ready:")) {
+    const found = ready[Number(what.slice(6))];
+    return found ? { part: "words", heading: found.heading, text: found.text, says: [] } : null;
+  }
+  const part = what === "decision" ? decisionsLeft(page.blocks)[0] : what;
+  if (!part || page.blocks.some((block) => block.part === part)) return null;
+  const usual = page.rest.find((one) => one.part === part);
+  const block: BlockOut = usual ? structuredCloned(usual) : { part, says: [] };
+  // The card adds what someone wants to say; "Change" under the rest opens what holds now.
+  if (STARTS[part]) block.answers = { ...block.answers, ...structuredCloned(STARTS[part]) };
+  if (DECISIONS.includes(part) && !block.steps?.length) block.steps = stepsOfChanging(page.blocks);
+  return block;
+}
+
+/** A usual answer taken up to be changed, as it is. */
+export function liftedBlock(part: string, page: Pick<PageStore, "blocks" | "rest">): BlockOut | null {
+  const usual = page.rest.find((one) => one.part === part);
+  return usual && !page.blocks.some((block) => block.part === part) ? structuredCloned(usual) : null;
+}
+
+const stepsOfChanging = (blocks: Block[]): Taken[] => structuredCloned(blocks.find((block) => block.part === "change_agreement")?.steps ?? []);
+
+/** The decisions that have no block of their own yet. */
+export function decisionsLeft(blocks: Block[]): string[] {
+  return DECISIONS.filter((part) => !blocks.some((block) => block.part === part));
+}
+
+/** What the card offers to add, in its order. */
+export function palette(blocks: Block[]): { what: string; name: string; about: string; line: string }[] {
+  const there = (part: string) => blocks.some((block) => block.part === part);
+  return [
+    { what: "role", name: "A role", about: "People who do something in it", line: "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19a6 6 0 0 1 12 0M16 5.500a3 3 0 0 1 0 5.500M17.500 14a6 6 0 0 1 3.500 5" },
+    ...(decisionsLeft(blocks).length > 0 ? [{ what: "decision", name: "A decision", about: "What takes how many, and of whom", line: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 12.5l2.5 2.5 4.5-5" }] : []),
+    ...[
+      { what: "join", name: PART_NAMES.join, about: "By invite, or with a link", line: "M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1" },
+      { what: "who_can_be", name: PART_NAMES.who_can_be, about: "What someone has to be or do", line: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM5 20a7 7 0 0 1 14 0" },
+      { what: "objection", name: PART_NAMES.objection, about: "Show a change before it is made", line: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2" },
+      { what: "another_look", name: PART_NAMES.another_look, about: "People can ask to change the rules", line: "M4 12a8 8 0 0 1 14-5l2 2M20 4v5h-5M20 12a8 8 0 0 1-14 5l-2-2M4 20v-5h5" },
+    ].filter((one) => !there(one.what)),
+  ];
+}
+
+/** Takes a role out of every step that counts it: the decision then asks whom. */
+export function withoutRole(blocks: Placed[], key: string): void {
+  for (const block of blocks) {
+    if (!block.steps?.some((step) => step.of.includes(key))) continue;
+    block.steps = block.steps.map((step) => ({ needed: step.needed, of: step.of.filter((role) => role !== key) }));
+  }
+}
+
+/** One block that differs from the page it came from. */
+export interface PageChange {
+  key: number | null;
+  title: string;
+  what: "New" | "Changed" | "Taken out" | "Moved";
+}
+
+/** What differs on the page, block by block, and its name. */
+export function pageChanges(base: PageStore, now: PageStore): PageChange[] {
+  const same = (a: Block, b: Block) => JSON.stringify(sentBlocks([a])[0]) === JSON.stringify(sentBlocks([b])[0]);
+  const out: PageChange[] = [];
+  if (base.title.trim() !== now.title.trim()) out.push({ key: null, title: "The name", what: "Changed" });
+  if ((base.is_a ?? "").trim() !== (now.is_a ?? "").trim()) out.push({ key: null, title: "What it calls itself", what: "Changed" });
+  for (const block of now.blocks) {
+    const was = base.blocks.find((one) => one.key === block.key);
+    if (!was || !same(was, block)) out.push({ key: block.key, title: blockTitle(block, now.blocks, now.is_a), what: was ? "Changed" : "New" });
+  }
+  for (const was of base.blocks) {
+    if (!now.blocks.some((block) => block.key === was.key)) out.push({ key: null, title: blockTitle(was, base.blocks, base.is_a), what: "Taken out" });
+  }
+  const order = (page: PageStore, other: PageStore) => page.blocks.map((block) => block.key).filter((key) => other.blocks.some((block) => block.key === key)).join();
+  if (order(base, now) !== order(now, base)) out.push({ key: null, title: "The order", what: "Moved" });
+  return out;
+}
+
+/** Whether words still have a place to fill in, [like this]. */
+export const hasGap = (block: Block): boolean => block.part === "words" && /\[[^\][]+\]/.test(`${block.heading ?? ""} ${block.text ?? ""}`);
+
+/** The blocks a team is started with at one press: words with a place still to fill in wait for later. */
+export function startAtOnce<B extends Block>(blocks: B[]): B[] {
+  return blocks.filter((block) => !hasGap(block));
+}
+
+/** Words that are ready to add and are not on the page. */
+export function readyLeft(ready: Words[], blocks: Block[]): { what: string; heading: string; about: string }[] {
+  return ready.flatMap((words, index) => {
+    const heading = words.heading ?? "";
+    if (blocks.some((block) => block.part === "words" && (block.heading ?? "") === heading)) return [];
+    const plain = words.text.replace(/[\][]/g, "");
+    return [{ what: `ready:${index}`, heading, about: plain.length > 52 ? `${plain.slice(0, 52).replace(/\s\S*$/, "")} …` : plain }];
+  });
+}
+
+/** A whole number a field holds: null for an empty field, undefined where it does not read. */
+export function wholeNumber(typed: string, least: number, most: number): number | null | undefined {
+  const text = typed.trim();
+  if (text === "") return null;
+  if (!/^\d{1,6}$/.test(text)) return undefined;
+  const number = Number(text);
+  return number >= least && number <= most ? number : undefined;
+}
+
+/** How many a step takes, to choose from: with what it has now, where that is another number. */
+export function howMany(now: string | number): [string, string][] {
+  const all: [string, string][] = [
+    ["1", "Any one of"],
+    ["2", "Any two of"],
+    ["more_than_half", "More than half of"],
+    ["two_thirds", "Two thirds of"],
+    ["three_quarters", "Three quarters of"],
+    ["all", "All of"],
+  ];
+  return all.some(([key]) => key === String(now)) ? all : [[String(now), `Any ${now} of`], ...all];
+}
+
+/** What was picked of how many, as the agreement writes it. */
+export const neededOf = (picked: string): string | number => (/^\d+$/.test(picked) ? Number(picked) : picked);
+
+/** One new text word by word against the one before. */
+export function wordChanges(before: string, now: string): { text: string; change?: "added" | "removed" }[] {
+  const a = before.split(/(\s+)/);
+  const b = now.split(/(\s+)/);
+  // Too long to set side by side: the whole of each.
+  if (a.length * b.length > 4_000_000) return [{ text: before, change: "removed" }, { text: now, change: "added" }];
+  const long = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) long[i][j] = a[i] === b[j] ? long[i + 1][j + 1] + 1 : Math.max(long[i + 1][j], long[i][j + 1]);
+  const out: { text: string; change?: "added" | "removed" }[] = [];
+  const put = (text: string, change?: "added" | "removed") => {
+    const last = out[out.length - 1];
+    if (last && last.change === change) last.text += text;
+    else if (text) out.push(change ? { text, change } : { text });
+  };
+  let [i, j] = [0, 0];
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      put(a[i++]);
+      j++;
+    } else if (j >= b.length || (i < a.length && long[i + 1][j] >= long[i][j + 1])) put(a[i++], "removed");
+    else put(b[j++], "added");
+  }
+  return out;
+}

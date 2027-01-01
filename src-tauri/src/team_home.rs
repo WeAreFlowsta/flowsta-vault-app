@@ -6005,6 +6005,8 @@ pub(crate) struct PageChangeOut {
     pub missing: Vec<crate::team_page::Missing>,
     /// The parts whose rules differ.
     pub parts: Vec<String>,
+    /// Every sentence that differs, at its part.
+    pub rules: Vec<crate::team_page::PartChange>,
     /// All that whoever signs it is shown.
     pub changed: Option<ChangedOut>,
     /// The mark of the version this shows. It is signed with that, and
@@ -6066,7 +6068,8 @@ async fn page_change_of(state: &Arc<AppState>, team: &str, version: &str, title:
     if changed.unreadable {
         return Err("What this changes cannot be shown in full, so it is not signed.".into());
     }
-    Ok(Ok((document, PageChangeOut { missing: Vec::new(), parts: crate::team_page::parts_of(&changes), changed: Some(changed), seen })))
+    let rules = crate::team_page::by_part(&changes, &changed.now, &changed.before);
+    Ok(Ok((document, PageChangeOut { missing: Vec::new(), parts: crate::team_page::parts_of(&changes), rules, changed: Some(changed), seen })))
 }
 
 /// What a team can start from: pages with their blocks.
