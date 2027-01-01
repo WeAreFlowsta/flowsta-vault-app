@@ -157,11 +157,11 @@ pub(crate) fn past_of(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<
     })
 }
 
-/// True when this device holds a home the departure does not cover: it was
-/// given the key of a newer one and has not read yet why. Not one whose
-/// change lost its place to another.
-pub(crate) fn holds_newer(past: &Past, held: &Held, lost: &[String]) -> bool {
-    held.generations.iter().any(|home| !past.homes.contains(&home.cause) && !lost.contains(&home.cause))
+/// The homes this device holds that the departure does not cover, by their
+/// cause: it was given the key of a newer one and has not read yet why. Not
+/// one whose change lost its place to another.
+pub(crate) fn newer_homes(past: &Past, held: &Held, lost: &[String]) -> Vec<String> {
+    held.generations.iter().filter(|home| !past.homes.contains(&home.cause) && !lost.contains(&home.cause)).map(|home| home.cause.clone()).collect()
 }
 
 /// A question this device asked, and the answer it got.
@@ -180,6 +180,13 @@ pub(crate) struct Question {
 pub(crate) struct Heard {
     pub by: String,
     pub at: u64,
+}
+
+/// A history that says otherwise, and when it was given ([`given_at`]).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Told {
+    pub at: u64,
+    pub history: History,
 }
 
 /// A departure as this device keeps it while it waits.
@@ -207,9 +214,10 @@ pub(crate) struct Waiting {
     /// down by team (`Book::keeps`), so another departure does not end it.
     #[serde(default)]
     pub keep: bool,
-    /// A newer home is held here or on its way, or an invite was accepted.
+    /// Why the person may be in the team again: each newer home held here,
+    /// its key on the way, each invite they accepted.
     #[serde(default)]
-    pub newer: bool,
+    pub newer: BTreeSet<String>,
     /// What this device had written down could not be read: only the
     /// person's own yes counts.
     #[serde(default)]
@@ -217,7 +225,11 @@ pub(crate) struct Waiting {
     /// Histories of people who were asked and hold another one, by who
     /// sent each. Never a statement: it counts as far as it reads.
     #[serde(default)]
-    pub told: BTreeMap<String, History>,
+    pub told: BTreeMap<String, Told>,
+    /// When each of them last said it stands: an answer from before it is
+    /// not taken again, whoever posts it.
+    #[serde(default)]
+    pub stood: BTreeMap<String, u64>,
     /// With those histories this identity is in the team: who sent one.
     #[serde(default)]
     pub withdrawn: Option<String>,
@@ -228,7 +240,9 @@ pub(crate) struct Waiting {
 }
 
 /// What spoke against a departure when the person said to remove anyway.
-/// Their yes covers that and nothing that came after it.
+/// Their yes covers that and nothing that came after it: not another
+/// history, by someone else or by the same person, nor another reason to
+/// think they are in the team again.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub(crate) struct Shown {
     #[serde(default)]
@@ -236,7 +250,10 @@ pub(crate) struct Shown {
     #[serde(default)]
     pub doubt: Option<String>,
     #[serde(default)]
-    pub newer: bool,
+    pub newer: BTreeSet<String>,
+    /// Who sent a history, and when.
+    #[serde(default)]
+    pub told: BTreeMap<String, u64>,
 }
 
 /// Where a departure stands on this device.
@@ -279,10 +296,17 @@ impl Waiting {
         self.heard.as_ref().is_some_and(|heard| heard.at <= now && now - heard.at <= ANSWER_GOOD_MS)
     }
 
+    /// What speaks against it now: what a page shows beside "Remove now",
+    /// and hands back with the press.
+    #[allow(dead_code)] // As [`Wait`].
+    pub(crate) fn shown(&self) -> Shown {
+        Shown { withdrawn: self.withdrawn.clone(), doubt: self.doubt.clone(), newer: self.newer.clone(), told: self.told.iter().map(|(by, told)| (by.clone(), told.at)).collect() }
+    }
+
     /// True when the person said to remove it, and nothing speaks against
     /// it that they had not seen then.
     fn said_now(&self) -> bool {
-        self.now.as_ref().is_some_and(|shown| (self.withdrawn.is_none() || self.withdrawn == shown.withdrawn) && (self.doubt.is_none() || self.doubt == shown.doubt) && (!self.newer || shown.newer))
+        self.now.as_ref().is_some_and(|shown| (self.withdrawn.is_none() || self.withdrawn == shown.withdrawn) && (self.doubt.is_none() || self.doubt == shown.doubt) && self.newer.is_subset(&shown.newer) && self.told.iter().all(|(by, told)| shown.told.get(by) == Some(&told.at)))
     }
 
     #[allow(dead_code)] // As [`Wait`].
@@ -299,7 +323,7 @@ impl Waiting {
         if let Some(by) = &self.withdrawn {
             return Wait::Withdrawn { by: by.clone() };
         }
-        if self.newer {
+        if !self.newer.is_empty() {
             return Wait::Newer;
         }
         // A clock that went back starts no wait over and ends none early.
@@ -354,7 +378,7 @@ pub(crate) fn looked(kept: Option<Waiting>, past: Option<Past>, pressed: bool, n
             kept.past = past;
             Some(kept)
         }
-        _ => Some(Waiting { past, seen: now, pressed, questions: Vec::new(), asked: 0, heard: None, now: None, keep: false, newer: false, unsure: false, told: BTreeMap::new(), withdrawn: None, doubt: None }),
+        _ => Some(Waiting { past, seen: now, pressed, questions: Vec::new(), asked: 0, heard: None, now: None, keep: false, newer: BTreeSet::new(), unsure: false, told: BTreeMap::new(), stood: BTreeMap::new(), withdrawn: None, doubt: None }),
     }
 }
 
@@ -369,7 +393,7 @@ pub(crate) fn weighed(kept: Option<Waiting>, pieces: &Pieces, record: &teams::Re
     let told = kept.as_ref().map(|kept| kept.told.clone()).unwrap_or_default();
     let mut past = Some(own.clone());
     if !told.is_empty() {
-        let all = told.values().fold(pieces.clone(), |all, history| all.with(history));
+        let all = told.values().fold(pieces.clone(), |all, told| all.with(&told.history));
         if let Ok((record, known)) = all.read_timed(&own.team, records) {
             past = past_of(&all, &record, &known, me, records);
         }
@@ -382,8 +406,8 @@ pub(crate) fn weighed(kept: Option<Waiting>, pieces: &Pieces, record: &teams::Re
     };
     let (mut withdrawn, mut doubt) = (None, None);
     match &past {
-        None => withdrawn = told.iter().find(|(_, history)| alone(history) == Some(None)).or(told.iter().next()).map(|(by, _)| by.clone()),
-        Some(past) => doubt = told.iter().find(|(_, history)| alone(history).is_some_and(|change| change.as_ref() != Some(&past.change))).map(|(by, _)| by.clone()),
+        None => withdrawn = told.iter().find(|(_, told)| alone(&told.history) == Some(None)).or(told.iter().next()).map(|(by, _)| by.clone()),
+        Some(past) => doubt = told.iter().find(|(_, told)| alone(&told.history).is_some_and(|change| change.as_ref() != Some(&past.change))).map(|(by, _)| by.clone()),
     }
     let (stays, copied) = (own.keeps, own.copy);
     let mut past = past.unwrap_or(own);
@@ -466,8 +490,13 @@ fn ever_in(pieces: &Pieces, record: &teams::Record, records: &impl flowsta_certi
     let mut all: BTreeSet<String> = record.state.members.iter().map(|member| member.did.clone()).collect();
     for applied in &record.applied {
         all.insert(applied.entry.proposal.by.clone());
-        if let teams::Act::Add { member, .. } = &applied.entry.proposal.act {
-            all.insert(member.clone());
+        match &applied.entry.proposal.act {
+            teams::Act::Add { member, .. } => {
+                all.insert(member.clone());
+            }
+            // Who takes over comes in with no change of their own.
+            teams::Act::ReplaceStart { takes, .. } => all.extend(takes.iter().cloned()),
+            _ => {}
         }
     }
     let founding = pieces.founding.as_ref().and_then(|document| teams::found(document, &pieces.founding_signed, records).ok());
@@ -565,10 +594,17 @@ fn given_at(asked: u64, said: u64, now: u64) -> u64 {
 }
 
 /// Takes an answer in. False for one that changes nothing: a history that
-/// does not read, or that says what is known here.
+/// does not read, or that says what is known here, and any answer older
+/// than what the same person said since. Their mail can be read, and left
+/// again, by a device that was stolen.
 fn take_in(waiting: &mut Waiting, by: String, at: u64, history: Option<History>, me: &str, records: &impl flowsta_certificates::Records) -> bool {
+    if waiting.told.get(&by).is_some_and(|told| told.at >= at) || (history.is_some() && waiting.stood.get(&by).is_some_and(|stood| *stood >= at)) {
+        return false;
+    }
     let Some(history) = history else {
         waiting.told.remove(&by);
+        let stood = waiting.stood.entry(by.clone()).or_default();
+        *stood = at.max(*stood);
         if waiting.heard.as_ref().is_none_or(|heard| heard.at <= at) {
             waiting.heard = Some(Heard { by, at });
         }
@@ -579,7 +615,7 @@ fn take_in(waiting: &mut Waiting, by: String, at: u64, history: Option<History>,
     if past_of(&pieces, &record, &known, me, records).is_some_and(|past| past.change == waiting.past.change) || (!waiting.told.contains_key(&by) && waiting.told.len() >= MAX_ASKED) {
         return false;
     }
-    waiting.told.insert(by, history);
+    waiting.told.insert(by, Told { at, history });
     true
 }
 
@@ -634,7 +670,7 @@ impl Book {
         }
         let waited = self.waiting.get(team).filter(|waiting| waiting.pressed).map(|waiting| waiting.past.proposal.clone());
         let aside: BTreeSet<String> = record.set_aside.iter().filter(|aside| self.pressed.contains_key(&aside.entry.proposal.hash())).map(|aside| aside.entry.proposal.hash()).collect();
-        self.pressed.retain(|proposal, at| waited.as_ref() != Some(proposal) && !aside.contains(proposal) && now.saturating_sub(*at) < PRESSED_KEPT_MS);
+        self.pressed.retain(|proposal, at| waited.as_ref() != Some(proposal) && !aside.contains(proposal) && now.abs_diff(*at) < PRESSED_KEPT_MS);
     }
 }
 
@@ -689,7 +725,8 @@ struct Look {
     /// The first look since this device began to catch up.
     since: std::time::Instant,
     /// Whose questions are worth a reading of the history ([`ever_in`]).
-    people: BTreeSet<String>,
+    /// None while it has not read whole: then nobody is turned away.
+    people: Option<BTreeSet<String>>,
 }
 
 /// Each team's look, and when mail with a home's key last waited for a team.
@@ -725,26 +762,29 @@ pub(crate) fn key_waits(me: &str, team: &str) {
 pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, accepted: &[Invite]) {
     let records = flowsta_certificates::NoRecords;
     let now = crate::agreements::now_ms();
-    let people = ever_in(pieces, record, &records);
-    LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(of(me, &held.team)).or_insert_with(|| Look { since: std::time::Instant::now(), people: BTreeSet::new() }).people = people;
-    // In doubt: nothing begins, and what waits goes on waiting.
-    let in_team = takes_part(&record.state, me) && !record.state.ended;
-    if pieces.missed && !in_team {
+    let people = (!pieces.missed).then(|| ever_in(pieces, record, &records));
+    {
+        let mut looked = LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let look = looked.entry(of(me, &held.team)).or_insert_with(|| Look { since: std::time::Instant::now(), people: None });
+        look.people = people.or(look.people.take());
+    }
+    // In doubt: nothing begins or ends, and what waits goes on waiting.
+    if pieces.missed {
         return;
     }
+    let in_team = takes_part(&record.state, me) && !record.state.ended;
     // A key on its way is read about every minute, so an hour is long past it.
     let on_its_way = KEY_WAITS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&of(me, &held.team)).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60 * 60));
-    let invited = accepted.iter().any(|invite| invite.team == held.team && !invite.used_in(record) && now.saturating_sub(invite.at) < INVITE_COUNTS_MS);
+    let invited = accepted.iter().filter(|invite| invite.team == held.team && !invite.used_in(record) && now.saturating_sub(invite.at) < INVITE_COUNTS_MS).map(|invite| format!("invite {}", invite.at));
+    let maybe_in: Vec<String> = invited.chain(on_its_way.then(|| "key".to_string())).collect();
     // A home that did not read says nothing of what is in it, so its change is not said to be lost.
     let lost = pieces.lost(record, held.generations.iter().filter(|home| !pieces.unread.contains(&home.cause)).map(|home| home.cause.as_str()));
     let to_ask = with_book(state, |book| {
-        if !pieces.missed {
-            book.let_go(&held.team, in_team, record, now);
-        }
+        book.let_go(&held.team, in_team, record, now);
         let kept = book.waiting.remove(&held.team);
         let pressed: Vec<String> = book.pressed.keys().cloned().collect();
         let mut waiting = weighed(kept, pieces, record, known, me, &pressed, now, &records)?;
-        waiting.newer = on_its_way || invited || holds_newer(&waiting.past, held, &lost);
+        waiting.newer = maybe_in.into_iter().chain(newer_homes(&waiting.past, held, &lost)).collect();
         waiting.keep = book.keeps.contains_key(&held.team);
         waiting.unsure = book.unsure;
         let asks = waiting.asks(now).then(|| waiting.clone());
@@ -834,7 +874,7 @@ pub(crate) async fn take_question(state: &Arc<AppState>, me: &str, mail: &Value)
     let Some(held) = crate::team_home::held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == asked.team) else { return Ok(Taken::No) };
     let later = || Ok(Taken::Waits { from: format!("asks whether it stands {}", asked.team), most: MOST_WAITING });
     // What the team did while this device was off is not all here yet.
-    let look = LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&of(me, &asked.team)).filter(|look| look.since.elapsed() >= CATCH_UP).map(|look| look.people.contains(&who));
+    let look = LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&of(me, &asked.team)).filter(|look| look.since.elapsed() >= CATCH_UP).and_then(|look| Some(look.people.as_ref()?.contains(&who)));
     // Someone the team never knew costs no reading and takes nobody's place.
     if look == Some(false) {
         return Ok(Taken::No);
@@ -876,9 +916,6 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
     let Some((asked, by, said, history)) = read_answer(mail, me, now, &records) else { return Ok(Taken::No) };
     let Some(device) = crate::device_registry::device_public().map(hex::encode) else { return Ok(Taken::NotYet) };
     if asked.device != device {
-        if !crate::team_home::held_all(state).await?.iter().any(|(held, _)| held.team == asked.team) {
-            return Ok(Taken::No);
-        }
         // Those for a device known to be this person's, by someone who can
         // be asked, are counted apart: made-up ones do not take their place.
         let keys = match flowsta_agreements::did_key(me) {
@@ -886,7 +923,12 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
             None => Vec::new(),
         };
         let can_say = with_book(state, |book| book.waiting.get(&asked.team).is_some_and(|waiting| waiting.past.ask.contains(&by))).unwrap_or(false);
-        let theirs = can_say && keys.iter().chain(crate::devices::known_device_keys(state).iter()).any(|key| hex::encode(key) == asked.device);
+        let own = keys.iter().chain(crate::devices::known_device_keys(state).iter()).any(|key| hex::encode(key) == asked.device);
+        // A team this device holds no more can still wait on another one of theirs.
+        if !own && !crate::team_home::held_all(state).await?.iter().any(|(held, _)| held.team == asked.team) {
+            return Ok(Taken::No);
+        }
+        let theirs = own && can_say;
         return Ok(Taken::Waits { from: format!("{} {}", if theirs { "it stands, for" } else { "it stands, by someone unknown," }, asked.team), most: MOST_WAITING });
     }
     let taken = with_book(state, |book| {
@@ -897,7 +939,8 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
     Ok(match taken {
         Some(Some(())) => Taken::Yes,
         Some(None) => Taken::No,
-        None => Taken::NotYet,
+        // What waits here could not be read or written just now.
+        None => Taken::Waits { from: format!("it stands, not taken in yet, {}", asked.team), most: MOST_WAITING },
     })
 }
 
@@ -1021,14 +1064,26 @@ mod tests {
         let team = team_of(&out);
         let home = |generation, cause: &str| crate::team_home::Secrets { cause: cause.into(), ..crate::team_home::Secrets::new(&team, generation) };
         let mut held = Held { team: team.clone(), generations: vec![home(1, &team)], ..Default::default() };
-        assert!(!holds_newer(&gone, &held, &[]));
+        assert!(newer_homes(&gone, &held, &[]).is_empty());
         held.generations.push(home(2, &gone.change));
-        assert!(holds_newer(&gone, &held, &[]), "the home made for their own removal: they are in the team again, and it has not read here yet");
-        assert!(!holds_newer(&gone, &held, &[gone.change.clone()]), "a home whose change lost its place is no newer one");
+        assert_eq!(newer_homes(&gone, &held, &[]), [gone.change.clone()], "the home made for their own removal: they are in the team again, and it has not read here yet");
+        assert!(newer_homes(&gone, &held, &[gone.change.clone()]).is_empty(), "a home whose change lost its place is no newer one");
         // "Remove now" covers what was on the screen, and nothing that came after.
-        let (seen, none) = (Shown { newer: true, ..Default::default() }, Shown::default());
-        assert_eq!(Waiting { newer: true, now: Some(none.clone()), ..waiting(gone.clone()) }.wait(NOW + 90 * DAY_MS), Wait::Newer);
-        assert_eq!(Waiting { newer: true, now: Some(seen), ..waiting(gone.clone()) }.wait(NOW), Wait::Due);
+        let why = |of: &[&str]| of.iter().map(|why| why.to_string()).collect::<BTreeSet<String>>();
+        let (seen, none) = (Shown { newer: why(&["key"]), ..Default::default() }, Shown::default());
+        assert_eq!(Waiting { newer: why(&["key"]), now: Some(none.clone()), ..waiting(gone.clone()) }.wait(NOW + 90 * DAY_MS), Wait::Newer);
+        assert_eq!(Waiting { newer: why(&["key"]), now: Some(seen.clone()), ..waiting(gone.clone()) }.wait(NOW), Wait::Due);
+        assert_eq!(Waiting { newer: why(&["key", "invite 7"]), now: Some(seen), ..waiting(gone.clone()) }.wait(NOW), Wait::Newer, "accepted since");
+        // A second history, or another one by the same person, was not on the screen.
+        let sent = |at: u64| Told { at, history: History::default() };
+        let mut one = Waiting { told: [(did(1), sent(5))].into(), doubt: Some(did(1)), ..waiting(gone.clone()) };
+        one.now = Some(one.shown());
+        assert_eq!(one.wait(NOW), Wait::Due);
+        for (by, at) in [(2, 5), (1, 6)] {
+            let mut more = one.clone();
+            more.told.insert(did(by), sent(at));
+            assert_eq!(more.wait(NOW), Wait::Doubt { by: did(1) });
+        }
         let by = |who: u8| Some(did(who));
         let said = |shown: Shown, withdrawn: Option<String>, doubt: Option<String>| Waiting { now: Some(shown), withdrawn, doubt, ..waiting(gone.clone()) };
         assert_eq!(said(none.clone(), by(1), None).wait(NOW), Wait::Withdrawn { by: did(1) });
@@ -1207,7 +1262,7 @@ mod tests {
         let mut same = first.clone();
         assert!(!take_in(&mut same, did(1), NOW, Some(History::of(&mine, &record).unwrap()), &did(3), &NONE) && !take_in(&mut same, did(1), NOW, Some(History::default()), &did(3), &NONE));
         assert!(same.told.is_empty());
-        same.told.insert(did(1), History::of(&mine, &record).unwrap());
+        same.told.insert(did(1), Told { at: NOW, history: History::of(&mine, &record).unwrap() });
         let same = weighed(Some(same), &mine, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
         assert_eq!((same.withdrawn.clone(), same.doubt.clone(), same.wait(NOW + DAY_MS)), (None, None, Wait::Answer { since: None }));
 
@@ -1232,7 +1287,7 @@ mod tests {
         let (record, known) = read(&lost);
         let mut one = weighed(None, &lost, &record, &known, &did(3), &[], NOW, &NONE).unwrap();
         assert_eq!(one.past.change, gone);
-        one.told.insert(did(1), *history);
+        one.told.insert(did(1), Told { at: NOW, history: *history });
         let moved = weighed(Some(one), &lost, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
         assert_eq!((moved.past.change, moved.seen, moved.withdrawn, moved.doubt), (stands, NOW + DAY_MS, None, None));
     }
@@ -1251,7 +1306,7 @@ mod tests {
         change(&mut back, teams::Act::Leave, 3, &[3], 3);
         let (theirs, _) = read(&back);
         let mut told = first.clone();
-        told.told.insert(did(1), History::of(&back, &theirs).unwrap());
+        told.told.insert(did(1), Told { at: NOW, history: History::of(&back, &theirs).unwrap() });
         let moved = weighed(Some(told), &mine, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
         assert_ne!(moved.past.change, first.past.change);
         assert!(moved.past.keeps && moved.past.copy);
@@ -1277,7 +1332,13 @@ mod tests {
         assert!(take_in(&mut one, did(2), NOW, None, &did(3), &NONE));
         let mut one = weighed(Some(one), &mine, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
         assert_eq!((one.past.change.clone(), one.wait(NOW + DAY_MS)), (removal, Wait::Doubt { by: did(1) }));
-        assert!(take_in(&mut one, did(1), NOW, None, &did(3), &NONE));
+        // What they said before that does not take it back, whoever leaves it
+        // in the mailbox again; what they say after it does, and then the
+        // history from before counts no more.
+        assert!(!take_in(&mut one, did(1), NOW - 1, None, &did(3), &NONE) && !take_in(&mut one, did(1), NOW, None, &did(3), &NONE));
+        assert_eq!(one.told.len(), 1);
+        assert!(take_in(&mut one, did(1), NOW + 1, None, &did(3), &NONE));
+        assert!(!take_in(&mut one, did(1), NOW, Some(History::of(&theirs, &other).unwrap()), &did(3), &NONE) && one.told.is_empty());
         let one = weighed(Some(one), &mine, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
         assert_eq!(one.wait(NOW + DAY_MS), Wait::Due);
 
