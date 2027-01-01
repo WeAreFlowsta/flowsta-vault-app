@@ -2526,7 +2526,7 @@ pub(crate) fn vault_quiet(state: &AppState) -> bool {
 mod quiet_tests {
     #[test]
     fn work_on_a_team_or_an_agreement_counts_and_the_pages_own_reads_do_not() {
-        for c in ["team_change_sign", "team_new", "agreement_act", "agreement_open"] {
+        for c in ["team_change_sign", "team_page_start", "agreement_act", "agreement_open"] {
             assert!(super::is_persons_work(c), "{c}");
         }
         for c in ["teams_list", "teams_starting", "agreements_list", "agreements_news_count", "get_vault_status"] {

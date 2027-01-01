@@ -1093,97 +1093,9 @@ export interface ChangeAnswers {
 /** The most characters of the thing owners confirm. */
 export const MAX_WHAT = 80;
 
-/** How a team starts when nothing is changed. */
-export const SETUP_FILLED: Setup = {
-  kind: "owner",
-  is_a: null,
-  owners: [],
-  owner_name: null,
-  member_name: null,
-  remove: "any_owner",
-  added: "team_keeps_and_copy",
-  successor: null,
-  after_days: 30,
-  pause: "every_person",
-  decide: "all",
-  everyone_signs: false,
-  later: [],
-};
-
-/** Words offered for what a team is, for someone who wants a start. Any other word can be typed. */
-export const IS_A_OFFERED = ["a company", "a cooperative", "a collective", "a community", "an organization", "partners", "a family", "a club"];
-
 /** A role's name as the agreement will carry it: lower case, words joined by "_". */
 export function roleNameOf(typed: string | null, filled: string): string {
   return (typed ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean).join("_") || filled;
-}
-
-/**
- * The setup's answers as the sentences a person reads before they sign.
- * `people` are the others in the team, in the order they were added.
- */
-export function setupSentences(setup: Setup, people: { did: string; name: string }[]): string[] {
-  const what = setup.is_a?.trim() ? [`It calls itself ${setup.is_a.trim()}. That is a name: it changes no rule.`] : [];
-  if (setup.kind === "equals") {
-    return [
-      ...what,
-      "Everyone runs the team together, in one role.",
-      "Any member can invite someone. Two members together can remove a third.",
-      "Changing the agreement or ending the team takes every member.",
-      "Someone who leaves or is removed keeps a copy of what they added.",
-    ];
-  }
-  const [owner, member] = [roleSays(roleNameOf(setup.owner_name, "owner")), roleSays(roleNameOf(setup.member_name, "member"))];
-  const also = setup.kind === "owners" ? people.filter((person) => setup.owners.includes(person.did)) : [];
-  const several = also.length > 0;
-  const takes = people.find((person) => person.did === setup.successor) ?? people[0];
-  const rest = people.length - also.length;
-  return [
-    ...what,
-    // Who holds a role changes over time: this says who runs the team, and who that is now.
-    (several
-      ? `Those who hold the role ${owner} run the team and decide together. Now that is ${listed(["you", ...also.map((person) => person.name)])}.`
-      : `Whoever holds the role ${owner} runs the team. Now that is you.`) + (rest > 0 || people.length === 0 ? ` Everyone else holds the role ${member}.` : ""),
-    setup.remove === "any_owner" ? `Any one ${owner} can remove someone.` : `Removing someone takes every ${owner}.`,
-    setup.added === "team_keeps_and_copy"
-      ? "Someone who leaves or is removed keeps a copy of what they added."
-      : "Someone who leaves or is removed has no rights any more to what they added.",
-    several
-      ? `If one of you cannot act, the others can replace them after ${setup.after_days} days.`
-      : `If you cannot act, ${takes ? takes.name : "the first person you add"} takes over after ${setup.after_days} days.`,
-    setup.pause === "every_person" ? "Any person in the team can pause an AI that is in it." : `Only an ${owner} can pause an AI that is in the team.`.replace(/Only an (?![aeiou])/, "Only a "),
-    ...(setup.decide === "all" ? [] : [`Changing the agreement or ending the team takes ${shareWords(setup.decide)} of those who hold the role ${owner}.`]),
-    ...(setup.everyone_signs ? ["A new version of the agreement is also signed by every person in the team."] : []),
-    ...stepSentences(setup, owner),
-  ];
-}
-
-/**
- * The steps of a setup, each as its one sentence, the way the agreement
- * will say it. "…" stands where an answer is still missing.
- */
-export function stepSentences(setup: Setup, owner: string): string[] {
-  let before = { everyone: setup.kind === "everyone", remove: setup.remove as string, decide: setup.decide as string };
-  return setup.later.map((step) => {
-    const opens =
-      step.when === "date"
-        ? `From ${step.date ? dayWords(step.date) : "…"} (the start of that day, UTC)`
-        : step.when === "people"
-          ? `Once the team has ${step.people ?? "…"} people`
-          : `Once every ${owner} confirms that ${(step.what ?? "").trim().replace(/\.+$/, "") || "…"}`;
-    const everyone = before.everyone || step.run === "everyone";
-    const then = { everyone, remove: step.remove ?? before.remove, decide: step.decide ?? (everyone && !before.everyone ? "all" : before.decide) };
-    const parts: string[] = [];
-    if (then.everyone && !before.everyone) parts.push("everyone in the team runs it together");
-    if (then.remove !== before.remove) parts.push(then.remove === "any_owner" ? "any one of those who run it can remove someone" : "removing someone takes all of those who run it");
-    if (then.decide !== before.decide || (then.everyone && !before.everyone && then.decide !== "all")) {
-      const of = then.everyone ? "the team" : `those who hold the role ${owner}`;
-      parts.push(`changing the agreement or ending the team takes ${then.decide === "all" ? (then.everyone ? "everyone" : `every ${owner}`) : `${shareWords(then.decide as Share)} of ${of}`}`);
-    }
-    before = then;
-    if (parts.length === 0) return `${opens}, nothing changes yet: say what does.`;
-    return `${opens}, ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`}. Nobody signs again for that.`;
-  });
 }
 
 /** A team whose founding agreement is out for signatures. */

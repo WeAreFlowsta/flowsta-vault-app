@@ -679,8 +679,6 @@ pub fn run() {
             agreements::people_known,
             agreements::people_names,
             team_home::teams_list,
-            team_home::team_new,
-            team_home::team_templates,
             team_home::team_rules,
             team_home::team_rule_preview,
             team_home::team_page_templates,

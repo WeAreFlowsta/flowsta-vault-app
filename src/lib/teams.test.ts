@@ -54,13 +54,10 @@ import {
   leavingSentences,
   endingSentences,
   pastWord,
-  setupSentences,
   newStep,
   stepsOut,
   type Step,
   roleNameOf,
-  IS_A_OFFERED,
-  SETUP_FILLED,
   pastTeamLine,
   keptSentences,
   untilText,
@@ -263,43 +260,8 @@ test("a team a person is no longer in says how that came about, and what they ke
   assert.ok(/no rights/.test(strict) && !/guarantee|legally|binding|deleted for ever/i.test(strict), strict);
 });
 
-test("the setup reads as sentences, filled in and after each answer is changed", () => {
-  const people = [{ did: SAM, name: "@sam" }, { did: DANA, name: "Dana" }];
-  assert.deepEqual(setupSentences(SETUP_FILLED, people), [
-    "Whoever holds the role owner runs the team. Now that is you. Everyone else holds the role member.",
-    "Any one owner can remove someone.",
-    "Someone who leaves or is removed keeps a copy of what they added.",
-    "If you cannot act, @sam takes over after 30 days.",
-    "Any person in the team can pause an AI that is in it.",
-  ]);
-  assert.equal(setupSentences(SETUP_FILLED, [])[3], "If you cannot act, the first person you add takes over after 30 days.");
-  assert.deepEqual(setupSentences({ ...SETUP_FILLED, remove: "every_owner", added: "team_keeps", successor: DANA, after_days: 90, pause: "owners" }, people).slice(1), [
-    "Removing someone takes every owner.",
-    "Someone who leaves or is removed has no rights any more to what they added.",
-    "If you cannot act, Dana takes over after 90 days.",
-    "Only an owner can pause an AI that is in the team.",
-  ]);
-  assert.equal(setupSentences({ ...SETUP_FILLED, added: "team_keeps" }, people)[2], "Someone who leaves or is removed has no rights any more to what they added.");
-  assert.equal(setupSentences({ ...SETUP_FILLED, successor: "did:flowsta:ugone" }, people)[3], "If you cannot act, @sam takes over after 30 days.", "someone taken off the list is not who takes over");
-  assert.equal(setupSentences({ ...SETUP_FILLED, kind: "equals" }, people)[0], "Everyone runs the team together, in one role.");
-});
-
-test("several owners, the team's own names for its roles, and its own word for what it is", () => {
-  const people = [{ did: SAM, name: "@sam" }, { did: DANA, name: "Dana" }];
-  const board = { ...SETUP_FILLED, kind: "owners" as const, owners: [SAM], owner_name: " Steward ", member_name: "Working Member", is_a: " a cooperative ", pause: "owners" as const };
-  assert.deepEqual(setupSentences(board, people), [
-    "It calls itself a cooperative. That is a name: it changes no rule.",
-    "Those who hold the role steward run the team and decide together. Now that is you and @sam. Everyone else holds the role working member.",
-    "Any one steward can remove someone.",
-    "Someone who leaves or is removed keeps a copy of what they added.",
-    "If one of you cannot act, the others can replace them after 30 days.",
-    "Only a steward can pause an AI that is in the team.",
-  ]);
-  assert.equal(setupSentences({ ...board, owners: [SAM, DANA] }, people)[1], "Those who hold the role steward run the team and decide together. Now that is you, @sam and Dana.");
-  assert.equal(setupSentences({ ...board, owners: [] }, people)[1], "Whoever holds the role steward runs the team. Now that is you. Everyone else holds the role working member.", "nobody picked yet: one owner");
-  assert.equal(setupSentences({ ...board, kind: "equals" }, people)[0], "It calls itself a cooperative. That is a name: it changes no rule.");
+test("a role is called by the words typed for it, and else by the usual ones", () => {
   assert.deepEqual([roleNameOf(null, "owner"), roleNameOf("  ", "owner"), roleNameOf("Board  Member", "owner")], ["owner", "owner", "board_member"]);
-  assert.ok(IS_A_OFFERED.includes("an organization"));
 });
 
 test("what changes later says where it stands, and who can confirm it", () => {
@@ -319,23 +281,8 @@ test("what changes later says where it stands, and who can confirm it", () => {
   assert.equal(pastLine(past({}), ME, known), "Once the team has 3 people, everyone in the team runs it together. · By You · Also signed by @sam");
   assert.equal(pastLine(past({ act: "add", about: SAM, roles: ["member"] }), ME, known), "@sam, member · Invited by You · With it: Once the team has 3 people, everyone in the team runs it together.");
   assert.equal(changeWord("happened"), "Confirm that this has happened");
-  // At setup: the sentence a person reads before they sign.
-  const people = [{ did: SAM, name: "@sam" }];
-  assert.ok(!setupSentences(SETUP_FILLED, people).some((sentence) => sentence.includes("runs it together")));
   const step = (over: Partial<Step>): Step => ({ ...newStep(2, false), ...over });
   assert.deepEqual(newStep(2, false), { when: "people", date: null, day: "", people: 5, what: null, run: "everyone", decide: "two_thirds", remove: null });
-  assert.ok(setupSentences({ ...SETUP_FILLED, later: [step({})] }, people).includes("Once the team has 5 people, everyone in the team runs it together, and changing the agreement or ending the team takes two thirds of the team. Nobody signs again for that."));
-  assert.ok(setupSentences({ ...SETUP_FILLED, later: [step({ when: "confirmed", people: null, what: " the cooperative is registered. ", decide: "all" })] }, people).includes("Once every owner confirms that the cooperative is registered, everyone in the team runs it together. Nobody signs again for that."));
-  // Several steps, each said from what the one before leaves.
-  const several = setupSentences({ ...SETUP_FILLED, everyone_signs: true, later: [step({ when: "confirmed", people: null, what: "the cooperative is registered", run: "owners", decide: null, remove: "every_owner" }), step({ people: 8 }), step({ people: 20, decide: "more_than_half" }), step({ people: 30, decide: null })] }, people);
-  assert.deepEqual(several.slice(-5), [
-    "A new version of the agreement is also signed by every person in the team.",
-    "Once every owner confirms that the cooperative is registered, removing someone takes all of those who run it. Nobody signs again for that.",
-    "Once the team has 8 people, everyone in the team runs it together, and changing the agreement or ending the team takes two thirds of the team. Nobody signs again for that.",
-    "Once the team has 20 people, changing the agreement or ending the team takes more than half of the team. Nobody signs again for that.",
-    "Once the team has 30 people, nothing changes yet: say what does.",
-  ]);
-  assert.ok(setupSentences({ ...SETUP_FILLED, kind: "owners", owners: [SAM], decide: "two_thirds" }, people).includes("Changing the agreement or ending the team takes two thirds of those who hold the role owner."));
   // What the Vault is sent carries no field of the page's own.
   assert.deepEqual(stepsOut([step({ when: "date", day: "2028-01-31", date: Date.UTC(2028, 0, 31), people: null })]), [{ when: "date", date: Date.UTC(2028, 0, 31), people: null, what: null, run: "everyone", decide: "two_thirds", remove: null }]);
 });
@@ -386,8 +333,6 @@ test("a day for a later change is a real day after today, read as the start of t
   assert.equal(parseDay(" 2027-01-06 ", now), Date.UTC(2027, 0, 6));
   for (const bad of ["2027-01-05", "2026-12-31", "2027-02-30", "31/01/2028", "2028-1-31", ""]) assert.equal(parseDay(bad, now), null, bad);
   assert.equal(dayWords(Date.UTC(2027, 11, 28)), "December 28, 2027");
-  const later: Step[] = [{ ...newStep(2, false), when: "date", date: Date.UTC(2027, 11, 28), people: null, decide: "all" }];
-  assert.ok(setupSentences({ ...SETUP_FILLED, later }, []).some((line) => line.startsWith("From December 28, 2027 (the start of that day, UTC), everyone in the team runs it together.")));
 });
 
 test("a later part whose change is made says it waits for the network's time", () => {
