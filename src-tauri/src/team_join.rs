@@ -757,9 +757,9 @@ pub(crate) async fn take_open(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         return Ok(Taken::No);
     }
     let Some(held) = crate::team_home::held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(Taken::No) };
-    let Some(current) = held.current().cloned() else { return Ok(Taken::No) };
     let Ok(pieces) = crate::team_home::read(state, &held).await else { return Ok(Taken::NotYet) };
     let Ok(record) = pieces.read(team, &flowsta_certificates::NoRecords) else { return Ok(Taken::NotYet) };
+    let Some(current) = held.current_by(&pieces, &record) else { return Ok(Taken::No) };
     let team_state = &record.state;
     if team_state.ended || team_state.person(me).is_none() || team_state.rules.join_open.is_none() || *agreement != team_state.rules.hash || team_state.member(&proposal.by).is_some() || team_state.turned_away.contains(&proposal.by) {
         log::info!("[team join] a joining was not taken: the team as it stands here does not take it");
