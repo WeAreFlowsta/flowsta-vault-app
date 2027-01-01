@@ -99,8 +99,9 @@ describe("The smallest window", () => {
       await click("bar-more");
       await (await $(`[data-testid="side-menu"] a[href="${path}"]`)).click();
       await at(path);
+      // The address changes before the page is drawn.
+      await browser.waitUntil(async () => (await $$(`[data-testid="${tabs}"] button`)).length > 1, { timeout: 30_000, timeoutMsg: `${path} shows no parts` });
       const parts = await $$(`[data-testid="${tabs}"] button`).map((b) => b.getText());
-      expect(parts.length).toBeGreaterThan(1);
       for (const part of parts) {
         for (const one of await $$(`[data-testid="${tabs}"] button`)) if ((await one.getText()) === part) { await one.click(); break; }
         await look(`${page}-${part.toLowerCase()}`);
