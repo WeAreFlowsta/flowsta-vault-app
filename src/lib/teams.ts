@@ -890,7 +890,7 @@ export function pastWord(act: string): string {
     object: "Someone objected to a change",
     withdraw: "An objection was withdrawn",
     sign_for: "An agreement was signed for the team",
-    happened: "Something a later part of the agreement waits for happened",
+    happened: "What a later change waits for has happened",
     ended: "A rule's day came",
     ask_again: "Asked for another look at the agreement",
     looked: "The agreement was looked at again",

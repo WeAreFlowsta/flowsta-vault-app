@@ -767,7 +767,7 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
     const part = at(one.part);
     part.lines.push({ before: one.before, now: one.now });
     // Which step it is, where its heading can't say: its own first sentence, unless that is among the lines.
-    if (one.comes && (!was || !is)) part.note = rules.some((other) => other.part === one.part && (other.now === one.comes || other.before === one.comes)) ? null : `In the change that comes later: ${one.comes}`;
+    if (one.comes && (!was || !is)) part.note = rules.some((other) => other.part === one.part && (other.now === one.comes || other.before === one.comes)) ? null : `Part of a change that comes later. ${one.comes}`;
   }
   for (const one of changed?.about ?? []) {
     const says = (about: string | null) => (about === null ? null : `It is there for: \u201c${about}\u201d`);

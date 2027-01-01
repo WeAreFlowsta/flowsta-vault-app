@@ -1473,7 +1473,7 @@ pub(crate) fn next(current: &Value, stands: &team_words::Stands, me: &str, title
 fn opens_again(document: &Value) -> Result<(), String> {
     match teams::rules(document) {
         Ok((rules, _)) if holds(&rules) => Ok(()),
-        _ => Err("Written this way, the page could not be changed again later, so Flowsta Vault does not sign it. Change one of the blocks.".into()),
+        _ => Err("This page could not be changed again once it is signed, so Flowsta Vault does not sign it. Go back to the block you changed last and pick another answer.".into()),
     }
 }
 
@@ -2433,7 +2433,7 @@ mod tests {
         step.blocks = vec![everyone(&["new_1"])];
         let (_, changes) = changed(&document, &rules, &now).unwrap();
         let guest = changes.iter().find(|change| change.id == "role.guest").and_then(|change| change.now.clone()).unwrap();
-        assert!(guest.contains("What apps let them do then: \"Vote in a poll\" (app:proof-poll:vote). When this has happened: \u{201c}The club is registered\u{201d}"), "{guest}");
+        assert!(guest.contains("When this has happened: \u{201c}The club is registered\u{201d}, these rules change. What apps let them do then: \"Vote in a poll\" (app:proof-poll:vote)."), "{guest}");
         assert!(guest.ends_with("They can confirm that this has happened: \u{201c}The club is registered\u{201d}."), "{guest}");
     }
 

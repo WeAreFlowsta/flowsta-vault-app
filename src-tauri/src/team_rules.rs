@@ -1015,7 +1015,7 @@ fn later_sentences(rules: &Rules) -> Vec<Sentence> {
     let (several, asks) = (rules.later.len() > 1, rules.later.iter().any(|stage| stage.asks));
     let mut says: Vec<&str> = Vec::new();
     if several {
-        says.push("These changes come in this order. One that does not happen holds back those after it until the team signs a new version.");
+        says.push("These changes come in this order. If one does not happen, those after it wait until the team signs a new version.");
     }
     if rules.later.iter().any(|stage| !stage.asks) {
         says.push(if asks { "Nobody signs again when one comes by itself." } else if several { "Nobody signs again when one comes." } else { "Nobody signs again when it comes." });
@@ -1963,7 +1963,7 @@ fn also_new(now: &Rules, role: &str) -> String {
         let can: Vec<String> = stage.then.app_may(role).to_vec();
         let more: Vec<String> = can.iter().filter(|power| !had.contains(power)).cloned().collect();
         if !more.is_empty() {
-            also.push_str(&format!(" What apps let them do then: {}. {}", named(&stage.then, &more), stage.says));
+            also.push_str(&format!(" {} What apps let them do then: {}.", stage.says, named(&stage.then, &more)));
         }
         had = can;
         if let (teams::When::Confirmed { by: WhoMayPause::EveryPerson, .. }, Some(event)) = (&stage.when, event_of(stage)) {

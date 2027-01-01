@@ -269,6 +269,19 @@ pub(crate) fn words_to_come(rules: &Rules) -> Vec<WordsOut> {
     rules.later.iter().flat_map(team_rules::stage_words).collect()
 }
 
+/// Whether two readings have the same words in the same steps. When a step
+/// comes is a sentence of its own, compared where the sentences are; words
+/// that were sent on or kept come without it.
+pub(crate) fn same_words(a: &[WordsOut], b: &[WordsOut]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.heading == b.heading && a.text == b.text && a.step == b.step)
+}
+
+/// Words that were sent on or kept, each with what its step says of when
+/// it comes, by the sentences that came with them.
+pub(crate) fn with_comes<'a>(words: &[WordsOut], says: impl Fn(&str) -> Option<&'a str>) -> Vec<WordsOut> {
+    words.iter().map(|one| WordsOut { comes: one.step.as_ref().and_then(|step| says(&format!("later.{step}"))).map(Into::into), ..one.clone() }).collect()
+}
+
 /// What a step says of when it comes.
 fn comes_with(rules: &Rules, step: Option<&str>) -> Option<String> {
     rules.later.iter().find(|stage| Some(stage.id.as_str()) == step).map(|stage| stage.says.clone())

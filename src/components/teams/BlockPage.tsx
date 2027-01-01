@@ -19,7 +19,7 @@ import { Tabs } from "~/components/ui/Tabs";
 import { movedTo } from "~/lib/builder";
 import type { Spot } from "~/lib/team-diagram";
 import { askPage } from "~/lib/team-page-ask";
-import { asBefore, canPutBack, closeInside, insideAsked, insideOf, isFixed, lookedInside, MAX_LATER, newStep, pageAt, putBack, STEP_KINDS, stepChanges, stepInShort } from "~/lib/team-steps";
+import { asBefore, canPutBack, closeInside, insideAsked, insideOf, isFixed, landsAt, lookedInside, MAX_LATER, newStep, pageAt, putBack, STEP_KINDS, stepChanges, stepInShort } from "~/lib/team-steps";
 import {
   addedBlock,
   blockTitle,
@@ -76,8 +76,11 @@ const Gaps = component$<{ text: string; rule?: boolean }>(({ text, rule }) => (
   </>
 ));
 
+/** In every line that says how many must hold a role before a step comes. */
+const HOLD = " hold the role ";
+
 /** A step while it is not open: who confirms it, what it changes, and what it waits for. */
-const StepShort = component$<{ page: PageStore; block: BlockOut; settled?: boolean; folded?: boolean }>(({ page, block, settled, folded }) => {
+const StepShort = component$<{ page: PageStore; block: BlockOut; /** How many are still missing is said under it. */ counted?: boolean; settled?: boolean; folded?: boolean }>(({ page, block, counted, settled, folded }) => {
   const { who, comes, parts, words, waits } = stepInShort(page, block, settled);
   const nothing = parts.length + words.length === 0;
   return (
@@ -94,14 +97,14 @@ const StepShort = component$<{ page: PageStore; block: BlockOut; settled?: boole
           </div>
         ))}
       {/* Words that come with a step are signed now: all of them are here. */}
-      {!folded && words.map((one, n) => <WordsPart key={`w${n}`} part={{ heading: one.heading || null, text: one.text, step: block.part }} />)}
-      {!folded && waits.map((line) => <p key={line} class="m-0 text-fg-2 [overflow-wrap:anywhere]">{line}</p>)}
+      {!folded && words.map((one, n) => <WordsPart key={`w${n}`} part={{ heading: one.heading || null, text: one.text, step: null }} />)}
+      {!folded && waits.filter((line) => !counted || !line.includes(HOLD)).map((line) => <p key={line} class="m-0 text-fg-2 [overflow-wrap:anywhere]">{line}</p>)}
     </>
   );
 });
 
 /** What a block says, while it is not open: in short, or all of it. `folded`: two lines at most. */
-export const BlockBody = component$<{ block: BlockOut; blocks: Block[]; /** The page it is on: a step says what differs from it. */ on?: PageStore; all?: boolean; settled?: boolean; folded?: boolean }>(({ block, blocks, on, all, settled, folded }) => {
+export const BlockBody = component$<{ block: BlockOut; blocks: Block[]; /** The page it is on: a step says what differs from it. */ on?: PageStore; counted?: boolean; all?: boolean; settled?: boolean; folded?: boolean }>(({ block, blocks, on, counted, all, settled, folded }) => {
   if (block.part === "words")
     return block.text?.trim() ? (
       <>
@@ -264,7 +267,7 @@ export const ReadPage = component$<{
           <span class="font-semibold tabular-nums leading-[44px] text-fg-2">{i + 1}</span>
           <Heading block={block} title={blockTitle(block, page.blocks, page.is_a)} />
           <div class="col-start-2 flex min-w-0 max-w-[66ch] flex-col gap-1.5 pb-1.5 text-[16.5px] leading-[1.55] max-sm:col-span-2 max-sm:col-start-1">
-            <BlockBody block={block} blocks={page.blocks} on={page} all={all.value} />
+            <BlockBody block={block} blocks={page.blocks} on={page} counted={(steps[block.part]?.lines ?? []).some((line) => line.includes(HOLD))} all={all.value} />
             {roleKey(block.part) !== null && <Holders role={roleKey(block.part)!} people={people} />}
             {block.step && (
               <div class="flex flex-col gap-2.5 pt-1" data-testid="team-page-step">
@@ -274,16 +277,20 @@ export const ReadPage = component$<{
                   </p>
                 ))}
                 {sure.value === block.part && steps[block.part]?.confirm && (
-                  <div role="group" aria-label="Has it happened?" class="flex flex-col gap-2.5 rounded-2xl bg-inset px-4 py-3" data-testid="team-page-step-sure">
-                    <p class="m-0 text-fg [overflow-wrap:anywhere]">{block.step.asks ? "You sign that it has happened. Those who change the agreement are asked to make the change then." : "You sign that it has happened. Once enough have, the rules change, and this can't be taken back."}</p>
+                  <div role="group" tabIndex={-1} aria-label="Has it happened?" class="v-focus flex flex-col gap-2.5 rounded-2xl bg-inset px-4 py-3" data-testid="team-page-step-sure">
+                    <p class="m-0 text-fg [overflow-wrap:anywhere]">{block.step.asks ? "You sign that it has happened. Those who change the agreement are asked to make the change then." : `You sign that it has happened. ${String(block.step.needed ?? 1) === "1" && !block.step.first ? "That is enough: the rules change" : "Once enough have, the rules change"}, and this can't be taken back.`}</p>
                     <div class="flex flex-wrap gap-2.5">
                       <Button kind="primary" disabled={busy} data-testid="team-page-step-yes" onClick$={async () => {
                         sure.value = null;
                         await onHappened$?.(block.part);
+                        return focusBlock(i);
                       }}>
                         Yes, it has happened
                       </Button>
-                      <Button data-testid="team-page-step-no" onClick$={() => (sure.value = null)}>
+                      <Button data-testid="team-page-step-no" onClick$={() => {
+                        sure.value = null;
+                        return focusBlock(i);
+                      }}>
                         Not yet
                       </Button>
                     </div>
@@ -460,6 +467,7 @@ export const BlockPage = component$<{
   const changes = inside ? stepChanges(inside) : [];
   const later = page.blocks.filter((block) => block.step).length;
   const drag = dragging.value;
+  const line = drag?.moved ? landsAt(page.blocks, drag.over, drag.from !== undefined ? !!page.blocks[drag.from]?.step : !!drag.adds?.startsWith("later:")) : -1;
   const folded = !!drag?.moved && drag.from === undefined;
   const missing = stillMissing(page);
   const words = readyLeft(ready, page.blocks);
@@ -520,7 +528,7 @@ export const BlockPage = component$<{
                   data-part={block.part}
                   class={["flex flex-col", i > 0 && !is && open.value !== page.blocks[i - 1].key && "border-t border-inset-line", drag?.moved && drag.from === i && "opacity-50"]}
                 >
-                  {drag?.moved && drag.over === i && <DropLine testid="team-page-drop-line" />}
+                  {line === i && <DropLine testid="team-page-drop-line" />}
                   {is ? (
                     <div role="group" tabIndex={-1} aria-labelledby={`team-block-${block.key}`} class={`v-focus scroll-my-5 my-1.5 -mx-[clamp(8px,1.5vw,18px)] rounded-[22px] bg-open px-[clamp(8px,1.5vw,18px)] pb-5 pt-3 shadow-[inset_0_0_0_1px_var(--v-control-line)] ${COLUMNS}`} data-testid="team-page-open">
                       <span class="font-semibold tabular-nums leading-[44px] text-fg-2">{i + 1}</span>
@@ -626,7 +634,7 @@ export const BlockPage = component$<{
                 </div>
               );
             })}
-            {drag?.moved && drag.over === null && page.blocks.length > 0 && <DropLine testid="team-page-drop-line" />}
+            {line === null && page.blocks.length > 0 && <DropLine testid="team-page-drop-line" />}
           </div>
         </section>
         {view.value === 0 && <Rest page={page} can all={all} fixed={!!inside} onLift$={lift} />}

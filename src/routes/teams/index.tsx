@@ -140,8 +140,8 @@ export default component$(() => {
   const open = useSignal<string | null>(null);
   const busy = useSignal<string | null>(null);
   const changing = useSignal(false);
-  /** The agreement shown is a page of blocks: what changes later stands on it. */
-  const paged = useSignal(false);
+  /** Whether the agreement shown is a page of blocks: what changes later stands on it. Not known until it is read. */
+  const paged = useSignal<{ team: string; is: boolean } | null>(null);
   /** The changes being written to a team's page of blocks, by team: kept while anything else is looked at. */
   const writing = useStore<Record<string, Writing>>({});
   // Which part of a team's page is open: team, agreement, apps or history.
@@ -1551,7 +1551,7 @@ export default component$(() => {
           />
         )}
 
-        {at === "agreement" && team.later.length > 0 && !(paged.value && team.in_team && !team.ended) && (
+        {at === "agreement" && team.later.length > 0 && (!team.in_team || team.ended || (paged.value?.team === teamId && !paged.value.is)) && (
           <Card data-testid="team-later">
             <details
               open={team.later.some(
@@ -1572,7 +1572,7 @@ export default component$(() => {
                   // One already on its way is signed where the changes wait.
                   const asked = team.changes.some(
                     (change) =>
-                      change.act === "happened" && change.stage === later.says,
+                      change.act === "happened" && !change.stale && change.stage === later.says,
                   );
                   return (
                     <Inset key={later.id} data-testid="team-later-row">

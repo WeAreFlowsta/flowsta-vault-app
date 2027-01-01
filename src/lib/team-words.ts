@@ -72,7 +72,7 @@ export function roleTitle(role: string): string {
 /** What a step that comes later is called while it is not said what it waits for. */
 export const LATER = "What changes later";
 /** Said at words that come with a step: nobody is held to them before. */
-export const wordsLater = (comes?: string): string => `Not part of the agreement yet. ${comes ? `They come with this: ${comes}` : "They come with a change that comes later."}`;
+export const wordsLater = (comes?: string): string => `Not part of the agreement yet. ${comes ?? "They come with a change that comes later."}`;
 
 /** The name of each part of a team's page, as its heading says it. */
 export const PART_NAMES: Record<string, string> = {

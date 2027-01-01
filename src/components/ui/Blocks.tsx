@@ -164,6 +164,8 @@ export interface BlockDrag {
   moved: boolean;
   /** A block already on the page: where it was. None for a new one. */
   from?: number;
+  /** A new block: which. */
+  adds?: string;
 }
 
 /**
@@ -196,7 +198,7 @@ export function useBlockDrag(on: {
         followPointer(
           event,
           (x, y, over) => {
-            dragging.value = { name, x, y, over: over === undefined ? -1 : over, moved: true, from };
+            dragging.value = { name, x, y, over: over === undefined ? -1 : over, moved: true, from, adds: adds?.dataset.addBlock };
           },
           (end) => {
             dragging.value = null;

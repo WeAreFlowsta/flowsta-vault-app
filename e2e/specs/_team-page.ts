@@ -90,7 +90,9 @@ export const wouldSay = () =>
 export const look = async (...words: string[]) => {
   await settled();
   const button = await byId("team-page-look");
-  if (!(await button.isEnabled())) throw new Error(`the change can't be looked over: ${await text("team-page-missing")}`);
+  await button.waitForEnabled({ timeout: 15_000 }).catch(async () => {
+    throw new Error(`the change can't be looked over: ${await text("team-page-count")} ${await text("team-page-missing")} ${await text("team-page-waits")} ${await text("team-page-moved")}`);
+  });
   await button.click();
   await reviewed(...words);
 };

@@ -298,10 +298,13 @@ export function stepInShort(page: Pick<PageStore, "blocks" | "rest" | "is_a">, b
   const confirmed = step.event !== undefined && step.event !== null;
   const waits = step.first ? [`It waits until at least ${step.first.at_least} ${step.first.at_least === 1 ? "person holds" : "people hold"} the role ${roleSays(roleOnPage(page.blocks, step.first.role))}.`] : [];
   const steps = page.blocks.filter((one) => one.step);
-  if (steps.length > 1 && steps[steps.length - 1].part === block.part) waits.push("The changes that come later come in this order. One that does not happen holds back those after it until the team signs a new version.");
+  if (steps.length > 1 && steps[steps.length - 1].part === block.part) waits.push("These changes come in this order. If one does not happen, those after it wait until the team signs a new version.");
+  const needed = String(step.needed ?? 1);
+  const whom = stepsSay([{ needed: step.needed ?? 1, of: step.by ?? [] }], page.blocks)[0];
+  const confirms = isEveryone(step.by ?? [], page.blocks) && needed === "1" ? "anyone in the team can confirm" : `${whom} ${needed === "1" || (needed === "all" && !!step.by?.length) ? "confirms" : "confirm"}`;
   return {
-    who: confirmed ? `Confirmed by ${isEveryone(step.by ?? [], page.blocks) && String(step.needed ?? 1) === "1" ? "anyone in the team" : stepsSay([{ needed: step.needed ?? 1, of: step.by ?? [] }], page.blocks)[0]}.` : null,
-    comes: step.asks ? "Then these changes are put to those who decide:" : "Then, with nobody signing again:",
+    who: confirmed ? `${confirms[0].toUpperCase()}${confirms.slice(1)} that it happened.` : null,
+    comes: step.asks ? "Then these changes are put to those who decide:" : `${confirmed ? "" : "It comes by itself. "}Then, with nobody signing again:`,
     parts: [...own.map((one) => ({ title: title(one), lines: shownSays(one, then.blocks, false, read) })), ...gone.map((one) => ({ title: title(one), lines: ["Taken out."] }))],
     words: (step.words ?? []).filter((one) => one.text.trim()),
     waits,
@@ -324,6 +327,39 @@ export function marksAt(page: PageStore, at: number): Record<string, string> {
   if (at === 0 || steps.length === 0) return {};
   const inside = insideOf(page, steps[Math.min(at, steps.length) - 1].part);
   return Object.fromEntries(differing(inside).map((block) => [block.part, inside.before.blocks.some((was) => was.part === block.part) ? "Changed" : "New"]));
+}
+
+/**
+ * Where something seen in the page from a step on (1 the first) stands on
+ * the page itself: in the step that brought it, or where it stands today.
+ */
+export function spotOn(page: PageStore, at: number, spot: { key: number | null; part: string }): { key: number | null; part: string } {
+  const steps = page.blocks.filter((block) => block.step).slice(0, at);
+  if (steps.length === 0) return spot;
+  const inStep = (block: Placed) => ({ key: block.key, part: block.part });
+  const last = steps[steps.length - 1];
+  if (spot.part === "words") {
+    if (page.blocks.some((block) => block.key === spot.key)) return spot;
+    // Words of an earlier step are numbered on from the page's own, in order.
+    let left = (spot.key ?? -1) - page.next;
+    for (const block of left < 0 ? [] : steps) {
+      left -= block.step!.words?.length ?? 0;
+      if (left < 0) return inStep(block);
+    }
+    return inStep(last);
+  }
+  const brought = [...steps].reverse().find((block) => (block.step!.blocks ?? []).some((one) => one.part === spot.part) || (block.step!.gone ?? []).includes(spot.part));
+  if (brought) return inStep(brought);
+  const own = page.blocks.find((block) => block.part === spot.part);
+  return own ? inStep(own) : page.rest.some((block) => block.part === spot.part) ? { key: null, part: spot.part } : inStep(last);
+}
+
+/** Where a block that is dragged lands: what changes later stays under the rest. */
+export function landsAt(blocks: Block[], over: number | null, later: boolean): number | null {
+  const now = blocks.filter((block) => !block.step).length;
+  if (over === -1) return over;
+  if (later) return over === null ? null : Math.max(over, now);
+  return over === null || over >= now ? (now === blocks.length ? null : now) : over;
 }
 
 /** A page as it is from a step on, to look at: 0 is now, 1 the first step. */

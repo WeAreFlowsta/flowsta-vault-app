@@ -83,17 +83,18 @@ const NumberField = component$<{
   most: number;
   /** Empty means this. Without it, a number is needed. */
   empty?: string;
+  example?: string;
   testid: string;
   onSet$: QRL<(value: number | null) => void>;
   onReads$: QRL<(wrong: string | null) => void>;
-}>(({ label, value, least, most, empty, testid, onSet$, onReads$ }) => {
+}>(({ label, value, least, most, empty, example, testid, onSet$, onReads$ }) => {
   const typed = useSignal(value === null ? "" : String(value));
   const wrong = useSignal<string | null>(null);
   return (
     <Field
       label={label}
       value={typed.value}
-      placeholder={empty}
+      placeholder={empty ?? example}
       error={wrong.value ?? undefined}
       data-testid={testid}
       onInput$={async (text) => {
@@ -286,6 +287,7 @@ const StepFields = component$<Part>(({ page, block, testid, onInside$ }) => {
           value={step.people || null}
           least={2}
           most={500}
+          example={is.example}
           testid={`${testid}-people`}
           onSet$={(value) => {
             block.step = { ...block.step, people: value ?? 0 };

@@ -7,7 +7,7 @@ import type { Person } from "~/components/teams/BlockFields";
 import { Holders } from "~/components/teams/Holders";
 import { diagramOf, wire, type Spot } from "~/lib/team-diagram";
 import { stepTitle, thingOf, type PageStore } from "~/lib/team-page";
-import { marksAt, pageAt } from "~/lib/team-steps";
+import { marksAt, pageAt, spotOn } from "~/lib/team-steps";
 
 const LINK = "v-focus rounded-[6px] text-left font-semibold text-fg [overflow-wrap:anywhere] hover:underline";
 
@@ -21,9 +21,8 @@ export const TeamDiagram = component$<{ page: PageStore; people?: Person[]; onGo
   const at = Math.min(picked.value, steps.length);
   const page = pageAt(whole, at);
   const marks = marksAt(whole, at);
-  // From a later one on, everything in it stands on the page in that change.
-  const step = at > 0 ? { key: steps[at - 1].key, part: steps[at - 1].part } : null;
-  const onGo$ = $((spot: Spot) => go$(step ?? spot));
+  // What a later change brings stands on the page in that change, the rest where it stands today.
+  const onGo$ = $((spot: Spot) => go$(spotOn(whole, at, spot)));
   const net = useSignal<HTMLElement>();
   const wires = useSignal<{ line: string; arrow: string }[]>([]);
   const { rows, everyone } = diagramOf(page);

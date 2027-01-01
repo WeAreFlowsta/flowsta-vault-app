@@ -122,7 +122,7 @@ export const TeamPage = component$<{
   /** `version`: the page it was read on. */
   onHappened$: QRL<(step: string, version: string, asks: boolean) => void>;
   /** Told whether the agreement is a page of blocks, which says all there is of its steps. */
-  paged: Signal<boolean>;
+  paged: Signal<{ team: string; is: boolean } | null>;
 }>(({ team, number, me, people, others, known, can, writing, onDone$, steps, sending, onHappened$, paged }) => {
   /** The newest the Vault gave: not read yet; read, and there is none; or the page. */
   const newest = useSignal<{ given: TeamPageOut | null; base: PageStore | null } | undefined>(undefined);
@@ -140,14 +140,18 @@ export const TeamPage = component$<{
   const read = $(async () => {
     const given = await askPage<TeamPageOut | null>("team_page", { team });
     newest.value = { given, base: given ? pageOf(given) : null };
-    paged.value = !!given;
+    paged.value = { team, is: !!given };
   });
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async ({ track }) => {
     track(() => [team, number]);
     await read().then(
       () => (failed.value = null),
-      (e) => (failed.value = String(e)),
+      (e) => {
+        failed.value = String(e);
+        // What changes later is then shown the other way.
+        if (paged.value?.team !== team) paged.value = { team, is: false };
+      },
     );
   });
   // eslint-disable-next-line qwik/no-use-visible-task
