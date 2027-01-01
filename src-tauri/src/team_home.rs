@@ -510,7 +510,7 @@ impl Held {
     pub(crate) fn beside(&self, have: &Held) -> Held {
         let mut all = self.clone();
         // First: it decides whether what was let go of stays away.
-        all.keep = crate::team_past::Keep::last(self.keep.as_ref(), have.keep.as_ref());
+        all.keep = crate::team_past::Keep::last(self.keep.as_ref(), have.keep.as_ref(), crate::agreements::now_ms());
         for home in &have.generations {
             all.take(home.clone());
         }
@@ -1417,11 +1417,12 @@ pub(crate) fn forget_conductor() {
     *VERSIONS.lock().unwrap() = (Vec::new(), false);
 }
 
-/// A home that was stopped: one started again later is started whole.
-pub(crate) fn runs(app_id: &str) -> bool {
+/// Whether a home was started since this Vault started, and not stopped again.
+pub(crate) fn is_running(app_id: &str) -> bool {
     RUNNING.lock().unwrap().iter().any(|running| running == app_id)
 }
 
+/// A home that was stopped: one started again later is started whole.
 pub(crate) fn runs_no_more(app_id: &str) {
     RUNNING.lock().unwrap().retain(|running| running != app_id);
 }
@@ -1529,7 +1530,12 @@ fn now_key(state: &AppState, team: &str) -> String {
 /// kept: its mail is cleared, so it would not come again.
 pub(crate) async fn keep_held(state: &Arc<AppState>, held: &Held) -> Result<(), String> {
     let now = crate::agreements::now_ms();
+    let me = crate::agreements::me(state);
     let have = held_all(state).await?.into_iter().find(|(have, _)| have.team == held.team);
+    // Another identity was opened while that was read: this is not its.
+    if crate::agreements::me(state) != me {
+        return Err("Another identity was opened.".into());
+    }
     let held = &have.as_ref().map_or_else(|| held.clone(), |(have, _)| held.beside(have));
     let body = serde_json::to_value(held).map_err(|e| e.to_string())?;
     match have {
@@ -2123,14 +2129,17 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
             Err(why) => log::info!("[team home] a key that came in the mail is not in the record yet: {}", why),
         }
     }
-    if crate::agreements::me(state).as_ref() != Some(&me) {
-        return Ok(changed);
-    }
     // "Keep everything", as said last on any of this person's devices.
     for held in &mut all {
+        // With another identity open, what is written down here is not this one's.
+        if crate::agreements::me(state).as_ref() != Some(&me) {
+            return Ok(changed);
+        }
         if crate::team_past::settle_keep(state, held) {
-            keep_held(state, held).await?;
-            changed = true;
+            match keep_held(state, held).await {
+                Ok(()) => changed = true,
+                Err(why) => log::info!("[team home] what was said to keep is not in the record yet: {}", why),
+            }
         }
     }
     for held in &mut all {
@@ -2216,7 +2225,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         changed = true;
     }
     // In the team again after they went: "keep everything" is over.
-    if crate::team_past::keep_ends(held, &record, me, crate::agreements::now_ms()) && crate::team_past::settle_keep_now(state, held) {
+    if crate::agreements::me(state).as_deref() == Some(me) && crate::team_past::keep_ends(held, &record, me) && crate::team_past::settle_keep_now(state, held) {
         keep_held(state, held).await?;
         changed = true;
     }
@@ -3061,7 +3070,7 @@ pub(crate) async fn propose(state: &Arc<AppState>, team: &str, change: Value, no
     // that this device knows it as its own even if it stops here.
     if value["change"]["act"] == "leave" {
         if let Ok(proposal) = teams::Proposal::from_value(&value) {
-            crate::team_past::pressed(state, &proposal.hash());
+            crate::team_past::pressed(state, &held.team, &proposal.hash());
         }
     }
     propose_as_written(state, team, &value).await
@@ -3704,6 +3713,8 @@ pub(crate) struct KeepingOut {
     pub added: &'static str,
     /// What they had received from others: `keep` or `no_rights`.
     pub received: &'static str,
+    /// The same two for someone who is removed.
+    pub removed: (&'static str, &'static str),
     /// What everyone holds when the team ends: `keep` or `no_rights`.
     pub when_ended: &'static str,
     /// How long the team's data is kept. None: no limit.
@@ -3719,7 +3730,7 @@ pub(crate) fn can_give(state: &teams::State, me: &str, now: u64) -> Vec<String> 
 }
 
 pub(crate) fn keeping(rules: &teams::Rules) -> KeepingOut {
-    KeepingOut { added: rules.added.as_str(), received: rules.received.as_str(), when_ended: rules.when_ended.as_str(), keep_days: rules.keep_days }
+    KeepingOut { added: rules.added.as_str(), received: rules.received.as_str(), removed: { let (added, received) = rules.on_removal(); (added.as_str(), received.as_str()) }, when_ended: rules.when_ended.as_str(), keep_days: rules.keep_days }
 }
 
 /// A role held until a date.
@@ -5913,16 +5924,18 @@ pub(crate) struct AppOffer {
     pub removes: bool,
 }
 
-/// Whether an app's registration says it can take a team's data off a device.
-pub(crate) fn removes(declared: &Value) -> bool {
-    declared["format"] == APP_DECLARES && declared["leaving"].as_array().is_some_and(|can| can.iter().any(|one| one == "remove"))
+/// Whether an app's registration says it can do this once its person is no
+/// longer in a team: `remove`, take the team's data off the device, or
+/// `copy`, hand over what the person added.
+pub(crate) fn leaving(declared: &Value, what: &str) -> bool {
+    declared["format"] == APP_DECLARES && declared["leaving"].as_array().is_some_and(|can| can.iter().any(|one| one == what))
 }
 
 /// The same for each app connected here, by the id it has in teams.
 fn apps_remove(state: &AppState) -> BTreeMap<String, bool> {
     let ids: Vec<String> = state.linked_third_party_apps.lock().unwrap().iter().filter_map(|app| app.client_id.clone()).collect();
     let kept = state.verified_apps.lock().unwrap();
-    ids.iter().filter_map(|id| kept.get(id)?.team_powers.as_ref()).filter_map(|powers| Some((powers["app"].as_str()?.to_string(), removes(powers)))).collect()
+    ids.iter().filter_map(|id| kept.get(id)?.team_powers.as_ref()).filter_map(|powers| Some((powers["app"].as_str()?.to_string(), leaving(powers, "remove")))).collect()
 }
 
 /// The apps to offer a team, of the registered apps connected to this
@@ -7831,6 +7844,11 @@ pub(crate) mod tests {
         let ended = teams::apply(&record.state, &end, &none, &|_| Some(day + DAY)).expect("the day has come");
         assert!(someone_went(&record.state, &ended) && ended.member(&did(3)).is_none());
         assert!(!made_under_another(&end.proposal.act, &record.state));
+        // To them it is their day that came, and not a leaving.
+        said.timed.push(held_at(&proposal_about(&end.proposal.hash()), (day + DAY) as i64));
+        let (record, known) = said.read_timed(&team, &none).unwrap();
+        let past = crate::team_past::past_of(&said, &record, &known, &did(3), &none).expect("their time ended");
+        assert_eq!((past.how, past.answered), (crate::team_past::How::Day, 0));
         assert_eq!(names(&json!({ "act": "end_member", "member": did(3) })), Some(("agreement", "end_member")));
         assert_eq!(names(&json!({ "act": "renew_member", "member": did(3) })), Some(("agreement", "renew_member")));
     }
@@ -8813,7 +8831,7 @@ pub(crate) mod tests {
         assert_eq!(people, [1u8, 2, 3].map(|seed| MemberOut { did: did(seed), ai: false, keeper: false, added_by: None, roles: vec!["member".into()], away: false, by_link: false, until: None, kept: false, suspended: false }));
         assert!(i_may.contains(&"add_member") && i_may.contains(&"remove_member"), "{i_may:?}");
         assert_eq!(can_invite_as, ["member"]);
-        assert_eq!(keeping(&state.rules), KeepingOut { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: None });
+        assert_eq!(keeping(&state.rules), KeepingOut { added: "team_keeps_and_copy", received: "keep", removed: ("team_keeps_and_copy", "keep"), when_ended: "keep", keep_days: None });
         assert_eq!(standing_in(&state, &did(9), T0 + 5000), (people, Vec::new(), Vec::new()), "someone outside may do nothing");
 
         // Paused by one of them: the page reads who paused it.
@@ -9607,7 +9625,7 @@ pub(crate) mod tests {
         assert_eq!(founders.iter().filter(|(_, roles)| roles == &vec!["member".to_string()]).count(), 2);
         assert_eq!(format!("{:?}", rules.needed(teams::May::RemoveMember)), "Some(Count(1))");
         assert_eq!(rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::Named { who: dana.clone(), days: 30 });
-        assert_eq!(keeping(&rules), KeepingOut { added: "team_keeps_and_copy", received: "keep", when_ended: "keep", keep_days: None });
+        assert_eq!(keeping(&rules), KeepingOut { added: "team_keeps_and_copy", received: "keep", removed: ("team_keeps_and_copy", "keep"), when_ended: "keep", keep_days: None });
         assert!(rules.may("member").iter().all(|may| matches!(may, teams::May::Read | teams::May::Contribute)));
 
         // Each answer changed, and the words signed say the same as the rule beside them.

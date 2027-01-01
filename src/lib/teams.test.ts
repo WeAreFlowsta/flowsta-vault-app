@@ -52,6 +52,7 @@ import {
   waitingForMe,
   whoText,
   startingLine,
+  asRemoved,
   leavingSentences,
   endingSentences,
   pastWord,
@@ -193,6 +194,11 @@ test("leaving is said as the agreement states it, and promises nothing a Vault c
     "What they added stays with the team. They may keep and use a copy of it.",
     "They keep what they had already received from the others.",
   ]);
+  // Otherwise for someone who is removed: said beside it, and alone where it is about a removal.
+  const harder = { ...usual, removed: ["team_keeps", "no_rights"] as ["team_keeps", "no_rights"] };
+  assert.deepEqual(leavingSentences(harder, "you").slice(2), ["If you are removed, you have no rights any more to what you added.", "If you are removed, you have no rights any more to what you received from the others. It comes off your devices, in each app that can take it off."]);
+  assert.deepEqual(leavingSentences(asRemoved(harder), "they"), leavingSentences({ ...usual, added: "team_keeps", received: "no_rights" }, "they"));
+  assert.deepEqual(leavingSentences({ ...usual, removed: ["team_keeps_and_copy", "keep"] }, "you"), leavingSentences(usual, "you"));
   const strict = { added: "team_keeps", received: "no_rights", when_ended: "no_rights", keep_days: 90 } as const;
   assert.deepEqual(leavingSentences(strict, "you"), [
     "What you added stays with the team, and you have no rights to it any more.",
@@ -255,6 +261,8 @@ test("a team a person is no longer in says how that came about, and what they ke
   assert.equal(pastTeamLine(removed, known), `You were removed from Acme on ${day} by @sam.`);
   assert.equal(teamLine(removed), "A past team");
   assert.equal(pastTeamLine(team({ in_team: false, history: [past({ act: "leave", by: ME, about: null })] }), known), `You left Acme on ${day}.`);
+  assert.equal(pastTeamLine(team({ in_team: false, history: [past({ act: "end_member", by: DANA })] }), known), `Your time in Acme ended on ${day}.`);
+  assert.equal(pastTeamLine(team({ in_team: false, left: { how: "removed" } as unknown as Team["left"], history: [] }), known), "You are no longer in Acme. A change to its agreement left you out.");
   assert.equal(pastTeamLine(team({ in_team: false, history: [past({ about: DANA })] }), known), "", "someone else's removal says nothing about me");
   assert.equal(pastTeamLine(team({ in_team: false, waiting: "soon", history: [past({})] }), known), "");
   const strict = keptSentences({ added: "team_keeps", received: "no_rights", when_ended: "no_rights", keep_days: 90 }).join(" ");

@@ -11,6 +11,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Inset } from "~/components/ui/Card";
+import { StateMark } from "~/components/ui/StateMark";
 import { type KnownPerson } from "~/lib/agreements";
 import {
   appBy,
@@ -160,9 +161,9 @@ export const AddApp = component$<{
             {appBy(offer)}
           </span>
           {takesOff && offer.removes === false && (
-            <span class="text-[14px] text-warn" data-testid="team-app-cannot-remove">
+            <StateMark mark="warn" class="!whitespace-normal !font-medium" data-testid="team-app-cannot-remove">
               {`${offer.name} can’t take data off devices. What someone has of this team in it stays there when they leave, whatever your rules say.`}
-            </span>
+            </StateMark>
           )}
           <div class="flex flex-col gap-2.5">
             {picked.powers.map((one) =>

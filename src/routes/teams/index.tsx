@@ -80,6 +80,7 @@ import {
   pastTeamLine,
   keptSentences,
   untilText,
+  asRemoved,
   leavingSentences,
   endingSentences,
   appNewsLine,
@@ -665,8 +666,12 @@ export default component$(() => {
       );
     };
     // What leaving would leave this person with, by the agreement as it stands.
-    const leaves = team.keeping && { how: "left" as const, copy: team.keeping.added === "team_keeps_and_copy", keeps: team.keeping.received === "keep" };
-    const takesOff = !!team.keeping && (team.keeping.received !== "keep" || team.keeping.when_ended !== "keep");
+    // The last person in a team ends it by leaving, and then the answers for that count.
+    const persons_in = team.people.filter((p) => !p.ai && !p.keeper && !p.by_link);
+    const lastOne = persons_in.length === 1 && persons_in[0].did === team.me;
+    const leaves = team.keeping && { how: lastOne ? ("ended" as const) : ("left" as const), copy: !lastOne && team.keeping.added === "team_keeps_and_copy", keeps: (lastOne ? team.keeping.when_ended : team.keeping.received) === "keep" };
+    const takesOff = !!team.keeping && [team.keeping.received, asRemoved(team.keeping).received, team.keeping.when_ended].includes("no_rights");
+    const cannot = (team.works?.tools ?? []).filter((tool) => team.apps_remove?.[tool.tool] === false).map((tool) => toolName(tool.tool));
     // The parts of the page. One with nothing on it is left out.
     const parts: [string, string][] = [["team", "People"]];
     if (team.in_team) parts.push(["agreement", "How it works"]);
@@ -774,10 +779,13 @@ export default component$(() => {
                     <Boxes all={boxes(leaves, true)} stacked />
                   </div>
                   {stillHere(leaves) && <span class="text-[15px] text-fg">{stillHere(leaves)}</span>}
+                  {!leaves.keeps && cannot.length > 0 && (
+                    <StateMark mark="warn" class="!whitespace-normal !font-medium">{`${listed(cannot)} can’t take it off. Delete it there yourself.`}</StateMark>
+                  )}
                   <span class="text-[15px] text-fg-2">Your own conversations, files and identity are never touched.</span>
                 </>
               )}
-              <span class="text-[15px] text-fg-2">To come back, someone has to invite you again.</span>
+              <span class="text-[15px] text-fg-2">{lastOne ? `You are the last person in it, so the team ends when you leave.${leaves && !leaves.keeps ? " Nothing of it will be left anywhere." : ""}` : "To come back, someone has to invite you again."}</span>
               {team.i_owe_notice != null && !myNotice && (
                 <span class="text-[15px] text-fg" data-testid="team-leave-notice-asked">
                   {`This team's agreement asks for ${team.i_owe_notice} ${team.i_owe_notice === 1 ? "day" : "days"} of notice before you leave. Say you will leave now, and you can leave after that. You can take it back.`}
@@ -856,7 +864,7 @@ export default component$(() => {
             title={team.left_unread ? "You are no longer in this team" : "This team is still getting in step on this device"}
             data-testid="team-waiting"
           >
-            {team.left_unread ? "Another of your devices keeps its history. This one can’t read that yet, so nothing comes off here." : team.waiting}
+            {team.left_unread ? "Another of your devices keeps its history. This one can’t read that yet, so nothing comes off here. It tries again by itself. If this stays, update Flowsta Vault on this device." : team.waiting}
           </Alert>
         )}
 
@@ -1199,7 +1207,7 @@ export default component$(() => {
                           <Dialog title={`Remove ${who}?`} data-testid="team-remove-confirm">
                             <div class="flex flex-col gap-2">
                               {team.keeping &&
-                                leavingSentences(team.keeping, "they").map((sentence) => (
+                                leavingSentences(asRemoved(team.keeping), "they").map((sentence) => (
                                   <span key={sentence} class="text-[15px] text-fg">
                                     {sentence}
                                   </span>
@@ -1612,7 +1620,7 @@ export default component$(() => {
           <Card data-testid="team-kept">
             <SectionLabel>What you keep</SectionLabel>
             <div class="flex flex-col gap-2">
-              {keptSentences(team.keeping).map((sentence) => (
+              {keptSentences(team.history.find((past) => past.about === team.me || past.by === team.me)?.act === "remove" ? asRemoved(team.keeping) : team.keeping).map((sentence) => (
                 <span key={sentence} class="text-sm text-fg">
                   {sentence}
                 </span>

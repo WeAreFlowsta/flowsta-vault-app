@@ -113,26 +113,30 @@ const gone: Left = {
   now: false,
   gone: NOW,
   elsewhere: false,
-  shown: {},
+  shown: { withdrawn: null, doubt: null, newer: [], told: {} },
+  apps_unread: false,
+  unsure: false,
+  answered: 0,
   apps: [
-    { client_id: "a", name: "Your Own AI", connected: true, removed: NOW, count: 120, copies: ["1"], removes: true },
-    { client_id: "b", name: "Notes", connected: true, removed: null, count: null, copies: [], removes: true },
-    { client_id: "c", name: "Team Calendar", connected: true, removed: null, count: null, copies: [], removes: false },
-    { client_id: "d", name: "Polls", connected: false, removed: null, count: null, copies: [], removes: true },
+    { client_id: "a", name: "Your Own AI", connected: true, removed: NOW, count: 120, copies: ["1"], removes: true, copies_it: true },
+    { client_id: "b", name: "Notes", connected: true, removed: null, count: null, copies: [], removes: true, copies_it: true },
+    { client_id: "c", name: "Team Calendar", connected: true, removed: null, count: null, copies: [], removes: false, copies_it: false },
+    { client_id: "d", name: "Polls", connected: false, removed: null, count: null, copies: [], removes: true, copies_it: true },
   ],
   begun_anew: null,
   saves_removed: 3,
   saves_waiting: 1,
 };
 
-/** The same team once this person is out of it: ?past=left|elsewhere|removed|ended|kept|stays|unread on /style/team/. */
+/** The same team once this person is out of it: ?past=left|elsewhere|day|removed|ended|kept|stays|unread on /style/team/. */
 export function sampleTeams(state: string | null): Team[] {
   const team = SAMPLE_TEAMS[0];
   const apps = gone.apps.map((app) => ({ ...app, removed: null, count: null, copies: [] }));
   const how: Record<string, Partial<Left>> = {
     left: {},
     elsewhere: { pressed: false, gone: null, wait: { state: "days", until: NOW + DAY }, apps, saves_removed: 0, saves_waiting: 0 },
-    removed: { how: "removed", pressed: false, copy: false, gone: null, wait: { state: "answer", since: NOW - DAY }, apps, saves_removed: 0, saves_waiting: 0 },
+    day: { how: "day", pressed: false, gone: null, wait: { state: "due" }, caught_up: false, apps, saves_removed: 0, saves_waiting: 0 },
+    removed: { how: "removed", answered: NOW - 9 * DAY, pressed: false, copy: false, gone: null, wait: { state: "answer", since: NOW - DAY }, apps, saves_removed: 0, saves_waiting: 0 },
     ended: { how: "ended", pressed: false, copy: false, gone: null, wait: { state: "yes" }, apps, saves_removed: 0, saves_waiting: 0 },
     kept: { pressed: false, gone: null, wait: { state: "kept" }, apps, saves_removed: 0, saves_waiting: 0, elsewhere: true },
     stays: { copy: false, keeps: true, gone: null, wait: { state: "nothing" }, apps, saves_removed: 0, saves_waiting: 0 },
@@ -143,7 +147,7 @@ export function sampleTeams(state: string | null): Team[] {
   const left = state === null ? undefined : how[state];
   if (!left) return SAMPLE_TEAMS;
   const ended = left.how === "ended";
-  const line = ended ? past(8, "end", NOOR, 0) : left.how === "removed" ? past(8, "remove", NOOR, 0, { about: SAMPLE_ME }) : past(8, "leave", SAMPLE_ME, 0);
+  const line = left.how === "day" ? past(8, "end_member", NOOR, 0, { about: SAMPLE_ME }) : ended ? past(8, "end", NOOR, 0) : left.how === "removed" ? past(8, "remove", NOOR, 0, { about: SAMPLE_ME }) : past(8, "leave", SAMPLE_ME, 0);
   return [{ ...team, in_team: ended, ended, i_may: [], can_invite_as: [], can_replace: [], replace_names: [], changes: [], people: team.people.filter((one) => ended || one.did !== SAMPLE_ME), left: { ...gone, ...left }, history: [line, ...team.history] }];
 }
 

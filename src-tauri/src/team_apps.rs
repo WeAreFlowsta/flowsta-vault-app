@@ -125,6 +125,8 @@ const BOOK_VERSION: u32 = 1;
 pub(crate) enum Do {
     /// Nothing yet. Until when, where a day is known.
     Wait { until: Option<u64> },
+    /// Hand over a copy of what the person added. Everything stays.
+    Copy,
     /// Hand over a copy of what the person added, and then ask again.
     CopyAndRemove,
     /// Remove it. `copy`: the one this rests on, by its hash.
@@ -135,6 +137,7 @@ impl Do {
     fn word(&self) -> &'static str {
         match self {
             Do::Wait { .. } => "wait",
+            Do::Copy => "copy",
             Do::CopyAndRemove => "copy_and_remove",
             Do::Remove { .. } => "remove",
         }
@@ -192,8 +195,8 @@ impl Book {
     }
 
     /// What this app is told of the teams its person is no longer in.
-    /// `said`: what it says of its own. Nothing of a team where everything
-    /// stays, or that it removed already.
+    /// `said`: what it says of its own. Nothing of a team that it removed
+    /// already, or where everything stays and no copy is owed any more.
     fn tells(&self, link: &Link, departures: &[Departure], said: &Said) -> Vec<Told> {
         departures
             .iter()
@@ -205,6 +208,7 @@ impl Book {
                 spaces.dedup();
                 let generation = spaces.last()?.0;
                 let what = match &departure.wait {
+                    Wait::Nothing if past.copy && departure.caught_up && !self.copies.iter().any(|copy| link.answers_for(&copy.client_id, &copy.origin) && copy.team == past.team && copy.change == past.change) => Do::Copy,
                     Wait::Nothing | Wait::Kept => return None,
                     Wait::Days { until } => Do::Wait { until: Some(*until) },
                     Wait::Due if !departure.caught_up => Do::Wait { until: None },
@@ -381,7 +385,7 @@ pub(crate) fn tell(state: &AppState, link: &Link, nonce: &str, said: &Said) -> R
             Do::Wait { .. } => crate::team_past::wanted(state, &one.team, now),
             // Written down before it is said.
             Do::Remove { .. } => with_book(state, &me, |book| book.told(link, one, now))?,
-            Do::CopyAndRemove => {}
+            Do::Copy | Do::CopyAndRemove => {}
         }
     }
     let ends = now + GOOD_MS;
@@ -421,8 +425,10 @@ pub(crate) struct AppHere {
     pub count: Option<u64>,
     /// The copies it handed over, by their labels among the saves.
     pub copies: Vec<String>,
-    /// Its registration says it can take a team's data off a device.
+    /// Its registration says it can take a team's data off a device, and
+    /// that it can hand over a copy of what its person added.
     pub removes: bool,
+    pub copies_it: bool,
 }
 
 impl Book {
@@ -438,7 +444,7 @@ impl Book {
                 // Said once for all the spaces it removed at once.
                 let counts: BTreeSet<(u64, u64)> = given.iter().filter_map(|given| Some((given.removed?, given.count?))).collect();
                 let copies = self.copies.iter().filter(|copy| copy.client_id == *id && copy.team == team && copy.change == change).map(|copy| copy.label.clone()).collect();
-                AppHere { client_id: id.clone(), name: None, connected: false, removed, count: (!counts.is_empty()).then(|| counts.iter().map(|(_, count)| count).sum()), copies, removes: false }
+                AppHere { client_id: id.clone(), name: None, connected: false, removed, count: (!counts.is_empty()).then(|| counts.iter().map(|(_, count)| count).sum()), copies, removes: false, copies_it: false }
             })
             .collect()
     }
@@ -454,7 +460,8 @@ pub(crate) fn held_by(state: &AppState, me: &str, departure: &Departure) -> Resu
         app.connected = linked.contains(&app.client_id);
         if let Some(info) = known.get(&app.client_id) {
             app.name = Some(info.name.clone());
-            app.removes = info.team_powers.as_ref().is_some_and(crate::team_home::removes);
+            app.removes = info.team_powers.as_ref().is_some_and(|powers| crate::team_home::leaving(powers, "remove"));
+            app.copies_it = info.team_powers.as_ref().is_some_and(|powers| crate::team_home::leaving(powers, "copy"));
         }
     }
     Ok((apps, begun_anew))
@@ -471,10 +478,11 @@ pub(crate) fn saves_closed(state: &AppState, link: &Link, team: &str) -> bool {
     departures.iter().any(|departure| departure.past.team == team && departure.closes_saves()) && with_book(state, &me, |book| book.knows(link, team)).unwrap_or(false)
 }
 
-/// The departure this app can act on: due, and it still holds a space.
+/// The departure this app can hand over a copy for: due, or one where
+/// everything stays, and it still holds a space.
 fn due(state: &AppState, me: &str, link: &Link, team: &str) -> Result<Option<Departure>, String> {
     let departures = crate::team_past::departures(state, me, crate::agreements::now_ms())?;
-    let Some(departure) = departures.into_iter().find(|departure| departure.past.team == team && departure.wait == Wait::Due && departure.caught_up) else { return Ok(None) };
+    let Some(departure) = departures.into_iter().find(|departure| departure.past.team == team && matches!(departure.wait, Wait::Due | Wait::Nothing) && departure.caught_up) else { return Ok(None) };
     let holds = with_book(state, me, |book| book.of(link, team, &departure.homes).next().is_some())?;
     Ok(holds.then_some(departure))
 }
@@ -540,7 +548,7 @@ mod tests {
     }
 
     fn departure(copy: bool, wait: Wait) -> Departure {
-        let past = Past { team: "team".into(), how: How::Left, at: 0, placed: 0, change: "change".into(), proposal: "proposal".into(), copy, keeps: false, homes: vec!["one".into(), "two".into()], ask: Vec::new() };
+        let past = Past { team: "team".into(), how: How::Left, at: 0, placed: 0, change: "change".into(), proposal: "proposal".into(), copy, keeps: false, homes: vec!["one".into(), "two".into()], answered: 0, ask: Vec::new() };
         Departure { homes: [past.homes.clone(), vec!["lost".into()]].concat(), past, wait, unless_shared: None, caught_up: true }
     }
 
@@ -606,6 +614,9 @@ mod tests {
             assert_eq!(what(&book, departure(false, wait), None), Some(Do::Wait { until: None }));
         }
         assert_eq!((what(&book, departure(false, Wait::Nothing), None), what(&book, departure(true, Wait::Kept), None)), (None, None));
+        // Everything stays, and a copy is theirs: asked for until one is kept.
+        assert_eq!(what(&book, departure(true, Wait::Nothing), None), Some(Do::Copy));
+        assert_eq!(what(&book, Departure { caught_up: false, ..departure(true, Wait::Nothing) }, None), None);
         assert_eq!(what(&book, Departure { caught_up: false, ..departure(false, Wait::Due) }, None), Some(Do::Wait { until: None }), "what the team did while this device was off has to arrive first");
         // Leave pressed here: a day, unless the app says the team has what was added.
         let pressed = Departure { unless_shared: Some(9), ..departure(false, Wait::Due) };
@@ -618,6 +629,7 @@ mod tests {
         assert_eq!(what(&book, departure(true, Wait::Due), None), Some(Do::CopyAndRemove));
         assert_eq!(what(&book, departure(true, Wait::Due), Some("h2")), Some(Do::CopyAndRemove));
         assert_eq!(what(&book, departure(true, Wait::Due), Some("h1")), Some(Do::Remove { copy: Some("h1".into()) }));
+        assert_eq!(what(&book, departure(true, Wait::Nothing), None), None);
         let again = Departure { past: Past { change: "gone again".into(), ..departure(true, Wait::Due).past }, ..departure(true, Wait::Due) };
         assert_eq!(what(&book, again, Some("h1")), Some(Do::CopyAndRemove), "a copy from an earlier leaving is not this one's");
     }
@@ -635,6 +647,7 @@ mod tests {
             text(&Told { generation: 3, ..one.clone() }, "polls", "n", 5),
             text(&Told { spaces: vec!["a".into()], ..one.clone() }, "polls", "n", 5),
             text(&Told { what: Do::CopyAndRemove, ..one.clone() }, "polls", "n", 5),
+            text(&Told { what: Do::Copy, ..one.clone() }, "polls", "n", 5),
             text(&Told { what: Do::Wait { until: Some(1) }, ..one.clone() }, "polls", "n", 5),
             text(&Told { what: Do::Remove { copy: Some("h".into()) }, ..one.clone() }, "polls", "n", 5),
         ] {

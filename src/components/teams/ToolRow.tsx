@@ -122,8 +122,8 @@ export const ToolRow = component$<{
         {line ? ` · ${line}` : ""}
       </RowNote>
       {removes && (
-        <span class={`text-[14.5px] ${warn ? "text-warn" : "text-fg-2"}`} data-testid="team-tool-removes">
-          {removes}
+        <span class="text-[14.5px] text-fg-2" data-testid="team-tool-removes">
+          {warn ? <StateMark mark="warn" class="!whitespace-normal !font-medium">{removes}</StateMark> : removes}
         </span>
       )}
       <div q:slot="end" class="flex items-center gap-2.5">

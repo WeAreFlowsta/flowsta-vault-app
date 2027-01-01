@@ -591,8 +591,16 @@ export interface Past {
 export interface Keeping {
   added: "team_keeps_and_copy" | "team_keeps";
   received: "keep" | "no_rights";
+  /** The same two for someone who is removed. */
+  removed?: [Keeping["added"], Keeping["received"]];
   when_ended: "keep" | "no_rights";
   keep_days: number | null;
+}
+
+/** The answers as they are for someone who is removed. */
+export function asRemoved(keeping: Keeping): Keeping {
+  const [added, received] = keeping.removed ?? [keeping.added, keeping.received];
+  return { ...keeping, added, received, removed: undefined };
 }
 
 export interface TeamInvite {
@@ -954,10 +962,13 @@ export function teamLine(team: Team): string {
  */
 export function pastTeamLine(team: Team, known: KnownPerson[]): string {
   if (team.in_team || team.waiting) return "";
-  const how = team.history.find((past) => (past.act === "remove" && past.about === team.me) || (past.act === "leave" && past.by === team.me));
+  const title = team.title || "the team";
+  const how = team.history.find((past) => ((past.act === "remove" || past.act === "end_member") && past.about === team.me) || (past.act === "leave" && past.by === team.me));
+  // Dropped by a new version of the agreement or a later step: no change names them.
+  if (team.left?.how === "removed" && how?.act !== "remove") return `You are no longer in ${title}. A change to its agreement left you out.`;
   if (!how) return "";
   const day = localDay(how.at);
-  const title = team.title || "the team";
+  if (how.act === "end_member") return `Your time in ${title} ended on ${day}.`;
   return how.act === "leave" ? `You left ${title} on ${day}.` : `You were removed from ${title} on ${day} by ${nameOf(how.by, team.me, known)}.`;
 }
 
@@ -1150,8 +1161,8 @@ export function startingLine(starting: Starting, me: string, known: KnownPerson[
 }
 
 /**
- * "If you leave or are removed", as the team's agreement states it: the
- * same however someone goes. Written for the person themselves ("you")
+ * "If you leave or are removed", as the team's agreement states it, with
+ * what is otherwise for someone who is removed. Written for the person themselves ("you")
  * or about someone else ("they"). It says what the Vault does and what
  * the person has rights to, and promises nothing a Vault cannot do.
  */
@@ -1169,6 +1180,11 @@ export function leavingSentences(keeping: Keeping, who: "you" | "they"): string[
       ? `${They} keep what ${they} had already received from the others.`
       : `${They} ${have} no rights any more to what ${they} received from the others. It comes off ${their} devices, in each app that can take it off. The team holds ${their} signed agreement to this.`,
   );
+  const out_of_it = asRemoved(keeping);
+  const If = `If ${they} are removed, ${they}`;
+  if (out_of_it.added !== keeping.added) out.push(out_of_it.added === "team_keeps_and_copy" ? `${If} may keep and use a copy of what ${they} added.` : `${If} have no rights any more to what ${they} added.`);
+  if (out_of_it.received !== keeping.received)
+    out.push(out_of_it.received === "keep" ? `${If} keep what ${they} had already received from the others.` : `${If} have no rights any more to what ${they} received from the others. It comes off ${their} devices, in each app that can take it off.`);
   return out;
 }
 

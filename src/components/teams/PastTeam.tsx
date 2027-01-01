@@ -12,7 +12,7 @@ import { Card, SectionLabel } from "~/components/ui/Card";
 import { Dialog } from "~/components/ui/Dialog";
 import { Row, RowNote, RowTitle } from "~/components/ui/Row";
 import { StateMark } from "~/components/ui/StateMark";
-import { appLine, appState, boxes, canKeepAll, canRemoveNow, copyFiles, limit, notes, removeWarnings, stillHere, vaultLine, waitLines, type Box, type Left } from "~/lib/past-team";
+import { answeredLine, appLine, appState, boxes, canKeepAll, canRemoveNow, copyFiles, keptAs, limit, notes, removeWarnings, stillHere, vaultLine, waitLines, type Box, type Left } from "~/lib/past-team";
 import { nameOf } from "~/lib/teams";
 import type { KnownPerson } from "~/lib/agreements";
 
@@ -47,10 +47,12 @@ export const PastTeam = component$<{
   const asking = useSignal<"now" | "keep" | null>(null);
   const busy = useSignal(false);
   const failed = useSignal<string | null>(null);
-  const saved = useSignal(false);
+  /** The copies saved last, by their labels: another one that came since is not. */
+  const saved = useSignal("");
   const name = (did: string) => nameOf(did, me, known);
-  const kept = left.wait.state === "kept";
+  const kept = keptAs(left);
   const files = copyFiles(left, title);
+  const labels = files.map((one) => one.label).join(" ");
   const lines = waitLines(left, name);
   const also = notes(left);
   const last = limit(left);
@@ -90,7 +92,7 @@ export const PastTeam = component$<{
     busy.value = true;
     try {
       for (const [at, one] of files.entries()) await invoke("export_single_backup_to_file", { clientId: one.client_id, label: one.label, path: to[at] });
-      saved.value = true;
+      saved.value = labels;
     } catch (e) {
       console.error("A copy could not be saved:", e);
       failed.value = "Your copy could not be saved there. Try another place.";
@@ -108,6 +110,7 @@ export const PastTeam = component$<{
       )}
       <Card class="!gap-5">
         <Boxes all={boxes(left, false, kept)} />
+        {answeredLine(left) && <span class="text-[15px] text-fg-2">{answeredLine(left)}</span>}
         {stillHere(left) && <span class="text-[15px] text-fg">{stillHere(left)}</span>}
         <span class="text-[15px] text-fg-2">Your own conversations, files and identity are never touched.</span>
       </Card>
@@ -174,9 +177,10 @@ export const PastTeam = component$<{
       )}
 
       {files.length > 0 && (
-        <div class="flex justify-end">
+        <div class="flex flex-wrap items-center justify-end gap-x-4 gap-y-2.5">
+          <span class="text-[14.5px] text-fg-2">{files.length === 1 ? "Your copy is a file you can read anywhere." : "Your copies are files you can read anywhere."}</span>
           <Button size={50} disabled={busy.value} data-testid="past-save" onClick$={save}>
-            {saved.value ? "Saved" : "Save your copy"}
+            {saved.value === labels ? "Saved" : "Save your copy"}
           </Button>
         </div>
       )}
@@ -201,7 +205,7 @@ export const PastTeam = component$<{
       {asking.value === "keep" && (
         <Dialog title="Keep everything?" data-testid="past-keep-ask">
           <div class="flex flex-col gap-2">
-            <span class="text-[15px] text-fg">Nothing of this team comes off any of your devices. You can take this back.</span>
+            <span class="text-[15px] text-fg">{`Nothing${left.gone !== null || left.elsewhere || left.apps.some((app) => app.removed !== null) ? " more" : ""} of this team comes off any of your devices. You can take this back.`}</span>
             <span class="text-[15px] text-fg-2">The team still has you as someone who left. To come back, someone there has to invite you again.</span>
             <span class="text-[15px] text-fg-2">If you have lost a device, take it off your identity under Settings.</span>
           </div>
