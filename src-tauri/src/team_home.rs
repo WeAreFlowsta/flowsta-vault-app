@@ -1527,13 +1527,13 @@ fn now_key(state: &AppState, team: &str) -> String {
 
 /// Writes what this identity holds of a team into its private data, where
 /// its other devices read it. A home another device took in meanwhile is
-/// kept: its mail is cleared, so it would not come again.
-pub(crate) async fn keep_held(state: &Arc<AppState>, held: &Held) -> Result<(), String> {
+/// kept: its mail is cleared, so it would not come again. `me`: whose it
+/// is. With another identity open by now it is not written.
+pub(crate) async fn keep_held(state: &Arc<AppState>, me: &str, held: &Held) -> Result<(), String> {
     let now = crate::agreements::now_ms();
-    let me = crate::agreements::me(state);
     let have = held_all(state).await?.into_iter().find(|(have, _)| have.team == held.team);
     // Another identity was opened while that was read: this is not its.
-    if crate::agreements::me(state) != me {
+    if crate::agreements::me(state).as_deref() != Some(me) {
         return Err("Another identity was opened.".into());
     }
     let held = &have.as_ref().map_or_else(|| held.clone(), |(have, _)| held.beside(have));
@@ -1671,7 +1671,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     // Here too: its mail is cleared, and another device writing at the same
     // moment can put the record back to one without it.
     crate::team_past::took_key(state, secrets);
-    keep_held(state, &held).await?;
+    keep_held(state, me, &held).await?;
     Ok(Taken::Yes)
 }
 
@@ -2094,7 +2094,7 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
         if made_by_me && !all.iter().any(|held| held.team == team.team) {
             let own = crate::sealed::vault_data_key(state)?;
             let held = Held { team: team.team.clone(), generations: vec![Secrets::derived(&own, &team.team, 1, &team.team)], now: Some(team.team.clone()), made: vec![team.team.clone()], ..Default::default() };
-            keep_held(state, &held).await?;
+            keep_held(state, &me, &held).await?;
             all.push(held);
             changed = true;
         }
@@ -2124,7 +2124,7 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
         if held.left.as_ref().is_some_and(|left| !left.reads() && secrets.generation <= left.generation) || !held.take(secrets) {
             continue;
         }
-        match keep_held(state, held).await {
+        match keep_held(state, &me, held).await {
             Ok(()) => changed = true,
             Err(why) => log::info!("[team home] a key that came in the mail is not in the record yet: {}", why),
         }
@@ -2136,7 +2136,7 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
             return Ok(changed);
         }
         if crate::team_past::settle_keep(state, held) {
-            match keep_held(state, held).await {
+            match keep_held(state, &me, held).await {
                 Ok(()) => changed = true,
                 Err(why) => log::info!("[team home] what was said to keep is not in the record yet: {}", why),
             }
@@ -2165,7 +2165,7 @@ async fn running(state: &Arc<AppState>, resources: &std::path::Path, secrets: &S
 
 /// Writes from here on to the home the history says the team is in. True
 /// when that is another than before.
-async fn stand(state: &Arc<AppState>, resources: &std::path::Path, held: &mut Held, current: &mut Secrets, pieces: &Pieces, record: &teams::Record, homes: &[(Option<String>, String)]) -> Result<bool, String> {
+async fn stand(state: &Arc<AppState>, me: &str, resources: &std::path::Path, held: &mut Held, current: &mut Secrets, pieces: &Pieces, record: &teams::Record, homes: &[(Option<String>, String)]) -> Result<bool, String> {
     let moved = held.placed(pieces, record, homes);
     if let Some(cause) = &held.now {
         NOW.lock().unwrap().insert(now_key(state, &held.team), cause.clone());
@@ -2173,7 +2173,7 @@ async fn stand(state: &Arc<AppState>, resources: &std::path::Path, held: &mut He
     if !moved {
         return Ok(false);
     }
-    keep_held(state, held).await?;
+    keep_held(state, me, held).await?;
     if let Some(stands) = held.current().cloned() {
         if stands.seed != current.seed {
             log::info!("[team home] the team is in {}, not {}", stands.app_id(), current.app_id());
@@ -2218,7 +2218,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     // Until the history reads here there is nothing more to do.
     let Ok((mut record, mut known)) = pieces.read_timed(&held.team, &records) else { return Ok(changed) };
     // Before anything is written: in which home the team is.
-    changed |= stand(state, resources, held, &mut current, &pieces, &record, &pieces.homes(&record, &known, &records)).await?;
+    changed |= stand(state, me, resources, held, &mut current, &pieces, &record, &pieces.homes(&record, &known, &records)).await?;
     // An invite that brought this person in has done its work, whether or not they are still in.
     for invite in accepted.iter().filter(|invite| invite.used_in(&record)) {
         keep_invite(state, &Invite { used: true, ..invite.clone() }).await?;
@@ -2226,7 +2226,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     }
     // In the team again after they went: "keep everything" is over.
     if crate::agreements::me(state).as_deref() == Some(me) && crate::team_past::keep_ends(held, &record, me) && crate::team_past::settle_keep_now(state, held) {
-        keep_held(state, held).await?;
+        keep_held(state, me, held).await?;
         changed = true;
     }
     // No longer in it, or it ended: what the agreement says then waits
@@ -2345,7 +2345,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     }
     // Someone is no longer in the team: the home moves, made by one person.
     let makers = pieces.homes(&record, &known, &records);
-    changed |= stand(state, resources, held, &mut current, &pieces, &record, &makers).await?;
+    changed |= stand(state, me, resources, held, &mut current, &pieces, &record, &makers).await?;
     let want = makers.len() as u32;
     if let Some((Some(maker), cause)) = makers.last() {
         if *cause != current.cause && maker == me {
@@ -2353,9 +2353,9 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             let app_id = next.app_id();
             if held.take(next) {
                 held.made.push(cause.clone());
-                keep_held(state, held).await?;
+                keep_held(state, me, held).await?;
                 log::info!("[team home] {} moves to {}", current.app_id(), app_id);
-                stand(state, resources, held, &mut current, &pieces, &record, &makers).await?;
+                stand(state, me, resources, held, &mut current, &pieces, &record, &makers).await?;
                 changed = true;
             }
         }
@@ -2452,7 +2452,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
     }
     if invited {
-        keep_held(state, held).await?;
+        keep_held(state, me, held).await?;
         changed = true;
     }
     // What this identity made goes to every other person in the team, once
@@ -2473,13 +2473,13 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             }
         }
         if held.handed.len() != before {
-            keep_held(state, held).await?;
+            keep_held(state, me, held).await?;
             changed = true;
         }
     }
     // A computer that keeps copies gets the home's seed, and nothing else, from whoever added it.
     if named && crate::team_keeper::hand_over(state, me, held, &current, &record).await? {
-        keep_held(state, held).await?;
+        keep_held(state, me, held).await?;
         changed = true;
     }
     Ok(changed)
@@ -3070,7 +3070,7 @@ pub(crate) async fn propose(state: &Arc<AppState>, team: &str, change: Value, no
     // that this device knows it as its own even if it stops here.
     if value["change"]["act"] == "leave" {
         if let Ok(proposal) = teams::Proposal::from_value(&value) {
-            crate::team_past::pressed(state, team, &proposal.hash());
+            crate::team_past::pressed(state, &proposal.hash());
         }
     }
     propose_as_written(state, team, &value).await
@@ -3194,7 +3194,7 @@ pub(crate) async fn clear_change(state: &Arc<AppState>, team: &str, proposal: &s
     }
     if !held.cleared.iter().any(|hash| hash == proposal) {
         held.cleared.push(proposal.to_string());
-        keep_held(state, &held).await?;
+        keep_held(state, &me, &held).await?;
     }
     Ok(())
 }
@@ -3203,9 +3203,9 @@ pub(crate) async fn clear_change(state: &Arc<AppState>, team: &str, proposal: &s
 /// nothing in the team changes, and each person who removes people has
 /// their own reminder.
 pub(crate) async fn members_looked(state: &Arc<AppState>, team: &str) -> Result<(), String> {
-    let (_, mut held, _, _, _) = open_team(state, team).await?;
+    let (me, mut held, _, _, _) = open_team(state, team).await?;
     held.looked_at = Some(crate::agreements::now_ms());
-    keep_held(state, &held).await
+    keep_held(state, &me, &held).await
 }
 
 /// A month, near enough for a reminder.

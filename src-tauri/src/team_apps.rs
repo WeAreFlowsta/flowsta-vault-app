@@ -509,6 +509,16 @@ pub(crate) fn take_copy(state: &AppState, link: &Link, app_name: &str, team: &st
     let label = copy_label(team, &departure.past.change, &link.origin, &device);
     let hash = sha256(data);
     still(state, &me).map_err(failed)?;
+    // Where everything stays this is asked once. The copy that is kept and
+    // reads back is the person's: nothing the app hands over later takes
+    // its place. The same one again is an answer that did not arrive.
+    if departure.wait == Wait::Nothing {
+        let kept = with_book(state, &me, |book| book.copies.iter().find(|copy| copy.label == label).map(|copy| copy.hash.clone())).map_err(failed)?;
+        let reads = |kept: &String| crate::backup::retrieve_backup(state, &link.client_id, Some(&label)).is_ok_and(|(data, _)| sha256(&data) == *kept);
+        if kept.is_some_and(|kept| kept != hash && reads(&kept)) {
+            return Err(NoCopy::NotDue);
+        }
+    }
     crate::backup::save_backup(state, &link.client_id, app_name, Some(&label), data, content_type).map_err(failed)?;
     let (kept, _) = crate::backup::retrieve_backup(state, &link.client_id, Some(&label)).map_err(failed)?;
     if sha256(&kept) != hash {

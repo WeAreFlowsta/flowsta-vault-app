@@ -280,7 +280,7 @@ pub(crate) async fn round(state: &Arc<AppState>, me: &str, held: &mut Held, acce
         if !still(state, me) {
             return Ok(false);
         }
-        crate::team_home::keep_held(state, held).await?;
+        crate::team_home::keep_held(state, me, held).await?;
         mended = true;
     }
     let pieces = crate::team_home::read(state, held).await?;
@@ -314,12 +314,16 @@ pub(crate) async fn let_go(state: &Arc<AppState>, me: &str, held: &mut Held, pie
         return Ok(false);
     }
     let now = crate::agreements::now_ms();
-    let Some(going) = crate::team_past::to_let_go(state, me, &held.team, now) else { return Ok(false) };
+    let Some(going) = crate::team_past::to_let_go(state, me, held, now) else { return Ok(false) };
+    // Theirs, and due: what they said to keep of an earlier one is over.
+    if held.keeps_all() && !crate::team_past::keep_over(state, held) {
+        return Ok(false);
+    }
     let wrote = keys_go(state, me, held, pieces, &going, now).await;
     // The saves do not wait for the keys: a history can be too large to keep.
     // And by what is so now: the person may have said meanwhile to keep everything.
     let now = crate::agreements::now_ms();
-    if still(state, me) && crate::team_past::to_let_go(state, me, &held.team, now).is_some_and(|going| going.saves) {
+    if still(state, me) && crate::team_past::to_let_go(state, me, held, now).is_some_and(|going| going.saves) {
         if let Err(why) = remove_saves(state, me, &held.team, going.past.copy.then_some(going.past.change.as_str())).await {
             log::info!("[team left] not every save went: {}", why);
         }
@@ -355,7 +359,7 @@ async fn keys_go(state: &Arc<AppState>, me: &str, held: &mut Held, pieces: &Piec
         if !still(state, me) {
             return Ok(false);
         }
-        crate::team_home::keep_held(state, &after).await?;
+        crate::team_home::keep_held(state, me, &after).await?;
         log::info!("[team left] the keys of a team this person is no longer in are used no more");
     }
     *held = after;
@@ -532,7 +536,7 @@ pub(crate) async fn keep_everything(state: &Arc<AppState>, team: &str, change: &
         return Err("Your Vault could not write this down just now. Try again in a moment.".into());
     }
     // Written down here, so the next round brings it to the record if this does not.
-    if let Err(why) = crate::team_home::keep_held(state, &held).await {
+    if let Err(why) = crate::team_home::keep_held(state, &me, &held).await {
         log::info!("[team left] what was said to keep is not in the record yet: {}", why);
     }
     Ok(())
