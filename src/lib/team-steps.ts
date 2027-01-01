@@ -298,12 +298,20 @@ export function stepInShort(page: Pick<PageStore, "blocks" | "rest" | "is_a">, b
   const own = (step.blocks ?? []).map((one) => then.blocks.find((other) => other.part === one.part) ?? { ...one, says: [] });
   const gone = (step.gone ?? []).map((part) => before.blocks.find((one) => one.part === part) ?? { part, says: [] });
   const picked = new Set([...(step.blocks ?? []), ...own, ...gone].map((one) => one.part));
-  const lines = (one: BlockOut) => shownSays(one, then.blocks, false, read);
   const stood = [...before.blocks, ...before.rest];
+  /** What it says from then on, with what it goes without elsewhere where the step is what changed it, and what it no longer says. */
+  const lines = (one: BlockOut): string[] => {
+    const shown = shownSays(one, then.blocks, false, read);
+    const was = stood.find((other) => other.part === one.part);
+    if (!read || !was || isApp(one)) return shown;
+    const has = (all: BlockOut, id: string) => all.says.find((other) => other.id === id)?.says;
+    const other = one.says.filter(({ id, says }) => id !== `needed.${one.part}` && says !== has(was, id) && !shown.includes(says)).map(({ says }) => says);
+    return [...shown, ...other, ...was.says.filter(({ id }) => has(one, id) === undefined).map(({ says }) => `No longer: ${says}`)];
+  };
   const follow = (read ? [...then.blocks, ...then.rest] : []).filter((one) => {
     if (picked.has(one.part) || one.step || one.part === "words" || roleKey(one.part) !== null || isApp(one)) return false;
     const was = stood.find((other) => other.part === one.part);
-    return !was || lines(one).join("\n") !== shownSays(was, before.blocks).join("\n");
+    return !was || one.says.map(({ says }) => says).join("\n") !== was.says.map(({ says }) => says).join("\n");
   });
   const confirmed = step.event !== undefined && step.event !== null;
   const waits = step.first ? [`It waits until at least ${step.first.at_least} ${step.first.at_least === 1 ? "person holds" : "people hold"} the role ${roleSays(roleOnPage(page.blocks, step.first.role))}.`] : [];

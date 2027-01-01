@@ -308,6 +308,13 @@ test("a step in short also says what changes because of it, which nobody picked 
   const said = stepInShort(now, step);
   assert.deepEqual(said.parts.map((one) => one.title), ["Changing these rules"]);
   assert.deepEqual(said.follow, [{ title: "Signing for the company", lines: ["Takes a director or staff."] }]);
+  // What it no longer asks is said, and what a page else goes without.
+  Object.assign(at(now, "change_agreement"), { says: [{ id: "needed.change_agreement", says: "Takes any one director." }, { id: "everyone_signs", says: "Every person signs." }] });
+  step.step!.blocks!.push({ part: "remove_member", answers: { removal_notice: "none" } });
+  const removes = (notice: string) => ({ ...takes("remove_member", alone), answers: { removal_notice: notice === "Nobody is told." ? "none" : { days: 7 } } as BlockOut["answers"], says: [{ id: "needed.remove_member", says: `Takes ${alone}.` }, { id: "removal_notice", says: notice }] });
+  now.blocks.push({ ...removes("It is shown for 7 days."), key: now.next++ });
+  step.then.blocks.push(removes("Nobody is told."));
+  assert.deepEqual(stepInShort(now, step).parts.map((one) => one.lines), [["Takes a director or staff.", "No longer: Every person signs."], [`Takes ${alone}.`, "Nobody is told."]]);
   // Not known while the Vault has not read it.
   step.then = null;
   assert.deepEqual(stepInShort(now, step).follow, []);

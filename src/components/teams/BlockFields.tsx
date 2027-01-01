@@ -518,7 +518,7 @@ const RemovalNotice = component$<Part>(({ block, testid }) => {
       />
       {days !== null && (
         <div class={SIDE_BY_SIDE}>
-          <NumberField label="Days it is shown" value={days} least={1} most={90} testid={`${testid}-notice-days`} onSet$={(value) => answer(block, "removal_notice", value)} onReads$={(wrong) => reads(block, "removal_notice:days", wrong)} />
+          <NumberField label="Days it is shown" value={days} least={1} most={90} testid={`${testid}-notice-shown`} onSet$={(value) => answer(block, "removal_notice", value)} onReads$={(wrong) => reads(block, "removal_notice:days", wrong)} />
         </div>
       )}
     </>
@@ -546,7 +546,7 @@ const TeamEnds = component$<Part>(({ page, block, testid }) => {
           return answer(block, "team_ends", value === "none" ? "none" : { on: withDay ? (ends?.on ?? "") : null, below: withPeople ? (ends?.below ?? 2) : null, after_days: withPeople ? (ends?.after_days ?? 30) : null });
         }}
       />
-      {ends && ends.on !== null && <DateField label="Its last day (UTC)" value={ends.on} first={utcToday()} data-testid={`${testid}-ends-day`} onPick$={(value) => answerPart(block, "team_ends", { on: value })} />}
+      {ends && ends.on !== null && <DateField label="Its last day (UTC)" value={ends.on} first={utcToday()} data-testid={`${testid}-ends-last`} onPick$={(value) => answerPart(block, "team_ends", { on: value })} />}
       {ends && ends.below !== null && (
         <div class={SIDE_BY_SIDE}>
           <NumberField

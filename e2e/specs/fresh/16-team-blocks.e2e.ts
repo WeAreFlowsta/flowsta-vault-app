@@ -87,7 +87,7 @@ describe("the rules a team can add: an end of its own, notice, a tie, and places
     await change();
     await openBlock("remove_member");
     await pick("team-block-notice", "days");
-    await type("team-block-notice-days", "5");
+    await type("team-block-notice-shown", "5");
     await openBlock("keeping");
     // A number that does not read can't be looked over.
     await type("team-block-notice", "soon");
