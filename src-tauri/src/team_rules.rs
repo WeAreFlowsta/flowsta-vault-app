@@ -562,16 +562,35 @@ pub(crate) const IS_A_RULE: &str = "That is what a rule on the team's page is ca
 /// Whether a role would be called what a part of a team's page is: its
 /// heading and the rule's would read the same. The names are those of
 /// `PART_NAMES` in `src/lib/team-words.ts`; "Ending the club" is one too.
-pub(crate) fn is_a_rule(name: &str) -> bool {
+fn is_a_rule(name: &str) -> bool {
     const NAMES: [&str; 17] = ["letting someone in", "removing someone", "choosing who holds a role", "changing these rules", "joining", "who can be a member", "time to object", "another look", "someone who goes quiet", "a tie", "pausing an ai", "reminders", "when someone leaves", "the team as a whole", "the name", "the order", "words"];
     // However the words are set apart.
     let name = name.split(['_', '-', ' ']).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
-    NAMES.contains(&name.as_str()) || name.starts_with("ending the ") || name.starts_with("signing for the ")
+    NAMES.contains(&name.as_str()) || ["ending the ", "signing for the ", "in the app "].iter().any(|start| name.starts_with(start))
+}
+
+const HOLDS_OR: &str = "A role's name can't have the word \"or\" in it, as it would read as two roles. Pick another name for the role.";
+
+/// Whether a role's name would read as two: sentences name several roles
+/// as "chair or member".
+fn reads_as_two(name: &str) -> bool {
+    name.split(['_', '-', ' ']).any(|word| word == "or")
+}
+
+/// Why a role is not given this name, where it is a new one.
+pub(crate) fn name_refused(name: &str) -> Option<&'static str> {
+    if is_a_rule(name) {
+        Some(IS_A_RULE)
+    } else if reads_as_two(name) {
+        Some(HOLDS_OR)
+    } else {
+        None
+    }
 }
 
 /// The name of a role that is new, or is called something new.
 fn new_role_name(typed: &Value) -> Result<String, String> {
-    role_name(typed).and_then(|name| if is_a_rule(&name) { Err(IS_A_RULE.into()) } else { Ok(name) })
+    role_name(typed).and_then(|name| name_refused(&name).map_or(Ok(name), |why| Err(why.into())))
 }
 
 fn months_words(months: u32) -> String {
@@ -600,7 +619,8 @@ fn role_words(rules: &Rules, role: &str) -> String {
         }
     }
     let mut says = match can.as_slice() {
-        [] => format!("Whoever holds the role {name} is in the team and holds nothing else."),
+        [] if rules.app_may(role).is_empty() => format!("Whoever holds the role {name} is in the team and holds nothing else."),
+        [] => format!("Whoever holds the role {name} is in the team, and can do only what an app lets them."),
         [one] => format!("Whoever holds the role {name} can {one}."),
         [most @ .., last] => format!("Whoever holds the role {name} can {} and {last}.", most.join(", ")),
     };
@@ -1035,8 +1055,12 @@ fn app_words(rules: &Rules, power: &str, says: &str) -> Option<String> {
 /// Whether all that apps let people do in the team is said by
 /// [`app_words`]: each in words that can stand in quotation marks and be
 /// nothing else, no two of one app in the same words, and who can pause
-/// what an app does.
+/// what an app does. What is said of a secret is the Vault's own words, and
+/// no role that may do something is called what would read as two.
 fn apps_shown(rules: &Rules) -> bool {
+    if rules.app_powers.iter().any(|(role, powers)| !powers.is_empty() && reads_as_two(role)) || rules.says.iter().any(|(power, says)| crate::team_home::app_of(power) == crate::team_secrets::APP && crate::team_secrets::said(power).as_ref() != Some(says)) {
+        return false;
+    }
     let held = |power: &str| rules.app_powers.iter().any(|(_, powers)| powers.iter().any(|have| have == power));
     rules.app_powers.iter().flat_map(|(_, powers)| powers).all(|power| rules.says.iter().any(|(have, _)| have == power))
         && rules.says.iter().enumerate().all(|(n, (power, says))| held(power) && crate::team_home::plain_line(says) && !rules.says[..n].iter().any(|(other, same)| crate::team_home::app_of(other) == crate::team_home::app_of(power) && same.to_lowercase() == says.to_lowercase()))
@@ -1532,8 +1556,8 @@ pub(crate) fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), Str
                     // What it is called, last: every rule that names it follows.
                     if let Some(typed) = choice.get("name") {
                         let name = role_name(typed)?;
-                        if name != role && is_a_rule(&name) {
-                            return Err(IS_A_RULE.into());
+                        if let Some(why) = name_refused(&name).filter(|_| name != role) {
+                            return Err(why.into());
                         }
                         if name != role && !rules.rename_role(&role, &name) {
                             return Err("The team has a role by that name already.".into());
@@ -1756,7 +1780,13 @@ pub(crate) fn changes(before: &Rules, now: &Rules) -> Vec<RuleChange> {
         let is = new.iter().find(|sentence| sentence.id == was.id).map(|sentence| sentence.says.clone());
         (is.as_ref() != Some(&was.says)).then(|| RuleChange { id: was.id.clone(), before: Some(was.says.clone()), now: is })
     }).collect();
-    all.extend(new.iter().filter(|sentence| !old.iter().any(|was| was.id == sentence.id)).map(|sentence| RuleChange { id: sentence.id.clone(), before: None, now: Some(sentence.says.clone()) }));
+    all.extend(new.iter().filter(|sentence| !old.iter().any(|was| was.id == sentence.id)).map(|sentence| {
+        // What everyone may do in an app is said no differently once a new
+        // role may too, so it is said of the role.
+        let may: Vec<String> = sentence.id.strip_prefix("role.").map(|role| now.app_may(role)).unwrap_or_default().iter().map(|power| format!("\"{}\" ({power})", now.says(power).unwrap_or_default())).collect();
+        let apps = if may.is_empty() { String::new() } else { format!(" What apps let them do: {}.", join_steps(&may)) };
+        RuleChange { id: sentence.id.clone(), before: None, now: Some(format!("{}{apps}", sentence.says)) }
+    }));
     all
 }
 

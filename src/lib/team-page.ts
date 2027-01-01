@@ -522,8 +522,9 @@ export function appMay(block: Placed, power: string, of: string[]): void {
   reads(block, `can:${power}`, null);
 }
 
-/** A role that is new on the page may do in apps what everyone may. Call it before the role is there. */
+/** A role that is new on the page may do in apps what everyone may. Beside the only role there is, it may not until someone says so: that role runs the team too. Call it before the role is there. */
 export function withNewRole(blocks: Placed[], key: string): void {
+  if (rolesOn(blocks).length < 2) return;
   for (const block of blocks) for (const one of block.powers ?? []) if (everyoneMay(one, blocks)) appMay(block, one.power, [...one.of, key]);
 }
 

@@ -1034,6 +1034,9 @@ export interface AppSetup {
   powers: { power: string; says: string; who: HeldBy }[];
 }
 
+/** What a new version with an app or a secret in it would change, and the mark it is signed with. */
+export type AppPreview = Changed & { seen: string };
+
 /** An app that can be added to a team, filled in with who would hold each power. */
 export interface AppOffer {
   setup: AppSetup;
@@ -1067,6 +1070,8 @@ export interface AppsOffered {
   apps: AppOffer[];
   /** Everyone in the team runs it, so there is no one else to give a power to. */
   everyone_runs: boolean;
+  /** The roles that run it. */
+  run?: string[];
   /** Each thing apps let people do now, and the roles that may. */
   held?: Record<string, string[]>;
 }
@@ -1203,9 +1208,16 @@ export function secretName(typed: string): string {
     .slice(0, 40);
 }
 
+/** The people who hold one of these roles: "Those with the role chair or treasurer". */
+export function thoseWith(roles: string[]): string {
+  const names = roles.map(roleSays);
+  if (names.length === 0) return "Those who run the team";
+  return `Those with the role ${names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}` : names[0]}`;
+}
+
 /** Where a secret stands, in a line under its name. */
 export function secretLine(secret: TeamSecret, me: string, known: KnownPerson[]): string {
-  const who = secret.who === "everyone" ? "Everyone in the team can use it." : secret.who === "as_it_is" && secret.roles?.length ? `Those with the role ${secret.roles.map(roleSays).join(" or ")} can use it.` : "Those who run the team can use it.";
+  const who = `${secret.who === "everyone" ? "Everyone in the team" : thoseWith(secret.roles ?? [])} can use it.`;
   if (!secret.set) return `${who} No value yet.`;
   const by = secret.set_by ? nameOf(secret.set_by, me, known) : "Someone";
   const set = secret.set_at ? `${by} set it on ${dayWords(secret.set_at)}.` : `${by} set it.`;

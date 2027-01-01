@@ -152,6 +152,12 @@ test("an app's block says who may do each thing, in the app's own words", () => 
   withNewRole(page.blocks, "new_1");
   page.blocks = [...page.blocks, { ...newRoleBlock(page.blocks), key: 90, name: "Helper" }];
   assert.deepEqual(app.powers!.map((one) => one.of), [["committee"], ["committee", "member", "new_1"]]);
+  // Beside a team's only role it may nothing until someone says so.
+  const one = club();
+  one.blocks = one.blocks.filter((block) => block.part !== "role.committee");
+  at(one, "app.proof-poll").powers![1].of = ["member"];
+  withNewRole(one.blocks, "new_1");
+  assert.deepEqual(at(one, "app.proof-poll").powers![1].of, ["member"]);
   // What only a role taken out could do asks for someone, and nobody is an answer.
   page.blocks = page.blocks.filter((block) => block.part !== "role.committee");
   withoutRole(page.blocks, "committee");

@@ -4417,8 +4417,8 @@ fn role_name(typed: Option<&str>, filled: &str) -> Result<String, String> {
     if name.chars().count() > 32 || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
         return Err("A role's name is letters and numbers, 32 at most.".into());
     }
-    if crate::team_rules::is_a_rule(&name) {
-        return Err(crate::team_rules::IS_A_RULE.into());
+    if let Some(why) = crate::team_rules::name_refused(&name) {
+        return Err(why.into());
     }
     Ok(name)
 }
@@ -5013,33 +5013,54 @@ fn app_changed(current: &Value, state: &teams::State, me: &str, app: AppSetup, n
     page_changed(current, state, me, &rules.title, rules.is_a.as_deref(), &blocks, now)?.map(|(document, _)| document).map_err(said_missing)
 }
 
+const CHANGED_MEANWHILE: &str = "The team changed while this was open. Look at what changes again before you sign.";
+
 const ONLY_THEY_ADD: &str = "Only those who run the team can add an app to it.";
 
+/// What a new version with an app in it would change, and the mark of it.
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct AppPreview {
+    #[serde(flatten)]
+    pub changed: ChangedOut,
+    /// It is signed with this, and not where it would be another one by then.
+    pub seen: String,
+}
+
 /// What adding an app to a team would change, in the agreement's sentences.
-pub(crate) async fn app_preview(state: &Arc<AppState>, team: &str, app: AppSetup) -> Result<ChangedOut, String> {
+pub(crate) async fn app_preview(state: &Arc<AppState>, team: &str, app: AppSetup) -> Result<AppPreview, String> {
     let (me, current, stands) = open_to_change(state, team).await?.ok_or(ONLY_THEY_ADD)?;
     let next = app_changed(&current, &stands, &me, app, crate::agreements::now_ms())?;
-    Ok(shown_change(&current, Some(&stands), &next))
+    Ok(AppPreview { changed: shown_change(&current, Some(&stands), &next), seen: crate::team_page::mark_of(&next) })
 }
 
 /// Adds an app to a team: a new version of its agreement, signed by this
 /// identity. True when it holds at once, false while others must sign.
-pub(crate) async fn app_add(state: &Arc<AppState>, team: &str, app: AppSetup) -> Result<bool, String> {
+/// `seen`: the mark of the version a person was shown.
+pub(crate) async fn app_add(state: &Arc<AppState>, team: &str, app: AppSetup, seen: Option<&str>) -> Result<bool, String> {
     let (me, current, stands) = open_to_change(state, team).await?.ok_or(ONLY_THEY_ADD)?;
     let next = app_changed(&current, &stands, &me, app, crate::agreements::now_ms())?;
+    if seen.is_some_and(|seen| seen != crate::team_page::mark_of(&next)) {
+        return Err(CHANGED_MEANWHILE.into());
+    }
     propose(state, team, json!({ "act": "change_agreement", "document": next }), None).await.map(|(_, placed)| placed)
 }
 
 /// What adding an app to a team would change.
 #[tauri::command]
-pub(crate) async fn team_app_preview(team: String, app: AppSetup, state: tauri::State<'_, Arc<AppState>>) -> Result<ChangedOut, String> {
+pub(crate) async fn team_app_preview(team: String, app: AppSetup, state: tauri::State<'_, Arc<AppState>>) -> Result<AppPreview, String> {
     app_preview(state.inner(), &team, app).await
 }
 
 /// Adds an app to a team as a new version of its agreement.
 #[tauri::command]
-pub(crate) async fn team_app_add(team: String, app: AppSetup, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
-    app_add(state.inner(), &team, app).await
+pub(crate) async fn team_app_add(team: String, app: AppSetup, seen: String, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    app_add(state.inner(), &team, app, Some(&seen)).await
+}
+
+/// The roles that run a team, as an app or a secret is given to them.
+#[tauri::command]
+pub(crate) async fn team_who_runs(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<String>, String> {
+    Ok(open_to_change(state.inner(), &team).await?.map(|(_, _, stands)| crate::team_page::who_run_it(&stands.rules)).unwrap_or_default())
 }
 
 // ── A team's secrets ────────────────────────────────────────────────────
@@ -5085,14 +5106,14 @@ fn secrets_named(state: &teams::State) -> Vec<(String, Vec<String>)> {
     out
 }
 
-/// Who holds something of an app's, by the roles that do: those who run
-/// the team, everyone in it, or neither.
+/// Who holds something of an app's, by the roles that do: everyone in the
+/// team, those who run it, or neither.
 fn held_by(rules: &teams::Rules, roles: &[String]) -> &'static str {
     let same = |of: &[String]| roles.len() == of.len() && roles.iter().all(|role| of.contains(role));
-    if same(&crate::team_page::who_run_it(rules)) {
-        "run"
-    } else if roles.len() == rules.roles.len() {
+    if roles.len() == rules.roles.len() {
         "everyone"
+    } else if same(&crate::team_page::who_run_it(rules)) {
+        "run"
     } else {
         AS_IT_IS
     }
@@ -5137,16 +5158,13 @@ pub(crate) async fn secrets_out(state: &Arc<AppState>, team: &str) -> Result<Vec
 fn with_secret(apps: &[AppSetup], name: &str, who: &str) -> AppSetup {
     let app = crate::team_secrets::APP;
     let mut powers: Vec<AppPowerSetup> = apps.iter().filter(|have| have.app == app).flat_map(|have| have.powers.clone()).filter(|power| !power.power.starts_with(&format!("app:{app}:{name}:"))).collect();
-    // An agreement's sentences take no underscore: the name is said with hyphens.
-    let said = name.replace('_', "-");
-    powers.push(AppPowerSetup { power: crate::team_secrets::use_power(name), says: format!("Use the secret {said} in a program"), who: who.to_string() });
-    powers.push(AppPowerSetup { power: crate::team_secrets::set_power(name), says: format!("Set the secret {said}"), who: "run".to_string() });
+    powers.push(AppPowerSetup { power: crate::team_secrets::use_power(name), says: crate::team_secrets::says(name, false), who: who.to_string() });
+    powers.push(AppPowerSetup { power: crate::team_secrets::set_power(name), says: crate::team_secrets::says(name, true), who: "run".to_string() });
     AppSetup { app: app.to_string(), powers }
 }
 
-/// Names a secret in the team's agreement: a new version of it, signed by
-/// this identity. True when it holds at once.
-pub(crate) async fn secret_name(state: &Arc<AppState>, team: &str, name: &str, who: &str) -> Result<bool, String> {
+/// The team's secrets with one more named, as its agreement would say them.
+async fn secret_added(state: &Arc<AppState>, team: &str, name: &str, who: &str) -> Result<AppSetup, String> {
     if !crate::team_secrets::name_ok(name) {
         return Err("A secret's name is up to 40 small letters, digits and underscores.".into());
     }
@@ -5155,7 +5173,18 @@ pub(crate) async fn secret_name(state: &Arc<AppState>, team: &str, name: &str, w
     }
     let (_, current, stands) = open_to_change(state, team).await?.ok_or(ONLY_THEY_ADD)?;
     let apps = apps_stand(&current, &stands).ok_or(NOT_FROM_HERE)?;
-    app_add(state, team, with_secret(&apps, name, who)).await
+    Ok(with_secret(&apps, name, who))
+}
+
+/// What naming a secret in the team's agreement would change.
+pub(crate) async fn secret_preview(state: &Arc<AppState>, team: &str, name: &str, who: &str) -> Result<AppPreview, String> {
+    app_preview(state, team, secret_added(state, team, name, who).await?).await
+}
+
+/// Names a secret in the team's agreement: a new version of it, signed by
+/// this identity. True when it holds at once.
+pub(crate) async fn secret_name(state: &Arc<AppState>, team: &str, name: &str, who: &str, seen: Option<&str>) -> Result<bool, String> {
+    app_add(state, team, secret_added(state, team, name, who).await?, seen).await
 }
 
 /// Sets a secret's value, or with no value takes the secret's value away:
@@ -5334,6 +5363,8 @@ pub(crate) struct AppsOffered {
     pub apps: Vec<AppOffer>,
     /// Everyone in the team runs it, so there is no one else to give a power to.
     pub everyone_runs: bool,
+    /// The roles that run it.
+    pub run: Vec<String>,
     /// Each thing apps let people do in the team now, and the roles that may.
     pub held: std::collections::BTreeMap<String, Vec<String>>,
 }
@@ -5359,7 +5390,8 @@ pub(crate) async fn apps_offered(state: &Arc<AppState>, team: &str) -> Result<Ap
             held.entry(power.clone()).or_default().push(role.clone());
         }
     }
-    Ok(AppsOffered { apps: offers(&connected, &apps), held, everyone_runs: crate::team_page::who_run_it(&stands.rules).len() == stands.rules.roles.len() })
+    let run = crate::team_page::who_run_it(&stands.rules);
+    Ok(AppsOffered { apps: offers(&connected, &apps), held, everyone_runs: run.len() == stands.rules.roles.len(), run })
 }
 
 /// An app a team has that has come to offer more since.
@@ -6369,7 +6401,7 @@ pub(crate) async fn page_change(state: &Arc<AppState>, team: &str, version: &str
     let (document, shows) = page_change_of(state, team, version, title, is_a, blocks).await?.map_err(said_missing)?;
     // A rule's day can have come in between: the agreement is the same one, and what this writes is not.
     if shows.seen != seen {
-        return Err("The team changed while this was open. Look at what changes again before you sign.".into());
+        return Err(CHANGED_MEANWHILE.into());
     }
     propose(state, team, json!({ "act": "change_agreement", "document": document }), None).await.map(|(_, placed)| placed)
 }
@@ -7843,7 +7875,7 @@ mod tests {
         assert!(!read[0].held(&did(3), &[3; 32]) && !read[0].held(&did(3), &[3; 32]));
         assert_eq!(ts::standing(&state, &read[0], now), (vec![did(3)], Vec::new()));
         let shown = secrets_of(&did(3), &state, &Pieces { secrets: vec![piece.clone()], ..pieces.clone() }, Some(&[3; 32]), now);
-        assert_eq!((shown.len(), shown[0].set, shown[0].here, shown[0].i_can_use, shown[0].waiting.clone(), shown[0].who.as_str()), (1, true, false, true, vec![did(3)], "run"), "in a group everyone runs the team");
+        assert_eq!((shown.len(), shown[0].set, shown[0].here, shown[0].i_can_use, shown[0].waiting.clone(), shown[0].who.as_str()), (1, true, false, true, vec![did(3)], "everyone"), "in a group everyone runs the team");
         assert_eq!(secrets_of(&did(3), &state, &pieces, None, now).iter().map(|one| (one.name.as_str(), one.set)).collect::<Vec<_>>(), [("deploy_key", false)], "named in the agreement, not set yet");
 
         // 2, who opened it, hands it on to 3.
@@ -8402,7 +8434,9 @@ mod tests {
 
     /// The team as it stands once this version is in force.
     fn with_rules(state: &teams::State, document: &Value) -> teams::State {
-        teams::State { rules: teams::rules(document).unwrap().0, ..state.clone() }
+        let mut state = state.clone();
+        state.rules = teams::rules(document).unwrap().0;
+        state
     }
 
     #[test]
@@ -8435,7 +8469,7 @@ mod tests {
             let all_run = run.len() == rules.roles.len();
             let stands = apps_stand(&next, &state).unwrap();
             assert_eq!(stands.len(), 1, "{id}");
-            assert_eq!(stands[0].powers.iter().map(|one| one.who.as_str()).collect::<Vec<_>>(), ["run", if all_run { "run" } else { "everyone" }], "{id}");
+            assert_eq!(stands[0].powers.iter().map(|one| one.who.as_str()).collect::<Vec<_>>(), [if all_run { "everyone" } else { "run" }, "everyone"], "{id}");
             assert!(app_changed(&next, &state, &me, stands[0].clone(), T0 + 6000).unwrap_err().contains("Nothing is changed yet."), "{id}");
         }
 

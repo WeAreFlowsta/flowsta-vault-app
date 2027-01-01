@@ -7118,7 +7118,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "email-invite-open" => out(crate::email_invites::open(&app, &text("link")).await.map(|opened| to(&opened))),
         "team-app-preview" | "team-app-add" => match serde_json::from_value::<crate::team_home::AppSetup>(body.get("app").cloned().unwrap_or(serde_json::Value::Null)) {
             Ok(one) if text("do") == "team-app-preview" => out(crate::team_home::app_preview(&app, &text("team"), one).await.map(|changed| to(&changed))),
-            Ok(one) => out(crate::team_home::app_add(&app, &text("team"), one).await.map(|placed| json!({ "placed": placed }))),
+            Ok(one) => out(crate::team_home::app_add(&app, &text("team"), one, None).await.map(|placed| json!({ "placed": placed }))),
             Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
         },
         "team-add-keeper" => out(crate::team_keeper::add(&app, &text("team"), &text("who")).await.map(|_| json!({}))),
@@ -7126,7 +7126,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "team-keeper-again" => out(crate::team_keeper::send_again(&app, &text("team"), &text("who")).await.map(|_| json!({}))),
         "team-kept" => out(crate::team_keeper::kept_out(&app).await.map(|kept| to(&kept))),
         "team-keep-answer" => out(crate::team_keeper::answer(&app, &text("team"), &text("by"), body.get("yes").and_then(serde_json::Value::as_bool).unwrap_or(false)).await.map(|_| json!({}))),
-        "team-secret-name" => out(crate::team_home::secret_name(&app, &text("team"), &text("name"), &text("who")).await.map(|placed| json!({ "placed": placed }))),
+        "team-secret-name" => out(crate::team_home::secret_name(&app, &text("team"), &text("name"), &text("who"), None).await.map(|placed| json!({ "placed": placed }))),
         "team-secret-set" => out(crate::team_home::secret_set(&app, &text("team"), &text("name"), body.get("value").and_then(serde_json::Value::as_str).map(str::as_bytes)).await.map(|_| json!({}))),
         "team-secrets" => out(crate::team_home::secrets_out(&app, &text("team")).await.map(|secrets| to(&secrets))),
         "team-secret-standing" => out(Ok(json!(crate::team_secrets::standing_of(&crate::agreements::me(&app).unwrap_or_default(), &text("team"))))),

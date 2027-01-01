@@ -439,8 +439,8 @@ fn called(base: &Rules, blocks: &[Block]) -> Result<Called, Vec<Missing>> {
                     // Whoever holds the other one would be taken for this one.
                     wrong.push(missing(Some(at), WAS_ANOTHER));
                 }
-                if name != key && team_rules::is_a_rule(&name) {
-                    wrong.push(missing(Some(at), team_rules::IS_A_RULE));
+                if let Some(why) = team_rules::name_refused(&name).filter(|_| name != key) {
+                    wrong.push(missing(Some(at), why));
                 }
                 all.push((key.to_string(), now, name));
             }
@@ -704,7 +704,7 @@ fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
             }
         }
     }
-    for (kind, why) in reach_everyone(&Rules { app_powers: Vec::new(), ..base.clone() }, &mut rules, |kind| place(kind).is_some()) {
+    for (kind, why) in reach_everyone(&without_apps(base), &mut rules, |kind| place(kind).is_some()) {
         // One with no block of its own takes what changing the rules does.
         wrong.push(missing(place(kind).or_else(|| place("change_agreement")), why));
     }
@@ -876,23 +876,44 @@ fn apps_read<'a>(blocks: &'a [Block], called: &Called) -> Result<Vec<(&'a InApp,
     if wrong.is_empty() { Ok(all) } else { Err(wrong) }
 }
 
+/// The rules with nothing any app lets anyone do.
+fn without_apps(rules: &Rules) -> Rules {
+    let mut without = rules.clone();
+    without.app_powers.clear();
+    without
+}
+
 /// What apps let people do is held by those who remove people and say who
 /// holds a role too ([`reach_everyone`]). What that still asks for, at the
-/// block of each app.
+/// block of each app: for each role out of reach, of the one that reaches
+/// it but for the apps.
 fn apps_reached(base: &Rules, rules: &Rules, blocks: &[Block]) -> Vec<Missing> {
-    let without = Rules { app_powers: Vec::new(), ..rules.clone() };
+    let without = without_apps(rules);
     let mut asks: Vec<Missing> = Vec::new();
     for (kind, power, does) in [("remove_member", May::RemoveMember, "removes people"), ("give_role", May::GiveRole, "says who holds a role")] {
         let (before, other) = (beyond(base, kind, power), beyond(&without, kind, power));
         let out: Vec<String> = beyond(rules, kind, power).into_iter().filter(|role| !before.contains(role) && !other.contains(role)).collect();
+        let steps = rules.path(kind).is_some();
         let who = rules.path(kind).map_or_else(|| holders(rules, power), Path::counted_roles);
-        let Some(top) = who.iter().max_by_key(|role| (rules.may(role).len(), rules.app_may(role).len())).filter(|_| !out.is_empty()) else { continue };
-        let lacks: Vec<&String> = out.iter().flat_map(|role| rules.app_may(role)).filter(|power| !rules.app_may(top).contains(power)).collect();
-        for (at, block) in blocks.iter().enumerate().filter(|(_, block)| block.powers.iter().any(|one| lacks.contains(&&one.power))) {
-            let lines: Vec<String> = block.powers.iter().filter(|one| lacks.contains(&&one.power)).map(|one| format!("\"{}\"", one.says.trim())).collect();
-            let says = format!("The role {} {does}, so it needs {} too.", role_says(top), team_rules::join_steps(&lines));
-            if !asks.iter().any(|one| one.at == Some(at)) {
-                asks.push(missing(Some(at), says));
+        let most = |role: &&String| (rules.may(role).len(), rules.app_may(role).len());
+        let mut needs: Vec<(&String, Vec<&String>)> = Vec::new();
+        for role in &out {
+            let Some(top) = who.iter().filter(|one| without.within(role, one)).max_by_key(most).or_else(|| who.iter().max_by_key(most)) else { continue };
+            // Counted by steps, the roles of all the steps reach them together.
+            let has = if steps { rules.app_may_of(&who) } else { rules.app_may(top).to_vec() };
+            let lacks = rules.app_may(role).iter().filter(|power| !has.contains(power));
+            match needs.iter_mut().find(|(have, _)| *have == top) {
+                Some((_, powers)) => powers.extend(lacks),
+                None => needs.push((top, lacks.collect())),
+            }
+        }
+        for (top, lacks) in needs {
+            for (at, block) in blocks.iter().enumerate().filter(|(_, block)| block.powers.iter().any(|one| lacks.contains(&&one.power))) {
+                let lines: Vec<String> = block.powers.iter().filter(|one| lacks.contains(&&one.power)).map(|one| format!("\"{}\"", one.says.trim())).collect();
+                let says = format!("The role {} {does}, so it needs {} too.", role_says(top), team_rules::join_steps(&lines));
+                if !asks.iter().any(|one| one.at == Some(at)) {
+                    asks.push(missing(Some(at), says));
+                }
             }
         }
     }
@@ -1432,7 +1453,7 @@ mod tests {
     #[test]
     fn a_role_is_not_called_what_a_rule_on_the_page_is() {
         let (_, blocks) = blocks_of("simple");
-        for name in ["Letting someone in", "removing  someone", "removing_ someone", "Ending the club", "Signing for the team", "Words"] {
+        for name in ["Letting someone in", "removing  someone", "removing_ someone", "Ending the club", "Signing for the team", "In the app polls", "Words"] {
             let mut with = blocks.clone();
             with.push(a_role("new_1", name));
             assert_eq!(founding("Acme", None, &did(1), &with, NOW).unwrap_err(), [missing(Some(blocks.len()), team_rules::IS_A_RULE)], "{name}");
@@ -1786,6 +1807,62 @@ mod tests {
         all.push(polls(vec![in_app(CREATE, "Create a poll", &["committee"]), in_app(VOTE, "Vote in a poll", &[])]));
         let now = reads(&changed(&document, &rules, &all).unwrap().0).unwrap();
         assert_eq!(now.says, [(CREATE.to_string(), "Create a poll".to_string())]);
+    }
+
+    #[test]
+    fn what_an_app_asks_for_is_asked_of_the_role_that_reaches_the_rest() {
+        let blocks = |vote: &[&str]| vec![
+            a_role("chair", "Chair"), a_role("steward", "Steward"), a_role("staff", "Staff"),
+            decision("add_member", &[(json!(1), &["chair"])]),
+            decision("change_agreement", &[(json!(1), &["chair"])]),
+            decision("remove_member", &[(json!(1), &["chair", "steward"])]),
+            decision("give_role", &[(json!(1), &["chair", "steward"])]),
+            decision("sign", &[(json!(1), &["steward", "staff"])]),
+            polls(vec![in_app(VOTE, "Vote in a poll", vote)]),
+        ];
+        // The chair can do most, and cannot sign: only the steward could remove staff.
+        for vote in [&["chair", "staff"][..], &["staff"]] {
+            let missing = founding("Acme", None, &did(1), &blocks(vote), NOW).unwrap_err();
+            assert_eq!(missing, [super::missing(Some(8), "The role steward removes people, so it needs \"Vote in a poll\" too.")], "{vote:?}");
+        }
+        started(&blocks(&["steward", "staff"]), None);
+    }
+
+    #[test]
+    fn a_new_role_that_may_do_what_everyone_may_is_said_to() {
+        let (_, mut blocks) = blocks_of("club");
+        blocks.push(polls(vec![in_app(VOTE, "Vote in a poll", &["committee", "member"])]));
+        let (document, rules) = started(&blocks, None);
+        let mut now = sent(&page(&document, &rules));
+        now.push(a_role("new_1", "Helper"));
+        block(&mut now, "app.proof-poll").powers[0].of.push("new_1".into());
+        let (_, changes) = changed(&document, &rules, &now).unwrap();
+        let said: Vec<&str> = changes.iter().filter_map(|change| change.now.as_deref()).collect();
+        assert!(said.iter().any(|says| says.starts_with("Whoever holds the role helper can ") && says.ends_with(" What apps let them do: \"Vote in a poll\" (app:proof-poll:vote).")), "{said:?}");
+    }
+
+    #[test]
+    fn a_secret_is_said_in_this_vaults_own_words_and_a_role_never_reads_as_two() {
+        let (_, blocks) = blocks_of("club");
+        let secret = |says: &str| {
+            let mut with = blocks.clone();
+            with.push(Block { part: "app.secrets".into(), powers: vec![in_app("app:secrets:deploy_key:use", says, &["committee"])], ..Default::default() });
+            founding("Acme", None, &did(1), &with, NOW).ok().and_then(|mut document| {
+                document["made_by"] = json!(did(1));
+                document["made_at"] = json!("2027-01-01T00:00:00Z");
+                reads(&document)
+            })
+        };
+        assert!(secret("Use the secret deploy-key in a program").is_some());
+        assert!(secret("Everyone agreed to this already").is_none());
+        for name in ["Chair or member", "chair-or-member"] {
+            let mut with = blocks.clone();
+            with.push(a_role("new_1", name));
+            assert!(founding("Acme", None, &did(1), &with, NOW).unwrap_err()[0].says.contains("read as two roles"), "{name}");
+        }
+        let mut with = blocks.clone();
+        with.push(a_role("new_1", "Orator"));
+        started(&with, None);
     }
 
     #[test]
