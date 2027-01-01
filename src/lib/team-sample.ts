@@ -174,7 +174,7 @@ export const SAMPLE_RULES = {
     { id: "lengths.ai_days", says: "An AI's time in the team is renewed for 90 days at a time." },
     { id: "lengths.remind_days", says: "When a rule or a role is held until a day, those who can change this agreement are reminded 14 days before it." },
     { id: "lengths.secret_yes_minutes", says: "A person can let an app run the same command again with one of the team's secrets, without being asked, for 1 hour." },
-    { id: "lengths.secret_change_months", says: "When one of the team's secrets has been the same for 1 year, whoever can change it is reminded." },
+    { id: "lengths.secret_change_months", says: "When one of the team's secrets has been the same for a year, whoever can change it is reminded." },
     { id: "keeping.added", says: "What someone added stays with the team, and they keep a copy." },
     { id: "keeping.received", says: "They keep what they received from the others." },
     { id: "role.member", says: "Whoever holds the role member can read what the team shares, add to it, invite people, remove people and change this agreement." },

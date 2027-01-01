@@ -670,16 +670,6 @@ pub(crate) fn minutes_words(minutes: u32) -> String {
     }
 }
 
-/// A number of months in words: whole years as years.
-fn months_words(months: u32) -> String {
-    match (months / 12, months % 12) {
-        (_, _) if months == 1 => "1 month".into(),
-        (1, 0) => "1 year".into(),
-        (years, 0) if years > 0 => format!("{years} years"),
-        _ => format!("{months} months"),
-    }
-}
-
 /// The sentence of a length, by its name in the agreement. `None` for a
 /// length this Vault has no sentence for.
 fn length_words(name: &str, length: u32) -> Option<String> {
@@ -692,7 +682,7 @@ fn length_words(name: &str, length: u32) -> Option<String> {
         "secret_yes_minutes" if length == 0 => "A person says yes each time an app runs a command with one of the team's secrets.".into(),
         "secret_yes_minutes" => format!("A person can let an app run the same command again with one of the team's secrets, without being asked, for {}.", minutes_words(length)),
         "secret_change_months" if length == 0 => "Nobody is reminded to change the team's secrets.".into(),
-        "secret_change_months" => format!("When one of the team's secrets has been the same for {}, whoever can change it is reminded.", months_words(length)),
+        "secret_change_months" => format!("When one of the team's secrets has been the same for {}, whoever can change it is reminded.", if matches!(length, 1 | 12) { format!("a {}", months_words(length)) } else { months_words(length) }),
         _ => return None,
     })
 }
@@ -2743,13 +2733,12 @@ mod tests {
         assert!(same_rules(&changed, &rules));
         edited(&mut changed, &edit("lengths.secret_yes_minutes", json!(0))).unwrap();
         assert!(says(&changed, "lengths.secret_yes_minutes").unwrap().starts_with("A person says yes each time"));
-        assert_eq!(says(&rules, "lengths.secret_change_months").unwrap(), "When one of the team's secrets has been the same for 1 year, whoever can change it is reminded.");
+        assert_eq!(says(&rules, "lengths.secret_change_months").unwrap(), "When one of the team's secrets has been the same for a year, whoever can change it is reminded.");
         edited(&mut changed, &edit("lengths.secret_change_months", json!(3))).unwrap();
         assert!(says(&changed, "lengths.secret_change_months").unwrap().contains("the same for 3 months, whoever"));
         edited(&mut changed, &edit("lengths.secret_change_months", json!(0))).unwrap();
         assert_eq!(says(&changed, "lengths.secret_change_months").unwrap(), "Nobody is reminded to change the team's secrets.");
         assert_eq!(edited(&mut changed, &edit("lengths.secret_change_months", json!(37))).unwrap_err(), "Months are a whole number, 0 to 36.");
-        assert_eq!([1, 11, 12, 18, 24].map(months_words), ["1 month", "11 months", "1 year", "18 months", "2 years"]);
         // Outside what a length can be, or what Flowsta keeps a link for.
         assert_eq!(edited(&mut changed, &edit("lengths.join_link_days", json!(91))).unwrap_err(), "Days are a whole number, 1 to 90.");
         assert_eq!(edited(&mut changed, &edit("lengths.ai_days", json!(0))).unwrap_err(), "Days are a whole number, 1 to 365.");
