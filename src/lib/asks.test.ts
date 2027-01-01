@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { changeSignatureAsk, emailAsk, fileAsk, fromWords, isShare, linkAsk, pageOf, profileAsk, rawSignAsk, relayAsk, sealAsk, secretSetAsk, secretUseAsk, signInAsk, signInName, siteOf, standWords, teamAsk, waitingBehindLock, type AskWords } from "./asks";
+import { changeSignatureAsk, emailAsk, fileAsk, fromWords, isShare, linkAsk, pageOf, profileAsk, rawSignAsk, relayAsk, sealAsk, secretSetAsk, secretUseAsk, signInAsk, signInName, siteOf, standWords, teamAsk, toProve, waitingBehindLock, type AskWords } from "./asks";
 
 const signIn = (over = {}) => ({ app_name: "Openboard", origin: "https://openboard.example", reason: null, ...over });
 const link = (over = {}) => ({ app_name: "Field Notes", origin: "yoai://notes", organization_name: "Harbor Labs", scopes: ["display_name", "username", "holochain"], description: null, replacing_existing: false, ...over });
@@ -214,4 +215,11 @@ test("a program that moved, or that uses another's name, is warned about", () =>
   assert.deepEqual([moved.title, moved.warn?.[0]], ["Connect Claude Code again?", "It ran from ~/.local/bin/claude before"]);
   const second = linkAsk(link({ program: { name: "Claude Code", runs_from: "/tmp/claude", namesake: true } }), null);
   assert.equal(second.warn?.[0], "Another program called Claude Code is connected already");
+});
+
+test("a request that is answered and gone asks for no password, and no window reads it from the request itself", () => {
+  assert.equal(toProve({ id: "r1", prove: true }), "r1");
+  for (const none of [{ id: "r1" }, { id: "r1", prove: false }, null, undefined]) assert.equal(toProve(none), null);
+  const windows = new URL("../components/requests/", import.meta.url);
+  for (const file of readdirSync(windows)) assert.doesNotMatch(readFileSync(new URL(file, windows), "utf8"), /prove=\{(?!toProve\(|prove\b)/, file);
 });

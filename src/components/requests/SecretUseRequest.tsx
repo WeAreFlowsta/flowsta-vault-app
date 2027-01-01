@@ -3,7 +3,7 @@
  * The person sees the exact command and the folder; the Vault starts it.
  */
 import { component$, useSignal, type QRL } from "@builder.io/qwik";
-import { secretUseAsk, standWords, type SecretUseAsk } from "~/lib/asks";
+import { secretUseAsk, standWords, toProve, type SecretUseAsk } from "~/lib/asks";
 import { Ask } from "./Ask";
 
 export interface SecretUseRequestInfo extends SecretUseAsk {
@@ -24,7 +24,7 @@ export const SecretUseRequest = component$<{
       words={secretUseAsk(request)}
       ids={{ box: "secret-use-dialog", no: "secret-use-deny", yes: "secret-use-approve" }}
       choice={words ? { label: words, on: stand, id: "secret-use-stand" } : undefined}
-      prove={request.prove ? request.id : null}
+      prove={toProve(request)}
       onAnswer$={(yes) => onAnswer$(yes, yes && stand.value)}
     />
   );

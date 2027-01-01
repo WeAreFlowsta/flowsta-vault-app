@@ -29,6 +29,14 @@ export interface AskWords {
   final?: boolean;
 }
 
+/**
+ * The id of a request whose yes needs the Vault's password too, or null.
+ * Ask.tsx watches it, so it is worked out where the window is drawn. Written
+ * in the window's own markup it would be read again the moment the request is
+ * answered and gone, and the window would stay on screen.
+ */
+export const toProve = (request: { id: string; prove?: boolean } | null | undefined): string | null => (request?.prove ? request.id : null);
+
 const fact = (label: string, value: string, code?: boolean) => ({ label, value, ...(code ? { code } : {}) });
 
 /** The address of a website, as a person reads it; null for anything else. */

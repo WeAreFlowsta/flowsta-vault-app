@@ -4,7 +4,7 @@
  * cannot choose; the app it asks to connect as comes second.
  */
 import { component$, type QRL } from "@builder.io/qwik";
-import { linkAsk, type LinkAsk } from "~/lib/asks";
+import { linkAsk, toProve, type LinkAsk } from "~/lib/asks";
 import { Ask } from "./Ask";
 
 export interface LinkRequestInfo extends LinkAsk {
@@ -25,5 +25,5 @@ interface Props {
 }
 
 export const LinkRequest = component$<Props>(({ request, usedElsewhere, email, onAnswer$ }) => (
-  <Ask words={linkAsk(request, email, usedElsewhere)} ids={{ box: "link-dialog", no: "link-deny", yes: "link-allow", title: "link-title", warn: "link-elsewhere-warning" }} prove={request.prove ? request.id : null} onAnswer$={onAnswer$} />
+  <Ask words={linkAsk(request, email, usedElsewhere)} ids={{ box: "link-dialog", no: "link-deny", yes: "link-allow", title: "link-title", warn: "link-elsewhere-warning" }} prove={toProve(request)} onAnswer$={onAnswer$} />
 ));

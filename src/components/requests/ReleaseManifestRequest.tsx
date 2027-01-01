@@ -5,7 +5,7 @@
  * view (`read`, set here on scroll and by the layout for a short list).
  */
 import { component$, type QRL, type Signal } from "@builder.io/qwik";
-import { releaseManifestAsk } from "~/lib/asks";
+import { releaseManifestAsk, toProve } from "~/lib/asks";
 import { Ask } from "./Ask";
 import { Fact } from "./Row";
 
@@ -47,7 +47,7 @@ export const ReleaseManifestRequest = component$<{
     words={releaseManifestAsk(request.app_name, request.origin, request.summary)}
     ids={{ box: "release-manifest-dialog", no: "release-sign-deny", yes: "release-sign-approve" }}
     notYet={!read.value}
-    prove={request.prove ? request.id : null}
+    prove={toProve(request)}
     onAnswer$={onAnswer$}
   >
     <div

@@ -4,7 +4,7 @@
  * much there is and asks the person to say yes only to what they expect.
  */
 import { component$, type QRL } from "@builder.io/qwik";
-import { rawSignAsk } from "~/lib/asks";
+import { rawSignAsk, toProve } from "~/lib/asks";
 import { Ask } from "./Ask";
 
 export interface RawSignRequestInfo {
@@ -18,5 +18,5 @@ export interface RawSignRequestInfo {
 }
 
 export const RawSignRequest = component$<{ request: RawSignRequestInfo; onAnswer$: QRL<(approved: boolean) => void> }>(({ request, onAnswer$ }) => (
-  <Ask words={rawSignAsk(request)} ids={{ box: "raw-sign-dialog", no: "raw-sign-deny", yes: "raw-sign-approve" }} prove={request.prove ? request.id : null} onAnswer$={onAnswer$} />
+  <Ask words={rawSignAsk(request)} ids={{ box: "raw-sign-dialog", no: "raw-sign-deny", yes: "raw-sign-approve" }} prove={toProve(request)} onAnswer$={onAnswer$} />
 ));
