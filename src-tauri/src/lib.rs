@@ -22,6 +22,7 @@ mod team_join;
 mod team_keeper;
 mod team_home;
 mod team_page;
+mod team_apps;
 mod team_past;
 mod team_rules;
 mod secret_check;

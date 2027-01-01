@@ -6170,6 +6170,9 @@ pub(crate) struct Space {
     pub app: String,
     /// Which of the team's homes it comes from, by its number.
     pub generation: u32,
+    /// The same home by its cause, for this Vault's own list.
+    #[serde(skip)]
+    pub home: String,
     /// The space's own name, 32 hex characters. The number alone does not
     /// name it: where two changes were made at once, the team can be in
     /// one home for a moment and then in another of the same number. An
@@ -6225,6 +6228,7 @@ fn space_of(secrets: &Secrets, app: &str, client_id: &str) -> Option<Space> {
         team: secrets.team.clone(),
         app: app.to_string(),
         generation: secrets.generation,
+        home: secrets.cause.clone(),
         space: hex::encode(&space_part(&both, "name", secrets, app, client_id)[..16]),
         network_seed: hex::encode(space_part(&both, "seed", secrets, app, client_id)),
         key: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, space_part(&key, "key", secrets, app, client_id)),

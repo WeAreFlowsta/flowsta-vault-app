@@ -2884,6 +2884,11 @@ async fn backup_handler(
         ));
     }
 
+    // A copy of what the person added to a team is made with /team-copy only.
+    if req.label.as_deref().is_some_and(|label| label.starts_with(crate::team_apps::COPY_LABEL)) {
+        return Err((StatusCode::BAD_REQUEST, Json(IpcError { error: "reserved_label".into(), description: Some("That label is kept for the Vault's own copies. Use another.".into()) })));
+    }
+
     // Restore-or-fresh still unanswered: this vault was just rebuilt from a
     // restored identity, and the user's export may be about to fill these
     // slots. Refuse writes (reads stay open) so an app launched too early
@@ -3160,6 +3165,10 @@ fn a_minute_for(action: &str) -> Option<usize> {
         // Each reads every team's secrets.
         "team_secret_check" => Some(60),
         "teams" | "team_check" | "team_space" | "team_list" => Some(600),
+        // May read a copy back each time.
+        "team_past" | "team_left" => Some(60),
+        // Each is written down and read back.
+        "team_copy" => Some(10),
         // Each one is a question to the person.
         "team_change" => Some(30),
         _ => None,
@@ -3519,7 +3528,8 @@ struct TeamSpaceRequest {
 /// on, and whose agreement names the app; any other team is 404
 /// `no_such_team`. The space is this registered app's own: another app
 /// that goes by the same id in teams is given another. Answers `{ team, app, generation, network_seed, key }`.
-/// Nothing is asked of the person here and nothing is written.
+/// Nothing is asked of the person here. The Vault keeps a note, on this
+/// device, that the app was given the space.
 async fn team_space_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamSpaceRequest>) -> axum::response::Response {
     let (client_id, _) = match agreements_caller(&state, &headers, "team_space") {
         Ok(caller) => caller,
@@ -3542,9 +3552,149 @@ async fn team_space_handler(State(state): State<Arc<IpcState>>, headers: HeaderM
     if req.team.is_empty() || req.team.len() > 200 {
         return agreements_error(StatusCode::NOT_FOUND, "no_such_team", "The person is in no such team that uses this app.");
     }
+    let Some(me) = crate::agreements::me(&state.app_state) else {
+        return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", "Unlock your Vault first.");
+    };
     match crate::team_home::space_for_app(&state.app_state, &req.team, &app, &client_id).await {
-        Ok(Some(space)) => axum::response::IntoResponse::into_response(Json(space)),
+        // Written down first: only an app this Vault knows to hold a space hears when its person leaves the team.
+        Ok(Some(space)) => match crate::team_apps::gave(&state.app_state, &me, &the_link(&state.app_state, &client_id, origin.as_deref()), &space) {
+            Ok(()) => axum::response::IntoResponse::into_response(Json(space)),
+            Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+        },
         Ok(None) => agreements_error(StatusCode::NOT_FOUND, "no_such_team", "The person is in no such team that uses this app."),
+        Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+}
+
+fn the_link(state: &AppState, client_id: &str, origin: Option<&str>) -> crate::team_apps::Link {
+    let connected = state.linked_third_party_apps.lock().unwrap().iter().filter(|app| app.program.is_none() && app.client_id.as_deref() == Some(client_id)).filter_map(|app| app.origin.clone()).collect();
+    crate::team_apps::Link { client_id: client_id.to_string(), origin: origin.unwrap_or_default().to_string(), connected }
+}
+
+/// Who asks about the teams its person is no longer in: a connected app
+/// that shows its connection is its own, and never a program named on the
+/// device, which is given no space.
+fn past_caller(state: &IpcState, headers: &HeaderMap, action: &str) -> Result<(crate::team_apps::Link, String), axum::response::Response> {
+    let (client_id, app_name) = agreements_caller(state, headers, action)?;
+    let origin = extract_origin(headers);
+    if asking_program(&state.app_state).is_some() || !speaks_for_its_link(&state.app_state, origin.as_deref()) {
+        return Err(agreements_error(StatusCode::FORBIDDEN, "link_token_required", "Only the connected app itself can ask this. Send the link token it was given."));
+    }
+    Ok((the_link(&state.app_state, &client_id, origin.as_deref()), app_name))
+}
+
+#[derive(Deserialize)]
+struct TeamPastRequest {
+    /// A fresh random value, 64 hex characters.
+    nonce: String,
+    /// The copies the app handed over, each by its team: the hash the
+    /// Vault answered with.
+    #[serde(default)]
+    copies: std::collections::BTreeMap<String, String>,
+    /// The teams that have what the person added there, where the app can
+    /// tell: it is on the device of someone else in the team.
+    #[serde(default)]
+    shared: Vec<String>,
+}
+
+/// POST /team-past `{ nonce, copies?, shared? }` - a connected app asks what to do
+/// with the data of teams its person is no longer in. It hears only of
+/// teams whose space it was given on this device, and only this much:
+/// `{ did, past: [{ team, generation, spaces, do, until?, copy?, ends,
+/// signed }] }`. `do` is `wait` (`until`: a day, where one is known),
+/// `copy_and_remove` (hand over a copy of what the person added with
+/// `/team-copy`, then ask again with its hash in `copies`) or `remove`
+/// (`copy`: the hash it rests on). `spaces` are the spaces it is about, by
+/// name, up to the generation given. Signed by this device as the person,
+/// over the app's id, its nonce, and all of it; good until `ends`, five
+/// minutes on. The app asks again, with a new nonce, right before it
+/// removes anything. A team where everything stays is not in the list.
+///
+/// Two things only the app can know. Right after the person pressed Leave
+/// it is told `wait`, for a day at most, unless it names the team in
+/// `shared`: what they added last may have reached nobody else yet. And
+/// two identities on one device can be in the same team, whose space has
+/// one name: the app removes it only where no other identity it is
+/// connected for still uses it, and reports it either way.
+/// Nothing is asked of the person here.
+async fn team_past_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamPastRequest>) -> axum::response::Response {
+    let (link, _) = match past_caller(&state, &headers, "team_past") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    if !crate::team_apps::plain_nonce(&req.nonce) || req.copies.len() > 1000 || req.shared.len() > 1000 {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Send a fresh random value of 32 bytes, as 64 hex characters.");
+    }
+    match crate::team_apps::tell(&state.app_state, &link, &req.nonce, &crate::team_apps::Said { copies: req.copies, shared: req.shared }) {
+        Ok(told) => axum::response::IntoResponse::into_response(Json(told)),
+        Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct TeamCopyRequest {
+    team: String,
+    nonce: String,
+    /// The copy, in base64: what the person added themselves, and nothing else.
+    data_base64: String,
+    content_type: Option<String>,
+}
+
+/// POST /team-copy `{ team, nonce, data_base64, content_type? }` - the
+/// copy of what the person added to a team they are no longer in. Taken
+/// only where `/team-past` says `copy_and_remove` or `remove` for that
+/// team: 404 `no_copy_due` otherwise. The Vault keeps it beside the app's
+/// saves, where the person finds it, reads it back, and answers
+/// `{ did, team, hash, size, ends, signed }`. An app may send it again
+/// until it has removed its data; the last one counts. 413 when it is too
+/// large and 503 `not_kept` when it could not be kept: then nothing is to
+/// be removed.
+async fn team_copy_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamCopyRequest>) -> axum::response::Response {
+    let (link, app_name) = match past_caller(&state, &headers, "team_copy") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    if crate::commands::restore_choice_pending_path(&state.app_state.identity_root()).exists() {
+        return agreements_error(StatusCode::FORBIDDEN, "restore_choice_pending", "The Vault was just restored and is waiting for its owner to import their export or choose to start fresh.");
+    }
+    let data = base64_standard_decode(&req.data_base64);
+    let (true, Ok(data)) = (crate::team_apps::plain_nonce(&req.nonce), data) else {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Send the copy in base64, and a fresh random value of 32 bytes as 64 hex characters.");
+    };
+    use crate::team_apps::NoCopy;
+    match crate::team_apps::take_copy(&state.app_state, &link, &app_name, &req.team, &req.nonce, &data, req.content_type.as_deref()) {
+        Ok(kept) => axum::response::IntoResponse::into_response(Json(kept)),
+        Err(NoCopy::NotDue) => agreements_error(StatusCode::NOT_FOUND, "no_copy_due", "No copy is due for this team."),
+        Err(NoCopy::TooBig(why)) => agreements_error(StatusCode::PAYLOAD_TOO_LARGE, "backup_too_large", &why),
+        Err(NoCopy::Failed(why)) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_kept", &why),
+    }
+}
+
+#[derive(Deserialize)]
+struct TeamLeftRequest {
+    team: String,
+    /// The spaces the app removed, by name.
+    spaces: Vec<String>,
+    /// How many things were in them, where the app can say.
+    count: Option<u64>,
+}
+
+/// POST /team-left `{ team, spaces, count? }` - the app removed what it
+/// held of a team its person is no longer in. The Vault shows the person
+/// that the app says so; it can't look inside an app. Answers `{ noted }`,
+/// how many of those spaces this app had been told to remove: 404
+/// `no_such_team` where that is none.
+async fn team_left_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamLeftRequest>) -> axum::response::Response {
+    let (link, _) = match past_caller(&state, &headers, "team_left") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    if req.spaces.is_empty() || req.spaces.len() > 1000 {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Name the spaces that were removed, 1000 at most.");
+    }
+    match crate::team_apps::app_removed(&state.app_state, &link, &req.team, &req.spaces, req.count) {
+        Ok(Some(noted)) => axum::response::IntoResponse::into_response(Json(serde_json::json!({ "noted": noted }))),
+        Ok(None) => agreements_error(StatusCode::NOT_FOUND, "no_such_team", "Nothing of that team is known to be held by this app."),
         Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
     }
 }
@@ -4376,6 +4526,10 @@ async fn backup_delete_handler(
         }
     }
 
+    if req.label.as_deref().is_some_and(|label| label.starts_with(crate::team_apps::COPY_LABEL)) {
+        return Err((StatusCode::FORBIDDEN, Json(IpcError { error: "reserved_label".into(), description: Some("That copy is the person's own. They can delete it in the Vault.".into()) })));
+    }
+
     // Same hold as /backup writes: deleting is destructive too.
     if crate::commands::restore_choice_pending_path(&state.app_state.identity_root()).exists() {
         return Err((
@@ -4393,7 +4547,7 @@ async fn backup_delete_handler(
 
     if req.delete_all {
         let count =
-            crate::backup::delete_app_backups(&state.app_state.identity_root(), &req.client_id)
+            crate::backup::delete_an_apps_own(&state.app_state.identity_root(), &req.client_id)
                 .map_err(|e| {
                     (
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -8437,7 +8591,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/seal", "/seal-check", "/team-secret/run", "/team-secret/set", "/team-secret/check", "/team-list", "/team-change",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/team-past", "/team-copy", "/team-left", "/seal", "/seal-check", "/team-secret/run", "/team-secret/set", "/team-secret/check", "/team-list", "/team-change",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -8598,7 +8752,9 @@ async fn identity_gate(
         let (parts, body) = req.into_parts();
         // Buffer within the largest route allowance (55 MB on /backup); the
         // per-route DefaultBodyLimit still applies when the handler reads.
-        let bytes = axum::body::to_bytes(body, 56 * 1024 * 1024)
+        // A team copy is of the same size, and always in base64.
+        let most = if parts.uri.path() == "/team-copy" { 71 } else { 56 };
+        let bytes = axum::body::to_bytes(body, most * 1024 * 1024)
             .await
             .map_err(|_| {
                 (
@@ -9588,6 +9744,9 @@ pub async fn start_ipc_server(
         .route("/devices", get(devices_handler))
         .route("/teams", get(teams_handler))
         .route("/team-space", post(team_space_handler))
+        .route("/team-past", post(team_past_handler))
+        .route("/team-copy", post(team_copy_handler).layer(DefaultBodyLimit::max(71 * 1024 * 1024)))
+        .route("/team-left", post(team_left_handler))
         .route("/team-list", get(team_list_handler))
         .route("/team-change", post(team_change_handler))
         .route("/team-check", post(team_check_handler))
