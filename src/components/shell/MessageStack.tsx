@@ -48,7 +48,7 @@ export const MessageStack = component$<MessageStackProps>(
         {/* The Vault's messages, one stack at the bottom right (clear of the
             sidebar), each on a solid panel so nothing behind shows through.
             Dialogs (z-50) cover it. */}
-        <div class="pointer-events-none fixed bottom-6 right-6 z-40 flex w-80 flex-col gap-3">
+        <div data-noprint class="pointer-events-none fixed bottom-6 right-6 z-40 flex w-80 flex-col gap-3">
         {/* Once after an update: what changed */}
         {updatedFrom.value && (
           <div class={GROUND}>

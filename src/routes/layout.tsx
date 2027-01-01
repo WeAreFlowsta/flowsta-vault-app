@@ -2200,7 +2200,7 @@ export default component$(() => {
           {/* Hard update gate - the API says this build is below the DNA's
               min_vault_version. Advisory: the vault stays usable. */}
           {appUpdateRequired.value !== null && (
-            <div>
+            <div data-noprint>
               <Callout
                 intent="warning"
                 title={`Flowsta Vault ${appUpdateRequired.value || "update"} or newer is needed`}

@@ -84,7 +84,7 @@ export const SAMPLE_TEMPLATES: PageTemplate[] = [
 
 // As the Vault gives a team's own: a role by its part alone.
 const OWN = CLUB.map((block) => (block.part === "words" ? { ...block, text: "We come together to grow vegetables on the corner of Hill Street." } : { ...block, name: undefined }));
-export const SAMPLE_PAGE: TeamPageOut = { title: "Garden Club", is_a: "a club", blocks: withSays(OWN), rest: rest(OWN), version: "v1", i_may_change: true, held: ["committee", "member"] };
+export const SAMPLE_PAGE: TeamPageOut = { title: "Garden Club", is_a: "a club", blocks: withSays(OWN), rest: rest(OWN), version: "v1", i_may_change: true, held: ["committee", "member"], made_at: "2026-10-12T09:30:00Z", signed_by: [] };
 
 const missing = (blocks: Block[]): Looked["missing"] =>
   blocks.flatMap((block, at) => {
@@ -100,6 +100,7 @@ export function sampleAnswer(command: string, args: Record<string, unknown>): un
   const blocks = (args.blocks ?? []) as Block[];
   if (command === "team_page_templates") return SAMPLE_TEMPLATES;
   if (command === "team_page") return SAMPLE_PAGE;
+  if (command === "agreement_print") return window.print();
   if (command === "team_page_look") return { says: withSays(blocks).map((block) => block.says), short: withSays(blocks).map((block) => block.short ?? null), rest: rest(blocks), missing: missing(blocks), mine: args.team ? [] : blocks.flatMap((block, at) => (blocks.find((one) => one.part === "change_agreement")?.steps?.some((step) => `role.${step.of[0]}` === block.part) ? [at] : [])) } satisfies Looked;
   if (command === "team_page_preview") {
     const base = pageOf(SAMPLE_PAGE);

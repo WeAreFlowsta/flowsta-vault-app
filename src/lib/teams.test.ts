@@ -325,6 +325,8 @@ test("a wait to replace an owner says who began it and what happens when", () =>
   assert.ok(replacingLines({ ...timed, takes: ME }, ME, [], began + 1000, false)[1].includes(", you take over their roles and "));
   // Once its end is made, it waits for the network's time.
   assert.equal(replacingLines(timed, ME, [], over + 1, true)[1], TIME_WAIT);
+  assert.equal(replacingLines({ ...timed, stale: true }, ME, [], over + 1, false)[1], `Who runs the team changed since then, so this wait leads to nothing. If ${sam} still can't take part, say so again and a new wait begins.`);
+  assert.equal(replacingLines({ ...timed, owner: ME, stale: true }, ME, [], over + 1, false)[1], "Who runs the team changed since then, so this wait leads to nothing.");
 });
 
 test("a day for a later change is a real day after today, read as the start of that day in UTC", () => {

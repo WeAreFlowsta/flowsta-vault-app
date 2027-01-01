@@ -713,7 +713,7 @@ export default component$(() => {
         </InviteToTeam>
       );
     return (
-      <div class="flex flex-col gap-5" data-testid="team-page">
+      <div class="v-prints flex flex-col gap-5" data-testid="team-page">
         <div class="flex flex-col gap-3">
           <button
             type="button"
@@ -1409,7 +1409,8 @@ export default component$(() => {
             team={teamId}
             number={team.number}
             me={me}
-            people={team.people.filter((p) => !p.ai && !p.keeper && !p.by_link).map((p) => ({ did: p.did, name: nameOf(p.did, me, known.value), me: p.did === me, roles: p.roles }))}
+            people={team.people.filter((p) => !p.ai && !p.keeper && !p.by_link).map((p) => ({ did: p.did, name: nameOf(p.did, me, known.value), me: p.did === me, roles: p.roles, note: p.suspended ? "suspended" : p.away ? "away" : undefined }))}
+            others={team.people.filter((p) => !p.keeper && (p.ai || p.by_link)).map((p) => ({ did: p.did, name: nameOf(p.did, me, known.value), me: p.did === me, roles: p.roles, note: p.ai ? "an AI" : "joined with the link" }))}
             known={known.value}
             can={mayChange}
             writing={writing}
