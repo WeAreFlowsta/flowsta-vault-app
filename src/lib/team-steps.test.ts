@@ -293,7 +293,24 @@ test("a step in short: who confirms it, each thing it changes, and what it waits
   assert.equal(stepInShort(now, step).who, "Anyone in the team can confirm that it happened.");
   const two = add(now, "date");
   assert.deepEqual([stepInShort(now, two).who, stepInShort(now, step).waits.length], [null, 1]);
-  assert.match(stepInShort(now, two).waits[0], /^The changes that come later come in this order\./);
+  assert.match(stepInShort(now, two).waits[0], /^These changes come in this order\./);
+});
+
+test("a step in short also says what changes because of it, which nobody picked there", () => {
+  const now = page();
+  const step = add(now, "own");
+  change(now, step.part, "change_agreement", ["director", "staff"]);
+  const either = { needed: 1, of: ["director", "staff"] };
+  const takes = (part: string, of: string, steps = [director]): BlockOut => ({ part, steps, says: [{ id: `needed.${part}`, says: `Takes ${of}.` }], short: `Takes ${of}.` });
+  const [alone, both] = ["any one director", "a director or staff"];
+  for (const one of [...now.blocks, ...now.rest]) if (one.steps) Object.assign(one, takes(one.part, alone));
+  step.then = { blocks: [...out([{ part: "role.director" }, { part: "role.staff" }]), takes("add_member", alone), takes("change_agreement", both, [either])], rest: [takes("sign", both, [either]), ...out([{ part: "keeping", answers: { "keeping.added": "team_keeps" } }])] };
+  const said = stepInShort(now, step);
+  assert.deepEqual(said.parts.map((one) => one.title), ["Changing these rules"]);
+  assert.deepEqual(said.follow, [{ title: "Signing for the company", lines: ["Takes a director or staff."] }]);
+  // Not known while the Vault has not read it.
+  step.then = null;
+  assert.deepEqual(stepInShort(now, step).follow, []);
 });
 
 test("a step says when it comes and what changes, and each is reviewed under its own heading", () => {

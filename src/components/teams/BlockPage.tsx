@@ -81,7 +81,7 @@ const HOLD = " hold the role ";
 
 /** A step while it is not open: who confirms it, what it changes, and what it waits for. */
 const StepShort = component$<{ page: PageStore; block: BlockOut; /** How many are still missing is said under it. */ counted?: boolean; settled?: boolean; folded?: boolean }>(({ page, block, counted, settled, folded }) => {
-  const { who, comes, parts, words, waits } = stepInShort(page, block, settled);
+  const { who, comes, parts, follow, words, waits } = stepInShort(page, block, settled);
   const nothing = parts.length + words.length === 0;
   return (
     <>
@@ -90,6 +90,16 @@ const StepShort = component$<{ page: PageStore; block: BlockOut; /** How many ar
       {!folded &&
         parts.map((one, n) => (
           <div key={n} class="flex flex-col" data-testid="team-page-step-part">
+            <b class="font-semibold text-fg [overflow-wrap:anywhere]">{one.title}</b>
+            {one.lines.map((line, m) => (
+              <span key={m} class="text-fg [overflow-wrap:anywhere]"><Gaps rule text={line} /></span>
+            ))}
+          </div>
+        ))}
+      {!folded && follow.length > 0 && <p class="m-0 text-fg-2">Because of that, {follow.length === 1 ? "this changes" : "these change"} too:</p>}
+      {!folded &&
+        follow.map((one, n) => (
+          <div key={`f${n}`} class="flex flex-col" data-testid="team-page-step-follows">
             <b class="font-semibold text-fg [overflow-wrap:anywhere]">{one.title}</b>
             {one.lines.map((line, m) => (
               <span key={m} class="text-fg [overflow-wrap:anywhere]"><Gaps rule text={line} /></span>

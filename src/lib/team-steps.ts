@@ -278,6 +278,8 @@ export interface StepShort {
   /** How it comes. */
   comes: string;
   parts: { title: string; lines: string[] }[];
+  /** Rules nobody picked there that change because of it: a usual answer follows those who change the rules. */
+  follow: { title: string; lines: string[] }[];
   words: Words[];
   waits: string[];
 }
@@ -295,6 +297,14 @@ export function stepInShort(page: Pick<PageStore, "blocks" | "rest" | "is_a">, b
   const title = (one: Block) => blockTitle(one, then.blocks, page.is_a);
   const own = (step.blocks ?? []).map((one) => then.blocks.find((other) => other.part === one.part) ?? { ...one, says: [] });
   const gone = (step.gone ?? []).map((part) => before.blocks.find((one) => one.part === part) ?? { part, says: [] });
+  const picked = new Set([...(step.blocks ?? []), ...own, ...gone].map((one) => one.part));
+  const lines = (one: BlockOut) => shownSays(one, then.blocks, false, read);
+  const stood = [...before.blocks, ...before.rest];
+  const follow = (read ? [...then.blocks, ...then.rest] : []).filter((one) => {
+    if (picked.has(one.part) || one.step || one.part === "words" || roleKey(one.part) !== null || isApp(one)) return false;
+    const was = stood.find((other) => other.part === one.part);
+    return !was || lines(one).join("\n") !== shownSays(was, before.blocks).join("\n");
+  });
   const confirmed = step.event !== undefined && step.event !== null;
   const waits = step.first ? [`It waits until at least ${step.first.at_least} ${step.first.at_least === 1 ? "person holds" : "people hold"} the role ${roleSays(roleOnPage(page.blocks, step.first.role))}.`] : [];
   const steps = page.blocks.filter((one) => one.step);
@@ -305,7 +315,8 @@ export function stepInShort(page: Pick<PageStore, "blocks" | "rest" | "is_a">, b
   return {
     who: confirmed ? `${confirms[0].toUpperCase()}${confirms.slice(1)} that it happened.` : null,
     comes: step.asks ? "Then these changes are put to those who decide:" : `${confirmed ? "" : "It comes by itself. "}Then, with nobody signing again:`,
-    parts: [...own.map((one) => ({ title: title(one), lines: shownSays(one, then.blocks, false, read) })), ...gone.map((one) => ({ title: title(one), lines: ["Taken out."] }))],
+    parts: [...own.map((one) => ({ title: title(one), lines: lines(one) })), ...gone.map((one) => ({ title: title(one), lines: ["Taken out."] }))],
+    follow: follow.map((one) => ({ title: title(one), lines: lines(one) })),
     words: (step.words ?? []).filter((one) => one.text.trim()),
     waits,
   };
