@@ -1850,12 +1850,12 @@ mod tests {
             founding("Acme", None, &did(1), &with, NOW).ok().and_then(|mut document| {
                 document["made_by"] = json!(did(1));
                 document["made_at"] = json!("2027-01-01T00:00:00Z");
-                reads(&document)
+                reads(&document).ok()
             })
         };
         assert!(secret("Use the secret deploy-key in a program").is_some());
         assert!(secret("Everyone agreed to this already").is_none());
-        for name in ["Chair or member", "chair-or-member"] {
+        for name in ["Chair or member", "chair_or_member"] {
             let mut with = blocks.clone();
             with.push(a_role("new_1", name));
             assert!(founding("Acme", None, &did(1), &with, NOW).unwrap_err()[0].says.contains("read as two roles"), "{name}");
