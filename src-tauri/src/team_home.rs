@@ -203,6 +203,10 @@ impl History {
     }
 }
 
+/// How many changes that lost their place go along to a new home. More
+/// than any team makes at one moment with another.
+const BESIDE_MAX: usize = 500;
+
 /// True once whoever proposed this change took it back: it is in the
 /// history that they did, and nobody else's word for it counts.
 fn was_taken_back(record: &teams::Record, hash: &str, by: &str) -> bool {
@@ -1231,6 +1235,58 @@ impl Pieces {
         add(&mut all.heads, more.heads);
         add(&mut all.timed, more.timed);
         all
+    }
+
+    /// The changes that held and lost their place to another, each with
+    /// those made after it: the history as it stood for somebody for a
+    /// while. What they made in an app then names one of these
+    /// ([`could_in`]). Only changes that hold where they stand, so nobody
+    /// fills a home with others, and so many at most.
+    pub(crate) fn beside(&self, record: &teams::Record, known: &BTreeMap<String, u64>, records: &impl flowsta_certificates::Records) -> Vec<teams::Entry> {
+        let mut out: Vec<(String, teams::Entry)> = Vec::new();
+        if !record.set_aside.iter().any(|aside| aside.went_first.is_some()) {
+            return Vec::new();
+        }
+        let Some(mut state) = self.founding.as_ref().and_then(|document| teams::found(document, &self.founding_signed, records).ok()) else { return Vec::new() };
+        let sealed = |hash: &str| known.get(hash).copied();
+        for next in record.applied.iter().map(Some).chain([None]) {
+            // From each point of the line, along what was set aside there.
+            let mut points = vec![(state.clone(), true)];
+            while let Some((at, line)) = points.pop() {
+                for aside in record.set_aside.iter().filter(|aside| aside.entry.previous == at.head && (!line || aside.went_first.is_some())) {
+                    if out.len() == BESIDE_MAX {
+                        return out.into_iter().map(|(_, entry)| entry).collect();
+                    }
+                    if out.iter().any(|(hash, _)| *hash == aside.hash) {
+                        continue;
+                    }
+                    let Ok(after) = teams::apply(&at, &aside.entry, records, &sealed) else { continue };
+                    out.push((aside.hash.clone(), aside.entry.clone()));
+                    points.push((after, false));
+                }
+            }
+            let Some(next) = next else { break };
+            let Ok(after) = teams::apply(&state, &next.entry, records, &sealed) else { break };
+            state = after;
+        }
+        out.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// The last note of each person that stands in the history: what says
+    /// which of two changes made at one moment went first, for a reader who
+    /// has only these.
+    pub(crate) fn vouching(&self, record: &teams::Record, records: &impl flowsta_certificates::Records) -> Vec<teams::Head> {
+        let stands = |head: &teams::Head| head.number.checked_sub(1).and_then(|at| record.applied.get(at as usize)).is_some_and(|applied| applied.hash == head.head);
+        let mut heads: Vec<&teams::Head> = self.heads.iter().filter(|head| head.team == record.state.team && stands(head)).collect();
+        heads.sort_by_key(|head| std::cmp::Reverse(head.number));
+        let mut out: BTreeMap<&str, &teams::Head> = BTreeMap::new();
+        for head in heads {
+            // Looked at only until one of this person's holds.
+            if !out.contains_key(head.signed.signer.as_str()) && head.signed.holds(&teams::head_text(&head.team, head.number, &head.head, &head.signed.signer, head.signed.at), records).is_ok() {
+                out.insert(&head.signed.signer, head);
+            }
+        }
+        out.into_values().cloned().collect()
     }
 
     /// [`Pieces::makers_and_causes`], for whoever read the times already.
@@ -2413,6 +2469,18 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         if let Some(carried) = History::of(&pieces, &record) {
             missing.extend(carried.heads.iter().filter_map(head_of).filter(|head| !here.heads.contains(head)).map(Piece::Head));
             missing.extend(carried.timed.into_iter().filter(|timed| !here.timed.contains(timed)).map(Piece::Timed));
+        }
+        // What lost its place goes along: something a person made in an app
+        // may name it. First the notes that say what stands in its place,
+        // and the change itself once those are here: read without them,
+        // the history could go the other way for whoever joins later.
+        let beside = pieces.beside(&record, &known, &records);
+        if !beside.is_empty() {
+            let vouching: Vec<Piece> = pieces.vouching(&record, &records).into_iter().filter(|head| !here.heads.contains(head)).map(Piece::Head).filter(|piece| !missing.contains(piece)).collect();
+            if vouching.is_empty() && record.applied.iter().all(|applied| here.entries.contains(&applied.entry)) {
+                missing.extend(beside.into_iter().filter(|entry| !here.entries.contains(entry)).map(Piece::Entry));
+            }
+            missing.extend(vouching);
         }
         for (proposal, signatures) in pieces.waiting(&record) {
             let hash = proposal.hash();
@@ -6382,6 +6450,12 @@ pub(crate) struct AppMembers {
     pub team: String,
     /// Which of the team's homes this was read from.
     pub generation: u32,
+    /// The newest point in the team's history here. What the app writes now
+    /// names it: whether its author could do that is then asked of that
+    /// point ([`could_for_app`]), and not of whoever holds the power later.
+    pub point: String,
+    /// The point this home began at.
+    pub started: String,
     /// Always false: a team that has ended is answered as no such team.
     pub ended: bool,
     /// The app's tools that are paused in the team now.
@@ -6434,8 +6508,92 @@ pub(crate) async fn check_for_app(state: &Arc<AppState>, team: &str, app: &str, 
     let Some(held) = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(None) };
     let Ok(pieces) = read(state, &held).await else { return Ok(None) };
     let Ok(record) = pieces.read(&held.team, &flowsta_certificates::NoRecords) else { return Ok(None) };
-    let Some(generation) = held.current_by(&pieces, &record).map(|current| current.generation) else { return Ok(None) };
-    Ok(members_in(&record.state, &me, app, who, crate::agreements::now_ms()).map(|(paused, members)| AppMembers { team: team.to_string(), generation, ended: false, paused, members }))
+    let Some(current) = held.current_by(&pieces, &record) else { return Ok(None) };
+    Ok(members_in(&record.state, &me, app, who, crate::agreements::now_ms()).map(|(paused, members)| AppMembers { team: team.to_string(), generation: current.generation, point: record.state.head.clone(), started: current.cause, ended: false, paused, members }))
+}
+
+/// Something an app holds of a team, and what it wants to know of it:
+/// could its author do this when they did it?
+#[derive(Deserialize, Clone, Debug)]
+pub(crate) struct Made {
+    /// The identity that made it.
+    pub who: String,
+    /// One of the app's own powers. `None` asks only whether they were
+    /// taking part in the team.
+    #[serde(default)]
+    pub power: Option<String>,
+    /// The newest point in the team's history when it was made, as the
+    /// record names it.
+    pub at: String,
+    /// The record's own time, Unix milliseconds.
+    pub made: u64,
+    /// The home whose space it was first made in, by its number.
+    pub generation: u32,
+    /// Other points it can't be older than: for a vote, its poll's.
+    #[serde(default)]
+    pub not_before: Vec<String>,
+    /// Only a person counts, no AI.
+    #[serde(default)]
+    pub person: bool,
+}
+
+/// The answers, in the order asked: "yes", "no" or "not_known".
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct CouldOut {
+    pub team: String,
+    /// The newest point in the history they were read from. One that is
+    /// not known is asked about again only once this is another.
+    pub point: String,
+    pub answers: Vec<&'static str>,
+}
+
+/// [`Made`], answered from a history. Nothing is older than the change
+/// that began the home it was made in, whatever the record says. That
+/// change is this history's own word for the number: where two homes had
+/// one number for a moment, what was made in the one that lost its place
+/// is a no, as the same would be for somebody it was made to keep out.
+fn could_in(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, asked: &[Made], now: u64) -> Result<Vec<&'static str>, String> {
+    use flowsta_team_history::{Could, Did};
+    let records = flowsta_certificates::NoRecords;
+    let founding = pieces.founding.as_ref().ok_or("This team's founding agreement has not arrived yet.")?;
+    let homes = pieces.homes(record, known, &records);
+    let began = |generation: u32| (generation as usize).checked_sub(1).and_then(|at| homes.get(at)).map(|(_, cause)| cause.as_str());
+    let limits: Vec<Option<Vec<&str>>> = asked.iter().map(|one| Some([began(one.generation)?].into_iter().chain(one.not_before.iter().map(String::as_str)).collect())).collect();
+    // A home this history has not come to yet: its change may be on the way.
+    let here: Vec<(usize, Did)> = asked
+        .iter()
+        .zip(&limits)
+        .enumerate()
+        .filter_map(|(n, (one, limits))| Some((n, Did { who: &one.who, power: one.power.as_deref(), at: &one.at, made: one.made, not_before: limits.as_deref()?, person: one.person })))
+        .collect();
+    let history = flowsta_team_history::History { founding, founding_signed: &pieces.founding_signed, entries: &pieces.entries, heads: &pieces.heads, proposals: &[], timed: &[], holders: None };
+    let questions: Vec<Did> = here.iter().map(|(_, did)| *did).collect();
+    let mut answers = vec!["not_known"; asked.len()];
+    for ((n, _), could) in here.iter().zip(history.could(record, known, &questions, &records, now)?) {
+        answers[*n] = match could {
+            Could::Yes => "yes",
+            Could::No => "no",
+            Could::NotKnown => "not_known",
+        };
+    }
+    Ok(answers)
+}
+
+/// Whether the authors of what an app holds of a team could do it when
+/// they did it. Read from the team's history as this device holds it. The
+/// caller has made sure that the app holds a space of the team here: it is
+/// answered for a team that ended, too, and for one its person is no
+/// longer in, as long as the app holds something of it. `None` for a team
+/// this Vault holds nothing of.
+pub(crate) async fn could_for_app(state: &Arc<AppState>, team: &str, asked: &[Made]) -> Result<Option<CouldOut>, String> {
+    let Some(held) = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(None) };
+    let pieces = read(state, &held).await?;
+    if pieces.missed {
+        return Err("This team's home has not reached this device yet.".into());
+    }
+    let (record, known) = pieces.read_timed(&held.team, &flowsta_certificates::NoRecords)?;
+    let answers = could_in(&pieces, &record, &known, asked, crate::agreements::now_ms())?;
+    Ok(Some(CouldOut { team: team.to_string(), point: record.state.head, answers }))
 }
 
 /// A team's space for one app: what the app needs to run a private
@@ -6461,8 +6619,10 @@ pub(crate) struct Space {
     pub app: String,
     /// Which of the team's homes it comes from, by its number.
     pub generation: u32,
-    /// The same home by its cause, for this Vault's own list.
-    #[serde(skip)]
+    /// The point in the team's history this home began at: the change that
+    /// caused it, or the team's id for the first. Nothing in the space was
+    /// made before it.
+    #[serde(rename = "started")]
     pub home: String,
     /// The space's own name, 32 hex characters. The number alone does not
     /// name it: where two changes were made at once, the team can be in
@@ -7760,6 +7920,81 @@ pub(crate) mod tests {
         let record = both.read(&team, &none).unwrap();
         assert_eq!((record.applied.len(), record.applied[0].hash.clone()), (1, stands));
         assert_eq!(both.lost(&record, [after.as_str()]), [after.clone()]);
+    }
+
+    #[test]
+    fn what_lost_its_place_goes_along_to_a_new_home_and_reads_there_as_it_did() {
+        let none = flowsta_certificates::NoRecords;
+        let start = group(&[1, 2, 3]);
+        let team = flowsta_agreements::check(start.founding.as_ref().unwrap()).unwrap().hash;
+        let (mut removed, mut left) = (start.clone(), start.clone());
+        change(&mut removed, teams::Act::Remove { member: did(3) }, 2, &[1, 2], 1);
+        change(&mut left, teams::Act::Leave, 3, &[3], 3);
+        let mut both = removed.clone();
+        both.entries.extend(left.entries.clone());
+        // By the rule one of them goes first; two people saw the other first, so that one stands.
+        let by_rule = both.read(&team, &none).unwrap().applied[0].hash.clone();
+        let (mut aside, stands) = if removed.entries[0].hash() == by_rule { (removed, left) } else { (left, removed) };
+        let stands = stands.entries[0].hash();
+        both.heads = vec![note(&both, 1, 1, &stands), note(&both, 2, 1, &stands)];
+        // Followed by one more change, and by one that could never be made.
+        change(&mut aside, teams::Act::Leave, 2, &[2], 2);
+        let mut never = aside.entries[1].clone();
+        never.proposal.by = did(9);
+        both.entries.extend([aside.entries[1].clone(), never]);
+        // A note in somebody's name that they did not sign takes nobody's place.
+        let forged = teams::Head { signed: teams::Signature { signer: did(2), ..note(&both, 3, 1, &stands).signed }, ..note(&both, 2, 1, &stands) };
+        both.heads.insert(0, forged);
+        let (record, known) = both.read_timed(&team, &none).unwrap();
+        assert_eq!(record.applied.iter().map(|one| one.hash.clone()).collect::<Vec<_>>(), [stands.clone()]);
+        let beside = both.beside(&record, &known, &none);
+        assert_eq!(beside.iter().map(teams::Entry::hash).collect::<Vec<_>>(), [by_rule.clone(), aside.entries[1].hash()]);
+        let vouching = both.vouching(&record, &none);
+        assert_eq!(vouching.len(), 2);
+        // For whoever has only the new home: the same history, with the notes. Without them it would go the other way.
+        let entries = record.applied.iter().map(|one| one.entry.clone()).chain(beside).collect();
+        let alone = Pieces { entries, heads: Vec::new(), ..start.clone() };
+        assert_eq!(alone.read(&team, &none).unwrap().applied[0].hash, by_rule);
+        let joined = Pieces { heads: vouching, ..alone };
+        let (record, known) = joined.read_timed(&team, &none).unwrap();
+        assert_eq!(record.applied.iter().map(|one| one.hash.clone()).collect::<Vec<_>>(), [stands]);
+        // What was made at the point that lost its place is read there, as the team stood before it.
+        let made = Made { who: did(1), power: None, at: by_rule, made: T0 + DAY, generation: 1, not_before: Vec::new(), person: true };
+        assert_eq!(could_in(&joined, &record, &known, std::slice::from_ref(&made), T0 + DAY).unwrap(), ["yes"]);
+        assert!(start.beside(&start.read(&team, &none).unwrap(), &BTreeMap::new(), &none).is_empty());
+    }
+
+    #[test]
+    fn what_someone_made_counts_when_they_could_make_it_then() {
+        const PIN: &str = "app:notes:pin";
+        let mut pieces = group_with(&[1, 2, 3], &[(PIN.to_string(), "Pin a note".to_string())], &|_| ());
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        change(&mut pieces, teams::Act::Remove { member: did(3) }, 1, &[1, 2], 1);
+        let gone = pieces.entries[0].hash();
+        let (record, known) = pieces.read_timed(&team, &flowsta_certificates::NoRecords).unwrap();
+        let made = |who: u8, at: &str, generation: u32| Made { who: did(who), power: Some(PIN.into()), at: at.into(), made: T0 + DAY, generation, not_before: Vec::new(), person: true };
+        let asked = [
+            made(3, &team, 1),
+            Made { power: None, ..made(3, &team, 1) },
+            made(1, &gone, 2),
+            // Gone by then, whichever home is named; and a point from before the home it is in.
+            made(3, &gone, 1),
+            made(3, &gone, 2),
+            made(3, &team, 2),
+            made(1, &team, 2),
+            // A vote before its poll, another app's power, and someone who was never there.
+            Made { not_before: vec![gone.clone()], ..made(1, &team, 1) },
+            Made { power: Some("app:notes:burn".into()), ..made(1, &team, 1) },
+            made(9, &team, 1),
+            // A point, a limit and a home this device has not read yet.
+            made(1, "elsewhere", 1),
+            Made { not_before: vec!["elsewhere".into()], ..made(1, &gone, 1) },
+            made(1, &gone, 3),
+            made(1, &gone, 0),
+        ];
+        let answers = could_in(&pieces, &record, &known, &asked, T0 + 2 * DAY).unwrap();
+        assert_eq!(answers, ["yes", "yes", "yes", "no", "no", "no", "no", "no", "no", "no", "not_known", "not_known", "not_known", "not_known"]);
+        assert!(could_in(&Pieces::default(), &record, &known, &asked, T0).is_err());
     }
 
     #[test]

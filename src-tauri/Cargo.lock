@@ -2139,6 +2139,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowsta-team-history"
+version = "0.1.0"
+source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=fe545ac7ea4e71a143ac9da1c5343ae01204e37e#fe545ac7ea4e71a143ac9da1c5343ae01204e37e"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "flowsta-agreements",
+ "flowsta-certificates",
+ "flowsta-teams",
+ "hex",
+ "holo_hash 0.7.3",
+ "holochain_integrity_types 0.7.3",
+ "holochain_serialized_bytes",
+ "rmp-serde",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "flowsta-teams"
 version = "0.1.0"
 source = "git+https://github.com/WeAreFlowsta/flowsta-rust-sdk?rev=fe545ac7ea4e71a143ac9da1c5343ae01204e37e#fe545ac7ea4e71a143ac9da1c5343ae01204e37e"
@@ -2182,6 +2203,7 @@ dependencies = [
  "flowsta-hc-lines",
  "flowsta-manifest",
  "flowsta-names",
+ "flowsta-team-history",
  "flowsta-teams",
  "flowsta-update-check",
  "futures",
