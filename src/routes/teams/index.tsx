@@ -84,6 +84,7 @@ import {
   emailedLine,
   type Emailed,
   saidLine,
+  inviteShown,
   joinsWhen,
   joiningLine,
   type Ai,
@@ -526,13 +527,13 @@ export default component$(() => {
 
   const team = teams.value.find((t) => t.team === open.value) ?? null;
   const waitingInvites = invites.value.filter(
-    (invite) => invite.state === "waiting" && !invite.problem,
+    (invite) => invite.state === "waiting" && inviteShown(invite),
   );
   // Accepted, and the team is not here yet: the person is told what it waits for.
   const joining = invites.value.filter(
     (invite) =>
       invite.state === "accepted" &&
-      !invite.problem &&
+      inviteShown(invite) &&
       !teams.value.some((t) => t.team === invite.team && t.in_team),
   );
 
@@ -812,6 +813,26 @@ export default component$(() => {
             data-testid="team-said"
           >
             {said.value.line}
+          </Alert>
+        )}
+        {asked.value.some((one) => one.team === teamId && one.state === "differs") && (
+          <Alert tone="warn" title="This team's agreement says something else than its link did" data-testid="team-link-differs">
+            <span>Read how this team works. If it is not what you joined for, leave.</span>
+            <div class="mt-3 flex flex-wrap justify-end gap-2.5">
+              <Button
+                disabled={busy.value !== null}
+                data-testid="team-link-differs-ok"
+                onClick$={async () => {
+                  await invoke("team_join_asked_dismiss", { team: teamId }).catch(() => {});
+                  asked.value = asked.value.filter((one) => one.team !== teamId);
+                }}
+              >
+                Stay
+              </Button>
+              <Button kind="danger" disabled={busy.value !== null} data-testid="team-link-differs-leave" onClick$={() => (confirming.value = "leave")}>
+                Leave
+              </Button>
+            </div>
           </Alert>
         )}
         {team.waiting && (
@@ -1683,7 +1704,7 @@ export default component$(() => {
                         <span class="text-sm text-fg">{change.stage}</span>
                       )}
                       {change.changed && (
-                        <details data-testid="team-change-what">
+                        <details open={!change.stale} data-testid="team-change-what">
                           <summary class="v-focus cursor-pointer list-none rounded-xl text-[14.5px] font-semibold text-link">
                             What it changes
                           </summary>
@@ -1755,7 +1776,7 @@ export default component$(() => {
   }
 
   // An invite is a page of its own, where it is answered.
-  const asked_to = invites.value.find((invite) => invite.proposal === answering.value && !invite.problem && invite.state !== "declined");
+  const asked_to = invites.value.find((invite) => invite.proposal === answering.value && inviteShown(invite) && invite.state !== "declined");
   if (asked_to && !teams.value.some((t) => t.team === asked_to.team && t.in_team))
     return (
       <Invited
@@ -1875,7 +1896,7 @@ export default component$(() => {
           await invoke("team_invite_clear", { proposal }).catch(() => {});
           await load();
         }}
-        asked={asked.value}
+        asked={asked.value.filter((one) => one.state !== "differs")}
         onAskedOk$={async (team) => {
           await invoke("team_join_asked_dismiss", { team }).catch(() => {});
           await load();

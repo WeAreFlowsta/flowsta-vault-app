@@ -15,6 +15,7 @@ import { Field } from "~/components/ui/Field";
 import { Picture } from "~/components/ui/Picture";
 import { Row, RowNote, Rows } from "~/components/ui/Row";
 import { AllSentences, FactRows } from "~/components/teams/RuleRows";
+import { TeamWords } from "~/components/teams/TeamWords";
 import { type Person } from "~/lib/agreements";
 import { nameOfFound } from "~/lib/people";
 import {
@@ -393,6 +394,7 @@ export const JoinTeam = component$<{
                 </span>
               ))
             )}
+            <TeamWords words={team.words} about={team.about} named={team.named} />
           </Card>
           {leaving.length > 0 && (
             <Card class="!gap-2.5" data-testid="team-join-leaving">

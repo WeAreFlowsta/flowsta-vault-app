@@ -8,12 +8,14 @@ import { Button } from "~/components/ui/Button";
 import type {
   ClauseLine,
   Comment,
+  Detail,
   News,
   Section,
   TableRow,
   TermShown,
 } from "~/lib/agreements";
 import { MAX_COMMENT, commentBy, isNewComment } from "~/lib/agreements";
+import { sectionIs } from "~/lib/team-words";
 import { unseen } from "~/lib/versions";
 
 const INDENT = { 1: "", 2: "pl-6", 3: "pl-12" } as const;
@@ -171,6 +173,14 @@ const Cell = component$<{ cell: string; was?: string | null }>(
     ),
 );
 
+/** What each section is, under its heading. */
+const SAYS = {
+  words: "Words only",
+  author: "In the author's words.",
+  promise: "A promise. The Vault keeps track of it.",
+  rule: "A rule. The Vault enforces it.",
+};
+
 /** How words read beside the version before. */
 const MARK = { same: "", added: "v-added", removed: "v-removed" };
 
@@ -179,12 +189,14 @@ export const ClauseList = component$<{
   terms?: TermShown[];
   /** Says under each clause whether it is a rule or the author's words. */
   tagged?: boolean;
+  /** When it is a team's agreement: what its people wrote is then marked where it starts and where it ends. */
+  team?: Detail["team"];
   /** What the parties said, shown under the clause each is about. */
   comments?: Comment[];
   news?: News[];
   /** While the agreement is open to comments: every clause has a comment button. */
   say?: Say;
-}>(({ sections, terms, tagged, comments, news, say }) => {
+}>(({ sections, terms, tagged, team, comments, news, say }) => {
   const meanings = meaningsOf(terms);
   return (
     <div class="flex flex-col" data-testid="agreement-clauses">
@@ -258,11 +270,7 @@ export const ClauseList = component$<{
               class="text-[13px] text-fg-2"
               data-testid="agreement-clause-kind"
             >
-              {section.written
-                ? "In the author's words."
-                : section.kind === "promise"
-                  ? "A promise. The Vault keeps track of it."
-                  : "A rule. The Vault enforces it."}
+              {SAYS[sectionIs(section, team)]}
             </span>
           )}
           {section.lines.map((line, n) => (
@@ -349,6 +357,11 @@ export const ClauseList = component$<{
                 </p>
               )}
             </div>
+          )}
+          {tagged && sectionIs(section, team) === "words" && (
+            <span class="text-[13px] font-semibold text-fg-2" data-testid="agreement-clause-words-end">
+              Words only
+            </span>
           )}
           {comments && section.change !== "removed" && (
             <Comments

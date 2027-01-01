@@ -50,6 +50,7 @@ import { PrintSheet } from "./PrintSheet";
 import { ClauseList, Comments, SayForm } from "./ClauseList";
 import { Parties } from "./Parties";
 import { asksAgain, doNow, happenedLines, restCard, subLine, writtenBy, type Asking } from "~/lib/agreement-reading";
+import { TeamWords } from "~/components/teams/TeamWords";
 import { ToolRow } from "~/components/teams/ToolRow";
 import { endingSentences, leavingSentences, whoText } from "~/lib/teams";
 import { localDay } from "~/lib/dates";
@@ -99,6 +100,7 @@ export const Reading = component$<{
   const saved = useSignal(false);
   const proved = useSignal(false);
   const { row, checked } = detail;
+  const namedHere = detail.team?.named?.map((one) => ({ ...one, name: row.parties.find((party) => party.who === one.who)?.name }));
   const cost = costLine(detail.cost, detail.maker_name);
   const out = outLine(detail.cost, detail.maker_name);
   const holding =
@@ -725,6 +727,7 @@ export const Reading = component$<{
                     sections={inPlace && showChanges.value ? inPlace : summary.in_order}
                     terms={summary.terms}
                     tagged
+                    team={detail.team}
                     comments={row.comments}
                     news={row.news}
                     say={row.can_comment ? { on: commentOn, text: commentText, busy: busy.value, onSend$: comment } : undefined}
@@ -1062,6 +1065,12 @@ export const Reading = component$<{
             {detail.team && (
               <Card data-testid="agreement-team">
                 <SectionLabel>How this team works</SectionLabel>
+                {detail.team.not_signed && (
+                  <Alert tone="warn" title="This cannot be signed here" data-testid="agreement-team-not-signed">
+                    {detail.team.not_signed}
+                  </Alert>
+                )}
+                <TeamWords about={detail.team.about} named={namedHere} />
                 {detail.team.tools.length > 0 && (
                   <div class="flex flex-col gap-2.5">
                     {detail.team.tools.map((tool) => (
