@@ -126,6 +126,7 @@ export default component$(() => {
             onStopWaiting$={none}
             confirm={state === "confirm" && ask === "shown" ? { code: "ABCD-EFGH-IJKL", heard: false } : null}
             onConfirm$={none}
+            onConfirmStop$={none}
             renaming={open.value === "rename"}
             onRenaming$={(on) => {
               open.value = on ? "rename" : null;

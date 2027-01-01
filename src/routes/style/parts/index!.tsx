@@ -15,7 +15,7 @@ import { LoadingSignatures } from "~/components/sign-it/LoadingSignatures";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { CopyButton } from "~/components/ui/CopyButton";
 import { PillButton } from "~/components/ui/PillButton";
-import { PasswordStrength } from "~/components/vault/PasswordStrength";
+import { Strength } from "~/components/door/PasswordBox";
 
 const SHOWN = import.meta.env.DEV || import.meta.env.VITE_STYLE_GUIDE === "1";
 
@@ -49,6 +49,7 @@ export default component$(() => {
   if (!SHOWN) {
     return <p class="p-8 text-fg">This page is part of the development build only.</p>;
   }
+  const tooLate = useSignal(false);
   return (
     <div class="v-page min-h-screen">
       <div class="flex max-w-[900px] flex-col gap-5 p-8">
@@ -111,9 +112,9 @@ export default component$(() => {
           <SectionLabel>Password field and strength</SectionLabel>
           <div class="flex max-w-[420px] flex-col gap-3">
             <PasswordField value={weak.value} onInput$={setWeak} placeholder="Password" variant="amber" />
-            <PasswordStrength password={weak.value} />
+            <Strength password={weak.value} />
             <PasswordField value={strong.value} onInput$={setStrong} placeholder="Password" variant="blue" />
-            <PasswordStrength password={strong.value} />
+            <Strength password={strong.value} />
             <PasswordField value="" onInput$={nothing} placeholder="Empty, with its hint text" />
           </div>
           <SectionLabel>Loading signatures</SectionLabel>
@@ -126,6 +127,7 @@ export default component$(() => {
         updateStage={updateStage}
         autoApprovedNotice={autoApproved}
         relayApprovedFlash={relayFlash}
+        tooLate={tooLate}
         opActivity={opActivity}
         opRecent={opRecent}
         opRecentOpen={opRecentOpen}

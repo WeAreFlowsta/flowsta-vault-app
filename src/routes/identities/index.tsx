@@ -4,13 +4,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openLink } from "@tauri-apps/plugin-shell";
 import { Connections, type Link } from "~/components/connections/Connections";
-import { failureToShow, NEW_AGREEMENT, OPEN_AGREEMENT, type AgreementRow, type KnownPerson } from "~/lib/agreements";
+import { FAILURES_BEFORE_TOLD, NEW_AGREEMENT, OPEN_AGREEMENT, type AgreementRow, type KnownPerson } from "~/lib/agreements";
 import { appRows, asked, isFlowsta, nameFor, OPEN_CONNECTION, peopleShared, siteRows, SaidError, type AppRow, type EmailGrant, type Names, type Site, type SiteRow, type WebSite } from "~/lib/connections";
 import { dedupeLinkedApps, type RawLinkedApp } from "~/lib/linked-apps";
 import { OPEN_TEAM, type Team } from "~/lib/teams";
 
 declare const __API_URL__: string;
 declare const __WEB_URL__: string;
+
+/** An answer from Flowsta that has not come by then is not coming. */
+const ANSWER_MS = 20_000;
 
 /**
  * Connections: who this person deals with, and what may use their identity.
@@ -25,7 +28,7 @@ export default component$(() => {
   // they are read again every few seconds: the Vault restarts its own
   // Holochain now and then and is back within half a minute.
   const failures = useSignal(0);
-  const peopleFailed = useSignal<string | null>(null);
+  const peopleFailed = useSignal(false);
   const names = useSignal<Names>({});
   // The row another page asked for, once the lists it is in are here.
   const wanted = useSignal<{ part: number; row: string | null } | null>(null);
@@ -61,12 +64,13 @@ export default component$(() => {
       names.value = await invoke<Names>("people_names").catch(() => names.value);
       [rows.value, teams.value, known.value, blocked.value] = [list, inTeams, dealt, not.map((one) => one.did)];
       failures.value = 0;
-      peopleFailed.value = null;
+      peopleFailed.value = false;
       loading.value = false;
     } catch (e) {
       failures.value += 1;
+      console.error("The people could not be read:", e);
       // What was read before stays on the page; a first read is told once it has failed for a while.
-      if (loading.value || peopleFailed.value) peopleFailed.value = failureToShow(failures.value, String(e));
+      if (loading.value || peopleFailed.value) peopleFailed.value = failures.value >= FAILURES_BEFORE_TOLD;
     }
     now.value = Date.now();
   });
@@ -89,7 +93,7 @@ export default component$(() => {
   const loadWeb = $(async () => {
     try {
       const { token } = await invoke<{ token: string }>("vault_grant_login", { apiUrl: __API_URL__ });
-      const answer = await fetch(`${__API_URL__}/auth/sites`, { headers: { authorization: `Bearer ${token}` } });
+      const answer = await fetch(`${__API_URL__}/auth/sites`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(ANSWER_MS) });
       if (!answer.ok) throw new Error(`${answer.status}`);
       web.value = (await answer.json()).sites || [];
       webMissing.value = false;
@@ -197,6 +201,7 @@ export default component$(() => {
       linksLoading={linksLoading.value}
       peopleFailed={peopleFailed.value}
       sitesMissing={webMissing.value}
+      sitesComing={!webRead.value && !webMissing.value}
       link={link.value}
       said={said.value}
       asked={wanted.value}
@@ -216,7 +221,14 @@ export default component$(() => {
         try { sessionStorage.setItem(NEW_AGREEMENT, did ?? "1"); } catch { /* no storage: the list opens */ }
         await nav("/agreements/");
       }}
-      onProfile$={(username) => openLink(`${__WEB_URL__}/${username}`)}
+      onProfile$={async (username) => {
+        try {
+          await openLink(`${__WEB_URL__}/${username}`);
+        } catch (e) {
+          console.error("The browser could not be opened:", e);
+          said.value = { tone: "bad", title: `Your browser could not be opened. The profile is at ${__WEB_URL__.replace(/^https?:\/\//, "")}/${username}` };
+        }
+      }}
       onUnblock$={(did) =>
         act(did, "Unblocked. What they send reaches you again.", "They could not be unblocked. Try again in a moment.", $(async () => {
           await invoke("unblock_identity", { did });
@@ -274,7 +286,7 @@ export default component$(() => {
           }
           if (id) {
             const { token } = await invoke<{ token: string }>("vault_grant_login", { apiUrl: __API_URL__ });
-            const answer = await fetch(`${__API_URL__}/auth/sites/${id}`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } });
+            const answer = await fetch(`${__API_URL__}/auth/sites/${id}`, { method: "DELETE", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(ANSWER_MS) });
             // Not found: it was ended elsewhere, and only this list still had it.
             if (!answer.ok && answer.status !== 404) throw new Error(`${answer.status}`);
             web.value = web.value.filter((one) => one.id !== id);

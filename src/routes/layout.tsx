@@ -22,7 +22,8 @@ import { DEVICES_UNREAD, statusLine, type DevicesLight } from "~/lib/status-line
 import { planFromKept, planKey, type PlanInfo } from "~/lib/plan";
 import { TopBar } from "~/components/shell/TopBar";
 import { SignInRequest, type SignInRequestInfo } from "~/components/requests/SignInRequest";
-import { CellOpRequest } from "~/components/requests/CellOpRequest";
+import { waitingBehindLock } from "~/lib/asks";
+import { CellOpRequest, type CellOpRequestInfo } from "~/components/requests/CellOpRequest";
 import { DocumentSignRequest } from "~/components/requests/DocumentSignRequest";
 import { LinkRequest } from "~/components/requests/LinkRequest";
 import { NodeManifestRequest } from "~/components/requests/NodeManifestRequest";
@@ -480,12 +481,7 @@ export default component$(() => {
   const opRecentOpen = useSignal(false);
 
   // Signature-management approval (dashboard delegating revoke/thumbnail)
-  const pendingCellOp = useSignal<{
-    id: string;
-    op: string;
-    origin: string | null;
-    detail: string | null;
-  } | null>(null);
+  const pendingCellOp = useSignal<CellOpRequestInfo | null>(null);
 
   // Profile-update approval (dashboard delegating a profile write here)
   const pendingTeamAccess = useSignal<TeamAccessRequestInfo | null>(null);
@@ -616,7 +612,23 @@ export default component$(() => {
     if (current && pending.some(([k, v]) => k === current && v)) return;
     activeRequest.value = pending.find(([, v]) => v)?.[0] ?? null;
   });
+  // The request the person just answered: its window goes because of them.
+  const answered = useSignal<string | undefined>();
+  // A window that asked is gone without an answer, or the answer came too late.
+  const tooLate = useSignal(false);
   const relayCodeInput = useSignal("");
+  // A sign-in from elsewhere stands for as long as its code does.
+  // eslint-disable-next-line qwik/no-use-visible-task
+  useVisibleTask$(({ track, cleanup }) => {
+    const claim = track(() => pendingRelayClaim.value);
+    if (!claim || !(claim.expires_in > 0)) return;
+    const timer = setTimeout(() => {
+      if (pendingRelayClaim.value?.id !== claim.id) return;
+      pendingRelayClaim.value = null;
+      tooLate.value = true;
+    }, claim.expires_in * 1000);
+    cleanup(() => clearTimeout(timer));
+  });
   const relayBusy = useSignal(false);
   const relayError = useSignal<string | null>(null);
   const relayApprovedFlash = useSignal(false);
@@ -1093,8 +1105,9 @@ export default component$(() => {
       if (!pendingSecretSet.value) return;
       invoke<SecretSetRequestInfo | null>("get_pending_secret_set")
         .then((p) => {
-          if (pendingSecretSet.value && pendingSecretSet.value.id !== p?.id)
-            pendingSecretSet.value = p ?? null;
+          if (!pendingSecretSet.value || pendingSecretSet.value.id === p?.id) return;
+          if (pendingSecretSet.value.id !== answered.value) tooLate.value = true;
+          pendingSecretSet.value = p ?? null;
         })
         .catch(() => {});
     });
@@ -1130,6 +1143,8 @@ export default component$(() => {
             if (open && open === before[i] && !ids.has(open)) {
               d.value = null;
               closed = true;
+              // The three that report how they ended say it themselves.
+              if (open !== answered.value && d !== pendingDocumentSign && d !== pendingCellOp && d !== pendingProfileUpdate) tooLate.value = true;
             }
           });
           // What waited behind a dialog that went takes the screen.
@@ -1210,12 +1225,7 @@ export default component$(() => {
       // takes over on success; a failure arrives as its own op-outcome.
       if (opActivity.value?.preparing) opActivity.value = null;
     });
-    const unlistenCellOp = listen<{
-      id: string;
-      op: string;
-      origin: string | null;
-      detail: string | null;
-    }>("cell-op-request", (event) => {
+    const unlistenCellOp = listen<CellOpRequestInfo>("cell-op-request", (event) => {
       pendingCellOp.value = event.payload;
     });
 
@@ -1223,16 +1233,16 @@ export default component$(() => {
     // outcome closes the story (success / failure / user's own denial).
     const OP_DOING: Record<string, string> = {
       sign: "Signing…",
-      amend: "Publishing the amended signature…",
-      revoke: "Publishing the revocation…",
-      thumbnail: "Publishing the preview…",
+      amend: "Signing the new version…",
+      revoke: "Withdrawing your signature…",
+      thumbnail: "Changing the picture…",
       profile: "Updating your profile…",
     };
     const OP_DONE: Record<string, string> = {
       sign: "Signed",
-      amend: "Amended signature published",
-      revoke: "Revocation published",
-      thumbnail: "Preview updated",
+      amend: "The new version is signed",
+      revoke: "Your signature is withdrawn",
+      thumbnail: "The picture is changed",
       profile: "Profile updated",
     };
     // Pre-dialog refusals (validation, wrong origin) never showed the user
@@ -1255,7 +1265,7 @@ export default component$(() => {
       const p = event.payload;
       const title =
         p.op === "sign" && p.publish
-          ? "Signing & publishing…"
+          ? "Signing, and making it public…"
           : OP_DOING[p.op] || "Working…";
       opActivity.value = {
         op: p.op,
@@ -1274,12 +1284,12 @@ export default component$(() => {
         opActivity.value?.op === p.op ? opActivity.value?.publish : undefined;
       const title = p.ok
         ? p.op === "sign" && wasPublish
-          ? "Signed & published"
+          ? "Signed, and public"
           : p.op === "sign" && wasPublish === false
-            ? "Signed - returned to the app"
+            ? "Signed, and given to the app"
             : OP_DONE[p.op] || "Done"
         : denied
-          ? "You declined - nothing was changed"
+          ? "You said no. Nothing was changed"
           : "Nothing was changed";
       const entry = {
         op: p.op,
@@ -1287,7 +1297,7 @@ export default component$(() => {
         label: p.label,
         stage: p.ok ? "ok" : denied ? "denied" : "failed",
         title,
-        description: p.ok ? null : p.description,
+        description: p.ok ? null : p.error === "timeout" ? "There was no answer in time. Start it again where it came from." : p.description,
         at: Date.now(),
       };
       opRecent.value = [entry, ...opRecent.value].slice(0, 6);
@@ -1741,11 +1751,13 @@ export default component$(() => {
     if (await yesTooSoon(approved)) return;
     // The request this dialog showed: the answer goes to it and no other.
     const id = pendingAuth.value?.id;
+    [answered.value, tooLate.value] = [id, false];
     const remember = approved && rememberApp.value;
     try {
       await invoke("respond_auth_request", { approved, remember, id, emailFirst });
     } catch (e) {
       console.error("Failed to respond to auth request:", e);
+      if (approved && !authStays.value) tooLate.value = true;
     } finally {
       // The next sign-in waiting may already be here (its event arrives
       // while this one is answered): clear only the one just answered.
@@ -1774,10 +1786,12 @@ export default component$(() => {
     // The request this dialog showed: the answer goes to it and no other,
     // and the next one waiting (its event may arrive first) is left alone.
     const id = pendingLinkIdentity.value?.id;
+    [answered.value, tooLate.value] = [id, false];
     try {
       await invoke("respond_link_identity_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to link-identity request:", e);
+      if (approved) tooLate.value = true;
     } finally {
       if (pendingLinkIdentity.value?.id === id)
         pendingLinkIdentity.value = null;
@@ -1789,10 +1803,12 @@ export default component$(() => {
     // The request this dialog showed: the answer goes to it and no other,
     // and the next one waiting (its event may arrive first) is left alone.
     const id = pendingDocumentSign.value?.id;
+    [answered.value, tooLate.value] = [id, false];
     try {
       await invoke("respond_document_sign_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to document-sign request:", e);
+      if (approved) tooLate.value = true;
     } finally {
       if (pendingDocumentSign.value?.id === id)
         pendingDocumentSign.value = null;
@@ -1802,10 +1818,12 @@ export default component$(() => {
   const handleTeamAccessResponse = $(async (approved: boolean) => {
     if (await yesTooSoon(approved)) return;
     const id = pendingTeamAccess.value?.id;
+    [answered.value, tooLate.value] = [id, false];
     try {
       await invoke("respond_team_access_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to team-access request:", e);
+      if (approved) tooLate.value = true;
     } finally {
       if (pendingTeamAccess.value?.id === id) pendingTeamAccess.value = null;
     }
@@ -1815,6 +1833,7 @@ export default component$(() => {
     async (approved: boolean, again?: boolean) => {
       if (await yesTooSoon(approved)) return;
       const id = pendingSecretUse.value?.id;
+      [answered.value, tooLate.value] = [id, false];
       try {
         await invoke("respond_secret_use_request", {
           approved,
@@ -1823,6 +1842,7 @@ export default component$(() => {
         });
       } catch (e) {
         console.error("Failed to respond to secret-use request:", e);
+        if (approved) tooLate.value = true;
       } finally {
         if (pendingSecretUse.value?.id === id) pendingSecretUse.value = null;
       }
@@ -1837,6 +1857,7 @@ export default component$(() => {
       value: string | null,
       file?: string,
     ): Promise<string | null> => {
+      [answered.value, tooLate.value] = [id, false];
       try {
         await invoke("respond_secret_set_request", {
           value,
@@ -1858,10 +1879,12 @@ export default component$(() => {
   const handleSealAccessResponse = $(async (approved: boolean) => {
     if (await yesTooSoon(approved)) return;
     const id = pendingSealAccess.value?.id;
+    [answered.value, tooLate.value] = [id, false];
     try {
       await invoke("respond_seal_access_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to seal-access request:", e);
+      if (approved) tooLate.value = true;
     } finally {
       if (pendingSealAccess.value?.id === id) pendingSealAccess.value = null;
     }
@@ -1872,10 +1895,12 @@ export default component$(() => {
     // The request this dialog showed: the answer goes to it and no other,
     // and the next one waiting (its event may arrive first) is left alone.
     const id = pendingProfileUpdate.value?.id;
+    [answered.value, tooLate.value] = [id, false];
     try {
       await invoke("respond_profile_update_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to profile-update request:", e);
+      if (approved) tooLate.value = true;
     } finally {
       if (pendingProfileUpdate.value?.id === id)
         pendingProfileUpdate.value = null;
@@ -1887,10 +1912,12 @@ export default component$(() => {
     // The request this dialog showed: the answer goes to it and no other,
     // and the next one waiting (its event may arrive first) is left alone.
     const id = pendingCellOp.value?.id;
+    [answered.value, tooLate.value] = [id, false];
     try {
       await invoke("respond_cell_op_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to operation request:", e);
+      if (approved) tooLate.value = true;
     } finally {
       if (pendingCellOp.value?.id === id) pendingCellOp.value = null;
     }
@@ -1901,10 +1928,12 @@ export default component$(() => {
     // The request this dialog showed: the answer goes to it and no other,
     // and the next one waiting (its event may arrive first) is left alone.
     const id = pendingRawSign.value?.id;
+    [answered.value, tooLate.value] = [id, false];
     try {
       await invoke("respond_raw_sign_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to sign request:", e);
+      if (approved) tooLate.value = true;
     } finally {
       if (pendingRawSign.value?.id === id) pendingRawSign.value = null;
     }
@@ -1914,10 +1943,12 @@ export default component$(() => {
     if (await yesTooSoon(approved)) return;
     // One dialog shows at a time; the answer goes to the request it showed.
     const id = pendingReleaseSign.value?.id ?? pendingManifestSign.value?.id;
+    [answered.value, tooLate.value] = [id, false];
     try {
       await invoke("respond_manifest_sign_request", { approved, id });
     } catch (e) {
       console.error("Failed to respond to manifest signing request:", e);
+      if (approved) tooLate.value = true;
     } finally {
       if (pendingManifestSign.value?.id === id)
         pendingManifestSign.value = null;
@@ -1954,7 +1985,7 @@ export default component$(() => {
       console.error("Relay response failed:", e);
       if (wasApproving && !pendingRelayClaim.value) {
         relayError.value =
-          "Approval failed - the request may have expired. Get a fresh code on your other device.";
+          "That sign-in could not be approved. It may have run out of time, so start it again where you want to sign in.";
         relayCodeModal.value = true;
       }
     }
@@ -2070,23 +2101,7 @@ export default component$(() => {
         <UnlockScreen
           notice={
             unlockAttention.value
-              ? {
-                  title:
-                    unlockAttention.value.reason === "profile"
-                      ? "A profile update is waiting"
-                      : unlockAttention.value.reason === "sign-in"
-                        ? "A sign-in is waiting"
-                        : "A file is waiting to be signed",
-                  body:
-                    unlockAttention.value.reason === "sign-in" &&
-                    unlockAttention.value.label &&
-                    unlockAttention.value.app_name
-                      ? `${unlockAttention.value.app_name} asked to ${unlockAttention.value.label.charAt(0).toLowerCase()}${unlockAttention.value.label.slice(1)}. Unlock your Vault to continue.`
-                      : unlockAttention.value.reason === "sign-in" &&
-                          unlockAttention.value.label
-                        ? `${unlockAttention.value.label}, from ${unlockAttention.value.origin || "a Flowsta page"}. Unlock your Vault to carry on.`
-                        : `${unlockAttention.value.origin || "A Flowsta page"} is waiting - unlock your Vault to ${unlockAttention.value.reason === "sign-in" ? "carry on" : "review and approve it"}.`,
-                }
+              ? waitingBehindLock(unlockAttention.value)
               : queuedRelayCode.value
                 ? {
                     title: "A sign-in is waiting",
@@ -2249,6 +2264,7 @@ export default component$(() => {
         updateStage={updateStage}
         autoApprovedNotice={autoApprovedNotice}
         relayApprovedFlash={relayApprovedFlash}
+        tooLate={tooLate}
         opActivity={opActivity}
         opRecent={opRecent}
         opRecentOpen={opRecentOpen}
@@ -2281,6 +2297,7 @@ export default component$(() => {
       {pendingCellOp.value && activeRequest.value === "cell-op" && (
         <CellOpRequest
           request={pendingCellOp.value}
+          creation={signaturesSig.value.find((one) => one.action_hash === pendingCellOp.value?.action_hash) ?? null}
           onAnswer$={handleCellOpResponse}
         />
       )}

@@ -142,6 +142,23 @@ export function sayOf(sig: Creation): Say {
   };
 }
 
+/** What is said about a file, in few words, for a window that asks. An answer with no words here is given as it came. */
+export function saidOf(sig: Creation): { label: string; value: string }[] {
+  const say = sayOf(sig);
+  const answer = (field: keyof Say) => QUESTIONS.find((q) => q.field === field)?.answers.find((a) => a.value === say[field])?.label ?? say[field];
+  const as: Record<string, string> = { approval: "Someone who approves it", witness: "A witness", receipt: "Someone who received it", agreement: "Someone who agrees to it" };
+  const intent = (sig.intent ?? "").toLowerCase();
+  return [
+    { label: "You sign as", value: intent && intent !== "authorship" ? (as[intent] ?? sig.intent!) : "" },
+    { label: "Made with AI", value: answer("aiGeneration") },
+    { label: "License", value: LICENSES.find((one) => one.value === say.license)?.name ?? say.license },
+    { label: "AI training on it", value: answer("aiTraining") },
+    { label: "Asking you for a license", value: answer("commercialLicensing") },
+    { label: "Writing to you about it", value: answer("contactPreference") },
+    { label: "Your note", value: say.comment.trim() ? `“${say.comment.trim()}”` : "" },
+  ].filter((one) => one.value);
+}
+
 /** The rights as the Vault's signing call takes them; nothing when none is said. */
 export function rightsOf(say: Say): Record<string, string> | null {
   const rights: Record<string, string> = {};

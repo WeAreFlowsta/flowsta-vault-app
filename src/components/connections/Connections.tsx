@@ -36,10 +36,12 @@ interface ConnectionsProps {
   loading: boolean;
   /** The apps and websites are. */
   linksLoading: boolean;
-  /** The people could not be read; what is wrong. */
-  peopleFailed: string | null;
+  /** The people could not be read. */
+  peopleFailed: boolean;
   /** The list of websites Flowsta keeps could not be read. */
   sitesMissing: boolean;
+  /** That list is still being asked for the first time. */
+  sitesComing: boolean;
   link: Link;
   /** Said at the top of the part that is open. */
   said: { tone: "ok" | "bad" | "warn"; title: string } | null;
@@ -91,6 +93,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
       <Tabs
         items={PARTS}
         active={part.value}
+        label="What to show"
         data-testid="connections-parts"
         onPick$={async (i) => {
           [part.value, open.value, find.value] = [i, null, ""];
@@ -98,7 +101,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
         }}
       />
       {props.said && <Alert tone={props.said.tone} title={props.said.title} data-testid="connections-said" />}
-      <StillWorking when={busy !== null} />
+      <StillWorking when={busy !== null || props.link === "linking"} />
       {finding && (
         <Field
           label={`Find ${["someone", "an app", "a website"][part.value]}`}
@@ -113,7 +116,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
       )}
       {part.value === 0 && props.peopleFailed ? (
         <Alert tone="bad" title="Your people could not be read" data-testid="connections-people-failed">
-          {props.peopleFailed} Your Vault keeps trying.
+          They are still here. Your Vault keeps trying, and they show up by themselves.
         </Alert>
       ) : (part.value === 0 ? props.loading : props.linksLoading) ? (
         <Card class="!p-3">
@@ -262,7 +265,7 @@ export const Connections = component$<ConnectionsProps>((props) => {
                   ))}
                   {site.kind === "flowsta" && linked && site.sites.length === 0 && <p class="m-0 text-fg-2">Your Vault signs you in there when you ask it to.</p>}
                   {site.scopes && <p class="m-0 text-fg-2">{knowsLine(site.scopes, site.email)}</p>}
-                  {site.kind === "flowsta" && linked && <p class="m-0 text-fg-2">It knows your name, username and picture.</p>}
+                  {(site.kind === "flowsta" ? linked : site.sites.some((one) => isFlowsta(one.origin))) && <p class="m-0 text-fg-2">It knows your name, username and picture.</p>}
                   {site.kind === "password" && <p class="m-0 text-fg-2">You signed in there with your password this month, so there is no connection to end.</p>}
                   {site.kind !== "email-only" && site.kind !== "password" && !(site.kind === "flowsta" && (!linked || site.sites.length === 0)) && (
                     <Acts>
@@ -279,6 +282,10 @@ export const Connections = component$<ConnectionsProps>((props) => {
             <Alert tone="warn" title="Some websites may be missing" data-testid="connections-sites-missing">
               The rest of the list could not be read just now. It is also at flowsta.com, under Connected Sites.
             </Alert>
+          ) : props.sitesComing ? (
+            <p role="status" class="m-0 text-center text-fg-2" data-testid="connections-sites-coming">
+              Getting the rest of your websites. They show up here by themselves.
+            </p>
           ) : (
             sites.every((s) => s.sites.some((one) => isFlowsta(one.origin)) || s.kind === "flowsta") && <p class="m-0 text-center text-fg-2">Sites you sign in to with Flowsta show up here.</p>
           )}
@@ -297,10 +304,11 @@ export const Connections = component$<ConnectionsProps>((props) => {
             data-testid="disconnect-yes"
             onClick$={async () => {
               const it = asking.value;
+              if (!it) return;
               asking.value = null;
-              open.value = null;
-              if (it?.kind === "app") await props.onDisconnectApp$(it.app);
-              else if (it) await props.onDisconnectSite$(it.site);
+              // The row stays open while it goes, so its button shows that it is.
+              if (it.kind === "app") await props.onDisconnectApp$(it.app);
+              else await props.onDisconnectSite$(it.site);
             }}
           >
             Disconnect

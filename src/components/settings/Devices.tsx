@@ -13,6 +13,7 @@ import { Dialog } from "~/components/ui/Dialog";
 import { LineIcon } from "~/components/ui/LineIcon";
 import { MenuItem, MoreMenu } from "~/components/ui/MoreMenu";
 import { Loading, Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { StateMark } from "~/components/ui/StateMark";
 import { isThisDevice } from "~/lib/device-rules";
 import { codeWhole, devicesCounted, deviceSaid, gettingText, moveNote, platformName, savesSaid, wordsProblem, type DeviceRow, type DevicesProgress, type MoveStatus, type NewDevice, type Standing } from "~/lib/devices-list";
@@ -37,6 +38,7 @@ export interface DevicesProps {
   /** The code to type on another device, to confirm this one. */
   confirm: { code: string; heard: boolean } | null;
   onConfirm$: QRL<() => void>;
+  onConfirmStop$: QRL<() => void>;
   renaming: boolean;
   onRenaming$: QRL<(on: boolean) => void>;
   onRename$: QRL<(name: string) => void>;
@@ -96,15 +98,18 @@ export const Devices = component$<DevicesProps>((props) => {
           <p class="m-0 text-fg-2">There, open Settings, Devices, and choose Add a device.</p>
           <p class="m-0 select-all rounded-[22px] bg-inset px-5 py-4 text-center font-mono text-2xl font-bold tracking-widest text-fg">{props.confirm.code}</p>
           <p role="status" class="m-0 text-[15px] text-fg-2">
-            {props.confirm.heard ? "Now choose Add device there." : "Waiting for your other device..."}
+            {props.confirm.heard ? "Now choose Add device there." : "Waiting for your other device. The code works for 5 minutes."}
           </p>
+          <Button class="self-start" data-testid="device-confirm-stop" onClick$={props.onConfirmStop$}>
+            Stop
+          </Button>
         </Card>
       )}
 
       <Card class="!gap-2 !px-3.5 !pb-3 !pt-[22px]" data-testid="devices-list">
         <SectionLabel class="mx-3.5">{list?.length ? devicesCounted(list) : "Your devices"}</SectionLabel>
         {!list?.length ? (
-          <Loading words={props.starting || list ? "Your Vault is still starting. Your devices show here in a few minutes." : "Reading your devices..."} rows={2} />
+          <Loading words={props.starting || list ? "Your Vault is still starting. Your devices show here in a few minutes." : "Reading your devices..."} explained={props.starting || !!list} rows={2} />
         ) : (
           <Rows>
             {list.map((d) => {
@@ -198,8 +203,9 @@ export const Devices = component$<DevicesProps>((props) => {
         <WordsDialog why={props.asking.why} busy={props.busy} problem={props.problem} onTyped$={props.onTyped$} onCancel$={() => props.onAsk$(null)} onWords$={props.onWords$} />
       )}
       {props.asking?.what === "yes" && (
-        <Dialog title={`Add ${props.asking.device.name}?`} data-testid="device-yes">
+        <Dialog title={`Add ${props.asking.device.name || "the new device"}?`} data-testid="device-yes">
           <p class="m-0 text-fg-2">{platformName(props.asking.device.platform)}. It will be able to sign in and approve as you, and it keeps a copy of your private data.</p>
+          <StillWorking when={props.busy} />
           <Button q:slot="actions" size={50} disabled={props.busy} data-testid="device-decline" onClick$={props.onNo$}>
             Don't add
           </Button>
@@ -217,6 +223,7 @@ const RemoveDialog = component$<{ device: DeviceRow; busy: boolean; problem: str
   <Dialog title={`Remove ${props.device.name}?`} data-testid="device-remove-ask">
     <p class="m-0 text-fg-2">It can no longer sign in or approve as you, and it stops syncing the next time it is online. What is already on it stays there.</p>
     {props.problem && <Alert tone="bad" title={props.problem} />}
+    <StillWorking when={props.busy} />
     <Button q:slot="actions" size={50} disabled={props.busy} onClick$={props.onCancel$}>
       Cancel
     </Button>
@@ -294,7 +301,7 @@ const CodeDialog = component$<TypedDialog & { onCode$: QRL<(code: string) => voi
       <Dialog title="Add a device" data-testid="device-add-ask">
         <ol class="m-0 grid list-decimal gap-1.5 pl-5 text-fg-2">
           <li>Open Flowsta Vault on the new device.</li>
-          <li>Choose "I already have an identity", then "Use another device".</li>
+          <li>Choose "I already have one", then "Use another device".</li>
           <li>Type the code it shows.</li>
         </ol>
         <input

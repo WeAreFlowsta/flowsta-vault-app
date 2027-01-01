@@ -5,6 +5,7 @@
  * (routes/settings).
  */
 import { $, component$, useSignal, type QRL } from "@builder.io/qwik";
+import { Strength } from "~/components/door/PasswordBox";
 import { PasswordField } from "~/components/common/PasswordField";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
@@ -15,9 +16,9 @@ import { Field } from "~/components/ui/Field";
 import { LineIcon } from "~/components/ui/LineIcon";
 import { Acts, OpenRow } from "~/components/ui/OpenRow";
 import { Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { Switch } from "~/components/ui/Switch";
 import { Tabs } from "~/components/ui/Tabs";
-import { PasswordStrength } from "~/components/vault/PasswordStrength";
 import { hostOf } from "~/lib/connections";
 import { AUTO_LOCK, emailProblem, knockLine, knocksLine, passwordProblem, type KnockingSite, type Updates } from "~/lib/settings";
 import { THEME_CHOICES, THEME_LABEL, type ThemeChoice } from "~/lib/theme";
@@ -237,7 +238,7 @@ export const General = component$<GeneralProps>((props) => {
                     [passwordNext.value, wrong.value] = [value, ""];
                   }}
                 />
-                <PasswordStrength password={passwordNext.value} />
+                <Strength password={passwordNext.value} />
               </div>
               {said && (
                 <p role="alert" class="m-0 text-sm font-medium text-bad" data-testid="settings-problem">
@@ -389,6 +390,7 @@ export const General = component$<GeneralProps>((props) => {
             Go to Export
           </a>
           {props.problem && <Alert tone="bad" title={props.problem} />}
+          <StillWorking when={!!props.going.leave} />
           <Button q:slot="actions" size={50} disabled={props.going.leave} data-testid="settings-ask-cancel" onClick$={() => props.onAsk$(null)}>
             Cancel
           </Button>

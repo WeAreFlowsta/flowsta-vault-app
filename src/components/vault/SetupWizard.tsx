@@ -228,7 +228,7 @@ export const SetupWizard = component$<SetupWizardProps>((props) => {
         mnemonic: s.words || tidyWords(s.phrase),
         vaultPassword: own ? s.password : null,
       });
-      s.moved = { ownPassword: own };
+      s.moved = { ownPassword: own, codes: moved.totp_skipped };
       await ready(moved.did);
     } catch (e) {
       console.error("The account did not move:", e);

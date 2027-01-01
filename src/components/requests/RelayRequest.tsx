@@ -7,6 +7,7 @@ import { component$, type QRL, type Signal } from "@builder.io/qwik";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Dialog } from "~/components/ui/Dialog";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { relayAsk, type RelayAsk } from "~/lib/asks";
 import { Ask } from "./Ask";
 
@@ -20,6 +21,9 @@ export const RelayRequest = component$<{ claim: RelayClaimInfo; here: boolean; o
   <Ask words={relayAsk(claim, here)} ids={{ box: "relay-dialog", no: "relay-deny", yes: "relay-allow" }} onAnswer$={onAnswer$} />
 ));
 
+/** A code is eight letters or digits, however it is typed. */
+const whole = (code: string) => code.replace(/[^a-z0-9]/gi, "").length >= 8;
+
 export const RelayCode = component$<{ code: Signal<string>; busy: boolean; problem: string | null; onCode$: QRL<() => void>; onCancel$: QRL<() => void> }>(({ code, busy, problem, onCode$, onCancel$ }) => (
   <Dialog data-testid="relay-code-modal" title="Approve a sign-in">
     <p class="m-0 text-[15.5px] leading-normal text-fg-2">Signing in on a phone or another device? Type the code it shows.</p>
@@ -27,7 +31,7 @@ export const RelayCode = component$<{ code: Signal<string>; busy: boolean; probl
       preventdefault:submit
       class="contents"
       onSubmit$={() => {
-        if (code.value.trim() && !busy) onCode$();
+        if (whole(code.value) && !busy) onCode$();
       }}
     >
       <input
@@ -47,12 +51,13 @@ export const RelayCode = component$<{ code: Signal<string>; busy: boolean; probl
         }}
       />
       {problem && <Alert tone="bad" title={problem} data-testid="relay-code-problem" />}
+      <StillWorking when={busy} />
     </form>
     <div q:slot="actions" class="v-ask-end">
       <Button size={50} data-testid="relay-code-cancel" onClick$={onCancel$}>
         Cancel
       </Button>
-      <Button size={50} kind="primary" busy={busy} disabled={!code.value.trim()} data-testid="relay-code-next" onClick$={onCode$}>
+      <Button size={50} kind="primary" busy={busy} disabled={!whole(code.value)} data-testid="relay-code-next" onClick$={onCode$}>
         Next
       </Button>
     </div>

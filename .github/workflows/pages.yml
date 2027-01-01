@@ -1,0 +1,36 @@
+name: Pages
+
+# The pages of the Vault: types, unit tests, and the build with its own
+# checks (colors from the theme only, nothing loaded from outside, no test
+# surface in a release). The Rust side has its own workflow, "Tests".
+on:
+  push:
+    branches: [main, vault-2]
+    paths: &pages
+      - "src/**"
+      - "e2e/**"
+      - "scripts/**"
+      - "public/**"
+      - "package.json"
+      - "package-lock.json"
+      - "*.config.*"
+      - "tsconfig.json"
+      - ".github/workflows/**"
+  pull_request:
+    paths: *pages
+
+permissions:
+  contents: read
+
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:unit
+      - run: npm run build

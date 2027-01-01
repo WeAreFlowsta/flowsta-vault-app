@@ -1,6 +1,6 @@
 /**
  * Connections with example people, apps and websites. Development build only.
- * ?state=empty|loading|offline|failed, ?many=1 for more rows than fit without a
+ * ?state=empty|loading|coming|offline|failed, ?many=1 for more rows than fit without a
  * field to find one, ?theme=light for the light look.
  */
 import { $, component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
@@ -57,8 +57,9 @@ export default component$(() => {
           now={NOW}
           loading={state.value === "loading"}
           linksLoading={state.value === "loading"}
-          peopleFailed={state.value === "failed" ? "Your Vault could not read its records." : null}
+          peopleFailed={state.value === "failed"}
           sitesMissing={state.value === "offline"}
+          sitesComing={state.value === "coming"}
           link={state.value === "offline" ? "not-linked" : "none"}
           said={null}
           busy={null}

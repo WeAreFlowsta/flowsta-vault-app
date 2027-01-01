@@ -199,5 +199,8 @@ export function importFailed(why: string): Said {
   const title = "The import did not finish";
   if (/different identity/i.test(why)) return { tone: "bad", title: "That file is from a different identity", more: "Open the identity it was exported from, then import it there." };
   if (/not a valid Flowsta export/i.test(why)) return { tone: "bad", title: "That is not a file exported from a Vault", more: "Nothing here changed." };
-  return { tone: "bad", title, more: why };
+  return { tone: "bad", title, more: `Try again in a moment. What went wrong: ${why}` };
 }
+
+/** Why an export did not end in a file: said with what to do, and the cause for whoever helps. */
+export const exportFailed = (why: string, title = "The export did not finish"): Said => ({ tone: "bad", title, more: `Everything is still here. Try again in a moment. What went wrong: ${why}` });

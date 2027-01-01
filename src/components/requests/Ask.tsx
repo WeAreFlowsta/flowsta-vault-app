@@ -11,6 +11,7 @@ import { Button } from "~/components/ui/Button";
 import { Dialog } from "~/components/ui/Dialog";
 import { LineIcon } from "~/components/ui/LineIcon";
 import { Letter } from "~/components/ui/OpenRow";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { Switch } from "~/components/ui/Switch";
 import type { AskWords } from "~/lib/asks";
 
@@ -58,6 +59,7 @@ export const Ask = component$<AskProps>(({ words, ids, onAnswer$, choice, notYet
     ))}
     <Slot />
     {choice && <Switch label={choice.label} note={choice.note} on={choice.on.value} onFlip$={(on) => { choice.on.value = on; }} data-testid={choice.id} />}
+    <StillWorking when={busy} />
     <div q:slot="actions" class="v-ask-end">
       {!only && (
         <Button size={50} disabled={busy} data-testid={ids.no} onClick$={() => onAnswer$(false)}>

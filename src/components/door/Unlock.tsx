@@ -10,6 +10,7 @@ import { Button } from "~/components/ui/Button";
 import { Dialog } from "~/components/ui/Dialog";
 import { Field } from "~/components/ui/Field";
 import { Picture } from "~/components/ui/Picture";
+import { StillWorking } from "~/components/ui/StillWorking";
 import { BESIDE, identitiesFound, identityId, identityLine, identityTitle, sharesTitle, type IdentityEntry } from "~/lib/identities";
 
 export type UnlockAsking = "forgot" | "erase" | "all" | null;
@@ -160,6 +161,7 @@ export const Unlock = component$<UnlockProps>((props) => {
             <p id="unlock-problem" role="alert" class="m-0 min-h-[22px] font-semibold text-bad" data-testid="unlock-problem">
               {props.problem}
             </p>
+            <StillWorking when={props.opening} />
           </form>
         )}
 

@@ -64,8 +64,8 @@ export interface SetupState {
   /** What is being done right now. */
   doing: string;
   who: { id: string; name: string } | null;
-  /** An account moved in; `ownPassword`: the Vault has a password chosen here, not the account's. */
-  moved: { ownPassword: boolean } | null;
+  /** An account moved in; `ownPassword`: the Vault has a password chosen here, not the account's. `codes`: it had two-factor codes, which stay behind. */
+  moved: { ownPassword: boolean; codes?: boolean } | null;
 }
 
 export const newSetup = (step: SetupStep = "start"): SetupState => ({
@@ -226,7 +226,7 @@ export function movingSays(stage: string): string {
 /** Under the name, once it is done. */
 export function readySays(s: Pick<SetupState, "flow">): string {
   if (s.flow === "create") return "This is your pattern. It is made from your identity and stands beside your name on everything you sign.";
-  if (s.flow === "restore") return "Your signatures come back over the next few minutes. What is private comes from another of your devices, or from an export.";
+  if (s.flow === "restore") return "Your signatures come back over the next few minutes, and you can use your Vault while they do. What is private comes from another of your devices, or from an export.";
   if (s.flow === "pair") return "This is one of your devices now. Your private data arrives from your other device while both are on.";
   return "Your account lives in this Vault now. You sign in everywhere else by saying yes here.";
 }
