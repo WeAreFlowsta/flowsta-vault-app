@@ -4,6 +4,7 @@ import { qwikVite } from "@builder.io/qwik/optimizer";
 import { qwikCity } from "@builder.io/qwik-city/vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 import tailwindcss from "@tailwindcss/vite";
+import { freshQwikProps } from "./qwik-props";
 
 // Tauri expects a fixed port
 const TAURI_DEV_PORT = 1421;
@@ -12,6 +13,7 @@ export default defineConfig(({ mode }): UserConfig => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   return {
     plugins: [
+      freshQwikProps(),
       qwikCity(),
       qwikVite(),
       tsconfigPaths({ root: "." }),

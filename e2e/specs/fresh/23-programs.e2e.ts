@@ -34,6 +34,8 @@ describe("programs connect by name", () => {
   before(async function () {
     this.timeout(400_000);
     await ensureIdentity("UI Programs", `ui-programs-${Date.now()}@example.com`);
+    // A new identity answers about its teams once its own records are open.
+    await browser.waitUntil(async () => Array.isArray((await vault(PORT_A, "/dev/agreement", { do: "teams" })).data?.data), { timeout: 180_000, interval: 2_000, timeoutMsg: "the new identity's teams could not be read" });
   });
 
   it("the window says what it calls itself and where it runs from", async function () {
