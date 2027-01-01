@@ -196,13 +196,13 @@ test("leaving is said as the agreement states it, and promises nothing a Vault c
   const strict = { added: "team_keeps", received: "no_rights", when_ended: "no_rights", keep_days: 90 } as const;
   assert.deepEqual(leavingSentences(strict, "you"), [
     "What you added stays with the team, and you have no rights to it any more.",
-    "You have no rights any more to what you received from the others. Nothing is removed from your device by itself. The team holds your signed agreement to this.",
+    "You have no rights any more to what you received from the others. It comes off your devices, in each app that can take it off. The team holds your signed agreement to this.",
   ]);
   const every = [...leavingSentences(strict, "you"), ...leavingSentences(strict, "they"), ...endingSentences(strict)].join(" ");
   assert.ok(!/guarantee|legally|binding|deleted for ever/i.test(every), every);
   assert.deepEqual(endingSentences(usual), ["If the team ends, everyone keeps what they hold of it.", "The team keeps its material with no time limit."]);
   assert.deepEqual(endingSentences(strict), [
-    "If the team ends, nobody has rights any more to what they hold of it. Nothing is removed from a device by itself.",
+    "If the team ends, nobody has rights any more to what they hold of it. It comes off everyone's devices, in each app that can take it off.",
     "The team keeps its material for 90 days.",
   ]);
 });

@@ -4,6 +4,7 @@
  * dynamic import under `import.meta.env.DEV`, so no release carries it).
  */
 import type { KnownPerson } from "./agreements";
+import type { Left } from "./past-team";
 import type { Change, JoinLook, Past, SecretStanding, Team, TeamJoining, TeamSecret } from "./teams";
 
 const did = (name: string) => `did:flowsta:${name}`;
@@ -99,6 +100,52 @@ export const SAMPLE_TEAMS: Team[] = [
     replace_takes: null,
   } as unknown as Team,
 ];
+
+const gone: Left = {
+  change: "c9",
+  how: "left",
+  pressed: true,
+  copy: true,
+  keeps: false,
+  wait: { state: "due" },
+  unless_shared: null,
+  caught_up: true,
+  now: false,
+  gone: NOW,
+  elsewhere: false,
+  shown: {},
+  apps: [
+    { client_id: "a", name: "Your Own AI", connected: true, removed: NOW, count: 120, copies: ["1"], removes: true },
+    { client_id: "b", name: "Notes", connected: true, removed: null, count: null, copies: [], removes: true },
+    { client_id: "c", name: "Team Calendar", connected: true, removed: null, count: null, copies: [], removes: false },
+    { client_id: "d", name: "Polls", connected: false, removed: null, count: null, copies: [], removes: true },
+  ],
+  begun_anew: null,
+  saves_removed: 3,
+  saves_waiting: 1,
+};
+
+/** The same team once this person is out of it: ?past=left|elsewhere|removed|ended|kept|stays|unread on /style/team/. */
+export function sampleTeams(state: string | null): Team[] {
+  const team = SAMPLE_TEAMS[0];
+  const apps = gone.apps.map((app) => ({ ...app, removed: null, count: null, copies: [] }));
+  const how: Record<string, Partial<Left>> = {
+    left: {},
+    elsewhere: { pressed: false, gone: null, wait: { state: "days", until: NOW + DAY }, apps, saves_removed: 0, saves_waiting: 0 },
+    removed: { how: "removed", pressed: false, copy: false, gone: null, wait: { state: "answer", since: NOW - DAY }, apps, saves_removed: 0, saves_waiting: 0 },
+    ended: { how: "ended", pressed: false, copy: false, gone: null, wait: { state: "yes" }, apps, saves_removed: 0, saves_waiting: 0 },
+    kept: { pressed: false, gone: null, wait: { state: "kept" }, apps, saves_removed: 0, saves_waiting: 0, elsewhere: true },
+    stays: { copy: false, keeps: true, gone: null, wait: { state: "nothing" }, apps, saves_removed: 0, saves_waiting: 0 },
+  };
+  const tried = { apps_remove: { proofpoll: false }, keeping: { ...team.keeping!, received: "no_rights" as const } };
+  if (state === "strict") return [{ ...team, ...tried }];
+  if (state === "unread") return [{ ...team, title: "Tool Co", in_team: false, waiting: "x", left_unread: true, changes: [], people: [], members: [], works: null, history: [] }];
+  const left = state === null ? undefined : how[state];
+  if (!left) return SAMPLE_TEAMS;
+  const ended = left.how === "ended";
+  const line = ended ? past(8, "end", NOOR, 0) : left.how === "removed" ? past(8, "remove", NOOR, 0, { about: SAMPLE_ME }) : past(8, "leave", SAMPLE_ME, 0);
+  return [{ ...team, in_team: ended, ended, i_may: [], can_invite_as: [], can_replace: [], replace_names: [], changes: [], people: team.people.filter((one) => ended || one.did !== SAMPLE_ME), left: { ...gone, ...left }, history: [line, ...team.history] }];
+}
 
 const fact = (id: string, label: string, short: string) => ({ id, label, short });
 const FACTS = [

@@ -407,6 +407,59 @@ pub(crate) fn copied(state: &AppState, me: &str, team: &str, change: &str) -> Re
     with_book(state, me, |book| book.copies.iter().filter(|copy| copy.team == team && copy.change == change).map(|copy| copy.client_id.clone()).collect())
 }
 
+/// What one app held of a team on this device, for the page of a team the
+/// person is no longer in.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct AppHere {
+    pub client_id: String,
+    /// As Flowsta's registry gave it. None for one this Vault has no name of.
+    pub name: Option<String>,
+    pub connected: bool,
+    /// When it said it removed the last of it. None while it holds some.
+    pub removed: Option<u64>,
+    /// How many things it said were in it, where it said.
+    pub count: Option<u64>,
+    /// The copies it handed over, by their labels among the saves.
+    pub copies: Vec<String>,
+    /// Its registration says it can take a team's data off a device.
+    pub removes: bool,
+}
+
+impl Book {
+    /// The apps that were given a space of these homes, by their ids.
+    fn held_by(&self, team: &str, change: &str, homes: &[String]) -> Vec<AppHere> {
+        let mut ids: Vec<&String> = self.given.iter().filter(|given| given.team == team && homes.contains(&given.home)).map(|given| &given.client_id).collect();
+        ids.sort();
+        ids.dedup();
+        ids.into_iter()
+            .map(|id| {
+                let given: Vec<&Given> = self.given.iter().filter(|given| given.client_id == *id && given.team == team && homes.contains(&given.home)).collect();
+                let removed = given.iter().map(|given| given.removed).collect::<Option<Vec<u64>>>().and_then(|times| times.into_iter().max());
+                // Said once for all the spaces it removed at once.
+                let counts: BTreeSet<(u64, u64)> = given.iter().filter_map(|given| Some((given.removed?, given.count?))).collect();
+                let copies = self.copies.iter().filter(|copy| copy.client_id == *id && copy.team == team && copy.change == change).map(|copy| copy.label.clone()).collect();
+                AppHere { client_id: id.clone(), name: None, connected: false, removed, count: (!counts.is_empty()).then(|| counts.iter().map(|(_, count)| count).sum()), copies, removes: false }
+            })
+            .collect()
+    }
+}
+
+/// The apps that held something of this team here, and since when this
+/// device's list of them goes back only that far.
+pub(crate) fn held_by(state: &AppState, me: &str, departure: &Departure) -> Result<(Vec<AppHere>, Option<u64>), String> {
+    let (mut apps, begun_anew) = with_book(state, me, |book| (book.held_by(&departure.past.team, &departure.past.change, &departure.homes), book.begun_anew))?;
+    let linked: BTreeSet<String> = state.linked_third_party_apps.lock().unwrap().iter().filter_map(|app| app.client_id.clone()).collect();
+    let known = state.verified_apps.lock().unwrap();
+    for app in &mut apps {
+        app.connected = linked.contains(&app.client_id);
+        if let Some(info) = known.get(&app.client_id) {
+            app.name = Some(info.name.clone());
+            app.removes = info.team_powers.as_ref().is_some_and(crate::team_home::removes);
+        }
+    }
+    Ok((apps, begun_anew))
+}
+
 /// Whether this app's new saves of this team are refused: its person is no
 /// longer in it, and what the app kept of it goes. Only an app that was
 /// given a space of the team is told so. Where it can't be told, the save

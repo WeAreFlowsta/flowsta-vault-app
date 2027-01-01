@@ -734,6 +734,8 @@ pub fn run() {
             team_home::team_look_ask,
             team_home::team_members_looked,
             team_home::team_looked,
+            team_home::team_remove_now,
+            team_home::team_keep_everything,
             team_home::team_rule_keep,
             team_home::team_change_clear,
             team_home::team_change_object,

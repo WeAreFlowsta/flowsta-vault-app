@@ -28,6 +28,7 @@ import { Picture } from "~/components/ui/Picture";
 import { Tabs } from "~/components/ui/Tabs";
 import { NewTeam } from "~/components/teams/NewTeam";
 import { AddApp } from "~/components/teams/AddApp";
+import { Boxes, PastTeam } from "~/components/teams/PastTeam";
 import { Pick } from "~/components/teams/Pick";
 import { ChangeTeam, ChangedLines } from "~/components/teams/ChangeTeam";
 import { TeamLife } from "~/components/teams/Life";
@@ -97,6 +98,7 @@ import {
   type Team,
   type TeamInvite,
 } from "~/lib/teams";
+import { boxes, removesLine, stillHere } from "~/lib/past-team";
 import { shortDay } from "~/lib/dates";
 
 /**
@@ -160,7 +162,7 @@ export default component$(() => {
     // A development build can show an example team: /style/team/
     if (import.meta.env.DEV && location.pathname.startsWith("/style/")) {
       const sample = await import("~/lib/team-sample");
-      [teams.value, known.value, me.value] = [sample.SAMPLE_TEAMS, sample.SAMPLE_KNOWN, sample.SAMPLE_ME];
+      [teams.value, known.value, me.value] = [sample.sampleTeams(new URLSearchParams(location.search).get("past")), sample.SAMPLE_KNOWN, sample.SAMPLE_ME];
       if (open.value === null) open.value = sample.SAMPLE_TEAMS[0].team;
       tab.value = new URLSearchParams(location.search).get("part") ?? tab.value;
       loading.value = false;
@@ -662,6 +664,9 @@ export default component$(() => {
         </div>
       );
     };
+    // What leaving would leave this person with, by the agreement as it stands.
+    const leaves = team.keeping && { how: "left" as const, copy: team.keeping.added === "team_keeps_and_copy", keeps: team.keeping.received === "keep" };
+    const takesOff = !!team.keeping && (team.keeping.received !== "keep" || team.keeping.when_ended !== "keep");
     // The parts of the page. One with nothing on it is left out.
     const parts: [string, string][] = [["team", "People"]];
     if (team.in_team) parts.push(["agreement", "How it works"]);
@@ -680,7 +685,7 @@ export default component$(() => {
     const side = mine.length + others.length + emailed.length > 0 && (at === "team" || (at === "agreement" && !writing[teamId]));
     const headLine = [
       team.is_a ? team.is_a[0].toUpperCase() + team.is_a.slice(1) : "",
-      persons === 1 ? "1 person" : `${persons} people`,
+      team.left_unread ? "" : persons === 1 ? "1 person" : `${persons} people`,
       /^\d+ members?$/.test(stateLine) ? "" : stateLine,
     ]
       .filter(Boolean)
@@ -763,12 +768,16 @@ export default component$(() => {
         {confirming.value === "leave" && (
           <Dialog title={`Leave ${team.title || "this team"}?`} data-testid="team-leave-ask">
             <div class="flex flex-col gap-2">
-              {(team.keeping ? [...leavingSentences(team.keeping, "you"), ...endingSentences(team.keeping)] : []).map((sentence) => (
-                <span key={sentence} class="text-[15px] text-fg">
-                  {sentence}
-                </span>
-              ))}
-<span class="text-[15px] text-fg-2">To come back, someone has to invite you again.</span>
+              {leaves && (
+                <>
+                  <div class="mb-1.5">
+                    <Boxes all={boxes(leaves, true)} stacked />
+                  </div>
+                  {stillHere(leaves) && <span class="text-[15px] text-fg">{stillHere(leaves)}</span>}
+                  <span class="text-[15px] text-fg-2">Your own conversations, files and identity are never touched.</span>
+                </>
+              )}
+              <span class="text-[15px] text-fg-2">To come back, someone has to invite you again.</span>
               {team.i_owe_notice != null && !myNotice && (
                 <span class="text-[15px] text-fg" data-testid="team-leave-notice-asked">
                   {`This team's agreement asks for ${team.i_owe_notice} ${team.i_owe_notice === 1 ? "day" : "days"} of notice before you leave. Say you will leave now, and you can leave after that. You can take it back.`}
@@ -844,10 +853,10 @@ export default component$(() => {
         {team.waiting && (
           <Alert
             tone="info"
-            title="This team is still getting in step on this device"
+            title={team.left_unread ? "You are no longer in this team" : "This team is still getting in step on this device"}
             data-testid="team-waiting"
           >
-            {team.waiting}
+            {team.left_unread ? "Another of your devices keeps its history. This one can’t read that yet, so nothing comes off here." : team.waiting}
           </Alert>
         )}
 
@@ -949,6 +958,7 @@ export default component$(() => {
 
         <div class={side ? "v-read" : "flex flex-col"}>
         <div class="flex min-w-0 flex-col gap-5">
+        {at === "team" && team.left && <PastTeam team={teamId} title={team.title} left={team.left} me={me} known={known.value} onChanged$={load} />}
         {at === "team" &&
           team.in_team &&
           !team.ended &&
@@ -956,7 +966,7 @@ export default component$(() => {
             <TeamJoin team={teamId} seen={reads.value} part="asks" onChanged$={load} />
           )}
 
-        <div class={at === "team" ? "contents" : "hidden"}>
+        <div class={at === "team" && !team.left_unread ? "contents" : "hidden"}>
           {team.in_team && !team.ended && (team.notices ?? []).length > 0 && (
             <Alert tone="info" title="Leaving" data-testid="team-notices">
               {(team.notices ?? []).map((notice) => noticeLine(notice, notice.who === me ? "You" : name(notice.who), Date.now())).join(" ")}
@@ -1310,6 +1320,7 @@ export default component$(() => {
                   team={teamId}
                   me={me}
                   known={known.value}
+                  takesOff={takesOff}
                   onDone$={async (signed, inForce) => {
                     adding.value = false;
                     if (!signed) return;
@@ -1362,6 +1373,8 @@ export default component$(() => {
                               }
                               canAsk={canAskToPause(tool, me)}
                               onAsk$={(why) => ask(teamId, toolId, name, why)}
+                              removes={removesLine(team.apps_remove?.[tool.tool])}
+                              warn={takesOff && team.apps_remove?.[tool.tool] === false}
                             />
                           );
                         })}
@@ -1595,7 +1608,7 @@ export default component$(() => {
           </Card>
         )}
 
-        {at === "team" && team.keeping && pastTeamLine(team, known.value) && (
+        {at === "team" && !team.left && team.keeping && pastTeamLine(team, known.value) && (
           <Card data-testid="team-kept">
             <SectionLabel>What you keep</SectionLabel>
             <div class="flex flex-col gap-2">

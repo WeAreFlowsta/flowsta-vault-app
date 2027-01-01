@@ -240,8 +240,7 @@ pub(crate) struct Waiting {
     /// "Remove now", pressed on this device: with what on the screen.
     #[serde(default)]
     pub now: Option<Shown>,
-    /// "This wasn't me, keep everything", pressed on this device. Written
-    /// down by team (`Book::keeps`), so another departure does not end it.
+    /// "This wasn't me, keep everything" ([`Keep`]), as of the last round.
     #[serde(default)]
     pub keep: bool,
     /// Why the person may be in the team again: each newer home held here,
@@ -288,6 +287,34 @@ pub(crate) struct Waiting {
     pub saves_waiting: usize,
 }
 
+/// "This wasn't me, keep everything", or that it was taken back: in the
+/// record a person's devices share, so that what one of them is told holds
+/// for all. The word given last counts.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub(crate) struct Keep {
+    pub on: bool,
+    /// The change it was said about.
+    pub change: String,
+    pub at: u64,
+}
+
+impl Keep {
+    /// Of two at one moment, the one that keeps.
+    pub(crate) fn last(one: Option<&Keep>, other: Option<&Keep>) -> Option<Keep> {
+        one.into_iter().chain(other).max_by_key(|keep| (keep.at, keep.on)).cloned()
+    }
+}
+
+/// It as this device wrote it down, with the keys it held by then. Another
+/// device that had not heard yet can write over the shared record, and
+/// this one puts both back.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+struct Kept {
+    keep: Keep,
+    #[serde(default)]
+    homes: Vec<crate::team_home::Secrets>,
+}
+
 /// What spoke against a departure when the person said to remove anyway.
 /// Their yes covers that and nothing that came after it: not another
 /// history, by someone else or by the same person, nor another reason to
@@ -308,7 +335,6 @@ pub(crate) struct Shown {
 /// Where a departure stands on this device.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", tag = "state")]
-#[allow(dead_code)] // Read by the page and by what removes, which are the next steps.
 pub(crate) enum Wait {
     /// By the agreement everything stays on this device.
     Nothing,
@@ -358,7 +384,6 @@ impl Waiting {
 
     /// What speaks against it now: what a page shows beside "Remove now",
     /// and hands back with the press.
-    #[allow(dead_code)] // As [`Wait`].
     pub(crate) fn shown(&self) -> Shown {
         Shown { withdrawn: self.withdrawn.clone(), doubt: self.doubt.clone(), newer: self.newer.clone(), told: self.told.iter().map(|(by, told)| (by.clone(), told.at)).collect() }
     }
@@ -369,7 +394,6 @@ impl Waiting {
         self.now.as_ref().is_some_and(|shown| (self.withdrawn.is_none() || self.withdrawn == shown.withdrawn) && (self.doubt.is_none() || self.doubt == shown.doubt) && self.newer.is_subset(&shown.newer) && self.told.iter().all(|(by, told)| shown.told.get(by) == Some(&told.at)))
     }
 
-    #[allow(dead_code)] // As [`Wait`].
     pub(crate) fn wait(&self, now: u64) -> Wait {
         if self.past.keeps {
             return Wait::Nothing;
@@ -462,7 +486,7 @@ impl Waiting {
     }
 
     /// As what acts on it reads it.
-    fn departure(&self, now: u64, caught_up: bool) -> Departure {
+    pub(crate) fn departure(&self, now: u64, caught_up: bool) -> Departure {
         // "Remove now" said it with the warning on the screen.
         let here = self.past.how == How::Left && self.pressed && self.now.is_none();
         let a_day = self.began().saturating_add(WAIT_MS);
@@ -748,12 +772,11 @@ struct Book {
     /// The leavings pressed on this device: each by its proposal, and when.
     #[serde(default)]
     pressed: BTreeMap<String, u64>,
-    /// The teams whose data the person said to keep, each with the change
-    /// they said it about, until they are in the team again. Apart from
-    /// the waits: another leaving, written by a device that was stolen,
-    /// does not end it.
+    /// The teams whose data the person said to keep, until they are in the
+    /// team again. Apart from the waits: another leaving, written by a
+    /// device that was stolen, does not end it.
     #[serde(default)]
-    keeps: BTreeMap<String, String>,
+    keeps: BTreeMap<String, Kept>,
     /// An earlier file could not be opened. What it said is gone, "keep
     /// everything" with it, so nothing goes by itself on this device.
     #[serde(default)]
@@ -778,13 +801,9 @@ fn book_of(plain: Option<Vec<u8>>) -> Option<Book> {
 
 impl Book {
     /// What no longer counts is let go, by a whole reading of a team's
-    /// history: a "keep everything" once the person went and is in the
-    /// team again, and a pressed leaving once it is waited for, lost its
-    /// place or is long ago.
-    fn let_go(&mut self, team: &str, in_team: bool, record: &teams::Record, now: u64) {
-        if in_team && self.keeps.get(team).is_some_and(|change| record.applied.iter().any(|applied| applied.hash == *change)) {
-            self.keeps.remove(team);
-        }
+    /// history: a pressed leaving once it is waited for, lost its place or
+    /// is long ago.
+    fn let_go(&mut self, team: &str, record: &teams::Record, now: u64) {
         let waited = self.waiting.get(team).filter(|waiting| waiting.pressed).map(|waiting| waiting.past.proposal.clone());
         let aside: BTreeSet<String> = record.set_aside.iter().filter(|aside| self.pressed.contains_key(&aside.entry.proposal.hash())).map(|aside| aside.entry.proposal.hash()).collect();
         self.pressed.retain(|proposal, at| waited.as_ref() != Some(proposal) && !aside.contains(proposal) && now.abs_diff(*at) < PRESSED_KEPT_MS);
@@ -910,7 +929,6 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
     if pieces.missed {
         return;
     }
-    let in_team = takes_part(&record.state, me) && !record.state.ended;
     // A key on its way is read about every minute, so an hour is long past it.
     let on_its_way = KEY_WAITS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&of(me, &held.team)).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60 * 60));
     let invited = accepted.iter().filter(|invite| invite.team == held.team && !invite.used_in(record) && now.saturating_sub(invite.at) < INVITE_COUNTS_MS).map(|invite| format!("invite {}", invite.at));
@@ -919,7 +937,7 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
     let lost = pieces.lost(record, held.generations.iter().filter(|home| !pieces.unread.contains(&home.cause)).map(|home| home.cause.as_str()));
     let mut back = false;
     let to_ask = with_book(state, |book| {
-        book.let_go(&held.team, in_team, record, now);
+        book.let_go(&held.team, record, now);
         let kept = book.waiting.remove(&held.team);
         let had_gone = kept.as_ref().is_some_and(|kept| kept.gone.is_some());
         let pressed: Vec<String> = book.pressed.keys().cloned().collect();
@@ -930,7 +948,7 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
         // One that was let go of is held no more, and an app can still hold something of it.
         let before: Vec<String> = held.left.iter().flat_map(|left| left.causes()).filter(|home| !waiting.past.homes.contains(home) && !lost.contains(home)).collect();
         waiting.lost = lost.into_iter().chain(before).collect();
-        waiting.keep = book.keeps.contains_key(&held.team);
+        waiting.keep = held.keeps_all();
         waiting.unsure = book.unsure;
         let asks = waiting.asks(now).then(|| waiting.clone());
         book.waiting.insert(held.team.clone(), waiting);
@@ -998,7 +1016,7 @@ pub(crate) fn departures(state: &AppState, me: &str, now: u64) -> Result<Vec<Dep
     Ok(all.into_iter().map(|waiting| waiting.departure(now, caught_up(me, &waiting.past.team, now))).collect())
 }
 
-fn caught_up(me: &str, team: &str, now: u64) -> bool {
+pub(crate) fn caught_up(me: &str, team: &str, now: u64) -> bool {
     // Asleep, or without a network: what was due then is not known to be due now.
     hears(MAILBOX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref(), me, now)
         && LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&of(me, team)).is_some_and(|look| look.whole.is_some_and(|at| at.elapsed() < READ_LATELY) && look.since.elapsed() >= CATCH_UP)
@@ -1049,6 +1067,79 @@ pub(crate) fn has_let_go(state: &AppState, team: &str, change: &str, now: u64) -
     })
     .flatten()
     .is_some()
+}
+
+/// Brings the shared record of a team and what this device wrote down of
+/// "keep everything" to the word given last, and puts the keys back that
+/// the record lost since. True when the record has to be written.
+pub(crate) fn settle_keep(state: &AppState, held: &mut Held) -> bool {
+    with_book(state, |book| settled(book, held)).unwrap_or(false)
+}
+
+fn settled(book: &mut Book, held: &mut Held) -> bool {
+    let here = book.keeps.get(&held.team).cloned();
+    let Some(keep) = Keep::last(here.as_ref().map(|kept| &kept.keep), held.keep.as_ref()) else { return false };
+    let before = held.clone();
+    held.keep = Some(keep.clone());
+    let mut homes = Vec::new();
+    if keep.on {
+        for home in here.map(|kept| kept.homes).unwrap_or_default() {
+            held.take(home);
+        }
+        homes = held.generations.clone();
+    }
+    book.keeps.insert(held.team.clone(), Kept { keep, homes });
+    !held.same_as(&before)
+}
+
+/// "Keep everything" ends once the person is in the team again after the
+/// change it was said about. True when it did just now.
+pub(crate) fn keep_ends(held: &mut Held, record: &teams::Record, me: &str, now: u64) -> bool {
+    let back = takes_part(&record.state, me) && !record.state.ended;
+    let Some(keep) = held.keep.as_mut().filter(|keep| keep.on && back && record.applied.iter().any(|applied| applied.hash == keep.change)) else { return false };
+    (keep.on, keep.at) = (false, now.max(keep.at + 1));
+    true
+}
+
+/// Writes down here what the record says now. True when it is.
+pub(crate) fn settle_keep_now(state: &AppState, held: &mut Held) -> bool {
+    with_book(state, |book| {
+        settled(book, held);
+    })
+    .is_some()
+}
+
+const NOT_NOW: &str = "Your Vault could not write this down just now. Try again in a moment.";
+
+/// "Remove now", with what the page said speaks against it. What came
+/// since is not in it, and holds it back.
+pub(crate) fn remove_now(state: &AppState, team: &str, change: &str, shown: Shown) -> Result<(), String> {
+    with_book(state, |book| {
+        let waiting = book.waiting.get_mut(team).filter(|waiting| waiting.past.change == change).ok_or("This changed meanwhile. Look at it again.")?;
+        if waiting.past.keeps || waiting.keep {
+            return Err("Everything of this team stays on this device.".to_string());
+        }
+        waiting.now = Some(shown);
+        Ok(())
+    })
+    .ok_or(NOT_NOW)?
+}
+
+/// What waits for a team, as it is kept here. An error when it can't be read.
+pub(crate) fn waits(state: &AppState, team: &str) -> Result<Option<Waiting>, String> {
+    with_book(state, |book| book.waiting.get(team).cloned()).ok_or_else(|| NOT_NOW.to_string())
+}
+
+/// The page shows the new word at once, and not after a round.
+pub(crate) fn keeps_now(state: &AppState, team: &str, keep: bool) {
+    with_book(state, |book| {
+        if let Some(waiting) = book.waiting.get_mut(team) {
+            waiting.keep = keep;
+            if keep {
+                waiting.now = None;
+            }
+        }
+    });
 }
 
 /// A home's key came in the mail.
@@ -1719,7 +1810,9 @@ mod tests {
         remove(&mut out, 3);
         let went = past(&out, 3).unwrap();
         let mut book = Book { version: BOOK_VERSION, ..Default::default() };
-        book.keeps.insert(team.clone(), went.change.clone());
+        let keep = Keep { on: true, change: went.change.clone(), at: NOW };
+        let home = crate::team_home::Secrets::new(&team, 1);
+        book.keeps.insert(team.clone(), Kept { keep: keep.clone(), homes: vec![home.clone()] });
         let written = |book: &Book| Some(serde_json::to_vec(book).unwrap());
         assert_eq!(book_of(written(&book)), Some(book.clone()));
         assert_eq!(book_of(Some(b"{}".to_vec())), Some(Book::default()));
@@ -1732,13 +1825,19 @@ mod tests {
         // Gone: it stands. In the team by a history from before they went: it
         // stands too. They went and are in the team again: it is over.
         let before = group(&[1, 2, 3]);
-        book.let_go(&team, false, &read(&out).0, NOW);
-        book.let_go(&team, true, &read(&before).0, NOW);
-        assert!(book.keeps.contains_key(&team));
+        let mut held = Held { team: team.clone(), keep: Some(keep.clone()), ..Default::default() };
+        assert!(!keep_ends(&mut held, &read(&out).0, &did(3), NOW) && !keep_ends(&mut held, &read(&before).0, &did(3), NOW));
+        // Another device wrote over it: put back, with the key this one had.
+        let mut over = Held { team: team.clone(), ..Default::default() };
+        assert!(settled(&mut book, &mut over) && over.keeps_all() && over.generations == [home.clone()]);
+        assert!(!settled(&mut book, &mut over), "and nothing more to say");
         let mut back = out.clone();
         add(&mut back, 3);
-        book.let_go(&team, true, &read(&back).0, NOW);
-        assert!(book.keeps.is_empty());
+        assert!(keep_ends(&mut over, &read(&back).0, &did(3), NOW) && !over.keeps_all());
+        assert!(!settled(&mut book, &mut over) && book.keeps[&team].homes.is_empty());
+        // The word given last, on whichever device.
+        held.keep = Some(Keep { at: NOW + 9, ..keep });
+        assert!(!settled(&mut book, &mut held) && held.keeps_all() && book.keeps[&team].keep.on);
 
         // A pressed leaving: until it is waited for, lost its place, or is long ago.
         let mut left = group(&[1, 2, 3]);
@@ -1746,7 +1845,7 @@ mod tests {
         let own = past(&left, 3).unwrap();
         let pressed = Book { pressed: [(own.proposal.clone(), NOW)].into(), ..Default::default() };
         let after = |mut book: Book, record: &teams::Record, now: u64| {
-            book.let_go(&team, false, record, now);
+            book.let_go(&team, record, now);
             !book.pressed.is_empty()
         };
         assert!(after(pressed.clone(), &read(&before).0, NOW + DAY_MS) && after(pressed.clone(), &read(&left).0, NOW));

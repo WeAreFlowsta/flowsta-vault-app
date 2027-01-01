@@ -36,8 +36,10 @@ export const AddApp = component$<{
   team: string;
   me: string;
   known: KnownPerson[];
+  /** The rules have the team's data come off a device when someone leaves or the team ends. */
+  takesOff?: boolean;
   onDone$: QRL<(signed: boolean, inForce: boolean) => void>;
-}>(({ team, me, known, onDone$ }) => {
+}>(({ team, me, known, takesOff = false, onDone$ }) => {
   const offered = useSignal<AppsOffered | null | undefined>(undefined);
   const app = useSignal<AppSetup | null>(null);
   const changed = useSignal<AppPreview | null>(null);
@@ -157,6 +159,11 @@ export const AddApp = component$<{
           <span class="text-[13px] text-fg-2" data-testid="team-app-by">
             {appBy(offer)}
           </span>
+          {takesOff && offer.removes === false && (
+            <span class="text-[14px] text-warn" data-testid="team-app-cannot-remove">
+              {`${offer.name} can’t take data off devices. What someone has of this team in it stays there when they leave, whatever your rules say.`}
+            </span>
+          )}
           <div class="flex flex-col gap-2.5">
             {picked.powers.map((one) =>
               list.everyone_runs ? (

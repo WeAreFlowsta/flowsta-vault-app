@@ -361,6 +361,10 @@ pub(crate) struct Held {
     /// history, and the homes whose keys are held no more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<crate::team_left::Left>,
+    /// "Keep everything", said on one of this person's devices or taken
+    /// back there: the word given last, for all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<crate::team_past::Keep>,
 }
 
 /// One hand-over left in the mailbox.
@@ -386,7 +390,12 @@ impl Held {
     /// True for a home that was let go of when this person was no longer in
     /// the team. It is never taken in again.
     pub(crate) fn has_let_go(&self, home: &Secrets) -> bool {
-        self.left.as_ref().is_some_and(|left| left.covers(&home.cause, home.generation))
+        !self.keeps_all() && self.left.as_ref().is_some_and(|left| left.covers(&home.cause, home.generation))
+    }
+
+    /// True while the person's word is to keep everything of it.
+    pub(crate) fn keeps_all(&self) -> bool {
+        self.keep.as_ref().is_some_and(|keep| keep.on)
     }
 
     /// The same record, whichever home this device last read the team in.
@@ -401,13 +410,18 @@ impl Held {
             Some(before) => before.with(left),
             None => left,
         };
+        // Its history stays either way; the keys too, where the person said so.
+        if self.keeps_all() {
+            self.left = Some(left);
+            return;
+        }
         let went: Vec<String> = self.generations.iter().filter(|home| left.covers(&home.cause, home.generation)).map(|home| home.cause.clone()).collect();
         self.generations.retain(|home| !left.covers(&home.cause, home.generation));
         self.made.retain(|cause| !went.contains(cause));
         self.handed.retain(|handed| !left.covers(&handed.cause, handed.generation));
         self.now.take_if(|now| went.contains(now));
         if !went.is_empty() && self.generations.is_empty() {
-            *self = Held { team: std::mem::take(&mut self.team), ..Default::default() };
+            *self = Held { team: std::mem::take(&mut self.team), keep: self.keep.take(), ..Default::default() };
         }
         self.left = Some(left);
     }
@@ -495,6 +509,8 @@ impl Held {
     /// This, with the homes that are kept already and are not in it.
     pub(crate) fn beside(&self, have: &Held) -> Held {
         let mut all = self.clone();
+        // First: it decides whether what was let go of stays away.
+        all.keep = crate::team_past::Keep::last(self.keep.as_ref(), have.keep.as_ref());
         for home in &have.generations {
             all.take(home.clone());
         }
@@ -1402,6 +1418,10 @@ pub(crate) fn forget_conductor() {
 }
 
 /// A home that was stopped: one started again later is started whole.
+pub(crate) fn runs(app_id: &str) -> bool {
+    RUNNING.lock().unwrap().iter().any(|running| running == app_id)
+}
+
 pub(crate) fn runs_no_more(app_id: &str) {
     RUNNING.lock().unwrap().retain(|running| running != app_id);
 }
@@ -2106,6 +2126,13 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
     if crate::agreements::me(state).as_ref() != Some(&me) {
         return Ok(changed);
     }
+    // "Keep everything", as said last on any of this person's devices.
+    for held in &mut all {
+        if crate::team_past::settle_keep(state, held) {
+            keep_held(state, held).await?;
+            changed = true;
+        }
+    }
     for held in &mut all {
         match round_one(state, resources, &me, held, &founded, &accepted).await {
             Ok(did) => changed |= did,
@@ -2186,6 +2213,11 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     // An invite that brought this person in has done its work, whether or not they are still in.
     for invite in accepted.iter().filter(|invite| invite.used_in(&record)) {
         keep_invite(state, &Invite { used: true, ..invite.clone() }).await?;
+        changed = true;
+    }
+    // In the team again after they went: "keep everything" is over.
+    if crate::team_past::keep_ends(held, &record, me, crate::agreements::now_ms()) && crate::team_past::settle_keep_now(state, held) {
+        keep_held(state, held).await?;
         changed = true;
     }
     // No longer in it, or it ended: what the agreement says then waits
@@ -3329,6 +3361,15 @@ pub(crate) struct TeamOut {
     /// The roles with fewer holders than the agreement says the team
     /// needs, each with how many more.
     pub short: Vec<ShortOut>,
+    /// Where this person is no longer in it, or it ended: what stays, what
+    /// comes off this device, and when.
+    pub left: Option<crate::team_left::LeftOut>,
+    /// Another of this person's devices let go of it, and what it kept of
+    /// the history does not read here: nothing is known of when or why.
+    pub left_unread: bool,
+    /// For each app the team has that is connected here: whether it can
+    /// take the team's data off a device.
+    pub apps_remove: BTreeMap<String, bool>,
 }
 
 /// A role the team needs more people in.
@@ -4187,6 +4228,9 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             }
         }
         out.push(TeamOut {
+            left: crate::team_left::out(state, &me, &held),
+            left_unread: held.generations.is_empty() && held.left.as_ref().is_some_and(|left| !left.reads()),
+            apps_remove: apps_remove(state),
             is_a: record.as_ref().ok().and_then(|record| record.state.rules.is_a.clone()),
             roles: record.as_ref().map(|record| record.state.rules.roles.iter().map(|(role, _)| role.clone()).collect()).unwrap_or_default(),
             held_until: record.as_ref().map(|record| held_until(&record.state.rules)).unwrap_or_default(),
@@ -5864,6 +5908,21 @@ pub(crate) struct AppOffer {
     /// Where the team has the app: the app's words for each thing it has
     /// come to offer since, which nobody in the team holds yet.
     pub gained: Vec<String>,
+    /// It can take the team's data off a device once its person is no
+    /// longer in the team.
+    pub removes: bool,
+}
+
+/// Whether an app's registration says it can take a team's data off a device.
+pub(crate) fn removes(declared: &Value) -> bool {
+    declared["format"] == APP_DECLARES && declared["leaving"].as_array().is_some_and(|can| can.iter().any(|one| one == "remove"))
+}
+
+/// The same for each app connected here, by the id it has in teams.
+fn apps_remove(state: &AppState) -> BTreeMap<String, bool> {
+    let ids: Vec<String> = state.linked_third_party_apps.lock().unwrap().iter().filter_map(|app| app.client_id.clone()).collect();
+    let kept = state.verified_apps.lock().unwrap();
+    ids.iter().filter_map(|id| kept.get(id)?.team_powers.as_ref()).filter_map(|powers| Some((powers["app"].as_str()?.to_string(), removes(powers)))).collect()
 }
 
 /// The apps to offer a team, of the registered apps connected to this
@@ -5886,7 +5945,7 @@ fn offers(connected: &[crate::commands::VerifiedAppInfo], stands: &[AppSetup]) -
                 }
             }
         }
-        out.push(AppOffer { setup, name: info.name.clone(), by: info.organization_name.clone(), added: has.is_some(), gained });
+        out.push(AppOffer { setup, name: info.name.clone(), by: info.organization_name.clone(), added: has.is_some(), gained, removes: info.team_powers.as_ref().is_some_and(removes) });
     }
     out.sort_by(|a, b| (a.name.to_lowercase(), &a.setup.app).cmp(&(b.name.to_lowercase(), &b.setup.app)));
     out
@@ -7269,6 +7328,18 @@ pub(crate) async fn team_member_keep(team: String, member: String, until: Option
 #[tauri::command]
 pub(crate) async fn teams_list(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<TeamOut>, String> {
     teams_out(state.inner()).await
+}
+
+/// "Remove now": `shown` is what the page said speaks against it.
+#[tauri::command]
+pub(crate) async fn team_remove_now(team: String, change: String, shown: crate::team_past::Shown, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    crate::team_past::remove_now(state.inner(), &team, &change, shown)
+}
+
+/// "This wasn't me, keep everything", or taking that back.
+#[tauri::command]
+pub(crate) async fn team_keep_everything(team: String, change: String, keep: bool, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    crate::team_left::keep_everything(state.inner(), &team, &change, keep).await
 }
 
 /// The invites to a team this identity has received.
