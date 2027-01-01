@@ -1220,8 +1220,8 @@ pub(crate) fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), Str
         "cannot_act" => {
             rules.if_someone_cannot_act = match value {
                 Value::String(nobody) if nobody == "nobody_yet" => IfSomeoneCannotAct::NobodyYet,
-                Value::Object(choice) if choice.contains_key("named") => IfSomeoneCannotAct::Named { who: choice["named"].as_str().filter(|did| flowsta_agreements::did_key(did).is_some()).ok_or("The person who takes over is a Flowsta identity.")?.to_string(), days: days_of(&choice["after_days"])? },
-                Value::Object(choice) if choice.contains_key("the_others") => IfSomeoneCannotAct::TheOthers { days: days_of(&choice["after_days"])? },
+                Value::Object(choice) if choice.contains_key("named") => IfSomeoneCannotAct::Named { who: choice["named"].as_str().filter(|did| flowsta_agreements::did_key(did).is_some()).ok_or("The person who takes over is a Flowsta identity.")?.to_string(), days: days_of(choice.get("after_days").unwrap_or(&Value::Null))? },
+                Value::Object(choice) if choice.contains_key("the_others") => IfSomeoneCannotAct::TheOthers { days: days_of(choice.get("after_days").unwrap_or(&Value::Null))? },
                 _ => return Err("Say who takes over: the others, a person named, or nobody yet.".into()),
             }
         }
