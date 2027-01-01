@@ -924,12 +924,12 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
         };
         let can_say = with_book(state, |book| book.waiting.get(&asked.team).is_some_and(|waiting| waiting.past.ask.contains(&by))).unwrap_or(false);
         let own = keys.iter().chain(crate::devices::known_device_keys(state).iter()).any(|key| hex::encode(key) == asked.device);
+        let held = crate::team_home::held_all(state).await?.iter().any(|(held, _)| held.team == asked.team);
         // A team this device holds no more can still wait on another one of theirs.
-        if !own && !crate::team_home::held_all(state).await?.iter().any(|(held, _)| held.team == asked.team) {
+        if !own && !held {
             return Ok(Taken::No);
         }
-        let theirs = own && can_say;
-        return Ok(Taken::Waits { from: format!("{} {}", if theirs { "it stands, for" } else { "it stands, by someone unknown," }, asked.team), most: MOST_WAITING });
+        return Ok(Taken::Waits { from: counted_as(&asked.team, own && can_say, held), most: MOST_WAITING });
     }
     let taken = with_book(state, |book| {
         let waiting = book.waiting.get_mut(&asked.team)?;
@@ -940,8 +940,26 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
         Some(Some(())) => Taken::Yes,
         Some(None) => Taken::No,
         // What waits here could not be read or written just now.
-        None => Taken::Waits { from: format!("it stands, not taken in yet, {}", asked.team), most: MOST_WAITING },
+        None => {
+            let held = crate::team_home::held_all(state).await?.iter().any(|(held, _)| held.team == asked.team);
+            Taken::Waits { from: if held { format!("it stands, not taken in yet, {}", asked.team) } else { NOT_HELD.into() }, most: MOST_WAITING }
+        }
     })
+}
+
+/// Answers about teams this device does not hold are counted together: a
+/// team named only by the mail could be made up, and each one would get
+/// places of its own.
+const NOT_HELD: &str = "it stands, for a team not held here";
+
+/// What an answer for another device of this person is counted with:
+/// `can_say` when it is by someone this device asks about the team too.
+fn counted_as(team: &str, can_say: bool, held: bool) -> String {
+    match (can_say, held) {
+        (true, _) => format!("it stands, for {team}"),
+        (false, true) => format!("it stands, by someone unknown, {team}"),
+        (false, false) => NOT_HELD.into(),
+    }
 }
 
 #[cfg(test)]
@@ -951,6 +969,13 @@ mod tests {
 
     const NONE: flowsta_certificates::NoRecords = flowsta_certificates::NoRecords;
     const NOW: u64 = 1_800_000_000_000;
+
+    #[test]
+    fn teams_named_only_by_the_mail_share_one_place_in_the_mailbox() {
+        assert_eq!(counted_as("made up", false, false), counted_as("made up too", false, false));
+        assert_ne!(counted_as("a", false, true), counted_as("b", false, true));
+        assert_ne!(counted_as("a", true, false), counted_as("a", false, true), "a stranger's do not take the place of one who was asked");
+    }
 
     fn team_of(pieces: &Pieces) -> String {
         flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash
