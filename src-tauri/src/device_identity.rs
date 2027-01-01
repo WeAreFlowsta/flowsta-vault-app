@@ -525,8 +525,7 @@ pub(crate) async fn reconcile_account_layer(
                     }
                     match crate::vault::encrypt_vault(cfg, &pw) {
                         Ok(mut encrypted) => {
-                            encrypted.display_email =
-                                cfg.web_email.clone().or(cfg.web_username.clone());
+                            encrypted.display_email = cfg.name_at_the_door();
                             if let Err(e) = crate::vault::save_vault(&vault_path, &encrypted) {
                                 log::warn!("[reconcile] persist failed (non-fatal): {}", e);
                             }
@@ -753,7 +752,7 @@ pub async fn update_pending_registration_email(
         let cfg = config.as_mut().ok_or("Vault is locked")?;
         cfg.web_email = email;
         if let Ok(mut encrypted) = crate::vault::encrypt_vault(cfg, &pw) {
-            encrypted.display_email = cfg.web_email.clone().or(cfg.web_username.clone());
+            encrypted.display_email = cfg.name_at_the_door();
             let _ = crate::vault::save_vault(&vault_path, &encrypted);
         }
     }

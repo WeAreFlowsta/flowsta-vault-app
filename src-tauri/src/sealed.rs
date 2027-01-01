@@ -2110,9 +2110,9 @@ mod tests {
                 conductor_key: crate::key_derivation::base64_standard_encode(other.get_raw_39()),
                 removed: false,
             }];
-            let path = crate::paths::known_devices_path(root);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, serde_json::to_vec(&known).unwrap()).unwrap();
+            std::fs::create_dir_all(root).unwrap();
+            crate::at_rest::open_for_test(root);
+            crate::at_rest::write(root, crate::paths::KNOWN_DEVICES, &known).unwrap();
             assert!(crate::devices::is_current_device(root, other.get_raw_39()));
         }
 

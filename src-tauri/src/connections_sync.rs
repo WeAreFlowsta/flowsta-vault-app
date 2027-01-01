@@ -216,8 +216,8 @@ async fn write(state: &Arc<AppState>, entry_type: &str, id: String, body: serde_
 /// One pass. Returns whether anything changed on this device.
 pub async fn round(state: &Arc<AppState>) -> Result<bool, String> {
     let records = crate::sealed::sealed_list_inner(state).await?;
-    let path = crate::paths::shared_connections_path(&state.identity_root());
-    let base: Shared = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let root = state.identity_root();
+    let base: Shared = crate::at_rest::read(&root, crate::paths::SHARED_CONNECTIONS);
     let local = local_shared(state);
     let (steps, elsewhere) = merge(&base, &local, &recorded_in(&records));
     *ELSEWHERE.lock().unwrap() = elsewhere;
@@ -284,8 +284,8 @@ pub async fn round(state: &Arc<AppState>) -> Result<bool, String> {
 
     let now = local_shared(state);
     if now != base {
-        if let Ok(bytes) = serde_json::to_vec(&now) {
-            let _ = std::fs::write(&path, bytes);
+        if let Err(e) = crate::at_rest::write(&root, crate::paths::SHARED_CONNECTIONS, &now) {
+            log::warn!("what the connections were is not kept: {}", e);
         }
     }
     Ok(changed_here)

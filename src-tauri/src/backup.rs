@@ -304,13 +304,103 @@ pub(crate) fn backups_dir(data_dir: &Path) -> PathBuf {
     crate::paths::backups_dir(data_dir)
 }
 
-fn app_backup_dir(data_dir: &Path, client_id: &str) -> PathBuf {
-    backups_dir(data_dir).join(sanitize_id(client_id))
+/// Where a backup of this app with this label is written, under one
+/// device's backups (this one's own, or the copies of another's). The names
+/// say nothing of the app.
+pub(crate) fn place_in(root: &Path, device_dir: &Path, client_id: &str, label: &str) -> PathBuf {
+    let name = |text: &str| crate::at_rest::name_in(root, text).unwrap_or_else(|| sanitize_id(text));
+    device_dir.join(name(client_id)).join(format!("{}.enc", name(label)))
 }
 
-fn backup_file_path(data_dir: &Path, client_id: &str, label: &str) -> PathBuf {
-    let filename = format!("{}.enc", sanitize_id(label));
-    app_backup_dir(data_dir, client_id).join(filename)
+/// The folders an app's backups may be in: by today's name, and by the
+/// app's own id where a backup from before is not put away yet.
+pub(crate) fn app_dirs_in(root: &Path, device_dir: &Path, client_id: &str) -> Vec<PathBuf> {
+    let mut dirs = vec![device_dir.join(sanitize_id(client_id))];
+    dirs.extend(crate::at_rest::name_in(root, client_id).map(|name| device_dir.join(name)));
+    dirs.dedup();
+    dirs
+}
+
+/// Where that backup is now, if it is here.
+pub(crate) fn find_in(root: &Path, device_dir: &Path, client_id: &str, label: &str) -> Option<PathBuf> {
+    let before = device_dir.join(sanitize_id(client_id)).join(format!("{}.enc", sanitize_id(label)));
+    let place = place_in(root, device_dir, client_id, label);
+    // Its place twice: it may be put away between the first look and the second.
+    [place.clone(), before, place].into_iter().find(|path| path.exists())
+}
+
+/// One backup file written or moved at a time: putting the ones from before
+/// away must not cover one an app saves in the same moment.
+static ONE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Write a backup in its place, and remove the same one from where it was
+/// before its name said nothing.
+pub(crate) fn write_in(root: &Path, device_dir: &Path, client_id: &str, label: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = place_in(root, device_dir, client_id, label);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create backup dir: {}", e))?;
+    }
+    crate::at_rest::write_backup(&path, bytes).map_err(|e| format!("Backup write failed: {}", e))?;
+    let before = device_dir.join(sanitize_id(client_id)).join(format!("{}.enc", sanitize_id(label)));
+    if before != path && std::fs::remove_file(&before).is_ok() {
+        let _ = before.parent().map(std::fs::remove_dir); // only if empty
+    }
+    Ok(path)
+}
+
+/// Every folder that holds one device's backups: this one's, and one for
+/// each other device copies are kept of.
+fn device_dirs(root: &Path) -> Vec<PathBuf> {
+    let copies = std::fs::read_dir(crate::paths::backup_copies_dir(root)).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    [vec![backups_dir(root)], copies].concat().into_iter().filter(|dir| dir.is_dir() && !dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect()
+}
+
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map(|files| files.flatten().map(|f| f.path()).filter(|p| p.extension().and_then(|x| x.to_str()) == Some("enc")).collect()).unwrap_or_default()
+}
+
+fn folders_in(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map(|all| all.flatten().map(|f| f.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default()
+}
+
+/// Backups from before their files said nothing: written again in their
+/// place. Runs after an unlock, beside everything else; each one is found
+/// where it is until then. A file that does not read stays where it is.
+pub(crate) fn put_away_from_before(root: &Path) -> usize {
+    let mut moved = 0;
+    for device_dir in device_dirs(root) {
+        for path in folders_in(&device_dir).iter().flat_map(|app| files_in(app)) {
+            // Identity closed (erased, switched away for good): nothing to name it by.
+            if crate::at_rest::name_in(root, "").is_none() {
+                return moved;
+            }
+            if crate::at_rest::is_backup_encrypted(&path) {
+                continue;
+            }
+            let Some(meta) = read_backup_meta(&path) else { continue };
+            let place = place_in(root, &device_dir, &meta.client_id, meta.label.as_deref().unwrap_or("latest"));
+            let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+            if crate::at_rest::name_in(root, "").is_none() {
+                return moved;
+            }
+            // Deleted meanwhile: it stays deleted.
+            let Ok(bytes) = crate::at_rest::read_backup(&path) else { continue };
+            // Saved again meanwhile: the newer one is in its place.
+            if !place.exists() {
+                let written = place.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| e.to_string()).and_then(|()| crate::at_rest::write_backup(&place, &bytes));
+                if let Err(e) = written {
+                    log::warn!("a backup from before was not put away: {e}");
+                    continue;
+                }
+            }
+            if place != path && std::fs::remove_file(&path).is_ok() {
+                let _ = path.parent().map(std::fs::remove_dir); // only if empty
+            }
+            moved += 1;
+        }
+    }
+    moved
 }
 
 // ── Encrypt / Decrypt ──────────────────────────────────────────────
@@ -403,10 +493,10 @@ fn save_backup_with_time(
     // backup is a separate snapshot rather than overwriting "latest".
     let auto_label = format!("backup-{}", unix_now());
     let label_str = label.unwrap_or(&auto_label);
-    let app_dir = app_backup_dir(&app_state.identity_root(), client_id);
-    if app_dir.exists() {
-        let target_path = backup_file_path(&app_state.identity_root(), client_id, label_str);
-        let is_overwrite = target_path.exists();
+    let root = app_state.identity_root();
+    let own = backups_dir(&root);
+    {
+        let is_overwrite = find_in(&root, &own, client_id, label_str).is_some();
 
         if !is_overwrite {
             // Rotation applies ONLY to auto-timestamped snapshots
@@ -418,23 +508,14 @@ fn save_backup_with_time(
             // would make saving one object silently delete another - so
             // named labels are never rotated, only overwritten or deleted
             // by their app (or the user, from Your Data).
-            let mut auto_snapshots: Vec<(std::path::PathBuf, i64)> =
-                std::fs::read_dir(&app_dir)
-                    .map_err(|e| format!("Failed to read backup dir: {}", e))?
-                    .filter_map(|e| e.ok())
-                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("enc"))
-                    .filter_map(|entry| {
-                        let json = std::fs::read_to_string(entry.path()).ok()?;
-                        let enc: EncryptedBackup = serde_json::from_str(&json).ok()?;
-                        let auto = enc
-                            .meta
-                            .label
-                            .as_deref()
-                            .map(|l| l.starts_with("backup-"))
-                            .unwrap_or(true);
-                        auto.then(|| (entry.path(), enc.meta.created_at))
-                    })
-                    .collect();
+            let mut auto_snapshots: Vec<(std::path::PathBuf, i64)> = app_dirs_in(&root, &own, client_id)
+                .iter()
+                .flat_map(|dir| files_in(dir))
+                .filter_map(|path| {
+                    let meta = read_backup_meta(&path)?;
+                    meta.label.as_deref().map_or(true, |l| l.starts_with("backup-")).then_some((path, meta.created_at))
+                })
+                .collect();
 
             let saving_auto = label_str.starts_with("backup-") && created_at.is_none();
             while saving_auto && auto_snapshots.len() >= MAX_BACKUPS_PER_APP {
@@ -445,7 +526,7 @@ fn save_backup_with_time(
                     .map(|(i, _)| i)
                 {
                     let (oldest_path, _) = auto_snapshots.remove(idx);
-                    log::info!("Auto-rotating: deleting oldest snapshot {:?}", oldest_path);
+                    log::info!("Auto-rotating: deleting the oldest snapshot");
                     let _ = std::fs::remove_file(oldest_path);
                 } else {
                     break;
@@ -489,32 +570,27 @@ fn save_backup_with_time(
     };
 
     // Write to disk
-    std::fs::create_dir_all(app_backup_dir(&app_state.identity_root(), client_id))
-        .map_err(|e| format!("Failed to create backup dir: {}", e))?;
-
-    let path = backup_file_path(&app_state.identity_root(), client_id, label_str);
     let json = serde_json::to_string(&encrypted)
         .map_err(|e| format!("Backup serialize failed: {}", e))?;
-    crate::vault::write_atomic(&path, json.as_bytes()).map_err(|e| format!("Backup write failed: {}", e))?;
+    write_in(&root, &own, client_id, label_str, json.as_bytes())?;
 
     log::info!(
-        "Saved backup for {} ({}) - {} bytes, label: {}",
-        app_name,
-        client_id,
+        "Saved a backup for {} - {} bytes, label: {}",
+        crate::logged::mark(client_id),
         data.len(),
-        label_str,
+        crate::logged::mark(label_str),
     );
     crate::backup_sync::note_saved();
 
     Ok(meta)
 }
 
-/// Write one backup as an encrypted file at `path` (a copy of another
-/// device's backup restored from an export). No rotation, no label rules:
+/// Write one backup among the copies of another device's (`device_dir`),
+/// restored from an export. No rotation, no label rules:
 /// the file is what that device held.
 pub(crate) fn write_backup_file(
     app_state: &AppState,
-    path: &Path,
+    device_dir: &Path,
     client_id: &str,
     app_name: &str,
     label: &str,
@@ -542,11 +618,8 @@ pub(crate) fn write_backup_file(
             summary: extract_summary_if_canonical(&plain_view(data, content_type)),
         },
     };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create backup dir: {}", e))?;
-    }
     let json = serde_json::to_string(&encrypted).map_err(|e| format!("Backup serialize failed: {}", e))?;
-    crate::vault::write_atomic(path, json.as_bytes()).map_err(|e| format!("Backup write failed: {}", e))
+    write_in(&app_state.identity_root(), device_dir, client_id, label, json.as_bytes()).map(|_| ())
 }
 
 /// Retrieve and decrypt a backup for an app.
@@ -557,41 +630,45 @@ pub fn retrieve_backup(
 ) -> Result<(Vec<u8>, BackupMeta), String> {
     let keys = backup_keys(app_state)?;
 
+    let root = app_state.identity_root();
+    // Not moved between being found and being read.
+    let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let find = |label: &str| find_in(&root, &backups_dir(&root), client_id, label);
+
     // If no label given, find the most recent backup for this app
     let path = if let Some(l) = label {
-        let p = backup_file_path(&app_state.identity_root(), client_id, l);
-        if !p.exists() {
-            return Err(format!("No backup found for label '{}'", l));
-        }
-        p
+        find(l).ok_or_else(|| format!("No backup found for label '{}'", l))?
     } else {
         // Try "latest" first for backwards compat, then fall back to newest
-        let latest_path = backup_file_path(&app_state.identity_root(), client_id, "latest");
-        if latest_path.exists() {
-            latest_path
-        } else {
-            let metas = list_app_backups(&app_state.identity_root(), client_id)?;
-            let newest = metas.first().ok_or("No backups found for this app")?;
-            backup_file_path(&app_state.identity_root(), client_id, newest.label.as_deref().unwrap_or("latest"))
+        match find("latest") {
+            Some(path) => path,
+            None => {
+                let metas = list_app_backups(&root, client_id)?;
+                let newest = metas.first().ok_or("No backups found for this app")?;
+                find(newest.label.as_deref().unwrap_or("latest")).ok_or("No backups found for this app")?
+            }
         }
     };
 
-    open_backup_file(&path, &keys)
+    let (data, meta) = open_backup_file(&path, &keys)?;
+    // A file says itself which app it is of: one put in another's place is
+    // not given to that one.
+    if meta.client_id != client_id {
+        return Err("No backups found for this app".into());
+    }
+    Ok((data, meta))
 }
 
 /// The label, time and app name stored beside an encrypted backup file.
 pub(crate) fn read_backup_meta(path: &Path) -> Option<BackupMeta> {
-    let json = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<EncryptedBackup>(&json).ok().map(|e| e.meta)
+    serde_json::from_slice::<EncryptedBackup>(&crate::at_rest::read_backup(path).ok()?).ok().map(|e| e.meta)
 }
 
 /// Decrypt one backup file (this device's, or a copy of another device's).
 pub(crate) fn open_backup_file(path: &Path, keys: &BackupKeys) -> Result<(Vec<u8>, BackupMeta), String> {
-    let json = std::fs::read_to_string(path)
-        .map_err(|e| format!("Backup read failed: {}", e))?;
-    let encrypted: EncryptedBackup = serde_json::from_str(&json)
+    let json = crate::at_rest::read_backup(path).map_err(|e| format!("Backup read failed: {}", e))?;
+    let encrypted: EncryptedBackup = serde_json::from_slice(&json)
         .map_err(|e| format!("Backup parse failed: {}", e))?;
-    let client_id = encrypted.meta.client_id.as_str();
 
     let nonce_bytes = hex::decode(&encrypted.nonce)
         .map_err(|_| "Backup bad nonce hex".to_string())?;
@@ -605,7 +682,6 @@ pub(crate) fn open_backup_file(path: &Path, keys: &BackupKeys) -> Result<(Vec<u8
         Some(ref idk) => match decrypt_with_key(&ciphertext, &nonce_bytes, idk) {
             Ok(p) => p,
             Err(_) => {
-                log::debug!("backup {}/{:?}: legacy key", client_id, encrypted.meta.label);
                 decrypt_with_key(&ciphertext, &nonce_bytes, &keys.legacy)?
             }
         },
@@ -617,42 +693,31 @@ pub(crate) fn open_backup_file(path: &Path, keys: &BackupKeys) -> Result<(Vec<u8
 
 /// List all backups for a specific app.
 pub fn list_app_backups(data_dir: &Path, client_id: &str) -> Result<Vec<BackupMeta>, String> {
-    let app_dir = app_backup_dir(data_dir, client_id);
-    if !app_dir.exists() {
-        return Ok(Vec::new());
-    }
-
-    let mut metas = Vec::new();
-    let entries = std::fs::read_dir(&app_dir)
-        .map_err(|e| format!("Failed to read backup dir: {}", e))?;
-
-    for entry in entries.filter_map(|e| e.ok()) {
-        let path = entry.path();
-        if path.extension().and_then(|x| x.to_str()) != Some("enc") {
-            continue;
-        }
-        if let Ok(json) = std::fs::read_to_string(&path) {
-            if let Ok(encrypted) = serde_json::from_str::<EncryptedBackup>(&json) {
-                metas.push(encrypted.meta);
-            }
-        }
-    }
+    let mut metas: Vec<BackupMeta> = app_dirs_in(data_dir, &backups_dir(data_dir), client_id)
+        .iter()
+        .flat_map(|dir| files_in(dir))
+        .filter_map(|path| read_backup_meta(&path))
+        .collect();
 
     metas.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     Ok(metas)
 }
 
-/// Get backup stats for all apps.
-/// One app's backups in one folder, summarized - or None when the folder
-/// holds no backup file.
-fn summarize_app_dir(dir: &Path) -> Option<AppBackupSummary> {
-    let dir_name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+/// What is kept of every backup in one device's folder, by app.
+fn metas_by_app(device_dir: &Path) -> std::collections::BTreeMap<String, Vec<BackupMeta>> {
+    let mut by_app: std::collections::BTreeMap<String, Vec<BackupMeta>> = Default::default();
+    for meta in folders_in(device_dir).iter().flat_map(|app| files_in(app)).filter_map(|path| read_backup_meta(&path)) {
+        by_app.entry(meta.client_id.clone()).or_default().push(meta);
+    }
+    by_app
+}
 
+/// One app's backups, summarized.
+fn summarize(client_id: String, metas: Vec<BackupMeta>) -> AppBackupSummary {
     let mut app_backups = 0;
     let mut app_size = 0;
     let mut last_at = 0i64;
-    let mut app_name = dir_name.clone();
-    let mut client_id = dir_name.clone();
+    let mut app_name = client_id.clone();
     let mut latest_summary: Option<BackupRecordSummary> = None;
     let mut has_manifest = false;
     let mut manifest_summary: Option<BackupRecordSummary> = None;
@@ -660,54 +725,37 @@ fn summarize_app_dir(dir: &Path) -> Option<AppBackupSummary> {
         std::collections::HashSet::new();
     let mut labels: Vec<String> = Vec::new();
 
-    if let Ok(files) = std::fs::read_dir(dir) {
-        for file in files.filter_map(|f| f.ok()) {
-            let path = file.path();
-            if path.extension().and_then(|x| x.to_str()) != Some("enc") {
-                continue;
+    for meta in metas {
+        app_backups += 1;
+        app_size += meta.data_size;
+        if let Some(label) = meta.label.as_deref() {
+            labels.push(label.to_string());
+            if label == "manifest" {
+                has_manifest = true;
+            } else if let Some(rest) = label.strip_prefix("conv-") {
+                // Multi-part objects ("....pN") are one
+                // conversation.
+                let base = rest
+                    .rsplit_once(".p")
+                    .filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
+                    .map(|(b, _)| b)
+                    .unwrap_or(rest);
+                conv_bases.insert(base.to_string());
             }
-            if let Ok(json) = std::fs::read_to_string(&path) {
-                if let Ok(enc) = serde_json::from_str::<EncryptedBackup>(&json) {
-                    app_backups += 1;
-                    app_size += enc.meta.data_size;
-                    if let Some(label) = enc.meta.label.as_deref() {
-                        labels.push(label.to_string());
-                        if label == "manifest" {
-                            has_manifest = true;
-                        } else if let Some(rest) = label.strip_prefix("conv-") {
-                            // Multi-part objects ("....pN") are one
-                            // conversation.
-                            let base = rest
-                                .rsplit_once(".p")
-                                .filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
-                                .map(|(b, _)| b)
-                                .unwrap_or(rest);
-                            conv_bases.insert(base.to_string());
-                        }
-                    }
-                    if enc.meta.created_at > last_at {
-                        last_at = enc.meta.created_at;
-                        app_name = enc.meta.app_name.clone();
-                        client_id = enc.meta.client_id.clone();
-                        latest_summary = enc.meta.summary.clone();
-                    }
-                    // The manifest's summary describes the WHOLE
-                    // per-object backup - it wins over whichever
-                    // object happens to be newest.
-                    if enc.meta.label.as_deref() == Some("manifest") {
-                        if enc.meta.summary.is_some() {
-                            manifest_summary = enc.meta.summary.clone();
-                        }
-                    }
-                }
-            }
+        }
+        // The manifest's summary describes the WHOLE per-object backup - it
+        // wins over whichever object happens to be newest.
+        if meta.label.as_deref() == Some("manifest") && meta.summary.is_some() {
+            manifest_summary = meta.summary.clone();
+        }
+        if meta.created_at > last_at {
+            last_at = meta.created_at;
+            app_name = meta.app_name;
+            latest_summary = meta.summary;
         }
     }
 
-    if app_backups == 0 {
-        return None;
-    }
-    Some(AppBackupSummary {
+    AppBackupSummary {
         client_id,
         app_name,
         backup_count: app_backups,
@@ -721,7 +769,7 @@ fn summarize_app_dir(dir: &Path) -> Option<AppBackupSummary> {
             labels
         },
         from_device: None,
-    })
+    }
 }
 
 pub fn get_backup_stats(data_dir: &Path) -> BackupStats {
@@ -731,17 +779,11 @@ pub fn get_backup_stats(data_dir: &Path) -> BackupStats {
     let mut total_backups = 0;
     let mut total_size = 0;
 
-    if let Ok(entries) = std::fs::read_dir(&base) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            if !entry.path().is_dir() {
-                continue;
-            }
-            if let Some(summary) = summarize_app_dir(&entry.path()) {
-                total_backups += summary.backup_count;
-                total_size += summary.total_size;
-                apps.push(summary);
-            }
-        }
+    for (client_id, metas) in metas_by_app(&base) {
+        let summary = summarize(client_id, metas);
+        total_backups += summary.backup_count;
+        total_size += summary.total_size;
+        apps.push(summary);
     }
 
     // The copies kept of the other devices' backups, one row per app per
@@ -754,13 +796,11 @@ pub fn get_backup_stats(data_dir: &Path) -> BackupStats {
             if install_id.starts_with('.') {
                 continue;
             }
-            let Ok(app_dirs) = std::fs::read_dir(device.path()) else { continue };
-            for app_dir in app_dirs.filter_map(|a| a.ok()).filter(|a| a.path().is_dir()) {
-                if let Some(mut summary) = summarize_app_dir(&app_dir.path()) {
-                    summary.from_device = Some(install_id.clone());
-                    total_size += summary.total_size;
-                    apps.push(summary);
-                }
+            for (client_id, metas) in metas_by_app(&device.path()) {
+                let mut summary = summarize(client_id, metas);
+                summary.from_device = Some(install_id.clone());
+                total_size += summary.total_size;
+                apps.push(summary);
             }
         }
     }
@@ -777,15 +817,12 @@ pub fn get_backup_stats(data_dir: &Path) -> BackupStats {
 
 /// Delete all backups for a specific app.
 pub fn delete_app_backups(data_dir: &Path, client_id: &str) -> Result<usize, String> {
-    let app_dir = app_backup_dir(data_dir, client_id);
-    if !app_dir.exists() {
-        return Ok(0);
-    }
-
+    // Not while one is being put away: it would be written again after.
+    let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let (mut deleted, mut stayed) = (0, 0);
-    for entry in std::fs::read_dir(&app_dir).map_err(|e| format!("Failed to read backup dir: {}", e))?.filter_map(|e| e.ok()) {
-        if entry.path().extension().and_then(|x| x.to_str()) == Some("enc") {
-            match std::fs::remove_file(entry.path()) {
+    for app_dir in app_dirs_in(data_dir, &backups_dir(data_dir), client_id) {
+        for file in files_in(&app_dir) {
+            match std::fs::remove_file(file) {
                 Ok(()) => deleted += 1,
                 Err(e) => {
                     log::warn!("A save could not be deleted: {}", e);
@@ -793,12 +830,11 @@ pub fn delete_app_backups(data_dir: &Path, client_id: &str) -> Result<usize, Str
                 }
             }
         }
+        // Remove the directory if empty
+        let _ = std::fs::remove_dir(&app_dir);
     }
 
-    // Remove the directory if empty
-    let _ = std::fs::remove_dir(&app_dir);
-
-    log::info!("Deleted {} backups for {}", deleted, client_id);
+    log::info!("Deleted {} backups of one app", deleted);
     if deleted > 0 {
         // A removal reaches the other devices the way a save does: the
         // devices loop wakes and says so, instead of waiting for its next
@@ -814,21 +850,13 @@ pub fn delete_app_backups(data_dir: &Path, client_id: &str) -> Result<usize, Str
 /// Delete a specific backup by label.
 pub fn delete_backup(data_dir: &Path, client_id: &str, label: Option<&str>) -> Result<(), String> {
     let label_str = label.unwrap_or("latest");
-    let path = backup_file_path(data_dir, client_id, label_str);
-    if !path.exists() {
-        return Err(format!("No backup found for label '{}'", label_str));
-    }
+    let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = find_in(data_dir, &backups_dir(data_dir), client_id, label_str).ok_or_else(|| format!("No backup found for label '{}'", label_str))?;
     std::fs::remove_file(&path).map_err(|e| format!("Failed to delete backup: {}", e))?;
     // Said to the other devices at once, as a save is (see `delete_app_backups`).
     crate::backup_sync::note_saved();
 
-    // Remove the app dir if now empty
-    let app_dir = app_backup_dir(data_dir, client_id);
-    if let Ok(entries) = std::fs::read_dir(&app_dir) {
-        if entries.into_iter().next().is_none() {
-            let _ = std::fs::remove_dir(&app_dir);
-        }
-    }
+    let _ = path.parent().map(std::fs::remove_dir); // only if empty
 
     Ok(())
 }
@@ -989,7 +1017,7 @@ pub fn export_all_data_with_progress(
                     }));
                 }
                 Err(e) => {
-                    log::warn!("Failed to decrypt backup {} for {}: {}", label, app_summary.client_id, e);
+                    log::warn!("Failed to decrypt a backup of {}: {}", crate::logged::mark(&app_summary.client_id), e);
                     left_out += 1;
                 }
             }
@@ -1027,7 +1055,7 @@ pub fn export_all_data_with_progress(
                                 "restore_base64": base64_standard_encode(&data),
                             })),
                             Err(e) => {
-                                log::warn!("A copy of another device's backup did not open ({:?}): {}", file, e);
+                                log::warn!("A copy of another device's backup did not open ({}): {}", crate::logged::mark(&file.to_string_lossy()), e);
                                 left_out += 1;
                             }
                         }
@@ -1233,13 +1261,54 @@ mod rotation_tests {
         assert_eq!(plain, b"hello legacy");
         // A write now uses the identity key: the file no longer decrypts with legacy.
         save_backup(&state, "app-a", "App A", Some("slot"), b"hello identity", None).unwrap();
-        let raw: EncryptedBackup = serde_json::from_slice(&std::fs::read(backup_file_path(dir.path(), "app-a", "slot")).unwrap()).unwrap();
+        let raw: EncryptedBackup = serde_json::from_slice(&crate::at_rest::read_backup(&place_in(dir.path(), &backups_dir(dir.path()), "app-a", "slot")).unwrap()).unwrap();
         let ct = hex::decode(&raw.ciphertext).unwrap();
         let nonce = hex::decode(&raw.nonce).unwrap();
         assert!(decrypt_with_key(&ct, &nonce, &[7u8; 32]).is_err(), "must be under the identity key now");
         assert_eq!(decrypt_with_key(&ct, &nonce, &[9u8; 32]).unwrap(), b"hello identity");
         let (plain2, _) = retrieve_backup(&state, "app-a", Some("slot")).unwrap();
         assert_eq!(plain2, b"hello identity");
+    }
+
+    /// Nothing under the backups says which app one is of. One from before
+    /// is found where it is, and then put away under its new name.
+    #[test]
+    fn a_backup_says_nothing_of_its_app_on_the_disk_and_one_from_before_is_put_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let state = state_with_key(root);
+        save_backup(&state, "openboard_app", "Openboard", Some("conv-1"), b"one", None).unwrap();
+        save_backup(&state, "openboard_app", "Openboard", Some("conv-2"), b"two", None).unwrap();
+        assert!(backups_dir(root).join("openboard_app/conv-1.enc").exists(), "no key: as before");
+
+        crate::at_rest::open_for_test(root);
+        let read = |label: &str| retrieve_backup(&state, "openboard_app", Some(label)).unwrap().0;
+        assert_eq!(read("conv-1"), b"one");
+        // Saved again before its turn: the new one is the one that stays.
+        save_backup(&state, "openboard_app", "Openboard", Some("conv-2"), b"two, newer", None).unwrap();
+        assert_eq!(list_app_backups(root, "openboard_app").unwrap().len(), 2);
+        assert_eq!(get_backup_stats(root).app_count, 1, "one app, in two folders for a moment");
+        assert_eq!(put_away_from_before(root), 1);
+        assert_eq!(put_away_from_before(root), 0);
+        assert_eq!((read("conv-1"), read("conv-2")), (b"one".to_vec(), b"two, newer".to_vec()));
+        assert_eq!(get_backup_stats(root).total_backups, 2);
+
+        let mut everything = Vec::new();
+        for path in folders_in(&backups_dir(root)).iter().flat_map(|app| files_in(app)) {
+            everything.extend(path.to_string_lossy().trim_start_matches(&*root.to_string_lossy()).as_bytes().to_vec());
+            everything.extend(std::fs::read(&path).unwrap());
+        }
+        for word in ["penboard", "conv-", "client_id"] {
+            assert!(!everything.windows(word.len()).any(|w| w == word.as_bytes()), "{word}");
+        }
+        // A file in another app's place is not given to that app.
+        let taken = place_in(root, &backups_dir(root), "another_app", "conv-1");
+        std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+        std::fs::copy(place_in(root, &backups_dir(root), "openboard_app", "conv-1"), &taken).unwrap();
+        assert!(retrieve_backup(&state, "another_app", Some("conv-1")).is_err());
+        std::fs::remove_dir_all(taken.parent().unwrap()).unwrap();
+        assert_eq!(delete_app_backups(root, "openboard_app"), Ok(2));
+        assert!(folders_in(&backups_dir(root)).is_empty());
     }
 
     #[test]

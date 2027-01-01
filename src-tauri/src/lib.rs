@@ -6,6 +6,8 @@ mod backup_sync;
 mod bundles;
 mod agreement_days;
 mod agreements;
+mod at_rest;
+mod logged;
 mod promises;
 mod allowance;
 mod words;
@@ -262,6 +264,9 @@ pub fn run() {
             };
             std::fs::create_dir_all(&data_dir).expect("Failed to create data directory");
 
+            if let Ok(logs) = app.path().app_log_dir() {
+                logged::clear_from_before(&logs);
+            }
             log::info!("Flowsta Vault starting up (v{})", env!("CARGO_PKG_VERSION"));
             log::info!("Data dir: {:?}", data_dir);
             if let Ok(log_dir) = app.path().app_log_dir() {
@@ -629,6 +634,8 @@ pub fn run() {
             devices::devices_progress,
             devices::devices_known_count,
             commands::my_signing_keys,
+            commands::kept_signature_list,
+            commands::keep_signature_list,
             commands::cells_ready,
             commands::can_hand_over,
             commands::joined_setup_pending,

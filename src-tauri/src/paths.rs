@@ -49,6 +49,18 @@ pub const KNOWN_DEVICES: &str = "known-devices.json";
 pub const SHARED_CONNECTIONS: &str = "shared-connections.json";
 /// Where this device's Activity log has been written to the identity's records up to.
 pub const ACTIVITY_SYNCED: &str = "activity-synced.json";
+/// Apps Flowsta is still to be told no longer get the email address.
+pub const EMAIL_STOPS_OWED: &str = "email-stops-owed.json";
+/// Device removals whose public record on identity 1.5 is still to be
+/// published (see `devices::publish_owed_removals`).
+pub const REMOVALS_OWED: &str = "removals-to-publish.json";
+/// The usernames and the shown names of people this Vault looked up.
+pub const PEOPLE_FOUND: &str = "people_found.json";
+pub const PEOPLE_SHOWN: &str = "people_shown.json";
+/// The signature list as the page last had it, to show at once.
+pub const SIGNATURE_LIST: &str = "signature-list.json";
+/// What can be told of the connections before the unlock (`at_rest`).
+pub const KNOWN_LINKS: &str = "known-links.json";
 
 // ---- device-level ----------------------------------------------------------
 /// Plaintext marker with the active identity's agent key; selects the
@@ -112,6 +124,12 @@ pub const IDENTITY_STORE_FILES: &[&str] = &[
     KNOWN_DEVICES,
     SHARED_CONNECTIONS,
     ACTIVITY_SYNCED,
+    EMAIL_STOPS_OWED,
+    REMOVALS_OWED,
+    SIGNATURE_LIST,
+    PEOPLE_FOUND,
+    PEOPLE_SHOWN,
+    KNOWN_LINKS,
     DEVICE_CERTIFICATE,
     DEVICE_SHOWN,
 ];
@@ -137,11 +155,9 @@ pub fn store_path(root: &Path, name: &str) -> PathBuf { root.join(name) }
 pub fn mau_store_path(root: &Path) -> PathBuf { root.join(MAU_EVENTS) }
 pub fn quota_cache_path(root: &Path) -> PathBuf { root.join(QUOTA_CACHE) }
 pub fn quota_key_path(root: &Path) -> PathBuf { root.join(QUOTA_KEY) }
-/// Apps Flowsta is still to be told no longer get the email address.
-pub fn email_stops_owed_path(root: &Path) -> PathBuf { root.join("email-stops-owed.json") }
+pub fn known_links_path(root: &Path) -> PathBuf { root.join(KNOWN_LINKS) }
 /// When everything was last exported from this device, in unix seconds.
 pub fn last_export_path(root: &Path) -> PathBuf { root.join("last-export") }
-pub fn activity_path(root: &Path) -> PathBuf { root.join(ACTIVITY_FILE) }
 pub fn restore_choice_path(root: &Path) -> PathBuf { root.join(RESTORE_CHOICE_MARKER) }
 pub fn removed_marker_path(root: &Path) -> PathBuf { root.join(REMOVED_MARKER) }
 /// Written on a device that joined an identity once its first full round
@@ -150,13 +166,6 @@ pub fn setup_done_path(root: &Path) -> PathBuf { root.join("setup-done") }
 /// Written when an identity's records have moved to the 0.7 line and its
 /// writes go there (see `move_07`). Absent = everything on 0.6, as before.
 pub fn moved_07_path(root: &Path) -> PathBuf { root.join("moved-07") }
-pub fn known_devices_path(root: &Path) -> PathBuf { root.join(KNOWN_DEVICES) }
-pub fn account_devices_path(root: &Path) -> PathBuf { root.join(ACCOUNT_DEVICES) }
-pub fn shared_connections_path(root: &Path) -> PathBuf { root.join(SHARED_CONNECTIONS) }
-/// Device removals whose public record on identity 1.5 is still to be
-/// published (see `devices::publish_owed_removals`).
-pub fn removals_owed_path(root: &Path) -> PathBuf { root.join("removals-to-publish.json") }
-pub fn activity_synced_path(root: &Path) -> PathBuf { root.join(ACTIVITY_SYNCED) }
 
 // ---- partitions ------------------------------------------------------------
 /// Folder under the device root that holds one sub-folder per identity.
@@ -273,6 +282,9 @@ pub fn settings_path(device_root: &Path) -> PathBuf { device_root.join(SETTINGS_
 pub fn updates_path(device_root: &Path) -> PathBuf { device_root.join(UPDATES_FILE) }
 pub fn show_after_restart_path(device_root: &Path) -> PathBuf { device_root.join(SHOW_AFTER_RESTART_FILE) }
 pub fn install_id_path(device_root: &Path) -> PathBuf { device_root.join(INSTALL_ID_FILE) }
+/// Written once the logs from before they said no names are gone.
+/// In the folder the logs are in, which every build of the Vault on the account shares.
+pub fn logs_cleared_path(logs: &Path) -> PathBuf { logs.join("say-no-names") }
 /// The name the person gave this device (Settings → Devices); absent, the
 /// computer's hostname names it.
 pub fn device_name_path(device_root: &Path) -> PathBuf { device_root.join("device-name") }
@@ -369,6 +381,9 @@ mod tests {
             assert!(![LAIR_DIR, CONDUCTOR_DIR, BACKUPS_DIR].contains(n));
         }
         assert!(IDENTITY_STORE_FILES.contains(&VAULT_FILE));
+        for n in crate::at_rest::FILES {
+            assert!(IDENTITY_STORE_FILES.contains(n), "{n} moves and goes with its identity");
+        }
         assert!(!IDENTITY_STORE_FILES.contains(&ACTIVE_IDENTITY_MARKER), "the marker selects the root; it cannot live in it");
         assert!(!IDENTITY_STORE_FILES.contains(&SETTINGS_FILE));
     }

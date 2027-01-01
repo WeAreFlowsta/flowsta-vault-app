@@ -716,29 +716,31 @@ export default component$(() => {
           : identity.web_agent_pub_key || identity.agent_pub_key;
       refreshPlan();
 
-      // Scope the signatures cache to this agent_pub_key. If a previous
-      // identity sat in localStorage (Reset Vault → new identity, restore
-      // from a different recovery phrase, multiple users on one machine)
-      // this prevents the old data from being hydrated into the new
-      // session - hydrate returns [] when the cache key doesn't match.
+      // The kept list is this identity's: the Vault answers for the open
+      // one only, so nothing of an earlier identity comes up here.
       setActiveSignatureAgent(identity.agent_pub_key);
       // Only what one of this identity's own keys signed is ever shown,
       // whatever an earlier session left in the cache.
       const mine = await invoke<string[]>("my_signing_keys")
         .then((k) => new Set(k))
         .catch(() => null);
+      const kept = await hydrateSignaturesCache<any>();
       const cached = oneCopyPerOriginal(
         dropCarriedOriginals(
-          hydrateSignaturesCache<any>().filter(
+          kept.filter(
             (s: any) => !mine || !s.agent_pub_key || mine.has(s.agent_pub_key),
           ),
         ),
       );
-      if (cached.length > 0 && signaturesSig.value.length === 0) {
-        signaturesSig.value = cached;
-        signaturesLoaded.value = true;
+      // A newer list may have come in while this one was being read: then
+      // it stands, here and in the file.
+      if (signaturesSig.value.length === 0) {
+        if (cached.length > 0) {
+          signaturesSig.value = cached;
+          signaturesLoaded.value = true;
+        }
+        if (mine && cached.length !== kept.length) persistSignaturesCache(cached);
       }
-      if (mine) persistSignaturesCache(cached);
     } catch {
       // Non-critical - header just won't show profile info
     }

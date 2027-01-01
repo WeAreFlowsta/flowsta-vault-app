@@ -52,6 +52,11 @@ pub struct VaultConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_conductor_seed: Option<Vec<u8>>,
 
+    /// The identity's own files that were encrypted (`at_rest`): from then
+    /// on a plain one in the place of any of them is not believed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encrypted_files: Vec<String>,
+
     /// True on a device that was ADDED to an identity that already existed
     /// (by recovery phrase or from another device). Such a device fills in
     /// a once-per-identity record only until the real one arrives from the
@@ -205,6 +210,12 @@ impl VaultConfig {
     pub fn conductor_seed_bytes(&self) -> Option<[u8; 32]> {
         let seed = self.conductor_seed.as_ref().or(self.device_seed.as_ref())?;
         <[u8; 32]>::try_from(seed.as_slice()).ok()
+    }
+
+    /// What the unlock screen can call this identity when it has no label:
+    /// outside the encryption, so the email only where there is no username.
+    pub fn name_at_the_door(&self) -> Option<String> {
+        self.web_username.clone().or(self.web_email.clone())
     }
 
     /// Whether this device's conductor has a key of its own.
@@ -369,29 +380,22 @@ pub fn quarantine_file(path: &std::path::Path, why: &str) -> Option<std::path::P
     }
 }
 
-/// Read a JSON list/map file that the Vault owns. A missing file is the
-/// empty default; a file that does not parse is quarantined (never silently
-/// treated as empty, which the next save would then make permanent).
-pub fn load_json_or_quarantine<T: Default + serde::de::DeserializeOwned>(path: &std::path::Path) -> T {
-    match std::fs::read_to_string(path) {
-        Ok(json) => match serde_json::from_str::<T>(&json) {
-            Ok(v) => v,
-            Err(e) => {
-                quarantine_file(path, &e.to_string());
-                T::default()
-            }
-        },
-        Err(_) => T::default(),
-    }
-}
-
 /// Save encrypted vault to disk - atomically, keeping the previous good
 /// file as `vault.enc.bak` so a damaged primary still has a way back.
 pub fn save_vault(path: &std::path::Path, encrypted: &EncryptedVault) -> Result<(), VaultError> {
     let json = serde_json::to_string_pretty(encrypted)
         .map_err(|e| VaultError::Serialization(e.to_string()))?;
-    if path.exists() {
-        let _ = std::fs::copy(path, backup_path(path));
+    if let Ok(before) = std::fs::read_to_string(path) {
+        // The name shown at the unlock is readable in both: the one from
+        // before (an email address, say) does not stay in the copy.
+        let kept = match serde_json::from_str::<EncryptedVault>(&before) {
+            Ok(mut before) => {
+                before.display_email = encrypted.display_email.clone();
+                serde_json::to_string_pretty(&before).ok()
+            }
+            Err(_) => None,
+        };
+        let _ = write_atomic(&backup_path(path), kept.unwrap_or(before).as_bytes());
     }
     write_atomic(path, json.as_bytes())?;
     Ok(())
@@ -547,6 +551,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_copy_kept_of_the_file_before_shows_the_name_of_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.enc");
+        let named = |name: &str| {
+            let mut encrypted = encrypt_vault(&config_with(Some(vec![5u8; 32]), None), "a password").unwrap();
+            encrypted.display_email = Some(name.into());
+            encrypted
+        };
+        save_vault(&path, &named("kim@mail.example")).unwrap();
+        save_vault(&path, &named("kim")).unwrap();
+        for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            assert!(!std::fs::read_to_string(file.path()).unwrap().contains("mail.example"), "{:?}", file.path());
+        }
+        let before: EncryptedVault = serde_json::from_str(&std::fs::read_to_string(backup_path(&path)).unwrap()).unwrap();
+        assert!(decrypt_vault(&before, "a password").is_ok(), "it still opens");
+    }
+
+    #[test]
     fn test_encrypt_decrypt_roundtrip() {
         let config = VaultConfig {
             agent_pub_key: "uhCAkTestKey123".to_string(),
@@ -556,6 +578,7 @@ mod tests {
             device_seed: Some(vec![1u8; 32]),
             conductor_seed: None,
             pending_conductor_seed: None,
+            encrypted_files: Vec::new(),
             joined_existing: false,
             has_other_device: None,
             continued_without: false,
@@ -613,6 +636,7 @@ mod tests {
             device_seed: None,
             conductor_seed: None,
             pending_conductor_seed: None,
+            encrypted_files: Vec::new(),
             joined_existing: false,
             has_other_device: None,
             continued_without: false,
@@ -644,18 +668,6 @@ mod tests {
         let result = decrypt_vault(&encrypted, "wrong-password");
 
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn corrupt_store_is_quarantined_and_reads_as_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("linked-apps.json");
-        std::fs::write(&p, b"{not json").unwrap();
-        let v: Vec<String> = load_json_or_quarantine(&p);
-        assert!(v.is_empty());
-        assert!(!p.exists(), "the corrupt file is moved aside");
-        let aside: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".corrupt-")).collect();
-        assert_eq!(aside.len(), 1);
     }
 
     #[test]
