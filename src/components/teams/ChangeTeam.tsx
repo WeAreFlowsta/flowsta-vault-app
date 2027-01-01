@@ -298,6 +298,11 @@ export const ChangedLines = component$<{
         {tense === "would" ? `${settlesTies} would settle a tie.` : namedLine("settles_ties", settlesTies)}
       </span>
     )}
+    {changed.held_more && !changed.unreadable && (
+      <span class="text-sm text-fg" data-testid="team-changed-held-more">
+        The version before held more than can be shown here. Everything the new one says is listed as new.
+      </span>
+    )}
     {/* Part by part where the agreement is a page of blocks, as whoever wrote it saw it. */}
     {changed.parts && changed.parts.length > 0 ? (
       <div class="flex flex-col">
