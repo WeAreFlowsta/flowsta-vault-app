@@ -3155,6 +3155,8 @@ pub(crate) struct TeamOut {
     pub who_can_be: Option<String>,
     /// It is time for this person, who can remove people, to look again at who meets that.
     pub look_at_members: bool,
+    /// The secrets this person can set whose value nobody changed for a year.
+    pub old_secrets: Vec<OldSecret>,
     /// Who settles a tie, where the agreement names someone, and after how many days shown.
     pub tie_breaker: Option<TieOut>,
     /// When the team ends by itself, where the agreement says it does.
@@ -4058,6 +4060,10 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             look_at_members: match (&pieces, &record) {
                 (Ok(pieces), Ok(record)) => i_may.contains(&"remove_member") && record.state.people() > 1 && time_to_look(pieces, record, held.looked_at, crate::agreements::now_ms()),
                 _ => false,
+            },
+            old_secrets: match (&pieces, &record) {
+                (Ok(pieces), Ok(record)) => old_secrets(&me, &record.state, pieces, crate::agreements::now_ms()),
+                _ => Vec::new(),
             },
             i_owe_notice: record.as_ref().ok().and_then(|record| record.state.owes_notice(&me).filter(|_| record.state.people() > 1)),
             notices: record.as_ref().map(|record| record.state.notices.iter().map(|(who, since)| {
@@ -5342,6 +5348,23 @@ pub(crate) async fn team_who_runs(team: String, state: tauri::State<'_, Arc<AppS
 
 // ── A team's secrets ────────────────────────────────────────────────────
 
+/// A secret whose value is old, for the team's page.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct OldSecret {
+    pub name: String,
+    /// When its value was set.
+    pub since: u64,
+}
+
+/// The secrets `me` can set whose value has stood for a year or more.
+fn old_secrets(me: &str, state: &teams::State, pieces: &Pieces, now: u64) -> Vec<OldSecret> {
+    let mine = secrets_named(state).into_iter().any(|(name, _)| crate::team_secrets::may(state, me, &crate::team_secrets::set_power(&name), now));
+    if state.ended || pieces.secrets.is_empty() || !mine {
+        return Vec::new();
+    }
+    secrets_of(me, state, pieces, None, now).into_iter().filter(|secret| secret.i_can_set).filter_map(|secret| Some(OldSecret { since: secret.set_at.filter(|at| now.saturating_sub(*at) >= crate::team_secrets::OLD_AFTER_MS)?, name: secret.name })).collect()
+}
+
 /// One of a team's secrets, for its page: never the value.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct SecretOut {
@@ -5470,11 +5493,81 @@ pub(crate) async fn secret_set(state: &Arc<AppState>, team: &str, name: &str, va
     let (me, _, current, _, record) = open_team(state, team).await?;
     let now = crate::agreements::now_ms();
     if !crate::team_secrets::holds(&record.state, &me, &crate::team_secrets::set_power(name)) {
-        return Err("The team's agreement does not let you set this secret.".into());
+        return Err(NOT_YOURS_TO_SET.into());
     }
     let to = crate::team_secrets::holders(&record.state, name, now);
     let piece = crate::team_secrets::make(team, name, value, &to, now, |text| sign_as(state, &me, text, now))?;
     write(state, &current, &Piece::Secret(piece)).await
+}
+
+/// The names of a team's secrets that hold `value`, of those `me` can open;
+/// each with whether it is that to the last byte, or but for a line end.
+fn secrets_with(me: &str, seed: &[u8; 32], state: &teams::State, pieces: &Pieces, value: &[u8], now: u64) -> Vec<(String, bool)> {
+    crate::team_secrets::read(state, &pieces.secrets, &pieces.secrets_shared, now, &flowsta_certificates::NoRecords)
+        .into_iter()
+        .filter_map(|secret| {
+            let opened = secret.open(me, seed)?;
+            crate::team_secrets::same_value(&opened.value, value).then(|| (secret.name.clone(), opened.value == value))
+        })
+        .collect()
+}
+
+/// What is said where other secrets hold the value a person gives: each by
+/// its name, with its team where that is another one.
+fn same_value_line(found: &[(Option<String>, String)]) -> String {
+    let named: Vec<String> = found.iter().map(|(team, name)| team.as_ref().map_or_else(|| name.clone(), |team| format!("{name} in \u{201c}{team}\u{201d}"))).collect();
+    let better = "Safer: make a separate value where it comes from, and save that one.";
+    match named.split_last() {
+        Some((one, [])) => format!("{one} has this same value, so whoever gets one of them has both. {better}"),
+        Some((last, rest)) => format!("{} and {last} have this same value, so whoever gets one of them has them all. {better}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+const NOT_YOURS_TO_SET: &str = "The team's agreement does not let you set this secret.";
+
+/// How long the other teams are looked through for a value given here, each.
+const LOOK_THROUGH: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Sets a secret to the value a person gives. `Some`: nothing was set, and
+/// what to say first, since another secret this identity can open holds
+/// this value; with `anyway` it is set all the same. The value the secret
+/// has already is not taken: it would look new and be the old one.
+/// Whoever wants just that (to seal it anew) takes the value away first.
+pub(crate) async fn secret_given(state: &Arc<AppState>, team: &str, name: &str, value: &[u8], anyway: bool) -> Result<Option<String>, String> {
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
+    if !crate::team_secrets::holds(&record.state, &me, &crate::team_secrets::set_power(name)) {
+        return Err(NOT_YOURS_TO_SET.into());
+    }
+    let now = crate::agreements::now_ms();
+    let seed = crate::delivery::identity_seed(state).ok_or("Unlock your Vault first.")?;
+    let here = secrets_with(&me, &seed, &record.state, &pieces, value, now);
+    if here.iter().any(|(have, exactly)| have == name && *exactly) {
+        return Err(format!("{name} has this value already. Change it where it comes from, then save the new one here. To save the same value again, take it away first on the team's page."));
+    }
+    if !anyway {
+        let mut found: Vec<(Option<String>, String)> = here.into_iter().filter(|(have, _)| have != name).map(|(name, _)| (None, name)).collect();
+        let mut not_all = false;
+        for (held, _) in held_all(state).await?.into_iter().filter(|(held, _)| held.team != team) {
+            let other = async {
+                let pieces = read(state, &held).await.ok()?;
+                let record = pieces.read(&held.team, &flowsta_certificates::NoRecords).ok()?;
+                let named = secrets_with(&me, &seed, &record.state, &pieces, value, now);
+                Some(named.into_iter().map(|(name, _)| (Some(record.state.rules.title.clone()), name)).collect::<Vec<_>>())
+            };
+            match tokio::time::timeout(LOOK_THROUGH, other).await {
+                Ok(Some(more)) => found.extend(more),
+                _ => not_all = true,
+            }
+        }
+        if !found.is_empty() {
+            return Ok(Some(same_value_line(&found)));
+        }
+        if not_all {
+            return Ok(Some("One of your other teams could not be read just now, so your Vault can't say whether a secret there has this same value.".into()));
+        }
+    }
+    secret_set(state, team, name, Some(value)).await.map(|_| None)
 }
 
 /// Whether this identity may set the secret `name` in a team: the team's
@@ -5482,7 +5575,7 @@ pub(crate) async fn secret_set(state: &Arc<AppState>, team: &str, name: &str, va
 pub(crate) async fn secret_for_set(state: &Arc<AppState>, team: &str, name: &str) -> Result<(String, bool), String> {
     let (me, _, _, pieces, record) = open_team(state, team).await?;
     if !crate::team_secrets::holds(&record.state, &me, &crate::team_secrets::set_power(name)) {
-        return Err("The team's agreement does not let you set this secret.".into());
+        return Err(NOT_YOURS_TO_SET.into());
     }
     let now = crate::agreements::now_ms();
     let is_set = crate::team_secrets::read(&record.state, &pieces.secrets, &pieces.secrets_shared, now, &flowsta_certificates::NoRecords).iter().any(|secret| secret.name == name);
@@ -8298,6 +8391,13 @@ mod tests {
     }
 
     #[test]
+    fn a_value_used_twice_is_said_by_the_names_that_have_it() {
+        let here = |name: &str| (None, name.to_string());
+        assert!(same_value_line(&[here("billing_dev")]).starts_with("billing_dev has this same value, so whoever gets one of them has both. "));
+        assert!(same_value_line(&[here("billing_dev"), here("deploy_key"), (Some("Tool Co".into()), "token".into())]).starts_with("billing_dev, deploy_key and token in \u{201c}Tool Co\u{201d} have this same value, so whoever gets one of them has them all. "));
+    }
+
+    #[test]
     fn a_teams_secret_is_sealed_to_those_who_may_use_it_handed_on_and_never_in_the_clear() {
         use crate::team_secrets as ts;
         let powers = [(ts::use_power("deploy_key"), "Use the secret deploy_key in a program".to_string()), (ts::set_power("deploy_key"), "Set the secret deploy_key".to_string())];
@@ -8357,6 +8457,18 @@ mod tests {
         assert!(ts::read(&state, std::slice::from_ref(&piece), &[outside], now + 10, &none)[0].open(&did(3), &[3; 32]).is_none());
         let wrong = ts::share(&read[0], &ts::Opened { salt: [7; 32], value: b"something else".to_vec() }, &did(3), &did(2), now + 5, |text| Ok(sign(2, text, now + 5))).unwrap();
         assert!(ts::read(&state, std::slice::from_ref(&piece), &[wrong], now + 10, &none)[0].open(&did(3), &[3; 32]).is_none());
+
+        // The same value under another name is found by whoever can open it, and by nobody else.
+        let holding = Pieces { secrets: vec![piece.clone()], ..pieces.clone() };
+        assert_eq!(secrets_with(&did(2), &[2; 32], &state, &holding, b"s3cret-value-0123456789\r\n", now), [("deploy_key".to_string(), false)], "a file ends its line");
+        assert_eq!(secrets_with(&did(2), &[2; 32], &state, &holding, value, now), [("deploy_key".to_string(), true)]);
+        assert!(secrets_with(&did(2), &[2; 32], &state, &holding, b"s3cret-value-012345678", now).is_empty());
+        assert!(secrets_with(&did(3), &[3; 32], &state, &holding, value, now).is_empty());
+        // A year on it is old, for someone who can set it, and not before.
+        let year = now + ts::OLD_AFTER_MS;
+        assert!(old_secrets(&did(1), &state, &holding, year - 1).is_empty());
+        assert_eq!(old_secrets(&did(1), &state, &holding, year), [OldSecret { name: "deploy_key".into(), since: now }]);
+        assert!(old_secrets(&did(9), &state, &holding, year).is_empty());
 
         // The later writing stands; one by someone outside, or changed after signing, does not count.
         let later = ts::make(&team, "deploy_key", Some(b"second-value"), &everyone, now + 100, |text| Ok(sign(2, text, now + 100))).unwrap();

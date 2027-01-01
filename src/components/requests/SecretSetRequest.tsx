@@ -18,16 +18,20 @@ export const SecretSetRequest = component$<{
   request: SecretSetRequestInfo;
   /**
    * Gives the value, or `null` for "not now", for the request this dialog
-   * was drawn for. Resolves to why it was not kept, if it was not.
+   * was drawn for. Resolves to why it was not kept, if it was not: `same`
+   * when another secret has this value, which `anyway` says yes to.
    */
   onAnswer$: QRL<
-    (id: string, value: string | null, file?: string) => Promise<string | null>
+    (id: string, value: string | null, file?: string, anyway?: boolean) => Promise<{ why: string; same: boolean } | null>
   >;
 }>(({ request, onAnswer$ }) => {
   const typed = useSignal("");
   const busy = useSignal(false);
   const error = useSignal<string | null>(null);
-  const words = secretSetAsk(request);
+  /** Another secret has the value given: what the Vault says of it. */
+  const same = useSignal<string | null>(null);
+  const asked = secretSetAsk(request);
+  const words = same.value ? { ...asked, yes: "Save anyway" } : asked;
   // The request this field was opened for: what is typed here is never
   // answered to another one.
   const id = request.id;
@@ -48,6 +52,7 @@ export const SecretSetRequest = component$<{
     }
     typed.value = "";
     error.value = null;
+    same.value = null;
     picked.value = path;
   });
   return (
@@ -61,8 +66,11 @@ export const SecretSetRequest = component$<{
       onAnswer$={async (yes) => {
         if (!yes) return void (await onAnswer$(id, null));
         busy.value = true;
-        error.value = picked.value ? await onAnswer$(id, null, picked.value) : await onAnswer$(id, typed.value);
-        if (!error.value) typed.value = "";
+        const anyway = same.value !== null;
+        const not = picked.value ? await onAnswer$(id, null, picked.value, anyway) : await onAnswer$(id, typed.value, undefined, anyway);
+        error.value = not && !not.same ? not.why : null;
+        same.value = not?.same ? not.why : null;
+        if (!not) typed.value = "";
         busy.value = false;
       }}
     >
@@ -79,7 +87,10 @@ export const SecretSetRequest = component$<{
                 class="!px-0"
                 disabled={busy.value}
                 data-testid="secret-set-type"
-                onClick$={() => (picked.value = null)}
+                onClick$={() => {
+                  picked.value = null;
+                  same.value = null;
+                }}
               >
                 Type it instead
               </Button>
@@ -92,7 +103,10 @@ export const SecretSetRequest = component$<{
               type="password"
               autocomplete="off"
               value={typed.value}
-              onInput$={(v) => (typed.value = v)}
+              onInput$={(v) => {
+                typed.value = v;
+                same.value = null;
+              }}
               data-testid="secret-set-value"
             />
             <div>
@@ -111,6 +125,11 @@ export const SecretSetRequest = component$<{
         <p data-testid="secret-set-warning" class="text-sm text-fg-2">
           {words.warning}
         </p>
+        {same.value && (
+          <Alert tone="warn" title="Before you save" data-testid="secret-set-same">
+            {same.value}
+          </Alert>
+        )}
         {error.value && <Alert tone="bad" title={error.value} />}
       </div>
     </Ask>

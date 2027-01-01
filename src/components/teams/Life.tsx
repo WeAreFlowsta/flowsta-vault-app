@@ -9,6 +9,7 @@ import {
   endsSoon,
   listed,
   lookLine,
+  oldSecretLine,
   rolesEndingSoon,
   type Team,
 } from "~/lib/teams";
@@ -26,7 +27,9 @@ export const TeamLife = component$<{
   onChanged$: QRL<(what: "asked" | "looked" | "kept" | "members", placed: boolean) => void>;
   /** Opens where the agreement's rules are changed. */
   onRules$: QRL<() => void>;
-}>(({ team, names, onChanged$, onRules$ }) => {
+  /** Opens where the team's secrets are. */
+  onSecrets$: QRL<() => void>;
+}>(({ team, names, onChanged$, onRules$, onSecrets$ }) => {
   const busy = useSignal<string | null>(null);
   const failed = useSignal<string | null>(null);
   const id = team.team;
@@ -58,6 +61,7 @@ export const TeamLife = component$<{
   const now = Date.now();
   const ends = endsSoon(team, now);
   const roles = rolesEndingSoon(team, now);
+  const old = team.old_secrets ?? [];
   const look = team.look;
   // A "looked at it" that waits for others to sign is among the changes.
   const answering = team.changes.some(
@@ -65,10 +69,11 @@ export const TeamLife = component$<{
   );
   const showLook =
     !!look && (look.i_may_ask || look.asked.length > 0 || look.marked);
-  if (ends.length === 0 && roles.length === 0 && !team.look_at_members && !showLook) return null;
+  const soon = ends.length > 0 || roles.length > 0 || old.length > 0 || team.look_at_members;
+  if (!soon && !showLook) return null;
   return (
     <>
-      {(ends.length > 0 || roles.length > 0 || team.look_at_members) && (
+      {soon && (
         <Card class="!gap-2 !px-3.5 !pb-3 !pt-[18px]" data-testid="team-life-soon">
           <div class="mx-3.5 flex min-h-9 items-center">
             <SectionLabel>Coming up</SectionLabel>
@@ -112,6 +117,21 @@ export const TeamLife = component$<{
                 </div>
               </Row>
             )}
+            {old.map((secret) => (
+              <Row key={`secret-${secret.name}`} wrap data-testid="team-life-secret">
+                <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
+                  <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="8" cy="15" r="4" /><path d="M11 12l8-8M16 7l3 3M14 9l2 2" />
+                  </svg>
+                </span>
+                <span class="text-[15.5px] text-fg">{oldSecretLine(secret)}</span>
+                <div q:slot="end">
+                  <Button kind="secondary" data-testid="team-life-secret-open" onClick$={onSecrets$}>
+                    Secrets
+                  </Button>
+                </div>
+              </Row>
+            ))}
             {roles.map((role) => (
               <Row key={role.role} wrap data-testid="team-life-role">
                 <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
