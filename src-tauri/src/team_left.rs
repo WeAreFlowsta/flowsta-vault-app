@@ -31,7 +31,7 @@
 
 use crate::commands::AppState;
 use crate::team_home::{Held, History, Invite, Pieces};
-use crate::team_past::{How, Keep, Past, Shown, ToLetGo, Wait};
+use crate::team_past::{How, Past, Shown, ToLetGo, Wait};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -543,6 +543,7 @@ mod tests {
     use super::*;
     use crate::team_home::Secrets;
     use crate::team_home::tests::{change, did, group};
+    use crate::team_past::Keep;
     use flowsta_certificates::NoRecords;
     use flowsta_teams as teams;
 

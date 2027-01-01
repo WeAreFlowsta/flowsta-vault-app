@@ -3070,7 +3070,7 @@ pub(crate) async fn propose(state: &Arc<AppState>, team: &str, change: Value, no
     // that this device knows it as its own even if it stops here.
     if value["change"]["act"] == "leave" {
         if let Ok(proposal) = teams::Proposal::from_value(&value) {
-            crate::team_past::pressed(state, &held.team, &proposal.hash());
+            crate::team_past::pressed(state, team, &proposal.hash());
         }
     }
     propose_as_written(state, team, &value).await
@@ -5958,7 +5958,7 @@ fn offers(connected: &[crate::commands::VerifiedAppInfo], stands: &[AppSetup]) -
                 }
             }
         }
-        out.push(AppOffer { setup, name: info.name.clone(), by: info.organization_name.clone(), added: has.is_some(), gained, removes: info.team_powers.as_ref().is_some_and(removes) });
+        out.push(AppOffer { setup, name: info.name.clone(), by: info.organization_name.clone(), added: has.is_some(), gained, removes: info.team_powers.as_ref().is_some_and(|powers| leaving(powers, "remove")) });
     }
     out.sort_by(|a, b| (a.name.to_lowercase(), &a.setup.app).cmp(&(b.name.to_lowercase(), &b.setup.app)));
     out
@@ -7846,8 +7846,8 @@ pub(crate) mod tests {
         assert!(!made_under_another(&end.proposal.act, &record.state));
         // To them it is their day that came, and not a leaving.
         said.timed.push(held_at(&proposal_about(&end.proposal.hash()), (day + DAY) as i64));
-        let (record, known) = said.read_timed(&team, &none).unwrap();
-        let past = crate::team_past::past_of(&said, &record, &known, &did(3), &none).expect("their time ended");
+        let (ended, known) = said.read_timed(&team, &none).unwrap();
+        let past = crate::team_past::past_of(&said, &ended, &known, &did(3), &none).expect("their time ended");
         assert_eq!((past.how, past.answered), (crate::team_past::How::Day, 0));
         assert_eq!(names(&json!({ "act": "end_member", "member": did(3) })), Some(("agreement", "end_member")));
         assert_eq!(names(&json!({ "act": "renew_member", "member": did(3) })), Some(("agreement", "renew_member")));
