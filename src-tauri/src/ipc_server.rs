@@ -3162,6 +3162,8 @@ fn a_minute_for(action: &str) -> Option<usize> {
         "team_secret_run" => Some(60),
         // A question to the person each time.
         "team_secret_set" => Some(6),
+        // Each reads every team's secrets.
+        "team_secret_check" => Some(60),
         "teams" | "team_check" | "team_space" | "team_list" => Some(600),
         // May read a copy back each time.
         "team_past" | "team_left" => Some(60),
@@ -3389,6 +3391,13 @@ async fn team_list_handler(State(state): State<Arc<IpcState>>, headers: HeaderMa
     }
 }
 
+/// Whether the person has let this program see their teams (`/team-list`),
+/// and the program shows that it is the one they let.
+fn sees_their_teams(state: &AppState, client_id: &str, origin: Option<&str>) -> bool {
+    let program = asking_program(state).map(|(key, _)| key);
+    speaks_for_its_link(state, origin) && state.linked_third_party_apps.lock().unwrap().iter().any(|a| crate::programs::is_asker(a, client_id, origin, program.as_deref()) && a.teams_listed)
+}
+
 /// POST /team-change `{ team, what, who, role }` - a program on this
 /// computer asks its person to invite someone to a team (`what`:
 /// `invite`; `who`: a username, an identity or an email address) or to
@@ -3413,9 +3422,7 @@ async fn team_change_handler(State(state): State<Arc<IpcState>>, headers: Header
         return agreements_error(StatusCode::FORBIDDEN, "not_for_web", "Only a program on this computer can ask for a change to a team.");
     }
     // Nothing about a team is said to a program its person has not let see their teams.
-    let program = asking_program(&state.app_state).map(|(key, _)| key);
-    let listed = speaks_for_its_link(&state.app_state, origin.as_deref()) && state.app_state.linked_third_party_apps.lock().unwrap().iter().any(|a| crate::programs::is_asker(a, &client_id, origin.as_deref(), program.as_deref()) && a.teams_listed);
-    if !listed {
+    if !sees_their_teams(&state.app_state, &client_id, origin.as_deref()) {
         return agreements_error(StatusCode::FORBIDDEN, "teams_not_listed", "This program has not been let see this person's teams. It asks for the list first.");
     }
     // After a no, or a question left unanswered: quiet for a while.
@@ -4050,6 +4057,57 @@ async fn team_secret_run_handler(State(state): State<Arc<IpcState>>, headers: He
     match crate::team_secrets::run(&run, &opened.value).await {
         Ok(out) => axum::response::IntoResponse::into_response(Json(out)),
         Err(why) => agreements_error(StatusCode::BAD_REQUEST, "not_started", &why),
+    }
+}
+
+/// POST /team-secret/check `{ pieces: [base64, ...] }`: a program on this
+/// computer (a hook before a commit) asks whether any of these pieces of
+/// text holds one of the values this person's Vault can open. Only for a
+/// program the person has let see their teams (`/team-list`; 403
+/// `teams_not_listed` otherwise), since the answer names a team and a
+/// secret; nothing more is asked of them, and the text is kept nowhere.
+/// The answer is `{ found: [{ piece, line, team, secret }], looked,
+/// not_all, unread_teams }`: `piece` counts from 0 and `line` from 1;
+/// `looked` is false when there was no value to look for; `not_all` is
+/// true when some secret could not be looked for (its value is under 12
+/// characters, or has not reached this Vault); `unread_teams` is how many
+/// teams could not be read just now, so their secrets were not looked for
+/// either. A value is found as it is written, in base64, and in UTF-16. A value is never in the answer, and a team is named only where
+/// its secret was found. One program is answered for 256 MB of text an
+/// hour: 429 `too_much` after that. A web page cannot ask: 403 `not_for_web`.
+async fn team_secret_check_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<serde_json::Value>) -> axum::response::Response {
+    let (client_id, _) = match agreements_caller(&state, &headers, "team_secret_check") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let origin = extract_origin(&headers);
+    if from_a_page(origin.as_deref()) {
+        return agreements_error(StatusCode::FORBIDDEN, "not_for_web", "Only a program on this computer can have text looked through for a team's secrets.");
+    }
+    if !sees_their_teams(&state.app_state, &client_id, origin.as_deref()) {
+        return agreements_error(StatusCode::FORBIDDEN, "teams_not_listed", "This program has not been let see this person's teams. It asks for the list first.");
+    }
+    let Some(pieces) = crate::secret_check::pieces_of(&req) else {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Send the text as pieces, each in base64.");
+    };
+    {
+        static AMOUNT: std::sync::Mutex<Option<crate::secret_check::Amount>> = std::sync::Mutex::new(None);
+        let more = pieces.iter().map(Vec::len).sum();
+        if !AMOUNT.lock().unwrap().get_or_insert_with(Default::default).takes(&asker_id(&state.app_state, &client_id), more, std::time::Instant::now()) {
+            return agreements_error(StatusCode::TOO_MANY_REQUESTS, "too_much", "This program had as much looked through as it can in an hour. Ask again later.");
+        }
+    }
+    // One at a time: each reads every team and checks its signatures.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let (values, missing, unread_teams) = match crate::team_home::secrets_opened(&state.app_state).await {
+        Ok(opened) => opened,
+        Err(why) => return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &why),
+    };
+    let looked = !values.is_empty();
+    match tokio::task::spawn_blocking(move || crate::secret_check::look(&values, pieces)).await {
+        Ok((found, short)) => axum::response::IntoResponse::into_response(Json(serde_json::json!({ "found": found, "looked": looked, "not_all": missing || short, "unread_teams": unread_teams }))),
+        Err(_) => agreements_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "The text could not be looked through."),
     }
 }
 
@@ -8533,7 +8591,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/team-past", "/team-copy", "/team-left", "/seal", "/seal-check", "/team-secret/run", "/team-secret/set", "/team-list", "/team-change",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/team-past", "/team-copy", "/team-left", "/seal", "/seal-check", "/team-secret/run", "/team-secret/set", "/team-secret/check", "/team-list", "/team-change",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -9696,6 +9754,7 @@ pub async fn start_ipc_server(
         .route("/seal-check", post(seal_check_handler))
         .route("/team-secret/run", post(team_secret_run_handler))
         .route("/team-secret/set", post(team_secret_set_handler))
+        .route("/team-secret/check", post(team_secret_check_handler))
         .route("/agreements/propose", post(agreement_propose_handler))
         .route("/agreements/status", get(agreement_status_handler))
         .route("/agreements/export", get(agreement_export_handler))

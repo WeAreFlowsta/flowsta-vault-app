@@ -5379,15 +5379,17 @@ pub fn get_pending_secret_set(state: State<'_, Arc<AppState>>) -> Option<serde_j
 /// Answers a request to supply one of a team's secrets: with the value
 /// the person typed, kept before the program is told; or with none, a no.
 /// Which team and which secret come from the request, never from the page.
+/// Gives what to say first where another secret has this value: nothing
+/// is kept then and the request still waits. The program is not told.
 #[tauri::command]
-pub async fn respond_secret_set_request(value: Option<String>, file: Option<String>, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+pub async fn respond_secret_set_request(value: Option<String>, file: Option<String>, anyway: Option<bool>, id: Option<String>, app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<Option<String>, String> {
     let kind = crate::requests::RequestKind::SecretSet;
     let gone = || "That request is no longer waiting.".to_string();
     // The field names the request it was shown for; without that, nothing is kept.
     let shown = id.ok_or_else(gone)?;
     // Neither typed nor picked is "not now".
     if value.is_none() && file.is_none() {
-        return answer_shown(&app, &state, kind, Some(shown), false).map(|_| ()).ok_or_else(gone);
+        return answer_shown(&app, &state, kind, Some(shown), false).map(|_| None).ok_or_else(gone);
     }
     let kept = async {
         // Which identity was asked, and for which team and secret: as the
@@ -5403,12 +5405,14 @@ pub async fn respond_secret_set_request(value: Option<String>, file: Option<Stri
         }
         // Only now is anything read: typed, or what the picked file holds.
         let mut bytes = crate::team_secrets::value_given(value, file)?.ok_or_else(gone)?;
-        let kept = crate::team_home::secret_set(state.inner(), &team, &secret, Some(&bytes)).await;
+        let kept = crate::team_home::secret_given(state.inner(), &team, &secret, &bytes, anyway.unwrap_or(false)).await;
         bytes.iter_mut().for_each(|byte| *byte = 0);
         kept
     }
     .await;
-    kept?;
+    if let Some(say) = kept? {
+        return Ok(Some(say));
+    }
     // Kept: the person is told so whatever became of the program that
     // asked (it may have stopped waiting while the value was written).
     {
@@ -5418,7 +5422,7 @@ pub async fn respond_secret_set_request(value: Option<String>, file: Option<Stri
     if answer_shown(&app, &state, kind, Some(shown), true).is_none() {
         log::info!("[team secrets] a secret was supplied after the program that asked stopped waiting");
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Respond to a pending link-identity request (approve or deny).
