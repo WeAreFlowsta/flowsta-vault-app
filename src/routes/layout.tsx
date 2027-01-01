@@ -1860,19 +1860,20 @@ export default component$(() => {
       id: string,
       value: string | null,
       file?: string,
-    ): Promise<string | null> => {
+      anyway?: boolean,
+    ): Promise<{ why: string; same: boolean } | null> => {
       [answered.value, tooLate.value] = [id, false];
       try {
-        await invoke("respond_secret_set_request", {
+        const says = await invoke<string | null>("respond_secret_set_request", {
           value,
           file: file ?? null,
+          anyway: anyway ?? false,
           id,
         });
+        if (says) return { why: says, same: true };
       } catch (e) {
         if (value !== null || file)
-          return typeof e === "string"
-            ? e
-            : "That could not be kept. Try again.";
+          return { why: typeof e === "string" ? e : "That could not be kept. Try again.", same: false };
         console.error("Failed to respond to secret-set request:", e);
       }
       if (pendingSecretSet.value?.id === id) pendingSecretSet.value = null;

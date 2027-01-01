@@ -49,6 +49,8 @@ export const TeamSecrets = component$<{
   const uses = useSignal<SecretUse[] | null>(null);
   const setting = useSignal<string | null>(null);
   const typed = useSignal("");
+  /** Another secret has the value given: what the Vault says of it, and the file it came from, if one did. */
+  const same = useSignal<{ says: string; file?: string } | null>(null);
   const naming = useSignal(false);
   const newName = useSignal("");
   const newWho = useSignal("run");
@@ -118,27 +120,34 @@ export const TeamSecrets = component$<{
     run.value = await invoke<string[]>("team_who_runs", { team }).catch(() => []);
   });
 
+  // Kept, unless another secret has this value: that is said first.
+  const keep = $(async (name: string, file?: string) => {
+    const given = file ? { file } : { value: typed.value };
+    const says = await invoke<string | null>("team_secret_set", { team, name, ...given, anyway: same.value !== null });
+    same.value = says ? { says, file } : null;
+    if (says) return;
+    typed.value = "";
+    setting.value = null;
+  });
   const save = $((name: string) =>
     act(async () => {
-      if (!typed.value) throw "Type the value, or pick a file that holds it.";
-      await invoke("team_secret_set", { team, name, value: typed.value });
-      typed.value = "";
-      setting.value = null;
+      const file = same.value?.file;
+      if (!typed.value && !file) throw "Type the value, or pick a file that holds it.";
+      await keep(name, file);
     }),
   );
   const fromFile = $(async (name: string) => {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const path = await open({ multiple: false });
     if (!path || typeof path !== "string") return;
-    await act(async () => {
-      await invoke("team_secret_set", { team, name, file: path });
-      typed.value = "";
-      setting.value = null;
-    });
+    typed.value = "";
+    same.value = null;
+    await act(() => keep(name, path));
   });
   const takeAway = $((name: string) =>
     act(async () => {
       await invoke("team_secret_set", { team, name });
+      same.value = null;
       typed.value = "";
       setting.value = null;
     }),
@@ -236,6 +245,7 @@ export const TeamSecrets = component$<{
                             data-testid="team-secret-open"
                             onClick$={() => {
                               typed.value = "";
+                              same.value = null;
                               failed.value = null;
                               setting.value = secret.name;
                             }}
@@ -270,7 +280,10 @@ export const TeamSecrets = component$<{
                               type="password"
                               autocomplete="off"
                               value={typed.value}
-                              onInput$={(v) => (typed.value = v)}
+                              onInput$={(v) => {
+                                typed.value = v;
+                                same.value = null;
+                              }}
                               data-testid="team-secret-value"
                             />
                             <div class="flex flex-wrap gap-2.5">
@@ -288,6 +301,11 @@ export const TeamSecrets = component$<{
                                 {failed.value}
                               </Alert>
                             )}
+                            {same.value && (
+                              <Alert tone="warn" title="Used already" data-testid="team-secret-same">
+                                {same.value.says}
+                              </Alert>
+                            )}
                             <StillWorking when={busy.value} />
                             <Button
                               q:slot="actions"
@@ -295,6 +313,7 @@ export const TeamSecrets = component$<{
                               data-testid="team-secret-cancel"
                               onClick$={() => {
                                 typed.value = "";
+                                same.value = null;
                                 setting.value = null;
                                 failed.value = null;
                               }}
@@ -302,7 +321,7 @@ export const TeamSecrets = component$<{
                               Cancel
                             </Button>
                             <Button q:slot="actions" kind="primary" disabled={busy.value} data-testid="team-secret-save" onClick$={() => save(secret.name)}>
-                              {busy.value ? "Saving…" : "Save"}
+                              {busy.value ? "Saving…" : same.value ? "Save anyway" : "Save"}
                             </Button>
                           </Dialog>
                         )}

@@ -22,6 +22,7 @@ import {
   secretSetWords,
   keeperLine,
   keptLine,
+  oldSecretLine,
   secretLine,
   secretName,
   secretNoLonger,
@@ -422,6 +423,7 @@ test("a team's secret says who can use it, where it stands, and who no longer ma
   assert.equal(secretLine({ ...set, roles: ["chair", "site_lead", "treasurer"] }, "did:flowsta:me", known), "Those with the role chair, site lead or treasurer can use it. @sam set it on January 5, 2028.");
   assert.equal(secretLine({ ...secret, who: "as_it_is", roles: ["site_lead", "treasurer"] }, "did:flowsta:me", known), "Those with the role site lead or treasurer can use it. No value yet.");
   assert.match(secretLine({ ...set, here: false }, "did:flowsta:me", known), /reaches this Vault once/);
+  assert.equal(oldSecretLine({ name: "deploy_key", since: at }), "The secret deploy_key has had the same value since January 5, 2028. Change it where it comes from, then save the new one here.");
   assert.equal(secretNoLonger(set, "did:flowsta:me", known), null);
   assert.match(secretNoLonger({ ...set, no_longer: ["did:flowsta:sam"] }, "did:flowsta:me", known) ?? "", /^@sam had this value and can no longer use it here\./);
   assert.equal(secretNoLonger({ ...set, i_can_set: false, no_longer: ["did:flowsta:sam"] }, "did:flowsta:me", known), null);
