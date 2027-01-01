@@ -2983,7 +2983,9 @@ pub(crate) fn timing_out(pieces: &Pieces, record: &teams::Record, known: &BTreeM
 
 /// The owners `me` may begin the wait to replace, by the agreement: the
 /// other owners where the owners replace one another, every owner where
-/// the agreement names `me` to take over. None whose wait has begun.
+/// the agreement names `me` to take over. None whose wait has begun, unless
+/// that wait can no longer be finished: the others began it and nobody of
+/// them is left, or the rest did and there is someone again.
 pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Option<u32>) {
     if state.ended {
         return (Vec::new(), None);
@@ -2991,7 +2993,7 @@ pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Optio
     // Anyone taking part can be marked away where the others decide; a
     // person named takes over only from someone who may change the agreement.
     let named = matches!(state.rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::Named { .. });
-    let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.away.is_none() && member.did != me && (!named || state.may_change(&member.did)) && !state.replacing.iter().any(|wait| wait.who == member.did)).map(|member| member.did.clone());
+    let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.away.is_none() && member.did != me && (!named || state.may_change(&member.did)) && !state.replacing.iter().any(|wait| wait.who == member.did && wait.rest == state.rest_decides(&member.did))).map(|member| member.did.clone());
     match &state.rules.if_someone_cannot_act {
         // Counted as removing them is: `me` may begin it for the people
         // whose removal their signature would count toward.
@@ -3240,7 +3242,7 @@ pub(crate) fn history_out(record: &teams::Record, founding: Option<&Value>) -> V
 /// The agreement's lines on who keeps what, as the library names each answer.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct KeepingOut {
-    /// What a person added, when they go: `team_keeps_and_copy`, `team_keeps` or `goes_with_them`.
+    /// What a person added, when they go: `team_keeps_and_copy` or `team_keeps`.
     pub added: &'static str,
     /// What they had received from others: `keep` or `no_rights`.
     pub received: &'static str,
@@ -4475,7 +4477,6 @@ fn shared_answers(setup: &Setup, owner: &str, several: bool, people: &[String]) 
     let added = match setup.added.as_str() {
         "team_keeps_and_copy" => "What someone added stays with the team when they leave or are removed, and they may keep and use a copy of it.",
         "team_keeps" => "What someone added stays with the team when they leave or are removed, and they have no rights to it any more.",
-        "goes_with_them" => "What someone added goes with them when they leave or are removed. The team does not keep it.",
         _ => return Err("Say what becomes of what someone added when they leave or are removed.".into()),
     };
     if ![7, 30, 90].contains(&setup.after_days) {
@@ -7223,6 +7224,9 @@ mod tests {
         assert_eq!((shown.len(), shown[0].began, shown[0].over_at, shown[0].i_may_finish, shown[0].i_may_cancel), (1, None, None, true, false));
         assert!(replacing_out(&record.state, &known, &did(3))[0].i_may_cancel && !replacing_out(&record.state, &known, &did(3))[0].i_may_finish);
         assert_eq!(can_replace(&record.state, &did(2)), (vec![did(1)], Some(days as u32)), "not the owner whose wait has begun");
+        let mut stuck = record.state.clone();
+        stuck.replacing[0].rest = !stuck.rest_decides(&did(3));
+        assert!(can_replace(&stuck, &did(2)).0.contains(&did(3)), "a wait that can't be finished the way it began keeps nobody from beginning another");
         assert_eq!(replace_change("start", Some("x"), None).unwrap()["act"], "replace_start");
         // The format names the person "who": a change that holds any other
         // word for them is refused when it is read.
@@ -8539,16 +8543,16 @@ mod tests {
         assert!(rules.may("member").iter().all(|may| matches!(may, teams::May::Read | teams::May::Contribute)));
 
         // Each answer changed, and the words signed say the same as the rule beside them.
-        let other = Setup { kind: "owner".into(), remove: "every_owner".into(), added: "goes_with_them".into(), successor: Some(erin.clone()), after_days: 90, pause: "owners".into(), ..Setup::equals() };
+        let other = Setup { kind: "owner".into(), remove: "every_owner".into(), added: "team_keeps".into(), successor: Some(erin.clone()), after_days: 90, pause: "owners".into(), ..Setup::equals() };
         let draft = new_team_draft("Acme", &me, &people, &other).unwrap();
         let (document, _) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
         let (rules, _) = teams::rules(&document).expect("a team's agreement");
         assert_eq!(format!("{:?}", rules.needed(teams::May::RemoveMember)), "Some(All)");
         assert_eq!(rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::Named { who: erin.clone(), days: 90 });
-        assert_eq!(keeping(&rules).added, "goes_with_them");
+        assert_eq!(keeping(&rules).added, "team_keeps");
         assert_eq!(who_out(&rules.pause.ais), WhoOut { every_person: false, roles: vec!["owner".into()], people: vec![] });
         let text = document["blocks"].as_array().unwrap().iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join(" ");
-        for said in ["Removing a member takes all of them.", "takes over after 90 days", "Whoever holds the role owner can pause an AI", "goes with them"] {
+        for said in ["Removing a member takes all of them.", "takes over after 90 days", "Whoever holds the role owner can pause an AI", "they have no rights to it any more"] {
             assert!(text.contains(said), "{said}: {text}");
         }
 
@@ -8556,6 +8560,7 @@ mod tests {
         for (change, why) in [
             (Setup { remove: "nobody".into(), ..setup.clone() }, "who can remove"),
             (Setup { added: "burned".into(), ..setup.clone() }, "what becomes of"),
+            (Setup { added: "goes_with_them".into(), ..setup.clone() }, "what becomes of"),
             (Setup { after_days: 1, ..setup.clone() }, "7, 30 or 90"),
             (Setup { successor: Some(did(9)), ..setup.clone() }, "one of the people in the team"),
             (Setup { successor: Some(me.clone()), ..setup.clone() }, "one of the people in the team"),

@@ -187,7 +187,7 @@ const RULE_LABELS: Record<string, string> = {
   "needed.sign": "Signing for the team",
   everyone_signs: "A new version",
   cannot_act: "If someone can no longer take part",
-  nobody_left: "If nobody who runs it is left",
+  nobody_left: "If nobody is left to replace someone",
   objection: "Before a change",
   removal_notice: "Before a removal",
   tie_breaker: "A tie",
@@ -565,7 +565,7 @@ export interface Past {
 
 /** The agreement's lines on who keeps what. */
 export interface Keeping {
-  added: "team_keeps_and_copy" | "team_keeps" | "goes_with_them";
+  added: "team_keeps_and_copy" | "team_keeps";
   received: "keep" | "no_rights";
   when_ended: "keep" | "no_rights";
   keep_days: number | null;
@@ -942,9 +942,7 @@ export function keptSentences(keeping: Keeping): string[] {
   return [
     keeping.added === "team_keeps_and_copy"
       ? "What you added stays with the team. You may keep and use your copy of it."
-      : keeping.added === "team_keeps"
-        ? "What you added stays with the team, and you have no rights to it any more."
-        : "What you added went with you. The team does not keep it.",
+      : "What you added stays with the team, and you have no rights to it any more.",
     keeping.received === "keep"
       ? "You keep what you had already received from the others."
       : "You have no rights any more to what you received from the others. Nothing is removed from your device by itself: removing it is yours to do.",
@@ -1140,9 +1138,7 @@ export function setupSentences(setup: Setup, people: { did: string; name: string
     setup.remove === "any_owner" ? `Any one ${owner} can remove someone.` : `Removing someone takes every ${owner}.`,
     setup.added === "team_keeps_and_copy"
       ? "Someone who leaves or is removed keeps a copy of what they added."
-      : setup.added === "team_keeps"
-        ? "Someone who leaves or is removed has no rights any more to what they added."
-        : "Someone who leaves or is removed takes what they added with them.",
+      : "Someone who leaves or is removed has no rights any more to what they added.",
     several
       ? `If one of you cannot act, the others can replace them after ${setup.after_days} days.`
       : `If you cannot act, ${takes ? takes.name : "the first person you add"} takes over after ${setup.after_days} days.`,
@@ -1217,9 +1213,7 @@ export function leavingSentences(keeping: Keeping, who: "you" | "they"): string[
   out.push(
     keeping.added === "team_keeps_and_copy"
       ? `What ${they} added stays with the team. ${They} may keep and use a copy of it.`
-      : keeping.added === "team_keeps"
-        ? `What ${they} added stays with the team, and ${they} ${have} no rights to it any more.`
-        : `What ${they} added goes with ${you ? "you" : "them"}. The team does not keep it.`,
+      : `What ${they} added stays with the team, and ${they} ${have} no rights to it any more.`,
   );
   out.push(
     keeping.received === "keep"

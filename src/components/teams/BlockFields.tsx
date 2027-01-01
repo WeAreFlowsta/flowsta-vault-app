@@ -503,7 +503,7 @@ const NobodyLeft = component$<Part>(({ page, block, people: all, testid }) => {
       {kind === "the_others" && (
         <>
           <Pick
-            label="If nobody who runs it is left, who can name someone?"
+            label="If nobody is left who can replace someone, who says who takes over?"
             value={rest ? String(rest.the_rest) : "nobody"}
             choices={[
               ["nobody", "Nobody"],

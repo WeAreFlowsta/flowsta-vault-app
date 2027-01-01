@@ -110,7 +110,6 @@ const WORDS: Record<string, { label: string; choices: [string, string][] }> = {
     choices: [
       ["team_keeps_and_copy", "Stays with the team, and they keep a copy"],
       ["team_keeps", "Stays with the team"],
-      ["goes_with_them", "Goes with them"],
     ],
   },
   "keeping.received": {
