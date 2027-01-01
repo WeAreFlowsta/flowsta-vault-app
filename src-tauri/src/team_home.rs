@@ -2466,6 +2466,13 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
         match teams::apply(&at_state, &entry, &records, &|about| if about == placed_as { time } else { known.get(about).copied() }) {
             Ok(next) => {
                 write(state, current, &Piece::Entry(entry)).await?;
+                // With this person's word for it at once: a change nobody
+                // has vouched for yet loses to one placed beside it by
+                // someone it takes out, who vouches for their own.
+                if next.person(me).is_some() {
+                    let signed = sign_as(state, me, &teams::head_text(&next.team, number, &placed_as, me, now), now)?;
+                    write(state, current, &Piece::Head(teams::Head { team: next.team.clone(), number, head: placed_as, signed })).await?;
+                }
                 at_state = next;
                 placed = true;
             }
