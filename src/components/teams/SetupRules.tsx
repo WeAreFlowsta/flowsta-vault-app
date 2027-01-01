@@ -44,7 +44,6 @@ export const SetupRules = component$<{
         choices={[
           ["team_keeps_and_copy", "A copy of what they added"],
           ["team_keeps", "Nothing: what they added is the team's"],
-          ["goes_with_them", "What they added, and the team keeps none of it"],
         ]}
         onPick$={(v) => onSet$({ added: v as Setup["added"] })}
       />

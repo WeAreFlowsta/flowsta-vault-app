@@ -200,7 +200,6 @@ test("leaving is said as the agreement states it, and promises nothing a Vault c
     "What you added stays with the team, and you have no rights to it any more.",
     "You have no rights any more to what you received from the others. Nothing is removed from your device by itself. The team holds your signed agreement to this.",
   ]);
-  assert.equal(leavingSentences({ ...usual, added: "goes_with_them" }, "they")[0], "What they added goes with them. The team does not keep it.");
   const every = [...leavingSentences(strict, "you"), ...leavingSentences(strict, "they"), ...endingSentences(strict)].join(" ");
   assert.ok(!/guarantee|legally|binding|deleted for ever/i.test(every), every);
   assert.deepEqual(endingSentences(usual), ["If the team ends, everyone keeps what they hold of it.", "The team keeps its material with no time limit."]);
@@ -262,7 +261,6 @@ test("a team a person is no longer in says how that came about, and what they ke
   assert.equal(pastTeamLine(team({ in_team: false, waiting: "soon", history: [past({})] }), known), "");
   const strict = keptSentences({ added: "team_keeps", received: "no_rights", when_ended: "no_rights", keep_days: 90 }).join(" ");
   assert.ok(/no rights/.test(strict) && !/guarantee|legally|binding|deleted for ever/i.test(strict), strict);
-  assert.equal(keptSentences({ added: "goes_with_them", received: "keep", when_ended: "keep", keep_days: null })[0], "What you added went with you. The team does not keep it.");
 });
 
 test("the setup reads as sentences, filled in and after each answer is changed", () => {
@@ -275,9 +273,9 @@ test("the setup reads as sentences, filled in and after each answer is changed",
     "Any person in the team can pause an AI that is in it.",
   ]);
   assert.equal(setupSentences(SETUP_FILLED, [])[3], "If you cannot act, the first person you add takes over after 30 days.");
-  assert.deepEqual(setupSentences({ ...SETUP_FILLED, remove: "every_owner", added: "goes_with_them", successor: DANA, after_days: 90, pause: "owners" }, people).slice(1), [
+  assert.deepEqual(setupSentences({ ...SETUP_FILLED, remove: "every_owner", added: "team_keeps", successor: DANA, after_days: 90, pause: "owners" }, people).slice(1), [
     "Removing someone takes every owner.",
-    "Someone who leaves or is removed takes what they added with them.",
+    "Someone who leaves or is removed has no rights any more to what they added.",
     "If you cannot act, Dana takes over after 90 days.",
     "Only an owner can pause an AI that is in the team.",
   ]);

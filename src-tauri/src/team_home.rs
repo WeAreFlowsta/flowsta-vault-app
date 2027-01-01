@@ -3240,7 +3240,7 @@ pub(crate) fn history_out(record: &teams::Record, founding: Option<&Value>) -> V
 /// The agreement's lines on who keeps what, as the library names each answer.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct KeepingOut {
-    /// What a person added, when they go: `team_keeps_and_copy`, `team_keeps` or `goes_with_them`.
+    /// What a person added, when they go: `team_keeps_and_copy` or `team_keeps`.
     pub added: &'static str,
     /// What they had received from others: `keep` or `no_rights`.
     pub received: &'static str,
@@ -4472,7 +4472,6 @@ fn shared_answers(setup: &Setup, owner: &str, several: bool, people: &[String]) 
     let added = match setup.added.as_str() {
         "team_keeps_and_copy" => "What someone added stays with the team when they leave or are removed, and they may keep and use a copy of it.",
         "team_keeps" => "What someone added stays with the team when they leave or are removed, and they have no rights to it any more.",
-        "goes_with_them" => "What someone added goes with them when they leave or are removed. The team does not keep it.",
         _ => return Err("Say what becomes of what someone added when they leave or are removed.".into()),
     };
     if ![7, 30, 90].contains(&setup.after_days) {
@@ -8493,16 +8492,16 @@ mod tests {
         assert!(rules.may("member").iter().all(|may| matches!(may, teams::May::Read | teams::May::Contribute)));
 
         // Each answer changed, and the words signed say the same as the rule beside them.
-        let other = Setup { kind: "owner".into(), remove: "every_owner".into(), added: "goes_with_them".into(), successor: Some(erin.clone()), after_days: 90, pause: "owners".into(), ..Setup::equals() };
+        let other = Setup { kind: "owner".into(), remove: "every_owner".into(), added: "team_keeps".into(), successor: Some(erin.clone()), after_days: 90, pause: "owners".into(), ..Setup::equals() };
         let draft = new_team_draft("Acme", &me, &people, &other).unwrap();
         let (document, _) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
         let (rules, _) = teams::rules(&document).expect("a team's agreement");
         assert_eq!(format!("{:?}", rules.needed(teams::May::RemoveMember)), "Some(All)");
         assert_eq!(rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::Named { who: erin.clone(), days: 90 });
-        assert_eq!(keeping(&rules).added, "goes_with_them");
+        assert_eq!(keeping(&rules).added, "team_keeps");
         assert_eq!(who_out(&rules.pause.ais), WhoOut { every_person: false, roles: vec!["owner".into()], people: vec![] });
         let text = document["blocks"].as_array().unwrap().iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join(" ");
-        for said in ["Removing a member takes all of them.", "takes over after 90 days", "Whoever holds the role owner can pause an AI", "goes with them"] {
+        for said in ["Removing a member takes all of them.", "takes over after 90 days", "Whoever holds the role owner can pause an AI", "they have no rights to it any more"] {
             assert!(text.contains(said), "{said}: {text}");
         }
 
@@ -8510,6 +8509,7 @@ mod tests {
         for (change, why) in [
             (Setup { remove: "nobody".into(), ..setup.clone() }, "who can remove"),
             (Setup { added: "burned".into(), ..setup.clone() }, "what becomes of"),
+            (Setup { added: "goes_with_them".into(), ..setup.clone() }, "what becomes of"),
             (Setup { after_days: 1, ..setup.clone() }, "7, 30 or 90"),
             (Setup { successor: Some(did(9)), ..setup.clone() }, "one of the people in the team"),
             (Setup { successor: Some(me.clone()), ..setup.clone() }, "one of the people in the team"),

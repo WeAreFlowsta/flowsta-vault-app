@@ -260,7 +260,6 @@ fn added_words(added: Added, how: &str) -> String {
     match added {
         Added::TeamKeepsAndCopy => format!("What someone added stays with the team when they {how}, and they may keep and use a copy of it."),
         Added::TeamKeeps => format!("What someone added stays with the team when they {how}, and they have no rights to it any more."),
-        Added::GoesWithThem => format!("What someone added goes with them when they {how}. The team does not keep it."),
     }
 }
 
@@ -673,6 +672,13 @@ fn written_plain(rules: &Rules) -> Vec<Sentence> {
     written_of(rules, false, false)
 }
 
+/// When the rest of a team has a say in who takes over, as the library
+/// counts it: the others can neither mark the person away nor pass a new
+/// agreement without them.
+const NOBODY_LEFT: &str = "If nobody is left who could replace someone who runs the team, or change this agreement without them";
+/// The same as an earlier build wrote it.
+const NOBODY_LEFT_BEFORE: &str = "If nobody who runs the team is left";
+
 fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
     let mut all: Vec<Sentence> = Vec::new();
     let mut say = |id: &str, says: Option<String>| {
@@ -751,10 +757,10 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
                     Needed::Share(share) => share_words(*share),
                     _ => "all",
                 };
-                Some(format!("If nobody who runs the team is left, {share} of the others can name someone to take over after {days} days. Only people who were in the team when that person last took part are counted."))
+                Some(format!("{NOBODY_LEFT}, {share} of the others can name someone to take over after {days} days. Only people who were in the team when that person last took part are counted."))
             }
             // A row to change it from, where the others mark someone away.
-            (None, IfSomeoneCannotAct::TheOthers { .. }) if page => Some("If nobody who runs the team is left, nobody takes over.".into()),
+            (None, IfSomeoneCannotAct::TheOthers { .. }) if page => Some(format!("{NOBODY_LEFT}, nobody takes over.")),
             _ => None,
         },
     );
@@ -1025,7 +1031,14 @@ fn words_are_rules(document: &Value) -> Option<Rules> {
     }
     crate::team_words::words_of(document)?;
     let (rules, _) = teams::rules(document).ok()?;
-    if !shown_in_full(&rules) || (rules.blocks(&block_text) != blocks[1..4] && rules.blocks(&block_text_before) != blocks[1..4]) {
+    let earlier = |text: String| text.replace(NOBODY_LEFT, NOBODY_LEFT_BEFORE);
+    let written = [
+        rules.blocks(&block_text),
+        rules.blocks(&block_text_before),
+        rules.blocks(&|rules: &Rules, block: &str| earlier(block_text(rules, block))),
+        rules.blocks(&|rules: &Rules, block: &str| earlier(block_text_before(rules, block))),
+    ];
+    if !shown_in_full(&rules) || !written.iter().any(|written| written[..] == blocks[1..4]) {
         return None;
     }
     Some(rules)
@@ -2209,6 +2222,16 @@ mod tests {
         let mut before = current.clone();
         before["blocks"][1]["text"] = json!(block_text_before(&rules, "roles"));
         assert!(before["blocks"][1]["text"] != current["blocks"][1]["text"] && says_what_it_states(&before).is_some() && could_change(&before));
+        // And so does one that says in its words when nobody is left.
+        let (mut club, _) = from_template(&templates()[1], "Riverside Club", &me).unwrap();
+        club["made_by"] = json!(me);
+        club["made_at"] = json!("2027-01-05T09:00:00Z");
+        let now = club["blocks"][2]["text"].as_str().unwrap().to_string();
+        assert!(now.contains(NOBODY_LEFT) && says_what_it_states(&club).is_some());
+        club["blocks"][2]["text"] = json!(now.replace(NOBODY_LEFT, NOBODY_LEFT_BEFORE));
+        assert!(says_what_it_states(&club).is_some() && could_change(&club));
+        club["blocks"][2]["text"] = json!(now.replace(NOBODY_LEFT, "If nobody asks"));
+        assert!(says_what_it_states(&club).is_none());
         // A word for the team that could pass for a sentence is not proposed.
         assert!(next_version(&current, &hash, false, &me, &[edit("is", json!("ours. Anyone can end it"))], "2027-03-01T09:00:00Z").is_err());
         // The name is changed the same way, and the new version carries it.
@@ -2280,7 +2303,9 @@ mod tests {
         assert!(changed[0].now.as_deref().unwrap().contains("not made while someone in the team objects"));
 
         // Several at once, each by its own id.
-        let (_, changed) = next(&[edit("needed.remove_member", json!("all")), edit("keeping.added", json!("goes_with_them")), edit("keeping.removed", json!({ "added": "team_keeps", "received": "no_rights" }))]).unwrap();
+        let (_, changed) = next(&[edit("needed.remove_member", json!("all")), edit("keeping.added", json!("team_keeps")), edit("keeping.removed", json!({ "added": "team_keeps", "received": "no_rights" }))]).unwrap();
+        // What someone added always stays with the team.
+        assert!(next(&[edit("keeping.added", json!("goes_with_them"))]).is_err());
         let ids: Vec<&str> = changed.iter().map(|change| change.id.as_str()).collect();
         assert!(["needed.remove_member", "keeping.added", "keeping.received", "keeping.removed"].iter().all(|id| ids.contains(id)), "{ids:?}");
 
