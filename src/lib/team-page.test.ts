@@ -235,6 +235,19 @@ test("what is signed is shown from what the Vault found, all of it", () => {
   assert.equal(unchanged(base, page, parts), base.blocks.length - 3);
 });
 
+test("whoever signs it after sees the same parts, without the page it was written on", () => {
+  const rules = [
+    { part: "add_member", before: "It takes one.", now: "It takes two." },
+    { part: "objection", before: "Shown for 2 days.", now: null },
+    { part: "sign", before: null, now: "The committee signs." },
+  ];
+  const changed = { now: [], before: [], takes_over: null, unreadable: false, words: [{ before: null, now: { heading: "Dues", text: "Ten." }, after: null }], about: [{ role: "member", before: null, now: "Takes part" }], moved: [] };
+  const parts = reviewParts(null, null, rules, changed);
+  // A role that is there and says for the first time what it is for is not new.
+  assert.deepEqual(parts.map((part) => [part.title, part.what, part.follows]), [["Letting someone in", "Changed", false], ["Time to object", "Taken out", false], ["Signing for the team", "New", false], ["Member", "Changed", false], ["Dues", "New", false]]);
+  assert.ok(parts[4].words && parts.slice(0, 4).every((part) => !part.words));
+});
+
 test("one text against another keeps every letter of both", () => {
   const [before, now] = ["It takes any one of the role Manager.", "It takes any two of the role Manager and Staff."];
   const all = wordChanges(before, now);

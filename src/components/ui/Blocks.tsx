@@ -24,6 +24,9 @@ export const Line = component$<{ d: string; size?: number }>(({ d, size = 20 }) 
   </svg>
 ));
 
+/** Said beside a heading people wrote: what is under it is a promise, and no rule. */
+export const WordsOnly = component$(() => <span class="rounded-full bg-inset px-2.5 py-[5px] text-[12.5px] font-semibold leading-none text-fg-2">Words only</span>);
+
 export const Warn = component$(() => (
   <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="var(--v-warn)" class="shrink-0">
     <path d="M6 1l5 9.5H1z" />

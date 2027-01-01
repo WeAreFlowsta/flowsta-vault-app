@@ -5,7 +5,7 @@
  * only holds the answers and their order.
  */
 import { PART_NAMES, partLabel, roleTitle, type PagePart } from "./team-words";
-import { listed, roleNameOf, roleSays, type Changed, type RuleAnswer, type RuleStep } from "./teams";
+import { listed, roleNameOf, roleSays, type Changed, type PartChange, type RuleAnswer, type RuleStep } from "./teams";
 
 export interface Sentence {
   id: string;
@@ -117,13 +117,6 @@ export interface TeamPageOut {
   i_may_change: boolean;
   /** The roles that stay on the page. */
   held: string[];
-}
-
-/** One rule that differs in a new version, and the part it is in. */
-export interface PartChange {
-  part: string | null;
-  before: string | null;
-  now: string | null;
 }
 
 /** The parts that are decisions, in the order they are offered. */
@@ -538,8 +531,12 @@ export interface ReviewPart {
  * the new version itself: the page that was written only says which parts
  * have a block and in what order, never what they say. The parts someone
  * wrote in come first, as they stand on the page; then those that follow.
+ *
+ * Without pages it is for someone who did not write it: the parts stand in
+ * the order of the rules, and nothing is said of who wrote in which.
  */
-export function reviewParts(base: PageStore, now: PageStore, rules: PartChange[], changed: Changed | null): ReviewPart[] {
+export function reviewParts(was: PageStore | null, is: PageStore | null, rules: PartChange[], changed: Changed | null): ReviewPart[] {
+  const [base, now] = [{ blocks: was?.blocks ?? [] }, { blocks: is?.blocks ?? [] }];
   const parts = new Map<string, ReviewPart>();
   const at = (part: string | null): ReviewPart => {
     const id = part ?? "team";
@@ -559,6 +556,13 @@ export function reviewParts(base: PageStore, now: PageStore, rules: PartChange[]
   for (const part of parts.values()) {
     // The team as a whole has no block: it is never new and never taken out.
     if (part.id === "team") continue;
+    if (!was || !is) {
+      // What a role is there for can be new where the role is not.
+      const said = rules.filter((one) => one.part === part.id);
+      if (said.length > 0 && said.every((one) => one.before === null)) part.what = "New";
+      else if (said.length > 0 && said.every((one) => one.now === null)) part.what = "Taken out";
+      continue;
+    }
     if (part.lines.every((line) => line.before === null) && !base.blocks.some((block) => block.part === part.id)) part.what = "New";
     else if (!now.blocks.some((block) => block.part === part.id || roleOf(block, now.blocks) === part.id) && base.blocks.some((block) => block.part === part.id)) part.what = "Taken out";
   }
@@ -582,6 +586,7 @@ export function reviewParts(base: PageStore, now: PageStore, rules: PartChange[]
     all.push({ id: `moved-${index}`, title: label[0].toUpperCase() + label.slice(1), what: "Moved", words: one.what.part === "words", lines: [], note: `Now ${one.after ? `after ${partLabel(one.after)}` : "first"}.`, follows: false });
     places.set(`moved-${index}`, placeOf(one.what));
   }
+  if (!was || !is) return all;
   for (const part of parts.values()) {
     const [was, is] = [base.blocks.find((block) => isPart(block, part.id, base.blocks)), now.blocks.find((block) => isPart(block, part.id, now.blocks))];
     const before = is ? base.blocks.find((block) => block.key === is.key) : undefined;

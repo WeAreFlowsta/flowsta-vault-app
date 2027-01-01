@@ -5,15 +5,16 @@
  */
 import { $, component$, Slot, useSignal, useStore, useVisibleTask$, type QRL, type Signal } from "@builder.io/qwik";
 import { type Person } from "~/components/teams/BlockFields";
-import { BlockPage, ReadPage, WordsOnly } from "~/components/teams/BlockPage";
+import { BlockPage, ReadPage } from "~/components/teams/BlockPage";
 import { ChangedLines } from "~/components/teams/ChangeTeam";
+import { PartRows } from "~/components/teams/PartRows";
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { StillWorking } from "~/components/ui/StillWorking";
-import { isWhole, pageChanges, pageOf, reviewParts, sentBlocks, unchanged, wordChanges, type Block, type PageStore, type PartChange, type TeamPageOut } from "~/lib/team-page";
+import { isWhole, pageChanges, pageOf, reviewParts, sentBlocks, unchanged, type Block, type PageStore, type TeamPageOut } from "~/lib/team-page";
 import { askPage } from "~/lib/team-page-ask";
-import { nameOf, type Changed } from "~/lib/teams";
+import { nameOf, type Changed, type PartChange } from "~/lib/teams";
 import type { KnownPerson } from "~/lib/agreements";
 
 /** What the Vault says a change does. */
@@ -33,27 +34,6 @@ interface LookedOver {
   page: PageStore;
   change: PageChanged;
 }
-
-/** One text against the one before it: what is new is underlined, what is gone is struck out. */
-const Against = component$<{ before: string | null; now: string | null }>(({ before, now }) => (
-  <p class="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
-    {wordChanges(before ?? "", now ?? "").map((one, n) =>
-      one.change === "added" ? (
-        <ins key={n} class="rounded-[4px] bg-selected font-medium text-fg underline decoration-2 underline-offset-[3px]">
-          <span class="sr-only">New: </span>
-          {one.text}
-        </ins>
-      ) : one.change === "removed" ? (
-        <del key={n} class="text-fg-2 line-through decoration-2">
-          <span class="sr-only">Before: </span>
-          {one.text}
-        </del>
-      ) : (
-        <span key={n}>{one.text}</span>
-      ),
-    )}
-  </p>
-));
 
 /** What a change does, part by part, and the signature under it. */
 const LookOver = component$<{
@@ -76,34 +56,10 @@ const LookOver = component$<{
     <div class="v-read" data-testid="team-page-review">
       <section class="v-card flex min-w-0 flex-col rounded-3xl px-[clamp(20px,3.5vw,40px)] pb-3 pt-1 max-sm:px-[18px]" aria-label="What you change">
         <h2 class="m-0 border-b border-inset-line pb-3.5 pt-3 text-[14.5px] font-normal text-fg-2">What you change</h2>
-        {parts.map((part, i) => (
-          <div key={part.id} class="contents">
-          {part.follows && !parts[i - 1]?.follows && (
-            <div class={["pb-1 pt-4", i > 0 && "border-t border-inset-line"]} data-testid="team-page-follows">
-              <b class="text-[17px] font-semibold text-fg">{i > 0 ? "This changes with it" : "This changes"}</b>
-            </div>
-          )}
-          <div class={["flex flex-col gap-1.5 py-[9px]", i > 0 && part.follows === parts[i - 1].follows && "border-t border-inset-line"]} data-testid="team-page-review-part" data-part={part.id}>
-            <div class="flex flex-wrap items-center justify-between gap-x-3">
-              <h3 class="m-0 flex flex-wrap items-center gap-[9px] py-[7px] text-[18px] font-bold leading-[1.3] text-fg [overflow-wrap:anywhere]">
-                {part.title}
-                {part.words && <WordsOnly />}
-              </h3>
-              <span class="text-[15px] font-medium text-fg-2">{part.what}</span>
-            </div>
-            <div class="flex max-w-[66ch] flex-col gap-1.5 pb-1.5 text-[16.5px] leading-[1.55] text-fg">
-              {part.lines.map((line, n) => (
-                <Against key={n} before={line.before} now={line.now} />
-              ))}
-              {part.note && <p class="m-0 text-fg-2">{part.note}</p>}
-              {part.words && part.what !== "Taken out" && <small class="text-sm text-fg-2">Words everyone signs. Flowsta Vault does not check them.</small>}
-            </div>
-          </div>
-          </div>
-        ))}
+        <PartRows parts={parts} />
         {changed && (changed.held_more || changed.takes_over || changed.settles_ties) && (
           <div class="border-t border-inset-line py-3.5">
-            <ChangedLines changed={{ ...changed, now: [], before: [], words: [], about: [], moved: [] }} tense="would" takesOver={name(changed.takes_over)} settlesTies={name(changed.settles_ties)} />
+            <ChangedLines changed={{ ...changed, now: [], before: [], words: [], about: [], moved: [], parts: [] }} tense="would" takesOver={name(changed.takes_over)} settlesTies={name(changed.settles_ties)} />
           </div>
         )}
         {same > 0 && <p class="m-0 border-t border-inset-line py-3.5 text-[15.5px] text-fg-2">{same === 1 ? "The other block stays as it is." : `The other ${same} blocks stay as they are.`}</p>}

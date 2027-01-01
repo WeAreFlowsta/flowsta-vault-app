@@ -270,6 +270,13 @@ export function shownLine(shown: Shown, objected: string[]): string {
   return `${who}It is shown to the team for ${shown.days} ${shown.days === 1 ? "day" : "days"} before it is made. ${DAY_TO_COME} It is made ${at_once}.`;
 }
 
+/** One sentence that differs in a new version, and the part of the page it is in. */
+export interface PartChange {
+  part: string | null;
+  before: string | null;
+  now: string | null;
+}
+
 /** What a new version of an agreement says that the one before did not, and what it no longer says. */
 export interface Changed {
   now: string[];
@@ -284,6 +291,8 @@ export interface Changed {
   about?: { role: string; before: string | null; now: string | null }[];
   /** Parts that are the same and stand somewhere else. */
   moved?: { what: PagePart; after: PagePart | null }[];
+  /** The sentences of `now` and `before` again, each at its part of the page. Empty where it has no such parts. */
+  parts?: PartChange[];
   /** The version before held something that cannot be shown: everything the new one says is listed. */
   held_more?: boolean;
   /** What it changes cannot be shown: the Vault does not sign it. */

@@ -8,7 +8,7 @@
  */
 import { $, component$, Slot, useSignal, useVisibleTask$, type Signal } from "@builder.io/qwik";
 import { BlockFields, type Person } from "~/components/teams/BlockFields";
-import { AddRow, DragName, dragged, DropLine, focusBlock, focusOpen, GRIP, Line, PENCIL, ROUND, SIDE, ToFill, TRASH, useBlockDrag, WORDS } from "~/components/ui/Blocks";
+import { AddRow, DragName, dragged, DropLine, focusBlock, focusOpen, GRIP, Line, PENCIL, ROUND, SIDE, ToFill, TRASH, useBlockDrag, WORDS, WordsOnly } from "~/components/ui/Blocks";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
@@ -45,8 +45,6 @@ import {
 const LEGEND = "Flowsta Vault holds everyone to these. Blocks marked Words only are promises people sign.";
 /** How long a pause in typing is, before the page is read again. */
 const PAUSE_MS = 250;
-
-export const WordsOnly = component$(() => <span class="rounded-full bg-inset px-2.5 py-[5px] text-[12.5px] font-semibold leading-none text-fg-2">Words only</span>);
 
 const COLUMNS = "grid grid-cols-[30px_minmax(0,1fr)_92px] gap-x-2 max-sm:grid-cols-[22px_minmax(0,1fr)_92px] max-sm:gap-x-1.5";
 const BODY = "col-span-2 col-start-2 flex min-w-0 flex-col max-sm:col-span-3 max-sm:col-start-1";
