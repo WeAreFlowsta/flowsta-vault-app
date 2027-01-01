@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addedBlock, answer, blockTitle, count, daysWords, decisionLine, decisionsLeft, hasGap, howMany, isWhole, liftedBlock, lookedAt, moreIsSaid, neededOf, newRoleBlock, pageChanges, pageOf, palette, readyLeft, reads, restRows, restSays, reviewParts, roleLines, shortWords,
+  addedBlock, answer, blockTitle, count, daysWords, decisionLine, decisionsLeft, hasGap, howMany, isWhole, liftedBlock, lineMark, lookedAt, moreIsSaid, neededOf, newRoleBlock, pageChanges, pageOf, palette, readyLeft, reads, restRows, restSays, reviewParts, roleLines, shortWords,
   saysIn, sentBlocks, shownSays, startAtOnce, stays, stillMissing, thingOf, unchanged, wholeNumber, withGaps, withoutRole, wordChanges, type Placed,
 } from "./team-page";
 import { partLabel } from "./team-words";
@@ -206,6 +206,11 @@ test("changes are counted block by block, and typing a name as it was is none", 
   other.blocks.at(-1)!.steps = [{ needed: 3, of: ["committee"] }];
   assert.deepEqual(pageChanges(base, other).map((one) => one.what), ["New"]);
   other.blocks.pop();
+  // The same the other way round: a block that said the usual answer, taken out.
+  const more = club();
+  more.blocks = [...more.blocks, { ...liftedBlock("sign", more)!, key: more.next++ }];
+  more.rest = more.rest.filter((one) => one.part !== "sign");
+  assert.deepEqual(pageChanges(more, club()), []);
   other.blocks = [...other.blocks.slice(1), other.blocks[0]];
   assert.deepEqual(pageChanges(base, other).map((one) => one.title), ["The order"]);
 });
@@ -241,6 +246,11 @@ test("what is signed is shown from what the Vault found, all of it", () => {
     ["Purpose", "Taken out", true, false],
     ["Signing for the team", "New", false, true],
   ]);
+  // Each by the number of its block on the new page, where it has one.
+  const numbers = (...ids: string[]) => ids.map((id) => parts.find((part) => part.id === id)!.number);
+  const place = (part: string) => page.blocks.findIndex((block) => block.part === part) + 1;
+  assert.deepEqual(numbers("role.member", "add_member", "moved-0", "words-0"), [place("role.member"), place("add_member"), place("join"), page.blocks.length]);
+  assert.deepEqual(numbers("team", "objection", "words-1", "sign"), [undefined, undefined, undefined, undefined]);
   // Nothing of it is lost on the way.
   const shown = JSON.stringify(parts);
   for (const text of ["It takes one.", "It takes two.", "Shown for 2 days.", "The committee signs.", "Something of the whole.", "Never.", "Old.", "Takes part", "After Joining.", "Now first."]) assert.ok(shown.includes(text), text);
@@ -248,7 +258,23 @@ test("what is signed is shown from what the Vault found, all of it", () => {
   assert.equal(unchanged(base, page, parts), base.blocks.length - 3);
 });
 
+test("whoever signs it after sees the same parts, without the page it was written on", () => {
+  const rules = [
+    { part: "add_member", before: "It takes one.", now: "It takes two." },
+    { part: "objection", before: "Shown for 2 days.", now: null },
+    { part: "sign", before: null, now: "The committee signs." },
+    { part: "role.removing_someone", before: null, now: "Whoever holds the role removing someone can read." },
+    { part: "role.chair", before: "Whoever holds the role chair can sign.", now: null },
+  ];
+  const changed = { now: [], before: [], takes_over: null, unreadable: false, words: [{ before: null, now: { heading: "Dues", text: "Ten." }, after: null }], about: [{ role: "member", before: null, now: "Takes part" }], moved: [] };
+  const parts = reviewParts(null, null, rules, changed);
+  // A role that is there and says for the first time what it is for is not new. Of a rule only what differs is given: it is changed.
+  assert.deepEqual(parts.map((part) => [part.title, part.what, part.follows]), [["Letting someone in", "Changed", false], ["Time to object", "Changed", false], ["Signing for the team", "Changed", false], ["The role Removing someone", "New", false], ["The role Chair", "Taken out", false], ["The role Member", "Changed", false], ["Dues", "New", false]]);
+  assert.ok(parts[6].words && parts.slice(0, 6).every((part) => !part.words));
+});
+
 test("one text against another keeps every letter of both", () => {
+  assert.deepEqual(wordChanges("Pay. Go.", "Pay.\nGo.").map((one) => lineMark(one.text)), ["", "", "(new line)", ""]);
   const [before, now] = ["It takes any one of the role Manager.", "It takes any two of the role Manager and Staff."];
   const all = wordChanges(before, now);
   assert.equal(all.filter((one) => one.change !== "added").map((one) => one.text).join(""), before);

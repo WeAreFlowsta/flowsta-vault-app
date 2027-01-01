@@ -20,9 +20,11 @@ import {
   type Changed,
   type Setup,
 } from "~/lib/teams";
+import { PartRows } from "./PartRows";
 import { Pick } from "./Pick";
 import { SetupRules } from "./SetupRules";
 import { Steps } from "./Steps";
+import { reviewParts } from "~/lib/team-page";
 import { namedLine } from "~/lib/team-words";
 import { WordsChanges } from "./TeamWords";
 
@@ -296,30 +298,44 @@ export const ChangedLines = component$<{
         {tense === "would" ? `${settlesTies} would settle a tie.` : namedLine("settles_ties", settlesTies)}
       </span>
     )}
-    <WordsChanges changed={changed} tense={tense} />
-    {changed.now.length > 0 && (
-      <div class="flex flex-col gap-1">
-        <span class="text-[13px] font-bold text-fg-2">
-          {tense === "would" ? "It would say" : "It says since then"}
-        </span>
-        {changed.now.map((sentence) => (
-          <span key={sentence} class="text-sm text-fg">
-            {sentence}
-          </span>
-        ))}
-      </div>
+    {changed.held_more && !changed.unreadable && (
+      <span class="text-sm text-fg" data-testid="team-changed-held-more">
+        The version before held more than can be shown here. Everything the new one says is listed as new.
+      </span>
     )}
-    {changed.before.length > 0 && (
-      <div class="flex flex-col gap-1">
-        <span class="text-[13px] font-bold text-fg-2">
-          {tense === "would" ? "It would no longer say" : "It no longer says"}
-        </span>
-        {changed.before.map((sentence) => (
-          <span key={sentence} class="text-sm text-fg-2">
-            {sentence}
-          </span>
-        ))}
+    {/* Part by part where the agreement is a page of blocks, as whoever wrote it saw it. */}
+    {changed.parts && changed.parts.length > 0 ? (
+      <div class="flex flex-col">
+        <PartRows small parts={reviewParts(null, null, changed.parts, changed)} />
       </div>
+    ) : (
+      <>
+        <WordsChanges changed={changed} tense={tense} />
+        {changed.now.length > 0 && (
+          <div class="flex flex-col gap-1">
+            <span class="text-[13px] font-bold text-fg-2">
+              {tense === "would" ? "It would say" : "It says since then"}
+            </span>
+            {changed.now.map((sentence) => (
+              <span key={sentence} class="text-sm text-fg">
+                {sentence}
+              </span>
+            ))}
+          </div>
+        )}
+        {changed.before.length > 0 && (
+          <div class="flex flex-col gap-1">
+            <span class="text-[13px] font-bold text-fg-2">
+              {tense === "would" ? "It would no longer say" : "It no longer says"}
+            </span>
+            {changed.before.map((sentence) => (
+              <span key={sentence} class="text-sm text-fg-2">
+                {sentence}
+              </span>
+            ))}
+          </div>
+        )}
+      </>
     )}
   </div>
 ));

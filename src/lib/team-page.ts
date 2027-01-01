@@ -5,7 +5,7 @@
  * only holds the answers and their order.
  */
 import { PART_NAMES, partLabel, roleTitle, type PagePart } from "./team-words";
-import { listed, roleNameOf, roleSays, type Changed, type RuleAnswer, type RuleStep } from "./teams";
+import { listed, roleNameOf, roleSays, type Changed, type PartChange, type RuleAnswer, type RuleStep } from "./teams";
 
 export interface Sentence {
   id: string;
@@ -117,13 +117,6 @@ export interface TeamPageOut {
   i_may_change: boolean;
   /** The roles that stay on the page. */
   held: string[];
-}
-
-/** One rule that differs in a new version, and the part it is in. */
-export interface PartChange {
-  part: string | null;
-  before: string | null;
-  now: string | null;
 }
 
 /** The parts that are decisions, in the order they are offered. */
@@ -523,6 +516,8 @@ export function pageChanges(base: PageStore, now: PageStore): PageChange[] {
     if (!was || !same(was, block)) out.push({ key: block.key, title: blockTitle(block, now.blocks, now.is_a), what: was ? "Changed" : "New" });
   }
   for (const was of base.blocks) {
+    // Nor does taking out a block that said the usual answer.
+    if (now.rest.some((usual) => usual.part === was.part && same(usual, was))) continue;
     if (!now.blocks.some((block) => block.key === was.key)) out.push({ key: null, title: blockTitle(was, base.blocks, base.is_a), what: "Taken out" });
   }
   const order = (page: PageStore, other: PageStore) => page.blocks.map((block) => block.key).filter((key) => other.blocks.some((block) => block.key === key)).join();
@@ -540,6 +535,8 @@ export interface ReviewPart {
   lines: { before: string | null; now: string | null }[];
   /** Where it stands, or what moved. */
   note: string | null;
+  /** The number of its block on the new page. */
+  number?: number;
   /** Nobody wrote in this part: it changes with one that was written in. */
   follows: boolean;
 }
@@ -549,15 +546,20 @@ export interface ReviewPart {
  * the new version itself: the page that was written only says which parts
  * have a block and in what order, never what they say. The parts someone
  * wrote in come first, as they stand on the page; then those that follow.
+ *
+ * Without pages it is for someone who did not write it: the parts stand in
+ * the order of the rules, and nothing is said of who wrote in which. A
+ * role is called one in its heading: its name is someone else's words.
  */
-export function reviewParts(base: PageStore, now: PageStore, rules: PartChange[], changed: Changed | null): ReviewPart[] {
+export function reviewParts(was: PageStore | null, is: PageStore | null, rules: PartChange[], changed: Changed | null): ReviewPart[] {
+  const [base, now] = [{ blocks: was?.blocks ?? [] }, { blocks: is?.blocks ?? [] }];
   const parts = new Map<string, ReviewPart>();
   const at = (part: string | null): ReviewPart => {
     const id = part ?? "team";
     const have = parts.get(id);
     if (have) return have;
     const role = part === null ? null : roleKey(part);
-    const title = part === null ? "The team as a whole" : role !== null ? roleTitle(role) : (PART_NAMES[part] ?? "Another part");
+    const title = part === null ? "The team as a whole" : role !== null ? (was && is ? roleTitle(role) : `The role ${roleTitle(role)}`) : (PART_NAMES[part] ?? "Another part");
     const made: ReviewPart = { id, title, what: "Changed", words: false, lines: [], note: null, follows: false };
     parts.set(id, made);
     return made;
@@ -570,6 +572,16 @@ export function reviewParts(base: PageStore, now: PageStore, rules: PartChange[]
   for (const part of parts.values()) {
     // The team as a whole has no block: it is never new and never taken out.
     if (part.id === "team") continue;
+    if (!was || !is) {
+      // A rule is never new: only what differs of it is given here, and the
+      // rest of it stands. A role is, and what it is there for can be new
+      // where the role is not.
+      if (roleKey(part.id) === null) continue;
+      const said = rules.filter((one) => one.part === part.id);
+      if (said.length > 0 && said.every((one) => one.before === null)) part.what = "New";
+      else if (said.length > 0 && said.every((one) => one.now === null)) part.what = "Taken out";
+      continue;
+    }
     if (part.lines.every((line) => line.before === null) && !base.blocks.some((block) => block.part === part.id)) part.what = "New";
     else if (!now.blocks.some((block) => block.part === part.id || roleOf(block, now.blocks) === part.id) && base.blocks.some((block) => block.part === part.id)) part.what = "Taken out";
   }
@@ -593,6 +605,7 @@ export function reviewParts(base: PageStore, now: PageStore, rules: PartChange[]
     all.push({ id: `moved-${index}`, title: label[0].toUpperCase() + label.slice(1), what: "Moved", words: one.what.part === "words", lines: [], note: `Now ${one.after ? `after ${partLabel(one.after)}` : "first"}.`, follows: false });
     places.set(`moved-${index}`, placeOf(one.what));
   }
+  if (!was || !is) return all;
   for (const part of parts.values()) {
     const [was, is] = [base.blocks.find((block) => isPart(block, part.id, base.blocks)), now.blocks.find((block) => isPart(block, part.id, now.blocks))];
     const before = is ? base.blocks.find((block) => block.key === is.key) : undefined;
@@ -601,6 +614,10 @@ export function reviewParts(base: PageStore, now: PageStore, rules: PartChange[]
     places.set(part.id, part.id === "team" ? -1 : is ? now.blocks.indexOf(is) : LAST);
   }
   const place = (part: ReviewPart) => (part.follows ? AFTER : 0) + (places.get(part.id) ?? LAST);
+  for (const part of all) {
+    const at = places.get(part.id) ?? LAST;
+    if (at >= 0 && at < LAST) part.number = at + 1;
+  }
   return all.map((part, index) => ({ part, index })).sort((a, b) => place(a.part) - place(b.part) || a.index - b.index).map((one) => one.part);
 }
 
@@ -671,6 +688,9 @@ export function howMany(now: string | number): [string, string][] {
 
 /** What was picked of how many, as the agreement writes it. */
 export const neededOf = (picked: string): string | number => (/^\d+$/.test(picked) ? Number(picked) : picked);
+
+/** Said where only where a line ends is new or gone: a line under nothing would not be seen. */
+export const lineMark = (text: string): string => (text.trim() === "" && text.includes("\n") ? "(new line)" : "");
 
 /** One new text word by word against the one before. */
 export function wordChanges(before: string, now: string): { text: string; change?: "added" | "removed" }[] {

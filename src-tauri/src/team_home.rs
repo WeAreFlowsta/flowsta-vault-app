@@ -4834,6 +4834,9 @@ pub(crate) struct ChangedOut {
     pub about: Vec<crate::team_words::AboutChangeOut>,
     /// Parts that are the same and stand somewhere else.
     pub moved: Vec<crate::team_words::MovedOut>,
+    /// The sentences of `now` and `before` again, each at the part of the
+    /// page it is in. Empty where the agreement has no such parts.
+    pub parts: Vec<crate::team_page::PartChange>,
     /// The version before held something this Vault cannot show, so
     /// everything the new one says is given as new.
     pub held_more: bool,
@@ -4897,7 +4900,9 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         if changed.is_empty() && takes_over.is_none() && settles_ties.is_none() && beside.nothing() && !crate::team_rules::same_rules(&old, &new) {
             return ChangedOut { unreadable: true, ..Default::default() };
         }
-        return ChangedOut { now: changed.iter().filter_map(|change| change.now.clone()).collect(), before: changed.iter().filter_map(|change| change.before.clone()).collect(), takes_over, settles_ties, words: beside.words, about: beside.about, moved: beside.moved, held_more: beside.held_more, unreadable: false };
+        let (now, before): (Vec<String>, Vec<String>) = (changed.iter().filter_map(|change| change.now.clone()).collect(), changed.iter().filter_map(|change| change.before.clone()).collect());
+        let parts = crate::team_page::by_part(&changed, &now, &before);
+        return ChangedOut { now, before, takes_over, settles_ties, words: beside.words, about: beside.about, moved: beside.moved, parts, held_more: beside.held_more, unreadable: false };
     };
     // Written by the setup screen, its sentences do not say the team's
     // name: a version that changes it is not shown from them.
@@ -4914,6 +4919,7 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         words: beside.words,
         about: beside.about,
         moved: beside.moved,
+        parts: Vec::new(),
         held_more: beside.held_more,
         unreadable: false,
     }

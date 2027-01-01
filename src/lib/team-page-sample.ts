@@ -1,6 +1,6 @@
 /** Example pages of blocks, and a stand-in for how the Vault reads them. Development build only. */
-import { DECISIONS, pageChanges, pageOf, roleOnPage, shortWords, type Answer, type Block, type BlockOut, type Looked, type PageTemplate, type PartChange, type TeamPageOut } from "./team-page";
-import { listed } from "./teams";
+import { DECISIONS, pageChanges, pageOf, roleOnPage, shortWords, type Answer, type Block, type BlockOut, type Looked, type PageTemplate, type TeamPageOut } from "./team-page";
+import { listed, type PartChange } from "./teams";
 
 const KEEPS: Record<string, Answer> = { "keeping.added": "team_keeps_and_copy", "keeping.received": "keep", "keeping.removed": null, "keeping.when_ended": "keep", "keeping.keep_days": "no_limit", leave_notice: "none" };
 const many: Record<string, string> = { "1": "any one of", "2": "any two of", more_than_half: "more than half of", two_thirds: "two thirds of", three_quarters: "three quarters of", all: "all of" };
