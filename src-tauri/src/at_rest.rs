@@ -456,7 +456,7 @@ mod tests {
         state.save_approved_sites();
         state.linked_app_scopes.lock().unwrap().insert("openboard_app".into(), vec!["username".into()]);
         state.save_linked_app_scopes();
-        state.activity.record("sign_in", "Signed in to Openboard".into(), None, Some("https://openboard.example".into()), Some("Openboard".into()));
+        state.activity.record("sign_in", "Signed in to Openboard", None, Some("https://openboard.example".into()), Some("Openboard".into()));
         crate::delivery::remember_found(root, "did:flowsta:uhCAkAda", "ada_lovelace");
         crate::delivery::remember_shown(root, "did:flowsta:uhCAkAda", "Ada Lovelace");
         assert_eq!(crate::delivery::found_names(root)["did:flowsta:uhCAkAda"], "ada_lovelace");
