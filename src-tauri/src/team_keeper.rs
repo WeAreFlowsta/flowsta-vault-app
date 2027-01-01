@@ -33,7 +33,7 @@ use std::sync::Arc;
 pub(crate) const KIND: &str = "team-keep";
 /// The entry type the computer's Vault keeps what it was handed in.
 pub(crate) const ENTRY: &str = "team_kept";
-const LABEL: &str = "flowsta-team-keep:v1:";
+const LABEL: &str = "flowsta-team-keep:v2:";
 /// The apps a kept home runs as start with this, and no other app does.
 pub(crate) const APP_PREFIX: &str = "team_kept_";
 /// How many asks one identity keeps copies for, how many more wait for
@@ -48,6 +48,10 @@ const AHEAD_MS: u64 = 10 * 60 * 1000;
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub(crate) struct KeptHome {
     pub generation: u32,
+    /// What caused it: two homes of one team can carry one number (see
+    /// `team_home::Secrets::cause`). Empty in what was kept before.
+    #[serde(default)]
+    pub cause: String,
     pub seed: String,
 }
 
@@ -92,17 +96,17 @@ pub(crate) fn tag_of(team: &str, by: &str) -> String {
     hex::encode(&hash.finalize()[..10])
 }
 
-/// What whoever hands a seed over signs: the team, the generation, the
-/// seed's fingerprint, the computer it is for, themselves and the time.
+/// What whoever hands a seed over signs: the team, the generation, what
+/// caused it, the seed's fingerprint, the computer it is for, themselves and the time.
 /// Naming the computer keeps one hand-over from being passed to another.
-pub(crate) fn keep_text(team: &str, generation: u32, seed: &str, to: &str, by: &str, at: u64) -> String {
+pub(crate) fn keep_text(team: &str, home: &KeptHome, to: &str, by: &str, at: u64) -> String {
     use sha2::{Digest, Sha256};
-    format!("{LABEL}{team}:{generation}:{}:{to}:{by}:{at}", hex::encode(Sha256::digest(seed.as_bytes())))
+    format!("{LABEL}{team}:{}:{}:{}:{to}:{by}:{at}", home.generation, home.cause, hex::encode(Sha256::digest(home.seed.as_bytes())))
 }
 
 /// The mail that hands one home's seed over.
 pub(crate) fn keep_mail(mail_format: &str, team: &str, home: &KeptHome, signed: &teams::Signature) -> Vec<u8> {
-    json!({ "mail": mail_format, "kind": KIND, "team": team, "generation": home.generation, "seed": home.seed, "signed": signed.to_value() }).to_string().into_bytes()
+    json!({ "mail": mail_format, "kind": KIND, "team": team, "generation": home.generation, "cause": home.cause, "seed": home.seed, "signed": signed.to_value() }).to_string().into_bytes()
 }
 
 /// A hand-over as it reads, when it is whole and signed for `me`.
@@ -113,13 +117,14 @@ pub(crate) fn read_mail(mail: &Value, me: &str, now: u64) -> Option<(String, Kep
     let team = mail.get("team")?.as_str().filter(|team| !team.is_empty() && team.len() <= 200)?.to_string();
     let home = KeptHome {
         generation: u32::try_from(mail.get("generation")?.as_u64()?).ok().filter(|generation| *generation >= 1)?,
+        cause: mail.get("cause")?.as_str().filter(|cause| !cause.is_empty() && cause.len() <= 200 && !cause.contains(':'))?.to_string(),
         seed: mail.get("seed")?.as_str().filter(|seed| seed.len() >= 32 && seed.len() <= 200)?.to_string(),
     };
     let signed = teams::Signature::from_value(mail.get("signed")?).ok()?;
     if signed.at > now.saturating_add(AHEAD_MS) {
         return None;
     }
-    signed.holds(&keep_text(&team, home.generation, &home.seed, me, &signed.signer, signed.at), &flowsta_certificates::NoRecords).ok()?;
+    signed.holds(&keep_text(&team, &home, me, &signed.signer, signed.at), &flowsta_certificates::NoRecords).ok()?;
     Some((team, home, signed.signer, signed.at))
 }
 
@@ -142,8 +147,8 @@ pub(crate) fn taken(all: &[Kept], seeds: &[String], team: &str, home: KeptHome, 
         return None;
     }
     match all.iter().find(|kept| kept.team == team && kept.by == by) {
-        // The first word on a generation stands.
-        Some(kept) if kept.homes.iter().any(|have| have.generation == home.generation) => None,
+        // The first word on a home stands.
+        Some(kept) if kept.homes.iter().any(|have| have.generation == home.generation && (have.cause == home.cause || have.cause.is_empty())) => None,
         Some(kept) => {
             let mut keep = kept.clone();
             keep.homes.push(home);
@@ -162,10 +167,16 @@ pub(crate) fn taken(all: &[Kept], seeds: &[String], team: &str, home: KeptHome, 
     }
 }
 
-/// The app a kept home runs as: one per ask and generation, never the
-/// app a member's own home runs as.
-pub(crate) fn app_id(kept: &Kept, generation: u32) -> String {
-    format!("{APP_PREFIX}{}_g{generation}", kept.tag())
+/// The app a kept home runs as: one per ask, generation and cause, never
+/// the app a member's own home runs as. One kept from before homes had a
+/// cause keeps the name it runs under.
+pub(crate) fn app_id(kept: &Kept, home: &KeptHome) -> String {
+    use sha2::{Digest, Sha256};
+    let plain = format!("{APP_PREFIX}{}_g{}", kept.tag(), home.generation);
+    if home.cause.is_empty() {
+        return plain;
+    }
+    format!("{plain}_{}", &hex::encode(Sha256::digest(home.cause.as_bytes()))[..8])
 }
 
 pub(crate) async fn kept_all(state: &Arc<AppState>) -> Result<Vec<(Kept, String)>, String> {
@@ -229,7 +240,7 @@ pub(crate) async fn answer(state: &Arc<AppState>, team: &str, by: &str, yes: boo
 /// The apps to run and the apps to take off, given what is agreed and
 /// which kept-home apps are installed.
 pub(crate) fn reconcile(all: &[Kept], installed: &[String]) -> (Vec<(String, String)>, Vec<String>) {
-    let wanted: Vec<(String, String)> = all.iter().filter(|kept| kept.agreed).flat_map(|kept| kept.homes.iter().map(move |home| (app_id(kept, home.generation), home.seed.clone()))).collect();
+    let wanted: Vec<(String, String)> = all.iter().filter(|kept| kept.agreed).flat_map(|kept| kept.homes.iter().map(move |home| (app_id(kept, home), home.seed.clone()))).collect();
     let off = installed.iter().filter(|app| app.starts_with(APP_PREFIX) && !wanted.iter().any(|(want, _)| want == *app)).cloned().collect();
     (wanted, off)
 }
@@ -279,7 +290,7 @@ pub(crate) async fn kept_out(state: &Arc<AppState>) -> Result<Vec<KeptOut>, Stri
         let mut records = 0;
         if kept.agreed {
             for home in &kept.homes {
-                records += crate::team_home::count_at(state, &app_id(&kept, home.generation), &home.seed).await.unwrap_or(0);
+                records += crate::team_home::count_at(state, &app_id(&kept, home), &home.seed).await.unwrap_or(0);
             }
         }
         out.push(KeptOut { team: kept.team, by: kept.by, asked_at: kept.asked_at, agreed: kept.agreed, homes: kept.homes.len(), records });
@@ -293,15 +304,15 @@ pub(crate) async fn kept_out(state: &Arc<AppState>) -> Result<Vec<KeptOut>, Stri
 pub(crate) async fn hand_over(state: &Arc<AppState>, me: &str, held: &mut crate::team_home::Held, current: &crate::team_home::Secrets, record: &teams::Record) -> Result<bool, String> {
     let mut left = false;
     for keeper in looked_after(record, me) {
-        if held.handed.iter().any(|handed| handed.to == keeper && handed.generation == current.generation) {
+        if held.handed_to(current, &keeper) {
             continue;
         }
         let at = crate::agreements::now_ms();
-        let home = KeptHome { generation: current.generation, seed: current.seed.clone() };
-        let signed = crate::team_home::sign_as(state, me, &keep_text(&current.team, home.generation, &home.seed, &keeper, me, at), at)?;
+        let home = KeptHome { generation: current.generation, cause: current.cause.clone(), seed: current.seed.clone() };
+        let signed = crate::team_home::sign_as(state, me, &keep_text(&current.team, &home, &keeper, me, at), at)?;
         match crate::delivery::leave(&keeper, &keep_mail(crate::delivery::MAIL_FORMAT, &current.team, &home, &signed)).await {
             Ok(receipt) => {
-                held.handed.push(crate::team_home::Handed { to: keeper, generation: current.generation, receipt, at });
+                held.handed.push(crate::team_home::Handed { to: keeper, generation: current.generation, cause: current.cause.clone(), receipt, at });
                 left = true;
             }
             Err(why) => log::info!("[team keeper] a seed was not left in the mailbox (tried again next round): {}", why),
@@ -381,7 +392,7 @@ mod tests {
     use super::*;
 
     fn home(generation: u32) -> KeptHome {
-        KeptHome { generation, seed: format!("flowsta-team-home-{}", "ab".repeat(32)) }
+        KeptHome { generation, cause: format!("change {generation}"), seed: format!("flowsta-team-home-{}", "ab".repeat(32)) }
     }
 
     fn ask(team: &str, by: &str, at: u64) -> Kept {
@@ -389,7 +400,7 @@ mod tests {
     }
 
     fn other(generation: u32, n: usize) -> KeptHome {
-        KeptHome { generation, seed: format!("flowsta-team-home-{n:064}") }
+        KeptHome { generation, cause: format!("change {generation}"), seed: format!("flowsta-team-home-{n:064}") }
     }
 
     #[test]
@@ -404,10 +415,14 @@ mod tests {
         assert_eq!(second.keep.homes.iter().map(|home| home.generation).collect::<Vec<_>>(), [1, 2]);
         // A generation held is not replaced.
         assert_eq!(taken(&held, &[], "team-1", other(1, 3), "did:key:zSam", 20), None);
+        // Another home of the same number, for another change, is kept beside it.
+        let beside = taken(&held, &[], "team-1", KeptHome { cause: "another change".into(), ..other(1, 3) }, "did:key:zSam", 20).unwrap();
+        assert!(!beside.asks && beside.keep.homes.len() == 2);
+        assert_ne!(app_id(&beside.keep, &beside.keep.homes[0]), app_id(&beside.keep, &beside.keep.homes[1]));
         // Someone else asking for the same team is another question, and the yes given to Sam is not theirs.
         let squatter = taken(&held, &[], "team-1", other(1, 4), "did:key:zMallory", 20).unwrap();
         assert!(squatter.asks && !squatter.keep.agreed && squatter.keep.by == "did:key:zMallory");
-        assert_ne!(app_id(&squatter.keep, 1), app_id(&held[0], 1));
+        assert_ne!(app_id(&squatter.keep, &home(1)), app_id(&held[0], &home(1)));
         // A seed already run here, as a member or as a keeper, is never joined under another name.
         assert_eq!(taken(&held, &[home(1).seed], "team-9", home(1), "did:key:zMallory", 20), None);
         // Asks nobody answered give way, oldest first, so they never crowd a real one out; a yes is never dropped for one.
@@ -426,11 +441,11 @@ mod tests {
     fn what_runs_is_what_was_agreed_and_everything_else_kept_is_taken_off() {
         let yes = Kept { agreed: true, homes: vec![home(1), other(2, 2)], ..ask("team-1", "did:key:zSam", 1) };
         let waiting = ask("team-2", "did:key:zSam", 2);
-        let installed = vec![app_id(&yes, 1), app_id(&waiting, 1), format!("{APP_PREFIX}gone_g1"), "team_home_abc_g1".to_string(), "private".to_string()];
+        let installed = vec![app_id(&yes, &home(1)), app_id(&waiting, &home(1)), format!("{APP_PREFIX}gone_g1"), "team_home_abc_g1".to_string(), "private".to_string()];
         let (wanted, off) = reconcile(&[yes.clone(), waiting.clone()], &installed);
-        assert_eq!(wanted.iter().map(|(app, _)| app.clone()).collect::<Vec<_>>(), [app_id(&yes, 1), app_id(&yes, 2)]);
+        assert_eq!(wanted.iter().map(|(app, _)| app.clone()).collect::<Vec<_>>(), [app_id(&yes, &home(1)), app_id(&yes, &home(2))]);
         // Never a member's own home, never the person's own data.
-        assert_eq!(off, [app_id(&waiting, 1), format!("{APP_PREFIX}gone_g1")]);
+        assert_eq!(off, [app_id(&waiting, &home(1)), format!("{APP_PREFIX}gone_g1")]);
         // After a stop (the ask is forgotten) its homes come off.
         assert_eq!(reconcile(&[], &installed).1.len(), 3);
     }
@@ -439,13 +454,13 @@ mod tests {
     fn a_kept_home_never_shares_an_app_with_a_members_home_and_its_seed_is_not_printed() {
         let team = "sha256-0123456789abcdef0123456789abcdef";
         let kept = Kept { team: team.into(), by: "did:key:zSam".into(), asked_at: 1, agreed: true, homes: vec![home(2)] };
-        assert!(app_id(&kept, 2).starts_with(APP_PREFIX) && !app_id(&kept, 2).starts_with("team_home_") && app_id(&kept, 2).ends_with("_g2"));
+        assert!(app_id(&kept, &home(2)).starts_with(APP_PREFIX) && !app_id(&kept, &home(2)).starts_with("team_home_") && app_id(&kept, &KeptHome { cause: String::new(), ..home(2) }).ends_with("_g2"));
         // Team ids that end alike do not share an app, and the id is not in it.
         assert_ne!(tag_of(&format!("x{team}"), "did:key:zSam"), kept.tag());
-        assert!(!app_id(&kept, 2).contains("cdef0123"));
+        assert!(!app_id(&kept, &home(2)).contains("cdef0123"));
         assert!(!format!("{:?}", home(1)).contains("abab"));
         // The text signed names the computer: the same seed for another computer is another text.
-        assert_ne!(keep_text(team, 1, &home(1).seed, "did:key:zNas", "did:key:zSam", 5), keep_text(team, 1, &home(1).seed, "did:key:zOther", "did:key:zSam", 5));
-        assert!(!keep_text(team, 1, &home(1).seed, "did:key:zNas", "did:key:zSam", 5).contains(&home(1).seed));
+        assert_ne!(keep_text(team, &home(1), "did:key:zNas", "did:key:zSam", 5), keep_text(team, &home(1), "did:key:zOther", "did:key:zSam", 5));
+        assert!(!keep_text(team, &home(1), "did:key:zNas", "did:key:zSam", 5).contains(&home(1).seed));
     }
 }

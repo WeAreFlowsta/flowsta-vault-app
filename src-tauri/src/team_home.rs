@@ -46,6 +46,17 @@ pub(crate) struct Secrets {
     pub team: String,
     /// 1 for the home the team was founded in; one more after each move.
     pub generation: u32,
+    /// What caused this home: the team itself for the first, the change
+    /// someone went with for a later one. The number alone does not name a
+    /// home: a change can lose its place to another after the home moved
+    /// for it, and the home that follows the other carries the same
+    /// number. Empty in what was kept before homes were named so, until
+    /// the history fills it in ([`Held::stands`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cause: String,
+    /// True for one whose cause was filled in: it runs under the name it had.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unnamed: bool,
     /// The home's network seed.
     pub seed: String,
     /// The team key, base64.
@@ -66,7 +77,7 @@ impl Secrets {
         let (mut seed, mut key) = ([0u8; 32], [0u8; 32]);
         rand::thread_rng().fill_bytes(&mut seed);
         rand::thread_rng().fill_bytes(&mut key);
-        Secrets { team: team.to_string(), generation, seed: format!("flowsta-team-home-{}", hex::encode(seed)), key: B64.encode(key) }
+        Secrets { team: team.to_string(), generation, cause: if generation == 1 { team.to_string() } else { format!("the change before home {generation}") }, unnamed: false, seed: format!("flowsta-team-home-{}", hex::encode(seed)), key: B64.encode(key) }
     }
 
     /// The seed and key one identity makes for a generation of a team's
@@ -85,7 +96,7 @@ impl Secrets {
             hash.update(format!(":{team}:{generation}:{cause}").as_bytes());
             hash.finalize()
         };
-        Secrets { team: team.to_string(), generation, seed: format!("flowsta-team-home-{}", hex::encode(part(b"flowsta-team-home-seed:v1:"))), key: B64.encode(part(b"flowsta-team-home-key:v1:")) }
+        Secrets { team: team.to_string(), generation, cause: cause.to_string(), unnamed: false, seed: format!("flowsta-team-home-{}", hex::encode(part(b"flowsta-team-home-seed:v1:"))), key: B64.encode(part(b"flowsta-team-home-key:v1:")) }
     }
 
     pub(crate) fn key_bytes(&self) -> Option<[u8; 32]> {
@@ -97,31 +108,35 @@ impl Secrets {
         !self.team.is_empty() && self.team.len() <= 200 && self.generation >= 1 && self.seed.len() >= 32 && self.seed.len() <= 200 && self.key_bytes().is_some()
     }
 
-    /// The home's app on the conductor: one per team and generation.
+    /// The home's app on the conductor: one per team, generation and cause.
     pub(crate) fn app_id(&self) -> String {
         let short: String = self.team.chars().filter(|c| c.is_ascii_alphanumeric()).rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
-        format!("team_home_{}_g{}", short, self.generation)
+        if self.generation == 1 || self.unnamed || self.cause.is_empty() {
+            return format!("team_home_{}_g{}", short, self.generation);
+        }
+        use sha2::{Digest, Sha256};
+        format!("team_home_{}_g{}_{}", short, self.generation, &hex::encode(Sha256::digest(self.cause.as_bytes()))[..8])
     }
 }
 
 /// The label of what a member signs when handing a home's secrets over.
-pub(crate) const HAND_OVER_LABEL: &str = "flowsta-team-key:v1:";
+pub(crate) const HAND_OVER_LABEL: &str = "flowsta-team-key:v2:";
 
-/// What whoever hands secrets over signs: the team, the generation, and
-/// the fingerprints of the seed and the key. Mail carries no sender, so
+/// What whoever hands secrets over signs: the team, the generation, what
+/// caused it, and the fingerprints of the seed and the key. Mail carries no sender, so
 /// without this anyone could mail a member a seed and key of their own
 /// and have the member write the team's content into a network they read.
 pub(crate) fn hand_over_text(secrets: &Secrets, by: &str, at: u64) -> String {
     use sha2::{Digest, Sha256};
     let print = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
-    format!("{HAND_OVER_LABEL}{}:{}:{}:{}:{}:{}", secrets.team, secrets.generation, print(secrets.seed.as_bytes()), print(secrets.key.as_bytes()), by, at)
+    format!("{HAND_OVER_LABEL}{}:{}:{}:{}:{}:{}:{}", secrets.team, secrets.generation, secrets.cause, print(secrets.seed.as_bytes()), print(secrets.key.as_bytes()), by, at)
 }
 
 /// The plain text sealed to a member's identity key and left in the
 /// mailbox: the secrets of one generation of the home, signed by the
 /// member handing them over.
 pub(crate) fn key_mail(mail_format: &str, secrets: &Secrets, signed: &teams::Signature, history: Option<&History>) -> Vec<u8> {
-    let mut mail = json!({ "mail": mail_format, "kind": MAIL_KIND, "team": secrets.team, "generation": secrets.generation, "seed": secrets.seed, "key": secrets.key, "signed": signed.to_value() });
+    let mut mail = json!({ "mail": mail_format, "kind": MAIL_KIND, "team": secrets.team, "generation": secrets.generation, "cause": secrets.cause, "seed": secrets.seed, "key": secrets.key, "signed": signed.to_value() });
     if let Some(history) = history {
         mail["history"] = serde_json::to_value(history).unwrap_or(Value::Null);
     }
@@ -282,6 +297,8 @@ pub(crate) fn read_key_mail(value: &Value) -> Option<(Secrets, teams::Signature)
     let secrets = Secrets {
         team: value.get("team")?.as_str()?.to_string(),
         generation: u32::try_from(value.get("generation")?.as_u64()?).ok()?,
+        cause: value.get("cause")?.as_str().filter(|cause| !cause.is_empty() && cause.len() <= 200 && !cause.contains(':'))?.to_string(),
+        unnamed: false,
         seed: value.get("seed")?.as_str()?.to_string(),
         key: value.get("key")?.as_str()?.to_string(),
     };
@@ -304,9 +321,16 @@ pub(crate) struct Held {
     pub team: String,
     /// Oldest first.
     pub generations: Vec<Secrets>,
-    /// The generations this identity made itself: it is the one that
-    /// hands them to the others.
+    /// The cause of the home the team is in, as the history last said. Not
+    /// always the one with the highest number: see [`Secrets::cause`].
     #[serde(default)]
+    pub now: Option<String>,
+    /// The homes this identity made itself, by their cause: it is the one
+    /// that hands them to the others.
+    #[serde(default)]
+    pub made: Vec<String>,
+    /// The same by number, from before homes were named by their cause.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mine: Vec<u32>,
     /// Who each generation made here was left in the mailbox for.
     #[serde(default)]
@@ -333,22 +357,67 @@ pub(crate) struct Held {
 pub(crate) struct Handed {
     pub to: String,
     pub generation: u32,
+    /// Which home, where more than one carries the number.
+    #[serde(default)]
+    pub cause: String,
     #[serde(default)]
     pub receipt: Option<String>,
     pub at: u64,
 }
 
 impl Held {
-    /// The home to write to: the newest generation.
+    /// The home to write to: the one the history says the team is in, or,
+    /// before it was read, the newest.
     pub(crate) fn current(&self) -> Option<&Secrets> {
-        self.generations.iter().max_by_key(|s| s.generation)
+        self.now.as_ref().and_then(|now| self.generations.iter().find(|home| home.cause == *now)).or_else(|| self.generations.iter().max_by_key(|home| home.generation))
+    }
+
+    /// True for a home this identity made.
+    pub(crate) fn made_here(&self, home: &Secrets) -> bool {
+        self.made.contains(&home.cause)
+    }
+
+    /// True once this home was left in the mailbox for `to`.
+    pub(crate) fn handed_to(&self, home: &Secrets, to: &str) -> bool {
+        self.handed.iter().any(|handed| handed.to == to && handed.generation == home.generation && handed.cause == home.cause)
+    }
+
+    /// Takes in what the history says of the team's homes (each with what
+    /// caused it, oldest first): which of those held here the team is in,
+    /// and the cause of each one kept from before they were named by it.
+    /// True when that changed anything.
+    ///
+    /// The team is in the home of the last change someone went with. Where
+    /// that one has not arrived yet, the last that has is written to. A
+    /// home whose change lost its place is no longer written to, and still
+    /// read: what was written there meanwhile is the team's.
+    pub(crate) fn stands(&mut self, causes: &[(Option<String>, String)]) -> bool {
+        let before = self.clone();
+        for home in self.generations.iter_mut().filter(|home| home.cause.is_empty()) {
+            let Some((_, cause)) = (home.generation as usize).checked_sub(1).and_then(|at| causes.get(at)) else { continue };
+            home.cause = cause.clone();
+            home.unnamed = true;
+            if self.mine.contains(&home.generation) {
+                self.mine.retain(|made| *made != home.generation);
+                self.made.push(cause.clone());
+            }
+            for handed in self.handed.iter_mut().filter(|handed| handed.generation == home.generation && handed.cause.is_empty()) {
+                handed.cause = cause.clone();
+            }
+        }
+        if let Some((_, cause)) = causes.iter().rev().find(|(_, cause)| self.generations.iter().any(|home| home.cause == *cause)) {
+            self.now = Some(cause.clone());
+        }
+        *self != before
     }
 
     /// Takes secrets in. True when they were not held already. Secrets for
-    /// a generation already held never replace it: the first word stands,
+    /// a home already held never replace it: the first word stands,
     /// so mail arriving later cannot point a member at another network.
+    /// Nor is one network held as two homes.
     pub(crate) fn take(&mut self, secrets: Secrets) -> bool {
-        if secrets.team != self.team || !secrets.holds() || self.generations.iter().any(|s| s.generation == secrets.generation) {
+        let held = |home: &Secrets| home.seed == secrets.seed || (home.generation == secrets.generation && (home.cause == secrets.cause || home.cause.is_empty()));
+        if secrets.team != self.team || !secrets.holds() || self.generations.iter().any(held) {
             return false;
         }
         self.generations.push(secrets);
@@ -595,7 +664,7 @@ pub(crate) struct Pieces {
     pub signatures: Vec<(String, teams::Signature)>,
     pub entries: Vec<teams::Entry>,
     pub heads: Vec<teams::Head>,
-    pub moved: Option<Secrets>,
+    pub moved: Vec<Secrets>,
     pub timed: Vec<crate::node_time::Timed>,
     /// The team's secrets as written, the values handed on, and the uses
     /// on record: read by `team_secrets`, which checks each.
@@ -654,8 +723,8 @@ impl Pieces {
                     }
                 }
                 Piece::Moved(next) => {
-                    if out.moved.as_ref().is_none_or(|have| next.generation > have.generation) {
-                        out.moved = Some(next);
+                    if !out.moved.contains(&next) {
+                        out.moved.push(next);
                     }
                 }
                 Piece::Timed(timed) => {
@@ -999,14 +1068,19 @@ impl Pieces {
     /// The same, each with what caused that generation: the team's id for
     /// the first, then the hash of the change someone went with.
     pub(crate) fn makers_and_causes(&self, record: &teams::Record, records: &impl flowsta_certificates::Records) -> Vec<(Option<String>, String)> {
-        let Some(document) = &self.founding else { return Vec::new() };
-        let mut out = vec![(document.get("made_by").and_then(Value::as_str).map(str::to_string), record.state.team.clone())];
-        let Ok(mut state) = teams::found(document, &self.founding_signed, records) else { return out };
         // Read with the times the history was read with: a change that
         // rests on its time (someone joining with the team's link, the end
         // of a wait, a day that came) applies here as it did there, so a
         // leaving that follows one still moves the home.
         let known = self.read_timed(&record.state.team, records).map(|(_, known)| known).unwrap_or_default();
+        self.homes(record, &known, records)
+    }
+
+    /// The same, for whoever read the times already.
+    fn homes(&self, record: &teams::Record, known: &BTreeMap<String, u64>, records: &impl flowsta_certificates::Records) -> Vec<(Option<String>, String)> {
+        let Some(document) = &self.founding else { return Vec::new() };
+        let mut out = vec![(document.get("made_by").and_then(Value::as_str).map(str::to_string), record.state.team.clone())];
+        let Ok(mut state) = teams::found(document, &self.founding_signed, records) else { return out };
         for applied in &record.applied {
             let Ok(next) = teams::apply(&state, &applied.entry, records, &|hash: &str| known.get(hash).copied()) else { break };
             let went = someone_went(&state, &next);
@@ -1328,6 +1402,9 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     let maker = match &have {
         // Already in this team: its history is read from its home.
         Some(held) => {
+            if held.generations.iter().any(|home| home.cause == secrets.cause) {
+                return Ok(Taken::No);
+            }
             let Ok(pieces) = read(state, held).await else { return Ok(Taken::NotYet) };
             let Ok(record) = pieces.read(&held.team, &records) else { return Ok(Taken::NotYet) };
             let carried = mail.get("history").and_then(|history| serde_json::from_value::<History>(history.clone()).ok());
@@ -1338,7 +1415,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         }
         // Not yet: only the first home of a team this identity helped found.
         None => match founded(state, me).await?.into_iter().find(|(_, team)| team.team == secrets.team) {
-            Some((kept, _)) if secrets.generation == 1 => kept.document.get("made_by").and_then(Value::as_str).map(str::to_string),
+            Some((kept, _)) if secrets.generation == 1 && secrets.cause == secrets.team => kept.document.get("made_by").and_then(Value::as_str).map(str::to_string),
             Some(_) => return Ok(Taken::NotYet),
             // Someone who joined later: the hand-over carries the history,
             // which must read with this identity in the team.
@@ -1372,7 +1449,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
 /// them, and for nobody who is in the team by their own history, the
 /// history the hand-over carries is read as it is for anyone who joins.
 fn held_maker(pieces: &Pieces, record: &teams::Record, carried: Option<&History>, secrets: &Secrets, me: &str, records: &impl flowsta_certificates::Records) -> Option<Option<String>> {
-    let own = (secrets.generation as usize).checked_sub(1).and_then(|at| pieces.makers(record, records).get(at).cloned());
+    let own = maker_of(pieces, record, secrets, records);
     own.or_else(|| carried.filter(|_| record.state.member(me).is_none()).and_then(|history| joiner_maker(history, secrets, me, records)).map(Some))
 }
 
@@ -1394,7 +1471,15 @@ pub(crate) fn joiner_maker(history: &History, secrets: &Secrets, me: &str, recor
     let pieces = history.pieces();
     let record = pieces.read(&secrets.team, records).ok()?;
     record.state.member(me).filter(|mine| matches!(mine.kind, teams::Kind::Person | teams::Kind::ByLink))?;
-    (secrets.generation as usize).checked_sub(1).and_then(|at| pieces.makers(&record, records).get(at).cloned()).flatten()
+    maker_of(&pieces, &record, secrets, records).flatten()
+}
+
+/// Who makes this home by this history. `None` when the history has no
+/// such home: none of that number, or the one of that number has another
+/// cause.
+fn maker_of(pieces: &Pieces, record: &teams::Record, secrets: &Secrets, records: &impl flowsta_certificates::Records) -> Option<Option<String>> {
+    let (maker, cause) = (secrets.generation as usize).checked_sub(1).and_then(|at| pieces.makers_and_causes(record, records).get(at).cloned())?;
+    (cause == secrets.cause).then_some(maker)
 }
 
 /// Every invite this identity keeps, with its record's hash.
@@ -1741,7 +1826,7 @@ pub(crate) async fn round(state: &Arc<AppState>, resources: &std::path::Path) ->
         let made_by_me = kept.document.get("made_by").and_then(Value::as_str) == Some(me.as_str());
         if made_by_me && !all.iter().any(|held| held.team == team.team) {
             let own = crate::sealed::vault_data_key(state)?;
-            let held = Held { team: team.team.clone(), generations: vec![Secrets::derived(&own, &team.team, 1, &team.team)], mine: vec![1], ..Default::default() };
+            let held = Held { team: team.team.clone(), generations: vec![Secrets::derived(&own, &team.team, 1, &team.team)], now: Some(team.team.clone()), made: vec![team.team.clone()], ..Default::default() };
             keep_held(state, &held).await?;
             all.push(held);
             changed = true;
@@ -1781,6 +1866,23 @@ async fn running(state: &Arc<AppState>, resources: &std::path::Path, secrets: &S
     Ok(installed)
 }
 
+/// Writes from here on to the home the history says the team is in. True
+/// when that is another than before.
+async fn stand(state: &Arc<AppState>, resources: &std::path::Path, held: &mut Held, current: &mut Secrets, homes: &[(Option<String>, String)]) -> Result<bool, String> {
+    if !held.stands(homes) {
+        return Ok(false);
+    }
+    keep_held(state, held).await?;
+    if let Some(stands) = held.current().cloned() {
+        if stands.seed != current.seed {
+            log::info!("[team home] the team is in {}, not {}", stands.app_id(), current.app_id());
+            running(state, resources, &stands).await?;
+        }
+        *current = stands;
+    }
+    Ok(true)
+}
+
 /// How long a complete change waits for its last signer to place it.
 const PLACE_BY_ANYONE_AFTER_MS: u64 = 10 * 60 * 1000;
 
@@ -1811,6 +1913,8 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     }
     // Until the history reads here there is nothing more to do.
     let Ok((mut record, mut known)) = pieces.read_timed(&held.team, &records) else { return Ok(changed) };
+    // Before anything is written: in which home the team is.
+    changed |= stand(state, resources, held, &mut current, &pieces.homes(&record, &known, &records)).await?;
     // An invite that brought this person in has done its work, whether or not they are still in.
     for invite in accepted.iter().filter(|invite| invite.used_in(&record)) {
         keep_invite(state, &Invite { used: true, ..invite.clone() }).await?;
@@ -1924,13 +2028,15 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         Err(why) => log::info!("[team home] times were not looked for this round: {}", why),
     }
     // Someone is no longer in the team: the home moves, made by one person.
-    let makers = pieces.makers_and_causes(&record, &records);
+    let makers = pieces.homes(&record, &known, &records);
+    changed |= stand(state, resources, held, &mut current, &makers).await?;
     let want = makers.len() as u32;
     if let Some((Some(maker), cause)) = makers.last() {
-        if want > current.generation && maker == me {
+        if *cause != current.cause && maker == me {
             let next = Secrets::derived(&crate::sealed::vault_data_key(state)?, &held.team, want, cause);
             if held.take(next.clone()) {
-                held.mine.push(want);
+                held.made.push(cause.clone());
+                held.now = Some(cause.clone());
                 keep_held(state, held).await?;
                 log::info!("[team home] {} moves to generation {}", current.app_id(), want);
                 current = next;
@@ -1939,7 +2045,10 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             }
         }
     }
-    if held.mine.contains(&current.generation) && current.generation > 1 {
+    // A home this identity made for a change that lost its place: whoever
+    // was not given it cannot read what was proposed there meanwhile.
+    let left = held.generations.iter().any(|home| held.made_here(home) && !makers.iter().any(|(_, cause)| *cause == home.cause));
+    if (held.made_here(&current) && current.generation > 1) || left {
         // The home this identity made holds the whole history, so someone
         // given only its key reads the team from its start.
         let here = Pieces::gather(read_one(state, &current, std::slice::from_ref(&current)).await?);
@@ -1973,8 +2082,8 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
         changed |= !missing.is_empty();
         // And the home before it keeps one pointer, sealed with the new key.
-        if !pieces.moved.as_ref().is_some_and(|moved| moved.generation >= current.generation) {
-            if let Some(before) = held.generations.iter().filter(|home| home.generation < current.generation).max_by_key(|home| home.generation) {
+        if held.made_here(&current) && current.generation > 1 && !pieces.moved.iter().any(|moved| moved.cause == current.cause) {
+            if let Some(before) = makers.iter().rev().skip(1).find_map(|(_, cause)| held.generations.iter().find(|home| home.cause == *cause)) {
                 write_in(state, before, &current, &Piece::Moved(current.clone())).await?;
                 changed = true;
             }
@@ -2029,17 +2138,17 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         changed = true;
     }
     // What this identity made goes to every other person in the team.
-    if held.mine.contains(&current.generation) {
+    if held.made_here(&current) {
         let history = History::of(&pieces, &record);
         let before = held.handed.len();
         for member in record.state.members.iter().filter(|member| matches!(member.kind, teams::Kind::Person | teams::Kind::ByLink) && member.did != me) {
-            if held.handed.iter().any(|handed| handed.to == member.did && handed.generation == current.generation) {
+            if held.handed_to(&current, &member.did) {
                 continue;
             }
             let at = crate::agreements::now_ms();
             let signed = sign_hand_over(state, me, &current, at)?;
             match crate::delivery::leave(&member.did, &key_mail(crate::delivery::MAIL_FORMAT, &current, &signed, history.as_ref())).await {
-                Ok(receipt) => held.handed.push(Handed { to: member.did.clone(), generation: current.generation, receipt, at }),
+                Ok(receipt) => held.handed.push(Handed { to: member.did.clone(), generation: current.generation, cause: current.cause.clone(), receipt, at }),
                 Err(why) => log::info!("[team home] a key was not left in the mailbox (tried again next round): {}", why),
             }
         }
@@ -3841,12 +3950,12 @@ pub(crate) async fn teams_out(state: &Arc<AppState>) -> Result<Vec<TeamOut>, Str
             founding_in_home: pieces.as_ref().is_ok_and(|pieces| pieces.founding.is_some()),
             founding_signatures_in_home: pieces.as_ref().map(|pieces| pieces.founding_signed.len()).unwrap_or(0),
             members: record.as_ref().map(|record| record.state.members.iter().map(|member| member.did.clone()).collect()).unwrap_or_default(),
-            handed_to: held.handed.iter().filter(|handed| handed.generation == current.generation).map(|handed| handed.to.clone()).collect(),
+            handed_to: held.handed.iter().filter(|handed| handed.generation == current.generation && handed.cause == current.cause).map(|handed| handed.to.clone()).collect(),
             // Someone who came in through the team's link is in it too.
             in_team: record.as_ref().is_ok_and(|record| record.state.member(&me).is_some_and(|mine| matches!(mine.kind, teams::Kind::Person | teams::Kind::ByLink))),
             ended: record.as_ref().is_ok_and(|record| record.state.ended),
             number: record.as_ref().map(|record| record.state.number).unwrap_or(0),
-            made: held.mine.clone(),
+            made: held.generations.iter().filter(|home| held.made_here(home) || held.mine.contains(&home.generation)).map(|home| home.generation).collect(),
             heads: pieces.as_ref().map(|pieces| pieces.heads.len()).unwrap_or(0),
             changes: match (&pieces, &record) {
                 (Ok(pieces), Ok(record)) => pieces
@@ -5744,8 +5853,13 @@ pub(crate) async fn check_for_app(state: &Arc<AppState>, team: &str, app: &str, 
 pub(crate) struct Space {
     pub team: String,
     pub app: String,
-    /// Which of the team's homes it comes from.
+    /// Which of the team's homes it comes from, by its number.
     pub generation: u32,
+    /// The space's own name, 32 hex characters. The number alone does not
+    /// name it: where two changes were made at once, the team can be in
+    /// one home for a moment and then in another of the same number. An
+    /// app keeps one network for each name. It opens nothing.
+    pub space: String,
     /// The network seed, 64 hex characters.
     pub network_seed: String,
     /// The space's key, 32 bytes in base64.
@@ -5796,6 +5910,7 @@ fn space_of(secrets: &Secrets, app: &str, client_id: &str) -> Option<Space> {
         team: secrets.team.clone(),
         app: app.to_string(),
         generation: secrets.generation,
+        space: hex::encode(&space_part(&both, "name", secrets, app, client_id)[..16]),
         network_seed: hex::encode(space_part(&both, "seed", secrets, app, client_id)),
         key: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, space_part(&key, "key", secrets, app, client_id)),
     })
@@ -6866,7 +6981,11 @@ mod tests {
         assert_ne!(a.seed, b.seed);
         assert_ne!(a.key, b.key);
         assert_eq!(a.app_id(), "team_home_cdef0123456789abcdef_g1");
-        assert_eq!(secrets(2).app_id(), "team_home_cdef0123456789abcdef_g2");
+        let second = secrets(2);
+        assert_eq!(second.app_id(), secrets(2).app_id(), "one app for one cause");
+        assert!(second.app_id().starts_with("team_home_cdef0123456789abcdef_g2_"));
+        assert_ne!(Secrets { cause: "another change".into(), ..second.clone() }.app_id(), second.app_id());
+        assert_eq!(Secrets { unnamed: true, ..second }.app_id(), "team_home_cdef0123456789abcdef_g2", "one from before keeps its name");
         assert!(!format!("{:?}", a).contains(&a.seed) && !format!("{:?}", a).contains(&a.key), "never printed");
         assert!(!Secrets { key: "short".into(), ..a.clone() }.holds());
         assert!(!Secrets { generation: 0, ..a }.holds());
@@ -6888,6 +7007,12 @@ mod tests {
         let swapped = Secrets { seed: secrets(3).seed, ..s.clone() };
         assert_eq!(handed_over_by(&swapped, &signed, &flowsta_certificates::NoRecords), None);
         assert_eq!(handed_over_by(&Secrets { generation: 4, ..s.clone() }, &signed, &flowsta_certificates::NoRecords), None);
+        assert_eq!(handed_over_by(&Secrets { cause: "another change".into(), ..s.clone() }, &signed, &flowsta_certificates::NoRecords), None);
+        for cause in [json!(null), json!(""), json!("a:b")] {
+            let mut other = mail.clone();
+            other["cause"] = cause;
+            assert_eq!(read_key_mail(&other), None);
+        }
         assert_eq!(read_key_mail(&json!({ "mail": "flowsta.mail.v1", "kind": "agreement", "file": "{}" })), None);
         let mut broken = mail.clone();
         broken["key"] = json!("not a key");
@@ -6908,6 +7033,47 @@ mod tests {
         assert!(!held.take(secrets(2)), "other secrets for a generation already held are not taken");
         assert_eq!(held.current(), Some(&two));
         assert!(!held.take(Secrets::new("another team", 3)));
+        // The network of one home is not held as another.
+        assert!(!held.take(Secrets { cause: "another change".into(), ..two }));
+    }
+
+    #[test]
+    fn a_home_whose_change_lost_its_place_is_left_and_read_and_the_right_one_is_written_to() {
+        let (one, two) = (secrets(1), secrets(2));
+        let founding = (Some(did(1)), one.team.clone());
+        let first = (Some(did(1)), two.cause.clone());
+        let other = (Some(did(2)), "the change that went first".to_string());
+        let mut held = Held { team: one.team.clone(), made: vec![one.cause.clone(), two.cause.clone()], ..Default::default() };
+        assert!(held.take(one.clone()) && held.take(two.clone()));
+        assert!(held.stands(&[founding.clone(), first.clone()]) && !held.stands(&[founding.clone(), first.clone()]));
+        assert_eq!(held.current(), Some(&two));
+        // Another change goes first and nobody went with it: the team is
+        // where it was, and the second home is only read.
+        assert!(held.stands(std::slice::from_ref(&founding)));
+        assert_eq!((held.current(), held.generations.len()), (Some(&one), 2));
+        // Someone went with it: its home carries the same number, and is
+        // written to once it is here. The one of that number held already
+        // does not keep it out.
+        let homes = [founding.clone(), other.clone()];
+        held.stands(&homes);
+        assert_eq!(held.current(), Some(&one), "not here yet");
+        let theirs = Secrets { cause: other.1.clone(), ..secrets(2) };
+        assert!(held.take(theirs.clone()) && !held.take(Secrets { cause: other.1.clone(), ..secrets(2) }));
+        assert!(held.stands(&homes));
+        assert_eq!(held.current(), Some(&theirs));
+        assert!(held.made_here(&two) && !held.made_here(&theirs));
+        assert_ne!(two.app_id(), theirs.app_id());
+
+        // What was kept before homes were named by their cause is filled
+        // in from the history, and runs under the name it had.
+        let before = |home: &Secrets| Secrets { cause: String::new(), ..home.clone() };
+        let handed = |generation| Handed { to: did(3), generation, cause: String::new(), receipt: None, at: 1 };
+        let mut old = Held { team: one.team.clone(), generations: vec![before(&one), before(&two)], mine: vec![2], handed: vec![handed(1), handed(2)], ..Default::default() };
+        let name = old.generations[1].app_id();
+        assert!(old.stands(&[founding, first]));
+        let now = old.current().unwrap();
+        assert_eq!((now.cause.as_str(), now.app_id()), (two.cause.as_str(), name));
+        assert!(old.made_here(now) && old.mine.is_empty() && old.handed_to(now, &did(3)) && !old.made_here(&old.generations[0]));
     }
 
     #[test]
@@ -6932,10 +7098,10 @@ mod tests {
         let founding = Piece::Founding(json!({ "title": "Acme" }));
         let signed = Piece::FoundingSigned(json!({ "act": "sign", "signer": "did:flowsta:uA" }));
         let (two, three) = (secrets(2), secrets(3));
-        let got = Pieces::gather([Piece::Moved(three.clone()), signed.clone(), founding.clone(), signed, Piece::Moved(two), founding]);
+        let got = Pieces::gather([Piece::Moved(three.clone()), signed.clone(), founding.clone(), signed, Piece::Moved(two.clone()), Piece::Moved(three.clone()), founding]);
         assert_eq!(got.founding, Some(json!({ "title": "Acme" })));
         assert_eq!(got.founding_signed.len(), 1);
-        assert_eq!(got.moved, Some(three), "the furthest move is where the team is");
+        assert_eq!(got.moved, [three, two], "each pointer once");
         // A home with no founding agreement yet says so; nothing is guessed.
         let empty = Pieces::default();
         assert!(empty.read("t", &flowsta_certificates::NoRecords).unwrap_err().contains("has not arrived yet"));
@@ -8349,6 +8515,9 @@ mod tests {
         let other_key = Secrets { key: secrets(2).key, ..home.clone() };
         assert_ne!(space(&other_key, "polls", "flowsta_app_1").network_seed, polls.network_seed);
         assert_ne!(space(&other_key, "polls", "flowsta_app_1").key, polls.key);
+        // Two homes of one number are two spaces by name.
+        assert!(polls.space.len() == 32 && !polls.network_seed.contains(&polls.space));
+        assert_ne!(space(&other_key, "polls", "flowsta_app_1").space, polls.space);
         let other_seed = Secrets { seed: secrets(2).seed, ..home.clone() };
         assert_ne!(space(&other_seed, "polls", "flowsta_app_1").network_seed, polls.network_seed);
         assert_eq!(space(&other_seed, "polls", "flowsta_app_1").key, polls.key);
@@ -9245,11 +9414,13 @@ mod tests {
         change(&mut pieces, teams::Act::Leave, 2, &[2], 2);
         change(&mut pieces, add(3), 1, &[1, 3], 1);
         let now = History::of(&pieces, &read(&pieces)).unwrap();
-        let third = Secrets::new(&team, 3);
+        let named = Secrets::new(&team, 3);
+        let third = Secrets { cause: read(&pieces).applied.iter().rev().find(|applied| matches!(applied.entry.proposal.act, teams::Act::Leave)).unwrap().hash.clone(), ..named.clone() };
         assert_eq!(read(&pieces).state.members.len(), 2);
         assert_eq!(held_maker(&own, &read(&own), Some(&now), &third, &did(3), &none), Some(Some(did(1))));
         assert_eq!(held_maker(&own, &read(&own), None, &third, &did(3), &none), None, "nothing says who made it");
         assert_eq!(held_maker(&own, &read(&own), Some(&now), &Secrets::new(&team, 4), &did(3), &none), None);
+        assert_eq!(held_maker(&own, &read(&own), Some(&now), &named, &did(3), &none), None, "a third home, for another change than the history says");
         // Someone who is in the team by their own history waits for that history instead.
         assert_eq!(held_maker(&before, &read(&before), Some(&now), &third, &did(3), &none), None);
     }
