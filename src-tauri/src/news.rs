@@ -52,6 +52,10 @@ pub struct Place {
 }
 
 impl Place {
+    pub(crate) fn key(&self) -> &[u8; 32] {
+        &self.key
+    }
+
     pub fn new(root: &Path, key: [u8; 32]) -> Place {
         Place { root: root.to_path_buf(), key }
     }
@@ -76,7 +80,7 @@ fn path(root: &Path) -> std::path::PathBuf {
     root.join("agreements_news.bin")
 }
 
-fn sealed(plain: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
+pub(crate) fn sealed(plain: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
     let mut nonce = [0u8; crate::sealed::NONCE_BYTES];
     sodoken::random::randombytes_buf(&mut nonce).ok()?;
     let mut cipher = vec![0u8; plain.len() + crate::sealed::MAC_BYTES];
@@ -86,7 +90,7 @@ fn sealed(plain: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn opened(bytes: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
+pub(crate) fn opened(bytes: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
     if bytes.len() < crate::sealed::NONCE_BYTES + crate::sealed::MAC_BYTES {
         return None;
     }
@@ -122,20 +126,24 @@ pub fn read(at: &Place) -> BTreeMap<String, Vec<News>> {
     read_file(at)
 }
 
-/// Written whole beside the file and moved into place, so a reader never
-/// finds half of it; readable by this person's account only.
+/// Writes `bytes` whole beside the file and moves it into place, so a
+/// reader never finds half of it; readable by this person's account only.
+pub(crate) fn put_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut part = path.as_os_str().to_os_string();
+    part.push(".part");
+    let part = std::path::PathBuf::from(part);
+    std::fs::write(&part, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&part, path)
+}
+
 fn write(at: &Place, news: &BTreeMap<String, Vec<News>>) {
-    let root = &at.root;
     if let Some(bytes) = serde_json::to_vec(news).ok().and_then(|plain| sealed(&plain, &at.key)) {
-        let part = root.join("agreements_news.bin.part");
-        if std::fs::write(&part, bytes).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600));
-            }
-            let _ = std::fs::rename(&part, path(root));
-        }
+        let _ = put_whole(&path(&at.root), &bytes);
     }
     NEW.store(news.len(), Ordering::Relaxed);
 }
