@@ -10,7 +10,7 @@ import { ToolRow } from "~/components/teams/ToolRow";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { Picture } from "~/components/ui/Picture";
-import { Empty, Loading, Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
+import { Empty, Loading, Row, RowNote, Rows, RowTitle, UNDER } from "~/components/ui/Row";
 import { StateMark } from "~/components/ui/StateMark";
 import type { KnownPerson } from "~/lib/agreements";
 import {
@@ -128,11 +128,11 @@ export const TeamList = component$<{
           {somethingWaits && <SectionLabel class="mx-3.5">Your teams</SectionLabel>}
           <Rows>
             {joining.map((invite) => (
-              <Row key={invite.proposal} data-testid="teams-joining" onClick$={() => onInvite$(invite.proposal)}>
+              <Row key={invite.proposal} wrap data-testid="teams-joining" onClick$={() => onInvite$(invite.proposal)}>
                 {lead(invite.team)}
                 <RowTitle>{invite.title || "A team"}</RowTitle>
                 <RowNote>{joiningLine(invite)}</RowNote>
-                <StateMark q:slot="end" mark="wait">
+                <StateMark q:slot="end" mark="wait" class={UNDER}>
                   Joining
                 </StateMark>
               </Row>
@@ -153,7 +153,7 @@ export const TeamList = component$<{
                       </Button>
                     </div>
                   ) : (
-                    <StateMark q:slot="end" mark="wait">
+                    <StateMark q:slot="end" mark="wait" class={UNDER}>
                       Asked to join
                     </StateMark>
                   )}
@@ -176,7 +176,7 @@ export const TeamList = component$<{
               );
             })}
             {starting.map((s) => (
-              <Row key={s.key} data-testid="teams-starting">
+              <Row key={s.key} wrap data-testid="teams-starting">
                 <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
                   <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <circle cx="9" cy="8" r="3.2" />
@@ -185,7 +185,7 @@ export const TeamList = component$<{
                 </span>
                 <RowTitle>{s.title || "A team"}</RowTitle>
                 <RowNote>{startingLine(s, me, known)}</RowNote>
-                <StateMark q:slot="end" mark="wait">
+                <StateMark q:slot="end" mark="wait" class={UNDER}>
                   Being started
                 </StateMark>
               </Row>
@@ -197,6 +197,7 @@ export const TeamList = component$<{
               return (
                 <Row
                   key={t.team}
+                  wrap
                   data-testid="team-row"
                   onClick$={() => onOpen$(id)}
                 >
@@ -207,7 +208,7 @@ export const TeamList = component$<{
                     {people(t.members.length)}
                   </RowNote>
                   {!plain && (
-                    <StateMark q:slot="end" mark={t.waiting ? "wait" : "warn"}>
+                    <StateMark q:slot="end" mark={t.waiting ? "wait" : "warn"} class={UNDER}>
                       {line}
                     </StateMark>
                   )}

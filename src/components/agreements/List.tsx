@@ -8,7 +8,7 @@ import { component$, useSignal, type QRL } from "@builder.io/qwik";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { OwnerRow } from "~/components/ui/OwnerRow";
 import { Picture } from "~/components/ui/Picture";
-import { Empty, Loading, Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
+import { Empty, Loading, Row, RowNote, Rows, RowTitle, UNDER } from "~/components/ui/Row";
 import { StateMark } from "~/components/ui/StateMark";
 import { newsLine, type AgreementRow, type KnownPerson } from "~/lib/agreements";
 import { ALL, YOU, listRows, narrowed, ownersOf, stateWord, type ListRow } from "~/lib/agreement-list";
@@ -138,7 +138,7 @@ const ListLine = component$<{
   const state = stateWord(row, now);
   const news = newsLine(row.news);
   return (
-    <Row onClick$={onOpen$} data-testid="agreement-row">
+    <Row onClick$={onOpen$} wrap={item.section !== "waiting"} data-testid="agreement-row">
       <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center">
         {item.picture ? <Picture id={item.picture} size={44} label="" /> : <AgreementIcon size={44} />}
       </span>
@@ -157,7 +157,7 @@ const ListLine = component$<{
           Sign
         </span>
       ) : (
-        <span q:slot="end" class="shrink-0">
+        <span q:slot="end" class={UNDER}>
           <StateMark mark={state.mark}>{state.label}</StateMark>
         </span>
       )}

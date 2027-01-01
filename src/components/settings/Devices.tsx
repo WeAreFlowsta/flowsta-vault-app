@@ -131,7 +131,7 @@ export const Devices = component$<DevicesProps>((props) => {
                       <span class="block h-full rounded-full bg-accent" style={{ width: `${Math.round(saves.part * 100)}%` }} />
                     </span>
                   )}
-                  <span q:slot="end" class="flex items-center gap-2 max-[640px]:-mt-2 max-[640px]:w-full max-[640px]:justify-between max-[640px]:pl-[59px]">
+                  <span q:slot="end" class="flex items-center gap-2 max-[640px]:-mr-3 max-[640px]:-mt-2 max-[640px]:w-[calc(100%+12px)] max-[640px]:gap-0 max-[640px]:justify-between max-[640px]:pl-[59px]">
                     <span data-testid="device-state" data-name={d.name} data-mine={mine || undefined} data-more={said.more ?? undefined}>
                       <StateMark mark={said.mark}>{said.says}</StateMark>
                     </span>
