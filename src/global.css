@@ -136,6 +136,13 @@ body {
   [data-noprint] {
     display: none !important;
   }
+  /* A page with a sheet of its own for the printer: the sheet, and nothing around it. */
+  .v-prints:has(.v-print-sheet) *:not(.v-print-sheet, .v-print-sheet *, :has(.v-print-sheet)) {
+    display: none !important;
+  }
+  .v-prints :has(.v-print-sheet) {
+    display: block !important;
+  }
   /* Nothing of the screen behind the page: no fill, no inset, no column width. */
   body * {
     background-color: transparent !important;

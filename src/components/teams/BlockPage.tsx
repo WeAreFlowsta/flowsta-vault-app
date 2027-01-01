@@ -8,13 +8,15 @@
  */
 import { $, component$, Slot, useSignal, useVisibleTask$, type Signal } from "@builder.io/qwik";
 import { BlockFields, type Person } from "~/components/teams/BlockFields";
+import { Holders } from "~/components/teams/Holders";
+import { TeamDiagram } from "~/components/teams/TeamDiagram";
 import { AddRow, DragName, dragged, DropLine, focusBlock, focusOpen, GRIP, Line, PENCIL, ROUND, SIDE, ToFill, TRASH, useBlockDrag, WORDS, WordsOnly } from "~/components/ui/Blocks";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { Field } from "~/components/ui/Field";
-import { Picture } from "~/components/ui/Picture";
 import { Tabs } from "~/components/ui/Tabs";
 import { movedTo } from "~/lib/builder";
+import type { Spot } from "~/lib/team-diagram";
 import { askPage } from "~/lib/team-page-ask";
 import {
   addedBlock,
@@ -113,7 +115,7 @@ const Rest = component$<{ page: PageStore; can: boolean; all: Signal<boolean>; o
         </>
       )}
       {rows.map((block) => (
-        <div key={block.part} class="flex items-center gap-3.5 border-t border-inset-line py-[11px]" data-testid={`team-page-rest-${block.part}`}>
+        <div key={block.part} tabIndex={-1} class="v-focus flex items-center gap-3.5 border-t border-inset-line py-[11px]" data-testid={`team-page-rest-${block.part}`}>
           <div class="flex min-w-0 flex-1 flex-col">
             <b class="text-[16px] font-semibold text-fg">{blockTitle(block, page.blocks, page.is_a)}</b>
             {restSays(block, page.blocks, all.value).map((line, n) => (
@@ -139,34 +141,41 @@ const Rest = component$<{ page: PageStore; can: boolean; all: Signal<boolean>; o
   );
 });
 
-const MOST_NAMES = 12;
+/** The page of a team, or the same as a diagram. */
+export const PageViews = component$<{ view: Signal<number> }>(({ view }) => <Tabs items={["Page", "Diagram"]} active={view.value} label="How to see it" onPick$={(index) => (view.value = index)} data-testid="team-page-view" />);
 
-/** Who holds a role, by name. */
-const Holders = component$<{ role: string; people: Person[] }>(({ role, people }) => {
-  const held = people.filter((one) => one.roles?.includes(role));
-  if (held.length === 0) return null;
-  return (
-    <ul class="m-0 flex list-none flex-wrap gap-x-4 gap-y-2 p-0 pt-1" aria-label="Who holds it" data-testid="team-page-holders">
-      {held.slice(0, MOST_NAMES).map((one) => (
-        <li key={one.did} class="flex min-w-0 items-center gap-2 text-[15.5px] text-fg">
-          <Picture id={one.did} size={26} label="" />
-          <span class="min-w-0 [overflow-wrap:anywhere]">{one.name}</span>
-        </li>
-      ))}
-      {held.length > MOST_NAMES && <li class="flex items-center text-[15.5px] text-fg-2">and {held.length - MOST_NAMES} more</li>}
-    </ul>
-  );
+/** Shows where something of the diagram stands on the page. */
+const goTo = $((page: PageStore, spot: Spot) => {
+  const at = page.blocks.findIndex((block) => block.key === spot.key);
+  setTimeout(() => {
+    const found = at < 0 ? document.querySelector<HTMLElement>(`[data-testid="team-page-rest-${spot.part}"]`) : document.querySelectorAll<HTMLElement>('[data-testid="team-page-block"]')[at];
+    found?.scrollIntoView({ block: "center" });
+    found?.focus({ preventScroll: true });
+  }, 80);
 });
 
 /** A team's page as it is, to read. */
-export const ReadPage = component$<{ page: PageStore; people?: Person[] }>(({ page, people = [] }) => {
+export const ReadPage = component$<{ page: PageStore; people?: Person[]; view?: Signal<number> }>(({ page, people = [], view }) => {
   const all = useSignal(false);
+  if (view?.value === 1)
+    return (
+      <div tabIndex={-1} class="outline-none" data-testid="team-page-read">
+        <TeamDiagram
+          page={page}
+          people={people}
+          onGo$={(spot) => {
+            view.value = 0;
+            return goTo(page, spot);
+          }}
+        />
+      </div>
+    );
   return (
   <div tabIndex={-1} class="flex min-w-0 flex-col gap-5 outline-none" data-testid="team-page-read">
     <section aria-label="How it works" class="v-card flex min-w-0 flex-col rounded-3xl px-[clamp(20px,3.5vw,40px)] pb-3 pt-1 max-sm:px-[18px]">
       <p class="m-0 border-b border-inset-line pb-3.5 pt-3 text-[14.5px] text-fg-2">{LEGEND}</p>
       {page.blocks.map((block, i) => (
-        <div key={block.key} class={["grid grid-cols-[30px_minmax(0,1fr)] gap-x-2 py-[9px] max-sm:grid-cols-[22px_minmax(0,1fr)] max-sm:gap-x-1.5", i > 0 && "border-t border-inset-line"]} data-testid="team-page-block" data-part={block.part}>
+        <div key={block.key} tabIndex={-1} class={["v-focus rounded-[14px] grid grid-cols-[30px_minmax(0,1fr)] gap-x-2 py-[9px] max-sm:grid-cols-[22px_minmax(0,1fr)] max-sm:gap-x-1.5", i > 0 && "border-t border-inset-line"]} data-testid="team-page-block" data-part={block.part}>
           <span class="font-semibold tabular-nums leading-[44px] text-fg-2">{i + 1}</span>
           <Heading block={block} title={blockTitle(block, page.blocks, page.is_a)} />
           <div class="col-start-2 flex min-w-0 max-w-[66ch] flex-col gap-1.5 pb-1.5 text-[16.5px] leading-[1.55] max-sm:col-span-2 max-sm:col-start-1">
@@ -200,8 +209,10 @@ export const BlockPage = component$<{
   const tab = useSignal(0);
   const all = useSignal(false);
 
+  const view = useSignal(0);
+
   const openBlock = $((key: number) => {
-    open.value = key;
+    [open.value, view.value] = [key, 0];
     return focusOpen("team-page-open");
   });
   /** Puts a block in at a place, or at the end, and opens it. */
@@ -297,7 +308,19 @@ export const BlockPage = component$<{
             />
           </section>
         )}
-        <section aria-label="How it works" class="v-card flex min-w-0 flex-col rounded-3xl px-[clamp(20px,3.5vw,40px)] pb-3 pt-1 max-sm:px-[18px]">
+        <PageViews view={view} />
+        {view.value === 1 && (
+          <TeamDiagram
+            page={page}
+            people={people}
+            onGo$={(spot) => {
+              if (spot.key !== null) return openBlock(spot.key);
+              view.value = 0;
+              return goTo(page, spot);
+            }}
+          />
+        )}
+        <section aria-label="How it works" class={["v-card flex min-w-0 flex-col rounded-3xl px-[clamp(20px,3.5vw,40px)] pb-3 pt-1 max-sm:px-[18px]", view.value === 1 && "hidden"]}>
           <p class="m-0 border-b border-inset-line pb-3.5 pt-3 text-[14.5px] text-fg-2">{LEGEND}</p>
           <div class="flex flex-col" data-drop-end>
             {page.blocks.map((block, i) => {
@@ -391,7 +414,7 @@ export const BlockPage = component$<{
             {drag?.moved && drag.over === null && page.blocks.length > 0 && <DropLine testid="team-page-drop-line" />}
           </div>
         </section>
-        <Rest page={page} can all={all} onLift$={lift} />
+        {view.value === 0 && <Rest page={page} can all={all} onLift$={lift} />}
       </div>
 
       <div class="v-read-side flex min-w-0 flex-col gap-4">

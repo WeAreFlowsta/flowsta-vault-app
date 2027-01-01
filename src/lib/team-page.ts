@@ -117,6 +117,10 @@ export interface TeamPageOut {
   i_may_change: boolean;
   /** The roles that stay on the page. */
   held: string[];
+  /** When this version was made, as it says itself. */
+  made_at: string | null;
+  /** Who signed it. */
+  signed_by: string[];
 }
 
 /** The parts that are decisions, in the order they are offered. */
@@ -301,10 +305,16 @@ export function openTitle(block: Block, blocks: Block[], is_a: string | null): s
  * the page is being filled in. Whom is still to be said is between [ ].
  */
 export function shortWords(block: Block, blocks: Block[]): string {
+  const parts = stepsSay(block.steps ?? [], blocks);
+  const most = block.part === "give_role" ? " Nobody gives a role that can do more than theirs." : "";
+  return parts.length > 0 ? `Takes ${listed(parts)}.${most}` : "Takes [whom?].";
+}
+
+/** Each step of a count, as it stands in a sentence: "any one person with the role manager". */
+export function stepsSay(steps: Taken[], blocks: Block[]): string[] {
   const roles = rolesOn(blocks);
-  const steps = block.steps ?? [];
   const shares: Record<string, string> = { more_than_half: "more than half", two_thirds: "two thirds", three_quarters: "three quarters" };
-  const parts = steps.map((step) => {
+  return steps.map((step) => {
     const many = String(step.needed);
     const share = shares[many];
     if (step.of.length === 0) return `${share ?? (many === "all" ? "all" : `any ${many === "1" ? "one" : many}`)} of [whom?]`;
@@ -313,8 +323,6 @@ export function shortWords(block: Block, blocks: Block[]): string {
     const whom = all ? "in the team" : `with the role ${names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}` : names[0]}`;
     return share ? `${share} of those ${whom}` : many === "all" ? `everyone ${whom}` : many === "1" ? `any one person ${whom}` : `any ${many} people ${whom}`;
   });
-  const most = block.part === "give_role" ? " Nobody gives a role that can do more than theirs." : "";
-  return parts.length > 0 ? `Takes ${listed(parts)}.${most}` : "Takes [whom?].";
 }
 
 /**

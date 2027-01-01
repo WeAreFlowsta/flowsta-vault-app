@@ -713,7 +713,7 @@ export default component$(() => {
         </InviteToTeam>
       );
     return (
-      <div class="flex flex-col gap-5" data-testid="team-page">
+      <div class="v-prints flex flex-col gap-5" data-testid="team-page">
         <div class="flex flex-col gap-3">
           <button
             type="button"

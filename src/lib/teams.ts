@@ -469,6 +469,8 @@ export interface Replacing {
   began: number | null;
   over_at: number | null;
   i_may_finish: boolean;
+  /** Who runs the team changed since it began: it can't be finished any more, only begun again. */
+  stale?: boolean;
   i_may_cancel: boolean;
 }
 
@@ -489,6 +491,7 @@ export function replacingLines(wait: Replacing, me: string, known: KnownPerson[]
   const mine = wait.owner === me;
   const first = `${by} ${wait.by === me ? "say" : "says"} ${mine ? "you" : owner} can no longer take part.`;
   if (ending) return [first, TIME_WAIT];
+  if (wait.stale) return [first, `Who runs the team changed since then, so this wait leads to nothing.${mine ? "" : ` If ${owner} still can't take part, say so again and a new wait begins.`}`];
   if (wait.began === null || wait.over_at === null) {
     // With nobody else in the team to have seen it, the wait counts from when the owner's own Vault has.
     return [

@@ -2959,6 +2959,9 @@ pub(crate) struct ReplacingOut {
     /// question, cancel it by acting.
     pub i_may_finish: bool,
     pub i_may_cancel: bool,
+    /// Who runs the team changed since it began: it is not finished any
+    /// more, only begun again.
+    pub stale: bool,
 }
 
 /// The placed changes that wait for their time, as a page shows them.
@@ -3080,7 +3083,10 @@ pub(crate) fn replacing_out(state: &teams::State, known: &BTreeMap<String, u64>,
         .iter()
         .map(|wait| {
             let began = known.get(&wait.entry).copied();
+            // The library refuses the end of a wait begun while someone else ran the team.
+            let stale = wait.rest != state.rest_decides(&wait.who);
             ReplacingOut {
+                stale,
                 start: wait.start.clone(),
                 owner: wait.who.clone(),
                 takes: wait.takes.clone(),
@@ -3088,7 +3094,7 @@ pub(crate) fn replacing_out(state: &teams::State, known: &BTreeMap<String, u64>,
                 days: replace_days(state, wait),
                 began,
                 over_at: began.map(|began| began.saturating_add(u64::from(replace_days(state, wait)) * DAY_MS)),
-                i_may_finish: match &state.rules.if_someone_cannot_act {
+                i_may_finish: !stale && match &state.rules.if_someone_cannot_act {
                     teams::IfSomeoneCannotAct::Named { who, .. } => who == me && wait.by == me,
                     teams::IfSomeoneCannotAct::TheOthers { .. } => state.progress(&teams::Act::ReplaceFinish { start: wait.start.clone() }, &[]).could_sign.iter().any(|did| did == me),
                     teams::IfSomeoneCannotAct::NobodyYet => false,
@@ -6048,6 +6054,24 @@ pub(crate) struct PageOut {
     /// The roles that stay on the page: someone holds them, or they name
     /// who started the team.
     pub held: Vec<String>,
+    /// When this version was made, as it says itself.
+    pub made_at: Option<String>,
+    /// Who signed it.
+    pub signed_by: Vec<String>,
+}
+
+/// Who signed the version of a team's agreement that holds: those on the
+/// change that made it, or everyone it was between, for the one the team
+/// was founded with.
+fn version_signed(current: &Value, record: &teams::Record) -> Vec<String> {
+    let change = record.applied.iter().rev().find(|applied| matches!(applied.entry.proposal.act, teams::Act::ChangeAgreement { .. }));
+    let mut signed: Vec<String> = match change {
+        Some(applied) => applied.entry.signatures.iter().map(|signature| signature.signer.clone()).collect(),
+        None => current["blocks"].as_array().into_iter().flatten().filter(|block| block["block"] == "parties").filter_map(|block| block["roles"].as_object()).flat_map(|roles| roles.values()).filter_map(Value::as_array).flatten().filter_map(|who| who.as_str().map(String::from)).collect(),
+    };
+    let mut seen = std::collections::HashSet::new();
+    signed.retain(|who| seen.insert(who.clone()));
+    signed
 }
 
 /// What a team's page shows before its change is signed.
@@ -6083,6 +6107,8 @@ pub(crate) async fn page_of(state: &Arc<AppState>, team: &str) -> Result<Option<
         version: rules.hash.clone(),
         i_may_change: !record.state.ended && record.state.may_change(&me),
         held: rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| founders.contains(role) || role_is_held(&record.state, role)).collect(),
+        made_at: current["made_at"].as_str().map(String::from),
+        signed_by: version_signed(&current, &record),
     }))
 }
 
@@ -7219,6 +7245,8 @@ mod tests {
         let mut stuck = record.state.clone();
         stuck.replacing[0].rest = !stuck.rest_decides(&did(3));
         assert!(can_replace(&stuck, &did(2)).0.contains(&did(3)), "a wait that can't be finished the way it began keeps nobody from beginning another");
+        let over = replacing_out(&stuck, &known, &did(2));
+        assert!(over[0].stale && !over[0].i_may_finish && !shown[0].stale, "and nobody is offered to finish it");
         assert_eq!(replace_change("start", Some("x"), None).unwrap()["act"], "replace_start");
         // The format names the person "who": a change that holds any other
         // word for them is refused when it is read.
@@ -8418,8 +8446,17 @@ mod tests {
         let none = flowsta_certificates::NoRecords;
         let alone = teams::read(&document, &signed, &[next_entry(&state, act.clone(), &[1], T0 + 6000)], &[], &none, &|_| None).expect("the history reads");
         assert_eq!((alone.applied.len(), alone.set_aside.len()), (0, 1));
+        let everyone = |mut signed: Vec<String>| {
+            signed.sort();
+            let mut all = vec![me.clone(), dana.clone(), erin.clone()];
+            all.sort();
+            signed == all
+        };
+        assert!(everyone(version_signed(&document, &alone)), "the one it was founded with is signed by everyone it is between");
         let read = teams::read(&document, &signed, &[next_entry(&state, act, &[1, 2, 3], T0 + 6000)], &[], &none, &|_| None).expect("the history reads");
         assert_eq!(read.applied.len(), 1, "{:?}", read.set_aside.iter().map(|aside| &aside.why).collect::<Vec<_>>());
+
+        assert!(everyone(version_signed(&next, &read)));
 
         // Someone else is told once that the agreement changed; whoever proposed it is not, nor is a first read.
         assert!(version_came(&read, &dana, Some(0)) && !version_came(&read, &dana, Some(1)) && !version_came(&read, &dana, None) && !version_came(&read, &me, Some(0)));
