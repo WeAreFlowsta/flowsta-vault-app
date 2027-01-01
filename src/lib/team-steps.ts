@@ -175,10 +175,11 @@ export function stepFrom(step: Step, inside: Inside, blocks: Block[]): Step {
   const made: Step = { ...step, blocks: sentBlocks(held), gone: goneFrom(inside).map((block) => block.part), words };
   // It waits for those who get the rules, unless it was said how many already.
   const heirs = whoChanges(inside.page.blocks).filter((role) => !whoChanges(inside.before.blocks).includes(role));
-  if (made.first && !heirs.includes(made.first.role)) made.first = null;
+  const left = !!made.first && !heirs.includes(made.first.role);
+  if (left) made.first = null;
   // Said already that it waits for nobody: that stays, while nobody else gets them.
   const had = whoChanges(inside.opened);
-  if (!made.first && heirs.some((role) => !had.includes(role))) {
+  if (left ? heirs.length > 0 : !made.first && heirs.some((role) => !had.includes(role))) {
     const most = blocks.find((block) => block.part === `role.${heirs[0]}`)?.at_most;
     made.first = { role: heirs[0], at_least: Math.min(FIRST, most ?? FIRST) };
   }
@@ -207,7 +208,8 @@ export function lookedInside(page: PageStore, inside: Inside, looked: Looked, as
   const own = looked.missing.filter((one) => one.at === at);
   // Nothing wrong here, and still it can't be read: it is the page it stands on.
   const elsewhere = !then && own.length === 0 && looked.missing.length > 0 ? [{ at: null, says: "The page as it is now has something to fill in first." }] : [];
-  const read = (block: Block) => then?.blocks.find((one) => one.part === block.part);
+  // Set back to the usual answer, a block there is read with the rest.
+  const read = (block: Block) => [...(then?.blocks ?? []), ...(then?.rest ?? [])].find((one) => one.part === block.part);
   const gap = (within: string | undefined) => {
     if (!within) return null;
     if (within !== "words") return blocks.findIndex((block) => block.part === within);
@@ -219,7 +221,7 @@ export function lookedInside(page: PageStore, inside: Inside, looked: Looked, as
     {
       says: then ? blocks.map((block) => read(block)?.says ?? []) : [],
       short: blocks.map((block) => read(block)?.short ?? null),
-      rest: then?.rest ?? [],
+      rest: (then?.rest ?? []).filter((one) => !blocks.some((block) => block.part === one.part)),
       missing: [...own.map((one) => ({ at: gap(one.within), says: one.says })), ...elsewhere],
       mine: [],
     },
@@ -390,5 +392,7 @@ export function pageAt(page: PageStore, at: number): PageStore {
   const words = page.blocks.filter((block) => block.part === "words");
   // And so do those that came with the steps before it: they are nothing new by then.
   const came = steps.slice(0, Math.min(at, steps.length) - 1).flatMap((block) => block.step!.words ?? []).map(({ heading, text }, n): Placed => ({ part: "words", heading, text, says: [], key: page.next + n }));
-  return { ...inside, blocks: [...inside.blocks.filter((block) => block.part !== "words"), ...words, ...came, ...inside.blocks.filter((block) => block.part === "words").map((block, n) => ({ ...block, key: -1 - n }))] };
+  // Each has a key of its own: the words keep theirs, so the rest are numbered on from there.
+  const rest = inside.blocks.filter((block) => block.part !== "words").map((block, n) => ({ ...block, key: page.next + came.length + n }));
+  return { ...inside, blocks: [...rest, ...words, ...came, ...inside.blocks.filter((block) => block.part === "words").map((block, n) => ({ ...block, key: -1 - n }))] };
 }

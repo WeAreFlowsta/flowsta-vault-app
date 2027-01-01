@@ -332,3 +332,44 @@ test("a step says when it comes and what changes, and each is reviewed under its
   assert.deepEqual(reviewParts(null, null, [{ part: "later.a", before: null, now: "Once." }], null).map((part) => [part.title, part.what]), [["What changes later", "New"]]);
   assert.equal(asSent(is.blocks.at(-1)!), JSON.stringify({ part: "later.a", step: { people: 50 } }));
 });
+
+test("everything on the page from a step on has a key of its own", () => {
+  const now = page();
+  const [one, two] = [add(now, "own"), add(now, "own")];
+  one.step!.words = [{ heading: null, text: "First." }, { heading: null, text: "Second." }];
+  two.step!.words = [{ heading: null, text: "Third." }];
+  for (const at of [0, 1, 2]) {
+    const keys = pageAt(now, at).blocks.map((block) => block.key);
+    assert.equal(new Set(keys).size, keys.length, `${at}: ${keys}`);
+  }
+  // And the words of an earlier step still lead to it.
+  const second = pageAt(now, 2).blocks.find((block) => block.text === "Second.")!;
+  assert.equal(spotOn(now, 2, { key: second.key, part: "words" }).part, one.part);
+});
+
+test("a block set back to the usual answer in a step says what it says, and once", () => {
+  const now = page({ part: "team_ends", answers: { team_ends: "none" } });
+  const step = add(now, "own");
+  const inside = (now.inside = insideOf(now, step.part));
+  const asked = insideAsked(now, step.part, inside).blocks;
+  const none = asked.map(() => null);
+  const usual: BlockOut = { part: "add_member", steps: [director], says: [{ id: "add_member", says: "As usual." }] };
+  lookedInside(now, inside, { says: asked.map(() => []), short: none, rest: [], mine: [], missing: [], then: [...none.slice(1), { blocks: inside.page.blocks.filter((block) => block.part !== "add_member"), rest: [usual, ...inside.page.rest] }] }, asked);
+  assert.equal(at(inside.page, "add_member").says[0].says, "As usual.");
+  assert.deepEqual(inside.page.rest.map((block) => block.part), ["sign", "keeping"]);
+});
+
+test("a step goes on waiting for someone while anyone new gets the rules", () => {
+  const now = page({ part: "role.worker" });
+  const step = add(now, "own");
+  change(now, step.part, "change_agreement", ["staff", "worker"]);
+  assert.equal(step.step!.first!.role, "staff");
+  change(now, step.part, "change_agreement", ["worker"]);
+  assert.deepEqual(step.step!.first, { role: "worker", at_least: 5 });
+  // Said that it waits for nobody: that stays.
+  step.step!.first = null;
+  change(now, step.part, "add_member", ["staff"]);
+  assert.equal(step.step!.first, null);
+  change(now, step.part, "change_agreement", ["director"]);
+  assert.equal(step.step!.first, null);
+});

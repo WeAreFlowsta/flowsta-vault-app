@@ -1959,13 +1959,22 @@ fn also_new(now: &Rules, role: &str) -> String {
     if !had.is_empty() {
         also.push_str(&format!(" What apps let them do: {}.", named(now, &had)));
     }
+    let mut earlier = now;
     for stage in &now.later {
         let can: Vec<String> = stage.then.app_may(role).to_vec();
         let more: Vec<String> = can.iter().filter(|power| !had.contains(power)).cloned().collect();
-        if !more.is_empty() {
-            also.push_str(&format!(" {} What apps let them do then: {}.", stage.says, named(&stage.then, &more)));
+        let less: Vec<String> = had.iter().filter(|power| !can.contains(power)).cloned().collect();
+        if !more.is_empty() || !less.is_empty() {
+            also.push_str(&format!(" {}", stage.says));
         }
-        had = can;
+        if !more.is_empty() {
+            also.push_str(&format!(" What apps let them do then: {}.", named(&stage.then, &more)));
+        }
+        // Named as just before it: from then on the app itself can be gone.
+        if !less.is_empty() {
+            also.push_str(&format!(" What apps no longer let them do then: {}.", named(earlier, &less)));
+        }
+        (had, earlier) = (can, &stage.then);
         if let (teams::When::Confirmed { by: WhoMayPause::EveryPerson, .. }, Some(event)) = (&stage.when, event_of(stage)) {
             also.push_str(&format!(" They can confirm that this has happened: \u{201c}{event}\u{201d}."));
         }

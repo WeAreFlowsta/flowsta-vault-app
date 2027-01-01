@@ -2435,6 +2435,11 @@ mod tests {
         let guest = changes.iter().find(|change| change.id == "role.guest").and_then(|change| change.now.clone()).unwrap();
         assert!(guest.contains("When this has happened: \u{201c}The club is registered\u{201d}, confirmed by any one person in the team, these rules change. What apps let them do then: \"Vote in a poll\" (app:proof-poll:vote)."), "{guest}");
         assert!(guest.ends_with("They can confirm that this has happened: \u{201c}The club is registered\u{201d}."), "{guest}");
+        // And what a later step takes from it again.
+        now.push(later("closed", Later { event: Some("The vote is over".into()), by: vec!["committee".into()], needed: json!(1), blocks: vec![everyone(&[])], ..Default::default() }));
+        let (_, changes) = changed(&document, &rules, &now).unwrap();
+        let guest = changes.iter().find(|change| change.id == "role.guest").and_then(|change| change.now.clone()).unwrap();
+        assert!(guest.contains("\u{201c}The vote is over\u{201d}") && guest.ends_with(" What apps no longer let them do then: \"Vote in a poll\" (app:proof-poll:vote)."), "{guest}");
     }
 
     #[test]
