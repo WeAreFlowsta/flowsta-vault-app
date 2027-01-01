@@ -31,8 +31,8 @@ pub fn mark(text: &str) -> String {
 
 /// The logs of the versions that still named them go, once: the finished
 /// ones are removed, the one being written is emptied.
-pub fn clear_from_before(logs: &Path, device_root: &Path) {
-    let done = crate::paths::logs_cleared_path(device_root);
+pub fn clear_from_before(logs: &Path) {
+    let done = crate::paths::logs_cleared_path(logs);
     if done.exists() {
         return;
     }
@@ -64,16 +64,16 @@ mod tests {
 
     #[test]
     fn the_logs_from_before_go_once() {
-        let (logs, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let logs = tempfile::tempdir().unwrap();
         let (now, old) = (logs.path().join("Flowsta Vault.log"), logs.path().join("Flowsta Vault_2026-10-12_23-47-52.log"));
         std::fs::write(&now, "https://polls.example").unwrap();
         std::fs::write(&old, "https://polls.example").unwrap();
         std::fs::write(logs.path().join("other.txt"), "x").unwrap();
-        clear_from_before(logs.path(), root.path());
+        clear_from_before(logs.path());
         assert_eq!(std::fs::read(&now).unwrap(), b"");
         assert!(!old.exists() && logs.path().join("other.txt").exists());
         std::fs::write(&now, "kept").unwrap();
-        clear_from_before(logs.path(), root.path());
+        clear_from_before(logs.path());
         assert_eq!(std::fs::read(&now).unwrap(), b"kept");
     }
 }

@@ -265,7 +265,7 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir).expect("Failed to create data directory");
 
             if let Ok(logs) = app.path().app_log_dir() {
-                logged::clear_from_before(&logs, &data_dir);
+                logged::clear_from_before(&logs);
             }
             log::info!("Flowsta Vault starting up (v{})", env!("CARGO_PKG_VERSION"));
             log::info!("Data dir: {:?}", data_dir);

@@ -290,6 +290,9 @@ pub struct AppState {
     /// True while the one-time relocation into a partition root is moving files;
     /// backup reads and writes refuse for those milliseconds (see backup.rs).
     pub relocating: std::sync::atomic::AtomicBool,
+    /// Above zero while the identity's own lists are being read from the
+    /// disk: what is in memory is not them yet.
+    lists_being_read: std::sync::atomic::AtomicUsize,
     /// Set by a relocation; the unlock-time conductor start that follows it
     /// keeps the set-aside `lair.old-<ts>` for one more unlock instead of
     /// sweeping it in the same second (a failed re-init still has the old
@@ -571,7 +574,27 @@ pub(crate) fn invalidate_cell_credentials(state: &Arc<AppState>) {
     crate::commands::forget_cells_07(&state);
 }
 
+/// For as long as this stands, the identity's own lists count as not known.
+pub(crate) struct ListsBeingRead<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for ListsBeingRead<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl AppState {
+    /// Taken before the key or the root changes, so that nobody takes what
+    /// is in memory for the lists of the identity it changes to.
+    pub(crate) fn lists_are_being_read(&self) -> ListsBeingRead<'_> {
+        self.lists_being_read.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ListsBeingRead(&self.lists_being_read)
+    }
+
+    fn lists_are_read(&self) -> bool {
+        self.lists_being_read.load(std::sync::atomic::Ordering::SeqCst) == 0
+    }
+
     /// The current identity root (see the field). Cheap clone.
     pub fn identity_root(&self) -> std::path::PathBuf {
         self.identity_root.lock().unwrap().clone()
@@ -583,6 +606,7 @@ impl AppState {
     /// relocation). The active-identity marker is not touched here - the
     /// unlock that follows writes it.
     pub fn repoint_root(&self, root: &std::path::Path) {
+        let _reading = self.lists_are_being_read();
         *self.identity_root.lock().unwrap() = root.to_path_buf();
         *self.vault_path.lock().unwrap() = crate::paths::vault_file(root);
         self.load_own_lists(root);
@@ -607,6 +631,7 @@ impl AppState {
     pub(crate) fn open_own_files(&self, config: &mut VaultConfig) -> bool {
         let root = self.identity_root();
         let first = !crate::at_rest::is_open(&root);
+        let _reading = first.then(|| self.lists_are_being_read());
         if first {
             crate::at_rest::open(&root, config.device_seed.as_deref(), &config.encrypted_files);
         }
@@ -621,9 +646,10 @@ impl AppState {
     }
 
     /// Whether who is connected is known: it is from the first unlock after
-    /// a start, and where there is no identity yet.
+    /// a start, once the lists are read, and where there is no identity yet.
     pub(crate) fn connections_known(&self) -> bool {
-        crate::at_rest::is_open(&self.identity_root()) || !vault_exists(&self.vault_path.lock().unwrap())
+        // In this order: the key is there before the lists are.
+        (crate::at_rest::is_open(&self.identity_root()) || !vault_exists(&self.vault_path.lock().unwrap())) && self.lists_are_read()
     }
 
     pub fn new(data_dir: std::path::PathBuf) -> Self {
@@ -677,6 +703,7 @@ impl AppState {
             unlock_passphrase: Mutex::new(None),
             conductor_restart_lock: tokio::sync::Mutex::new(()),
             relocating: std::sync::atomic::AtomicBool::new(false),
+            lists_being_read: std::sync::atomic::AtomicUsize::new(0),
             skip_lair_sweep_once: std::sync::atomic::AtomicBool::new(false),
             registration_conflict: Mutex::new(false),
             dev_relock_passphrase: Mutex::new(None),
@@ -696,16 +723,23 @@ impl AppState {
         }
     }
 
-    fn save_own<T: Serialize>(&self, name: &str, value: &T) {
-        if let Err(e) = crate::at_rest::write(&self.identity_root(), name, value) {
+    /// Save one of the lists as it is when its turn comes; never one that
+    /// is not read yet, nor one identity's in another's place.
+    fn save_own<T: Serialize>(&self, name: &str, now: impl FnOnce() -> T) {
+        let root = self.identity_root();
+        let written = crate::at_rest::write_as_it_is_now(&root, name, || {
+            let known = self.lists_are_read();
+            let value = now();
+            if known && self.lists_are_read() && self.identity_root() == root { Ok(value) } else { Err("the lists are being read".into()) }
+        });
+        if let Err(e) = written {
             log::warn!("{name} was not saved: {e}");
         }
     }
 
     /// Persist the verified apps cache to disk.
     pub fn save_verified_apps(&self) {
-        let now = self.verified_apps.lock().unwrap().clone();
-        self.save_own(crate::paths::VERIFIED_APPS, &now);
+        self.save_own(crate::paths::VERIFIED_APPS, || self.verified_apps.lock().unwrap().clone());
     }
 
     /// Persist the current linked apps list to disk.
@@ -714,9 +748,14 @@ impl AppState {
         // across a disk write makes concurrent readers (/status polling
         // get_scopes_for_origin) block worker threads, which under load can
         // starve the IPC accept loop.
-        let apps = self.linked_third_party_apps.lock().unwrap().clone();
-        self.save_own(crate::paths::LINKED_APPS, &apps);
-        crate::at_rest::write_known_links(&self.identity_root(), &apps);
+        let now = || self.linked_third_party_apps.lock().unwrap().clone();
+        static NOTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _note = NOTE.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_own(crate::paths::LINKED_APPS, now);
+        let (root, apps) = (self.identity_root(), now());
+        if self.connections_known() && self.identity_root() == root {
+            crate::at_rest::write_known_links(&root, &apps);
+        }
     }
 
     /// Persist the remembered sites (origins the user chose to auto-approve
@@ -725,20 +764,17 @@ impl AppState {
     /// the unlock password is what authenticated the human; a fresh dialog
     /// on every launch only trains people to click through.
     pub fn save_approved_sites(&self) {
-        let now = self.approved_apps.lock().unwrap().clone();
-        self.save_own(crate::paths::APPROVED_SITES, &now);
+        self.save_own(crate::paths::APPROVED_SITES, || self.approved_apps.lock().unwrap().clone());
     }
 
     /// Persist the email grants to disk.
     pub fn save_email_grants(&self) {
-        let now = self.email_grants.lock().unwrap().clone();
-        self.save_own(crate::paths::EMAIL_GRANTS, &now);
+        self.save_own(crate::paths::EMAIL_GRANTS, || self.email_grants.lock().unwrap().clone());
     }
 
     /// Persist the granted scopes store to disk.
     pub fn save_linked_app_scopes(&self) {
-        let now = self.linked_app_scopes.lock().unwrap().clone();
-        self.save_own(crate::paths::LINKED_APP_SCOPES, &now);
+        self.save_own(crate::paths::LINKED_APP_SCOPES, || self.linked_app_scopes.lock().unwrap().clone());
     }
 }
 
@@ -1364,7 +1400,7 @@ pub(crate) fn unlock_vault_inner(
     {
         // Backups can be hundreds of megabytes: beside the unlock, not in it.
         let root = state.identity_root();
-        std::thread::spawn(move || match crate::backup::put_away_from_before(&root) {
+        std::thread::spawn(move || match crate::backup_sync::put_away_between_rounds(&root) {
             0 => {}
             n => log::info!("{n} app backups from before now say nothing of their app on the disk"),
         });
@@ -3319,6 +3355,7 @@ fn remove_identity_files(root: &std::path::Path, device_root: &std::path::Path, 
     for name in crate::paths::IDENTITY_STORE_FILES {
         note(name, std::fs::remove_file(crate::paths::store_path(root, name)));
         note(name, std::fs::remove_file(root.join(format!("{}.bak", name))));
+        note(name, std::fs::remove_file(root.join(format!("{}.tmp", name))));
     }
     note("kept records", std::fs::remove_file(crate::sealed::held_records_path(root, crate::hc::Line::V06)));
     note("kept records (0.7)", std::fs::remove_file(crate::sealed::held_records_path(root, crate::hc::Line::V07)));
@@ -6198,7 +6235,7 @@ pub async fn import_vault_export(
         };
         log::info!(
             "[import] single-app export for {}: restored {} (skipped {})",
-            client_id, backups_restored, backups_skipped
+            crate::logged::mark(client_id), backups_restored, backups_skipped
         );
         return Ok(serde_json::json!({
             "sealed_restored": 0,

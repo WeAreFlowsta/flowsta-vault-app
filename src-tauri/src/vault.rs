@@ -385,8 +385,17 @@ pub fn quarantine_file(path: &std::path::Path, why: &str) -> Option<std::path::P
 pub fn save_vault(path: &std::path::Path, encrypted: &EncryptedVault) -> Result<(), VaultError> {
     let json = serde_json::to_string_pretty(encrypted)
         .map_err(|e| VaultError::Serialization(e.to_string()))?;
-    if path.exists() {
-        let _ = std::fs::copy(path, backup_path(path));
+    if let Ok(before) = std::fs::read_to_string(path) {
+        // The name shown at the unlock is readable in both: the one from
+        // before (an email address, say) does not stay in the copy.
+        let kept = match serde_json::from_str::<EncryptedVault>(&before) {
+            Ok(mut before) => {
+                before.display_email = encrypted.display_email.clone();
+                serde_json::to_string_pretty(&before).ok()
+            }
+            Err(_) => None,
+        };
+        let _ = write_atomic(&backup_path(path), kept.unwrap_or(before).as_bytes());
     }
     write_atomic(path, json.as_bytes())?;
     Ok(())
@@ -540,6 +549,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_copy_kept_of_the_file_before_shows_the_name_of_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.enc");
+        let named = |name: &str| {
+            let mut encrypted = encrypt_vault(&config_with(Some(vec![5u8; 32]), None), "a password").unwrap();
+            encrypted.display_email = Some(name.into());
+            encrypted
+        };
+        save_vault(&path, &named("kim@mail.example")).unwrap();
+        save_vault(&path, &named("kim")).unwrap();
+        for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            assert!(!std::fs::read_to_string(file.path()).unwrap().contains("mail.example"), "{:?}", file.path());
+        }
+        let before: EncryptedVault = serde_json::from_str(&std::fs::read_to_string(backup_path(&path)).unwrap()).unwrap();
+        assert!(decrypt_vault(&before, "a password").is_ok(), "it still opens");
+    }
 
     #[test]
     fn test_encrypt_decrypt_roundtrip() {

@@ -520,6 +520,17 @@ pub fn backups_kept_from_devices(state: tauri::State<'_, Arc<crate::commands::Ap
 
 // ── The round ───────────────────────────────────────────────────────────────
 
+/// A round says which backups are here and drops the copies nobody names: a
+/// file that is moved meanwhile would read as gone. So backups from before
+/// are put away between rounds, and there is no round while they are.
+static ROUNDS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// Waits for a round that is going. On a thread of its own, never in async code.
+pub fn put_away_between_rounds(identity_root: &Path) -> usize {
+    let _no_round = ROUNDS.blocking_write();
+    crate::backup::put_away_from_before(identity_root)
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct RoundOutcome {
     /// Records written about this device's own backups.
@@ -686,6 +697,7 @@ pub fn removed_while_locked(identity_root: &Path) -> bool {
 /// private record. First it asks the identity's public record whether this
 /// device was removed: a removed device fetches nothing more.
 pub async fn locked_round(state: &Arc<crate::commands::AppState>, fetch_all: bool) -> Result<RoundOutcome, String> {
+    let Ok(_round) = ROUNDS.try_read() else { return Ok(RoundOutcome::default()) };
     let (base, own_key) = {
         let kept = state.kept_conductor.lock().unwrap();
         let kept = kept.as_ref().ok_or("not syncing")?;
@@ -795,6 +807,7 @@ async fn say_here(reach: &[ReachRecord], root: &Path, me: &str, lane: &Arc<crate
 static QUIET_SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
 
 pub async fn round(state: &Arc<crate::commands::AppState>, fetch_all: bool) -> Result<RoundOutcome, String> {
+    let Ok(_round) = ROUNDS.try_read() else { return Ok(RoundOutcome::default()) };
     // An install just given a key of its own first gets its records back:
     // with only part of another device's list of backups written, the
     // copies the rest names would read as no longer wanted and be dropped.

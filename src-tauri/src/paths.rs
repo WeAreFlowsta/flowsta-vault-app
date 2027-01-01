@@ -127,6 +127,8 @@ pub const IDENTITY_STORE_FILES: &[&str] = &[
     EMAIL_STOPS_OWED,
     REMOVALS_OWED,
     SIGNATURE_LIST,
+    PEOPLE_FOUND,
+    PEOPLE_SHOWN,
     KNOWN_LINKS,
     DEVICE_CERTIFICATE,
     DEVICE_SHOWN,
@@ -281,7 +283,8 @@ pub fn updates_path(device_root: &Path) -> PathBuf { device_root.join(UPDATES_FI
 pub fn show_after_restart_path(device_root: &Path) -> PathBuf { device_root.join(SHOW_AFTER_RESTART_FILE) }
 pub fn install_id_path(device_root: &Path) -> PathBuf { device_root.join(INSTALL_ID_FILE) }
 /// Written once the logs from before they said no names are gone.
-pub fn logs_cleared_path(device_root: &Path) -> PathBuf { device_root.join("logs-say-no-names") }
+/// In the folder the logs are in, which every build of the Vault on the account shares.
+pub fn logs_cleared_path(logs: &Path) -> PathBuf { logs.join("say-no-names") }
 /// The name the person gave this device (Settings → Devices); absent, the
 /// computer's hostname names it.
 pub fn device_name_path(device_root: &Path) -> PathBuf { device_root.join("device-name") }
@@ -378,6 +381,9 @@ mod tests {
             assert!(![LAIR_DIR, CONDUCTOR_DIR, BACKUPS_DIR].contains(n));
         }
         assert!(IDENTITY_STORE_FILES.contains(&VAULT_FILE));
+        for n in crate::at_rest::FILES {
+            assert!(IDENTITY_STORE_FILES.contains(n), "{n} moves and goes with its identity");
+        }
         assert!(!IDENTITY_STORE_FILES.contains(&ACTIVE_IDENTITY_MARKER), "the marker selects the root; it cannot live in it");
         assert!(!IDENTITY_STORE_FILES.contains(&SETTINGS_FILE));
     }

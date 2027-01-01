@@ -46,6 +46,9 @@ pub struct ActivityLog {
     events: Mutex<Vec<ActivityEvent>>,
     /// Lines the file does not have yet: recorded before the first unlock.
     unsaved: Mutex<Vec<ActivityEvent>>,
+    /// Whether `events` holds the file's own lines. Until then nothing is
+    /// written over them.
+    file_read: Mutex<bool>,
     /// Set once the Tauri app exists, so a new entry can nudge open pages.
     app_handle: Mutex<Option<tauri::AppHandle>>,
 }
@@ -53,7 +56,7 @@ pub struct ActivityLog {
 impl ActivityLog {
     /// The log of the identity under this root; empty until it is unlocked.
     pub fn load(data_dir: &std::path::Path) -> Self {
-        let log = Self { data_dir: Mutex::new(data_dir.to_path_buf()), events: Mutex::new(Vec::new()), unsaved: Mutex::new(Vec::new()), app_handle: Mutex::new(None) };
+        let log = Self { data_dir: Mutex::new(data_dir.to_path_buf()), events: Mutex::new(Vec::new()), unsaved: Mutex::new(Vec::new()), file_read: Mutex::new(false), app_handle: Mutex::new(None) };
         log.set_root(data_dir);
         log
     }
@@ -62,6 +65,13 @@ impl ActivityLog {
     pub fn clear(&self) {
         self.unsaved.lock().unwrap().clear();
         self.events.lock().unwrap().clear();
+    }
+
+    /// The same identity's files are in another folder now: the lines not
+    /// saved yet go along.
+    pub fn folder_moved(&self, root: &std::path::Path) {
+        *self.data_dir.lock().unwrap() = root.to_path_buf();
+        self.set_root(root);
     }
 
     /// Point the log at a new identity root and take up THAT root's
@@ -80,7 +90,9 @@ impl ActivityLog {
             unsaved.clear();
             *data_dir = root.to_path_buf();
         }
+        let open = crate::at_rest::is_open(root);
         let mut events: Vec<ActivityEvent> = crate::at_rest::read(root, ACTIVITY_FILE);
+        *self.file_read.lock().unwrap() = open;
         events.extend(unsaved.iter().cloned());
         events.sort_by_key(|e| e.at);
         let too_many = events.len().saturating_sub(CAP);
@@ -114,7 +126,9 @@ impl ActivityLog {
             events.push(event.clone());
             let too_many = events.len().saturating_sub(CAP);
             events.drain(..too_many);
-            match crate::at_rest::write(&data_dir, ACTIVITY_FILE, &*events) {
+            let read = *self.file_read.lock().unwrap();
+            let written = if read { crate::at_rest::write(&data_dir, ACTIVITY_FILE, &*events) } else { Err("not read since the Vault started".into()) };
+            match written {
                 Ok(()) => unsaved.clear(),
                 Err(e) => {
                     log::info!("activity: a line waits to be saved ({})", e);
@@ -207,6 +221,27 @@ mod tests {
         let labels = |log: &ActivityLog| log.recent(10).into_iter().map(|e| e.label).collect::<Vec<_>>();
         assert_eq!(labels(&log), ["after it", "before the unlock", "yesterday"]);
         assert_eq!(labels(&ActivityLog::load(dir.path())), labels(&log));
+
+        // Between the key and the reading of the file, nothing is written over it.
+        crate::at_rest::close(dir.path());
+        let early = ActivityLog::load(dir.path());
+        crate::at_rest::open_for_test(dir.path());
+        early.record("sign_in", "in between", None, None, None);
+        assert_eq!(labels(&ActivityLog::load(dir.path())).len(), 3);
+        early.set_root(dir.path());
+        assert_eq!(labels(&early), ["in between", "after it", "before the unlock", "yesterday"]);
+        assert_eq!(labels(&ActivityLog::load(dir.path())).len(), 4);
+        log.set_root(dir.path());
+
+        // Its folder moves: what was not saved goes along.
+        crate::at_rest::close(dir.path());
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let moving = ActivityLog::load(from.path());
+        moving.record("sign_in", "before the move", None, None, None);
+        moving.folder_moved(to.path());
+        crate::at_rest::open_for_test(to.path());
+        moving.set_root(to.path());
+        assert_eq!(labels(&ActivityLog::load(to.path())), ["before the move"]);
 
         // Another identity's log never takes them over.
         crate::at_rest::close(dir.path());

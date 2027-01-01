@@ -104,7 +104,7 @@ pub fn relocate_if_legacy(state: &AppState, agent_pub_key: &str) -> Outcome {
             *state.identity_root.lock().unwrap() = new_root.clone();
             *state.vault_path.lock().unwrap() = paths::vault_file(&new_root);
             crate::at_rest::close(&device_root);
-            state.activity.set_root(&new_root);
+            state.activity.folder_moved(&new_root);
             // Marker last: from here on startup selects the partition.
             crate::commands::write_active_identity_marker(&device_root, agent_pub_key);
             state.skip_lair_sweep_once.store(true, std::sync::atomic::Ordering::SeqCst);

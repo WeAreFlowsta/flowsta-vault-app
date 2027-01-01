@@ -51,6 +51,14 @@ struct Opened {
     only_encrypted: Vec<String>,
 }
 
+/// One write of a file at a time, each of what is so when its turn comes:
+/// of two at once, the older must not land last.
+static WRITING: LazyLock<HashMap<&'static str, Mutex<()>>> = LazyLock::new(|| FILES.iter().map(|name| (*name, Mutex::new(()))).collect());
+
+fn my_turn(name: &str) -> Option<std::sync::MutexGuard<'static, ()>> {
+    WRITING.get(name).map(|turn| turn.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 static OPENED: LazyLock<Mutex<HashMap<PathBuf, Opened>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// What an encrypted file starts with; the nonce (12 bytes) and the
@@ -118,10 +126,24 @@ pub fn encrypt_what_is_plain(root: &Path) -> Vec<String> {
         Some(Opened { key: Some(key), only_encrypted }) => (*key, only_encrypted.clone()),
         _ => return Vec::new(),
     };
-    let here: Vec<String> = std::fs::read_dir(root).map(|d| d.flatten().filter_map(|f| f.file_name().into_string().ok()).collect()).unwrap_or_default();
+    // What is there cannot be told: nothing more is called encrypted. A
+    // plain file under a name that is would not be believed again.
+    let here: Vec<String> = match std::fs::read_dir(root).and_then(|all| all.collect::<Result<Vec<_>, _>>()) {
+        Ok(all) => all.into_iter().filter_map(|f| f.file_name().into_string().ok()).collect(),
+        Err(e) => {
+            log::warn!("the identity's folder could not be listed: {e}");
+            return before;
+        }
+    };
     let mut done = before.clone();
     for name in FILES.iter().filter(|name| !before.iter().any(|b| b == *name)) {
+        let _turn = my_turn(name);
         let aside = format!("{name}.corrupt-");
+        // What a write that was cut off left behind.
+        let cut_off = root.join(format!("{name}.tmp"));
+        if std::fs::read(&cut_off).is_ok_and(|bytes| !is_encrypted(&bytes)) {
+            let _ = std::fs::remove_file(&cut_off);
+        }
         let all_written = here.iter().filter(|file| *file == name || file.starts_with(&aside)).all(|file| {
             let path = root.join(file);
             let result = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| {
@@ -179,11 +201,17 @@ pub fn read_if_there<T: DeserializeOwned>(root: &Path, name: &str) -> Option<T> 
 
 /// Write one of the files. Refused until the identity is unlocked.
 pub fn write<T: Serialize + ?Sized>(root: &Path, name: &str, value: &T) -> Result<(), String> {
+    write_as_it_is_now(root, name, || Ok(value))
+}
+
+/// [`write`], of a value taken once it is this write's turn.
+pub fn write_as_it_is_now<T: Serialize>(root: &Path, name: &str, value: impl FnOnce() -> Result<T, String>) -> Result<(), String> {
     let key = match OPENED.lock().unwrap().get(root) {
         Some(opened) => opened.key,
         None => return Err("not unlocked since the Vault started".into()),
     };
-    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    let _turn = my_turn(name);
+    let bytes = serde_json::to_vec(&value()?).map_err(|e| e.to_string())?;
     let bytes = match key {
         Some(key) => encrypt(&key, name, &bytes)?,
         None => bytes,
@@ -198,7 +226,8 @@ pub fn remove(root: &Path, name: &str) {
 
 /// The file of an identity that has not been unlocked by a Vault that
 /// encrypts, as it is on the disk. For telling identities on this device
-/// apart; never for what a connection may do.
+/// apart, and an app that it is still connected; never for what a
+/// connection may do.
 pub fn still_plain<T: DeserializeOwned>(root: &Path, name: &str) -> Option<T> {
     serde_json::from_slice(&std::fs::read(root.join(name)).ok()?).ok()
 }
@@ -254,7 +283,8 @@ pub fn name_in(root: &Path, text: &str) -> Option<String> {
 /// fingerprint for each, of things nobody can guess or that are public
 /// already. A link token is 32 random bytes; an app's key is public on that
 /// app's own network. Never one of a site's or an app's name alone: there
-/// are so few that all could be tried. It gives away how many there are.
+/// are so few that all could be tried. It gives away how many there are, and
+/// who can list an app's keys on that app's network can look for them here.
 #[derive(Serialize, Deserialize, Default)]
 pub struct KnownLinks {
     salt: String,

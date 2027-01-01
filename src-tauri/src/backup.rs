@@ -324,7 +324,9 @@ pub(crate) fn app_dirs_in(root: &Path, device_dir: &Path, client_id: &str) -> Ve
 /// Where that backup is now, if it is here.
 pub(crate) fn find_in(root: &Path, device_dir: &Path, client_id: &str, label: &str) -> Option<PathBuf> {
     let before = device_dir.join(sanitize_id(client_id)).join(format!("{}.enc", sanitize_id(label)));
-    [place_in(root, device_dir, client_id, label), before].into_iter().find(|path| path.exists())
+    let place = place_in(root, device_dir, client_id, label);
+    // Its place twice: it may be put away between the first look and the second.
+    [place.clone(), before, place].into_iter().find(|path| path.exists())
 }
 
 /// One backup file written or moved at a time: putting the ones from before
@@ -379,6 +381,10 @@ pub(crate) fn put_away_from_before(root: &Path) -> usize {
             let Some(meta) = read_backup_meta(&path) else { continue };
             let place = place_in(root, &device_dir, &meta.client_id, meta.label.as_deref().unwrap_or("latest"));
             let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+            if crate::at_rest::name_in(root, "").is_none() {
+                return moved;
+            }
+            // Deleted meanwhile: it stays deleted.
             let Ok(bytes) = crate::at_rest::read_backup(&path) else { continue };
             // Saved again meanwhile: the newer one is in its place.
             if !place.exists() {
@@ -625,6 +631,8 @@ pub fn retrieve_backup(
     let keys = backup_keys(app_state)?;
 
     let root = app_state.identity_root();
+    // Not moved between being found and being read.
+    let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let find = |label: &str| find_in(&root, &backups_dir(&root), client_id, label);
 
     // If no label given, find the most recent backup for this app
@@ -642,7 +650,13 @@ pub fn retrieve_backup(
         }
     };
 
-    open_backup_file(&path, &keys)
+    let (data, meta) = open_backup_file(&path, &keys)?;
+    // A file says itself which app it is of: one put in another's place is
+    // not given to that one.
+    if meta.client_id != client_id {
+        return Err("No backups found for this app".into());
+    }
+    Ok((data, meta))
 }
 
 /// The label, time and app name stored beside an encrypted backup file.
@@ -803,6 +817,8 @@ pub fn get_backup_stats(data_dir: &Path) -> BackupStats {
 
 /// Delete all backups for a specific app.
 pub fn delete_app_backups(data_dir: &Path, client_id: &str) -> Result<usize, String> {
+    // Not while one is being put away: it would be written again after.
+    let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let (mut deleted, mut stayed) = (0, 0);
     for app_dir in app_dirs_in(data_dir, &backups_dir(data_dir), client_id) {
         for file in files_in(&app_dir) {
@@ -834,6 +850,7 @@ pub fn delete_app_backups(data_dir: &Path, client_id: &str) -> Result<usize, Str
 /// Delete a specific backup by label.
 pub fn delete_backup(data_dir: &Path, client_id: &str, label: Option<&str>) -> Result<(), String> {
     let label_str = label.unwrap_or("latest");
+    let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let path = find_in(data_dir, &backups_dir(data_dir), client_id, label_str).ok_or_else(|| format!("No backup found for label '{}'", label_str))?;
     std::fs::remove_file(&path).map_err(|e| format!("Failed to delete backup: {}", e))?;
     // Said to the other devices at once, as a save is (see `delete_app_backups`).
@@ -1038,7 +1055,7 @@ pub fn export_all_data_with_progress(
                                 "restore_base64": base64_standard_encode(&data),
                             })),
                             Err(e) => {
-                                log::warn!("A copy of another device's backup did not open ({:?}): {}", file, e);
+                                log::warn!("A copy of another device's backup did not open ({}): {}", crate::logged::mark(&file.to_string_lossy()), e);
                                 left_out += 1;
                             }
                         }
@@ -1284,6 +1301,12 @@ mod rotation_tests {
         for word in ["penboard", "conv-", "client_id"] {
             assert!(!everything.windows(word.len()).any(|w| w == word.as_bytes()), "{word}");
         }
+        // A file in another app's place is not given to that app.
+        let taken = place_in(root, &backups_dir(root), "another_app", "conv-1");
+        std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+        std::fs::copy(place_in(root, &backups_dir(root), "openboard_app", "conv-1"), &taken).unwrap();
+        assert!(retrieve_backup(&state, "another_app", Some("conv-1")).is_err());
+        std::fs::remove_dir_all(taken.parent().unwrap()).unwrap();
         assert_eq!(delete_app_backups(root, "openboard_app"), Ok(2));
         assert!(folders_in(&backups_dir(root)).is_empty());
     }

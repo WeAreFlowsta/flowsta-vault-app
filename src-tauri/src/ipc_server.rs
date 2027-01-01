@@ -1885,8 +1885,8 @@ async fn authenticate_inner(
                 crate::commands::record_email_grant(&state.app_state, cid, &grant_name).await;
             } else if email_grant_needed {
                 log::info!(
-                    "email shared with {:?} for {} on the user's say-so; no grant filed (origin not linked to that app)",
-                    origin, cid
+                    "email shared with {} for {} on the user's say-so; no grant filed (origin not linked to that app)",
+                    crate::logged::mark(origin.as_deref().unwrap_or("-")), crate::logged::mark(cid)
                 );
             }
             (Some(addr), Some(true))
@@ -2105,10 +2105,10 @@ async fn link_identity_handler(
     // back to the offline cache exactly like a network failure does.
     let api_result: Result<serde_json::Value, String> = match client.get(&verify_url).send().await {
         Ok(resp) if resp.status().is_success() => {
-            resp.json::<serde_json::Value>().await.map_err(|e| format!("bad JSON: {}", e))
+            resp.json::<serde_json::Value>().await.map_err(|e| format!("bad JSON: {}", e.without_url()))
         }
         Ok(resp) => Err(format!("HTTP {}", resp.status().as_u16())),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e.without_url().to_string()),
     };
 
     let app_info = match api_result {
@@ -2623,12 +2623,21 @@ async fn link_status_handler(
     let app_agent_pub_key = query.get("app_agent_pub_key").cloned().unwrap_or_default();
 
     if !state.app_state.connections_known() {
-        // An app that hears "not linked" throws its connection away.
-        let known = crate::at_rest::known_links(&state.app_state.identity_root()).ok_or_else(not_unlocked_yet)?;
+        // An app that hears "not linked" throws its connection away, and the
+        // note can be behind the list: a yes is given, never a no.
+        let root = state.app_state.identity_root();
+        let known = crate::at_rest::known_links(&root).unwrap_or_else(|| {
+            // The first start of a Vault that keeps one.
+            let links: Vec<crate::commands::LinkedThirdPartyApp> = crate::at_rest::still_plain(&root, crate::paths::LINKED_APPS).unwrap_or_default();
+            crate::at_rest::KnownLinks::of(&links)
+        });
         let linked = match origin.as_deref() {
             Some(o) if !is_flowsta_origin(Some(o)) => known.has_link(&app_agent_pub_key, o),
             _ => known.has_key(&app_agent_pub_key),
         };
+        if !linked {
+            return Err(not_unlocked_yet());
+        }
         return Ok(Json(LinkStatusResponse { linked, app_name: None, paused: false }));
     }
 
@@ -8405,10 +8414,11 @@ fn not_unlocked_yet() -> (StatusCode, Json<IpcError>) {
 /// [`check_connection_after_unlock`].
 fn before_the_first_unlock(app: &AppState, origin: Option<&str>, token: Option<&str>, path: &str) -> Option<(StatusCode, Json<IpcError>)> {
     if let (Some(o), Some(t)) = (origin, token) {
-        // No note yet: the first start of a Vault that keeps one.
+        // A token the note does not have may be newer than the note: it is
+        // not called invalid, which an app answers by throwing it away.
         let known = crate::at_rest::known_links(&app.identity_root()).map(|known| known.has_token(o, &link_token_hash(t)));
-        if known == Some(false) {
-            return Some(if token_known_under_another_identity(app, o, t) { connected_under_another_identity() } else { invalid_link_token() });
+        if known == Some(false) && token_known_under_another_identity(app, o, t) {
+            return Some(connected_under_another_identity());
         }
     }
     if path.starts_with("/backup") {
@@ -8923,8 +8933,9 @@ mod identity_gate_tests {
             let (status, v, _) = ask(&app, "POST", "/sign", notes, body).await;
             assert_eq!((status, v["error"].as_str()), (403, Some("vault_locked")), "{body}");
         }
-        let (status, v, _) = ask(&app, "POST", "/sign-document", notes, r#"{"link_token":"not-one-of-ours"}"#).await;
-        assert_eq!((status, v["error"].as_str()), (403, Some("invalid_link_token")));
+        // A token it has no note of is not called invalid yet.
+        let (status, v, _) = ask(&app, "POST", "/sign", notes, r#"{"link_token":"not-one-of-ours"}"#).await;
+        assert_eq!((status, v["error"].as_str()), (403, Some("vault_locked")));
         // What can wait for the unlock goes on.
         let (status, v, _) = ask(&app, "POST", "/sign-document", notes, r#"{"link_token":"app-token"}"#).await;
         assert_eq!((status, v["ran"].as_bool()), (200, Some(true)));
@@ -8932,6 +8943,25 @@ mod identity_gate_tests {
         assert!(!origin_may_see_identity(&app, notes));
         let facts = ExpectedIdentity { link_token: Some("app-token".into()), ..Default::default() };
         assert!(REQUEST_EXPECTED_IDENTITY.scope(facts, async { origin_may_see_identity(&app, notes) }).await);
+    }
+
+    /// From the key being there to the lists being read, they are not known,
+    /// and what is in memory is not written over them.
+    #[tokio::test]
+    async fn while_the_lists_are_read_nobody_is_told_they_are_not_connected() {
+        let (dir, app) = not_unlocked_yet_vault(false);
+        crate::at_rest::open_for_test(dir.path());
+        {
+            let _reading = app.lists_are_being_read();
+            assert!(!app.connections_known());
+            let (status, v, _) = ask(&app, "POST", "/sign", Some("yoai://notes"), r#"{"link_token":"app-token"}"#).await;
+            assert_eq!((status, v["error"].as_str()), (403, Some("vault_locked")));
+            app.save_linked_apps();
+            assert!(crate::at_rest::known_links(dir.path()).unwrap().has_token("yoai://notes", &link_token_hash("app-token")));
+        }
+        app.repoint_root(dir.path());
+        assert!(app.connections_known());
+        assert_eq!(app.linked_third_party_apps.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
