@@ -374,7 +374,10 @@ pub(crate) fn holds(rules: &Rules) -> bool {
 fn steps_hold(rules: &Rules) -> bool {
     let rules = rules.for_the_next_version();
     let blocks: Vec<Block> = page_of(&rules, &[]).blocks.into_iter().map(|one| one.block).collect();
-    compile(&rules, &blocks).is_ok_and(|again| team_rules::same_rules(&rules, &Rules { page: rules.page.clone(), ..again }))
+    compile(&rules, &blocks).is_ok_and(|mut again| {
+        again.page = rules.page.clone();
+        team_rules::same_rules(&rules, &again)
+    })
 }
 
 /// The rules without the steps that come later, and with nothing said of
@@ -404,7 +407,7 @@ fn step_of(before: &Rules, stage: &teams::Later) -> Later {
     let (was, is) = (of(before), of(&stage.then));
     step.gone = was.iter().filter(|block| !is.iter().any(|one| one.part == block.part)).map(|block| block.part.clone()).collect();
     step.blocks = is.into_iter().filter(|block| !was.contains(block)).collect();
-    step.words = team_rules::step_words(stage).into_iter().map(|one| WordsOut { step: None, ..one }).collect();
+    step.words = team_rules::stage_words(stage).into_iter().map(|one| WordsOut { step: None, ..one }).collect();
     step
 }
 
@@ -468,9 +471,11 @@ pub(crate) fn page_of(rules: &Rules, words: &[WordsOut]) -> Page {
     }
     // What changes later stands after all that holds now, in the order it comes.
     let mut before = rules;
-    for stage in &rules.later {
+    for (at, stage) in rules.later.iter().enumerate() {
         let part = format!("later.{}", stage.id);
-        let says = sentences.iter().filter(|sentence| part_of(&sentence.id).as_deref() == Some(part.as_str())).cloned().collect();
+        // What is so for every one of them is said once, at the last.
+        let last = at + 1 == rules.later.len();
+        let says = sentences.iter().filter(|sentence| part_of(&sentence.id).as_deref() == Some(part.as_str()) || (last && sentence.id == "later")).cloned().collect();
         page.blocks.push(BlockOut { block: Block { part, step: Some(step_of(before, stage)), ..Default::default() }, says, short: None, then: Some(page_of(&today(&stage.then), &[])) });
         before = &stage.then;
     }

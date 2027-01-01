@@ -1419,7 +1419,7 @@ mod tests {
         let said = crate::team_words::said(&document, None).unwrap();
         let asked = Asked { team: "t".into(), title: "Acme".into(), agreement: rules.hash.clone(), sentences: says_of(&said), roles: vec!["member".into()], asked: vec![did(1)], at: T0, state: "asked".into(), ask_days: None, words: Vec::new(), about: Vec::new(), named: Vec::new(), is_a: None };
         assert!(asked.is_said_by(&rules, &said) && asked.joins_as(&rules));
-        let one = || WordsOut { heading: None, text: "Each owes Dana 1,000 a month.".into() };
+        let one = || WordsOut { text: "Each owes Dana 1,000 a month.".into(), ..Default::default() };
         for other in [
             Asked { title: "Acne".into(), ..asked.clone() },
             Asked { is_a: Some("club".into()), ..asked.clone() },

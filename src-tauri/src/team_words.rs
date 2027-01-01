@@ -63,7 +63,7 @@ impl Stands {
             let mut then = stage.then.clone();
             then.later = rules.later[n + 1..].to_vec();
             let mut came = all[n].came.clone();
-            came.extend(team_rules::step_words(stage).into_iter().map(|one| WordsOut { step: None, ..one }));
+            came.extend(team_rules::stage_words(stage).into_iter().map(|one| WordsOut { step: None, ..one }));
             all.push(Stands { rules: then, came });
         }
         all
@@ -262,7 +262,7 @@ fn clauses(document: &Value) -> Option<Vec<WordsOut>> {
 
 /// The words that come with the steps of these rules, each naming its step.
 pub(crate) fn words_to_come(rules: &Rules) -> Vec<WordsOut> {
-    rules.later.iter().flat_map(team_rules::step_words).collect()
+    rules.later.iter().flat_map(team_rules::stage_words).collect()
 }
 
 pub(crate) fn about_of(rules: &Rules) -> Vec<AboutOut> {

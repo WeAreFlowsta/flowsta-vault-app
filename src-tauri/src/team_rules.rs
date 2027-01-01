@@ -947,7 +947,7 @@ pub(crate) fn event_of(stage: &teams::Later) -> Option<&str> {
 }
 
 /// The words that come with a step, as a team's agreement holds its own.
-pub(crate) fn step_words(stage: &teams::Later) -> Vec<crate::team_words::WordsOut> {
+pub(crate) fn stage_words(stage: &teams::Later) -> Vec<crate::team_words::WordsOut> {
     stage.words.iter().map(|one| crate::team_words::WordsOut { heading: one.heading.clone(), text: one.text.clone(), step: Some(stage.id.clone()) }).collect()
 }
 
@@ -1044,7 +1044,7 @@ fn steps_shown(rules: &Rules) -> bool {
         step_says(&stage.when, stage.asks, event_of(stage)).as_deref() == Some(stage.says.as_str())
             && shown_in_full(then)
             && crate::team_words::named_in(then).iter().all(|one| crate::team_words::named_in(rules).contains(one))
-            && crate::team_words::problem(&step_words(stage)).is_none()
+            && crate::team_words::problem(&stage_words(stage)).is_none()
             && !(stage.words.is_empty() && step_changes(held, then).is_empty())
     })
 }
