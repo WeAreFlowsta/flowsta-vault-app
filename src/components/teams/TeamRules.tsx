@@ -27,6 +27,7 @@ import {
   MAX_RULE_STEPS,
   ruleGroups,
   ruleLabel,
+  secretChangeChoices,
   secretYesChoices,
   ruleSteps,
   shownAnswer,
@@ -654,6 +655,18 @@ export const TeamRules = component$<{
                 label="How often a person is asked for the same command"
                 value={days.value}
                 choices={secretYesChoices(Number(stands))}
+                testid="team-rule-pick"
+                onPick$={(value) => {
+                  days.value = value;
+                  return look(Number(value));
+                }}
+              />
+            )}
+            {sentence.id === "lengths.secret_change_months" && (
+              <Pick
+                label="When someone is reminded to change a secret"
+                value={days.value}
+                choices={secretChangeChoices(Number(stands))}
                 testid="team-rule-pick"
                 onPick$={(value) => {
                   days.value = value;

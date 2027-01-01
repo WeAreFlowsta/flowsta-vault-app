@@ -8,6 +8,7 @@ import {
   lookLine,
   rolesEndingSoon,
   minutesWords,
+  secretChangeChoices,
   secretYesChoices,
   ruleGroups,
   ruleLabel,
@@ -52,6 +53,7 @@ import {
   waitingForMe,
   whoText,
   startingLine,
+  asRemoved,
   leavingSentences,
   endingSentences,
   pastWord,
@@ -193,16 +195,21 @@ test("leaving is said as the agreement states it, and promises nothing a Vault c
     "What they added stays with the team. They may keep and use a copy of it.",
     "They keep what they had already received from the others.",
   ]);
+  // Otherwise for someone who is removed: said beside it, and alone where it is about a removal.
+  const harder = { ...usual, removed: ["team_keeps", "no_rights"] as ["team_keeps", "no_rights"] };
+  assert.deepEqual(leavingSentences(harder, "you").slice(2), ["If you are removed, you have no rights any more to what you added.", "If you are removed, you have no rights any more to what you received from the others. It comes off your devices, in each app that can take it off."]);
+  assert.deepEqual(leavingSentences(asRemoved(harder), "they"), leavingSentences({ ...usual, added: "team_keeps", received: "no_rights" }, "they"));
+  assert.deepEqual(leavingSentences({ ...usual, removed: ["team_keeps_and_copy", "keep"] }, "you"), leavingSentences(usual, "you"));
   const strict = { added: "team_keeps", received: "no_rights", when_ended: "no_rights", keep_days: 90 } as const;
   assert.deepEqual(leavingSentences(strict, "you"), [
     "What you added stays with the team, and you have no rights to it any more.",
-    "You have no rights any more to what you received from the others. Nothing is removed from your device by itself. The team holds your signed agreement to this.",
+    "You have no rights any more to what you received from the others. It comes off your devices, in each app that can take it off. The team holds your signed agreement to this.",
   ]);
   const every = [...leavingSentences(strict, "you"), ...leavingSentences(strict, "they"), ...endingSentences(strict)].join(" ");
   assert.ok(!/guarantee|legally|binding|deleted for ever/i.test(every), every);
   assert.deepEqual(endingSentences(usual), ["If the team ends, everyone keeps what they hold of it.", "The team keeps its material with no time limit."]);
   assert.deepEqual(endingSentences(strict), [
-    "If the team ends, nobody has rights any more to what they hold of it. Nothing is removed from a device by itself.",
+    "If the team ends, nobody has rights any more to what they hold of it. It comes off everyone's devices, in each app that can take it off.",
     "The team keeps its material for 90 days.",
   ]);
 });
@@ -255,6 +262,8 @@ test("a team a person is no longer in says how that came about, and what they ke
   assert.equal(pastTeamLine(removed, known), `You were removed from Acme on ${day} by @sam.`);
   assert.equal(teamLine(removed), "A past team");
   assert.equal(pastTeamLine(team({ in_team: false, history: [past({ act: "leave", by: ME, about: null })] }), known), `You left Acme on ${day}.`);
+  assert.equal(pastTeamLine(team({ in_team: false, history: [past({ act: "end_member", by: DANA })] }), known), `Your time in Acme ended on ${day}.`);
+  assert.equal(pastTeamLine(team({ in_team: false, left: { how: "removed" } as unknown as Team["left"], history: [] }), known), "You are no longer in Acme. A change to its agreement left you out.");
   assert.equal(pastTeamLine(team({ in_team: false, history: [past({ about: DANA })] }), known), "", "someone else's removal says nothing about me");
   assert.equal(pastTeamLine(team({ in_team: false, waiting: "soon", history: [past({})] }), known), "");
   const strict = keptSentences({ added: "team_keeps", received: "no_rights", when_ended: "no_rights", keep_days: 90 }).join(" ");
@@ -679,9 +688,12 @@ test("how long things last: the words of minutes, the choices of a secret's yes,
   assert.equal(secretYesChoices(60)[2][1], "Once, and then not for an hour");
   // What the team has now is a choice even where it is none of the usual ones.
   assert.deepEqual(secretYesChoices(30).map(([key]) => key), ["0", "15", "30", "60", "480", "1440"]);
-  const groups = ruleGroups(["lengths.ai_days", "lengths.join_link_days", "lengths.secret_yes_minutes"].map((id) => ({ id })));
-  assert.deepEqual(groups.map((group) => [group.heading, group.sentences.length]), [["Deciding", 1], ["AIs and apps", 2]]);
-  for (const id of ["join_link_days", "join_ask_days", "ai_days", "remind_days", "secret_yes_minutes"]) assert.notEqual(ruleLabel(`lengths.${id}`), "");
+  assert.deepEqual(secretChangeChoices(12), [["3", "After 3 months"], ["6", "After 6 months"], ["12", "After a year"], ["24", "After 2 years"], ["0", "Never"]]);
+  assert.deepEqual(secretChangeChoices(0).map(([key]) => key), ["3", "6", "12", "24", "0"]);
+  assert.deepEqual(secretChangeChoices(1)[0], ["1", "After a month"]);
+  const groups = ruleGroups(["lengths.ai_days", "lengths.join_link_days", "lengths.secret_yes_minutes", "lengths.secret_change_months"].map((id) => ({ id })));
+  assert.deepEqual(groups.map((group) => [group.heading, group.sentences.length]), [["Deciding", 1], ["AIs and apps", 3]]);
+  for (const id of ["join_link_days", "join_ask_days", "ai_days", "remind_days", "secret_yes_minutes", "secret_change_months"]) assert.notEqual(ruleLabel(`lengths.${id}`), "");
 });
 
 test("someone is reminded as many days before as the team's agreement says", () => {

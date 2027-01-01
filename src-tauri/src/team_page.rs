@@ -187,7 +187,7 @@ fn rules_of(part: &str) -> &'static [&'static str] {
         "objection" => &["objection"],
         "another_look" => &["another_look"],
         "tie_breaker" => &["tie_breaker"],
-        "pause_ais" => &["pause.ais", "pause.tools", "lengths.ai_days", "lengths.secret_yes_minutes"],
+        "pause_ais" => &["pause.ais", "pause.tools", "lengths.ai_days", "lengths.secret_yes_minutes", "lengths.secret_change_months"],
         "remind_days" => &["lengths.remind_days"],
         "keeping" => &["keeping.added", "keeping.received", "keeping.removed", "keeping.when_ended", "keeping.keep_days", "leave_notice"],
         _ => &[],

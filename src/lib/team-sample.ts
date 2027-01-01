@@ -4,6 +4,7 @@
  * dynamic import under `import.meta.env.DEV`, so no release carries it).
  */
 import type { KnownPerson } from "./agreements";
+import type { Left } from "./past-team";
 import type { Change, JoinLook, Past, SecretStanding, Team, TeamJoining, TeamSecret } from "./teams";
 
 const did = (name: string) => `did:flowsta:${name}`;
@@ -103,6 +104,56 @@ export const SAMPLE_TEAMS: Team[] = [
   } as unknown as Team,
 ];
 
+const gone: Left = {
+  change: "c9",
+  how: "left",
+  pressed: true,
+  copy: true,
+  keeps: false,
+  wait: { state: "due" },
+  unless_shared: null,
+  caught_up: true,
+  now: false,
+  gone: NOW,
+  elsewhere: false,
+  shown: { withdrawn: null, doubt: null, newer: [], told: {} },
+  apps_unread: false,
+  unsure: false,
+  answered: 0,
+  apps: [
+    { client_id: "a", name: "Your Own AI", connected: true, removed: NOW, count: 120, copies: ["1"], removes: true, copies_it: true },
+    { client_id: "b", name: "Notes", connected: true, removed: null, count: null, copies: [], removes: true, copies_it: true },
+    { client_id: "c", name: "Team Calendar", connected: true, removed: null, count: null, copies: [], removes: false, copies_it: false },
+    { client_id: "d", name: "Polls", connected: false, removed: null, count: null, copies: [], removes: true, copies_it: true },
+  ],
+  begun_anew: null,
+  saves_removed: 3,
+  saves_waiting: 1,
+};
+
+/** The same team once this person is out of it: ?past=left|elsewhere|day|removed|ended|kept|stays|unread on /style/team/. */
+export function sampleTeams(state: string | null): Team[] {
+  const team = SAMPLE_TEAMS[0];
+  const apps = gone.apps.map((app) => ({ ...app, removed: null, count: null, copies: [] }));
+  const how: Record<string, Partial<Left>> = {
+    left: {},
+    elsewhere: { pressed: false, gone: null, wait: { state: "days", until: NOW + DAY }, apps, saves_removed: 0, saves_waiting: 0 },
+    day: { how: "day", pressed: false, gone: null, wait: { state: "due" }, caught_up: false, apps, saves_removed: 0, saves_waiting: 0 },
+    removed: { how: "removed", answered: NOW - 9 * DAY, pressed: false, copy: false, gone: null, wait: { state: "answer", since: NOW - DAY }, apps, saves_removed: 0, saves_waiting: 0 },
+    ended: { how: "ended", pressed: false, copy: false, gone: null, wait: { state: "yes" }, apps, saves_removed: 0, saves_waiting: 0 },
+    kept: { pressed: false, gone: null, wait: { state: "kept" }, apps, saves_removed: 0, saves_waiting: 0, elsewhere: true },
+    stays: { copy: false, keeps: true, gone: null, wait: { state: "nothing" }, apps, saves_removed: 0, saves_waiting: 0 },
+  };
+  const tried = { apps_remove: { proofpoll: false }, keeping: { ...team.keeping!, received: "no_rights" as const } };
+  if (state === "strict") return [{ ...team, ...tried }];
+  if (state === "unread") return [{ ...team, title: "Tool Co", in_team: false, waiting: "x", left_unread: true, changes: [], people: [], members: [], works: null, history: [] }];
+  const left = state === null ? undefined : how[state];
+  if (!left) return SAMPLE_TEAMS;
+  const ended = left.how === "ended";
+  const line = left.how === "day" ? past(8, "end_member", NOOR, 0, { about: SAMPLE_ME }) : ended ? past(8, "end", NOOR, 0) : left.how === "removed" ? past(8, "remove", NOOR, 0, { about: SAMPLE_ME }) : past(8, "leave", SAMPLE_ME, 0);
+  return [{ ...team, in_team: ended, ended, i_may: [], can_invite_as: [], can_replace: [], replace_names: [], changes: [], people: team.people.filter((one) => ended || one.did !== SAMPLE_ME), left: { ...gone, ...left }, history: [line, ...team.history] }];
+}
+
 const fact = (id: string, label: string, short: string) => ({ id, label, short });
 const FACTS = [
   fact("run", "Who runs it", "Everyone in the team"),
@@ -123,6 +174,7 @@ export const SAMPLE_RULES = {
     { id: "lengths.ai_days", says: "An AI's time in the team is renewed for 90 days at a time." },
     { id: "lengths.remind_days", says: "When a rule or a role is held until a day, those who can change this agreement are reminded 14 days before it." },
     { id: "lengths.secret_yes_minutes", says: "A person can let an app run the same command again with one of the team's secrets, without being asked, for 1 hour." },
+    { id: "lengths.secret_change_months", says: "When one of the team's secrets has been the same for 1 year, whoever can change it is reminded." },
     { id: "keeping.added", says: "What someone added stays with the team, and they keep a copy." },
     { id: "keeping.received", says: "They keep what they received from the others." },
     { id: "role.member", says: "Whoever holds the role member can read what the team shares, add to it, invite people, remove people and change this agreement." },
@@ -133,7 +185,7 @@ export const SAMPLE_RULES = {
   facts: FACTS,
   i_may_change: true,
   version: "7",
-  answers: { ...Object.fromEntries(FACTS.slice(1).map((one) => [one.id, "x"])), "lengths.join_link_days": 90, "lengths.join_ask_days": 30, "lengths.ai_days": 90, "lengths.remind_days": 14, "lengths.secret_yes_minutes": 60, who_can_be: { says: "People who work in the shop", again_every_months: 12 }, "role.member": "no_end", "may.member": ["read", "contribute", "add_member", "remove_member", "change_agreement"], "role.officer": "no_end", "may.officer": ["read", "contribute", "sign"] },
+  answers: { ...Object.fromEntries(FACTS.slice(1).map((one) => [one.id, "x"])), "lengths.join_link_days": 90, "lengths.join_ask_days": 30, "lengths.ai_days": 90, "lengths.remind_days": 14, "lengths.secret_yes_minutes": 60, "lengths.secret_change_months": 12, who_can_be: { says: "People who work in the shop", again_every_months: 12 }, "role.member": "no_end", "may.member": ["read", "contribute", "add_member", "remove_member", "change_agreement"], "role.officer": "no_end", "may.officer": ["read", "contribute", "sign"] },
   ask_who_takes_over: false,
   roles: ["member", "officer"],
   free_roles: ["officer"],

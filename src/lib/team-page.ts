@@ -263,7 +263,7 @@ const MORE: Record<string, Record<string, Answer>> = {
   join: { "lengths.join_link_days": 90, "lengths.join_ask_days": 30 },
   change_agreement: { "needed.tighten": null, "needed.name": null, everyone_signs: false },
   cannot_act: { nobody_left: { the_rest: "three_quarters", after_days: 30 } },
-  pause_ais: { "lengths.ai_days": 90, "lengths.secret_yes_minutes": 60 },
+  pause_ais: { "lengths.ai_days": 90, "lengths.secret_yes_minutes": 60, "lengths.secret_change_months": 12 },
   keeping: { "keeping.keep_days": "no_limit" },
 };
 

@@ -26,9 +26,11 @@ use sha2::{Digest, Sha256};
 pub(crate) const APP: &str = "secrets";
 /// A value holds this many bytes at most.
 pub(crate) const VALUE_MAX: usize = 64 * 1024;
-/// A value nobody changed for this long is said to be old, to those who
-/// can set it.
-pub(crate) const OLD_AFTER_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+/// How long a value nobody changed stands before those who can set it are
+/// reminded, for the months the team's agreement says. None: nobody is.
+pub(crate) fn old_after_ms(months: u32) -> Option<u64> {
+    (months > 0).then(|| u64::from(months) * 365 * 24 * 60 * 60 * 1000 / 12)
+}
 /// A command line is kept in the record up to this many characters.
 pub(crate) const COMMAND_MAX: usize = 500;
 

@@ -2841,6 +2841,13 @@ struct BackupRequest {
     data_base64: Option<String>,
     /// MIME type hint (default: application/json).
     content_type: Option<String>,
+    /// The team all of it is of, as `/teams` names it. Left out where a
+    /// save holds more than one team's, or the person's own: then it stays
+    /// whatever becomes of the team. Name it every time: a save made again
+    /// without it is of no team. Refused with 409 `not_in_team` once the
+    /// person is no longer in the team and its data goes, where the app was
+    /// given the team's space on this device.
+    team: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -2956,14 +2963,25 @@ async fn backup_handler(
         }
     };
 
+    if let Some(team) = req.team.as_deref() {
+        if team.is_empty() || team.len() > 200 {
+            return Err((StatusCode::BAD_REQUEST, Json(IpcError { error: "invalid_team".into(), description: Some("Name the team by its id, as /teams gave it.".into()) })));
+        }
+        let link = the_link(&state.app_state, &caller_client_id, origin.as_deref());
+        if asking_program(&state.app_state).is_none() && speaks_for_its_link(&state.app_state, origin.as_deref()) && crate::team_apps::saves_closed(&state.app_state, &link, team) {
+            return Err((StatusCode::CONFLICT, Json(IpcError { error: "not_in_team".into(), description: Some("The person is no longer in this team, so nothing more of it is saved. Ask /team-past what to do.".into()) })));
+        }
+    }
+
     // Save the backup
-    let meta = crate::backup::save_backup(
+    let meta = crate::backup::save_team_backup(
         &state.app_state,
         &req.client_id,
         &req.app_name,
         req.label.as_deref(),
         &data_bytes,
         req.content_type.as_deref(),
+        req.team.as_deref(),
     )
     .map_err(|e| {
         // Surface the size limit as its own code - the SDK maps it to
@@ -3602,13 +3620,15 @@ struct TeamPastRequest {
 /// teams whose space it was given on this device, and only this much:
 /// `{ did, past: [{ team, generation, spaces, do, until?, copy?, ends,
 /// signed }] }`. `do` is `wait` (`until`: a day, where one is known),
-/// `copy_and_remove` (hand over a copy of what the person added with
-/// `/team-copy`, then ask again with its hash in `copies`) or `remove`
-/// (`copy`: the hash it rests on). `spaces` are the spaces it is about, by
+/// `copy` (hand over a copy of what the person added with `/team-copy`;
+/// nothing is removed), `copy_and_remove` (hand over a copy, then ask
+/// again with its hash in `copies`) or `remove` (`copy`: the hash it rests
+/// on). `spaces` are the spaces it is about, by
 /// name, up to the generation given. Signed by this device as the person,
 /// over the app's id, its nonce, and all of it; good until `ends`, five
 /// minutes on. The app asks again, with a new nonce, right before it
-/// removes anything. A team where everything stays is not in the list.
+/// removes anything. A team where everything stays and no copy is owed is
+/// not in the list.
 ///
 /// Two things only the app can know. Right after the person pressed Leave
 /// it is told `wait`, for a day at most, unless it names the team in
@@ -3642,11 +3662,13 @@ struct TeamCopyRequest {
 
 /// POST /team-copy `{ team, nonce, data_base64, content_type? }` - the
 /// copy of what the person added to a team they are no longer in. Taken
-/// only where `/team-past` says `copy_and_remove` or `remove` for that
+/// only where `/team-past` says `copy`, `copy_and_remove` or `remove` for that
 /// team: 404 `no_copy_due` otherwise. The Vault keeps it beside the app's
 /// saves, where the person finds it, reads it back, and answers
 /// `{ did, team, hash, size, ends, signed }`. An app may send it again
-/// until it has removed its data; the last one counts. 413 when it is too
+/// until it has removed its data; the last one counts. Where the answer is
+/// `copy`, and so everything stays, the first one that reads back is kept,
+/// and another one gets 404 `no_copy_due`. 413 when it is too
 /// large and 503 `not_kept` when it could not be kept: then nothing is to
 /// be removed.
 async fn team_copy_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamCopyRequest>) -> axum::response::Response {

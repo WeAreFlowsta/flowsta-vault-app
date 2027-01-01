@@ -40,7 +40,7 @@ import {
 } from "~/lib/team-page";
 import { confirmersOf, eventTyped, heirsOf, insideOf, isEveryone, setEvent, setKind, STEP_KINDS, stepChanges, stepKind } from "~/lib/team-steps";
 import { PART_NAMES, roleTitle } from "~/lib/team-words";
-import { listed, MAX_RULE_STEPS, secretYesChoices, shownKind, takeoverKind } from "~/lib/teams";
+import { listed, MAX_RULE_STEPS, secretChangeChoices, secretYesChoices, shownKind, takeoverKind } from "~/lib/teams";
 
 export interface Person {
   did: string;
@@ -629,6 +629,13 @@ const More = component$<Part>(({ page, block, people, testid }) => {
             choices={secretYesChoices(Number(block.answers?.["lengths.secret_yes_minutes"] ?? 60)).map(([value, label]) => ({ value, label }))}
             data-testid={`${testid}-secret_yes_minutes`}
             onPick$={(value) => answer(block, "lengths.secret_yes_minutes", Number(value))}
+          />
+          <DropDown
+            label="Reminded to change a secret"
+            value={String(block.answers?.["lengths.secret_change_months"] ?? 12)}
+            choices={secretChangeChoices(Number(block.answers?.["lengths.secret_change_months"] ?? 12)).map(([value, label]) => ({ value, label }))}
+            data-testid={`${testid}-secret_change_months`}
+            onPick$={(value) => answer(block, "lengths.secret_change_months", Number(value))}
           />
         </div>
       );

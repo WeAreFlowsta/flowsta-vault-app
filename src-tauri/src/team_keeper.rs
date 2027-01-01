@@ -384,7 +384,7 @@ pub(crate) async fn send_again(state: &Arc<AppState>, team: &str, who: &str) -> 
         return Err("Whoever added that device to the team sends it the team's home.".into());
     }
     held.handed.retain(|handed| handed.to != who);
-    crate::team_home::keep_held(state, &held).await
+    crate::team_home::keep_held(state, &me, &held).await
 }
 
 #[cfg(test)]

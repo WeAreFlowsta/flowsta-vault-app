@@ -159,6 +159,10 @@ pub struct BackupMeta {
     /// show "12 polls, 38 votes" without decrypting the payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<BackupRecordSummary>,
+    /// The team all of it is of, where the app said so. It goes when the
+    /// person is no longer in that team and the agreement leaves them nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
 }
 
 /// Per-entry-type record counts. Pulled from a canonical-shape payload's
@@ -446,7 +450,20 @@ pub fn save_backup(
     data: &[u8],
     content_type: Option<&str>,
 ) -> Result<BackupMeta, String> {
-    save_backup_with_time(app_state, client_id, app_name, label, data, content_type, None)
+    save_team_backup(app_state, client_id, app_name, label, data, content_type, None)
+}
+
+/// The same, where the app says which team all of it is of.
+pub fn save_team_backup(
+    app_state: &AppState,
+    client_id: &str,
+    app_name: &str,
+    label: Option<&str>,
+    data: &[u8],
+    content_type: Option<&str>,
+    team: Option<&str>,
+) -> Result<BackupMeta, String> {
+    save_backup_with_time(app_state, client_id, app_name, label, data, content_type, None, team)
 }
 
 /// A save brought back from a file. Nothing here makes room for it: an
@@ -460,8 +477,9 @@ pub fn restore_backup(
     data: &[u8],
     content_type: Option<&str>,
     saved_at: Option<i64>,
+    team: Option<&str>,
 ) -> Result<BackupMeta, String> {
-    save_backup_with_time(app_state, client_id, app_name, label, data, content_type, Some(saved_at.unwrap_or_else(unix_now)))
+    save_backup_with_time(app_state, client_id, app_name, label, data, content_type, Some(saved_at.unwrap_or_else(unix_now)), team)
 }
 
 /// `save_backup` with an explicit original timestamp - for the import path,
@@ -477,6 +495,7 @@ fn save_backup_with_time(
     data: &[u8],
     content_type: Option<&str>,
     created_at: Option<i64>,
+    team: Option<&str>,
 ) -> Result<BackupMeta, String> {
     if data.len() > MAX_BACKUP_SIZE {
         return Err(format!(
@@ -561,6 +580,7 @@ fn save_backup_with_time(
             .map(|c| c.agent_pub_key.clone())
             .or_else(|| crate::paths::read_active_identity(&app_state.data_dir)),
         summary,
+        team: team.map(String::from),
     };
 
     let encrypted = EncryptedBackup {
@@ -597,6 +617,7 @@ pub(crate) fn write_backup_file(
     data: &[u8],
     content_type: Option<&str>,
     created_at: Option<i64>,
+    team: Option<&str>,
 ) -> Result<(), String> {
     if data.len() > MAX_BACKUP_SIZE {
         return Err(format!("Backup too large: {} bytes (max {} bytes)", data.len(), MAX_BACKUP_SIZE));
@@ -616,6 +637,7 @@ pub(crate) fn write_backup_file(
             content_type: content_type.to_string(),
             identity: app_state.vault_config.lock().unwrap().as_ref().map(|c| c.agent_pub_key.clone()),
             summary: extract_summary_if_canonical(&plain_view(data, content_type)),
+            team: team.map(String::from),
         },
     };
     let json = serde_json::to_string(&encrypted).map_err(|e| format!("Backup serialize failed: {}", e))?;
@@ -862,6 +884,60 @@ fn delete_app_backups_but(data_dir: &Path, client_id: &str, stays: &dyn Fn(Optio
     Ok(deleted)
 }
 
+/// Removes the saves that name this team from this device, its own and the
+/// copies of other devices', of each app `may` says yes for. Never a copy
+/// of what the person added there. How many went, and how many `may` held back.
+pub(crate) fn delete_a_teams(root: &Path, team: &str, may: &dyn Fn(&str) -> bool) -> Result<(usize, usize), String> {
+    use sha2::{Digest, Sha256};
+    let own = backups_dir(root);
+    let of_the_team = |file: &PathBuf| {
+        let bytes = crate::at_rest::read_backup(file).ok()?;
+        let meta = serde_json::from_slice::<EncryptedBackup>(&bytes).ok()?.meta;
+        let label = meta.label.as_deref()?;
+        (meta.team.as_deref() == Some(team) && !label.starts_with(crate::team_apps::COPY_LABEL)).then(|| (may(&meta.client_id), hex::encode(Sha256::digest(&bytes))))
+    };
+    // Looked through while apps go on saving: there can be many, and large ones.
+    let (mut found, mut held_back) = (Vec::new(), 0);
+    for device in device_dirs(root) {
+        for file in folders_in(&device).iter().flat_map(|app| files_in(app)) {
+            match of_the_team(&file) {
+                Some((true, sha256)) => found.push((file, device != own, sha256)),
+                Some((false, _)) => held_back += 1,
+                None => {}
+            }
+        }
+    }
+    // First, so that a copy is not fetched again in between.
+    let copies: Vec<String> = found.iter().filter(|(_, copy, _)| *copy).map(|(_, _, sha256)| sha256.clone()).collect();
+    if !copies.is_empty() {
+        crate::backup_sync::copies_let_go(root, team, &copies)?;
+    }
+    let (mut deleted, mut stayed) = (0, 0);
+    for (file, _, sha256) in found {
+        let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+        // Written anew since: what it is of is looked at next time.
+        if of_the_team(&file).is_none_or(|(_, now)| now != sha256) {
+            continue;
+        }
+        match std::fs::remove_file(&file) {
+            Ok(()) => deleted += 1,
+            Err(e) => {
+                log::warn!("A save could not be deleted: {}", e);
+                stayed += 1;
+            }
+        }
+        let _ = file.parent().map(std::fs::remove_dir); // only if empty
+    }
+    if deleted > 0 {
+        log::info!("Deleted {} saves of a team this person is no longer in", deleted);
+        crate::backup_sync::note_saved();
+    }
+    if stayed > 0 {
+        return Err(format!("{} of {} saves could not be deleted", stayed, stayed + deleted));
+    }
+    Ok((deleted, held_back))
+}
+
 /// Delete a specific backup by label.
 pub fn delete_backup(data_dir: &Path, client_id: &str, label: Option<&str>) -> Result<(), String> {
     let label_str = label.unwrap_or("latest");
@@ -1024,6 +1100,7 @@ pub fn export_all_data_with_progress(
                         "saved_at": meta.created_at,
                         "size_bytes": meta.data_size,
                         "content_type": meta.content_type,
+                        "team": meta.team,
                         "data": data_value,
                         // Raw bytes (base64) for lossless re-import - the
                         // human-readable `data` above is for the user; this
@@ -1067,6 +1144,7 @@ pub fn export_all_data_with_progress(
                                 "saved_at": meta.created_at,
                                 "size_bytes": meta.data_size,
                                 "content_type": meta.content_type,
+                                "team": meta.team,
                                 "restore_base64": base64_standard_encode(&data),
                             })),
                             Err(e) => {
@@ -1353,10 +1431,16 @@ mod rotation_tests {
         let state = state_with_key(dir.path());
         let labels = || list_app_backups(&state.identity_root(), "app").unwrap().into_iter().filter_map(|m| m.label).collect::<Vec<_>>();
         for i in 0..MAX_BACKUPS_PER_APP {
-            restore_backup(&state, "app", "App", Some(&format!("backup-{}", 1_000 + i)), b"{}", None, Some(1_000 + i as i64)).unwrap();
+            restore_backup(&state, "app", "App", Some(&format!("backup-{}", 1_000 + i)), b"{}", None, Some(1_000 + i as i64), None).unwrap();
         }
-        restore_backup(&state, "app", "App", Some("backup-500"), b"{}", None, Some(500)).unwrap();
-        restore_backup(&state, "app", "App", Some("backup-501"), b"{}", None, None).unwrap();
+        restore_backup(&state, "app", "App", Some("backup-500"), b"{}", None, Some(500), None).unwrap();
+        restore_backup(&state, "app", "App", Some("backup-501"), b"{}", None, None, None).unwrap();
+        // A save says its team where the app did, and keeps it through a file.
+        let team_of = |label: &str| retrieve_backup(&state, "app-t", Some(label)).unwrap().1.team;
+        save_team_backup(&state, "app-t", "App", Some("one"), b"{}", None, Some("team")).unwrap();
+        save_backup(&state, "app-t", "App", Some("two"), b"{}", None).unwrap();
+        restore_backup(&state, "app-t", "App", Some("three"), b"{}", None, None, Some("team")).unwrap();
+        assert_eq!((team_of("one").as_deref(), team_of("two"), team_of("three").as_deref()), (Some("team"), None, Some("team")));
         assert_eq!(labels().len(), MAX_BACKUPS_PER_APP + 2);
         assert!(labels().contains(&"backup-1000".to_string()), "the oldest one here is still here");
         save_backup(&state, "app", "App", None, b"{}", None).unwrap();

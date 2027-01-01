@@ -102,7 +102,10 @@ export const ToolRow = component$<{
   onPause$: QRL<(resume: boolean) => void>;
   canAsk?: boolean;
   onAsk$?: QRL<(why: string) => void>;
-}>(({ tool, line, who, busy, onPause$, canAsk = false, onAsk$ }) => (
+  /** Whether it takes the team's data off a device, in a line; `warn` where the rules ask for it and it can't. */
+  removes?: string | null;
+  warn?: boolean;
+}>(({ tool, line, who, busy, onPause$, canAsk = false, onAsk$, removes = null, warn = false }) => (
   <div class="v-row relative flex flex-col" data-testid="team-tool">
     <Row wrap>
       <span q:slot="lead" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-inset text-fg-2">
@@ -118,6 +121,11 @@ export const ToolRow = component$<{
         In {tool.app}
         {line ? ` · ${line}` : ""}
       </RowNote>
+      {removes && (
+        <span class="text-[14.5px] text-fg-2" data-testid="team-tool-removes">
+          {warn ? <StateMark mark="warn" class="!whitespace-normal !font-medium">{removes}</StateMark> : removes}
+        </span>
+      )}
       <div q:slot="end" class="flex items-center gap-2.5">
         {tool.paused_by && <StateMark mark="off">Paused</StateMark>}
         <PauseButton id={tool.tool} paused={tool.paused_by !== null} may={tool.i_can_pause} busy={busy} onPause$={onPause$} />
