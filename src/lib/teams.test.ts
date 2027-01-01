@@ -383,15 +383,15 @@ test("adding an app: one power changes hands, and the line says whose words they
   // An app the team has that offers more since: named where it is added to, and in one line on the team's page.
   assert.equal(
     appBy({ ...offer, by: null, added: true, gained: ["Clear the board"] }),
-    "Notes. This team has it already, and the app has come to offer more since: \"Clear the board\". These are the app's own words for what it lets people do now.",
+    "Notes. This team has it already, and nobody in it has this yet: \"Clear the board\". These are the app's own words for what it lets people do now.",
   );
   assert.equal(
     appNewsLine({ name: "Notes", gained: ["Clear the board"] }),
-    'Notes now also offers "Clear the board". Nobody in this team has it until the agreement says who.',
+    'Notes also offers "Clear the board". Nobody in this team has it until the agreement says who.',
   );
   assert.equal(
     appNewsLine({ name: "Notes", gained: ["Clear the board", "Pin a note", "Archive"] }),
-    'Notes now also offers "Clear the board", "Pin a note" and "Archive". Nobody in this team has these until the agreement says who.',
+    'Notes also offers "Clear the board", "Pin a note" and "Archive". Nobody in this team has these until the agreement says who.',
   );
 });
 

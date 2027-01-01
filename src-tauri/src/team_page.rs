@@ -866,7 +866,8 @@ fn apps_read<'a>(blocks: &'a [Block], called: &Called) -> Result<Vec<(&'a InApp,
             }
         }
         if all.len() == before && !wrong.iter().any(|one| one.at == Some(at)) {
-            wrong.push(missing(Some(at), "Say who can do something in this app, or take it off the page."));
+            let secrets = app == crate::team_secrets::APP;
+            wrong.push(missing(Some(at), if secrets { "Say who can use or set a secret, or take the secrets off the page." } else { "Say who can do something in this app, or take it off the page." }));
         }
     }
     if all.len() > MAX_APP_POWERS || all.iter().map(|(one, _)| one.says.len() + one.power.len()).sum::<usize>() > MAX_APP_WORDS {
@@ -881,7 +882,7 @@ fn apps_read<'a>(blocks: &'a [Block], called: &Called) -> Result<Vec<(&'a InApp,
 fn apps_reached(base: &Rules, rules: &Rules, blocks: &[Block]) -> Vec<Missing> {
     let without = Rules { app_powers: Vec::new(), ..rules.clone() };
     let mut asks: Vec<Missing> = Vec::new();
-    for (kind, power, whoever) in [("remove_member", May::RemoveMember, "Whoever removes someone"), ("give_role", May::GiveRole, "Whoever says who holds a role")] {
+    for (kind, power, does) in [("remove_member", May::RemoveMember, "removes people"), ("give_role", May::GiveRole, "says who holds a role")] {
         let (before, other) = (beyond(base, kind, power), beyond(&without, kind, power));
         let out: Vec<String> = beyond(rules, kind, power).into_iter().filter(|role| !before.contains(role) && !other.contains(role)).collect();
         let who = rules.path(kind).map_or_else(|| holders(rules, power), Path::counted_roles);
@@ -889,7 +890,7 @@ fn apps_reached(base: &Rules, rules: &Rules, blocks: &[Block]) -> Vec<Missing> {
         let lacks: Vec<&String> = out.iter().flat_map(|role| rules.app_may(role)).filter(|power| !rules.app_may(top).contains(power)).collect();
         for (at, block) in blocks.iter().enumerate().filter(|(_, block)| block.powers.iter().any(|one| lacks.contains(&&one.power))) {
             let lines: Vec<String> = block.powers.iter().filter(|one| lacks.contains(&&one.power)).map(|one| format!("\"{}\"", one.says.trim())).collect();
-            let says = format!("{whoever} can do at least as much as the person it is about. Add the role {} to {}.", role_says(top), team_rules::join_steps(&lines));
+            let says = format!("The role {} {does}, so it needs {} too.", role_says(top), team_rules::join_steps(&lines));
             if !asks.iter().any(|one| one.at == Some(at)) {
                 asks.push(missing(Some(at), says));
             }
@@ -1771,7 +1772,7 @@ mod tests {
             missing[0].says.clone()
         };
         // Whoever removes people can do all that they can, in apps too.
-        assert_eq!(wrong(polls(vec![in_app(VOTE, "Vote in a poll", &["member"])])), "Whoever removes someone can do at least as much as the person it is about. Add the role committee to \"Vote in a poll\".");
+        assert_eq!(wrong(polls(vec![in_app(VOTE, "Vote in a poll", &["member"])])), "The role committee removes people, so it needs \"Vote in a poll\" too.");
         assert!(wrong(polls(vec![in_app(VOTE, "Vote in a poll", &[])])).contains("Say who can do something in this app"));
         assert!(wrong(polls(Vec::new())).contains("Say who can do something in this app"));
         assert_eq!(wrong(polls(vec![in_app(VOTE, "Vote in a poll", &["treasurer"])])), WHICH_ROLE);

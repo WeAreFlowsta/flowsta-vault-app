@@ -14,12 +14,14 @@ import { Inset } from "~/components/ui/Card";
 import { type KnownPerson } from "~/lib/agreements";
 import {
   appBy,
+  listed,
   nameOf,
   withWho,
   type AppsOffered,
   type AppSetup,
   type Changed,
 } from "~/lib/teams";
+import { roleTitle } from "~/lib/team-words";
 import { ChangedLines } from "./ChangeTeam";
 import { Pick } from "./Pick";
 
@@ -168,7 +170,7 @@ export const AddApp = component$<{
                   choices={[
                     ["run", "Those who run the team"],
                     ["everyone", "Everyone in the team"],
-                    ...(asItIs(one.power) ? ([["as_it_is", "As the agreement says now"]] as [string, string][]) : []),
+                    ...(asItIs(one.power) ? ([["as_it_is", `${listed((list.held?.[one.power] ?? []).map(roleTitle)) || "The same roles"}, as now`]] as [string, string][]) : []),
                   ]}
                   onPick$={(who) =>
                     (app.value = withWho(picked, one.power, who))

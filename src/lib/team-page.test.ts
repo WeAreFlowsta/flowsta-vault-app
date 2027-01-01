@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addedBlock, answer, blockTitle, count, daysWords, decisionLine, decisionsLeft, hasGap, howMany, isWhole, liftedBlock, lineMark, lookedAt, moreIsSaid, neededOf, newRoleBlock, pageChanges, pageOf, palette, readyLeft, reads, restRows, restSays, reviewParts, roleLines, shortWords,
-  saysIn, sentBlocks, shownSays, startAtOnce, stays, stillMissing, thingOf, unchanged, wholeNumber, withGaps, withoutRole, wordChanges, type Placed,
+  addedBlock, answer, appMay, blockTitle, count, daysWords, decisionLine, decisionsLeft, hasGap, howMany, isWhole, liftedBlock, lineMark, lookedAt, moreIsSaid, neededOf, newRoleBlock, pageChanges, pageOf, palette, readyLeft, reads, restRows, restSays, reviewParts, roleLines, shortWords,
+  saysIn, sentBlocks, shownSays, startAtOnce, stays, stillMissing, thingOf, unchanged, wholeNumber, withGaps, withNewRole, withoutRole, wordChanges, type Placed,
 } from "./team-page";
 import { partLabel } from "./team-words";
 import { SAMPLE_PAGE, SAMPLE_TEMPLATES, sampleAnswer } from "./team-page-sample";
@@ -140,24 +140,38 @@ test("an app's block says who may do each thing, in the app's own words", () => 
   const page = club();
   const app = at(page, "app.proof-poll");
   assert.equal(blockTitle(app, page.blocks, page.is_a), "In the app proof-poll");
-  assert.deepEqual(shownSays(app, page.blocks), ["\u201cCreate a poll\u201d: those with the role Committee.", "\u201cVote in a poll\u201d: everyone in the team."]);
+  assert.deepEqual(shownSays(app, page.blocks), ["\u201cCreate a poll\u201d: those with the role committee.", "\u201cVote in a poll\u201d: everyone in the team."]);
   assert.match(shownSays(app, page.blocks, true)[0], /^In the app proof-poll, whoever holds the role committee can do this: "Create a poll" \(app:proof-poll:create\)\.$/);
   assert.deepEqual(sentBlocks([app])[0], { part: "app.proof-poll", powers: [{ power: "app:proof-poll:create", says: "Create a poll", of: ["committee"] }, { power: "app:proof-poll:vote", says: "Vote in a poll", of: ["committee", "member"] }] });
   // Who may is part of what changed, and a role taken out may nothing in it.
   const base = club();
   app.powers![0].of = ["committee", "member"];
   assert.deepEqual(pageChanges(base, page).map((one) => [one.title, one.what]), [["In the app proof-poll", "Changed"]]);
+  // A role that is new may what everyone may, and no more.
+  app.powers![0].of = ["committee"];
+  withNewRole(page.blocks, "new_1");
+  page.blocks = [...page.blocks, { ...newRoleBlock(page.blocks), key: 90, name: "Helper" }];
+  assert.deepEqual(app.powers!.map((one) => one.of), [["committee"], ["committee", "member", "new_1"]]);
+  // What only a role taken out could do asks for someone, and nobody is an answer.
   page.blocks = page.blocks.filter((block) => block.part !== "role.committee");
   withoutRole(page.blocks, "committee");
-  assert.deepEqual(app.powers!.map((one) => one.of), [["member"], ["member"]]);
-  app.powers![0].of = [];
+  assert.deepEqual(app.powers!.map((one) => one.of), [[], ["member", "new_1"]]);
+  assert.deepEqual(stillMissing(page).map((one) => [one.key, one.says]), [[app.key, "Say who can do this, or that nobody can: \u201cCreate a poll\u201d"]]);
+  appMay(app, "app:proof-poll:create", []);
+  assert.deepEqual(stillMissing(page), []);
   assert.equal(shownSays(app, page.blocks)[0], "\u201cCreate a poll\u201d: nobody.");
+  // With an app on the page, pausing is of both.
+  assert.equal(blockTitle({ part: "pause_ais" }, page.blocks, null), "Pausing an AI or an app");
+  assert.equal(blockTitle({ part: "pause_ais" }, [], null), "Pausing an AI");
+  assert.deepEqual(restSays({ part: "pause_ais", says: [{ id: "pause.ais", says: "Anyone pauses an AI." }, { id: "pause.tools", says: "Anyone pauses an app." }] }, page.blocks), ["Anyone pauses an AI.", "Anyone pauses an app."]);
   // For whoever signs, it is named as an app's, with a page and without.
   const rules = [{ part: "app.proof-poll", before: null, now: "In the app proof-poll, everyone." }];
   const without = { ...base, blocks: base.blocks.filter((block) => block.part !== "app.proof-poll") };
   const changed = { now: [], before: [], takes_over: null, unreadable: false };
   assert.deepEqual(reviewParts(without, base, rules, changed).map((one) => [one.title, one.what]), [["In the app proof-poll", "New"]]);
   assert.deepEqual(reviewParts(null, null, rules, changed).map((one) => [one.title, one.what]), [["In the app proof-poll", "Changed"]]);
+  assert.equal(reviewParts(null, null, rules, { ...changed, apps_new: ["app.proof-poll"] })[0].what, "New");
+  assert.equal(reviewParts(null, null, rules, { ...changed, apps_gone: ["app.proof-poll"] })[0].what, "Taken out");
   assert.equal(blockTitle({ part: "app.secrets" }, [], null), "The team's secrets");
 });
 

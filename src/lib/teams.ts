@@ -293,6 +293,9 @@ export interface Changed {
   moved?: { what: PagePart; after: PagePart | null }[];
   /** The sentences of `now` and `before` again, each at its part of the page. Empty where it has no such parts. */
   parts?: PartChange[];
+  /** The apps, as parts of the page, that the version before did not name, and those only it does. */
+  apps_new?: string[];
+  apps_gone?: string[];
   /** The version before held something that cannot be shown: everything the new one says is listed. */
   held_more?: boolean;
   /** What it changes cannot be shown: the Vault does not sign it. */
@@ -1056,7 +1059,7 @@ export function appNewsLine(news: AppNews): string {
     said.length > 1
       ? `${said.slice(0, -1).join(", ")} and ${said[said.length - 1]}`
       : said[0];
-  return `${news.name} now also offers ${list}. Nobody in this team has ${said.length > 1 ? "these" : "it"} until the agreement says who.`;
+  return `${news.name} also offers ${list}. Nobody in this team has ${said.length > 1 ? "these" : "it"} until the agreement says who.`;
 }
 
 /** What the "Add an app" screen opens with. */
@@ -1064,6 +1067,8 @@ export interface AppsOffered {
   apps: AppOffer[];
   /** Everyone in the team runs it, so there is no one else to give a power to. */
   everyone_runs: boolean;
+  /** Each thing apps let people do now, and the roles that may. */
+  held?: Record<string, string[]>;
 }
 
 /** The app with one of its powers held by someone else. */
@@ -1083,7 +1088,7 @@ export function appBy(offer: AppOffer): string {
   const from = offer.by ? `${offer.name}, from ${offer.by}` : offer.name;
   return offer.added
     ? offer.gained.length > 0
-      ? `${from}. This team has it already, and the app has come to offer more since: ${offer.gained.map((one) => `"${one}"`).join(", ")}. These are the app's own words for what it lets people do now.`
+      ? `${from}. This team has it already, and nobody in it has this yet: ${offer.gained.map((one) => `"${one}"`).join(", ")}. These are the app's own words for what it lets people do now.`
       : `${from}. This team has it already. These are the app's own words for what it lets people do now.`
     : `${from}. These are the app's own words for what it lets people do.`;
 }

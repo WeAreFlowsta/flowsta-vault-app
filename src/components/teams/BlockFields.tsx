@@ -13,6 +13,7 @@ import { utcToday } from "~/lib/calendar";
 import {
   addedBlock,
   answer,
+  appMay,
   count,
   daysWords,
   DECISIONS,
@@ -23,6 +24,7 @@ import {
   moreIsSaid,
   MUST,
   neededOf,
+  powerSays,
   reads,
   roleKey,
   rolesOn,
@@ -320,27 +322,28 @@ const DecisionFields = component$<Part>(({ page, block, people, testid }) => {
   );
 });
 
+/** No role has this key: one is small letters, digits and underscores. */
+const NOBODY = "-";
+
 /** What an app lets people do, and who may. */
 const AppFields = component$<Part>(({ page, block, testid }) => {
   const roles = rolesOn(page.blocks);
   const powers = block.powers ?? [];
   return (
     <>
+      {block.part !== "app.secrets" && <p class="m-0 text-[15.5px] text-fg-2">What it lets people do, in the app's own words.</p>}
       {powers.map((one, at) => (
         <div key={one.power} class="flex flex-col gap-2.5">
-          <span class={`${LABEL} [overflow-wrap:anywhere]`}>{`\u201c${one.says}\u201d`}</span>
+          <span class={`${LABEL} [overflow-wrap:anywhere]`}>{powerSays(block, one)}</span>
           <RolePills
             label={`Who can: ${one.says}`}
-            roles={roles}
-            picked={one.of}
+            roles={[...roles, { key: NOBODY, name: "Nobody" }]}
+            picked={one.of.length > 0 ? one.of : block.bad?.[`can:${one.power}`] ? [] : [NOBODY]}
             testid={`${testid}-can-${at}`}
-            onPress$={(key) => {
-              block.powers = powers.map((have, n) => (n === at ? { ...have, of: have.of.includes(key) ? have.of.filter((role) => role !== key) : [...have.of, key].sort() } : have));
-            }}
+            onPress$={(key) => appMay(block, one.power, key === NOBODY ? [] : one.of.includes(key) ? one.of.filter((role) => role !== key) : [...one.of, key])}
           />
         </div>
       ))}
-      <p class="m-0 text-[15.5px] text-fg-2">{block.part === "app.secrets" ? "With no role picked, nobody can." : "The words in quote marks are the app's own. With no role picked, nobody can."}</p>
     </>
   );
 });

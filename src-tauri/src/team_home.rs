@@ -4840,6 +4840,10 @@ pub(crate) struct ChangedOut {
     /// The sentences of `now` and `before` again, each at the part of the
     /// page it is in. Empty where the agreement has no such parts.
     pub parts: Vec<crate::team_page::PartChange>,
+    /// The apps, as parts of the page, that the version before did not
+    /// name, and those only it does.
+    pub apps_new: Vec<String>,
+    pub apps_gone: Vec<String>,
     /// The version before held something this Vault cannot show, so
     /// everything the new one says is given as new.
     pub held_more: bool,
@@ -4905,7 +4909,10 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         }
         let (now, before): (Vec<String>, Vec<String>) = (changed.iter().filter_map(|change| change.now.clone()).collect(), changed.iter().filter_map(|change| change.before.clone()).collect());
         let parts = crate::team_page::by_part(&changed, &now, &before);
-        return ChangedOut { now, before, takes_over, settles_ties, words: beside.words, about: beside.about, moved: beside.moved, parts, held_more: beside.held_more, unreadable: false };
+        let (had, has) = (crate::team_page::apps_of(&old), crate::team_page::apps_of(&new));
+        let only = |these: &[String], others: &[String]| these.iter().filter(|app| !others.contains(app)).map(|app| format!("app.{app}")).collect::<Vec<_>>();
+        let (apps_new, apps_gone) = (only(&has, &had), only(&had, &has));
+        return ChangedOut { now, before, takes_over, settles_ties, words: beside.words, about: beside.about, moved: beside.moved, parts, apps_new, apps_gone, held_more: beside.held_more, unreadable: false };
     };
     // Written by the setup screen, its sentences do not say the team's
     // name: a version that changes it is not shown from them.
@@ -4923,6 +4930,8 @@ pub(crate) fn shown_change(current: &Value, state: Option<&teams::State>, propos
         about: beside.about,
         moved: beside.moved,
         parts: Vec::new(),
+        apps_new: Vec::new(),
+        apps_gone: Vec::new(),
         held_more: beside.held_more,
         unreadable: false,
     }
@@ -5325,6 +5334,8 @@ pub(crate) struct AppsOffered {
     pub apps: Vec<AppOffer>,
     /// Everyone in the team runs it, so there is no one else to give a power to.
     pub everyone_runs: bool,
+    /// Each thing apps let people do in the team now, and the roles that may.
+    pub held: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// The apps this identity could add to a team: none for someone who may
@@ -5342,7 +5353,13 @@ pub(crate) async fn apps_offered(state: &Arc<AppState>, team: &str) -> Result<Ap
         let kept = state.verified_apps.lock().unwrap();
         ids.iter().filter_map(|id| kept.get(id).cloned()).collect()
     };
-    Ok(AppsOffered { apps: offers(&connected, &apps), everyone_runs: crate::team_page::who_run_it(&stands.rules).len() == stands.rules.roles.len() })
+    let mut held: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (role, powers) in &stands.rules.app_powers {
+        for power in powers {
+            held.entry(power.clone()).or_default().push(role.clone());
+        }
+    }
+    Ok(AppsOffered { apps: offers(&connected, &apps), held, everyone_runs: crate::team_page::who_run_it(&stands.rules).len() == stands.rules.roles.len() })
 }
 
 /// An app a team has that has come to offer more since.
@@ -8408,6 +8425,7 @@ mod tests {
             // What is signed is what is shown: each thing it lets people do, and who can pause it.
             let changed = shown_change(&document, Some(&state), &next);
             assert!(!changed.unreadable && changed.before.is_empty() && changed.now.len() == 3, "{id}: {changed:?}");
+            assert_eq!((changed.apps_new.clone(), changed.apps_gone.len()), (vec!["app.proof-poll".to_string()], 0), "{id}");
             assert!(changed.now.iter().any(|now| now.contains("everyone in the team can do this: \"Vote in a poll\" (app:proof-poll:vote).")), "{id}: {changed:?}");
             assert!(crate::team_words::said(&next, None).is_some(), "{id}");
 

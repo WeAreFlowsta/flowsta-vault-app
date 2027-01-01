@@ -39,12 +39,16 @@ test("each role is a box under whoever chooses it, or lets it in", () => {
   assert.deepEqual(everyone.map((one) => [one.title, one.words]), [["Purpose", true], ["Joining", false]]);
 });
 
-test("what a role may do in an app stands in its box, not with what holds for everyone", () => {
+test("what only some may do in an app stands in their box, and what everyone may with the rest", () => {
   const { rows, everyone } = diagramOf(page([role("a"), role("b"), takes("change_agreement", ["all", "a"]), { part: "app.polls", says: [], powers: [{ power: "app:polls:create", says: "Create a poll", of: ["a"] }, { power: "app:polls:vote", says: "Vote in a poll", of: ["a", "b"] }] }]));
   const says = (role: string) => rows.flat().find((box) => box.role === role)!.decides.filter((one) => one.part === "app.polls").map((one) => [one.title, one.line]);
-  assert.deepEqual(says("a"), [["In the app polls", "\u201cCreate a poll\u201d and \u201cVote in a poll\u201d"]]);
-  assert.deepEqual(says("b"), [["In the app polls", "\u201cVote in a poll\u201d"]]);
-  assert.deepEqual(everyone, []);
+  assert.deepEqual(says("a"), [["In the app polls", "\u201cCreate a poll\u201d"]]);
+  assert.deepEqual(says("b"), []);
+  assert.deepEqual(everyone.map((one) => one.title), ["In the app polls"]);
+  // Nothing in it is for everyone: the boxes say all of it.
+  const some = diagramOf(page([role("a"), role("b"), takes("change_agreement", ["all", "a"]), { part: "app.secrets", says: [], powers: [{ power: "app:secrets:k:use", says: "Use the secret k in a program", of: ["b"] }] }]));
+  assert.deepEqual(some.everyone, []);
+  assert.deepEqual(some.rows.flat().find((box) => box.role === "b")!.decides.map((one) => [one.title, one.line]), [["The team's secrets", "Use the secret k in a program"]]);
 });
 
 test("people who choose one another stand side by side, and nothing is made up where nobody is picked", () => {
