@@ -668,12 +668,12 @@ mod tests {
 
         // A rule whose block is taken out, or is new, was moved by nobody, and nor was what stood beside it.
         let pages = |page: Value| with(&[(Some("Tools"), "Bring them back."), (Some("Money"), "Each pays 10.")], json!({ "page": page }));
-        let (long, short) = (pages(json!([named, "remove_member", "words", "join", "words"])), pages(json!([named, "words", "join", "words"])));
+        let (long, short) = (pages(json!([named, "end_team", "words", "join", "words"])), pages(json!([named, "words", "join", "words"])));
         for (from, to) in [(&long, &short), (&short, &long)] {
             assert_eq!(beside(from, to, false).unwrap().moved, []);
         }
-        let other = pages(json!([named, "words", "join", "words", "remove_member"]));
-        assert_eq!(beside(&long, &other, false).unwrap().moved.iter().map(|one| one.what.part.as_str()).collect::<Vec<_>>(), ["remove_member"]);
+        let other = pages(json!([named, "words", "join", "words", "end_team"]));
+        assert_eq!(beside(&long, &other, false).unwrap().moved.iter().map(|one| one.what.part.as_str()).collect::<Vec<_>>(), ["end_team"]);
 
         // Where the version before could not be shown, every word is new.
         let all = beside(&before, &after, true).unwrap();
