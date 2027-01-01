@@ -5472,10 +5472,7 @@ pub fn revoke_linked_third_party_app(
             .and_then(|a| a.client_id.clone())
     };
 
-    // A standing yes to run without asking goes with the connection.
-    if let Some(gone) = state.linked_third_party_apps.lock().unwrap().iter().find(|a| a.app_agent_pub_key == app_agent_pub_key) {
-        crate::team_secrets::standing_stop_from(&crate::programs::remembered_under(gone));
-    }
+    let remembered_under = state.linked_third_party_apps.lock().unwrap().iter().find(|a| a.app_agent_pub_key == app_agent_pub_key).map(crate::programs::remembered_under);
     let unlinked_name = {
         let apps = state.linked_third_party_apps.lock().unwrap();
         apps.iter().find(|a| a.app_agent_pub_key == app_agent_pub_key).map(|a| (a.app_name.clone(), a.program.as_ref().map(|p| p.name.clone())))
@@ -5493,6 +5490,11 @@ pub fn revoke_linked_third_party_app(
             // Already gone, such as when it was disconnected on another device.
             return Ok(());
         }
+    }
+    // A standing yes to run without asking goes with the connection, once
+    // it is gone: none can be added after.
+    if let Some(asker) = remembered_under {
+        crate::team_secrets::standing_stop_from(&asker);
     }
     state.save_linked_apps();
     // What it had waiting for the person goes with it.
