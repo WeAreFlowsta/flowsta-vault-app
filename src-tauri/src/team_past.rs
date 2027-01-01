@@ -5,9 +5,9 @@
 //! shorter, or of a history that may still change. Three things have to
 //! hold first. The departure is read from the signed history, by this
 //! device for itself ([`past_of`]). Some days go by, counted from when
-//! this device first saw it ([`Wait`]). And somebody who is in the team
-//! answers, over a fresh value, that they hold the same change and that it
-//! stands: after a departure the team moves to a home this identity has no
+//! this device first saw it ([`Wait`]). And then somebody who is in the
+//! team answers, over a fresh value, that they hold the same change and
+//! that it stands: after a departure the team moves to a home this identity has no
 //! key for, so nothing that happens there would ever reach it, and it asks
 //! by mail.
 //!
@@ -15,9 +15,14 @@
 //! held or on its way, no answer, someone who says otherwise, a clock that
 //! went back. This module decides and asks. It removes nothing.
 //!
-//! Two things are still to come before anything acts on it: the time of
-//! the network's nodes in the wait, so that a clock set forward does not
-//! end it, and the page.
+//! The days are not taken from this device's clock alone. The question
+//! goes out only once they are over, and a member's Vault answers none
+//! that is dated ahead of its own clock ([`AHEAD_MS`]), with its own time
+//! on the answer: a clock set forward ends no wait. One that was behind
+//! when this device saw the change does not either, where the change or
+//! the network's nodes say a later time ([`Past::at`]).
+//!
+//! The page is still to come.
 
 use crate::commands::AppState;
 use crate::team_home::{Held, History, Invite, Pieces, Taken};
@@ -88,6 +93,10 @@ pub(crate) enum How {
 pub(crate) struct Past {
     pub team: String,
     pub how: How,
+    /// The latest time anyone gives for the change: the network's nodes,
+    /// or whoever placed it. It can only make the wait longer.
+    #[serde(default)]
+    pub at: u64,
     /// The change that did it, by its hash and by its proposal's.
     pub change: String,
     pub proposal: String,
@@ -148,6 +157,7 @@ pub(crate) fn past_of(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<
     Some(Past {
         team: record.state.team.clone(),
         how,
+        at: known.get(&applied.hash).copied().unwrap_or_default().max(applied.entry.placed.at),
         change: applied.hash.clone(),
         proposal: applied.entry.proposal.hash(),
         copy: copy == teams::Added::TeamKeepsAndCopy,
@@ -290,10 +300,16 @@ impl Waiting {
         }
     }
 
-    /// True while an answer that it stands can be acted on. One dated
-    /// ahead of this device's clock is not: the clock went back.
+    /// When the days are over, by this device's clock.
+    fn until(&self) -> u64 {
+        self.seen.max(self.past.at).saturating_add(self.days())
+    }
+
+    /// True while an answer that it stands can be acted on: given since the
+    /// days were over, and not long ago. One dated ahead of this device's
+    /// clock is not: the clock went back.
     fn answered(&self, now: u64) -> bool {
-        self.heard.as_ref().is_some_and(|heard| heard.at <= now && now - heard.at <= ANSWER_GOOD_MS)
+        self.heard.as_ref().is_some_and(|heard| heard.at >= self.until() && heard.at <= now && now - heard.at <= ANSWER_GOOD_MS)
     }
 
     /// What speaks against it now: what a page shows beside "Remove now",
@@ -328,9 +344,8 @@ impl Waiting {
         }
         // A clock that went back starts no wait over and ends none early.
         // Someone who said "now" is told of the doubt that came since, and not of days.
-        let gone = now.saturating_sub(self.seen);
-        if gone < self.days() && self.now.is_none() {
-            return Wait::Days { until: self.seen.saturating_add(self.days()) };
+        if now < self.until() && self.now.is_none() {
+            return Wait::Days { until: self.until() };
         }
         if let Some(by) = &self.doubt {
             return Wait::Doubt { by: by.clone() };
@@ -346,7 +361,7 @@ impl Waiting {
 
     /// True when the question goes out now: only where something would come
     /// off and an answer could still decide it, and less and less often.
-    /// From a day before the days are over, so that the answer is there.
+    /// Not before the days are over: the answer is what shows that they are.
     fn asks(&self, now: u64) -> bool {
         if self.past.keeps || self.keep || self.said_now() || self.unsure || self.past.ask.is_empty() {
             return false;
@@ -354,7 +369,7 @@ impl Waiting {
         if self.answered(now) && self.withdrawn.is_none() && self.doubt.is_none() {
             return false;
         }
-        if now.saturating_sub(self.seen).saturating_add(DAY_MS) < self.days() {
+        if now < self.until() && self.now.is_none() {
             return false;
         }
         let again = ASK_AGAIN_MS << self.asked.saturating_sub(1).min(ASK_AGAIN_MOST);
@@ -826,6 +841,29 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
     });
 }
 
+/// A departure as what acts on it reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Departure {
+    pub past: Past,
+    pub wait: Wait,
+    /// This device had the time to hear what the team did while it was
+    /// off. Until then nothing acts on a departure, however due.
+    pub caught_up: bool,
+}
+
+/// Every departure this device keeps, as it stands now.
+pub(crate) fn departures(state: &AppState, me: &str, now: u64) -> Result<Vec<Departure>, String> {
+    let all = with_book(state, |book| book.waiting.values().map(|waiting| (waiting.past.clone(), waiting.wait(now))).collect::<Vec<_>>()).ok_or("Your Vault could not read this just now. Try again in a moment.")?;
+    let looked = LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok(all
+        .into_iter()
+        .map(|(past, wait)| {
+            let caught_up = looked.get(&of(me, &past.team)).is_some_and(|look| look.since.elapsed() >= CATCH_UP);
+            Departure { past, wait, caught_up }
+        })
+        .collect())
+}
+
 /// The people a question goes to: as many as it takes, from a place in the
 /// list its own random value picks. Everyone asks at once when a team ends,
 /// and not everyone should ask the same few. `first`: whoever said
@@ -1126,9 +1164,11 @@ mod tests {
         let gone = past(&out, 3).unwrap();
         let mut one = waiting(gone.clone());
         assert_eq!(one.wait(NOW), Wait::Days { until: NOW + DAY_MS });
-        assert!(one.asks(NOW), "asked at once, so the answer is there when the days are over");
+        assert!(!one.asks(NOW + DAY_MS - 1) && one.asks(NOW + DAY_MS), "asked once the days are over");
+        // A change dated later than this device saw it: its clock was behind.
+        let behind = Waiting { past: Past { at: NOW + 40 * DAY_MS, ..one.past.clone() }, ..one.clone() };
+        assert_eq!(behind.wait(NOW + 2 * DAY_MS), Wait::Days { until: NOW + 41 * DAY_MS });
         one.asked_now(question("first", NOW));
-        assert!(!one.asks(NOW + DAY_MS - 1) && one.asks(NOW + DAY_MS) && one.asks(NOW - 1));
         // Less and less often, and the last few questions are still known.
         let mut often = one.clone();
         let mut at = NOW;
@@ -1139,8 +1179,11 @@ mod tests {
         }
         assert_eq!(often.questions.len(), QUESTIONS_KEPT);
         assert_eq!(one.wait(NOW + DAY_MS), Wait::Answer { since: Some(NOW) });
-        one.heard = Some(Heard { by: did(1), at: NOW + 1000 });
+        // An answer from before the days were over is none: here the clock was set forward since.
+        one.heard = Some(Heard { by: did(1), at: NOW + DAY_MS - 1 });
         assert_eq!(one.wait(NOW + DAY_MS - 1), Wait::Days { until: NOW + DAY_MS }, "an answer does not shorten the days");
+        assert!(one.wait(NOW + DAY_MS) == Wait::Answer { since: Some(NOW) } && one.asks(NOW + DAY_MS));
+        one.heard = Some(Heard { by: did(1), at: NOW + DAY_MS });
         assert_eq!(one.wait(NOW + DAY_MS), Wait::Due);
         // Off for months: the answer is old, and it asks again.
         assert_eq!(one.wait(NOW + 90 * DAY_MS), Wait::Answer { since: Some(NOW) });
@@ -1174,7 +1217,7 @@ mod tests {
         // The team ended: a week. Nobody left to ask: only the person's yes.
         let ended = waiting(Past { how: How::Ended, ..gone.clone() });
         assert_eq!(ended.wait(NOW), Wait::Days { until: NOW + 7 * DAY_MS });
-        assert!(!ended.asks(NOW + 6 * DAY_MS - 1) && ended.asks(NOW + 6 * DAY_MS), "an answer before that would be too old to act on");
+        assert!(!ended.asks(NOW + 7 * DAY_MS - 1) && ended.asks(NOW + 7 * DAY_MS));
         let alone = waiting(Past { ask: Vec::new(), ..gone });
         assert!(alone.wait(NOW + 90 * DAY_MS) == Wait::Yes && !alone.asks(NOW + 90 * DAY_MS));
     }
@@ -1362,7 +1405,7 @@ mod tests {
         // history from before counts no more.
         assert!(!take_in(&mut one, did(1), NOW - 1, None, &did(3), &NONE) && !take_in(&mut one, did(1), NOW, None, &did(3), &NONE));
         assert_eq!(one.told.len(), 1);
-        assert!(take_in(&mut one, did(1), NOW + 1, None, &did(3), &NONE));
+        assert!(take_in(&mut one, did(1), NOW + DAY_MS, None, &did(3), &NONE));
         assert!(!take_in(&mut one, did(1), NOW, Some(History::of(&theirs, &other).unwrap()), &did(3), &NONE) && one.told.is_empty());
         let one = weighed(Some(one), &mine, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
         assert_eq!(one.wait(NOW + DAY_MS), Wait::Due);

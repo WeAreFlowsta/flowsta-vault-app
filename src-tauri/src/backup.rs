@@ -817,11 +817,24 @@ pub fn get_backup_stats(data_dir: &Path) -> BackupStats {
 
 /// Delete all backups for a specific app.
 pub fn delete_app_backups(data_dir: &Path, client_id: &str) -> Result<usize, String> {
+    delete_app_backups_but(data_dir, client_id, &|_| false)
+}
+
+/// The same, as the app asks for it: not the copies of what its person
+/// added to a team they are no longer in. Those are theirs to delete.
+pub fn delete_an_apps_own(data_dir: &Path, client_id: &str) -> Result<usize, String> {
+    delete_app_backups_but(data_dir, client_id, &|label| label.starts_with(crate::team_apps::COPY_LABEL))
+}
+
+fn delete_app_backups_but(data_dir: &Path, client_id: &str, stays: &dyn Fn(&str) -> bool) -> Result<usize, String> {
     // Not while one is being put away: it would be written again after.
     let _one = ONE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let (mut deleted, mut stayed) = (0, 0);
     for app_dir in app_dirs_in(data_dir, &backups_dir(data_dir), client_id) {
         for file in files_in(&app_dir) {
+            if read_backup_meta(&file).and_then(|meta| meta.label).is_some_and(|label| stays(&label)) {
+                continue;
+            }
             match std::fs::remove_file(file) {
                 Ok(()) => deleted += 1,
                 Err(e) => {
