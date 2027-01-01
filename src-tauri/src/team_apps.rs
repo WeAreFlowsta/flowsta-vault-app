@@ -306,6 +306,7 @@ fn with_book<T>(state: &AppState, me: &str, change: impl FnOnce(&mut Book) -> T)
     let at = crate::news::place(state).ok_or("Unlock your Vault first.")?;
     still(state, me)?;
     let file = at.root.join("teams_apps.bin");
+    let now = crate::agreements::now_ms();
     let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut book = match std::fs::read(&file) {
         Ok(bytes) => match book_of(crate::news::opened(&bytes, at.key())) {
@@ -315,7 +316,6 @@ fn with_book<T>(state: &AppState, me: &str, change: impl FnOnce(&mut Book) -> T)
             // next time it asks for its space, in a team its person is in.
             // Otherwise none would ever be given one again.
             Read::Not => {
-                let now = crate::agreements::now_ms();
                 std::fs::rename(&file, at.root.join(format!("teams_apps.unread-{now}"))).map_err(|why| quiet(format!("what apps were given does not read, and could not be put aside: {why}")))?;
                 log::warn!("[team apps] what apps were given did not read, and was put aside");
                 Book { begun_anew: Some(now), ..Default::default() }
@@ -324,7 +324,8 @@ fn with_book<T>(state: &AppState, me: &str, change: impl FnOnce(&mut Book) -> T)
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => Book::default(),
         Err(why) => return Err(quiet(format!("what apps were given could not be read: {why}"))),
     };
-    let before = book.clone();
+    // One begun anew is written at once, with the note that it was.
+    let before = if book.begun_anew == Some(now) { Book::default() } else { book.clone() };
     let given = change(&mut book);
     if book != before {
         book.version = BOOK_VERSION;
