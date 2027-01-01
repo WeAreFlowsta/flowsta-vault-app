@@ -43,6 +43,17 @@ pub(crate) struct Found {
 /// The ways one value is written in a file. Blanked when let go.
 struct Needles(Vec<Vec<u8>>);
 
+impl Needles {
+    /// A way already there is not kept twice, and is blanked.
+    fn add(&mut self, mut needle: Vec<u8>) {
+        if self.0.contains(&needle) {
+            needle.fill(0);
+        } else {
+            self.0.push(needle);
+        }
+    }
+}
+
 impl Drop for Needles {
     fn drop(&mut self) {
         self.0.iter_mut().for_each(|needle| needle.fill(0));
@@ -69,13 +80,31 @@ fn needles(value: &[u8]) -> Option<Needles> {
         return None;
     }
     let mut all = Needles(vec![trimmed.to_vec()]);
-    for one in [value, trimmed] {
+    // As "echo" hands it on: with the end of the line.
+    let mut ended = [trimmed, b"\n"].concat();
+    for one in [value, trimmed, &ended] {
         // Without the padding: it is found with it and without.
-        all.0.push(STANDARD_NO_PAD.encode(one).into_bytes());
-        all.0.push(URL_SAFE_NO_PAD.encode(one).into_bytes());
+        all.add(STANDARD_NO_PAD.encode(one).into_bytes());
+        all.add(URL_SAFE_NO_PAD.encode(one).into_bytes());
+    }
+    ended.fill(0);
+    // Two bytes a letter, as some Windows programs write a file.
+    if let Ok(text) = std::str::from_utf8(trimmed) {
+        for big in [false, true] {
+            for line_end in ["\n", "\r\n"] {
+                let mut wide = Vec::with_capacity(text.len() * 2 + 2);
+                for (at, line) in text.lines().enumerate() {
+                    let before = if at > 0 { line_end } else { "" };
+                    for unit in before.encode_utf16().chain(line.encode_utf16()) {
+                        wide.extend_from_slice(&if big { unit.to_be_bytes() } else { unit.to_le_bytes() });
+                    }
+                }
+                all.add(wide);
+            }
+        }
     }
     if trimmed.contains(&b'\n') {
-        let mut plain = set_in(trimmed);
+        let plain = set_in(trimmed);
         // As one line of code or JSON has it.
         let mut escaped = Vec::with_capacity(plain.len() * 2);
         for byte in &plain {
@@ -84,24 +113,23 @@ fn needles(value: &[u8]) -> Option<Needles> {
                 other => escaped.push(*other),
             }
         }
-        all.0.push(escaped);
-        all.0.push(std::mem::take(&mut plain));
+        all.add(escaped);
+        all.add(plain);
     }
-    all.0.sort();
-    all.0.dedup();
     Some(all)
 }
 
 /// Looks for every value in every piece. Gives each secret once for a
 /// piece, at the first place it stands, and whether some value was too
-/// short to look for.
-pub(crate) fn look(values: &[Looked], pieces: &[Vec<u8>]) -> (Vec<Found>, bool) {
+/// short to look for. The text is blanked once it was looked through.
+pub(crate) fn look(values: &[Looked], pieces: Vec<Vec<u8>>) -> (Vec<Found>, bool) {
     let ready: Vec<(&Looked, Option<Needles>)> = values.iter().map(|value| (value, needles(&value.opened.value))).collect();
     let short = ready.iter().any(|(_, needles)| needles.is_none());
     let mut found = Vec::new();
-    for (piece, text) in pieces.iter().enumerate() {
+    for (piece, mut given) in pieces.into_iter().enumerate() {
         // The lines keep their number: nothing but the spaces at their ends goes.
-        let text = set_in(text);
+        let mut text = set_in(&given);
+        given.fill(0);
         for (value, needles) in &ready {
             let Some(needles) = needles else { continue };
             if let Some(at) = needles.0.iter().filter_map(|needle| memchr::memmem::find(&text, needle)).min() {
@@ -109,6 +137,7 @@ pub(crate) fn look(values: &[Looked], pieces: &[Vec<u8>]) -> (Vec<Found>, bool) 
                 found.push(Found { piece, line, team: value.team.clone(), secret: value.name.clone() });
             }
         }
+        text.fill(0);
     }
     (found, short)
 }
@@ -146,7 +175,7 @@ mod tests {
     }
 
     fn lines(values: &[Looked], text: &str) -> Vec<(String, usize)> {
-        look(values, &[text.as_bytes().to_vec()]).0.into_iter().map(|found| (found.secret, found.line)).collect()
+        look(values, vec![text.as_bytes().to_vec()]).0.into_iter().map(|found| (found.secret, found.line)).collect()
     }
 
     #[test]
@@ -160,7 +189,7 @@ mod tests {
         }
         assert!(here(&key[..key.len() - 1]).is_empty() && here(&key[1..]).is_empty() && here("nothing here").is_empty() && here("").is_empty());
         // What is said names the secret and the line, and has nothing of the value.
-        let (found, short) = look(&values, &[b"clean".to_vec(), key.as_bytes().to_vec()]);
+        let (found, short) = look(&values, vec![b"clean".to_vec(), key.as_bytes().to_vec()]);
         assert!(!short && !serde_json::to_string(&found).unwrap().contains(&key[..6]));
         assert_eq!(found, [Found { piece: 1, line: 1, team: "Tool Co".into(), secret: "deploy_key".into() }]);
     }
@@ -176,9 +205,22 @@ mod tests {
     }
 
     #[test]
+    fn a_value_is_found_in_a_file_of_two_bytes_a_letter_and_with_a_line_end_in_base64() {
+        let wide = |text: &str, big: bool| text.encode_utf16().flat_map(|unit| if big { unit.to_be_bytes() } else { unit.to_le_bytes() }).collect::<Vec<u8>>();
+        let (key, long) = ("k9-Xv2?>pQ7.rT4zLm", "-----BEGIN KEY-----\nabcdefghijklmnop\n-----END KEY-----");
+        let values = [value("deploy_key", key.as_bytes()), value("site_key", long.as_bytes())];
+        for big in [false, true] {
+            let file = wide(&format!("\u{FEFF}one\r\nKEY={key}\r\n{}\r\n", long.replace('\n', "\r\n")), big);
+            let (found, _) = look(&values, vec![file, wide(&key[1..], big)]);
+            assert_eq!(found.iter().map(|one| (one.piece, one.line, one.secret.as_str())).collect::<Vec<_>>(), [(0, 2, "deploy_key"), (0, 3, "site_key")], "{big}");
+        }
+        assert_eq!(lines(&values, &B64.encode(format!("{key}\n"))).len(), 1);
+    }
+
+    #[test]
     fn a_short_value_is_not_looked_for_and_that_is_said() {
         let values = [value("pin", b"12345678901"), value("long", b"123456789012")];
-        let (found, short) = look(&values, &[b"12345678901 123456789012".to_vec()]);
+        let (found, short) = look(&values, vec![b"12345678901 123456789012".to_vec()]);
         assert!(short);
         assert_eq!(found.iter().map(|one| one.secret.as_str()).collect::<Vec<_>>(), ["long"]);
     }

@@ -5613,13 +5613,13 @@ pub(crate) async fn secret_for_use(state: &Arc<AppState>, team: &str, name: &str
 }
 
 /// Every secret's value this identity can open, in all its teams, to look
-/// for in text that is about to go out. And whether some could not be: not
-/// handed to this identity yet, or a team that did not read just now.
-pub(crate) async fn secrets_opened(state: &Arc<AppState>) -> Result<(Vec<crate::secret_check::Looked>, bool), String> {
+/// for in text that is about to go out. Then whether some have not been
+/// handed to this identity yet, and how many teams did not read just now.
+pub(crate) async fn secrets_opened(state: &Arc<AppState>) -> Result<(Vec<crate::secret_check::Looked>, bool, usize), String> {
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let seed = crate::delivery::identity_seed(state).ok_or("Unlock your Vault first.")?;
     let now = crate::agreements::now_ms();
-    let (mut out, mut missing) = (Vec::new(), false);
+    let (mut out, mut missing, mut unread) = (Vec::new(), false, 0);
     for (held, _) in held_all(state).await? {
         let other = async {
             let pieces = read(state, &held).await.ok()?;
@@ -5627,7 +5627,7 @@ pub(crate) async fn secrets_opened(state: &Arc<AppState>) -> Result<(Vec<crate::
             Some((pieces, record))
         };
         let Ok(Some((pieces, record))) = tokio::time::timeout(LOOK_THROUGH, other).await else {
-            missing = true;
+            unread += 1;
             continue;
         };
         for secret in crate::team_secrets::read(&record.state, &pieces.secrets, &pieces.secrets_shared, now, &flowsta_certificates::NoRecords) {
@@ -5637,7 +5637,7 @@ pub(crate) async fn secrets_opened(state: &Arc<AppState>) -> Result<(Vec<crate::
             }
         }
     }
-    Ok((out, missing))
+    Ok((out, missing, unread))
 }
 
 /// Writes down one use of a secret: who, when, and the command as approved.

@@ -444,6 +444,7 @@ test("the teams question says who asks, for what, and what they will not see", (
   const all = teamAccessWords({ ...base, all: true });
   assert.equal(all.title, "Let flowsta see your teams?");
   assert.ok(all.from.includes("It will not see who else is in a team."));
+  assert.ok(all.from.includes("never sees the secret itself"));
   const change = teamAccessWords({ ...base, team: "Acme", change: "Invite @kim to “Acme” as member." });
   assert.equal(change.title, "Invite @kim to “Acme” as member.");
   assert.ok(change.from.includes("flowsta asks you to make this change to Acme."));

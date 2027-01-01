@@ -221,12 +221,19 @@ impl Secret {
             let mut plain = crate::delivery::open_sealed(identity_seed, &B64.decode(sealed).ok()?)?;
             let read: Option<Value> = serde_json::from_slice(&plain).ok();
             plain.fill(0);
-            let read = read?;
+            let mut read = read?;
+            // Out of what was read, and blanked once it is decoded.
+            let mut written = match read.get_mut("value")?.take() {
+                Value::String(written) => written.into_bytes(),
+                _ => return None,
+            };
+            let value = B64.decode(&written);
+            written.fill(0);
+            let mut opened = Opened { salt: [0; 32], value: value.ok()? };
             if read.get("team")?.as_str()? != self.team || read.get("name")?.as_str()? != self.name || read.get("version")?.as_u64()? != self.version {
                 return None;
             }
-            let salt: [u8; 32] = B64.decode(read.get("salt")?.as_str()?).ok()?.try_into().ok()?;
-            let opened = Opened { salt, value: B64.decode(read.get("value")?.as_str()?).ok()? };
+            opened.salt = B64.decode(read.get("salt")?.as_str()?).ok()?.try_into().ok()?;
             (commitment(&opened.salt, &opened.value) == self.commit).then_some(opened)
         })
     }
