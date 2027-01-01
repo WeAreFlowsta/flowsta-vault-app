@@ -108,6 +108,21 @@ describe("The smallest window", () => {
     }
   });
 
+  it("the bar says which page is open, also coming from a page behind More", async () => {
+    await click("bar-more");
+    await (await $('[data-testid="side-menu"] a[href="/settings/"]')).click();
+    await at("/settings/");
+    for (const name of BAR) {
+      await click(`bar-${name}`);
+      await browser.waitUntil(async () => (await (await byId(`bar-${name}`)).getAttribute("aria-current")) === "page", { timeout: 10_000, timeoutMsg: `"${name}" is open and the bar does not say so` });
+      if (name === "home") {
+        await browser.pause(1_500);
+        await shot("narrow-home-from-settings");
+      }
+      expect(await browser.execute(() => getComputedStyle(document.querySelector('[data-testid="bar-more"]')!).fontWeight)).toBe("500");
+    }
+  });
+
   it("nothing was found that does not fit", () => {
     expect(problems).toEqual([]);
   });
