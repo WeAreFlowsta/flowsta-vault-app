@@ -206,6 +206,8 @@ impl RequestQueue {
                 e.view.state == RequestState::Waiting
                     && e.view.kind == new.kind
                     && e.join_key.as_deref() == Some(key)
+                    // A yes that needed less than this one does is not its yes.
+                    && e.view.prove == new.prove
                     && (e.live() || e.view.kept)
             }) {
                 open.waiters.push(tx);
@@ -506,6 +508,17 @@ mod tests {
         q.answer(&a.id, true, 1_003).unwrap();
         assert_eq!(a.answer.try_recv(), Ok(true));
         assert_eq!(b.answer.try_recv(), Ok(true));
+    }
+
+    /// One click is never the answer to a question that needs the password.
+    #[test]
+    fn a_question_that_needs_the_password_joins_none_that_does_not() {
+        let q = RequestQueue::new();
+        let with = |prove: bool| NewRequest { prove, join_key: Some("same".into()), ..ask(RequestKind::SignIn, "a") };
+        let first = q.push(with(false), 1);
+        let second = q.push(with(true), 1);
+        assert!(!second.joined && second.id != first.id);
+        assert!(q.push(with(true), 1).joined);
     }
 
     #[test]

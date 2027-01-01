@@ -239,12 +239,19 @@ pub async fn round(state: &Arc<AppState>) -> Result<bool, String> {
                 write(state, SITE_ENTRY_TYPE, format!("site:{}", origin), body).await?;
             }
             Step::Disconnect { client_id } => {
-                let name = {
+                let (name, gone) = {
                     let mut apps = state.linked_third_party_apps.lock().unwrap();
                     let name = apps.iter().find(|a| a.client_id.as_deref() == Some(client_id.as_str())).map(|a| a.app_name.clone());
-                    apps.retain(|a| a.program.is_some() || a.client_id.as_deref() != Some(client_id.as_str()));
-                    name
+                    let goes = |a: &crate::commands::LinkedThirdPartyApp| a.program.is_none() && a.client_id.as_deref() == Some(client_id.as_str());
+                    let gone: Vec<(String, String)> = apps.iter().filter(|a| goes(a)).map(|a| (a.app_agent_pub_key.clone(), crate::programs::remembered_under(a))).collect();
+                    apps.retain(|a| !goes(a));
+                    (name, gone)
                 };
+                // What it had waiting, and a yes that stood for it, go too.
+                for (key, asker) in gone {
+                    state.requests.decline_from(&key, crate::devices::now_ms());
+                    crate::team_secrets::standing_stop_from(&asker);
+                }
                 state.save_linked_apps();
                 state.linked_app_scopes.lock().unwrap().remove(&client_id);
                 state.save_linked_app_scopes();

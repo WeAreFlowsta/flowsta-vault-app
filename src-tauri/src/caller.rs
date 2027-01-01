@@ -96,26 +96,90 @@ pub fn behind(tool: u32, look: &dyn Fn(u32) -> Option<Process>) -> Option<String
     own_script
 }
 
-/// Names of what people read the web with, or part of them: the browser
-/// itself, its helpers, and the web view an app shows a page in.
+/// What people read the web with, by the whole name of the file that makes
+/// the connection: the browser itself, or the helper it does that with. The
+/// endings a system or a channel adds are taken off first ([`plain_name`]).
 const BROWSERS: &[&str] = &[
-    "firefox", "plugin-container", "chrome", "chromium", "headless_shell", "brave", "msedge", "microsoft edge", "vivaldi", "safari", "webkit", "librewolf", "waterfox", "floorp", "mullvad", "tor browser", "duckduckgo", "epiphany", "falkon", "konqueror", "qtwebengine", "thorium", "palemoon", "seamonkey", "yandex", "samsunginternet", "iridium", "cromite", "iexplore",
+    "firefox", "firefox developer edition", "chrome", "google chrome", "google chrome for testing", "chromium", "chromium-browser", "brave", "brave browser", "brave-browser", "msedge", "microsoft edge", "msedgewebview2", "vivaldi", "opera", "opera gx", "safari", "librewolf", "waterfox", "floorp", "mullvadbrowser", "mullvad browser", "tor browser", "duckduckgo", "epiphany", "falkon", "konqueror", "qtwebengineprocess", "qutebrowser",
+    "thorium", "thorium-browser", "palemoon", "seamonkey", "yandex", "yandex_browser", "iridium", "cromite", "iexplore", "zen", "arc", "dia", "comet", "helium", "orion", "orion rc", "ladybird", "midori", "whale", "naver whale", "avastbrowser", "avgbrowser", "avast secure browser", "avg secure browser", "ccleanerbrowser", "chatgpt atlas", "webkitnetworkprocess",
 ];
-/// The same, for names too short to look for inside another.
-const BROWSERS_BY_FULL_NAME: &[&str] = &["zen", "zen-bin", "arc", "arc helper", "dia", "comet", "helium", "orion", "orion rc", "ladybird", "midori", "opera", "opera helper", "opera gx"];
+
+/// Two browsers call their program only "browser"; the folder says whose it is.
+const CALLED_BROWSER_IN: &[&str] = &["yandex", "arc.app"];
+
+/// The name of a browser's file without what a system, a channel or a
+/// package adds to it: "Google Chrome Helper (Renderer)", "firefox-esr",
+/// "vivaldi-bin", ".firefox-wrapped".
+fn plain_name(path: &str) -> String {
+    let mut name = file_name(path);
+    if let Some(rest) = name.strip_prefix('.') {
+        name = rest.to_string();
+    }
+    loop {
+        let before = name.len();
+        if name.ends_with(')') {
+            if let Some(at) = name.rfind(" (") {
+                name.truncate(at);
+            }
+        }
+        for end in [" helper", " beta", " dev", " canary", " nightly", "-wrapped", ".real", "-bin", "-esr", "-beta", "-dev", "-nightly", "-stable", "-unstable"] {
+            if let Some(rest) = name.strip_suffix(end) {
+                name = rest.to_string();
+            }
+        }
+        if name.len() == before {
+            return name;
+        }
+    }
+}
 
 /// Whether this process can be the one a web page's request comes from.
+///
+/// A file can be given any name, and any program can start a real browser.
+/// This is not a wall against a program that sets out to deceive: it tells
+/// what people browse with from everything else that talks to the Vault.
 pub fn is_browser(process: &Process) -> bool {
-    let name = file_name(&process.path);
-    BROWSERS.iter().any(|part| name.contains(part)) || BROWSERS_BY_FULL_NAME.contains(&name.as_str())
+    // A browser written as a script is that script.
+    let path = if RUNNERS.contains(&file_name(&process.path).as_str()) { script(process, false).unwrap_or(&process.path) } else { process.path.as_str() };
+    let name = plain_name(path);
+    if name == "browser" {
+        let path = path.to_ascii_lowercase();
+        return CALLED_BROWSER_IN.iter().any(|folder| path.contains(folder));
+    }
+    BROWSERS.contains(&name.as_str()) || name.starts_with("com.apple.webkit.")
+}
+
+/// What a browser is started with when a program works it instead of a person.
+const WORKED_BY_A_PROGRAM: &[&str] = &["remote-debugging-port", "remote-debugging-pipe", "headless", "enable-automation", "marionette"];
+
+/// Whether a program works this browser: it was started so, or what started
+/// it, as long as that is the same browser, was. Windows does not say what a
+/// program was started with.
+fn is_worked_by_a_program(process: &Process, look: &dyn Fn(u32) -> Option<Process>) -> bool {
+    let mut at = process.clone();
+    for _ in 0..STEPS {
+        let so = at.args.iter().skip(1).filter_map(|arg| arg.strip_prefix('-')).any(|arg| {
+            let arg = arg.trim_start_matches('-');
+            WORKED_BY_A_PROGRAM.contains(&arg.split('=').next().unwrap_or(arg))
+        });
+        if so {
+            return true;
+        }
+        match (at.parent > 1).then(|| look(at.parent)).flatten() {
+            Some(parent) if is_browser(&parent) => at = parent,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Whether a browser is at the other end of a connection. Only a browser
 /// keeps a page from naming another site than its own; any other program
-/// writes what it likes. None where the process cannot be told.
+/// writes what it likes. A browser that a program works counts as that
+/// program. None where the process cannot be told.
 pub fn connection_is_a_browsers(peer_port: u16, local_port: u16) -> Option<bool> {
     let process = platform::look(platform::client(peer_port, local_port)?)?;
-    (!process.path.is_empty()).then(|| is_browser(&process))
+    (!process.path.is_empty()).then(|| is_browser(&process) && !is_worked_by_a_program(&process, &platform::look))
 }
 
 /// The longest place that is shown.
@@ -174,7 +238,7 @@ mod platform {
     use std::io::Read;
     use std::time::{Duration, Instant};
 
-    /// What a system tool prints, or nothing when it takes over a second.
+    /// What a system tool prints, or nothing when it takes over two seconds.
     fn said(program: &str, args: &[&str]) -> Option<String> {
         let mut child = std::process::Command::new(program)
             .args(args)
@@ -183,7 +247,7 @@ mod platform {
             .stderr(std::process::Stdio::null())
             .spawn()
             .ok()?;
-        let until = Instant::now() + Duration::from_secs(1);
+        let until = Instant::now() + Duration::from_secs(2);
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
@@ -205,10 +269,21 @@ mod platform {
         super::pid_in_lsof(&out, peer_port, std::process::id())
     }
 
+    /// The file a process runs, from the system itself: what `ps` prints is
+    /// what the process was started as, which its starter chooses.
+    fn file_of(pid: u32) -> Option<String> {
+        let mut text = [0u8; 4096];
+        // SAFETY: the buffer's size is given; the call writes at most that
+        // and says how much.
+        let written = unsafe { libc::proc_pidpath(pid as libc::c_int, text.as_mut_ptr().cast(), text.len() as u32) };
+        (written > 0).then(|| String::from_utf8_lossy(&text[..written as usize]).to_string())
+    }
+
     pub fn look(pid: u32) -> Option<Process> {
         let of = pid.to_string();
         let line = said("/bin/ps", &["-o", "ppid=,comm=", "-p", &of])?;
-        let (parent, path) = super::parent_and_path(&line)?;
+        let (parent, named) = super::parent_and_path(&line)?;
+        let path = file_of(pid).unwrap_or(named);
         let args = said("/bin/ps", &["-o", "args=", "-p", &of]).unwrap_or_default();
         Some(Process { parent, path, args: args.split_whitespace().map(String::from).collect() })
     }
@@ -388,12 +463,37 @@ mod tests {
             "C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\msedgewebview2.exe",
             "/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/WebKitNetworkProcess",
             "/opt/zen/zen",
+            "/opt/vivaldi/vivaldi-bin",
+            "/usr/lib/firefox-esr/firefox-esr",
+            "/home/ada/tor-browser/Browser/firefox.real",
+            "/nix/store/x-firefox/lib/firefox/.firefox-wrapped",
+            "/Applications/Google Chrome.app/Contents/Frameworks/x/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
+            "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary Helper",
+            "/Applications/Opera GX.app/Contents/Frameworks/x/Opera GX Helper.app/Contents/MacOS/Opera GX Helper",
+            "/Applications/Comet.app/Contents/Frameworks/x/Comet Helper.app/Contents/MacOS/Comet Helper",
+            "/Applications/Arc.app/Contents/Frameworks/x/Browser Helper.app/Contents/MacOS/Browser Helper",
+            "C:\\Users\\ada\\AppData\\Local\\Yandex\\YandexBrowser\\Application\\browser.exe",
         ] {
             assert!(browser(yes), "{yes}");
         }
-        for no in ["/usr/bin/curl", "/usr/bin/python3.12", "/usr/bin/node", "/home/ada/.local/bin/claude", "/home/ada/firefox/agent", "/usr/bin/zenity", "/opt/operator", "/opt/knowledge"] {
+        for no in ["/usr/bin/curl", "/usr/bin/python3.12", "/usr/bin/node", "/home/ada/.local/bin/claude", "/home/ada/firefox/agent", "/usr/bin/zenity", "/opt/operator", "/opt/knowledge", "/opt/brave-new-agent", "/opt/webkit-thing", "/opt/chrome-driver", "/opt/x/browser", "/opt/headless_shell"] {
             assert!(!browser(no), "{no}");
         }
+    }
+
+    /// An AI that opens a page in a browser of its own is not the person at theirs.
+    #[test]
+    fn a_browser_a_program_works_is_told_from_the_persons() {
+        let worked = |args: &'static [&'static str]| {
+            let look = tree(&[(10, 9, "/opt/google/chrome/chrome", &["chrome", "--type=utility"]), (9, 8, "/opt/google/chrome/chrome", args), (8, 1, "/usr/bin/node", &["node", "--headless"])]);
+            is_worked_by_a_program(&look(10).unwrap(), &look)
+        };
+        assert!(!worked(&["chrome", "https://a.example/?headless", "--no-first-run"]));
+        for args in [&["chrome", "--remote-debugging-port=0"] as &'static [&'static str], &["chrome", "--headless=new"], &["firefox", "-marionette"], &["chrome", "--enable-automation"]] {
+            assert!(worked(args), "{args:?}");
+        }
+        let script = Process { parent: 1, path: "/usr/bin/python3.12".into(), args: vec!["python3".into(), "/usr/bin/qutebrowser".into()] };
+        assert!(is_browser(&script));
     }
 
     #[test]
