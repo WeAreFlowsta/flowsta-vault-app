@@ -54,11 +54,6 @@ export const WordsChanges = component$<{ changed: Changed; tense: "would" | "did
   const gone = words.filter((one) => !one.now);
   return (
     <>
-      {changed.held_more && !changed.unreadable && (
-        <span class="text-sm text-fg" data-testid="team-changed-held-more">
-          The version before held more than can be shown here. Everything the new one says is listed as new.
-        </span>
-      )}
       {(changed.about ?? []).map((one) => (
         <span key={one.role} class="text-sm text-fg [overflow-wrap:anywhere]" data-testid="team-changed-about">
           {one.now ? `What ${roleTitle(one.role)} is there for${would ? " would be" : " is"} \u201c${one.now}\u201d.` : `It ${would ? "would no longer say" : "no longer says"} what ${roleTitle(one.role)} is there for.`}

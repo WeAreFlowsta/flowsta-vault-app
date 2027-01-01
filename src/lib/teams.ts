@@ -187,7 +187,7 @@ const RULE_LABELS: Record<string, string> = {
   "needed.sign": "Signing for the team",
   everyone_signs: "A new version",
   cannot_act: "If someone can no longer take part",
-  nobody_left: "If nobody who runs it is left",
+  nobody_left: "If nobody is left to replace someone",
   objection: "Before a change",
   removal_notice: "Before a removal",
   tie_breaker: "A tie",

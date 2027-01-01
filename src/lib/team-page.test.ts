@@ -263,12 +263,14 @@ test("whoever signs it after sees the same parts, without the page it was writte
     { part: "add_member", before: "It takes one.", now: "It takes two." },
     { part: "objection", before: "Shown for 2 days.", now: null },
     { part: "sign", before: null, now: "The committee signs." },
+    { part: "role.removing_someone", before: null, now: "Whoever holds the role removing someone can read." },
+    { part: "role.chair", before: "Whoever holds the role chair can sign.", now: null },
   ];
   const changed = { now: [], before: [], takes_over: null, unreadable: false, words: [{ before: null, now: { heading: "Dues", text: "Ten." }, after: null }], about: [{ role: "member", before: null, now: "Takes part" }], moved: [] };
   const parts = reviewParts(null, null, rules, changed);
-  // A role that is there and says for the first time what it is for is not new.
-  assert.deepEqual(parts.map((part) => [part.title, part.what, part.follows]), [["Letting someone in", "Changed", false], ["Time to object", "Taken out", false], ["Signing for the team", "New", false], ["Member", "Changed", false], ["Dues", "New", false]]);
-  assert.ok(parts[4].words && parts.slice(0, 4).every((part) => !part.words));
+  // A role that is there and says for the first time what it is for is not new. Of a rule only what differs is given: it is changed.
+  assert.deepEqual(parts.map((part) => [part.title, part.what, part.follows]), [["Letting someone in", "Changed", false], ["Time to object", "Changed", false], ["Signing for the team", "Changed", false], ["The role Removing someone", "New", false], ["The role Chair", "Taken out", false], ["The role Member", "Changed", false], ["Dues", "New", false]]);
+  assert.ok(parts[6].words && parts.slice(0, 6).every((part) => !part.words));
 });
 
 test("one text against another keeps every letter of both", () => {

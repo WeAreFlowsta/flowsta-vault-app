@@ -548,7 +548,8 @@ export interface ReviewPart {
  * wrote in come first, as they stand on the page; then those that follow.
  *
  * Without pages it is for someone who did not write it: the parts stand in
- * the order of the rules, and nothing is said of who wrote in which.
+ * the order of the rules, and nothing is said of who wrote in which. A
+ * role is called one in its heading: its name is someone else's words.
  */
 export function reviewParts(was: PageStore | null, is: PageStore | null, rules: PartChange[], changed: Changed | null): ReviewPart[] {
   const [base, now] = [{ blocks: was?.blocks ?? [] }, { blocks: is?.blocks ?? [] }];
@@ -558,7 +559,7 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
     const have = parts.get(id);
     if (have) return have;
     const role = part === null ? null : roleKey(part);
-    const title = part === null ? "The team as a whole" : role !== null ? roleTitle(role) : (PART_NAMES[part] ?? "Another part");
+    const title = part === null ? "The team as a whole" : role !== null ? (was && is ? roleTitle(role) : `The role ${roleTitle(role)}`) : (PART_NAMES[part] ?? "Another part");
     const made: ReviewPart = { id, title, what: "Changed", words: false, lines: [], note: null, follows: false };
     parts.set(id, made);
     return made;
@@ -572,7 +573,10 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
     // The team as a whole has no block: it is never new and never taken out.
     if (part.id === "team") continue;
     if (!was || !is) {
-      // What a role is there for can be new where the role is not.
+      // A rule is never new: only what differs of it is given here, and the
+      // rest of it stands. A role is, and what it is there for can be new
+      // where the role is not.
+      if (roleKey(part.id) === null) continue;
       const said = rules.filter((one) => one.part === part.id);
       if (said.length > 0 && said.every((one) => one.before === null)) part.what = "New";
       else if (said.length > 0 && said.every((one) => one.now === null)) part.what = "Taken out";
