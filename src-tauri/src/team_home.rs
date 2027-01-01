@@ -6674,6 +6674,11 @@ pub(crate) struct Space {
     pub network_seed: String,
     /// The space's key, 32 bytes in base64.
     pub key: String,
+    /// This device had the time to hear what the team did while it was off,
+    /// and hears it now. Until then the team can have moved on from this
+    /// space without this Vault knowing: what an app finds in it may have
+    /// been written by someone who was removed.
+    pub caught_up: bool,
 }
 
 // Never printed.
@@ -6724,6 +6729,7 @@ fn space_of(secrets: &Secrets, app: &str, client_id: &str) -> Option<Space> {
         space: hex::encode(&space_part(&both, "name", secrets, app, client_id)[..16]),
         network_seed: hex::encode(space_part(&both, "seed", secrets, app, client_id)),
         key: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, space_part(&key, "key", secrets, app, client_id)),
+        caught_up: false,
     })
 }
 
@@ -6736,6 +6742,8 @@ pub(crate) async fn space_for_app(state: &Arc<AppState>, team: &str, app: &str, 
     if !teams_for_app(state, app).await?.iter().any(|one| one.team == team && !one.ended) {
         return Ok(None);
     }
+    // Asked before the home is read: what is said of it then holds for what is read.
+    let caught_up = crate::agreements::me(state).is_some_and(|me| crate::team_past::caught_up(&me, team, crate::agreements::now_ms()));
     // In the team, and its home has not reached this device: not "no such team".
     let not_here = || "This team's home has not reached this device yet.".to_string();
     let held = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team).ok_or_else(not_here)?;
@@ -6748,7 +6756,7 @@ pub(crate) async fn space_for_app(state: &Arc<AppState>, team: &str, app: &str, 
             held.current_by(&pieces, &record)
         }
     };
-    Ok(space_of(&secrets.ok_or_else(not_here)?, app, client_id))
+    Ok(space_of(&secrets.ok_or_else(not_here)?, app, client_id).map(|space| Space { caught_up, ..space }))
 }
 
 /// Where a link from an app opens the Vault: New team, or a team's "Add
