@@ -1144,7 +1144,7 @@ export default component$(() => {
                                 </span>
                                 {names && (
                                   <>
-                                    <span class="text-[15px] text-fg">Nobody else runs the team, so the team says who takes over.</span>
+                                    <span class="text-[15px] text-fg">Nobody left in the team can replace them, so the team says who takes over.</span>
                                     <Pick label="Who takes over" value={taker.value} choices={others.map((one) => [one.did, one.did === me ? "You" : name(one.did)])} testid="team-replace-taker" onPick$={(value) => { taker.value = value; }} />
                                   </>
                                 )}

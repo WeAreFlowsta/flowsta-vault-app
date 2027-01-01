@@ -2983,7 +2983,9 @@ pub(crate) fn timing_out(pieces: &Pieces, record: &teams::Record, known: &BTreeM
 
 /// The owners `me` may begin the wait to replace, by the agreement: the
 /// other owners where the owners replace one another, every owner where
-/// the agreement names `me` to take over. None whose wait has begun.
+/// the agreement names `me` to take over. None whose wait has begun, unless
+/// that wait can no longer be finished: the others began it and nobody of
+/// them is left, or the rest did and there is someone again.
 pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Option<u32>) {
     if state.ended {
         return (Vec::new(), None);
@@ -2991,7 +2993,7 @@ pub(crate) fn can_replace(state: &teams::State, me: &str) -> (Vec<String>, Optio
     // Anyone taking part can be marked away where the others decide; a
     // person named takes over only from someone who may change the agreement.
     let named = matches!(state.rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::Named { .. });
-    let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.away.is_none() && member.did != me && (!named || state.may_change(&member.did)) && !state.replacing.iter().any(|wait| wait.who == member.did)).map(|member| member.did.clone());
+    let owners = state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.away.is_none() && member.did != me && (!named || state.may_change(&member.did)) && !state.replacing.iter().any(|wait| wait.who == member.did && wait.rest == state.rest_decides(&member.did))).map(|member| member.did.clone());
     match &state.rules.if_someone_cannot_act {
         // Counted as removing them is: `me` may begin it for the people
         // whose removal their signature would count toward.
@@ -7222,6 +7224,9 @@ mod tests {
         assert_eq!((shown.len(), shown[0].began, shown[0].over_at, shown[0].i_may_finish, shown[0].i_may_cancel), (1, None, None, true, false));
         assert!(replacing_out(&record.state, &known, &did(3))[0].i_may_cancel && !replacing_out(&record.state, &known, &did(3))[0].i_may_finish);
         assert_eq!(can_replace(&record.state, &did(2)), (vec![did(1)], Some(days as u32)), "not the owner whose wait has begun");
+        let mut stuck = record.state.clone();
+        stuck.replacing[0].rest = !stuck.rest_decides(&did(3));
+        assert!(can_replace(&stuck, &did(2)).0.contains(&did(3)), "a wait that can't be finished the way it began keeps nobody from beginning another");
         assert_eq!(replace_change("start", Some("x"), None).unwrap()["act"], "replace_start");
         // The format names the person "who": a change that holds any other
         // word for them is refused when it is read.
