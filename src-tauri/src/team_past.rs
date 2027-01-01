@@ -930,20 +930,15 @@ pub(crate) fn departures(state: &AppState, me: &str, now: u64) -> Result<Vec<Dep
         .collect())
 }
 
-/// Whether an app's new saves of this team are refused: the person is no
-/// longer in it, and what an app kept of it goes. Where that can't be told,
-/// the Vault being locked, the save is taken: it names its team, so it goes
-/// with the others.
-pub(crate) fn saves_closed(state: &AppState, team: &str) -> bool {
-    let now = crate::agreements::now_ms();
-    with_book(state, |book| book.waiting.get(team).is_some_and(|waiting| closes_saves(&waiting.wait(now)))).unwrap_or(false)
-}
-
-/// Not where everything stays, nor where they may be in the team again.
-fn closes_saves(wait: &Wait) -> bool {
-    match wait {
-        Wait::Days { .. } | Wait::Answer { .. } | Wait::Doubt { .. } | Wait::Yes | Wait::Due => true,
-        Wait::Nothing | Wait::Kept | Wait::Newer | Wait::Withdrawn { .. } => false,
+impl Departure {
+    /// Whether nothing more of the team is saved. Not where everything
+    /// stays, nor where the person may be in the team, now or again.
+    pub(crate) fn closes_saves(&self) -> bool {
+        self.caught_up
+            && match self.wait {
+                Wait::Days { .. } | Wait::Answer { .. } | Wait::Yes | Wait::Due => true,
+                Wait::Nothing | Wait::Kept | Wait::Newer | Wait::Doubt { .. } | Wait::Withdrawn { .. } => false,
+            }
     }
 }
 
@@ -1313,8 +1308,10 @@ mod tests {
         assert_eq!(Waiting { now: Some(Shown::default()), ..pressed.clone() }.departure(NOW, true).unless_shared, None);
         let lost = Waiting { lost: vec!["lost".into()], ..waiting(gone.clone()) }.departure(NOW, true);
         assert_eq!((lost.unless_shared, lost.homes.last().map(String::as_str)), (None, Some("lost")));
-        assert!(closes_saves(&pressed.wait(NOW)) && closes_saves(&waiting(gone.clone()).wait(NOW)));
-        assert!(!closes_saves(&nothing.wait(NOW)) && !closes_saves(&kept.wait(NOW)));
+        // No more is saved of it, unless this device was off and may not know.
+        assert!(pressed.departure(NOW, true).closes_saves() && waiting(gone.clone()).departure(NOW, true).closes_saves());
+        assert!(!pressed.departure(NOW, false).closes_saves());
+        assert!(!nothing.departure(NOW, true).closes_saves() && !kept.departure(NOW, true).closes_saves());
         // No word from the mailbox for a while: asleep, or no network.
         let last = (did(3), NOW);
         let at = |now: u64| hears(Some(&last), &did(3), now);

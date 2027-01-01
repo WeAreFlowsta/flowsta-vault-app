@@ -167,6 +167,12 @@ impl Book {
         self.given.iter().filter(move |given| given.open_to(link) && given.team == team && homes.contains(&given.home))
     }
 
+    /// Whether this app was ever given a space of this team here, at any
+    /// of its addresses.
+    fn knows(&self, link: &Link, team: &str) -> bool {
+        self.given.iter().any(|given| given.client_id == link.client_id && given.team == team)
+    }
+
     fn gave(&mut self, link: &Link, space: &Space, now: u64) {
         match self.given.iter_mut().find(|given| given.client_id == link.client_id && given.origin == link.origin && given.team == space.team && given.space == space.space) {
             // Given again after it was removed: it is there again.
@@ -396,6 +402,17 @@ pub(crate) fn tell(state: &AppState, link: &Link, nonce: &str, said: &Said) -> R
     Ok(json!({ "did": me, "past": past }))
 }
 
+/// Whether this app's new saves of this team are refused: its person is no
+/// longer in it, and what the app kept of it goes. Only an app that was
+/// given a space of the team is told so. Where it can't be told, the save
+/// is taken: it names its team, so it can go with the others later, and a
+/// save refused by mistake is work lost.
+pub(crate) fn saves_closed(state: &AppState, link: &Link, team: &str) -> bool {
+    let Some(me) = crate::agreements::me(state) else { return false };
+    let departures = crate::team_past::departures(state, &me, crate::agreements::now_ms()).unwrap_or_default();
+    departures.iter().any(|departure| departure.past.team == team && departure.closes_saves()) && with_book(state, &me, |book| book.knows(link, team)).unwrap_or(false)
+}
+
 /// The departure this app can act on: due, and it still holds a space.
 fn due(state: &AppState, me: &str, link: &Link, team: &str) -> Result<Option<Departure>, String> {
     let departures = crate::team_past::departures(state, me, crate::agreements::now_ms())?;
@@ -481,6 +498,8 @@ mod tests {
             book.gave(&app, &space, 1);
         }
         assert_eq!(book.given.len(), 3);
+        assert!(book.knows(&app, "team") && book.knows(&link("https://polls.example"), "team"));
+        assert!(!book.knows(&app, "another") && !book.knows(&Link { client_id: "other".into(), ..app.clone() }, "team"));
         let due = told(&book, "polls://here", departure(false, Wait::Due), None).unwrap();
         assert_eq!(due, Told { team: "team".into(), generation: 2, spaces: vec!["a".into(), "b".into()], what: Do::Remove { copy: None } });
         assert_eq!(told(&book, "https://polls.example", departure(false, Wait::Due), None), None, "its website was given none");
