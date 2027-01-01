@@ -234,6 +234,16 @@ export function answer(block: Placed, rule: string, value: Answer): void {
   block.bad = Object.fromEntries(Object.entries(block.bad ?? {}).filter(([field]) => field !== rule && !field.startsWith(`${rule}:`)));
 }
 
+/**
+ * Changes one field of an answer that has several. The others are taken as
+ * they are at that moment: what was typed in the field before can be newer
+ * than what the page last drew.
+ */
+export function answerPart(block: Placed, rule: string, change: Record<string, unknown>): void {
+  const now = block.answers?.[rule];
+  block.answers = { ...block.answers, [rule]: { ...(now && typeof now === "object" ? now : {}), ...change } as Answer };
+}
+
 /** Counts a decision like this. A day its count held until goes with the count before. */
 export function count(block: Placed, steps: Taken[]): void {
   block.steps = steps;

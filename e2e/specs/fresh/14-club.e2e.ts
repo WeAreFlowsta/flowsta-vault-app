@@ -39,7 +39,7 @@ describe("a club: its link, another look, and a rule that holds until a day", ()
     await startWith("club", "A committee looks after it");
     // What it starts with is listed by name; a place to fill in is left out until it is written.
     const starts = await text("team-new-blocks");
-    for (const name of ["Committee", "Member", "Joining", "If someone leaves"]) expect(starts).toContain(name);
+    for (const name of ["Committee", "Member", "Joining", "When someone leaves"]) expect(starts).toContain(name);
     expect(await text("team-new-gaps")).toContain("Purpose");
     await shot("club-new");
     await note("new team, club");

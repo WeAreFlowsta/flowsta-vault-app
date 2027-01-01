@@ -49,8 +49,8 @@ describe("programs connect by name", () => {
     expect(await text("link-title")).toBe("A new program wants to connect");
     const all = await text("link-dialog");
     console.log(`e2e: the window says: ${all}`);
-    expect(all).toContain(`Calls itself ${ADA}`);
-    expect(all).toMatch(/Runs from (?!Your Vault could not tell)\S/);
+    expect(all).toMatch(new RegExp(`Calls itself\\s*${ADA}`));
+    expect(all).toMatch(/Runs from\s*(?!Your Vault could not tell)\S/);
     expect(all).toContain("It can't approve anything.");
     await click("link-allow");
     const yes = await asked;

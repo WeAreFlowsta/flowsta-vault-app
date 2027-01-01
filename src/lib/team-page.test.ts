@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addedBlock, answer, appMay, blockTitle, count, daysWords, decisionLine, decisionsLeft, hasGap, howMany, isWhole, liftedBlock, lineMark, lookedAt, moreIsSaid, neededOf, newRoleBlock, pageChanges, pageOf, palette, readyLeft, reads, restRows, restSays, reviewParts, roleLines, shortWords,
+  addedBlock, answer, answerPart, appMay, blockTitle, count, daysWords, decisionLine, decisionsLeft, hasGap, howMany, isWhole, liftedBlock, lineMark, lookedAt, moreIsSaid, neededOf, newRoleBlock, pageChanges, pageOf, palette, readyLeft, reads, restRows, restSays, reviewParts, roleLines, shortWords,
   saysIn, sentBlocks, shownSays, startAtOnce, stays, stillMissing, thingOf, unchanged, wholeNumber, withGaps, withNewRole, withoutRole, wordChanges, type Placed,
 } from "./team-page";
 import { partLabel } from "./team-words";
@@ -344,4 +344,11 @@ test("more is open from the start only where it is not as usual", () => {
   assert.ok(moreIsSaid({ part: "cannot_act", answers: { cannot_act: "nobody_yet" } }));
   assert.ok(moreIsSaid({ part: "change_agreement", answers: { "needed.tighten": 1 } }));
   assert.ok(moreIsSaid({ part: "keeping", answers: { leave_notice: { days: 7, roles: ["manager"] } } }));
+});
+
+test("one field of an answer changes, and the others stay as they are at that moment", () => {
+  const block: Placed = { part: "end_team", key: 1, says: [], answers: { team_ends: { on: null, below: 2, after_days: 30 } } };
+  answerPart(block, "team_ends", { below: 3 });
+  answerPart(block, "team_ends", { after_days: 10 });
+  assert.deepEqual(block.answers, { team_ends: { on: null, below: 3, after_days: 10 } });
 });

@@ -43,11 +43,11 @@ export const blockSays = async (name: string) => {
   return (await block.isExisting()) ? String((await block.getProperty("textContent")) ?? "") : "";
 };
 
-/** Waits until the Vault has read the page as it is now. */
-export const settled = async () => {
+/** Waits until the Vault has read the page as it is now, or the page of a change that comes later. */
+export const settled = async (page = "team-page-edit") => {
   // The page waits for a pause in typing before it asks.
   await browser.pause(400);
-  await browser.waitUntil(async () => (await (await byId("team-page-edit")).getAttribute("data-settled")) === "yes", { timeout: 60_000, timeoutMsg: "the page was not read again" });
+  await browser.waitUntil(async () => (await (await byId(page)).getAttribute("data-settled")) === "yes", { timeout: 60_000, timeoutMsg: "the page was not read again" });
 };
 
 /** The page opened to be changed. */
@@ -114,5 +114,25 @@ export const reads = async (name: string, words: string) => {
   await browser.waitUntil(async () => (await blockSays(name)).includes(words), { timeout: 300_000 }).catch(async () => {
     throw new Error(`the block ${name} does not read "${words}"; it reads: ${await blockSays(name)}`);
   });
+};
+
+/** Adds a change that comes later, and opens what it changes. */
+export const addLater = async (kind: string) => {
+  const tabs = await $$('[data-testid="team-page-tabs"] button');
+  await tabs[2].click();
+  await click(`team-page-add-later-${kind}`);
+  await (await byId("team-page-open")).waitForDisplayed({ timeout: 15_000, timeoutMsg: "the change that comes later did not open" });
+};
+export const inside = async () => {
+  await click("team-block-inside");
+  await (await byId("team-page-inside")).waitForDisplayed({ timeout: 15_000, timeoutMsg: "the page from then on did not open" });
+  await settled("team-page-inside");
+};
+/** Back to the page the change is on. */
+export const outside = async () => {
+  await settled("team-page-inside");
+  await click("team-page-inside-done");
+  await (await byId("team-page-edit")).waitForDisplayed({ timeout: 15_000, timeoutMsg: "Done did not go back to the page" });
+  await settled();
 };
 export { pick };

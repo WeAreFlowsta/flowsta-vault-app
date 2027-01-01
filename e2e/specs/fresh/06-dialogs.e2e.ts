@@ -162,6 +162,7 @@ describe("approval dialogs", () => {
     await click("unlock-submit");
     await browser.waitUntil(() => shown("auth-dialog"), { timeout: 120_000, timeoutMsg: "the sign-in sent while locked never showed after unlock" });
     console.log("e2e: sign-in sent while locked showed after unlock");
+    await fill('[data-testid="prove-password"]', PASSWORD);
     await click("auth-allow");
     const r = await pending;
     console.log(`e2e: locked sign-in -> ${r.status}`);

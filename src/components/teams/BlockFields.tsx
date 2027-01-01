@@ -13,6 +13,7 @@ import { utcToday } from "~/lib/calendar";
 import {
   addedBlock,
   answer,
+  answerPart,
   appMay,
   count,
   daysWords,
@@ -536,7 +537,7 @@ const TeamEnds = component$<Part>(({ page, block, testid }) => {
           return answer(block, "team_ends", value === "none" ? "none" : { on: withDay ? (ends?.on ?? "") : null, below: withPeople ? (ends?.below ?? 2) : null, after_days: withPeople ? (ends?.after_days ?? 30) : null });
         }}
       />
-      {ends && ends.on !== null && <DateField label="Its last day (UTC)" value={ends.on} first={utcToday()} data-testid={`${testid}-ends-day`} onPick$={(value) => answer(block, "team_ends", { ...ends, on: value })} />}
+      {ends && ends.on !== null && <DateField label="Its last day (UTC)" value={ends.on} first={utcToday()} data-testid={`${testid}-ends-day`} onPick$={(value) => answerPart(block, "team_ends", { on: value })} />}
       {ends && ends.below !== null && (
         <div class={SIDE_BY_SIDE}>
           <NumberField
@@ -546,7 +547,7 @@ const TeamEnds = component$<Part>(({ page, block, testid }) => {
             most={500}
             testid={`${testid}-ends-people`}
             onSet$={(value) => {
-              block.answers = { ...block.answers, team_ends: { ...ends, below: value } };
+              answerPart(block, "team_ends", { below: value });
             }}
             onReads$={(wrong) => reads(block, "team_ends:people", wrong)}
           />
@@ -557,7 +558,7 @@ const TeamEnds = component$<Part>(({ page, block, testid }) => {
             most={365}
             testid={`${testid}-ends-days`}
             onSet$={(value) => {
-              block.answers = { ...block.answers, team_ends: { ...ends, after_days: value } };
+              answerPart(block, "team_ends", { after_days: value });
             }}
             onReads$={(wrong) => reads(block, "team_ends:days", wrong)}
           />
@@ -638,7 +639,7 @@ const More = component$<Part>(({ page, block, people, testid }) => {
                 roles={rolesOn(page.blocks)}
                 picked={notice.roles}
                 testid={`${testid}-notice-of`}
-                onPress$={(key) => answer(block, "leave_notice", { ...notice, roles: notice.roles.includes(key) ? notice.roles.filter((one) => one !== key) : [...notice.roles, key] })}
+                onPress$={(key) => answerPart(block, "leave_notice", { roles: notice.roles.includes(key) ? notice.roles.filter((one) => one !== key) : [...notice.roles, key] })}
               />
               {notice.roles.length === 0 && <small class="text-sm text-fg-2">With none picked, everyone does.</small>}
             </div>
@@ -755,7 +756,7 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
                 empty="Never"
                 testid={`${testid}-months`}
                 onSet$={(value) => {
-                  block.answers = { ...block.answers, who_can_be: { says: who.says, again_every_months: value } };
+                  answerPart(block, "who_can_be", { again_every_months: value });
                 }}
                 onReads$={(wrong) => reads(block, "who_can_be:months", wrong)}
               />
@@ -792,7 +793,8 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
                 testid={`${testid}-days`}
                 onSet$={(value) => {
                   const { "ends.objection": _, ...others } = block.answers ?? {};
-                  block.answers = { ...others, objection: { ...days, notice_days: value ?? 2 } };
+                  block.answers = others;
+                  answerPart(block, "objection", { notice_days: value ?? 2 });
                 }}
                 onReads$={(wrong) => reads(block, "objection:days", wrong)}
               />
@@ -805,7 +807,8 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
                   testid={`${testid}-holds`}
                   onSet$={(value) => {
                     const { "ends.objection": _, ...others } = block.answers ?? {};
-                    block.answers = { ...others, objection: { ...days, holds_days: value ?? 7 } };
+                    block.answers = others;
+                    answerPart(block, "objection", { holds_days: value ?? 7 });
                   }}
                   onReads$={(wrong) => reads(block, "objection:holds", wrong)}
                 />
@@ -836,7 +839,7 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
             most={365}
             testid={`${testid}-days`}
             onSet$={(value) => {
-              block.answers = { ...block.answers, cannot_act: { ...days, after_days: value ?? 30 } as Answer };
+              answerPart(block, "cannot_act", { after_days: value ?? 30 });
             }}
             onReads$={(wrong) => reads(block, "cannot_act:days", wrong)}
           />
