@@ -578,7 +578,7 @@ mod tests {
     }
 
     fn space(home: &str, generation: u32, name: &str) -> Space {
-        Space { team: "team".into(), app: "polls".into(), generation, home: home.into(), space: name.into(), network_seed: String::new(), key: String::new() }
+        Space { team: "team".into(), app: "polls".into(), generation, home: home.into(), space: name.into(), network_seed: String::new(), key: String::new(), caught_up: true }
     }
 
     fn departure(copy: bool, wait: Wait) -> Departure {
