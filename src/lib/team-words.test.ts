@@ -10,6 +10,8 @@ test("a part of a team's page has the name a person sees on it", () => {
   assert.equal(label("join"), "Joining");
   assert.equal(label("pause_ais"), "Pausing an AI");
   assert.equal(label("keeping"), "What people keep");
+  assert.equal(label("tie_breaker"), "A tie");
+  assert.equal(label("remind_days"), "Reminders");
   // Words headed like a rule are still words.
   assert.equal(label("words", "Removing someone"), "the words \u201cRemoving someone\u201d");
   assert.equal(label("words"), "words with no heading");

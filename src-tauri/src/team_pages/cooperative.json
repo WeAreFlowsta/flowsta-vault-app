@@ -1,0 +1,21 @@
+{
+  "id": "cooperative",
+  "name": "Cooperative",
+  "line": "Everyone runs it together. Nobody is above anybody.",
+  "is": "a cooperative",
+  "ready": [
+    {"heading": "Purpose", "text": "We work together to [what you do]."},
+    {"heading": "Sharing what is left over", "text": "What is left at the end of the year is shared by [the hours each member worked]."}
+  ],
+  "blocks": [
+    {"part": "words", "heading": "Purpose", "text": "We work together to [what you do]."},
+    {"part": "role.member", "name": "Member", "about": "Runs the cooperative together with the others, one person one vote."},
+    {"part": "who_can_be", "answers": {"who_can_be": {"says": "People who work here.", "again_every_months": null}}},
+    {"part": "add_member", "steps": [{"needed": "more_than_half", "of": ["member"]}]},
+    {"part": "remove_member", "steps": [{"needed": "two_thirds", "of": ["member"]}]},
+    {"part": "change_agreement", "steps": [{"needed": "two_thirds", "of": ["member"]}]},
+    {"part": "keeping", "answers": {"keeping.added": "team_keeps_and_copy", "keeping.received": "keep", "keeping.removed": null, "keeping.when_ended": "keep", "keeping.keep_days": "no_limit", "leave_notice": "none"}},
+    {"part": "objection", "answers": {"objection": {"notice_days": 2, "holds_days": 7}}},
+    {"part": "words", "heading": "Sharing what is left over", "text": "What is left at the end of the year is shared by [the hours each member worked]."}
+  ]
+}

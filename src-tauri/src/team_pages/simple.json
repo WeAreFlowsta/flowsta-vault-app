@@ -1,0 +1,12 @@
+{
+  "id": "simple",
+  "name": "Start simple",
+  "line": "You decide for now. Invite people, and change anything later.",
+  "blocks": [
+    {"part": "role.organizer", "name": "Organizer", "about": "Runs the team."},
+    {"part": "role.member", "name": "Member", "about": "Sees what the team shares and adds to it."},
+    {"part": "add_member", "steps": [{"needed": 1, "of": ["organizer"]}]},
+    {"part": "change_agreement", "steps": [{"needed": "all", "of": ["organizer"]}]},
+    {"part": "keeping", "answers": {"keeping.added": "team_keeps_and_copy", "keeping.received": "keep", "keeping.removed": null, "keeping.when_ended": "keep", "keeping.keep_days": "no_limit", "leave_notice": "none"}}
+  ]
+}

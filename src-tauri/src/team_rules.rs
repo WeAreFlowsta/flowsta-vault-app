@@ -311,16 +311,25 @@ pub(crate) fn day_start(written: &str) -> Option<u64> {
 /// The last whole day before a moment, as "2027-06-30", by the clock
 /// every Vault shares (UTC): the day a role held until that moment is
 /// last held on.
-fn last_day(until: u64) -> String {
+pub(crate) fn last_day(until: u64) -> String {
     let (year, month, day) = day_of(until.saturating_sub(1) / teams::DAY_MS);
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// Whether a role's time is one a page states in full and can change:
-/// held until the end of a day a calendar can show, and kept, marked as
-/// ended, after it.
+/// Whether a role's time is one a page states in full: a number of days
+/// from when it is given, or until the end of a day a calendar can show;
+/// and kept, marked as ended, after it.
 fn plain_term(term: &Term) -> bool {
-    !term.lapses && matches!(term.length, TermLength::Until(until) if until % teams::DAY_MS == 0 && days_to(&last_day(until)).is_some())
+    !term.lapses
+        && match term.length {
+            TermLength::Days(_) => true,
+            TermLength::Until(until) => until % teams::DAY_MS == 0 && days_to(&last_day(until)).is_some(),
+        }
+}
+
+/// The end of a day, UTC, for one that an agreement can name.
+pub(crate) fn until_end_of(day: &str) -> Option<u64> {
+    (days_to(day)? + 1).checked_mul(teams::DAY_MS).filter(|until| (teams::MIN_TERM_MOMENT..=teams::MAX_MOMENT).contains(until))
 }
 
 /// How long a role is held for, and what becomes of it then, in words.
@@ -401,7 +410,7 @@ const HOW_MANY: &str = "Say how many hold the role as a number from 1 to 500, th
 
 /// Sets how many hold a role from an answer: both numbers together, an
 /// empty one is no number, and with neither the role says nothing of it.
-fn set_holders(rules: &mut Rules, role: &str, choice: &serde_json::Map<String, Value>) -> Result<(), String> {
+pub(crate) fn set_holders(rules: &mut Rules, role: &str, choice: &serde_json::Map<String, Value>) -> Result<(), String> {
     let number = |key: &str| match choice.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(n) => n.as_u64().filter(|n| (1..=teams::MAX_MEMBERS as u64).contains(n)).map(|n| Some(n as u32)).ok_or(HOW_MANY),
@@ -542,7 +551,7 @@ fn take_away(rules: &mut Rules, role: &str) -> Result<(), String> {
 const ROLE_NAME: &str = "A role's name is letters a to z, numbers and spaces, 40 characters at most, and starts with a letter.";
 
 /// A name for a role as a person types it, as an agreement holds one.
-fn role_name(typed: &Value) -> Result<String, String> {
+pub(crate) fn role_name(typed: &Value) -> Result<String, String> {
     let name = typed.as_str().ok_or(ROLE_NAME)?.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join("_");
     let plain = name.len() <= 40 && name.bytes().next().is_some_and(|first| first.is_ascii_lowercase()) && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') && name != "every_person";
     if plain { Ok(name) } else { Err(ROLE_NAME.into()) }
@@ -950,9 +959,8 @@ pub(crate) fn templates_out(me: &str) -> Vec<TemplateOut> {
 /// that hold more are not shown from here yet: steps that come later,
 /// powers of apps' own and all that goes with them, people named to
 /// pause, a role or a word for the team that could pass for part of a
-/// sentence, a role held for a number of days or one that ends by
-/// itself.
-fn shown_in_full(rules: &Rules) -> bool {
+/// sentence, or a role that ends by itself.
+pub(crate) fn shown_in_full(rules: &Rules) -> bool {
     let plain_name = |name: &str| !name.is_empty() && name.len() <= 40 && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
     let no_people = |who: &WhoMayPause| match who {
         WhoMayPause::EveryPerson => true,
@@ -1109,7 +1117,7 @@ pub(crate) struct RuleChange {
     pub now: Option<String>,
 }
 
-fn needed_of(value: &Value) -> Option<Needed> {
+pub(crate) fn needed_of(value: &Value) -> Option<Needed> {
     match value {
         Value::String(all) if all == "all" => Some(Needed::All),
         Value::String(share) => Share::parse(share).map(Needed::Share),
@@ -1125,7 +1133,7 @@ fn days_of(value: &Value) -> Result<u32, String> {
 /// The rules with one answer changed. Whether the result is a team's
 /// rules at all is for the library to say, when the new version is
 /// written and read.
-fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
+pub(crate) fn edited(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
     // A rule's day taken out ("keep it"): the rule stays as it is now.
     if let Some(rule) = edit.rule.strip_prefix("ends.") {
         if edit.value != "keep" || rules.life_of(rule).is_none_or(|life| life.ends.is_none()) {
@@ -1199,13 +1207,13 @@ fn set_life(rules: &mut Rules, rule: &str, life: Life) {
     }
 }
 
-fn set_end(rules: &mut Rules, rule: &str, end: Option<End>) {
+pub(crate) fn set_end(rules: &mut Rules, rule: &str, end: Option<End>) {
     let mut life = rules.life_of(rule).cloned().unwrap_or_default();
     life.ends = end;
     set_life(rules, rule, life);
 }
 
-fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
+pub(crate) fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), String> {
     let value = &edit.value;
     let word = || value.as_str().ok_or("That answer is not one this rule takes.");
     match edit.rule.as_str() {
@@ -1698,27 +1706,50 @@ pub(crate) fn next_version(current: &Value, hash: &str, staged: bool, me: &str, 
 /// the rules as they are now, each of those at what the agreement said
 /// it would be afterwards.
 pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ended: &[String], me: &str, edits: &[RuleEdit], made_at: &str) -> Result<(Value, Vec<RuleChange>), String> {
-    let reads = |document: &Value| teams::rules(document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "));
     if staged {
-        return Err("A later step of this agreement is in force, and changing a rule from here does not cover that yet.".into());
+        return Err(STAGED.into());
     }
     if edits.is_empty() {
         return Err("Nothing is changed yet.".into());
     }
-    let mut before = reads(current)?.for_the_next_version();
     let founders = founders_roles(current);
     if edits.iter().any(|edit| edit.value == "take_away" && edit.rule.strip_prefix("role.").is_some_and(|role| founders.iter().any(|name| name == role))) {
-        return Err("The agreement names the people who started the team by this role, so it stays. It can be called something else.".into());
+        return Err(FOUNDERS_ROLE.into());
     }
+    let before = stands(current, staged, ended)?;
+    let mut rules = before.clone();
+    for edit in edits {
+        edited(&mut rules, edit)?;
+    }
+    written_next(current, hash, me, &before, &rules, None, made_at)
+}
+
+pub(crate) const FOUNDERS_ROLE: &str = "The agreement names the people who started the team by this role, so it stays. It can be called something else.";
+const STAGED: &str = "A later step of this agreement is in force, and changing a rule from here does not cover that yet.";
+
+fn reads(document: &Value) -> Result<Rules, String> {
+    teams::rules(document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "))
+}
+
+/// The rules a new version starts from: those of the agreement in force,
+/// each whose day has come since (`ended`) at what it said it would be.
+pub(crate) fn stands(current: &Value, staged: bool, ended: &[String]) -> Result<Rules, String> {
+    if staged {
+        return Err(STAGED.into());
+    }
+    let mut before = reads(current)?.for_the_next_version();
     for rule in ended {
         if let Some(after) = before.after_end(rule) {
             before = after;
         }
     }
-    let mut rules = before.clone();
-    for edit in edits {
-        edited(&mut rules, edit)?;
-    }
+    Ok(before)
+}
+
+/// The next version with these rules, and with these words in place of
+/// the ones there are where they are given: written, read back, and
+/// compared with what stands.
+pub(crate) fn written_next(current: &Value, hash: &str, me: &str, before: &Rules, rules: &Rules, words: Option<&[crate::team_words::WordsOut]>, made_at: &str) -> Result<(Value, Vec<RuleChange>), String> {
     // A day a rule holds until is a day still to come when the version
     // is written: one already past would read as history and hold on.
     let written_on = made_at.get(..10).and_then(days_to).ok_or("This version has no day it was written.")?;
@@ -1736,12 +1767,19 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
     let mut document = crate::team_words::alone(current);
     // Each of the three rule blocks is written again in its place; every
     // other block stays as it is.
-    for block in document["blocks"].as_array_mut().ok_or("The team's agreement does not read.")? {
+    let blocks = document["blocks"].as_array_mut().ok_or("The team's agreement does not read.")?;
+    for block in blocks.iter_mut() {
         if ["roles", "who_may", "keeping"].contains(&block["block"].as_str().unwrap_or("")) {
             *block = written.next().ok_or("The team's agreement does not read.")?;
         } else if block["block"] == "parties" && !rules.was.is_empty() {
             *block = called_as(block.take(), &rules.was);
         }
+    }
+    if let Some(words) = words {
+        // Only words its people wrote are written again: anything else
+        // there stays, and is then refused below.
+        blocks.retain(|block| block["block"] != "clause");
+        blocks.extend(words.iter().map(crate::team_words::clause));
     }
     document["title"] = json!(rules.title);
     document["replaces"] = json!(hash);
@@ -1750,27 +1788,37 @@ pub(crate) fn next_version_after(current: &Value, hash: &str, staged: bool, ende
     if let Some(map) = document.as_object_mut() {
         map.remove("open_until");
         map.remove("written_by");
+        match words {
+            Some([]) => map.remove("if_words_and_rules_disagree"),
+            Some(_) => map.insert("if_words_and_rules_disagree".into(), json!("rules")),
+            None => None,
+        };
     }
     let now = reads(&document).map_err(|why| if why.contains("nobody could remove a holder of the role") { OUT_OF_REACH.into() } else { why })?;
-    if same_rules(&before, &now) {
+    let worded = || crate::team_words::beside(current, &document, false).is_some_and(|beside| !beside.held_more && !beside.nothing());
+    if same_rules(before, &now) && !worded() {
         return Err("Nothing is changed yet.".into());
     }
     // Only a version every member's Vault can show in full is proposed.
     if says_what_it_states(&document).is_none() {
         return Err("This team's agreement holds more than can be changed from here yet.".into());
     }
-    let mut changed = changes(&before, &now);
+    let mut changed = changes(before, &now);
     if changed.is_empty() {
-        // Only who is named to take over differs: the sentence reads the same.
-        let named = |rules: &Rules| match &rules.if_someone_cannot_act {
-            IfSomeoneCannotAct::Named { who, .. } => Some(who.clone()),
-            _ => None,
-        };
-        if named(&before) == named(&now) {
-            return Err("That rule cannot be changed from here yet.".into());
+        // Only who is named to take over, or to settle a tie, differs: the sentence reads the same.
+        let (old, new) = (crate::team_words::named_in(before), crate::team_words::named_in(&now));
+        let says = sentences(&now);
+        for (what, id) in [("takes_over", "cannot_act"), ("settles_ties", "tie_breaker")] {
+            let who = |list: &[crate::team_words::NamedOut]| list.iter().find(|one| one.what == what).map(|one| one.who.clone());
+            if who(&old) != who(&new) {
+                let says = says.iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says.clone());
+                changed.push(RuleChange { id: id.into(), before: says.clone(), now: says });
+            }
         }
-        let says = sentences(&now).into_iter().find(|sentence| sentence.id == "cannot_act").map(|sentence| sentence.says);
-        changed.push(RuleChange { id: "cannot_act".into(), before: says.clone(), now: says });
+        if changed.is_empty() && !worded() {
+            // A page whose order was never stated, stated as it is laid out anyway.
+            return Err(if words.is_some() { "Nothing is changed yet.".into() } else { "That rule cannot be changed from here yet.".into() });
+        }
     }
     Ok((document, changed))
 }
@@ -2604,8 +2652,16 @@ mod tests {
         }
         assert!(then(json!({ "until": "2027-06-30" })).is_err() && next_version(&document, &next, false, &me, &[edit("role.treasurer", json!("no_end"))], "2027-04-01T09:00:00Z").unwrap_err().contains("cannot be changed from here yet"));
 
-        // A role held for a number of days, until a time of day, or one that ends by itself: each has its words, and none is changed from a page yet.
-        for (terms, words) in [(json!({ "member": { "days": 365 } }), "held for 365 days from when it is given"), (json!({ "member": { "until": 21_000 * teams::DAY_MS + 3_600_000 } }), "at 01:00 UTC"), (json!({ "member": { "until": 21_000 * teams::DAY_MS, "at_end": "lapses" } }), "can have it end for whoever holds it")] {
+        // A role held for a number of days at a time is shown in full.
+        let mut yearly = document.clone();
+        yearly["blocks"][1]["custom"]["terms"] = json!({ "member": { "days": 365 } });
+        for (at, block) in teams::rules(&yearly).unwrap().0.blocks(&block_text).into_iter().enumerate() {
+            yearly["blocks"][at + 1] = block;
+        }
+        assert!(yearly["blocks"][1]["text"].as_str().unwrap().contains("held for 365 days from when it is given"));
+        assert!(says_what_it_states(&yearly).is_some() && could_change(&yearly));
+        // One held until a time of day, or one that ends by itself: each has its words, and neither is changed from a page yet.
+        for (terms, words) in [(json!({ "member": { "until": 21_000 * teams::DAY_MS + 3_600_000 } }), "at 01:00 UTC"), (json!({ "member": { "until": 21_000 * teams::DAY_MS, "at_end": "lapses" } }), "can have it end for whoever holds it")] {
             let mut other = document.clone();
             other["blocks"][1]["custom"]["terms"] = terms.clone();
             let (read, _) = teams::rules(&other).unwrap();

@@ -5964,6 +5964,154 @@ pub(crate) async fn team_rule_change(team: String, version: String, edits: Vec<c
     rule_change(state.inner(), &team, &version, &edits).await
 }
 
+// ---- A team's agreement as a page of blocks ----
+
+/// A team's page, for whoever is in it.
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct PageOut {
+    pub title: String,
+    pub is_a: Option<String>,
+    #[serde(flatten)]
+    pub page: crate::team_page::Page,
+    /// The agreement this is the page of. A change names it.
+    pub version: String,
+    pub i_may_change: bool,
+    /// The roles that stay on the page: someone holds them, or they name
+    /// who started the team.
+    pub held: Vec<String>,
+}
+
+/// What a team's page shows before its change is signed.
+#[derive(Serialize, Clone, Debug, Default)]
+pub(crate) struct PageChangeOut {
+    pub missing: Vec<crate::team_page::Missing>,
+    /// The parts whose rules differ.
+    pub parts: Vec<String>,
+    /// All that whoever signs it is shown.
+    pub changed: Option<ChangedOut>,
+}
+
+/// The page of a team. None where its agreement holds more than a page of
+/// blocks does: later steps, apps and tools, or something not shown.
+pub(crate) async fn page_of(state: &Arc<AppState>, team: &str) -> Result<Option<PageOut>, String> {
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
+    let rules = &record.state.rules;
+    let Some(current) = current_agreement(&pieces, &record) else { return Ok(None) };
+    let Some(said) = crate::team_words::said(&current, Some(rules)).filter(|_| record.state.happened.is_empty() && crate::team_page::holds(rules) && changed_by_sentence(&current)) else { return Ok(None) };
+    let founders = crate::team_rules::founders_roles(&current);
+    Ok(Some(PageOut {
+        title: rules.title.clone(),
+        is_a: rules.is_a.clone(),
+        page: crate::team_page::page_of(rules, &said.words),
+        version: rules.hash.clone(),
+        i_may_change: !record.state.ended && record.state.may_change(&me),
+        held: rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| founders.contains(role) || role_is_held(&record.state, role)).collect(),
+    }))
+}
+
+/// The next version of a team's agreement with this page: the document,
+/// the parts whose rules differ, and all that is shown of it. Or what the
+/// page still has to have said.
+async fn page_change_of(state: &Arc<AppState>, team: &str, version: &str, title: &str, is_a: Option<&str>, blocks: &[crate::team_page::Block]) -> Result<Result<(Value, PageChangeOut), Vec<crate::team_page::Missing>>, String> {
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
+    if record.state.ended || !record.state.may_change(&me) {
+        return Err("Only those who run the team change its agreement.".into());
+    }
+    if record.state.rules.hash != version {
+        return Err("The team's agreement changed while this was open. Look at it again before changing it.".into());
+    }
+    let current = current_agreement(&pieces, &record).ok_or("The team's agreement is not here yet.")?;
+    if !crate::team_page::holds(&record.state.rules) || !changed_by_sentence(&current) {
+        return Err("This team's agreement holds more than can be changed from here yet.".into());
+    }
+    names_people_in_the_team(&record.state, &crate::team_page::named_on(blocks))?;
+    let ended: Vec<String> = record.state.rules_ended.iter().map(|(rule, _)| rule.clone()).collect();
+    let (document, changes) = match crate::team_page::next(&current, &record.state.rules.hash, !record.state.happened.is_empty(), &ended, &me, title, is_a, blocks, &crate::agreements::moment_text(crate::agreements::now_ms())) {
+        Ok(next) => next,
+        Err(missing) => return Ok(Err(missing)),
+    };
+    let now = teams::rules(&document).map_err(|_| "The new version does not read.")?.0;
+    if let Some(role) = crate::team_page::taken_out(&record.state.rules, &now).iter().find(|role| role_is_held(&record.state, role)) {
+        return Err(format!("Someone holds the role {}. Take it from them first.", crate::team_rules::role_says(role)));
+    }
+    would_hold(&record.state, &now)?;
+    // What is signed is what can be shown, all of it.
+    let changed = shown_change(&current, Some(&record.state), &document);
+    if changed.unreadable {
+        return Err("What this changes cannot be shown in full, so it is not signed.".into());
+    }
+    Ok(Ok((document, PageChangeOut { missing: Vec::new(), parts: crate::team_page::parts_of(&changes), changed: Some(changed) })))
+}
+
+/// What a team can start from: pages with their blocks.
+#[tauri::command]
+pub(crate) async fn team_page_templates(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<crate::team_page::TemplateOut>, String> {
+    let me = crate::agreements::me(state.inner()).ok_or("Unlock your Vault first.")?;
+    Ok(crate::team_page::templates_out(&me))
+}
+
+/// What a page says as it is now. `team`: one that exists, whose page is
+/// being changed; none for a team being started.
+#[tauri::command]
+pub(crate) async fn team_page_look(team: Option<String>, title: String, is_a: Option<String>, blocks: Vec<crate::team_page::Block>, state: tauri::State<'_, Arc<AppState>>) -> Result<crate::team_page::Looked, String> {
+    match team {
+        None => {
+            let me = crate::agreements::me(state.inner()).ok_or("Unlock your Vault first.")?;
+            Ok(crate::team_page::look_new(&title, is_a.as_deref(), &me, &blocks))
+        }
+        Some(team) => {
+            let (_, _, _, _, record) = open_team(state.inner(), &team).await?;
+            Ok(crate::team_page::look_change(&record.state.rules.for_the_next_version(), &blocks))
+        }
+    }
+}
+
+/// Starts a team from a page, by this identity alone. Gives the
+/// agreement's key: others are invited once it exists.
+#[tauri::command]
+pub(crate) async fn team_page_start(title: String, is_a: Option<String>, blocks: Vec<crate::team_page::Block>, state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
+    start_page(state.inner(), &title, is_a.as_deref(), &blocks).await
+}
+
+pub(crate) async fn start_page(state: &Arc<AppState>, title: &str, is_a: Option<&str>, blocks: &[crate::team_page::Block]) -> Result<String, String> {
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let document = crate::team_page::founding(title, is_a, &me, blocks, crate::agreements::now_ms()).map_err(said_missing)?;
+    start_from(state, document).await
+}
+
+/// What is missing from a page, as one line.
+fn said_missing(missing: Vec<crate::team_page::Missing>) -> String {
+    let mut says: Vec<String> = missing.into_iter().map(|one| one.says).collect();
+    says.dedup();
+    says.join(" ")
+}
+
+#[tauri::command]
+pub(crate) async fn team_page(team: String, state: tauri::State<'_, Arc<AppState>>) -> Result<Option<PageOut>, String> {
+    page_of(state.inner(), &team).await
+}
+
+/// What changing a team's page would change, before anything is signed.
+#[tauri::command]
+pub(crate) async fn team_page_preview(team: String, version: String, title: String, is_a: Option<String>, blocks: Vec<crate::team_page::Block>, state: tauri::State<'_, Arc<AppState>>) -> Result<PageChangeOut, String> {
+    Ok(match page_change_of(state.inner(), &team, &version, &title, is_a.as_deref(), &blocks).await? {
+        Ok((_, out)) => out,
+        Err(missing) => PageChangeOut { missing, ..Default::default() },
+    })
+}
+
+/// Proposes the new version of a team's agreement with this page, and
+/// signs it. Gives whether it is in force already.
+#[tauri::command]
+pub(crate) async fn team_page_change(team: String, version: String, title: String, is_a: Option<String>, blocks: Vec<crate::team_page::Block>, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    page_change(state.inner(), &team, &version, &title, is_a.as_deref(), &blocks).await
+}
+
+pub(crate) async fn page_change(state: &Arc<AppState>, team: &str, version: &str, title: &str, is_a: Option<&str>, blocks: &[crate::team_page::Block]) -> Result<bool, String> {
+    let (document, _) = page_change_of(state, team, version, title, is_a, blocks).await?.map_err(said_missing)?;
+    propose(state, team, json!({ "act": "change_agreement", "document": document }), None).await.map(|(_, placed)| placed)
+}
+
 pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String], setup: &Setup) -> Result<Value, String> {
     let title = title.trim();
     if title.is_empty() {
@@ -6049,6 +6197,11 @@ pub(crate) async fn start(state: &Arc<AppState>, title: &str, people: &[String],
         Some(template) => template_draft(title, &me, template)?,
         None => new_team_draft(title, &me, people, &setup.unwrap_or_else(Setup::equals))?,
     };
+    start_from(state, document).await
+}
+
+/// Makes a team's founding agreement final and signs it.
+async fn start_from(state: &Arc<AppState>, document: Value) -> Result<String, String> {
     let draft = crate::agreements::keep_draft(state, document).await?;
     match crate::agreements::make_final(state, &draft, true, None).await? {
         Ok(key) => Ok(key),
