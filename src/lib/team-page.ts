@@ -48,7 +48,7 @@ export interface Block {
 /** One block, as the Vault gives it: with what its rules say. */
 export interface BlockOut extends Block {
   says: Sentence[];
-  /** What a decision takes, in a few words. */
+  /** What it says in a few words, where its sentences say more. For a role, all of it, where the block's fields do not say it. */
   short?: string | null;
 }
 
@@ -313,11 +313,19 @@ export function shortWords(block: Block, blocks: Block[]): string {
     const whom = all ? "in the team" : `with the role ${names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}` : names[0]}`;
     return share ? `${share} of those ${whom}` : many === "all" ? `everyone ${whom}` : many === "1" ? `any one person ${whom}` : `any ${many} people ${whom}`;
   });
-  return parts.length > 0 ? `Takes ${listed(parts)}.` : "Takes [whom?].";
+  const most = block.part === "give_role" ? " Nobody gives a role that can do more than theirs." : "";
+  return parts.length > 0 ? `Takes ${listed(parts)}.${most}` : "Takes [whom?].";
 }
 
-/** The line a decision is read by: the Vault's, or what is picked while the Vault has not read it. */
-export const decisionLine = (block: BlockOut, blocks: Block[], settled = true): string => (settled && block.short) || shortWords(block, blocks);
+/**
+ * The line a decision is read by: the Vault's, or what is picked while the
+ * Vault has not read it. In full where there are no few words for it: a
+ * count that holds until a day.
+ */
+export function decisionLine(block: BlockOut, blocks: Block[], settled = true): string {
+  const full = block.says.filter((one) => one.id.endsWith(`needed.${block.part}`)).map((one) => one.says).join(" ");
+  return (settled && (block.short || full)) || shortWords(block, blocks);
+}
 
 /** Sentences a block goes without while their answer is the usual one. */
 const QUIET: Record<string, Answer> = {
@@ -335,8 +343,8 @@ const NOT_READ = "Shown once everything is filled in.";
  * it (`all`). `settled`: the Vault has read the page as it is now.
  */
 export function shownSays(block: BlockOut, blocks: Block[], all = false, settled = true): string[] {
-  if (roleKey(block.part) !== null) return all && block.says.length > 0 ? block.says.map((one) => one.says) : roleLines(block);
   if (all && block.says.length > 0) return block.says.map((one) => one.says);
+  if (roleKey(block.part) !== null) return settled && block.short ? [block.short] : roleLines(block);
   const loud = block.says.filter((one) => !(one.id in QUIET) || ordered(block.answers?.[one.id] ?? null) !== ordered(QUIET[one.id]));
   if (isDecision(block)) {
     // Said in full where a few words are not all of it: a count that holds until a day.
@@ -368,6 +376,7 @@ export function daysWords(days: number): string {
 export function restSays(block: BlockOut, blocks: Block[], all = false): string[] {
   if (all && block.says.length > 0) return block.says.map((one) => one.says);
   if (isDecision(block)) return [decisionLine(block, blocks)];
+  if (block.short) return [block.short];
   const main = { pause_ais: "pause.ais", cannot_act: "cannot_act", keeping: "keeping.added" }[block.part] ?? block.part;
   return [(block.says.find((one) => one.id === main) ?? block.says[0])?.says ?? NOT_READ];
 }
@@ -502,6 +511,8 @@ export function pageChanges(base: PageStore, now: PageStore): PageChange[] {
   if ((base.is_a ?? "").trim() !== (now.is_a ?? "").trim()) out.push({ key: null, title: "What it calls itself", what: "Changed" });
   for (const block of now.blocks) {
     const was = base.blocks.find((one) => one.key === block.key);
+    // A usual answer made a block and left as it is changes nothing yet.
+    if (!was && base.rest.some((usual) => usual.part === block.part && same(usual, block))) continue;
     if (!was || !same(was, block)) out.push({ key: block.key, title: blockTitle(block, now.blocks, now.is_a), what: was ? "Changed" : "New" });
   }
   for (const was of base.blocks) {
@@ -522,6 +533,8 @@ export interface ReviewPart {
   lines: { before: string | null; now: string | null }[];
   /** Where it stands, or what moved. */
   note: string | null;
+  /** The number of its block on the new page. */
+  number?: number;
   /** Nobody wrote in this part: it changes with one that was written in. */
   follows: boolean;
 }
@@ -595,6 +608,10 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
     places.set(part.id, part.id === "team" ? -1 : is ? now.blocks.indexOf(is) : LAST);
   }
   const place = (part: ReviewPart) => (part.follows ? AFTER : 0) + (places.get(part.id) ?? LAST);
+  for (const part of all) {
+    const at = places.get(part.id) ?? LAST;
+    if (at >= 0 && at < LAST) part.number = at + 1;
+  }
   return all.map((part, index) => ({ part, index })).sort((a, b) => place(a.part) - place(b.part) || a.index - b.index).map((one) => one.part);
 }
 
@@ -665,6 +682,9 @@ export function howMany(now: string | number): [string, string][] {
 
 /** What was picked of how many, as the agreement writes it. */
 export const neededOf = (picked: string): string | number => (/^\d+$/.test(picked) ? Number(picked) : picked);
+
+/** Said where only where a line ends is new or gone: a line under nothing would not be seen. */
+export const lineMark = (text: string): string => (text.trim() === "" && text.includes("\n") ? "(new line)" : "");
 
 /** One new text word by word against the one before. */
 export function wordChanges(before: string, now: string): { text: string; change?: "added" | "removed" }[] {

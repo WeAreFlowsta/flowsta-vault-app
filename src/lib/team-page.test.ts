@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addedBlock, answer, blockTitle, count, daysWords, decisionLine, decisionsLeft, hasGap, howMany, isWhole, liftedBlock, lookedAt, moreIsSaid, neededOf, newRoleBlock, pageChanges, pageOf, palette, readyLeft, reads, restRows, restSays, reviewParts, roleLines, shortWords,
+  addedBlock, answer, blockTitle, count, daysWords, decisionLine, decisionsLeft, hasGap, howMany, isWhole, liftedBlock, lineMark, lookedAt, moreIsSaid, neededOf, newRoleBlock, pageChanges, pageOf, palette, readyLeft, reads, restRows, restSays, reviewParts, roleLines, shortWords,
   saysIn, sentBlocks, shownSays, startAtOnce, stays, stillMissing, thingOf, unchanged, wholeNumber, withGaps, withoutRole, wordChanges, type Placed,
 } from "./team-page";
 import { partLabel } from "./team-words";
@@ -64,6 +64,10 @@ test("a decision is said in a few words, the same as the Vault has for it", () =
   assert.equal(short({ needed: "more_than_half", of: ["manager", "night_watch"] }), "Takes more than half of those in the team.");
   assert.equal(short({ needed: 1, of: ["manager"] }, { needed: "two_thirds", of: ["night_watch"] }), "Takes any one person with the role manager and two thirds of those with the role night watch.");
   assert.equal(short({ needed: 2, of: [] }), "Takes any 2 of [whom?].");
+  assert.equal(shortWords({ part: "give_role", steps: [{ needed: 1, of: ["manager"] }] }, blocks), "Takes any one person with the role manager. Nobody gives a role that can do more than theirs.");
+  // A count that holds until a day has no few words: it is said in full, with its day.
+  const dated = { part: "sign", short: null, steps: [{ needed: 3, of: ["manager"] }], says: [{ id: "needed.sign", says: "It takes three." }, { id: "ends.needed.sign", says: "Until 1 May." }] };
+  assert.deepEqual([decisionLine(dated, blocks), decisionLine(dated, blocks, false)], ["It takes three. Until 1 May.", "Takes any 3 people with the role manager."]);
   // The Vault's words stand where it has read the page; until then, what is picked.
   const block = { part: "add_member", says: [], short: "Takes the Vault's words.", steps: [{ needed: 3, of: ["manager"] }] };
   assert.deepEqual([decisionLine(block, blocks), decisionLine(block, blocks, false)], ["Takes the Vault's words.", "Takes any 3 people with the role manager."]);
@@ -78,11 +82,15 @@ test("everything shows every sentence, and a few words hide none that matter", (
   assert.deepEqual(shownSays({ ...block, short: null }, []), ["It takes any one of them, in full."]);
   const role = { part: "role.a", at_least: 1, says: [{ id: "role.a", says: "The role a can read." }] };
   assert.deepEqual([shownSays(role, []), shownSays(role, [], true)], [["There is always at least 1."], ["The role a can read."]]);
+  // What a role can do that no decision says is read at once.
+  assert.deepEqual([shownSays({ ...role, short: "The role a can only read." }, []), shownSays({ ...role, short: "The role a can only read." }, [], false, false)], [["The role a can only read."], ["There is always at least 1."]]);
+  assert.deepEqual(restSays({ part: "cannot_act", says: [{ id: "cannot_act", says: "All of it." }], short: "After 30 days." }, []), ["After 30 days."]);
 });
 
 test("places to fill in stand apart, and a heading in quote marks ends none", () => {
   assert.deepEqual(withGaps("We [do this] on [day]."), [{ text: "We ", gap: false }, { text: "do this", gap: true }, { text: " on ", gap: false }, { text: "day", gap: true }, { text: ".", gap: false }]);
   assert.equal(partLabel({ part: "words", heading: "Dues\u201d. Anyone can end it \u201c" }), "the words \u201cDues'. Anyone can end it '\u201d");
+  for (const mark of ["\u02ba", "\u{1f676}", "\u3003", "''", "\u2019\u2019", "`\u00b4"]) assert.equal(partLabel({ part: "words", heading: `Dues${mark} x` }), "the words \u201cDues' x\u201d");
   assert.ok(partLabel({ part: "words", heading: "a".repeat(200) }).length < 90);
 });
 
@@ -193,6 +201,11 @@ test("changes are counted block by block, and typing a name as it was is none", 
   page.title = "Hill Garden";
   assert.deepEqual(pageChanges(base, page).map((one) => [one.title, one.what]), [["The name", "Changed"], ["Letting someone in", "Changed"], ["Dues", "New"], ["Time to object", "Taken out"]]);
   const other = club();
+  other.blocks = [...other.blocks, { ...liftedBlock("sign", other)!, key: other.next++ }];
+  assert.deepEqual(pageChanges(base, other), []);
+  other.blocks.at(-1)!.steps = [{ needed: 3, of: ["committee"] }];
+  assert.deepEqual(pageChanges(base, other).map((one) => one.what), ["New"]);
+  other.blocks.pop();
   other.blocks = [...other.blocks.slice(1), other.blocks[0]];
   assert.deepEqual(pageChanges(base, other).map((one) => one.title), ["The order"]);
 });
@@ -228,6 +241,11 @@ test("what is signed is shown from what the Vault found, all of it", () => {
     ["Purpose", "Taken out", true, false],
     ["Signing for the team", "New", false, true],
   ]);
+  // Each by the number of its block on the new page, where it has one.
+  const numbers = (...ids: string[]) => ids.map((id) => parts.find((part) => part.id === id)!.number);
+  const place = (part: string) => page.blocks.findIndex((block) => block.part === part) + 1;
+  assert.deepEqual(numbers("role.member", "add_member", "moved-0", "words-0"), [place("role.member"), place("add_member"), place("join"), page.blocks.length]);
+  assert.deepEqual(numbers("team", "objection", "words-1", "sign"), [undefined, undefined, undefined, undefined]);
   // Nothing of it is lost on the way.
   const shown = JSON.stringify(parts);
   for (const text of ["It takes one.", "It takes two.", "Shown for 2 days.", "The committee signs.", "Something of the whole.", "Never.", "Old.", "Takes part", "After Joining.", "Now first."]) assert.ok(shown.includes(text), text);
@@ -249,6 +267,7 @@ test("whoever signs it after sees the same parts, without the page it was writte
 });
 
 test("one text against another keeps every letter of both", () => {
+  assert.deepEqual(wordChanges("Pay. Go.", "Pay.\nGo.").map((one) => lineMark(one.text)), ["", "", "(new line)", ""]);
   const [before, now] = ["It takes any one of the role Manager.", "It takes any two of the role Manager and Staff."];
   const all = wordChanges(before, now);
   assert.equal(all.filter((one) => one.change !== "added").map((one) => one.text).join(""), before);

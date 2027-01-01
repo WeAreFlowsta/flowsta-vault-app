@@ -4,7 +4,7 @@
  */
 import { component$ } from "@builder.io/qwik";
 import { WordsOnly } from "~/components/ui/Blocks";
-import { wordChanges, type ReviewPart } from "~/lib/team-page";
+import { lineMark, wordChanges, type ReviewPart } from "~/lib/team-page";
 
 /** One text against the one before it: what is new is underlined, what is gone is struck out. */
 const Against = component$<{ before: string | null; now: string | null }>(({ before, now }) => (
@@ -13,11 +13,13 @@ const Against = component$<{ before: string | null; now: string | null }>(({ bef
       one.change === "added" ? (
         <ins key={n} class="rounded-[4px] bg-selected font-medium text-fg underline decoration-2 underline-offset-[3px]">
           <span class="sr-only">New: </span>
+          {lineMark(one.text)}
           {one.text}
         </ins>
       ) : one.change === "removed" ? (
         <del key={n} class="text-fg-2 line-through decoration-2">
           <span class="sr-only">Before: </span>
+          {lineMark(one.text)}
           {one.text}
         </del>
       ) : (
@@ -40,6 +42,7 @@ export const PartRows = component$<{ parts: ReviewPart[]; small?: boolean }>(({ 
         <div class={["flex flex-col", small ? "gap-1 py-2" : "gap-1.5 py-[9px]", i > 0 && part.follows === parts[i - 1].follows && "border-t border-inset-line"]} data-testid="team-page-review-part" data-part={part.id}>
           <div class="flex flex-wrap items-center justify-between gap-x-3">
             <h3 class={`m-0 flex flex-wrap items-center gap-[9px] font-bold leading-[1.3] text-fg [overflow-wrap:anywhere] ${small ? "text-[15.5px]" : "py-[7px] text-[18px]"}`}>
+              {part.number && <span class="font-semibold tabular-nums text-fg-2">{part.number}</span>}
               {part.title}
               {part.words && <WordsOnly />}
             </h3>

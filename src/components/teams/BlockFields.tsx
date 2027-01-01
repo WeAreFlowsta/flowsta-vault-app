@@ -4,7 +4,7 @@
  */
 import { $, component$, useConstant, useSignal, type QRL } from "@builder.io/qwik";
 import { Button } from "~/components/ui/Button";
-import { CROSS, Line, ROUND } from "~/components/ui/Blocks";
+import { CROSS, focusOn, Line, ROUND } from "~/components/ui/Blocks";
 import { DateField } from "~/components/ui/DateField";
 import { DropDown } from "~/components/ui/DropDown";
 import { Field } from "~/components/ui/Field";
@@ -244,6 +244,7 @@ const DecisionFields = component$<Part>(({ page, block, people, testid }) => {
             block.answers = fresh.answers ?? {};
             block.says = [];
             block.bad = {};
+            return focusOn(`${testid}-what`);
           }}
         />
       )}
@@ -280,7 +281,10 @@ const DecisionFields = component$<Part>(({ page, block, people, testid }) => {
                       aria-label="Take this out"
                       class={`v-focus ${ROUND} max-[699px]:col-start-2 max-[699px]:row-start-1`}
                       data-testid={`${testid}-step-out-${at}`}
-                      onClick$={() => count(block, steps.filter((_, n) => n !== at))}
+                      onClick$={() => {
+                        count(block, steps.filter((_, n) => n !== at));
+                        return focusOn(`${testid}-needed-${Math.max(0, at - 1)}`);
+                      }}
                     >
                       <Line d={CROSS} />
                     </button>
