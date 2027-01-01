@@ -9,6 +9,8 @@ import { addLater, blockSays, change, done, how, inside, look, openBlock, outsid
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
 const TITLE = `Harbor tools ${Date.now()}`;
+// Managers and staff are all the roles there are, so a block both are picked in says this.
+const EVERYONE = "any one person in the team";
 
 async function ensureIdentity() {
   await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("menu-status")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
@@ -71,7 +73,7 @@ describe("what changes later in a team", () => {
     await note("a change that comes later, looked over");
     await sign();
     await reads("later.step_1", "we open a second shop");
-    expect(await blockSays("add_member")).not.toContain("staff");
+    expect(await blockSays("add_member")).not.toContain(EVERYONE);
   });
 
   it("it can be seen from then on, as a page and as a diagram", async () => {
@@ -80,7 +82,7 @@ describe("what changes later in a team", () => {
     await note("what changes later, read");
     await click("team-page-step-see");
     await (await byId("team-page-then")).waitForDisplayed({ timeout: 15_000 });
-    await reads("add_member", "staff");
+    await reads("add_member", EVERYONE);
     await shot("later-then");
     await note("the page from then on, read");
     await click("team-page-then-back");
@@ -100,7 +102,7 @@ describe("what changes later in a team", () => {
     await click("team-page-step-happened");
     await shot("later-sure");
     await click("team-page-step-yes");
-    await reads("add_member", "staff");
+    await reads("add_member", EVERYONE);
     await gone("later.step_1");
     expect(await there("team-later")).toBe(false);
     await shot("later-came");
