@@ -2073,7 +2073,7 @@ fn replace_days(state: &teams::State, wait: &teams::Replacing) -> u32 {
 /// wait is over by this device's clock: its time is worth looking for.
 fn due(state: &teams::State, known: &BTreeMap<String, u64>, proposal: &teams::Proposal, agreed: &[String], now: u64) -> bool {
     match &proposal.act {
-        teams::Act::Happened { event, agreement } => *agreement == state.rules.hash && state.to_come().first().is_some_and(|stage| stage.id == *event && matches!(stage.when, teams::When::From(moment) if moment <= now)),
+        teams::Act::Happened { event, agreement } => *agreement == state.rules.hash && state.to_come().first().is_some_and(|stage| stage.id == *event && matches!(stage.when, teams::When::From(moment) if moment <= now) && state.due.is_none() && state.waits_for(stage).is_empty()),
         teams::Act::ReplaceFinish { start } => state.replacing.iter().find(|wait| wait.start == *start).and_then(|wait| known.get(&wait.entry).map(|began| began.saturating_add(u64::from(replace_days(state, wait)) * DAY_MS) <= now)).unwrap_or(false),
         teams::Act::EndTerm { .. } => false,
         // A leaving on notice: once the notice has stood for its days, while it can still be used.
@@ -2331,6 +2331,10 @@ pub(crate) fn date_to_say(pieces: &Pieces, record: &teams::Record, known: &BTree
     // only one a date can bring now.
     let stage = state.to_come().into_iter().next()?;
     let teams::When::From(moment) = stage.when else { return None };
+    // The history takes it only once nothing is waited for, and once.
+    if state.due.is_some() || !state.waits_for(stage).is_empty() {
+        return None;
+    }
     let says_it = |act: &teams::Act| matches!(act, teams::Act::Happened { event, agreement } if *event == stage.id && *agreement == state.rules.hash);
     worth_saying(pieces, record, known, me, now, moment, &stage.id, &says_it).then(|| stage.id.clone())
 }
@@ -3137,6 +3141,11 @@ pub(crate) struct LaterOut {
     pub due: bool,
     /// What it waits for beside its own event, in sentences.
     pub waits: Vec<String>,
+    /// Those who change the agreement are asked, and it does not come by itself.
+    pub asks: bool,
+    /// The agreement this is read from ([`version_of`]): whoever says that
+    /// it happened says it of this one.
+    pub version: String,
 }
 
 /// What keeps a step from coming as the team is now, as a sentence.
@@ -3202,7 +3211,7 @@ pub(crate) fn later_written(rules: &teams::Rules) -> Vec<LaterOut> {
                 teams::When::People(count) => ("people", None, Some(*count), None, (None, None)),
                 teams::When::Confirmed { by, needed } => ("confirmed", None, None, Some(who_out(by)), needed_out(*needed)),
             };
-            LaterOut { id: stage.id.clone(), says: stage.says.clone(), when, from, people, by, needed, share, state: "to_come", can_confirm: Vec::new(), i_can_confirm: false, due: false, waits: Vec::new() }
+            LaterOut { id: stage.id.clone(), says: stage.says.clone(), when, from, people, by, needed, share, state: "to_come", can_confirm: Vec::new(), i_can_confirm: false, due: false, waits: Vec::new(), asks: stage.asks, version: String::new() }
         })
         .collect()
 }
@@ -3215,6 +3224,7 @@ pub(crate) fn later_out(state: &teams::State, me: &str) -> Vec<LaterOut> {
         .into_iter()
         .zip(&state.rules.later)
         .map(|(mut out, stage)| {
+            out.version = version_of(state);
             out.state = if to_come.contains(&out.id.as_str()) {
                 "to_come"
             } else if in_force.as_deref() == Some(out.id.as_str()) {
@@ -4963,7 +4973,7 @@ fn shown_beside(current: &Value, state: Option<&teams::State>, stands: Option<&c
         if new.title != old.title && !crate::team_rules::plain_title(&new.title) {
             return ChangedOut { unreadable: true, ..Default::default() };
         }
-        let changed: Vec<crate::team_rules::RuleChange> = if beside.held_more { crate::team_rules::shown(&new).into_iter().map(|sentence| crate::team_rules::RuleChange { id: sentence.id, before: None, now: Some(sentence.says) }).collect() } else { crate::team_rules::changes(&old, &new) };
+        let changed: Vec<crate::team_rules::RuleChange> = if beside.held_more { crate::team_rules::shown(&new).into_iter().map(|sentence| crate::team_rules::RuleChange { comes: new.later.iter().find(|stage| sentence.id == format!("later.{}", stage.id) || sentence.id.starts_with(&format!("later.{}.", stage.id))).map(|stage| stage.says.clone()), id: sentence.id, before: None, now: Some(sentence.says) }).collect() } else { crate::team_rules::changes(&old, &new) };
         let named = |rules: &teams::Rules| match &rules.if_someone_cannot_act {
             teams::IfSomeoneCannotAct::Named { who, .. } => Some(who.clone()),
             _ => None,
@@ -6459,7 +6469,11 @@ pub(crate) async fn team_page(team: String, state: tauri::State<'_, Arc<AppState
 /// What changing a team's page would change, before anything is signed.
 #[tauri::command]
 pub(crate) async fn team_page_preview(team: String, version: String, title: String, is_a: Option<String>, blocks: Vec<crate::team_page::Block>, state: tauri::State<'_, Arc<AppState>>) -> Result<PageChangeOut, String> {
-    Ok(match page_change_of(state.inner(), &team, &version, &title, is_a.as_deref(), &blocks).await? {
+    page_preview(state.inner(), &team, &version, &title, is_a.as_deref(), &blocks).await
+}
+
+pub(crate) async fn page_preview(state: &Arc<AppState>, team: &str, version: &str, title: &str, is_a: Option<&str>, blocks: &[crate::team_page::Block]) -> Result<PageChangeOut, String> {
+    Ok(match page_change_of(state, team, version, title, is_a, blocks).await? {
         Ok((_, out)) => out,
         Err(missing) => PageChangeOut { missing, ..Default::default() },
     })
@@ -6830,12 +6844,17 @@ pub(crate) async fn team_change_sign(team: String, proposal: String, state: taur
 /// happened: this identity confirms it. Where the agreement asks for
 /// more people it waits for them. True when the stage came into force.
 #[tauri::command]
-pub(crate) async fn team_stage_happened(team: String, event: String, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
-    stage_happened(state.inner(), &team, &event).await.map(|(_, placed)| placed)
+pub(crate) async fn team_stage_happened(team: String, event: String, version: String, state: tauri::State<'_, Arc<AppState>>) -> Result<bool, String> {
+    stage_happened(state.inner(), &team, &event, Some(&version)).await.map(|(_, placed)| placed)
 }
 
-pub(crate) async fn stage_happened(state: &Arc<AppState>, team: &str, event: &str) -> Result<(String, bool), String> {
+/// `version`: the agreement the person read it in. Another one can have a
+/// step by the same id that waits for something else.
+pub(crate) async fn stage_happened(state: &Arc<AppState>, team: &str, event: &str, version: Option<&str>) -> Result<(String, bool), String> {
     let (_, _, _, pieces, record) = open_team(state, team).await?;
+    if version.is_some_and(|version| version != version_of(&record.state)) {
+        return Err("The team's agreement changed while this was open. Look at it again before you say that it happened.".into());
+    }
     // Said already by someone's Vault, placed and waiting for its time:
     // that change is the one, and a second would only wait behind it.
     if let Some(said) = said_and_waiting(&pieces, team, event, crate::agreements::now_ms()) {

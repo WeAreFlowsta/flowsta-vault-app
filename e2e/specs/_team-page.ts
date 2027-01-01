@@ -92,6 +92,11 @@ export const look = async (...words: string[]) => {
   const button = await byId("team-page-look");
   if (!(await button.isEnabled())) throw new Error(`the change can't be looked over: ${await text("team-page-missing")}`);
   await button.click();
+  await reviewed(...words);
+};
+
+/** What is shown before signing, once it is there. */
+export const reviewed = async (...words: string[]) => {
   await browser.waitUntil(async () => (await there("team-page-review")) || (await there("team-page-failed")), { timeout: 60_000, timeoutMsg: "the change was not shown before signing" });
   if (await there("team-page-failed")) throw new Error(`the change was refused: ${await text("team-page-failed")}`);
   const says = await wouldSay();

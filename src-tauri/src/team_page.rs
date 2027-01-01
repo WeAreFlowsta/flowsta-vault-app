@@ -403,9 +403,22 @@ fn step_of(before: &Rules, stage: &teams::Later) -> Later {
             step.needed = needed_value(*needed);
         }
     }
-    let of = |rules: &Rules| -> Vec<Block> { page_of(&today(rules), &[]).blocks.into_iter().map(|one| one.block).collect() };
-    let (was, is) = (of(before), of(&stage.then));
-    step.gone = was.iter().filter(|block| !is.iter().any(|one| one.part == block.part)).map(|block| block.part.clone()).collect();
+    let of = |rules: &Rules| -> (Vec<Block>, Vec<Block>) {
+        let page = page_of(&today(rules), &[]);
+        let plain = |all: Vec<BlockOut>| all.into_iter().map(|one| one.block).collect();
+        (plain(page.blocks), plain(page.rest))
+    };
+    let ((was, _), (mut is, rest)) = (of(before), of(&stage.then));
+    // A block that is back at the usual answer is a block of this step all
+    // the same: only an app is gone by not being there.
+    for block in &was {
+        if !is.iter().any(|one| one.part == block.part) {
+            match rest.iter().find(|one| one.part == block.part) {
+                Some(usual) => is.push(usual.clone()),
+                None => step.gone.push(block.part.clone()),
+            }
+        }
+    }
     step.blocks = is.into_iter().filter(|block| !was.contains(block)).collect();
     step.words = team_rules::stage_words(stage).into_iter().map(|one| WordsOut { step: None, ..one }).collect();
     step
@@ -1255,7 +1268,7 @@ fn about_role(rules: &mut Rules, role: &str, block: &Block) -> Result<(), String
 fn words_in(blocks: &[Block]) -> Result<Vec<WordsOut>, Vec<Missing>> {
     let (mut words, mut wrong) = (Vec::new(), Vec::new());
     for (at, block) in blocks.iter().enumerate().filter(|(_, block)| block.part == "words") {
-        let one = WordsOut { heading: block.heading.clone().filter(|heading| !heading.trim().is_empty()), text: block.text.clone().unwrap_or_default(), step: None };
+        let one = WordsOut { heading: block.heading.clone().filter(|heading| !heading.trim().is_empty()), text: block.text.clone().unwrap_or_default(), step: None, comes: None };
         if one.text.trim().is_empty() {
             wrong.push(missing(Some(at), "Nothing is written here yet."));
         } else if let Some(why) = team_words::problem(std::slice::from_ref(&one)) {
@@ -1421,6 +1434,7 @@ pub(crate) fn founding(title: &str, is_a: Option<&str>, me: &str, blocks: &[Bloc
     if team_rules::says_what_it_states(&document).is_none() {
         return Err(alone(team_words::NOT_SHOWN.into()));
     }
+    opens_again(&document).map_err(alone)?;
     if let Some(map) = document.as_object_mut() {
         for member in ["made_by", "made_at", "open_until"] {
             map.remove(member);
@@ -1449,7 +1463,18 @@ pub(crate) fn next(current: &Value, stands: &team_words::Stands, me: &str, title
     if !founders.iter().all(kept) {
         return Err(alone(team_rules::FOUNDERS_ROLE.into()));
     }
-    team_rules::written_next(current, &before.hash, me, &before, &stands.came, &rules, Some(&words), made_at).map_err(|why| unread(why, &rules, blocks))
+    let (document, changes) = team_rules::written_next(current, &before.hash, me, &before, &stands.came, &rules, Some(&words), made_at).map_err(|why| unread(why, &rules, blocks))?;
+    opens_again(&document).map_err(alone)?;
+    Ok((document, changes))
+}
+
+/// Nothing is signed that this page could not be opened for again: nobody
+/// could change that agreement from here.
+fn opens_again(document: &Value) -> Result<(), String> {
+    match teams::rules(document) {
+        Ok((rules, _)) if holds(&rules) => Ok(()),
+        _ => Err("Written this way, the page could not be changed again later, so Flowsta Vault does not sign it. Change one of the blocks.".into()),
+    }
 }
 
 pub(crate) const NOTHING_CHANGED: &str = "Nothing is changed yet.";
@@ -1490,17 +1515,21 @@ pub(crate) struct PartChange {
     pub part: Option<String>,
     pub before: Option<String>,
     pub now: Option<String>,
+    /// For something in a step that comes later: what that step says of
+    /// when it comes, whether that differs or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comes: Option<String>,
 }
 
 /// What differs, part by part. `now` and `before` are all that the whole
 /// agreement says anew and no longer says: whatever of it is in no part is
 /// said by itself, so that a page shows no less than that.
 pub(crate) fn by_part(changes: &[RuleChange], now: &[String], before: &[String]) -> Vec<PartChange> {
-    let mut all: Vec<PartChange> = changes.iter().map(|change| PartChange { part: part_of(&change.id), before: change.before.clone(), now: change.now.clone() }).collect();
+    let mut all: Vec<PartChange> = changes.iter().map(|change| PartChange { part: part_of(&change.id), before: change.before.clone(), now: change.now.clone(), comes: change.comes.clone() }).collect();
     let left = |said: &[String], of: fn(&RuleChange) -> Option<&String>| -> Vec<String> { said.iter().filter(|says| !changes.iter().filter_map(of).any(|have| have.starts_with(says.as_str()))).cloned().collect() };
     let (new, gone) = (left(now, |change| change.now.as_ref()), left(before, |change| change.before.as_ref()));
-    all.extend(new.into_iter().map(|says| PartChange { part: None, before: None, now: Some(says) }));
-    all.extend(gone.into_iter().map(|says| PartChange { part: None, before: Some(says), now: None }));
+    all.extend(new.into_iter().map(|says| PartChange { part: None, before: None, now: Some(says), comes: None }));
+    all.extend(gone.into_iter().map(|says| PartChange { part: None, before: Some(says), now: None, comes: None }));
     all
 }
 
@@ -1741,7 +1770,7 @@ mod tests {
         let now_says: Vec<String> = changes.iter().filter_map(|change| change.now.clone()).chain(["Something else.".to_string()]).collect();
         let shown = by_part(&changes, &now_says, &[]);
         assert_eq!(shown.len(), changes.len() + 1);
-        assert_eq!(shown.last().unwrap(), &PartChange { part: None, before: None, now: Some("Something else.".into()) });
+        assert_eq!(shown.last().unwrap(), &PartChange { part: None, before: None, now: Some("Something else.".into()), comes: None });
         // A block taken out goes back to the usual answer.
         blocks.retain(|block| !["objection", "another_look", "join"].contains(&block.part.as_str()));
         let now = reads(&changed(&document, &rules, &blocks).unwrap().0).unwrap();
@@ -2234,7 +2263,7 @@ mod tests {
             by: vec!["committee".into()],
             needed: json!(2),
             first: Some(First { role: "committee".into(), at_least: 3 }),
-            words: vec![WordsOut { heading: Some("The office".into()), text: "The office is open on weekdays.".into(), step: None }],
+            words: vec![WordsOut { heading: Some("The office".into()), text: "The office is open on weekdays.".into(), step: None, comes: None }],
             ..Default::default()
         }));
         blocks
@@ -2336,6 +2365,78 @@ mod tests {
         assert_eq!(team_words::beside(&document, None, &next, false).unwrap().words.len(), 2, "beside the agreement as it opens they moved out of the step");
     }
 
+    /// A club where a step changes something and the next one puts it back.
+    fn there_and_back(first: Later, second: Later) -> Rules {
+        let (_, mut blocks) = blocks_of("club");
+        blocks.retain(|block| !["objection", "remove_member"].contains(&block.part.as_str()));
+        blocks.push(later("one", Later { people: Some(20), ..first }));
+        blocks.push(later("two", Later { people: Some(40), ..second }));
+        let (document, rules) = started(&blocks, None);
+        // It is a page again, its steps hold what was written, and it can be changed.
+        assert!(holds(&rules));
+        let read = sent(&page(&document, &rules));
+        let step = |blocks: &[Block], n: usize| blocks.iter().filter_map(|block| block.step.clone()).nth(n).unwrap();
+        for n in [0, 1] {
+            assert!(step(&read, n).gone.is_empty());
+            assert_eq!(step(&read, n).blocks.iter().map(|block| &block.part).collect::<Vec<_>>(), step(&blocks, n).blocks.iter().map(|block| &block.part).collect::<Vec<_>>());
+        }
+        assert_eq!(changed(&document, &rules, &read).unwrap_err()[0].says, NOTHING_CHANGED);
+        let mut more = read;
+        more.insert(0, Block { part: "words".into(), heading: Some("Hours".into()), text: Some("Open on weekdays.".into()), ..Default::default() });
+        assert!(changed(&document, &rules, &more).is_ok());
+        rules
+    }
+
+    #[test]
+    fn a_step_that_puts_back_what_the_one_before_changed_stays_a_page() {
+        let objects = |value: Value| vec![Block { part: "objection".into(), answers: Map::from_iter([("objection".to_string(), value)]), ..Default::default() }];
+        let rules = there_and_back(Later { blocks: objects(json!({ "notice_days": 2, "holds_days": 2 })), ..Default::default() }, Later { blocks: objects(json!("said")), ..Default::default() });
+        assert_eq!(rules.later[1].then.objection, teams::Objection::Said);
+        // And so where a decision is counted again as changing the rules is.
+        let all = |part: &str| decision(part, &[(json!("all"), &["committee"])]);
+        there_and_back(Later { blocks: vec![all("remove_member")], ..Default::default() }, Later { blocks: vec![all("change_agreement")], ..Default::default() });
+    }
+
+    #[test]
+    fn a_change_in_one_of_two_steps_says_which() {
+        let (_, mut blocks) = blocks_of("club");
+        let more = |needed: Value| vec![decision("change_agreement", &[(needed, &["committee", "member"])])];
+        blocks.push(later("day", Later { day: Some("2028-07-01".into()), blocks: vec![decision("add_member", &[(json!(2), &["committee", "member"])])], ..Default::default() }));
+        blocks.push(later("size", Later { people: Some(50), blocks: more(json!("two_thirds")), words: vec![WordsOut { heading: Some("Meetings".into()), text: "We meet twice.".into(), step: None, comes: None }], ..Default::default() }));
+        let (document, rules) = started(&blocks, None);
+        let mut now = sent(&page(&document, &rules));
+        let step = now.iter_mut().find(|block| block.part == "later.size").unwrap().step.as_mut().unwrap();
+        (step.blocks, step.words[0].text) = (more(json!("all")), "We meet often.".into());
+        let (next, changes) = changed(&document, &rules, &now).unwrap();
+        let comes = Some("Once the team has 50 people, these rules change.".to_string());
+        assert!(!changes.is_empty() && changes.iter().all(|change| change.id.starts_with("later.size.") && change.comes == comes), "{changes:?}");
+        assert!(by_part(&changes, &[], &[]).iter().all(|part| part.comes == comes));
+        let words = team_words::beside(&document, None, &next, false).unwrap().words;
+        assert_eq!(words.iter().map(|one| one.comes.clone()).collect::<Vec<_>>(), [comes.clone()]);
+        // So does whoever reads all of it: an invite, a link.
+        let said = team_words::said(&document, None).unwrap();
+        assert_eq!(said.words.iter().filter(|one| one.step.is_some()).map(|one| one.comes.clone()).collect::<Vec<_>>(), [comes]);
+    }
+
+    #[test]
+    fn a_new_role_says_what_it_gets_from_a_step_and_what_it_can_confirm() {
+        let (_, mut blocks) = blocks_of("club");
+        blocks.push(polls(vec![in_app(VOTE, "Vote in a poll", &["committee"])]));
+        let everyone = |more: &[&str]| polls(vec![in_app(VOTE, "Vote in a poll", &[&["committee", "member"], more].concat())]);
+        blocks.push(later("open", Later { event: Some("The club is registered".into()), by: vec!["committee".into(), "member".into()], needed: json!(1), blocks: vec![everyone(&[])], ..Default::default() }));
+        let (document, rules) = started(&blocks, None);
+        let mut now = sent(&page(&document, &rules));
+        let at = now.len() - 1;
+        now.insert(at, a_role("new_1", "Guest"));
+        let step = now.last_mut().unwrap().step.as_mut().unwrap();
+        step.by.push("new_1".into());
+        step.blocks = vec![everyone(&["new_1"])];
+        let (_, changes) = changed(&document, &rules, &now).unwrap();
+        let guest = changes.iter().find(|change| change.id == "role.guest").and_then(|change| change.now.clone()).unwrap();
+        assert!(guest.contains("What apps let them do then: \"Vote in a poll\" (app:proof-poll:vote). When this has happened: \u{201c}The club is registered\u{201d}"), "{guest}");
+        assert!(guest.ends_with("They can confirm that this has happened: \u{201c}The club is registered\u{201d}."), "{guest}");
+    }
+
     #[test]
     fn a_step_says_what_is_wrong_with_it_and_where() {
         let (_, club) = blocks_of("club");
@@ -2367,7 +2468,7 @@ mod tests {
             (Later { blocks: vec![decision("change_agreement", &[(json!("two_thirds"), &["board"])])], ..day() }, "", WHICH_ROLE),
             (Later { blocks: vec![a_role("new_one", "board")], ..day() }, "role.new_one", "This is for the whole agreement."),
             (Later { gone: vec!["objection".into()], ..day() }, "objection", "can't take this out"),
-            (Later { words: vec![WordsOut { heading: None, text: "The fee is [amount].".into(), step: None }], ..day() }, "words", "amount"),
+            (Later { words: vec![WordsOut { heading: None, text: "The fee is [amount].".into(), step: None, comes: None }], ..day() }, "words", "amount"),
         ] {
             let (at, why) = looked(step.clone());
             assert!(at == within && why.contains(says), "{step:?}: {at} {why}");

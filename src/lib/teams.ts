@@ -275,6 +275,8 @@ export interface PartChange {
   part: string | null;
   before: string | null;
   now: string | null;
+  /** For something in a step that comes later: what that step says of when it comes. */
+  comes?: string;
 }
 
 /** What a new version of an agreement says that the one before did not, and what it no longer says. */
@@ -323,6 +325,10 @@ export interface Later {
   due?: boolean;
   /** What it waits for beside its own event, in sentences. */
   waits?: string[];
+  /** Those who change the agreement are asked, and it does not come by itself. */
+  asks?: boolean;
+  /** The agreement it is read from: whoever says it happened says it of this one. */
+  version?: string;
 }
 
 /** What someone invited reads of the agreement's later parts: the one whose rules hold now, then those still to come. */
@@ -346,12 +352,16 @@ export function laterLine(later: Later, me: string, known: KnownPerson[], timing
   return others.length === 0 ? "Nobody in the team can confirm this right now." : `${listed(others)} can confirm it.`;
 }
 
-/** Under a step on the team's page, which says itself what brings it: where it stands. `asked`: someone said it happened, and others are still to. */
-export function stepStands(later: Later, me: string, known: KnownPerson[], timing: Timing[], asked: boolean): string[] {
+/** Under a step on the team's page, which says itself what brings it: where it stands. `asked`: the change by which someone said it happened, while others are still to. */
+export function stepStands(later: Later, me: string, known: KnownPerson[], timing: Timing[], asked?: Pick<Change, "signed_by" | "have" | "needed">): string[] {
   if (later.state !== "to_come") return [];
   if (later.due) return ["This has happened. Those who change the agreement are asked to make this change now."];
   if (timing.some((change) => change.act === "happened" && change.event === later.id)) return [TIME_WAIT];
-  if (asked) return ["Someone confirmed it. It waits for the others who confirm it."];
+  if (asked) {
+    const left = asked.needed - asked.have;
+    const who = asked.signed_by.includes(me) ? "You" : listed(asked.signed_by.map((did) => nameOf(did, me, known))) || "Someone";
+    return [`${who} confirmed it. ${left > 0 ? `It needs ${left === 1 ? "one" : left} more.` : "It takes effect once the team's history has it."}`];
+  }
   if (later.waits?.length) return later.waits;
   return later.when === "confirmed" && !later.i_can_confirm ? [laterLine(later, me, known)] : [];
 }
@@ -880,7 +890,7 @@ export function pastWord(act: string): string {
     object: "Someone objected to a change",
     withdraw: "An objection was withdrawn",
     sign_for: "An agreement was signed for the team",
-    happened: "A later part of the agreement came into force",
+    happened: "Something a later part of the agreement waits for happened",
     ended: "A rule's day came",
     ask_again: "Asked for another look at the agreement",
     looked: "The agreement was looked at again",

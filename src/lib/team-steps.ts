@@ -4,7 +4,8 @@
  * than just before it, so a change made to the page as it is now reaches
  * every step that leaves that block alone.
  */
-import { asSent, blockTitle, byKey, isApp, lookedAt, nowBlocks, pageOf, placedBlocks, roleKey, rolesOn, sentBlocks, structuredCloned, whoChanges, type Block, type BlockOut, type Inside, type Looked, type PageStore, type Placed, type Sides, type Step, type Words } from "./team-page";
+import { asSent, blockTitle, byKey, isApp, lookedAt, nowBlocks, pageOf, placedBlocks, roleKey, roleOnPage, rolesOn, sentBlocks, shownSays, stepsSay, structuredCloned, whoChanges, type Block, type BlockOut, type Inside, type Looked, type PageStore, type Placed, type Sides, type Step, type Words } from "./team-page";
+import { roleSays } from "./teams";
 
 /** An agreement holds so many changes that come later, and no more. */
 export const MAX_LATER = 8;
@@ -52,7 +53,7 @@ export function setEvent(block: Placed, typed: string): void {
 export function setKind(block: Placed, kind: string, blocks: Block[]): void {
   const { day: _, people: __, event: ___, ...kept } = block.step ?? {};
   block.kind = kind;
-  block.step = kind === "date" ? { ...kept, day: "" } : kind === "people" ? { ...kept, people: 0 } : { ...kept, event: "", by: kept.by?.length ? kept.by : whoChanges(blocks), needed: kept.needed ?? 1 };
+  block.step = kind === "date" ? { ...kept, day: "" } : kind === "people" ? { ...kept, people: 0 } : { ...kept, event: "", by: kept.by?.length ? kept.by : whoChanges(blocks), needed: kept.needed ?? "more_than_half" };
   block.bad = {};
 }
 
@@ -82,7 +83,12 @@ const withoutWords = (sides: Sides): Sides => ({ blocks: nowBlocks(sides.blocks)
 
 /** The page from a step on: as the Vault read it, or as it is put together here while the Vault can't. */
 function thenOf(page: Pick<PageStore, "blocks" | "rest">, block: BlockOut): Sides {
-  if (block.then) return block.then;
+  if (block.then) {
+    // Back at the usual answer, a block of the step is a block there all the same.
+    const { blocks, rest } = block.then;
+    const back = rest.filter((one) => !blocks.some((have) => have.part === one.part) && (block.step?.blocks ?? []).some((own) => own.part === one.part));
+    return back.length === 0 ? block.then : { blocks: [...blocks, ...back], rest: rest.filter((one) => !back.includes(one)) };
+  }
   return compose(beforeOf(page, block.part), block.step ?? {});
 }
 
@@ -106,7 +112,7 @@ export function insideOf(page: PageStore, part: string): Inside {
   const block = page.blocks.find((one) => one.part === part)!;
   const then = thenOf(page, block);
   // A role is called what it is called on the page as it is now.
-  const blocks = then.blocks.map((one) => (roleKey(one.part) === null ? one : (page.blocks.find((now) => now.part === one.part) ?? one)));
+  const blocks = then.blocks.map((one) => (roleKey(one.part) === null ? one : { ...one, name: page.blocks.find((now) => now.part === one.part)?.name ?? one.name }));
   const words = (block.step?.words ?? []).map(({ heading, text }): BlockOut => ({ part: "words", heading, text, says: [] }));
   const inside = pageOf({ title: page.title, is_a: page.is_a, blocks: [...blocks, ...words], rest: then.rest });
   return { part, page: inside, opened: placedBlocks(inside.blocks), before: structuredCloned(beforeOf(page, part)) };
@@ -170,7 +176,9 @@ export function stepFrom(step: Step, inside: Inside, blocks: Block[]): Step {
   // It waits for those who get the rules, unless it was said how many already.
   const heirs = whoChanges(inside.page.blocks).filter((role) => !whoChanges(inside.before.blocks).includes(role));
   if (made.first && !heirs.includes(made.first.role)) made.first = null;
-  if (!made.first && heirs.length > 0) {
+  // Said already that it waits for nobody: that stays, while nobody else gets them.
+  const had = whoChanges(inside.opened);
+  if (!made.first && heirs.some((role) => !had.includes(role))) {
     const most = blocks.find((block) => block.part === `role.${heirs[0]}`)?.at_most;
     made.first = { role: heirs[0], at_least: Math.min(FIRST, most ?? FIRST) };
   }
@@ -264,6 +272,42 @@ export function applied(page: PageStore, part: string): void {
   page.rest = page.rest.filter((one) => !fresh.some((own) => own.part === one.part));
 }
 
+/** What a step says while its block is closed: who confirms it, each thing it changes, and what it waits for. */
+export interface StepShort {
+  who: string | null;
+  /** How it comes. */
+  comes: string;
+  parts: { title: string; lines: string[] }[];
+  words: Words[];
+  waits: string[];
+}
+
+/**
+ * A step in short, from what is picked in it and what the Vault read of the
+ * page from then on. Every sentence of it is in the block's own `says`.
+ */
+export function stepInShort(page: Pick<PageStore, "blocks" | "rest" | "is_a">, block: BlockOut, settled = true): StepShort {
+  const step = block.step ?? {};
+  // What the Vault read still stands while only the rest of the page is written.
+  const read = !!block.then && (settled || (block as Partial<Placed>).was === asSent(block));
+  const then = read ? thenOf(page, block) : compose(beforeOf(page, block.part), step);
+  const before = beforeOf(page, block.part);
+  const title = (one: Block) => blockTitle(one, then.blocks, page.is_a);
+  const own = (step.blocks ?? []).map((one) => then.blocks.find((other) => other.part === one.part) ?? { ...one, says: [] });
+  const gone = (step.gone ?? []).map((part) => before.blocks.find((one) => one.part === part) ?? { part, says: [] });
+  const confirmed = step.event !== undefined && step.event !== null;
+  const waits = step.first ? [`It waits until at least ${step.first.at_least} ${step.first.at_least === 1 ? "person holds" : "people hold"} the role ${roleSays(roleOnPage(page.blocks, step.first.role))}.`] : [];
+  const steps = page.blocks.filter((one) => one.step);
+  if (steps.length > 1 && steps[steps.length - 1].part === block.part) waits.push("The changes that come later come in this order. One that does not happen holds back those after it until the team signs a new version.");
+  return {
+    who: confirmed ? `Confirmed by ${isEveryone(step.by ?? [], page.blocks) && String(step.needed ?? 1) === "1" ? "anyone in the team" : stepsSay([{ needed: step.needed ?? 1, of: step.by ?? [] }], page.blocks)[0]}.` : null,
+    comes: step.asks ? "Then these changes are put to those who decide:" : "Then, with nobody signing again:",
+    parts: [...own.map((one) => ({ title: title(one), lines: shownSays(one, then.blocks, false, read) })), ...gone.map((one) => ({ title: title(one), lines: ["Taken out."] }))],
+    words: (step.words ?? []).filter((one) => one.text.trim()),
+    waits,
+  };
+}
+
 /** The roles whose word can bring a step: those that change the rules now, and with every step before it. */
 export function confirmersOf(page: Pick<PageStore, "blocks" | "rest">, part: string): string[] {
   const steps = page.blocks.filter((block) => block.step);
@@ -289,5 +333,7 @@ export function pageAt(page: PageStore, at: number): PageStore {
   const inside = insideOf(page, steps[Math.min(at, steps.length) - 1].part).page;
   // The words people signed stand in it too, where they stand now.
   const words = page.blocks.filter((block) => block.part === "words");
-  return { ...inside, blocks: [...inside.blocks.filter((block) => block.part !== "words"), ...words, ...inside.blocks.filter((block) => block.part === "words").map((block, n) => ({ ...block, key: -1 - n }))] };
+  // And so do those that came with the steps before it: they are nothing new by then.
+  const came = steps.slice(0, Math.min(at, steps.length) - 1).flatMap((block) => block.step!.words ?? []).map(({ heading, text }, n): Placed => ({ part: "words", heading, text, says: [], key: page.next + n }));
+  return { ...inside, blocks: [...inside.blocks.filter((block) => block.part !== "words"), ...words, ...came, ...inside.blocks.filter((block) => block.part === "words").map((block, n) => ({ ...block, key: -1 - n }))] };
 }

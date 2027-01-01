@@ -948,7 +948,7 @@ pub(crate) fn event_of(stage: &teams::Later) -> Option<&str> {
 
 /// The words that come with a step, as a team's agreement holds its own.
 pub(crate) fn stage_words(stage: &teams::Later) -> Vec<crate::team_words::WordsOut> {
-    stage.words.iter().map(|one| crate::team_words::WordsOut { heading: one.heading.clone(), text: one.text.clone(), step: Some(stage.id.clone()) }).collect()
+    stage.words.iter().map(|one| crate::team_words::WordsOut { heading: one.heading.clone(), text: one.text.clone(), step: Some(stage.id.clone()), comes: None }).collect()
 }
 
 /// The rules a step is compared with: those that hold just before it.
@@ -1385,6 +1385,10 @@ pub(crate) struct RuleChange {
     pub id: String,
     pub before: Option<String>,
     pub now: Option<String>,
+    /// For a sentence of a step that comes later: what that step says of
+    /// when it comes, so that whoever reads the change knows which it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comes: Option<String>,
 }
 
 pub(crate) fn needed_of(value: &Value) -> Option<Needed> {
@@ -1945,6 +1949,30 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
     all
 }
 
+/// What everyone in the team may do is said no differently once a new role
+/// may too, so it is said of the role: what apps let it do, now and from
+/// each step on, and what anyone in the team can say happened.
+fn also_new(now: &Rules, role: &str) -> String {
+    let named = |rules: &Rules, powers: &[String]| join_steps(&powers.iter().map(|power| format!("\"{}\" ({power})", rules.says(power).unwrap_or_default())).collect::<Vec<_>>());
+    let mut also = String::new();
+    let mut had: Vec<String> = now.app_may(role).to_vec();
+    if !had.is_empty() {
+        also.push_str(&format!(" What apps let them do: {}.", named(now, &had)));
+    }
+    for stage in &now.later {
+        let can: Vec<String> = stage.then.app_may(role).to_vec();
+        let more: Vec<String> = can.iter().filter(|power| !had.contains(power)).cloned().collect();
+        if !more.is_empty() {
+            also.push_str(&format!(" What apps let them do then: {}. {}", named(&stage.then, &more), stage.says));
+        }
+        had = can;
+        if let (teams::When::Confirmed { by: WhoMayPause::EveryPerson, .. }, Some(event)) = (&stage.when, event_of(stage)) {
+            also.push_str(&format!(" They can confirm that this has happened: \u{201c}{event}\u{201d}."));
+        }
+    }
+    also
+}
+
 /// What differs between two sets of rules, sentence by sentence. A role
 /// `now` calls by another name is the same role, and what `before` said
 /// of a name earlier still is no change.
@@ -1955,16 +1983,15 @@ pub(crate) fn changes(before: &Rules, now: &Rules) -> Vec<RuleChange> {
             sentence.id = format!("role.{called}");
         }
     }
+    let of_step = |rules: &Rules, id: &str| rules.later.iter().find(|stage| id.strip_prefix("later.").and_then(|id| id.strip_prefix(stage.id.as_str())).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))).map(|stage| stage.says.clone());
+    let comes = |id: &str| of_step(now, id).or_else(|| of_step(before, id));
     let mut all: Vec<RuleChange> = old.iter().filter_map(|was| {
         let is = new.iter().find(|sentence| sentence.id == was.id).map(|sentence| sentence.says.clone());
-        (is.as_ref() != Some(&was.says)).then(|| RuleChange { id: was.id.clone(), before: Some(was.says.clone()), now: is })
+        (is.as_ref() != Some(&was.says)).then(|| RuleChange { id: was.id.clone(), before: Some(was.says.clone()), now: is, comes: comes(&was.id) })
     }).collect();
     all.extend(new.iter().filter(|sentence| !old.iter().any(|was| was.id == sentence.id)).map(|sentence| {
-        // What everyone may do in an app is said no differently once a new
-        // role may too, so it is said of the role.
-        let may: Vec<String> = sentence.id.strip_prefix("role.").map(|role| now.app_may(role)).unwrap_or_default().iter().map(|power| format!("\"{}\" ({power})", now.says(power).unwrap_or_default())).collect();
-        let apps = if may.is_empty() { String::new() } else { format!(" What apps let them do: {}.", join_steps(&may)) };
-        RuleChange { id: sentence.id.clone(), before: None, now: Some(format!("{}{apps}", sentence.says)) }
+        let also = sentence.id.strip_prefix("role.").map(|role| also_new(now, role)).unwrap_or_default();
+        RuleChange { id: sentence.id.clone(), before: None, now: Some(format!("{}{also}", sentence.says)), comes: comes(&sentence.id) }
     }));
     all
 }
@@ -2118,7 +2145,7 @@ pub(crate) fn written_next(current: &Value, hash: &str, me: &str, before: &Rules
         let who = |list: &[crate::team_words::NamedOut]| list.iter().find(|one| one.what == what).map(|one| one.who.clone());
         if who(&old) != who(&new) && !changed.iter().any(|change| change.id == id) {
             let says = says.iter().find(|sentence| sentence.id == id).map(|sentence| sentence.says.clone());
-            changed.push(RuleChange { id: id.into(), before: says.clone(), now: says });
+            changed.push(RuleChange { id: id.into(), before: says.clone(), now: says, comes: None });
         }
     }
     if changed.is_empty() && !worded() {
@@ -2765,7 +2792,7 @@ mod tests {
 
         // A role of its own, by the name a person types.
         let (added, changed) = next(&current, &[edit("roles.add", json!({ "name": " Night  Watch ", "may": ["contribute", "read"] }))]).unwrap();
-        assert_eq!(changed, [RuleChange { id: "role.night_watch".into(), before: None, now: Some("Whoever holds the role night watch can read what the team shares and add to it.".into()) }]);
+        assert_eq!(changed, [RuleChange { id: "role.night_watch".into(), before: None, now: Some("Whoever holds the role night watch can read what the team shares and add to it.".into()), comes: None }]);
         assert_eq!(answers(&now(&added))["may.night_watch"], json!(["read", "contribute"]));
         assert!(keeps_the_people(&current, &added));
         for (name, why) in [("Director", "already"), ("every person", "letters a to z"), ("9th", "letters a to z"), ("Tr\u{e9}sorier", "letters a to z"), ("", "letters a to z")] {

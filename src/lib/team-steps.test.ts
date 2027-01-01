@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { asSent, blockTitle, byKey, pageChanges, pageOf, reviewParts, sentBlocks, shownSays, stepsLast, stepTitle, withNewRole, withoutRole, type Block, type BlockOut, type Looked, type PageStore } from "./team-page";
-import { applied, asBefore, canPutBack, closeInside, confirmersOf, eventTyped, heirsOf, insideAsked, insideOf, isEveryone, lookedInside, marksAt, MAX_LATER, newStep, pageAt, putBack, setEvent, setKind, stepChanges, stepKind } from "./team-steps";
+import { applied, asBefore, canPutBack, closeInside, confirmersOf, eventTyped, heirsOf, insideAsked, insideOf, isEveryone, lookedInside, marksAt, MAX_LATER, newStep, pageAt, putBack, setEvent, setKind, stepChanges, stepInShort, stepKind } from "./team-steps";
 
 const out = (blocks: Block[]): BlockOut[] => blocks.map((block) => ({ ...block, says: [{ id: block.part, says: `Says ${block.part}.` }] }));
 const director = { needed: 1, of: ["director"] };
@@ -28,7 +28,7 @@ const change = (now: PageStore, step: string, part: string, of: string[]) => {
 test("a step waits for one thing, and what is typed for it is what is signed", () => {
   const now = page();
   const step = add(now, "revenue");
-  assert.deepEqual([step.part, step.step!.event, step.step!.by, step.step!.needed], ["later.step_1", "", ["director"], 1]);
+  assert.deepEqual([step.part, step.step!.event, step.step!.by, step.step!.needed], ["later.step_1", "", ["director"], "more_than_half"]);
   assert.equal(blockTitle(step, now.blocks, null), "What changes later");
   setEvent(step, " $1,000,000 ");
   assert.equal(step.step!.event, "yearly revenue passes $1,000,000");
@@ -198,9 +198,84 @@ test("the page from a step on, with what is another then", () => {
   assert.deepEqual(then.filter((block) => block.part === "words").map((block) => [block.text, block.key < 0]), [["We make tools.", false], ["Thanks.", true]]);
 });
 
+test("a step that puts a block back at the usual answer still has it", () => {
+  const now = page();
+  const step = add(now, "own");
+  change(now, step.part, "change_agreement", ["staff"]);
+  // The Vault gives a block that is back at the usual answer among the rest.
+  step.step!.blocks = [{ part: "add_member", steps: [director] }];
+  const all = out([{ part: "role.director" }, { part: "role.staff" }, { part: "change_agreement", steps: [director] }]);
+  step.then = { blocks: all, rest: out([{ part: "add_member", steps: [director] }, { part: "sign", steps: [director] }]) };
+  const inside = insideOf(now, step.part);
+  assert.equal(inside.page.blocks.filter((block) => block.part === "add_member").length, 1);
+  assert.deepEqual(inside.page.rest.map((block) => block.part), ["sign"]);
+});
+
+test("the page from a later step on has the words of the steps before it, and a role's own sentences there", () => {
+  const now = page();
+  const [one, two] = [add(now, "own"), add(now, "own")];
+  change(now, one.part, "add_member", ["staff"]);
+  one.step!.words = [{ heading: "First", text: "One." }];
+  change(now, two.part, "change_agreement", ["staff"]);
+  two.step!.words = [{ heading: "Second", text: "Two." }];
+  const words = pageAt(now, 2).blocks.filter((block) => block.part === "words");
+  assert.deepEqual(words.map((block) => [block.text, block.key < 0]), [["We make tools.", false], ["One.", false], ["Two.", true]]);
+  two.then = { blocks: [{ part: "role.staff", name: "Old", says: [{ id: "role.staff", says: "Staff change the rules." }] }], rest: [] };
+  at(now, "role.staff").name = "Crew";
+  const role = at(pageAt(now, 2), "role.staff");
+  assert.deepEqual([role.name, role.says[0].says], ["Crew", "Staff change the rules."]);
+});
+
+test("a new role confirms what anyone in the team does, and not what those who change the rules do", () => {
+  const now = page();
+  const step = add(now, "own");
+  step.step!.by = ["director", "staff"];
+  withNewRole(now.blocks, "guest");
+  assert.deepEqual(step.step!.by, ["director", "staff", "guest"]);
+  at(now, "change_agreement").steps = [{ needed: 1, of: ["director", "staff"] }];
+  step.step!.by = ["director", "staff"];
+  withNewRole(now.blocks, "guest");
+  assert.deepEqual(step.step!.by, ["director", "staff"]);
+});
+
+test("once it is said that a step does not wait for anyone, that stays", () => {
+  const now = page();
+  const step = add(now, "own");
+  change(now, step.part, "change_agreement", ["staff"]);
+  assert.deepEqual(step.step!.first, { role: "staff", at_least: 5 });
+  step.step = { ...step.step, first: null };
+  change(now, step.part, "add_member", ["staff"]);
+  assert.equal(step.step!.first ?? null, null);
+});
+
+test("whoever signs a change reads which step it is in", () => {
+  const comes = "Once the team has 50 people, these rules change.";
+  const parts = reviewParts(null, null, [{ part: "later.a", before: "From then on: two.", now: "From then on: all.", comes }], { now: [], before: [], takes_over: null, unreadable: false, words: [{ before: null, now: { heading: "Profit", text: "We share it.", step: "a" }, after: null, comes }] });
+  assert.deepEqual(parts.map((part) => part.note), [`In the change that comes later: ${comes}`, `Not part of the agreement yet. They come with this: ${comes}`]);
+  const own = reviewParts(null, null, [{ part: "later.a", before: null, now: comes, comes }], null);
+  assert.equal(own[0].note, null);
+});
+
+test("a step in short: who confirms it, each thing it changes, and what it waits for", () => {
+  const now = page();
+  const step = add(now, "own");
+  assert.deepEqual([stepInShort(now, step).parts, stepInShort(now, step).who], [[], "Confirmed by more than half of those with the role director."]);
+  change(now, step.part, "add_member", ["staff"]);
+  step.step = { ...step.step, needed: 1, asks: true, first: { role: "staff", at_least: 5 }, words: [{ heading: null, text: "Thanks." }] };
+  // Half filled, it says what is picked so far.
+  const half = stepInShort(now, step, false);
+  assert.deepEqual([half.who, half.comes], ["Confirmed by any one person with the role director.", "Then these changes are put to those who decide:"]);
+  assert.deepEqual(half.parts, [{ title: "Letting someone in", lines: ["Takes any one person with the role staff."] }]);
+  assert.deepEqual([half.words.length, half.waits], [1, ["It waits until at least 5 people hold the role Staff."]]);
+  step.step = { ...step.step, by: ["director", "staff"] };
+  assert.equal(stepInShort(now, step).who, "Confirmed by anyone in the team.");
+  const two = add(now, "date");
+  assert.deepEqual([stepInShort(now, two).who, stepInShort(now, step).waits.length], [null, 1]);
+  assert.match(stepInShort(now, two).waits[0], /^The changes that come later come in this order\./);
+});
+
 test("a step says when it comes and what changes, and each is reviewed under its own heading", () => {
   const block: BlockOut = { part: "later.a", step: { people: 50 }, says: [{ id: "later.a", says: "Once the team has 50 people, these rules change." }, { id: "later.a.waits", says: "It waits." }, { id: "later.a.needed.sign", says: "From then on: anyone signs." }] };
-  assert.deepEqual(shownSays(block, [block]), ["Once the team has 50 people, these rules change.", "From then on: anyone signs."]);
   assert.equal(shownSays(block, [block], true).length, 3);
   assert.deepEqual(shownSays({ ...block, says: [] }, [block]), ["Shown once everything is filled in."]);
   const [was, is] = [page(), page(block)];

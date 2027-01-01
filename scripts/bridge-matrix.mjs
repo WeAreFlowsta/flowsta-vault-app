@@ -42,6 +42,9 @@
  *   node scripts/bridge-matrix.mjs --phase=stage     # 2.0: a team whose agreement says what changes later; the
  *       owner changes the agreement twice (the second takes every person's signature), then confirms the step and
  *       both Vaults read the later rules in force (MATRIX_PHASE=stage scripts/matrix-devices.sh).
+ *   node scripts/bridge-matrix.mjs --phase=later     # 2.0: a team's page of blocks with two steps that come later:
+ *       one waits for people and is confirmed by one Vault, one is asked about and then signed
+ *       (MATRIX_PHASE=later scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=keeper    # 2.0: a computer that keeps copies for a team: it joins the
  *       team's home from its seed alone and can open nothing (MATRIX_PHASE=keeper scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=members   # 2.0: a suspension the team's rules refuse says why at once,
@@ -11829,6 +11832,196 @@ async function runCompanyLeg() {
   );
 }
 
+// What changes later, on a team's page of blocks: a step that waits for
+// people to be there, is confirmed by one Vault and followed by the other;
+// one that is asked about, which those who decide then sign; and the
+// agreement changed after a step came.
+async function runLaterLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
+  if (!a || !b)
+    throw new Error("--phase=later needs VAULT_MATRIX_PORT and VAULT_MATRIX_RESTORE_PORT (two FRESH instances)");
+  const stamp = Date.now();
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 400);
+  const make = async (port, tag) => {
+    const made = await vaultFetch(port, "/dev/setup-identity", {
+      method: "POST",
+      body: {
+        api_url: API,
+        password: `Matrix-later-${randomHash().slice(0, 12)}!`,
+        email: `matrix-later-${tag}-${stamp}@example.com`,
+        display_name: `Matrix Later ${tag.toUpperCase()}`,
+      },
+    });
+    record(`${tag.toUpperCase()} created on staging`, made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ""} ${made.data?.description || ""}`);
+    if (made.status !== 200) return null;
+    record(`conductor ready after ${tag.toUpperCase()}`, await waitConductorReady(port, 180));
+    return made.data;
+  };
+  const A = await make(a, "a");
+  const B = await make(b, "b");
+  if (!A || !B) return;
+  const ag = async (port, body) => {
+    const r = await vaultFetch(port, "/dev/agreement", { method: "POST", body });
+    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || "" };
+  };
+  const until = async (test, secs = 120, every = 3000) => {
+    const t0 = Date.now();
+    for (;;) {
+      await ag(a, { do: "round" });
+      await ag(b, { do: "round" });
+      const got = await test();
+      if (got) return { ok: true, secs: Math.round((Date.now() - t0) / 1000), got };
+      if (Date.now() - t0 > secs * 1000) return { ok: false, secs, got };
+      await new Promise((r) => setTimeout(r, every));
+    }
+  };
+  const SHOP = "we open a second shop";
+  const PROFIT = "we make a profit";
+  const WORDS = "We share a tenth of the profit.";
+  const takes = (part, needed, ...of) => ({ part, steps: [{ needed, of }] });
+  const started = await ag(a, {
+    do: "team-page-new",
+    title: "Harbor Tools",
+    is_a: "a company",
+    blocks: [
+      { part: "role.manager", name: "Manager", about: "Looks after the team and its apps." },
+      { part: "role.staff", name: "Staff", about: "Sees what is shared and adds to it." },
+      takes("add_member", 1, "manager"),
+      takes("change_agreement", "all", "manager"),
+      { part: "later.shop", step: { event: SHOP, by: ["manager"], needed: 1, first: { role: "staff", at_least: 1 }, blocks: [takes("add_member", 1, "manager", "staff")] } },
+      { part: "later.profit", step: { event: PROFIT, by: ["manager"], needed: 1, asks: true, words: [{ heading: "Profit", text: WORDS }] } },
+    ],
+  });
+  const team = started.data?.key;
+  record("A starts a company from a page with two steps that come later", started.ok && /^[0-9a-f]{64}$/.test(team || ""), `${started.why} ${short(started.data)}`);
+  if (!team) return;
+  const teamOn = async (port) => ((await ag(port, { do: "teams" })).data || []).find((t) => t.team === team);
+  const pageOn = async (port) => (await ag(port, { do: "team-page", team })).data;
+  const blockOf = (page, part) => (page?.blocks || []).find((one) => one.part === part);
+  const saysOf = (page, part) => (blockOf(page, part)?.says || []).map((one) => one.says).join(" ");
+  const stepOf = (t, id) => (t?.later || []).find((one) => one.id === id);
+  // The blocks of a page as they are sent: what the Vault says of each is left out.
+  const sent = (page) => page.blocks.map(({ says, short: few, then, ...block }) => block);
+  const home = await until(async () => {
+    const t = await teamOn(a);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 300);
+  const first = await pageOn(a);
+  record(
+    "its page says both steps in full, and only a manager lets someone in today",
+    home.ok && saysOf(first, "later.shop").includes(SHOP) && /From then on:/.test(saysOf(first, "later.shop")) && saysOf(first, "later.profit").includes(WORDS) && !/staff/i.test(saysOf(first, "add_member")),
+    `${home.secs} s ${short(saysOf(first, "later.shop"))} ${short(saysOf(first, "later.profit"))}`,
+  );
+  if (!home.ok) return;
+  record(
+    "the first step waits for someone to be staff, and can't be confirmed before",
+    stepOf(home.got, "shop")?.waits?.length > 0 && !stepOf(home.got, "shop").due,
+    short(home.got.later),
+  );
+  const early = await ag(a, { do: "team-stage", team, event: "shop" });
+  const stillWaits = await teamOn(a);
+  record("saying it happened too early brings nothing", stepOf(stillWaits, "shop")?.state === "to_come" && !/staff/i.test(saysOf(await pageOn(a), "add_member")), `${early.ok} ${early.why} ${short(stepOf(stillWaits, "shop"))}`);
+
+  const invite = await ag(a, { do: "team-change", team, change: { act: "add", member: B.did, kind: "person", roles: ["staff"] } });
+  const invitesOn = async (port) => ((await ag(port, { do: "team-invites" })).data || []).find((i) => i.proposal === invite.data?.proposal);
+  const gotInvite = await until(async () => invitesOn(b), 300);
+  record(
+    "the invite shows B what changes later, before B is in",
+    invite.ok && gotInvite.ok && !gotInvite.got?.problem && short(gotInvite.got).length > 0 && JSON.stringify(gotInvite.got).includes(SHOP) && JSON.stringify(gotInvite.got).includes(WORDS),
+    `${invite.why} ${gotInvite.secs} s ${short(gotInvite.got)}`,
+  );
+  const accepted = gotInvite.ok ? await ag(b, { do: "team-accept", proposal: invite.data.proposal }) : { ok: false, why: "never arrived" };
+  record("B accepts", accepted.ok, accepted.why);
+  const two = async (port) => {
+    const t = await teamOn(port);
+    return t?.in_team && t.members?.length === 2 ? t : null;
+  };
+  const inA = await until(() => two(a), 300);
+  const inB = await until(() => two(b), 900);
+  record(
+    "both Vaults hold a team of two: the first step waits for nothing but its own event, A can confirm it and B can't",
+    inA.ok && inB.ok && stepOf(inA.got, "shop")?.waits?.length === 0 && stepOf(inA.got, "shop").i_can_confirm && !stepOf(inB.got, "shop")?.i_can_confirm && !inB.got.i_may?.includes("add_member"),
+    `${inA.secs} s ${inB.secs} s ${short(inA.got?.later)} ${short(inB.got?.later)}`,
+  );
+  if (!inA.ok || !inB.ok) return;
+  const notB = await ag(b, { do: "team-stage", team, event: "shop" });
+  record("B, who is not a manager, can't say that it happened", !notB.ok, notB.why);
+  const came = await ag(a, { do: "team-stage", team, event: "shop" });
+  record("A says that it happened", came.ok, `${came.why} ${short(came.data)}`);
+  const open = async (port) => {
+    const [t, page] = [await teamOn(port), await pageOn(port)];
+    return page && !blockOf(page, "later.shop") && blockOf(page, "later.profit") && /staff/i.test(saysOf(page, "add_member")) ? { t, page } : null;
+  };
+  const openA = await until(() => open(a), 600);
+  const openB = await until(() => open(b), 900);
+  record(
+    "on both Vaults the step is in force, its block is gone from the page, the other still waits, and B may let people in",
+    openA.ok && openB.ok && openB.got.t.i_may?.includes("add_member") && !openB.got.t.i_may?.includes("change_agreement") && openA.got.page.version === openB.got.page.version,
+    `${openA.secs} s ${openB.secs} s ${short(openB.got?.t?.i_may || (await teamOn(b))?.later)}`,
+  );
+  if (!openA.ok || !openB.ok) return;
+
+  // The agreement changed by A while a step is in force.
+  const at = openA.got.page;
+  const edited = [...sent(at).filter((block) => !block.step), { part: "words", heading: "Hours", text: "The shop is open on weekdays." }, ...sent(at).filter((block) => block.step)];
+  const body = { team, version: at.version, title: at.title, is_a: at.is_a, blocks: edited };
+  const shows = await ag(a, { do: "team-page-preview", ...body });
+  record(
+    "before A changes the agreement, it says the one thing that differs, and not the step that came as new",
+    shows.ok && !shows.data?.missing?.length && JSON.stringify(shows.data).includes("open on weekdays") && !shows.data.parts?.includes("add_member"),
+    `${shows.why} ${short(shows.data)}`,
+  );
+  const changed = shows.ok ? await ag(a, { do: "team-page-change", ...body, seen: shows.data.seen }) : { ok: false, why: "never shown" };
+  record("A signs it, and it holds at once", changed.ok && changed.data?.placed === true, `${changed.why} ${short(changed.data)}`);
+  const kept = async (port) => {
+    const page = await pageOn(port);
+    return page && page.version !== at.version && JSON.stringify(page.blocks).includes("open on weekdays") ? page : null;
+  };
+  const keptA = await until(() => kept(a), 300);
+  const keptB = await until(() => kept(b), 900);
+  record(
+    "both Vaults read the new version: what the step brought still holds, and the next step is still to come",
+    keptA.ok && keptB.ok && /staff/i.test(saysOf(keptB.got, "add_member")) && !blockOf(keptB.got, "later.shop") && !!blockOf(keptB.got, "later.profit"),
+    `${keptA.secs} s ${keptB.secs} s ${short(keptB.got?.blocks?.map((one) => one.part))}`,
+  );
+  if (!keptA.ok || !keptB.ok) return;
+
+  // The step that is asked about: nothing changes until it is signed.
+  const made = await ag(a, { do: "team-stage", team, event: "profit" });
+  record("A says that the second one happened", made.ok, `${made.why} ${short(made.data)}`);
+  const due = async (port) => {
+    const t = await teamOn(port);
+    return stepOf(t, "profit")?.due ? t : null;
+  };
+  const dueA = await until(() => due(a), 600);
+  const dueB = await until(() => due(b), 900);
+  const waiting = await pageOn(b);
+  record(
+    "both Vaults say it waits for an answer, and its words are not part of the agreement yet",
+    dueA.ok && dueB.ok && !waiting.blocks.some((block) => block.part === "words" && block.text?.includes("a tenth")),
+    `${dueA.secs} s ${dueB.secs} s ${short(stepOf(dueB.got, "profit"))}`,
+  );
+  if (!dueA.ok || !dueB.ok) return;
+  const now = await pageOn(a);
+  const filled = { team, version: now.version, title: now.title, is_a: now.is_a, blocks: [...sent(now).filter((block) => !block.step), { part: "words", heading: "Profit", text: WORDS }] };
+  const looks = await ag(a, { do: "team-page-preview", ...filled });
+  record("A looks over the version with the step in it", looks.ok && !looks.data?.missing?.length && JSON.stringify(looks.data).includes(WORDS), `${looks.why} ${short(looks.data)}`);
+  const answered = looks.ok ? await ag(a, { do: "team-page-change", ...filled, seen: looks.data.seen }) : { ok: false, why: "never shown" };
+  record("A signs it", answered.ok && answered.data?.placed === true, `${answered.why} ${short(answered.data)}`);
+  const done = async (port) => {
+    const [t, page] = [await teamOn(port), await pageOn(port)];
+    return page?.blocks.some((block) => block.part === "words" && block.text === WORDS) && !page.blocks.some((block) => block.step) && !stepOf(t, "profit")?.due ? page : null;
+  };
+  const doneA = await until(() => done(a), 300);
+  const doneB = await until(() => done(b), 900);
+  record(
+    "both Vaults read its words as part of the agreement, with nothing left to come",
+    doneA.ok && doneB.ok && doneA.got.version === doneB.got.version,
+    `${doneA.secs} s ${doneB.secs} s ${short(doneB.got?.blocks?.map((one) => one.part))}`,
+  );
+}
+
 async function runSoloLeg() {
   const a = Number(process.env.VAULT_MATRIX_PORT || 0);
   const b = Number(process.env.VAULT_MATRIX_RESTORE_PORT || 0);
@@ -15752,6 +15945,18 @@ async function hardeningLeg() {
   if (PHASE === "nodelist") {
     await askForRateLimitExemption();
     await runNodeListLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "later") {
+    await askForRateLimitExemption();
+    await runLaterLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,

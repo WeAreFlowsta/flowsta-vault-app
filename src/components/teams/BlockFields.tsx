@@ -363,7 +363,7 @@ const StepFields = component$<Part>(({ page, block, testid, onInside$ }) => {
       {first && (
         <NumberField
           key={`first-${first}`}
-          label={`How many people must hold the role ${roleOnPage(page.blocks, first)} first?`}
+          label={`How many must hold the role ${roleOnPage(page.blocks, first)} first?`}
           value={step.first?.at_least ?? null}
           least={1}
           most={500}

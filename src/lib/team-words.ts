@@ -7,6 +7,8 @@ export interface TeamWordsPart {
   text: string;
   /** The step they come with, where they are not part of the agreement yet. */
   step?: string | null;
+  /** What that step says of when it comes. */
+  comes?: string;
 }
 
 /** What a role is there for, in the team's own words. */
@@ -57,6 +59,8 @@ export interface WordsChange {
   now: TeamWordsPart | null;
   /** The part it comes after. Null: it is the first, or is taken out. */
   after: PagePart | null;
+  /** For words that come with a step: what that step says of when it comes. */
+  comes?: string;
 }
 
 /** A role's name as a title: "Night watch". */
@@ -68,7 +72,7 @@ export function roleTitle(role: string): string {
 /** What a step that comes later is called while it is not said what it waits for. */
 export const LATER = "What changes later";
 /** Said at words that come with a step: nobody is held to them before. */
-export const WORDS_LATER = "Not part of the agreement yet. They come with a change that comes later.";
+export const wordsLater = (comes?: string): string => `Not part of the agreement yet. ${comes ? `They come with this: ${comes}` : "They come with a change that comes later."}`;
 
 /** The name of each part of a team's page, as its heading says it. */
 export const PART_NAMES: Record<string, string> = {

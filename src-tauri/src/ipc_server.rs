@@ -7080,6 +7080,19 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
                 Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
             }
         }
+        // A team as a page of blocks: started, read, looked over and changed.
+        "team-page" => out(crate::team_home::page_of(&app, &text("team")).await.map(|page| to(&page))),
+        "team-page-new" | "team-page-preview" | "team-page-change" => match serde_json::from_value::<Vec<crate::team_page::Block>>(body.get("blocks").cloned().unwrap_or(serde_json::Value::Null)) {
+            Ok(blocks) => {
+                let (team, version, title, is_a) = (text("team"), text("version"), text("title"), maybe("is_a"));
+                match text("do").as_str() {
+                    "team-page-new" => out(crate::team_home::start_page(&app, &title, is_a.as_deref(), &blocks).await.map(|key| json!({ "key": key }))),
+                    "team-page-preview" => out(crate::team_home::page_preview(&app, &team, &version, &title, is_a.as_deref(), &blocks).await.map(|shows| to(&shows))),
+                    _ => out(crate::team_home::page_change(&app, &team, &version, &text("seen"), &title, is_a.as_deref(), &blocks).await.map(|placed| json!({ "placed": placed }))),
+                }
+            }
+            Err(why) => out(Err::<serde_json::Value, String>(why.to_string())),
+        },
         "team-rule-keep" => out(crate::team_home::rule_keep(&app, &text("team"), &text("rule"), &text("says")).await.map(|placed| json!({ "placed": placed }))),
         "team-look-ask" => out(crate::team_home::look_ask(&app, &text("team")).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
         "team-looked" => out(crate::team_home::looked(&app, &text("team")).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
@@ -7096,7 +7109,7 @@ async fn dev_agreement_handler(State(state): State<Arc<IpcState>>, Json(body): J
         "team-join-asked-dismiss" => out(crate::team_join::asked_dismiss(&app, &text("team")).await.map(|_| json!({}))),
         "team-ask-pause" => out(crate::pause_asks::send(&app, &text("team"), &text("what"), body.get("why").and_then(serde_json::Value::as_str).map(str::to_string)).await.map(|left| json!({ "left": left }))),
         "team-ask-dismiss" => out(crate::pause_asks::dismiss(&app, &text("team"), &text("what"), &text("by")).await.map(|_| json!({}))),
-        "team-stage" => out(crate::team_home::stage_happened(&app, &text("team"), &text("event")).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
+        "team-stage" => out(crate::team_home::stage_happened(&app, &text("team"), &text("event"), maybe("version").as_deref()).await.map(|(proposal, placed)| json!({ "proposal": proposal, "placed": placed }))),
         "team-invites" => out(crate::team_home::invites_out(&app).await.map(|list| to(&list))),
         "team-accept" => out(crate::team_home::accept(&app, &text("proposal")).await.map(|_| json!({}))),
         "team-decline" => out(crate::team_home::decline(&app, &text("proposal")).await.map(|_| json!({}))),

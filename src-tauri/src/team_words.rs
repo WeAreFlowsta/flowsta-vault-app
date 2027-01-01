@@ -36,6 +36,10 @@ pub(crate) struct WordsOut {
     /// not part of the agreement yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
+    /// What that step says of when it comes, for whoever reads the whole
+    /// agreement ([`said`]). Empty everywhere else.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub comes: Option<String>,
 }
 
 /// A team's agreement as it stands: the rules in force with the steps
@@ -48,7 +52,7 @@ pub(crate) struct Stands {
 
 impl Stands {
     pub(crate) fn of(state: &teams::State) -> Stands {
-        let came = state.words_that_came().into_iter().map(|one| WordsOut { heading: one.heading.clone(), text: one.text.clone(), step: None }).collect();
+        let came = state.words_that_came().into_iter().map(|one| WordsOut { heading: one.heading.clone(), text: one.text.clone(), step: None, comes: None }).collect();
         Stands { rules: team_rules::rules_now(state), came }
     }
 
@@ -255,7 +259,7 @@ fn clauses(document: &Value) -> Option<Vec<WordsOut>> {
                 Some(heading) => Some(heading.as_str()?.to_string()),
             };
             (only && block["block"] == "clause").then_some(())?;
-            Some(WordsOut { heading, text: block["text"].as_str()?.to_string(), step: None })
+            Some(WordsOut { heading, text: block["text"].as_str()?.to_string(), step: None, comes: None })
         })
         .collect()
 }
@@ -263,6 +267,11 @@ fn clauses(document: &Value) -> Option<Vec<WordsOut>> {
 /// The words that come with the steps of these rules, each naming its step.
 pub(crate) fn words_to_come(rules: &Rules) -> Vec<WordsOut> {
     rules.later.iter().flat_map(team_rules::stage_words).collect()
+}
+
+/// What a step says of when it comes.
+fn comes_with(rules: &Rules, step: Option<&str>) -> Option<String> {
+    rules.later.iter().find(|stage| Some(stage.id.as_str()) == step).map(|stage| stage.says.clone())
 }
 
 pub(crate) fn about_of(rules: &Rules) -> Vec<AboutOut> {
@@ -323,7 +332,7 @@ pub(crate) fn said(document: &Value, stands: Option<&Stands>) -> Option<Said> {
     }
     words.extend(stands.into_iter().flat_map(|stands| stands.came.iter().cloned()));
     let stands = stands.map_or(&rules, |stands| &stands.rules);
-    words.extend(words_to_come(stands));
+    words.extend(words_to_come(stands).into_iter().map(|one| WordsOut { comes: comes_with(stands, one.step.as_deref()), ..one }));
     Some(Said { sentences: team_rules::shown(stands), words, about: about_of(&rules), named: named_in(stands) })
 }
 
@@ -364,6 +373,9 @@ pub(crate) struct WordsChangeOut {
     /// The part it comes after in the new version. None: it is the first,
     /// or is taken out.
     pub after: Option<PartOut>,
+    /// For words that come with a step: what that step says of when it comes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comes: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -505,10 +517,10 @@ pub(crate) fn beside(current: &Value, stands: Option<&Stands>, proposed: &Value,
     for (n, now) in new.iter().enumerate() {
         let before = of[n].map(|o| &old[o]);
         if before != Some(now) {
-            words.push(WordsChangeOut { before: before.cloned(), now: Some(now.clone()), after: after(&format!("words.{n}")) });
+            words.push(WordsChangeOut { before: before.cloned(), now: Some(now.clone()), after: after(&format!("words.{n}")), comes: None });
         }
     }
-    words.extend(old.iter().enumerate().filter(|(o, _)| !of.contains(&Some(*o))).map(|(_, gone)| WordsChangeOut { before: Some(gone.clone()), now: None, after: None }));
+    words.extend(old.iter().enumerate().filter(|(o, _)| !of.contains(&Some(*o))).map(|(_, gone)| WordsChangeOut { before: Some(gone.clone()), now: None, after: None, comes: None }));
     // Words that come with a step are compared with those of the same step,
     // and are said to be of it.
     let (to_come, had_to_come) = (words_to_come(&rules), old_rules.as_ref().map(words_to_come).unwrap_or_default());
@@ -520,17 +532,18 @@ pub(crate) fn beside(current: &Value, stands: Option<&Stands>, proposed: &Value,
             continue;
         }
         seen.push(step);
+        let comes = comes_with(&rules, step.as_deref()).or_else(|| comes_with(old_rules.as_ref()?, step.as_deref()));
         let of_step = |list: &[WordsOut]| -> Vec<WordsOut> { list.iter().filter(|one| one.step == *step).cloned().collect() };
         let (was, is) = (of_step(&had_to_come), of_step(&to_come));
         // In another order they read otherwise, so then all of them are said again.
         let same = was == is;
         if !same && was.len() == is.len() && was.iter().all(|one| is.contains(one)) {
-            words.extend(is.iter().map(|one| WordsChangeOut { before: None, now: Some(one.clone()), after: None }));
+            words.extend(is.iter().map(|one| WordsChangeOut { before: None, now: Some(one.clone()), after: None, comes: comes.clone() }));
             continue;
         }
         let of = matched(&was, &is);
-        words.extend(is.iter().enumerate().filter(|(n, now)| of[*n].map(|o| &was[o]) != Some(*now)).map(|(n, now)| WordsChangeOut { before: of[n].map(|o| was[o].clone()), now: Some(now.clone()), after: None }));
-        words.extend(was.iter().enumerate().filter(|(o, _)| !of.contains(&Some(*o))).map(|(_, gone)| WordsChangeOut { before: Some(gone.clone()), now: None, after: None }));
+        words.extend(is.iter().enumerate().filter(|(n, now)| of[*n].map(|o| &was[o]) != Some(*now)).map(|(n, now)| WordsChangeOut { before: of[n].map(|o| was[o].clone()), now: Some(now.clone()), after: None, comes: comes.clone() }));
+        words.extend(was.iter().enumerate().filter(|(o, _)| !of.contains(&Some(*o))).map(|(_, gone)| WordsChangeOut { before: Some(gone.clone()), now: None, after: None, comes: comes.clone() }));
     }
 
     // A role is the same role by its new name.
@@ -594,7 +607,7 @@ mod tests {
     }
 
     fn words(list: &[(Option<&str>, &str)]) -> Vec<WordsOut> {
-        list.iter().map(|(heading, text)| WordsOut { heading: heading.map(str::to_string), text: text.to_string(), step: None }).collect()
+        list.iter().map(|(heading, text)| WordsOut { heading: heading.map(str::to_string), text: text.to_string(), step: None, comes: None }).collect()
     }
 
     fn a_role(document: &Value) -> String {
@@ -739,7 +752,7 @@ mod tests {
         assert!(changed.moved.is_empty());
         assert_eq!(changed.words.len(), 2);
         assert_eq!((changed.words[0].before.as_ref().unwrap().text.as_str(), changed.words[0].now.as_ref().unwrap().text.as_str()), ("Bring them back.", "Bring them back clean."));
-        assert_eq!(changed.words[1], WordsChangeOut { before: None, now: words(&[(None, "Be kind.")]).pop(), after: Some(PartOut { part: "words".into(), heading: Some("Money".into()) }) });
+        assert_eq!(changed.words[1], WordsChangeOut { before: None, now: words(&[(None, "Be kind.")]).pop(), after: Some(PartOut { part: "words".into(), heading: Some("Money".into()) }), comes: None });
 
         // Back again: one is changed and one is gone.
         let back = beside(&after, None, &before, false).unwrap();

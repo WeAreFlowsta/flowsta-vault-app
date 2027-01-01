@@ -358,15 +358,18 @@ export default component$(() => {
       return { title: "Put away", line: "" };
     }),
   );
-  const confirm = $((team: string, event: string) =>
+  const confirm = $((team: string, event: string, version: string, asks = false) =>
     act(`stage:${event}`, async () => {
       const placed = await invoke<boolean>("team_stage_happened", {
         team,
         event,
+        version,
       });
       void invoke("agreements_deliver_now").catch(() => {});
       return placed
-        ? { title: "Confirmed, and it is in force", line: "" }
+        ? asks
+          ? { title: "Confirmed", line: "Those who change the agreement are asked to make the change now." }
+          : { title: "Confirmed, and it is in force", line: "" }
         : {
             title: "Confirmed",
             line: "It waits for the others who confirm it.",
@@ -1421,12 +1424,12 @@ export default component$(() => {
             sending={busy.value !== null}
             steps={Object.fromEntries(
               team.later.map((later) => {
-                const asked = team.changes.some((change) => change.act === "happened" && change.stage === later.says);
+                const asked = team.changes.find((change) => change.act === "happened" && !change.stale && change.stage === later.says);
                 const timed = team.timing.some((change) => change.event === later.id);
                 return [`later.${later.id}`, { lines: stepStands(later, me, known.value, team.timing, asked), confirm: later.i_can_confirm && !asked && !timed, write: later.state === "to_come" && !!later.due }];
               }),
             )}
-            onHappened$={(step) => confirm(teamId, step)}
+            onHappened$={(step, version, asks) => confirm(teamId, step, version, asks)}
             onDone$={async (inForce) => {
               // Another team can be open by now: this is said on the page of the one it is about.
               if (open.value === teamId) said.value = {
@@ -1589,7 +1592,7 @@ export default component$(() => {
                               kind="primary"
                               disabled={busy.value !== null}
                               data-testid="team-later-confirm"
-                              onClick$={() => confirm(teamId, event)}
+                              onClick$={() => confirm(teamId, event, later.version ?? "", later.asks)}
                             >
                               {busy.value === `stage:${later.id}`
                                 ? "Confirming…"

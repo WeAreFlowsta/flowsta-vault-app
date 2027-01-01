@@ -119,7 +119,8 @@ export const TeamPage = component$<{
   /** Something is being sent for this team. */
   sending: boolean;
   /** Someone says that a step happened. */
-  onHappened$: QRL<(step: string) => void>;
+  /** `version`: the page it was read on. */
+  onHappened$: QRL<(step: string, version: string, asks: boolean) => void>;
   /** Told whether the agreement is a page of blocks, which says all there is of its steps. */
   paged: Signal<boolean>;
 }>(({ team, number, me, people, others, known, can, writing, onDone$, steps, sending, onHappened$, paged }) => {
@@ -131,6 +132,8 @@ export const TeamPage = component$<{
   const over = useSignal<LookedOver | null>(null);
   /** The page (0), or the same as a diagram (1). */
   const view = useSignal(0);
+  /** The step whose page is shown in place of the team's. */
+  const then = useSignal<string | null>(null);
   /** The name whoever is here has on paper. */
   const mine = useSignal<string | null>(null);
 
@@ -162,16 +165,6 @@ export const TeamPage = component$<{
     [open.value, over.value, failed.value] = [null, null, null];
     return focusOn("team-page-closed");
   });
-  /** A step that happened and asks: the page with it made, to look over and sign. */
-  const write = $((part: string) => {
-    const given = newest.value?.given;
-    if (!given) return;
-    const page = pageOf(given);
-    applied(page, part);
-    writing[team] = { given, base: pageOf(given), page, signing: false };
-    [open.value, over.value, failed.value] = [null, null, null];
-    return focusOn("team-page-closed");
-  });
   const leave = $(() => {
     [open.value, over.value, failed.value] = [null, null, null];
     delete writing[team];
@@ -198,6 +191,17 @@ export const TeamPage = component$<{
       failed.value = String(e);
     }
     busy.value = false;
+  });
+  /** A step that happened and asks: the page with it made, to look over and sign. */
+  const write = $((part: string) => {
+    const given = newest.value?.given;
+    if (!given) return;
+    const page = pageOf(given);
+    applied(page, part);
+    writing[team] = { given, base: pageOf(given), page, signing: false };
+    [open.value, over.value, failed.value] = [null, null, null];
+    // It is written already: straight to what it changes.
+    return look();
   });
   const back = $(() => {
     over.value = null;
@@ -242,7 +246,7 @@ export const TeamPage = component$<{
     return (
       <div class="flex flex-col gap-4" data-testid="team-works">
         {wrong}
-        <div class="flex flex-wrap items-center justify-between gap-2.5">
+        {!base.blocks.some((block) => block.part === then.value) && <div class="flex flex-wrap items-center justify-between gap-2.5">
           <PageViews view={view} />
           <div class="flex flex-wrap gap-2.5">
             <Button size={50} data-testid="team-page-print" disabled={mine.value === null} onClick$={print}>
@@ -254,14 +258,15 @@ export const TeamPage = component$<{
               </Button>
             )}
           </div>
-        </div>
+        </div>}
         <ReadPage
+          then={then}
           page={base}
           people={everyone}
           view={view}
           steps={Object.fromEntries(Object.entries(steps).map(([part, one]) => [part, { ...one, write: one.write && given.i_may_change && can }]))}
           busy={sending}
-          onHappened$={(part) => onHappened$(part.replace(/^later\./, ""))}
+          onHappened$={(part) => onHappened$(part.replace(/^later\./, ""), given.version, !!base.blocks.find((block) => block.part === part)?.step?.asks)}
           onWrite$={write}
         />
         <PageSheet page={base} version={given.version} people={everyone.map((one) => ({ ...one, name: onPaper(one.did) }))} made={given.made_at} signed={given.signed_by.map(onPaper)} />

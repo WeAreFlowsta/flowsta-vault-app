@@ -4,7 +4,7 @@
  * by the Vault, from the rules it makes of the whole page; the page here
  * only holds the answers and their order.
  */
-import { appTitle, LATER, PART_NAMES, WORDS_LATER, partLabel, roleTitle, type PagePart } from "./team-words";
+import { appTitle, LATER, PART_NAMES, wordsLater, partLabel, roleTitle, type PagePart } from "./team-words";
 import { dayWords, listed, roleNameOf, roleSays, type Changed, type PartChange, type RuleAnswer, type RuleStep } from "./teams";
 
 export interface Sentence {
@@ -481,13 +481,14 @@ const NOT_READ = "Shown once everything is filled in.";
 
 /**
  * What a block says, as the page shows it: in short, or every sentence of
- * it (`all`). `settled`: the Vault has read the page as it is now.
+ * it (`all`). `settled`: the Vault has read the page as it is now. A step
+ * that comes later is put in short by `stepInShort`.
  */
 export function shownSays(block: BlockOut, blocks: Block[], all = false, settled = true): string[] {
   if (all && block.says.length > 0) return block.says.map((one) => one.says);
   if (roleKey(block.part) !== null) return settled && block.short ? [block.short] : roleLines(block);
   if (isApp(block)) return appLines(block, blocks);
-  if (block.step) return block.says.length === 0 || !settled ? [NOT_READ] : block.says.filter((one) => !/\.(waits|after)$/.test(one.id)).map((one) => one.says);
+  if (block.step) return [NOT_READ];
   const loud = block.says.filter((one) => !(one.id in QUIET) || ordered(block.answers?.[one.id] ?? null) !== ordered(QUIET[one.id]));
   if (isDecision(block)) {
     // Said in full where a few words are not all of it: a count that holds until a day.
@@ -652,9 +653,11 @@ export function appMay(block: Placed, power: string, of: string[]): void {
 
 /** A role that is new on the page may do in apps what everyone may. Beside the only role there is, it may not until someone says so: that role runs the team too. Call it before the role is there. */
 export function withNewRole(blocks: Placed[], key: string): void {
-  // Where anyone in the team confirms something, so does whoever holds the new one.
+  // Where anyone in the team confirms something, so does whoever holds the new one. Where those
+  // are all people who change the rules, they were named for that, and the new role is not among them.
   const all = rolesOn(blocks).map((role) => role.key);
-  for (const { step } of blocks) if (step?.by?.length && all.every((role) => step.by!.includes(role))) step.by = [...step.by, key];
+  const change = whoChanges(blocks);
+  for (const { step } of blocks) if (step?.by?.length && all.every((role) => step.by!.includes(role)) && !all.every((role) => change.includes(role))) step.by = [...step.by, key];
   if (rolesOn(blocks).length < 2) return;
   for (const block of blocks) for (const one of block.powers ?? []) if (everyoneMay(one, blocks)) appMay(block, one.power, [...one.of, key]);
 }
@@ -760,7 +763,12 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
     parts.set(id, made);
     return made;
   };
-  for (const one of rules) at(one.part).lines.push({ before: one.before, now: one.now });
+  for (const one of rules) {
+    const part = at(one.part);
+    part.lines.push({ before: one.before, now: one.now });
+    // Which step it is, where its heading can't say: its own first sentence, unless that is among the lines.
+    if (one.comes && (!was || !is)) part.note = rules.some((other) => other.part === one.part && (other.now === one.comes || other.before === one.comes)) ? null : `In the change that comes later: ${one.comes}`;
+  }
   for (const one of changed?.about ?? []) {
     const says = (about: string | null) => (about === null ? null : `It is there for: \u201c${about}\u201d`);
     at(`role.${one.role}`).lines.push({ before: says(one.before), now: says(one.now) });
@@ -798,7 +806,7 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
     const lines = [];
     if (one.before && one.now && one.before.heading !== one.now.heading) lines.push({ before: one.before.heading, now: one.now.heading });
     lines.push({ before: one.before?.text ?? null, now: one.now?.text ?? null });
-    all.push({ id: `words-${index}`, title: words.heading || "Words", what: !one.before ? "New" : !one.now ? "Taken out" : "Changed", words: true, lines, note: words.step ? WORDS_LATER : one.now && !one.before ? (one.after ? `After ${partLabel(one.after)}.` : "First on the page.") : null, follows: false });
+    all.push({ id: `words-${index}`, title: words.heading || "Words", what: !one.before ? "New" : !one.now ? "Taken out" : "Changed", words: true, lines, note: words.step ? wordsLater(one.comes) : one.now && !one.before ? (one.after ? `After ${partLabel(one.after)}.` : "First on the page.") : null, follows: false });
     places.set(`words-${index}`, one.now?.step ? Math.max(0, now.blocks.findIndex((block) => block.part === `later.${one.now!.step}`)) : one.now ? placeOf({ part: "words", heading: one.now.heading }, one.now.text) : LAST);
   }
   for (const [index, one] of (changed?.moved ?? []).entries()) {

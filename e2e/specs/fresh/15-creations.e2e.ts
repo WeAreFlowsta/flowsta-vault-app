@@ -155,7 +155,8 @@ describe("creations", () => {
     const { agent_pub_key: agent } = await devOp(PORT_A, { op: "status" });
     await browser.execute(async (agent: string) => {
       await (window as any).__TAURI_INTERNALS__.invoke("keep_signature_list", { agent, signatures: [] });
-      location.reload();
+      // After this has answered: a page that goes away in the middle never does.
+      setTimeout(() => location.reload(), 200);
     }, agent);
     const link = await $('a[href="/sign-it/"]');
     await link.waitForDisplayed({ timeout: 180_000, timeoutMsg: "the menu never came back after the window was loaded again" });

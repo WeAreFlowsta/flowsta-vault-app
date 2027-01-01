@@ -19,7 +19,7 @@ import { Tabs } from "~/components/ui/Tabs";
 import { movedTo } from "~/lib/builder";
 import type { Spot } from "~/lib/team-diagram";
 import { askPage } from "~/lib/team-page-ask";
-import { asBefore, canPutBack, closeInside, insideAsked, insideOf, isFixed, lookedInside, MAX_LATER, newStep, pageAt, putBack, STEP_KINDS, stepChanges } from "~/lib/team-steps";
+import { asBefore, canPutBack, closeInside, insideAsked, insideOf, isFixed, lookedInside, MAX_LATER, newStep, pageAt, putBack, STEP_KINDS, stepChanges, stepInShort } from "~/lib/team-steps";
 import {
   addedBlock,
   blockTitle,
@@ -76,8 +76,32 @@ const Gaps = component$<{ text: string; rule?: boolean }>(({ text, rule }) => (
   </>
 ));
 
+/** A step while it is not open: who confirms it, what it changes, and what it waits for. */
+const StepShort = component$<{ page: PageStore; block: BlockOut; settled?: boolean; folded?: boolean }>(({ page, block, settled, folded }) => {
+  const { who, comes, parts, words, waits } = stepInShort(page, block, settled);
+  const nothing = parts.length + words.length === 0;
+  return (
+    <>
+      {who && <p class="m-0 text-fg [overflow-wrap:anywhere]"><Gaps rule text={who} /></p>}
+      <p class="m-0 text-fg-2">{nothing ? "Nothing changes yet" : comes}</p>
+      {!folded &&
+        parts.map((one, n) => (
+          <div key={n} class="flex flex-col" data-testid="team-page-step-part">
+            <b class="font-semibold text-fg [overflow-wrap:anywhere]">{one.title}</b>
+            {one.lines.map((line, m) => (
+              <span key={m} class="text-fg [overflow-wrap:anywhere]"><Gaps rule text={line} /></span>
+            ))}
+          </div>
+        ))}
+      {/* Words that come with a step are signed now: all of them are here. */}
+      {!folded && words.map((one, n) => <WordsPart key={`w${n}`} part={{ heading: one.heading || null, text: one.text, step: block.part }} />)}
+      {!folded && waits.map((line) => <p key={line} class="m-0 text-fg-2 [overflow-wrap:anywhere]">{line}</p>)}
+    </>
+  );
+});
+
 /** What a block says, while it is not open: in short, or all of it. `folded`: two lines at most. */
-export const BlockBody = component$<{ block: BlockOut; blocks: Block[]; all?: boolean; settled?: boolean; folded?: boolean }>(({ block, blocks, all, settled, folded }) => {
+export const BlockBody = component$<{ block: BlockOut; blocks: Block[]; /** The page it is on: a step says what differs from it. */ on?: PageStore; all?: boolean; settled?: boolean; folded?: boolean }>(({ block, blocks, on, all, settled, folded }) => {
   if (block.part === "words")
     return block.text?.trim() ? (
       <>
@@ -90,6 +114,7 @@ export const BlockBody = component$<{ block: BlockOut; blocks: Block[]; all?: bo
     ) : (
       <p class="m-0 text-fg-2">Nothing written yet</p>
     );
+  if (block.step && on && !all) return <StepShort page={on} block={block} settled={settled} folded={folded} />;
   const says = shownSays(block, blocks, all, settled);
   const about = roleKey(block.part) !== null ? block.about?.trim() : "";
   return (
@@ -189,10 +214,16 @@ export const ReadPage = component$<{
   busy?: boolean;
   onHappened$?: QRL<(part: string) => void>;
   onWrite$?: QRL<(part: string) => void>;
-}>(({ page, people = [], view, steps = {}, busy = false, onHappened$, onWrite$ }) => {
+  /** The step whose page is shown in place of this one, for whoever shows something above it. */
+  then?: Signal<string | null>;
+}>(({ page, people = [], view, steps = {}, busy = false, onHappened$, onWrite$, then: shown }) => {
   const all = useSignal(false);
-  /** The step whose page is shown in place of this one. */
-  const then = useSignal<string | null>(null);
+  const held = useSignal<string | null>(null);
+  const then = shown ?? held;
+  /** That page, or the same as a diagram. */
+  const thenView = useSignal(0);
+  /** The step someone is about to say happened. */
+  const sure = useSignal<string | null>(null);
   const later = page.blocks.filter((block) => block.step);
   const at = later.findIndex((block) => block.part === then.value) + 1;
   if (at > 0)
@@ -207,7 +238,8 @@ export const ReadPage = component$<{
             return focusBlock(block);
           }}
         />
-        <ReadPage page={pageAt(page, at)} people={people} />
+        <PageViews view={thenView} />
+        <ReadPage page={pageAt(page, at)} people={people} view={thenView} />
       </div>
     );
   if (view?.value === 1)
@@ -232,7 +264,7 @@ export const ReadPage = component$<{
           <span class="font-semibold tabular-nums leading-[44px] text-fg-2">{i + 1}</span>
           <Heading block={block} title={blockTitle(block, page.blocks, page.is_a)} />
           <div class="col-start-2 flex min-w-0 max-w-[66ch] flex-col gap-1.5 pb-1.5 text-[16.5px] leading-[1.55] max-sm:col-span-2 max-sm:col-start-1">
-            <BlockBody block={block} blocks={page.blocks} all={all.value} />
+            <BlockBody block={block} blocks={page.blocks} on={page} all={all.value} />
             {roleKey(block.part) !== null && <Holders role={roleKey(block.part)!} people={people} />}
             {block.step && (
               <div class="flex flex-col gap-2.5 pt-1" data-testid="team-page-step">
@@ -241,18 +273,38 @@ export const ReadPage = component$<{
                     {line}
                   </p>
                 ))}
-                <div class="flex flex-wrap gap-2.5">
+                {sure.value === block.part && steps[block.part]?.confirm && (
+                  <div role="group" aria-label="Has it happened?" class="flex flex-col gap-2.5 rounded-2xl bg-inset px-4 py-3" data-testid="team-page-step-sure">
+                    <p class="m-0 text-fg [overflow-wrap:anywhere]">{block.step.asks ? "You sign that it has happened. Those who change the agreement are asked to make the change then." : "You sign that it has happened. Once enough have, the rules change, and this can't be taken back."}</p>
+                    <div class="flex flex-wrap gap-2.5">
+                      <Button kind="primary" disabled={busy} data-testid="team-page-step-yes" onClick$={async () => {
+                        sure.value = null;
+                        await onHappened$?.(block.part);
+                      }}>
+                        Yes, it has happened
+                      </Button>
+                      <Button data-testid="team-page-step-no" onClick$={() => (sure.value = null)}>
+                        Not yet
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                <div class="-ml-3 flex flex-wrap gap-x-1 gap-y-2">
                   <Button
+                    kind="quiet"
                     data-testid="team-page-step-see"
                     onClick$={() => {
-                      then.value = block.part;
+                      [then.value, thenView.value] = [block.part, 0];
                       return focusOpen("team-page-then");
                     }}
                   >
                     See how it works then
                   </Button>
-                  {steps[block.part]?.confirm && (
-                    <Button kind="primary" disabled={busy} data-testid="team-page-step-happened" onClick$={async () => void (await onHappened$?.(block.part))}>
+                  {steps[block.part]?.confirm && sure.value !== block.part && (
+                    <Button kind="quiet" disabled={busy} data-testid="team-page-step-happened" onClick$={() => {
+                      sure.value = block.part;
+                      return focusOpen("team-page-step-sure");
+                    }}>
                       It has happened
                     </Button>
                   )}
@@ -531,6 +583,7 @@ export const BlockPage = component$<{
                       <Heading block={block} title={title} />
                       <div class={`max-w-[66ch] gap-1.5 pb-1.5 text-[16.5px] leading-[1.55] ${BODY}`}>
                         <BlockBody block={block} blocks={page.blocks} all={all.value} settled={page.settled} />
+                        <Holders role={roleKey(block.part) ?? ""} people={everyone} />
                       </div>
                     </div>
                   ) : (
@@ -565,7 +618,7 @@ export const BlockPage = component$<{
                         )}
                       </span>
                       <div id={`team-block-says-${block.key}`} class={`max-w-[66ch] gap-1.5 pb-1.5 text-[16.5px] leading-[1.55] ${BODY}`}>
-                        <BlockBody block={block} blocks={page.blocks} all={all.value} settled={page.settled} folded={folded && open.value === block.key} />
+                        <BlockBody block={block} blocks={page.blocks} on={page} all={all.value} settled={page.settled} folded={folded && open.value === block.key} />
                         {roleKey(block.part) !== null && <Holders role={roleKey(block.part)!} people={everyone} />}
                       </div>
                     </div>

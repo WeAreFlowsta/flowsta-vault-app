@@ -4,7 +4,7 @@
 // saying that it happened. And one that is asked about first, with words.
 // Nobody else is in the team, so nothing is sent to anybody.
 import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault } from "../_helpers";
-import { addLater, blockSays, change, done, how, inside, look, openBlock, outside, reads, settled, sign, startWith, text, there, type, wrong } from "../_team-page";
+import { addLater, blockSays, change, done, how, inside, look, openBlock, outside, reads, reviewed, settled, sign, startWith, text, there, type, wrong } from "../_team-page";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -98,6 +98,8 @@ describe("what changes later in a team", () => {
   it("saying that it happened makes the change, and it is gone from what is still to come", async () => {
     await how();
     await click("team-page-step-happened");
+    await shot("later-sure");
+    await click("team-page-step-yes");
     await reads("add_member", "staff");
     await gone("later.step_1");
     expect(await there("team-later")).toBe(false);
@@ -141,12 +143,12 @@ describe("what changes later in a team", () => {
     await sign();
     await reads("later.step_1", "We share a tenth of the profit.");
     await click("team-page-step-happened");
+    await click("team-page-step-yes");
     await (await byId("team-page-step-write")).waitForDisplayed({ timeout: 300_000, timeoutMsg: "nobody is asked to make the change once it happened" });
     await shot("later-due");
     await note("a change that waits for an answer");
     await click("team-page-step-write");
-    await (await byId("team-page-edit")).waitForDisplayed({ timeout: 15_000 });
-    await look("We share a tenth of the profit.");
+    await reviewed("We share a tenth of the profit.");
     await shot("later-due-look");
     await sign();
     await gone("later.step_1");
