@@ -1252,6 +1252,9 @@ pub(crate) async fn refresh_team_powers(state: &AppState, client_id: &str) {
 /// and a no is not asked about again for five.
 static TEAMS_READ: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = std::sync::Mutex::new(None);
 static SEALS_DENIED: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = std::sync::Mutex::new(None);
+/// The programs the person said no to lately, by name: an AI that tries
+/// again at once does not bring the window back.
+static PROGRAMS_DENIED: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = std::sync::Mutex::new(None);
 static TEAMS_DENIED: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = std::sync::Mutex::new(None);
 const TEAMS_QUIET: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -1878,6 +1881,10 @@ async fn link_identity_handler(
             Err(why) => return Err((StatusCode::BAD_REQUEST, Json(IpcError { error: "program_name".into(), description: Some(why.into()) }))),
         },
     };
+    let declined = program.as_ref().map(|p| p.name.to_lowercase());
+    if declined.as_ref().is_some_and(|name| marked_lately(&PROGRAMS_DENIED, name)) {
+        return Err((StatusCode::FORBIDDEN, Json(IpcError { error: "user_denied".into(), description: Some("The person did not connect this program a moment ago.".into()) })));
+    }
     let program_before = before.as_ref().filter(|_| program.is_some()).and_then(|a| a.program.clone());
     let ran_from = match (&program_before, &program) {
         (Some(was), Some(is)) if crate::programs::moved(was.runs_from.as_deref(), is.runs_from.as_deref()) => was.runs_from.clone(),
@@ -2180,6 +2187,9 @@ async fn link_identity_handler(
         recheck_expected_identity_after_consent(&state)?;
     }
     if !approved {
+        if let Some(name) = &declined {
+            mark_now(&PROGRAMS_DENIED, name);
+        }
         return Err((
             StatusCode::FORBIDDEN,
             Json(IpcError {
