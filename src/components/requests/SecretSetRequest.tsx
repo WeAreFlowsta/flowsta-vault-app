@@ -126,7 +126,7 @@ export const SecretSetRequest = component$<{
           {words.warning}
         </p>
         {same.value && (
-          <Alert tone="warn" title="Used already" data-testid="secret-set-same">
+          <Alert tone="warn" title="Before you save" data-testid="secret-set-same">
             {same.value}
           </Alert>
         )}

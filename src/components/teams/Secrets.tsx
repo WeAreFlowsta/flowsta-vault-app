@@ -302,7 +302,7 @@ export const TeamSecrets = component$<{
                               </Alert>
                             )}
                             {same.value && (
-                              <Alert tone="warn" title="Used already" data-testid="team-secret-same">
+                              <Alert tone="warn" title="Before you save" data-testid="team-secret-same">
                                 {same.value.says}
                               </Alert>
                             )}
