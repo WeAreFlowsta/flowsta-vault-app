@@ -9,7 +9,7 @@ import { $, component$, useConstant, useSignal, type QRL, type Signal } from "@b
 import { Alert } from "~/components/ui/Alert";
 import { Button } from "~/components/ui/Button";
 import { Field } from "~/components/ui/Field";
-import { emailAsk, isShare, signInAsk, type EmailGiven, type SignInAsk } from "~/lib/asks";
+import { emailAsk, isShare, signInAsk, toProve, type EmailGiven, type SignInAsk } from "~/lib/asks";
 import { emailProblem } from "~/lib/setup";
 import { Ask } from "./Ask";
 
@@ -68,7 +68,7 @@ export const SignInRequest = component$<Props>(({ request, usedElsewhere, rememb
         words={signInAsk(request, usedElsewhere)}
         ids={IDS}
         choice={request.can_remember && !isShare(request) ? { label: "Sign in here without asking me", note: "While your Vault is unlocked", on: remember, id: "auth-remember" } : undefined}
-        prove={request.prove ? request.id : null}
+        prove={toProve(request)}
         onAnswer$={onAnswer$}
       />
     );
