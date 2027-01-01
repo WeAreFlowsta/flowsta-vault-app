@@ -6297,23 +6297,6 @@ pub(crate) fn new_team_draft(title: &str, me: &str, people: &[String], setup: &S
     Ok(document)
 }
 
-/// Starts a team: its founding agreement is made and signed by this
-/// identity. Started from a template it has its maker alone, exists at
-/// once, and people are invited afterward. Started with other people
-/// named, it is sent to them and exists once each has signed. Gives the
-/// agreement's key.
-#[tauri::command]
-pub(crate) async fn team_new(title: String, people: Vec<String>, setup: Option<Setup>, template: Option<String>, state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
-    start(state.inner(), &title, &people, setup, template.as_deref()).await
-}
-
-/// What a team can start from, each with the sentences it fills in.
-#[tauri::command]
-pub(crate) async fn team_templates(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<crate::team_rules::TemplateOut>, String> {
-    let me = crate::agreements::me(state.inner()).ok_or("Unlock your Vault first.")?;
-    Ok(crate::team_rules::templates_out(&me))
-}
-
 /// The founding agreement of a team started from a template, by its
 /// maker alone.
 pub(crate) fn template_draft(title: &str, me: &str, template: &str) -> Result<Value, String> {
@@ -6331,6 +6314,9 @@ pub(crate) fn template_draft(title: &str, me: &str, template: &str) -> Result<Va
     crate::team_rules::from_template(&template, title, me).map(|(document, _)| document)
 }
 
+/// Starts a team from a template or from the setup's answers, for the test
+/// runs between Vaults. A person starts one from a page of blocks
+/// ([`team_page_start`]). Gives the agreement's key.
 pub(crate) async fn start(state: &Arc<AppState>, title: &str, people: &[String], setup: Option<Setup>, template: Option<&str>) -> Result<String, String> {
     let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
     let document = match template {
