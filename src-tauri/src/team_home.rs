@@ -2055,6 +2055,34 @@ async fn stand(state: &Arc<AppState>, resources: &std::path::Path, held: &mut He
     Ok(true)
 }
 
+/// What each team looked like at the last round, as far as a page shows it.
+static SHOWN: std::sync::Mutex<BTreeMap<String, Looks>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Where the history stands, and how much there is beside it: changes and
+/// signatures that wait, what people said of them, and the secrets.
+#[derive(Clone, PartialEq, Debug)]
+struct Looks {
+    head: String,
+    set_aside: usize,
+    proposals: usize,
+    signatures: usize,
+    signals: usize,
+    secrets: [usize; 3],
+}
+
+impl Looks {
+    fn of(pieces: &Pieces, record: &teams::Record) -> Looks {
+        Looks { head: record.state.head.clone(), set_aside: record.set_aside.len(), proposals: pieces.proposals.len(), signatures: pieces.signatures.len(), signals: pieces.signals.len(), secrets: [pieces.secrets.len(), pieces.secrets_shared.len(), pieces.secrets_used.len()] }
+    }
+}
+
+/// True when a team looks another way than at the last round: someone else
+/// changed it, and a page that is open has to be read again. Not the first
+/// time: a page opened now reads it as it is.
+fn looks_new(seen: &mut BTreeMap<String, Looks>, key: String, looks: Looks) -> bool {
+    seen.insert(key, looks.clone()).is_some_and(|before| before != looks)
+}
+
 /// How long a complete change waits for its last signer to place it.
 const PLACE_BY_ANYONE_AFTER_MS: u64 = 10 * 60 * 1000;
 
@@ -2085,6 +2113,10 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     }
     // Until the history reads here there is nothing more to do.
     let Ok((mut record, mut known)) = pieces.read_timed(&held.team, &records) else { return Ok(changed) };
+    // A home that did not read says less than there is: not a change.
+    if !pieces.missed {
+        changed |= looks_new(&mut SHOWN.lock().unwrap(), now_key(state, &held.team), Looks::of(&pieces, &record));
+    }
     // Before anything is written: in which home the team is.
     changed |= stand(state, resources, held, &mut current, &pieces, &record, &pieces.homes(&record, &known, &records)).await?;
     // An invite that brought this person in has done its work, whether or not they are still in.
@@ -7715,6 +7747,23 @@ pub(crate) mod tests {
     const DAY: u64 = 24 * 60 * 60 * 1000;
     /// A time the nodes held something at, well after the test team's start.
     const HELD: i64 = 1_800_000_000_000;
+
+    #[test]
+    fn a_team_that_someone_else_changed_is_read_again_by_an_open_page() {
+        let mut pieces = group(&[1, 2, 3]);
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let mut seen = BTreeMap::new();
+        let mut looks = |pieces: &Pieces, key: &str| looks_new(&mut seen, key.to_string(), Looks::of(pieces, &pieces.read(&team, &flowsta_certificates::NoRecords).unwrap()));
+        assert!(!looks(&pieces, "one"), "the first time there is nothing to compare it with");
+        assert!(!looks(&pieces, "one"));
+        change(&mut pieces, teams::Act::Leave, 3, &[3], 3);
+        assert!(looks(&pieces, "one") && !looks(&pieces, "one"));
+        // A change that waits is shown too.
+        let waits = pieces.entries[0].proposal.clone();
+        pieces.proposals.push(waits);
+        assert!(looks(&pieces, "one"));
+        assert!(!looks(&pieces, "another"), "each by itself");
+    }
 
     #[test]
     fn someone_in_the_team_until_a_day_is_ended_by_a_vault_once_the_day_is_well_past() {
