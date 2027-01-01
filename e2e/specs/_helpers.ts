@@ -243,6 +243,22 @@ function stopCopy(port: number) {
   } catch { /* nothing listening */ }
 }
 
+/** An open identity, whatever this window starts with: a welcome, a locked
+ *  Vault, or one that an earlier test left open. */
+export async function ensureIdentity(name: string, email: string) {
+  const there = async (id: string) => (await byId(id)).isExisting();
+  await browser.waitUntil(async () => (await there("wizard-welcome")) || (await there("unlock-password")) || (await there("menu-status")), { timeout: 120_000, timeoutMsg: "no welcome, lock or home screen" });
+  if (await there("wizard-welcome")) {
+    await createIdentityInWizard(name, email);
+    await click("wizard-finish");
+  } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
+    await chooseIdentity();
+    await fill('[data-testid="unlock-password"]', PASSWORD);
+    await click("unlock-submit");
+  }
+  await chip(300_000);
+}
+
 /** Setting up a new identity, from the first screen to its own picture and name. No email: "Not now". */
 export async function createIdentityInWizard(name: string, email?: string) {
   await click("wizard-create");

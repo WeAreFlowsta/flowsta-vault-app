@@ -3,7 +3,7 @@
 // signed with the rest, seen in the page and the diagram, and then made by
 // saying that it happened. And one that is asked about first, with words.
 // Nobody else is in the team, so nothing is sent to anybody.
-import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault } from "../_helpers";
+import { byId, click, copyProblems, ensureIdentity, fill, pick, shot } from "../_helpers";
 import { addLater, blockSays, change, done, how, inside, look, openBlock, outside, reads, reviewed, settled, sign, startWith, text, there, type, wrong } from "../_team-page";
 
 const problems: string[] = [];
@@ -12,24 +12,12 @@ const TITLE = `Harbor tools ${Date.now()}`;
 // Managers and staff are all the roles there are, so a block both are picked in says this.
 const EVERYONE = "any one person in the team";
 
-async function ensureIdentity() {
-  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("menu-status")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
-  if (await (await byId("wizard-welcome")).isExisting()) {
-    await createIdentityInWizard("UI Later", `ui-later-${Date.now()}@example.com`);
-    await click("wizard-finish");
-  } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    await chooseIdentity();
-    await fill('[data-testid="unlock-password"]', PASSWORD);
-    await click("unlock-submit");
-  }
-  await chip(300_000);
-}
 const gone = (name: string) => browser.waitUntil(async () => (await blockSays(name)) === "", { timeout: 300_000, timeoutMsg: `the block ${name} is still on the page` });
 
 describe("what changes later in a team", () => {
   before(async function () {
     this.timeout(900_000);
-    await ensureIdentity();
+    await ensureIdentity("UI Later", `ui-later-${Date.now()}@example.com`);
   });
 
   it("a company is started", async () => {

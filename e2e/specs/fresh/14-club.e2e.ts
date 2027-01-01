@@ -3,7 +3,7 @@
 // for another look at the agreement and answering it, and a count that
 // holds until a day, then kept. Nobody else is in the club, so nothing is
 // sent to anybody.
-import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, click, copyProblems, ensureIdentity, fill, PORT_A, shot, vault, visibleText } from "../_helpers";
 import { blockSays, change, how, look, openBlock, part, reads, settled, sign, startWith, text, there } from "../_team-page";
 
 const problems: string[] = [];
@@ -11,25 +11,13 @@ const note = async (where: string) => { problems.push(...(await copyProblems(whe
 const TITLE = `Hill walkers ${Date.now()}`;
 const DAY = 24 * 60 * 60 * 1000;
 
-async function ensureIdentity() {
-  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("menu-status")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
-  if (await (await byId("wizard-welcome")).isExisting()) {
-    await createIdentityInWizard("UI Club", `ui-club-${Date.now()}@example.com`);
-    await click("wizard-finish");
-  } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    await chooseIdentity();
-    await fill('[data-testid="unlock-password"]', PASSWORD);
-    await click("unlock-submit");
-  }
-  await chip(300_000);
-}
 const inWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 let until = "";
 
 describe("a club: its link, another look, and a rule that holds until a day", () => {
   before(async function () {
     this.timeout(900_000);
-    await ensureIdentity();
+    await ensureIdentity("UI Club", `ui-club-${Date.now()}@example.com`);
   });
 
   it("Club asks for a name only, and the club opens with its committee", async () => {

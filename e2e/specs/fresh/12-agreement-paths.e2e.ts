@@ -3,7 +3,7 @@
 // template opening with its blocks, a Definitions row that is not
 // finished, Cancel, and the menu's Agreements pressed on every step. The
 // other person is never named, so nothing is sent to anybody.
-import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, click, copyProblems, ensureIdentity, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -17,18 +17,6 @@ const TEMPLATES: [string, number][] = [
   ["consent", 2],
 ];
 
-async function ensureIdentity() {
-  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("menu-status")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
-  if (await (await byId("wizard-welcome")).isExisting()) {
-    await createIdentityInWizard("UI Agreement Paths", `ui-agreement-paths-${STAMP}@example.com`);
-    await click("wizard-finish");
-  } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    await chooseIdentity();
-    await fill('[data-testid="unlock-password"]', PASSWORD);
-    await click("unlock-submit");
-  }
-  await chip(300_000);
-}
 /** The menu's Agreements. True when the driver's own click brought the list back. */
 const menuAgreements = async () => {
   const link = await $('a[href="/agreements/"]');
@@ -101,7 +89,7 @@ const start = async (title: string, template?: string) => {
 describe("the ways through making an agreement", () => {
   before(async function () {
     this.timeout(900_000);
-    await ensureIdentity();
+    await ensureIdentity("UI Agreement Paths", `ui-agreement-paths-${STAMP}@example.com`);
     await menuAgreements();
   });
 

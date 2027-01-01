@@ -7,7 +7,7 @@
 //   4. Connections lists each under Flowsta Vault; paused, it is told so and
 //      the person is asked nothing; removed, its connection is over.
 import { randomBytes } from "node:crypto";
-import { byId, chooseIdentity, chip, click, fill, PASSWORD, PORT_A, vault } from "../_helpers";
+import { byId, click, ensureIdentity, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const FIXTURE_CLIENT = "flowsta_app_2f0660aa9c7afdda85e8e8fc88e59cbcce79921cdecf9c81a2cbba8e34420a9b"; // staging fixture app
 const TOOL = "flowsta-cli://tool";
@@ -33,13 +33,7 @@ describe("programs connect by name", () => {
 
   before(async function () {
     this.timeout(400_000);
-    const status = (await vault(PORT_A, "/status")).data || {};
-    if (status.unlocked) return;
-    await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
-    await chooseIdentity();
-    await fill('[data-testid="unlock-password"]', PASSWORD);
-    await click("unlock-submit");
-    await chip(300_000);
+    await ensureIdentity("UI Programs", `ui-programs-${Date.now()}@example.com`);
   });
 
   it("the window says what it calls itself and where it runs from", async function () {
