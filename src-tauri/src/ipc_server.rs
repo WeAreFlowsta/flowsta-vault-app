@@ -3618,8 +3618,8 @@ struct TeamPastRequest {
 /// POST /team-past `{ nonce, copies?, shared? }` - a connected app asks what to do
 /// with the data of teams its person is no longer in. It hears only of
 /// teams whose space it was given on this device, and only this much:
-/// `{ did, past: [{ team, generation, spaces, do, until?, copy?, ends,
-/// signed }] }`. `do` is `wait` (`until`: a day, where one is known),
+/// `{ did, past: [{ team, generation, spaces, do, until?, copy?, shared?,
+/// ends, signed }] }`. `do` is `wait` (`until`: a day, where one is known),
 /// `copy` (hand over a copy of what the person added with `/team-copy`;
 /// nothing is removed), `copy_and_remove` (hand over a copy, then ask
 /// again with its hash in `copies`) or `remove` (`copy`: the hash it rests
@@ -3632,10 +3632,12 @@ struct TeamPastRequest {
 ///
 /// Two things only the app can know. Right after the person pressed Leave
 /// it is told `wait`, for a day at most, unless it names the team in
-/// `shared`: what they added last may have reached nobody else yet. And
-/// two identities on one device can be in the same team, whose space has
-/// one name: the app removes it only where no other identity it is
-/// connected for still uses it, and reports it either way.
+/// `shared`: what they added last may have reached nobody else yet, and
+/// the app keeps the team's network running until it has. An answer that
+/// rests on that word says so (`shared`, signed with the rest). And two
+/// identities on one device can be in the same team, whose space has one
+/// name: the app removes it only once every identity it was given that
+/// space for was itself told `remove`, and reports it for each.
 /// Nothing is asked of the person here.
 async fn team_past_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamPastRequest>) -> axum::response::Response {
     let (link, _) = match past_caller(&state, &headers, "team_past") {
@@ -3668,7 +3670,8 @@ struct TeamCopyRequest {
 /// `{ did, team, hash, size, ends, signed }`. An app may send it again
 /// until it has removed its data; the last one counts. Where the answer is
 /// `copy`, and so everything stays, the first one that reads back is kept,
-/// and another one gets 404 `no_copy_due`. 413 when it is too
+/// and another one gets 404 `no_copy_due`. 400 `empty_copy` for one of no
+/// bytes, 413 when it is too
 /// large and 503 `not_kept` when it could not be kept: then nothing is to
 /// be removed.
 async fn team_copy_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamCopyRequest>) -> axum::response::Response {
@@ -3686,6 +3689,7 @@ async fn team_copy_handler(State(state): State<Arc<IpcState>>, headers: HeaderMa
     use crate::team_apps::NoCopy;
     match crate::team_apps::take_copy(&state.app_state, &link, &app_name, &req.team, &req.nonce, &data, req.content_type.as_deref()) {
         Ok(kept) => axum::response::IntoResponse::into_response(Json(kept)),
+        Err(NoCopy::Empty) => agreements_error(StatusCode::BAD_REQUEST, "empty_copy", "The copy holds nothing. Where the person added nothing, hand over one that says so."),
         Err(NoCopy::NotDue) => agreements_error(StatusCode::NOT_FOUND, "no_copy_due", "No copy is due for this team."),
         Err(NoCopy::TooBig(why)) => agreements_error(StatusCode::PAYLOAD_TOO_LARGE, "backup_too_large", &why),
         Err(NoCopy::Failed(why)) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_kept", &why),
@@ -7934,12 +7938,14 @@ fn active_identity_for_gate(app: &AppState) -> Option<String> {
 
 /// Agent keys appear in two encodings (base64url and the API's base58
 /// hybrid) - compare through bytes; undecodable strings only match exactly.
+/// The last four bytes say where a key is in a network, which two lines of
+/// Holochain write in two ways: the key itself is what counts.
 fn expected_identity_matches(expected: &str, active: &str) -> bool {
     match (
         crate::key_derivation::decode_agent_pub_key_flexible(expected),
         crate::key_derivation::decode_agent_pub_key_flexible(active),
     ) {
-        (Some(a), Some(b)) => a == b,
+        (Some(a), Some(b)) => a[..35] == b[..35],
         _ => expected == active,
     }
 }
@@ -9914,6 +9920,10 @@ mod tests {
 
         assert!(expected_identity_matches(&canonical, &hybrid));
         assert!(expected_identity_matches(&canonical, &canonical));
+        // The same key with another place in the network is the same identity.
+        let mut elsewhere = full;
+        elsewhere[35..].fill(7);
+        assert!(expected_identity_matches(&format!("uhCAk{}", bs58::encode(&elsewhere).into_string()), &canonical));
 
         let other32 = [9u8; 32];
         let other = crate::key_derivation::construct_agent_pub_key_string(&other32);
