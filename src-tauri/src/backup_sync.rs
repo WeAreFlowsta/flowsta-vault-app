@@ -468,6 +468,7 @@ pub fn import_copies(
                         &bytes,
                         text("content_type"),
                         snap.get("saved_at").and_then(|v| v.as_i64()),
+                        text("team"),
                     )
                 });
             match written {
@@ -1439,6 +1440,7 @@ mod tests {
                 content_type: "application/json".into(),
                 identity: None,
                 summary: None,
+                team: None,
             },
         };
         let all = vec![held("manifest", None, 30), held("manifest", Some("inst-a"), 10), held("manifest", Some("inst-b"), 20), held("recovery", Some("inst-b"), 5)];

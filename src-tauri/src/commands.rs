@@ -6229,6 +6229,7 @@ pub async fn import_vault_export(
                 &bytes,
                 content_type,
                 backup.get("saved_at").and_then(|v| v.as_i64()),
+                backup.get("team").and_then(|v| v.as_str()),
             )
             .map_err(|e| format!("Could not restore the backup: {}", e))?;
             (1, 0)
@@ -6399,6 +6400,7 @@ pub async fn import_vault_export(
                         &bytes,
                         content_type,
                         snap.get("saved_at").and_then(|v| v.as_i64()),
+                        snap.get("team").and_then(|v| v.as_str()),
                     ) {
                         Ok(_) => backups_restored += 1,
                         Err(e) => {
@@ -6649,6 +6651,7 @@ pub fn export_single_backup(
             "saved_at": meta.created_at,
             "size_bytes": meta.data_size,
             "content_type": meta.content_type,
+            "team": meta.team,
             "data": data_value,
             // Raw bytes (base64) so this single-app file can be re-imported
             // via Restore from an Export, same as the full export's snapshots.
