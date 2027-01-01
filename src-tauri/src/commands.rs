@@ -5400,6 +5400,7 @@ pub fn get_all_linked_app_scopes(
 #[tauri::command]
 pub fn revoke_linked_third_party_app(
     app_agent_pub_key: String,
+    app_handle: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     // Capture client_id before removing the entry so we can purge its scopes.
@@ -5430,7 +5431,9 @@ pub fn revoke_linked_third_party_app(
     }
     state.save_linked_apps();
     // What it had waiting for the person goes with it.
-    state.requests.decline_from(&app_agent_pub_key, crate::devices::now_ms());
+    if state.requests.decline_from(&app_agent_pub_key, crate::devices::now_ms()) > 0 {
+        requests_changed(&app_handle);
+    }
 
     // The permissions and the email go with the app's last connection.
     let another = |cid: &String| state.linked_third_party_apps.lock().unwrap().iter().any(|a| a.client_id.as_ref() == Some(cid));

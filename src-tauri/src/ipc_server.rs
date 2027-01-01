@@ -2121,7 +2121,7 @@ async fn link_identity_handler(
         "already_linked_from": already_linked_from,
         // A program by its own name: where it runs from, where it ran from
         // before if that changed, and whether another goes by that name.
-        "program": program.as_ref().map(|p| serde_json::json!({ "name": p.name, "runs_from": p.runs_from, "ran_from": ran_from, "namesake": namesake })),
+        "program": program.as_ref().map(|p| serde_json::json!({ "name": p.name, "runs_from": p.runs_from, "again": program_before.is_some(), "ran_from": ran_from, "namesake": namesake })),
     });
 
     // Headless dev runs resolve the dialog automatically, exactly as

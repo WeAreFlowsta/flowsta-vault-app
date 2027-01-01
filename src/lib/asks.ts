@@ -175,9 +175,39 @@ export interface LinkAsk {
   /** true: its maker said it connects from here. null: its maker has not said from where. */
   origin_registered?: boolean | null;
   already_linked_from?: string | null;
+  /** A program that connects by a name of its own, through the `flowsta` tool. */
+  program?: {
+    name: string;
+    /** What the Vault found out by itself; null where it could not. */
+    runs_from: string | null;
+    /** It was connected before, with the same key. */
+    again?: boolean;
+    /** Where it ran from then, if that was somewhere else. */
+    ran_from?: string | null;
+    /** Another program is connected by this name. */
+    namesake?: boolean;
+  } | null;
+}
+
+/** A program is whatever it says it is: the Vault adds where it runs from. */
+function programAsk(p: NonNullable<LinkAsk["program"]>): AskWords {
+  const sure = "Say yes only if you started this.";
+  const warn: [string, string] | undefined = p.ran_from ? [`It ran from ${p.ran_from} before`, sure] : p.namesake ? [`Another program called ${p.name} is connected already`, sure] : undefined;
+  return {
+    line: "code",
+    name: p.name,
+    from: "On this device",
+    title: p.again ? `Connect ${p.name} again?` : "A new program wants to connect",
+    ...(warn ? { warn } : {}),
+    facts: [fact("Calls itself", p.name), p.runs_from ? fact("Runs from", p.runs_from, true) : fact("Runs from", "Your Vault could not tell"), fact("Until", "You remove it, in Connections, or it is not used for 90 days")],
+    says: ["It can ask you for things. It can't approve anything.", "What it reads may be sent to the company that runs it."],
+    no: "Not now",
+    yes: "Connect",
+  };
 }
 
 export function linkAsk(r: LinkAsk, email: string | null | undefined, usedElsewhere = false): AskWords {
+  if (r.program) return programAsk(r.program);
   const site = siteOf(r.origin) ?? pageOf(r.origin);
   const has = (scope: string) => r.scopes.includes(scope);
   const checked = r.origin_registered === true;

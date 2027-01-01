@@ -5,7 +5,7 @@
  */
 import type { AgreementRow, KnownPerson } from "./agreements";
 import { shortDid } from "./agreements";
-import type { DedupedLinkedApp } from "./linked-apps";
+import { VAULT_ROW, type DedupedLinkedApp, type RawLinkedApp } from "./linked-apps";
 import { localDay, type Team } from "./teams";
 
 /** Set by another page: "websites", or "app:" or "site:" and a name, for the row to open. */
@@ -196,6 +196,33 @@ export function appRows(apps: DedupedLinkedApp[], scopes: Record<string, string[
   }));
 }
 
+/** A program that uses the person's Vault through the `flowsta` tool, such as an AI. */
+export interface ProgramRow {
+  /** The key it connected with. */
+  key: string;
+  name: string;
+  /** Where it runs from, where the Vault could tell. */
+  runs_from: string | null;
+  used_at: number;
+  paused: boolean;
+  /** It may see the teams the person is in. */
+  teams: boolean;
+}
+
+export const programRows = (apps: RawLinkedApp[]): ProgramRow[] =>
+  apps
+    .flatMap((a) => (a.program ? [{ key: a.app_agent_pub_key, name: a.program.name, runs_from: a.program.runs_from ?? null, used_at: a.program.used_at * 1000, paused: a.program.paused, teams: !!a.teams_listed }] : []))
+    .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || b.used_at - a.used_at);
+
+/** The line under "Flowsta Vault": who can use it for the person. */
+export const programsLine = (programs: ProgramRow[]): string => `Used by ${programs.length > 2 ? `${programs.length} programs` : list(programs.map((p) => p.name))}`;
+
+/** What a program may do, and what it asks for first. */
+export const programMay = (program: ProgramRow): string =>
+  program.teams ? "It sees your teams. It asks before anything is signed or changed." : "It asks before it sees your teams, and before anything is signed or changed.";
+
+export const programUsed = (program: ProgramRow, now: number): string => (program.paused ? "Paused. It can't ask you for anything." : `Used ${whenWords(program.used_at, now)}`);
+
 const time = (at: string | number | null | undefined): number | null => {
   if (at === null || at === undefined || at === "") return null;
   const ms = new Date(at).getTime();
@@ -255,6 +282,7 @@ export function siteRows(web: WebSite[], sites: Site[], apps: AppRow[], grants: 
  */
 export function asked(what: string, apps: AppRow[], sites: SiteRow[]): { part: number; row: string | null } {
   if (what === "websites") return { part: 2, row: null };
+  if (what === `app:${VAULT_ROW}`) return { part: 1, row: VAULT_ROW };
   const [kind, name] = [what.slice(0, what.indexOf(":")), what.slice(what.indexOf(":") + 1).toLowerCase()];
   const site = sites.find((s) => [s.name, s.address, ...s.sites.map((one) => hostOf(one.origin))].some((word) => word?.toLowerCase() === name));
   const app = apps.find((a) => a.name.toLowerCase() === name || a.sites.some((one) => hostOf(one.origin).toLowerCase() === name));

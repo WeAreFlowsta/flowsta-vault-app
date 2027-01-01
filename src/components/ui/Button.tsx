@@ -23,6 +23,8 @@ interface ButtonProps {
   disabled?: boolean;
   type?: "button" | "submit" | "reset";
   title?: string;
+  /** What a screen reader says, where the same word is on more than one button. */
+  label?: string;
   class?: string;
   "data-testid"?: string;
 }
@@ -36,7 +38,7 @@ const KIND = {
 } as const;
 
 export const Button = component$<ButtonProps>(
-  ({ kind = "secondary", size = 44, wide = false, busy = false, onClick$, disabled = false, type = "button", title, class: extra = "", ...rest }) => {
+  ({ kind = "secondary", size = 44, wide = false, busy = false, onClick$, disabled = false, type = "button", title, label, class: extra = "", ...rest }) => {
     const big = size !== 44;
     const height = big ? "min-h-[50px] text-base" : "min-h-11 text-[15px]";
     const pad = kind === "quiet" ? "px-3" : big ? "px-6" : "px-5";
@@ -45,6 +47,7 @@ export const Button = component$<ButtonProps>(
       <button
         type={type}
         title={title}
+        aria-label={label}
         disabled={disabled || busy}
         aria-busy={busy || undefined}
         data-testid={rest["data-testid"]}

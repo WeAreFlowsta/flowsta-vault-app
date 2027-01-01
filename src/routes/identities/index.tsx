@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openLink } from "@tauri-apps/plugin-shell";
 import { Connections, type Link } from "~/components/connections/Connections";
 import { FAILURES_BEFORE_TOLD, NEW_AGREEMENT, OPEN_AGREEMENT, type AgreementRow, type KnownPerson } from "~/lib/agreements";
-import { appRows, asked, isFlowsta, nameFor, OPEN_CONNECTION, peopleShared, siteRows, SaidError, type AppRow, type EmailGrant, type Names, type Site, type SiteRow, type WebSite } from "~/lib/connections";
+import { appRows, asked, isFlowsta, nameFor, OPEN_CONNECTION, peopleShared, programRows, siteRows, SaidError, type AppRow, type EmailGrant, type Names, type ProgramRow, type Site, type SiteRow, type WebSite } from "~/lib/connections";
 import { dedupeLinkedApps, type RawLinkedApp } from "~/lib/linked-apps";
 import { OPEN_TEAM, type Team } from "~/lib/teams";
 
@@ -195,6 +195,7 @@ export default component$(() => {
       people={people}
       blocked={blocked.value.map((did) => ({ did, name: nameFor(did, known.value.find((k) => k.did === did)?.username ?? names.value[did]?.[0], names.value[did]?.[1]) }))}
       apps={apps}
+      programs={programRows(linkedApps.value)}
       sites={siteRows(web.value, sites.value, apps, grants.value)}
       now={now.value}
       loading={loading.value}
@@ -270,6 +271,24 @@ export default component$(() => {
             await forget(app.sites);
           } finally {
             // Whatever was done is what the list shows.
+            await loadApps();
+          }
+        }))
+      }
+      onPauseProgram$={(program: ProgramRow, paused: boolean) =>
+        act(program.key, paused ? `${program.name} is paused.` : `${program.name} can ask you for things again.`, "That could not be changed. Try again in a moment.", $(async () => {
+          try {
+            await invoke("pause_program", { key: program.key, paused });
+          } finally {
+            await loadApps();
+          }
+        }))
+      }
+      onRemoveProgram$={(program: ProgramRow) =>
+        act(program.key, `${program.name} is removed.`, `${program.name} could not be removed. Try again in a moment.`, $(async () => {
+          try {
+            await invoke("revoke_linked_third_party_app", { appAgentPubKey: program.key });
+          } finally {
             await loadApps();
           }
         }))
