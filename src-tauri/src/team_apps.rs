@@ -402,6 +402,11 @@ pub(crate) fn tell(state: &AppState, link: &Link, nonce: &str, said: &Said) -> R
     Ok(json!({ "did": me, "past": past }))
 }
 
+/// The apps that handed over their copy for this departure on this device.
+pub(crate) fn copied(state: &AppState, me: &str, team: &str, change: &str) -> Result<BTreeSet<String>, String> {
+    with_book(state, me, |book| book.copies.iter().filter(|copy| copy.team == team && copy.change == change).map(|copy| copy.client_id.clone()).collect())
+}
+
 /// Whether this app's new saves of this team are refused: its person is no
 /// longer in it, and what the app kept of it goes. Only an app that was
 /// given a space of the team is told so. Where it can't be told, the save

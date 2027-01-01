@@ -299,6 +299,62 @@ pub fn copy_path(identity_root: &Path, install_id: &str, client_id: &str, label:
     crate::backup::find_in(identity_root, &device, client_id, label).unwrap_or_else(|| crate::backup::place_in(identity_root, &device, client_id, label))
 }
 
+/// The copies this device let go of, each by the hash its device's list
+/// gives for it: of saves of a team the person is no longer in. The device
+/// that made one decides about its own for itself, and until then lists it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct LetGo {
+    sha256: String,
+    team: String,
+}
+
+/// The most of them that are remembered: the oldest go first.
+const LET_GO_KEPT: usize = 5000;
+
+fn let_go_file(identity_root: &Path) -> PathBuf {
+    identity_root.join("copies_let_go.bin")
+}
+
+/// None when it can't be read just now.
+fn let_go_list(identity_root: &Path) -> Option<Vec<LetGo>> {
+    let file = let_go_file(identity_root);
+    if !file.exists() {
+        return Some(Vec::new());
+    }
+    serde_json::from_slice(&crate::at_rest::read_backup(&file).ok()?).ok()
+}
+
+fn write_let_go(identity_root: &Path, list: &[LetGo]) -> Result<(), String> {
+    crate::at_rest::write_backup(&let_go_file(identity_root), &serde_json::to_vec(list).map_err(|e| e.to_string())?)
+}
+
+/// Writes down copies that are about to be removed, so they are not
+/// fetched again.
+pub(crate) fn copies_let_go(identity_root: &Path, team: &str, hashes: &[String]) -> Result<(), String> {
+    // One that does not read is begun anew: at worst a copy comes back, and goes again.
+    let mut list = let_go_list(identity_root).unwrap_or_default();
+    for sha256 in hashes {
+        if !list.iter().any(|one| one.sha256 == *sha256) {
+            list.push(LetGo { sha256: sha256.clone(), team: team.to_string() });
+        }
+    }
+    let over = list.len().saturating_sub(LET_GO_KEPT);
+    list.drain(..over);
+    write_let_go(identity_root, &list)
+}
+
+/// The person is in the team again: its saves are copied again.
+pub(crate) fn copies_wanted_again(identity_root: &Path, team: &str) {
+    let Some(mut list) = let_go_list(identity_root) else { return };
+    let before = list.len();
+    list.retain(|one| one.team != team);
+    if list.len() != before {
+        if let Err(e) = write_let_go(identity_root, &list) {
+            log::info!("[backups] copies of a team's saves stay away for now: {}", e);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum CopyStep {
     Fetch { install_id: String, client_id: String, slot: SlotInfo },
@@ -308,6 +364,7 @@ pub enum CopyStep {
 /// What brings this device's copies in line with the other devices' indexes.
 pub fn plan(identity_root: &Path, my_install_id: &str, indexes: &[AppIndex]) -> Vec<CopyStep> {
     let mut steps = Vec::new();
+    let let_go: std::collections::HashSet<String> = let_go_list(identity_root).unwrap_or_default().into_iter().map(|one| one.sha256).collect();
     for index in indexes.iter().filter(|i| i.install_id != my_install_id && is_install_id(&i.install_id)) {
         let mut wanted: BTreeMap<PathBuf, &SlotInfo> = BTreeMap::new();
         for slot in &index.slots {
@@ -315,7 +372,7 @@ pub fn plan(identity_root: &Path, my_install_id: &str, indexes: &[AppIndex]) -> 
         }
         for (path, slot) in &wanted {
             let held = file_sha256(path).map(|(_, sha)| sha);
-            if held.as_deref() != Some(slot.sha256.as_str()) {
+            if held.as_deref() != Some(slot.sha256.as_str()) && !let_go.contains(&slot.sha256) {
                 steps.push(CopyStep::Fetch { install_id: index.install_id.clone(), client_id: index.client_id.clone(), slot: (*slot).clone() });
             }
         }
@@ -1403,6 +1460,53 @@ mod tests {
         after[0].slots.retain(|s| s.label != "latest");
         let steps = plan(here.path(), ME, &after);
         assert!(steps.contains(&CopyStep::Drop { path: copy_path(here.path(), OTHER, "app", "latest") }));
+    }
+
+    #[test]
+    fn the_saves_of_a_team_go_from_this_device_and_their_copies_are_not_fetched_again() {
+        let (source, here) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let with_key = |root: &Path| {
+            let state = crate::commands::AppState::new(root.to_path_buf());
+            *state.backup_key.lock().unwrap() = Some([7u8; 32]);
+            state
+        };
+        let (theirs, mine) = (with_key(source.path()), with_key(here.path()));
+        let save = |state: &crate::commands::AppState, app: &str, label: &str, team: Option<&str>| crate::backup::save_team_backup(state, app, "App", Some(label), label.as_bytes(), None, team).unwrap();
+        for state in [&theirs, &mine] {
+            save(state, "polls", "a", Some("team"));
+            save(state, "polls", "b", None);
+            save(state, "polls", "c", Some("another"));
+            save(state, "notes", "d", Some("team"));
+            save(state, "polls", &format!("{}x", crate::team_apps::COPY_LABEL), Some("team"));
+        }
+        let indexes = local_index(source.path(), OTHER);
+        let fetch = || {
+            for step in plan(here.path(), ME, &indexes) {
+                let CopyStep::Fetch { client_id, slot, .. } = step else { panic!("nothing is dropped") };
+                store_copy(here.path(), OTHER, &client_id, &slot, &own_file_for(source.path(), &client_id, &slot).unwrap()).unwrap();
+            }
+        };
+        fetch();
+        let held = |app: &str| {
+            let mut all: Vec<(bool, String)> = held_across_devices(here.path(), app).into_iter().map(|held| (held.from_install.is_none(), held.meta.label.unwrap()[..1].to_string())).collect();
+            all.sort();
+            all
+        };
+        let all = |own: bool, labels: &[&str]| labels.iter().map(|label| (own, label.to_string())).collect::<Vec<_>>();
+        assert_eq!(held("polls"), [all(false, &["a", "b", "c", "f"]), all(true, &["a", "b", "c", "f"])].concat());
+
+        // Only of the apps it is asked for, and never the copy of what the person added.
+        assert_eq!(crate::backup::delete_a_teams(here.path(), "team", &|app| app == "polls"), Ok(2));
+        assert_eq!(held("polls"), [all(false, &["b", "c", "f"]), all(true, &["b", "c", "f"])].concat());
+        assert_eq!(held("notes").len(), 2);
+        assert!(plan(here.path(), ME, &indexes).is_empty(), "the other device still lists it");
+        assert_eq!(crate::backup::delete_a_teams(here.path(), "team", &|_| true), Ok(2));
+        assert_eq!(crate::backup::delete_a_teams(here.path(), "team", &|_| true), Ok(0));
+        // In the team again: fetched again.
+        copies_wanted_again(here.path(), "another");
+        assert!(plan(here.path(), ME, &indexes).is_empty());
+        copies_wanted_again(here.path(), "team");
+        assert_eq!(plan(here.path(), ME, &indexes).len(), 2);
     }
 
     #[test]
