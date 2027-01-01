@@ -78,6 +78,7 @@ export const SAMPLE_TEAMS: Team[] = [
     remind_days: 14,
     who_can_be: "People who work in the shop",
     look_at_members: true,
+    old_secrets: [{ name: "deploy_key", since: Date.UTC(2025, 10, 3) }],
     ends: [{ rule: "invite", at: NOW + 9 * DAY, says: "Until the end of January 5, 2027, UTC: any one person can invite someone." }],
     look: { asked: [NOOR], needed: 2, of: 4, marked: false, i_may_ask: true, i_may_answer: true },
     can_give: [],
@@ -162,7 +163,7 @@ export const SAMPLE_JOINING = {
 } as unknown as TeamJoining;
 
 export const SAMPLE_SECRETS: TeamSecret[] = [
-  { name: "deploy_key", who: "run", roles: ["organizer"], set: true, set_by: NOOR, set_at: Date.UTC(2026, 10, 3), i_can_use: true, i_can_set: true, here: true, waiting: [], no_longer: [], paused: false },
+  { name: "deploy_key", who: "run", roles: ["organizer"], set: true, set_by: NOOR, set_at: Date.UTC(2025, 10, 3), i_can_use: true, i_can_set: true, here: true, waiting: [], no_longer: [], paused: false },
   { name: "newsletter_token", who: "everyone", set: false, set_by: null, set_at: null, i_can_use: true, i_can_set: true, here: false, waiting: [], no_longer: [], paused: false },
 ];
 

@@ -26,6 +26,9 @@ use sha2::{Digest, Sha256};
 pub(crate) const APP: &str = "secrets";
 /// A value holds this many bytes at most.
 pub(crate) const VALUE_MAX: usize = 64 * 1024;
+/// A value nobody changed for this long is said to be old, to those who
+/// can set it.
+pub(crate) const OLD_AFTER_MS: u64 = 365 * 24 * 60 * 60 * 1000;
 /// A command line is kept in the record up to this many characters.
 pub(crate) const COMMAND_MAX: usize = 500;
 
@@ -218,12 +221,19 @@ impl Secret {
             let mut plain = crate::delivery::open_sealed(identity_seed, &B64.decode(sealed).ok()?)?;
             let read: Option<Value> = serde_json::from_slice(&plain).ok();
             plain.fill(0);
-            let read = read?;
+            let mut read = read?;
+            // Out of what was read, and blanked once it is decoded.
+            let mut written = match read.get_mut("value")?.take() {
+                Value::String(written) => written.into_bytes(),
+                _ => return None,
+            };
+            let value = B64.decode(&written);
+            written.fill(0);
+            let mut opened = Opened { salt: [0; 32], value: value.ok()? };
             if read.get("team")?.as_str()? != self.team || read.get("name")?.as_str()? != self.name || read.get("version")?.as_u64()? != self.version {
                 return None;
             }
-            let salt: [u8; 32] = B64.decode(read.get("salt")?.as_str()?).ok()?.try_into().ok()?;
-            let opened = Opened { salt, value: B64.decode(read.get("value")?.as_str()?).ok()? };
+            opened.salt = B64.decode(read.get("salt")?.as_str()?).ok()?.try_into().ok()?;
             (commitment(&opened.salt, &opened.value) == self.commit).then_some(opened)
         })
     }
@@ -352,6 +362,11 @@ pub(crate) fn read_used(team: &teams::State, pieces: &[Value], now: u64, records
 pub(crate) fn standing(team: &teams::State, secret: &Secret, now: u64) -> (Vec<String>, Vec<String>) {
     let (holding, sealed_to) = (holders(team, &secret.name, now), secret.sealed_to());
     (holding.iter().filter(|did| !sealed_to.contains(did)).cloned().collect(), sealed_to.into_iter().filter(|did| !holding.contains(did)).collect())
+}
+
+/// Whether two values are one, whatever line end a file left on either.
+pub(crate) fn same_value(one: &[u8], other: &[u8]) -> bool {
+    one.trim_ascii_end() == other.trim_ascii_end()
 }
 
 /// The value blanked out of what a program printed: as it is, and as
@@ -993,11 +1008,16 @@ pub(crate) fn value_given(value: Option<String>, file: Option<String>) -> Result
 }
 
 /// Sets a secret's value from what was typed or from a file, read as it
-/// is; with neither, takes the value away.
+/// is; with neither, takes the value away. Gives what to say first where
+/// another secret has this value: nothing is set then, until it is asked
+/// for `anyway`.
 #[tauri::command]
-pub(crate) async fn team_secret_set(team: String, name: String, value: Option<String>, file: Option<String>, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<(), String> {
+pub(crate) async fn team_secret_set(team: String, name: String, value: Option<String>, file: Option<String>, anyway: Option<bool>, state: tauri::State<'_, std::sync::Arc<crate::commands::AppState>>) -> Result<Option<String>, String> {
     let mut bytes = value_given(value, file)?;
-    let done = crate::team_home::secret_set(state.inner(), &team, &name, bytes.as_deref()).await;
+    let done = match bytes.as_deref() {
+        Some(value) => crate::team_home::secret_given(state.inner(), &team, &name, value, anyway.unwrap_or(false)).await,
+        None => crate::team_home::secret_set(state.inner(), &team, &name, None).await.map(|_| None),
+    };
     if let Some(bytes) = bytes.as_mut() {
         bytes.iter_mut().for_each(|byte| *byte = 0);
     }
