@@ -153,6 +153,10 @@ pub(crate) struct Told {
     /// The spaces it is about, by their own names.
     pub spaces: Vec<String>,
     pub what: Do,
+    /// It is not `wait` only because the app said that the team has what
+    /// its person added. Signed with the rest, so that an app that never
+    /// said so can tell.
+    pub shared: bool,
 }
 
 /// What an app says of its own when it asks.
@@ -221,7 +225,7 @@ impl Book {
                     },
                     Wait::Newer | Wait::Doubt { .. } | Wait::Withdrawn { .. } | Wait::Answer { .. } | Wait::Yes => Do::Wait { until: None },
                 };
-                Some(Told { team: past.team.clone(), generation, spaces: spaces.into_iter().map(|(_, space)| space).collect(), what })
+                Some(Told { team: past.team.clone(), generation, spaces: spaces.into_iter().map(|(_, space)| space).collect(), shared: departure.unless_shared.is_some() && matches!(what, Do::CopyAndRemove | Do::Remove { .. }), what })
             })
             .collect()
     }
@@ -260,7 +264,8 @@ pub(crate) fn told_text(client_id: &str, nonce: &str, did: &str, told: &Told, en
         Do::Wait { until: Some(until) } => until.to_string(),
         _ => "-".to_string(),
     };
-    format!("flowsta-team-past:v1:{client_id}:{nonce}:{}:{did}:{}:{}:{until}:{copy}:{}:{ends}", told.team, told.generation, told.what.word(), told.spaces.join(","))
+    let shared = if told.shared { "shared" } else { "-" };
+    format!("flowsta-team-past:v1:{client_id}:{nonce}:{}:{did}:{}:{}:{until}:{copy}:{shared}:{}:{ends}", told.team, told.generation, told.what.word(), told.spaces.join(","))
 }
 
 /// The words that say a copy is kept.
@@ -399,6 +404,9 @@ pub(crate) fn tell(state: &AppState, link: &Link, nonce: &str, said: &Said) -> R
                 Do::Remove { copy: Some(copy) } => out["copy"] = json!(copy),
                 _ => {}
             }
+            if told.shared {
+                out["shared"] = json!(true);
+            }
             Ok(out)
         })
         .collect::<Result<Vec<Value>, String>>()?;
@@ -491,6 +499,9 @@ fn due(state: &AppState, me: &str, link: &Link, team: &str) -> Result<Option<Dep
 pub(crate) enum NoCopy {
     /// None is due for this team and app.
     NotDue,
+    /// It holds nothing. An app that could not read what its person added
+    /// must not pass for one that handed it over.
+    Empty,
     TooBig(String),
     Failed(String),
 }
@@ -502,6 +513,9 @@ pub(crate) fn take_copy(state: &AppState, link: &Link, app_name: &str, team: &st
     let failed = NoCopy::Failed;
     let me = crate::agreements::me(state).ok_or_else(|| failed("Unlock your Vault first.".into()))?;
     let departure = due(state, &me, link, team).map_err(failed)?.filter(|departure| departure.past.copy).ok_or(NoCopy::NotDue)?;
+    if data.is_empty() {
+        return Err(NoCopy::Empty);
+    }
     if data.len() > crate::backup::MAX_BACKUP_SIZE {
         return Err(NoCopy::TooBig(format!("The copy is too large: {} bytes, and {} at most.", data.len(), crate::backup::MAX_BACKUP_SIZE)));
     }
@@ -577,7 +591,7 @@ mod tests {
         assert!(book.knows(&app, "team") && book.knows(&link("https://polls.example"), "team"));
         assert!(!book.knows(&app, "another") && !book.knows(&Link { client_id: "other".into(), ..app.clone() }, "team"));
         let due = told(&book, "polls://here", departure(false, Wait::Due), None).unwrap();
-        assert_eq!(due, Told { team: "team".into(), generation: 2, spaces: vec!["a".into(), "b".into()], what: Do::Remove { copy: None } });
+        assert_eq!(due, Told { team: "team".into(), generation: 2, spaces: vec!["a".into(), "b".into()], what: Do::Remove { copy: None }, shared: false });
         assert_eq!(told(&book, "https://polls.example", departure(false, Wait::Due), None), None, "its website was given none");
         assert!(book.tells(&Link { client_id: "other".into(), ..app.clone() }, &[departure(false, Wait::Due)], &Said::default()).is_empty());
         let elsewhere = Departure { past: Past { team: "another".into(), ..departure(false, Wait::Due).past }, ..departure(false, Wait::Due) };
@@ -631,7 +645,12 @@ mod tests {
         // Leave pressed here: a day, unless the app says the team has what was added.
         let pressed = Departure { unless_shared: Some(9), ..departure(false, Wait::Due) };
         assert_eq!(what(&book, pressed.clone(), None), Some(Do::Wait { until: Some(9) }));
-        assert_eq!(book.tells(&app, &[pressed], &Said { shared: vec!["team".into()], ..Default::default() })[0].what, Do::Remove { copy: None });
+        let says = Said { shared: vec!["team".into()], ..Default::default() };
+        let told_for = |departure: Departure| { let told = book.tells(&app, &[departure], &says).remove(0); (told.what, told.shared) };
+        assert_eq!(told_for(pressed.clone()), (Do::Remove { copy: None }, true), "and the answer says it rests on that");
+        assert_eq!(told_for(Departure { past: Past { copy: true, ..pressed.past.clone() }, ..pressed.clone() }), (Do::CopyAndRemove, true));
+        assert_eq!(told_for(Departure { caught_up: false, ..pressed }), (Do::Wait { until: None }, false));
+        assert_eq!(told_for(departure(false, Wait::Due)), (Do::Remove { copy: None }, false), "due whether the app says so or not");
 
         // The copy: the one kept here, for this departure, that the app means.
         assert_eq!(what(&book, departure(true, Wait::Due), Some("h1")), Some(Do::CopyAndRemove), "none is kept here");
@@ -646,10 +665,10 @@ mod tests {
 
     #[test]
     fn what_is_signed_names_all_of_it_and_a_label_is_one_device_and_one_leaving() {
-        let one = Told { team: "team".into(), generation: 2, spaces: vec!["a".into(), "b".into()], what: Do::Remove { copy: None } };
+        let one = Told { team: "team".into(), generation: 2, spaces: vec!["a".into(), "b".into()], what: Do::Remove { copy: None }, shared: false };
         let text = |told: &Told, client: &str, nonce: &str, ends: u64| told_text(client, nonce, "did:flowsta:me", told, ends);
         let first = text(&one, "polls", "n", 5);
-        assert_eq!(first, "flowsta-team-past:v1:polls:n:team:did:flowsta:me:2:remove:-:-:a,b:5");
+        assert_eq!(first, "flowsta-team-past:v1:polls:n:team:did:flowsta:me:2:remove:-:-:-:a,b:5");
         for other in [
             text(&one, "notes", "n", 5),
             text(&one, "polls", "m", 5),
@@ -657,6 +676,7 @@ mod tests {
             text(&Told { generation: 3, ..one.clone() }, "polls", "n", 5),
             text(&Told { spaces: vec!["a".into()], ..one.clone() }, "polls", "n", 5),
             text(&Told { what: Do::CopyAndRemove, ..one.clone() }, "polls", "n", 5),
+            text(&Told { shared: true, ..one.clone() }, "polls", "n", 5),
             text(&Told { what: Do::Copy, ..one.clone() }, "polls", "n", 5),
             text(&Told { what: Do::Wait { until: Some(1) }, ..one.clone() }, "polls", "n", 5),
             text(&Told { what: Do::Remove { copy: Some("h".into()) }, ..one.clone() }, "polls", "n", 5),
@@ -686,7 +706,7 @@ mod tests {
             full.gave(&link("polls://here"), &space("one", 1, &format!("s{n}")), n as u64);
         }
         assert_eq!(full.given.len(), SPACES_KEPT + 2);
-        let some = Told { team: "team".into(), generation: 1, spaces: vec!["s1".into(), "s2".into(), "s3".into()], what: Do::Remove { copy: None } };
+        let some = Told { team: "team".into(), generation: 1, spaces: vec!["s1".into(), "s2".into(), "s3".into()], what: Do::Remove { copy: None }, shared: false };
         full.told(&link("polls://here"), &some, 1);
         assert_eq!(full.removed(&link("polls://here"), "team", &some.spaces, None, 1), 3);
         full.gave(&link("polls://here"), &space("one", 1, "last"), 9);
