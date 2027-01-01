@@ -288,8 +288,8 @@ impl Invite {
         if state.person(&proposal.by).is_none() {
             return Err("The invite is from someone who is not in the team.".into());
         }
-        let theirs = self.signatures.iter().filter_map(|signature| teams::Signature::from_value(signature).ok()).find(|signature| signature.signer == proposal.by).ok_or("Whoever invites has not signed the invite.")?;
-        theirs.holds_on(&proposal, records)?;
+        let signatures: Vec<teams::Signature> = self.signatures.iter().filter_map(|signature| teams::Signature::from_value(signature).ok()).collect();
+        signed_by_its_maker(&proposal, &signatures, records)?;
         Ok((proposal, state))
     }
 
@@ -298,6 +298,14 @@ impl Invite {
         let Ok(proposal) = teams::Proposal::from_value(&self.proposal) else { return false };
         self.history.pieces().read(&self.team, &flowsta_certificates::NoRecords).is_ok_and(|record| was_taken_back(&record, &proposal.hash(), &proposal.by))
     }
+}
+
+/// Whether the signature of whoever proposes a change is with it, and holds.
+/// Asked by whoever gets an invite, and before one is sent: a change and the
+/// signature on it are two writes, and an invite sent between them is refused
+/// where it arrives and never sent again.
+fn signed_by_its_maker(proposal: &teams::Proposal, signatures: &[teams::Signature], records: &impl flowsta_certificates::Records) -> Result<(), String> {
+    signatures.iter().find(|signature| signature.signer == proposal.by).ok_or("Whoever invites has not signed the invite.")?.holds_on(proposal, records)
 }
 
 /// The secrets a piece of mail hands over and who signed for them, if it
@@ -2532,7 +2540,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     for (proposal, signatures) in pieces.waiting(&record) {
         let hash = proposal.hash();
         let teams::Act::Add { member, kind: teams::Kind::Person, .. } = &proposal.act else { continue };
-        if proposal.by != me || record.state.member(member).is_some() || held.invited.contains(&hash) {
+        if proposal.by != me || record.state.member(member).is_some() || held.invited.contains(&hash) || signed_by_its_maker(&proposal, &signatures, &records).is_err() {
             continue;
         }
         let Some(history) = History::of(&pieces, &record) else { continue };
@@ -10493,6 +10501,16 @@ pub(crate) mod tests {
         let mut unsigned = invite.clone();
         unsigned.signatures.clear();
         assert!(unsigned.reads(&did(3), &none).unwrap_err().contains("has not signed"));
+        // Nor is it sent like that: a change is written before the signature
+        // on it, and a round can come between the two.
+        let mut waits = pieces.clone();
+        waits.proposals.push(proposal.clone());
+        let goes_out = |pieces: &Pieces| pieces.waiting(&record).iter().any(|(waiting, signatures)| *waiting == proposal && signed_by_its_maker(waiting, signatures, &none).is_ok());
+        assert!(!goes_out(&waits));
+        waits.signatures.push((proposal.hash(), sign(2, &teams::sign_text(&team, &proposal.hash(), &did(2), T0 + 5001), T0 + 5001)));
+        assert!(!goes_out(&waits), "somebody else's is not theirs");
+        waits.signatures.push((proposal.hash(), teams::Signature::from_value(&invite.signatures[0]).unwrap()));
+        assert!(goes_out(&waits));
         // An invite made under another version of the agreement than the one it shows is not answered.
         let mut stale = invite.clone();
         let mut other = teams::Proposal::from_value(&stale.proposal).unwrap();
