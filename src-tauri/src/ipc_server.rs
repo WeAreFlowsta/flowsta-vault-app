@@ -3666,7 +3666,9 @@ struct TeamCopyRequest {
 /// team: 404 `no_copy_due` otherwise. The Vault keeps it beside the app's
 /// saves, where the person finds it, reads it back, and answers
 /// `{ did, team, hash, size, ends, signed }`. An app may send it again
-/// until it has removed its data; the last one counts. 413 when it is too
+/// until it has removed its data; the last one counts. Where the answer is
+/// `copy`, and so everything stays, the first one that reads back is kept,
+/// and another one gets 404 `no_copy_due`. 413 when it is too
 /// large and 503 `not_kept` when it could not be kept: then nothing is to
 /// be removed.
 async fn team_copy_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamCopyRequest>) -> axum::response::Response {

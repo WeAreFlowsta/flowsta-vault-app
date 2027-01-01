@@ -1116,10 +1116,10 @@ pub(crate) fn to_let_go(state: &AppState, me: &str, held: &Held, now: u64) -> Op
 /// ends no later one. False where everything is still kept, or where that
 /// could not be written down.
 pub(crate) fn keep_over(state: &AppState, held: &mut Held) -> bool {
-    settle_keep_with(state, held, |book, held| over(book, held, crate::agreements::now_ms())).is_some() && !held.keeps_all()
+    settle_keep_with(state, held, |book, held| earlier_ends(book, held, crate::agreements::now_ms())).is_some() && !held.keeps_all()
 }
 
-fn over(book: &Book, held: &mut Held, now: u64) {
+fn earlier_ends(book: &Book, held: &mut Held, now: u64) {
     let Some(mut keep) = book.said(held, now) else { return };
     if book.waiting.get(&held.team).is_some_and(|waiting| !waiting.kept_by(Some(&keep))) {
         keep.ends();
@@ -1971,7 +1971,7 @@ mod tests {
         let word = Keep { on: true, change: "another".into(), at: NOW - DAY_MS };
         let mut mine = Held { team: team.clone(), generations: vec![home.clone()], keep: Some(word.clone()), ..Default::default() };
         let mut book = Book { version: BOOK_VERSION, pressed: [(theirs.proposal.clone(), NOW)].into(), ..Default::default() };
-        over(&book, &mut mine, NOW);
+        earlier_ends(&book, &mut mine, NOW);
         assert!(mine.keeps_all(), "nothing waits: a refused Leave ends no word");
         settled(&mut book, &mut mine, NOW);
         assert!(mine.keeps_all() && book.keeps_all(&team) && mine.generations == [home.clone()]);
@@ -1980,12 +1980,12 @@ mod tests {
         assert!(waits(true).kept_by(Some(&Keep { at: NOW + 1, ..word.clone() })) && waits(true).kept_by(Some(&Keep { change: theirs.change.clone(), ..word.clone() })), "said since, or about this one");
         assert!(Waiting { pressed: true, ..waiting(went.clone()) }.kept_by(Some(&word)), "a removal is never one's own");
         book.waiting.insert(team.clone(), waits(false));
-        over(&book, &mut mine, NOW);
+        earlier_ends(&book, &mut mine, NOW);
         assert!(mine.keeps_all());
         book.waiting.insert(team.clone(), waits(true));
         settled(&mut book, &mut mine, NOW);
         assert!(mine.keeps_all() && !book.waiting[&team].keep, "it stands until the leaving is due, and does not hold it");
-        over(&book, &mut mine, NOW);
+        earlier_ends(&book, &mut mine, NOW);
         assert!(mine.keep == Some(Keep { on: false, at: word.at + 1, ..word.clone() }));
         settled(&mut book, &mut mine, NOW);
         assert!(!mine.keeps_all() && !book.keeps_all(&team));
