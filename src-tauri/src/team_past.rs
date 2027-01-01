@@ -12,11 +12,15 @@
 //! by mail.
 //!
 //! When in doubt nothing is done: a home that did not read, a newer one
-//! held, no answer, a clock that went back. This module decides and asks.
-//! It removes nothing.
+//! held or on its way, no answer, someone who says otherwise, a clock that
+//! went back. This module decides and asks. It removes nothing.
+//!
+//! Two things are still to come before anything acts on it: the time of
+//! the network's nodes in the wait, so that a clock set forward does not
+//! end it, and the page.
 
 use crate::commands::AppState;
-use crate::team_home::{Held, History, Pieces, Taken};
+use crate::team_home::{Held, History, Invite, Pieces, Taken};
 use flowsta_teams as teams;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -32,10 +36,23 @@ const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const WAIT_MS: u64 = DAY_MS;
 /// The days it waits when the team ended.
 const WAIT_ENDED_MS: u64 = 7 * DAY_MS;
-/// An answer is acted on this long after it came; then it is asked again.
+/// An answer is acted on this long after its question went out, by this
+/// device's clock; then it is asked again. Not after it came: one that lay
+/// in the mailbox while the device was off is as old as its question.
 const ANSWER_GOOD_MS: u64 = 2 * DAY_MS;
-/// The same question goes out again after this long without an answer.
+/// The question goes out again after a day, then after two, four and so on.
 const ASK_AGAIN_MS: u64 = DAY_MS;
+const ASK_AGAIN_MOST: u32 = 5;
+/// An answer to one of this many questions asked last is taken.
+const QUESTIONS_KEPT: usize = 3;
+/// A member's Vault answers this long after its first look at a team: what
+/// the others did while it was off has to arrive first.
+const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// An accepted invite says someone may be in the team again, this long.
+const INVITE_COUNTS_MS: u64 = 30 * DAY_MS;
+/// How many questions, and how many answers for another device, wait in the
+/// mailbox for one team.
+const MOST_WAITING: usize = 20;
 /// A question older than this is not answered, and one about a change that
 /// has not arrived here is left waiting no longer.
 const ASK_OPEN_MS: u64 = 14 * DAY_MS;
@@ -54,7 +71,8 @@ pub(crate) enum How {
     /// By someone else's: a removal, or a new version or a later step
     /// without the role they had. They did not choose it.
     Removed,
-    /// The team ended. Everyone is still in it, so this is its own case.
+    /// The team ended, or its last person left. Everyone is still in a
+    /// team that ended, so this is its own case.
     Ended,
 }
 
@@ -77,11 +95,16 @@ pub(crate) struct Past {
     pub ask: Vec<String>,
 }
 
+/// Someone who takes part themselves, and not an AI or a computer that keeps copies.
+fn takes_part(state: &teams::State, did: &str) -> bool {
+    state.member(did).is_some_and(|member| matches!(member.kind, teams::Kind::Person | teams::Kind::ByLink))
+}
+
 /// The departure of `me` in this history, if they are no longer in the
 /// team or the team ended. `None` for someone who is in it, who is
 /// suspended or away, and for someone who never was.
 pub(crate) fn past_of(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, me: &str, records: &impl flowsta_certificates::Records) -> Option<Past> {
-    let here = |state: &teams::State| state.member(me).is_some_and(|member| matches!(member.kind, teams::Kind::Person | teams::Kind::ByLink));
+    let here = |state: &teams::State| takes_part(state, me);
     if here(&record.state) && !record.state.ended {
         return None;
     }
@@ -91,6 +114,7 @@ pub(crate) fn past_of(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<
         // A history that does not read to its end says nothing here.
         let next = teams::apply(&state, &applied.entry, records, &|hash: &str| known.get(hash).copied()).ok()?;
         let how = match (here(&state), here(&next)) {
+            (true, false) if !next.members.iter().any(|member| member.kind == teams::Kind::Person) => Some(How::Ended),
             (true, false) => Some(match &applied.entry.proposal.act {
                 teams::Act::Leave if applied.entry.proposal.by == me => How::Left,
                 teams::Act::EndMember { member, .. } if member == me => How::Left,
@@ -112,7 +136,7 @@ pub(crate) fn past_of(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<
         How::Ended => (teams::Added::TeamKeeps, before.rules.when_ended),
     };
     let homes: Vec<String> = pieces.homes(record, known, records).into_iter().map(|(_, cause)| cause).collect();
-    let upto = if how == How::Ended { homes.len() } else { homes.iter().position(|cause| *cause == applied.hash)? };
+    let upto = homes.iter().position(|cause| *cause == applied.hash).or((how == How::Ended).then_some(homes.len()))?;
     let acts = |state: &teams::State, did: &str| state.person(did).is_some() && !state.is_suspended(did);
     Some(Past {
         team: record.state.team.clone(),
@@ -127,9 +151,10 @@ pub(crate) fn past_of(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<
 }
 
 /// True when this device holds a home the departure does not cover: it was
-/// given the key of a newer one and has not read yet why.
-pub(crate) fn holds_newer(past: &Past, held: &Held) -> bool {
-    held.generations.iter().any(|home| !past.homes.contains(&home.cause))
+/// given the key of a newer one and has not read yet why. Not one whose
+/// change lost its place to another.
+pub(crate) fn holds_newer(past: &Past, held: &Held, lost: &[String]) -> bool {
+    held.generations.iter().any(|home| !past.homes.contains(&home.cause) && !lost.contains(&home.cause))
 }
 
 /// A question this device asked, and the answer it got.
@@ -143,7 +168,7 @@ pub(crate) struct Question {
     pub to: Vec<String>,
 }
 
-/// An answer that it stands: whose, and when it came here.
+/// An answer that it stands: whose, and when its question went out.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct Heard {
     pub by: String,
@@ -160,16 +185,28 @@ pub(crate) struct Waiting {
     /// Leave was pressed on this device.
     #[serde(default)]
     pub pressed: bool,
+    /// The questions asked last, newest first.
     #[serde(default)]
-    pub question: Option<Question>,
+    pub questions: Vec<Question>,
+    /// How many were asked.
+    #[serde(default)]
+    pub asked: u32,
     #[serde(default)]
     pub heard: Option<Heard>,
     /// "Remove now", pressed on this device.
     #[serde(default)]
     pub now: bool,
-    /// "This wasn't me, keep everything", pressed on this device.
+    /// "This wasn't me, keep everything", pressed on this device. Written
+    /// down by team (`Book::keeps`), so another departure does not end it.
     #[serde(default)]
     pub keep: bool,
+    /// A newer home is held here or on its way, or an invite was accepted.
+    #[serde(default)]
+    pub newer: bool,
+    /// What this device had written down could not be read: only the
+    /// person's own yes counts.
+    #[serde(default)]
+    pub unsure: bool,
     /// Histories of people who were asked and hold another one, by who
     /// sent each. Never a statement: it counts as far as it reads.
     #[serde(default)]
@@ -177,14 +214,25 @@ pub(crate) struct Waiting {
     /// With those histories this identity is in the team: who sent one.
     #[serde(default)]
     pub withdrawn: Option<String>,
+    /// Someone who was asked holds a history that says otherwise, and with
+    /// what is here it does not: whose.
+    #[serde(default)]
+    pub doubt: Option<String>,
 }
 
 /// Where a departure stands on this device.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", tag = "state")]
+#[allow(dead_code)] // Read by the page and by what removes, which are the next steps.
 pub(crate) enum Wait {
+    /// By the agreement everything stays on this device.
+    Nothing,
     /// The person said to keep everything.
     Kept,
+    /// The person may be in the team again: a newer home is held or on its way.
+    Newer,
+    /// Someone who was asked says otherwise, and it is not settled.
+    Doubt { by: String },
     /// It does not stand: whose history says so.
     Withdrawn { by: String },
     /// The days are not over: until when, by this device's clock.
@@ -212,12 +260,19 @@ impl Waiting {
         self.heard.as_ref().is_some_and(|heard| heard.at <= now && now - heard.at <= ANSWER_GOOD_MS)
     }
 
+    #[allow(dead_code)] // As [`Wait`].
     pub(crate) fn wait(&self, now: u64) -> Wait {
+        if self.past.keeps {
+            return Wait::Nothing;
+        }
         if self.keep {
             return Wait::Kept;
         }
         if let Some(by) = &self.withdrawn {
             return Wait::Withdrawn { by: by.clone() };
+        }
+        if self.newer {
+            return Wait::Newer;
         }
         if self.now {
             return Wait::Due;
@@ -227,23 +282,39 @@ impl Waiting {
         if gone < self.days() {
             return Wait::Days { until: self.seen.saturating_add(self.days()) };
         }
-        if self.past.ask.is_empty() {
+        if self.unsure || self.past.ask.is_empty() {
             return Wait::Yes;
         }
+        if let Some(by) = &self.doubt {
+            return Wait::Doubt { by: by.clone() };
+        }
         if !self.answered(now) {
-            return Wait::Answer { since: self.question.as_ref().map(|question| question.at) };
+            return Wait::Answer { since: self.questions.first().map(|question| question.at) };
         }
         Wait::Due
     }
 
-    /// True when the question goes out now: it was not asked, or nobody
-    /// answered for a day, or the answer is too old to act on. Asked from
-    /// the first round on, so that the answer is there when the days are over.
+    /// True when the question goes out now: only where something would come
+    /// off and an answer could still decide it, and less and less often.
+    /// From a day before the days are over, so that the answer is there.
     fn asks(&self, now: u64) -> bool {
-        if self.keep || self.now || self.withdrawn.is_some() || self.past.ask.is_empty() || self.answered(now) {
+        if self.past.keeps || self.keep || self.now || self.unsure || self.past.ask.is_empty() {
             return false;
         }
-        self.question.as_ref().is_none_or(|question| question.at > now || now - question.at >= ASK_AGAIN_MS)
+        if self.answered(now) && self.withdrawn.is_none() && self.doubt.is_none() {
+            return false;
+        }
+        if now.saturating_sub(self.seen).saturating_add(DAY_MS) < self.days() {
+            return false;
+        }
+        let again = ASK_AGAIN_MS << self.asked.saturating_sub(1).min(ASK_AGAIN_MOST);
+        self.questions.first().is_none_or(|question| question.at > now || now - question.at >= again)
+    }
+
+    fn asked_now(&mut self, question: Question) {
+        self.questions.insert(0, question);
+        self.questions.truncate(QUESTIONS_KEPT);
+        self.asked = self.asked.saturating_add(1);
     }
 }
 
@@ -257,14 +328,16 @@ pub(crate) fn looked(kept: Option<Waiting>, past: Option<Past>, pressed: bool, n
             kept.past = past;
             Some(kept)
         }
-        _ => Some(Waiting { past, seen: now, pressed, question: None, heard: None, now: false, keep: false, told: BTreeMap::new(), withdrawn: None }),
+        _ => Some(Waiting { past, seen: now, pressed, questions: Vec::new(), asked: 0, heard: None, now: false, keep: false, newer: false, unsure: false, told: BTreeMap::new(), withdrawn: None, doubt: None }),
     }
 }
 
 /// Where a departure stands after the team was read on this device: from
 /// what its homes hold, and then with what it was told. A told history
 /// that puts this identity back in the team withdraws the departure; one
-/// by which they went with another change puts that one in its place.
+/// by which they went with another change puts that one in its place. One
+/// that says something else by itself, and does not hold beside what is
+/// here, leaves it in doubt until whoever sent it says it stands.
 pub(crate) fn weighed(kept: Option<Waiting>, pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, me: &str, pressed: &[String], now: u64, records: &impl flowsta_certificates::Records) -> Option<Waiting> {
     let own = past_of(pieces, record, known, me, records)?;
     let told = kept.as_ref().map(|kept| kept.told.clone()).unwrap_or_default();
@@ -275,12 +348,23 @@ pub(crate) fn weighed(kept: Option<Waiting>, pieces: &Pieces, record: &teams::Re
             past = past_of(&all, &record, &known, me, records);
         }
     }
-    let withdrawn = if past.is_none() { told.keys().next().cloned() } else { None };
+    // What each of them says by itself: the change they went with by it.
+    let alone = |history: &History| {
+        let pieces = history.pieces();
+        let (record, known) = pieces.read_timed(&own.team, records).ok()?;
+        Some(past_of(&pieces, &record, &known, me, records).map(|past| past.change))
+    };
+    let (mut withdrawn, mut doubt) = (None, None);
+    match &past {
+        None => withdrawn = told.iter().find(|(_, history)| alone(history) == Some(None)).or(told.iter().next()).map(|(by, _)| by.clone()),
+        Some(past) => doubt = told.iter().find(|(_, history)| alone(history).is_some_and(|change| change.as_ref() != Some(&past.change))).map(|(by, _)| by.clone()),
+    }
     let past = past.unwrap_or(own);
     let mine = pressed.contains(&past.proposal);
     let mut waiting = looked(kept, Some(past), mine, now)?;
     waiting.told = told;
     waiting.withdrawn = withdrawn;
+    waiting.doubt = doubt;
     Some(waiting)
 }
 
@@ -346,12 +430,44 @@ pub(crate) enum Reply {
     Nothing,
 }
 
+/// True for someone who by this history is, or once was, in the team
+/// themselves.
+fn was_in(pieces: &Pieces, record: &teams::Record, who: &str, records: &impl flowsta_certificates::Records) -> bool {
+    let added = |applied: &teams::Applied| match &applied.entry.proposal.act {
+        teams::Act::Add { member, kind: teams::Kind::Person, .. } => member == who,
+        teams::Act::Join { .. } => applied.entry.proposal.by == who,
+        _ => false,
+    };
+    record.applied.iter().any(added) || pieces.founding.as_ref().and_then(|document| teams::found(document, &pieces.founding_signed, records).ok()).is_some_and(|state| takes_part(&state, who))
+}
+
+/// A history to send, with what each of `people` last vouched for in it:
+/// whoever receives it settles two changes at one point as it is settled here.
+fn with_votes(mut history: History, pieces: &Pieces, people: &dyn Fn(&str) -> bool) -> History {
+    let placed: std::collections::BTreeSet<String> = history.pieces().entries.iter().map(teams::Entry::hash).collect();
+    let mut last: BTreeMap<&str, &teams::Head> = BTreeMap::new();
+    for head in pieces.heads.iter().filter(|head| placed.contains(&head.head) && people(&head.signed.signer)) {
+        let have = last.entry(head.signed.signer.as_str()).or_insert(head);
+        if (have.number, have.signed.at) < (head.number, head.signed.at) {
+            *have = head;
+        }
+    }
+    for head in last.into_values().map(crate::team_home::head_value) {
+        if !history.heads.contains(&head) {
+            history.heads.push(head);
+        }
+    }
+    history
+}
+
 /// What `me` answers `who`, who asks about `change`, by this history.
 pub(crate) fn reply(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, me: &str, who: &str, change: &str, records: &impl flowsta_certificates::Records) -> Reply {
     // Only a person who takes part answers: not an AI, not a device that
     // keeps copies, not someone who came in through a link, nor someone
-    // who is out of the team themselves.
-    if record.state.person(me).is_none() || record.state.is_suspended(me) {
+    // who is out of the team themselves. And only someone who takes part,
+    // or did, is answered: a computer that keeps copies reads nothing of
+    // the team, and can know a change by its hash.
+    if record.state.person(me).is_none() || record.state.is_suspended(me) || !was_in(pieces, record, who, records) {
         return Reply::Nothing;
     }
     let past = past_of(pieces, record, known, who, records);
@@ -361,15 +477,17 @@ pub(crate) fn reply(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<St
     if !record.applied.iter().map(|applied| &applied.hash).chain(record.set_aside.iter().map(|aside| &aside.hash)).any(|hash| hash == change) {
         return Reply::NotYet;
     }
-    let Some(whole) = History::of(pieces, record) else { return Reply::Nothing };
-    if record.state.member(who).is_some() {
-        return Reply::Otherwise(Box::new(whole));
+    if takes_part(&record.state, who) {
+        return History::of(pieces, record).map_or(Reply::Nothing, |whole| Reply::Otherwise(Box::new(with_votes(whole, pieces, &|_| true))));
     }
     // Out of the team by another change: what the team did after it is not
-    // theirs to read.
-    let Some(upto) = past.and_then(|past| record.applied.iter().position(|applied| applied.hash == past.change)) else { return Reply::Nothing };
+    // theirs to read, nor the notes that name it.
+    let Some(past) = past else { return Reply::Nothing };
+    let Some(upto) = record.applied.iter().position(|applied| applied.hash == past.change) else { return Reply::Nothing };
     let short = teams::Record { applied: record.applied[..=upto].to_vec(), ..record.clone() };
-    History::of(pieces, &short).map_or(Reply::Nothing, |history| Reply::Otherwise(Box::new(history)))
+    let mut theirs = pieces.clone();
+    theirs.heads.retain(|head| short.applied.iter().any(|applied| applied.hash == head.head));
+    History::of(&theirs, &short).map_or(Reply::Nothing, |history| Reply::Otherwise(Box::new(with_votes(history, &theirs, &|did| past.ask.iter().any(|one| one == did)))))
 }
 
 /// The words of the answer that it does not stand, with the history.
@@ -377,18 +495,12 @@ pub(crate) fn otherwise_text(asked: &Asked, to: &str, by: &str, at: u64) -> Stri
     format!("flowsta-team-stands-not:v1:{}:{}:{}:{}:{to}:{by}:{at}", asked.team, asked.change, asked.nonce, asked.device)
 }
 
-/// True when `mail` answers this device's question about a departure it
-/// waits for, by someone it asked: who, and the history where they hold
-/// another one. Their own time is not read for anything but that it is not
-/// ahead.
-pub(crate) fn answered_by(waiting: &Waiting, mail: &Value, me: &str, device: &str, now: u64, records: &impl flowsta_certificates::Records) -> Option<(String, Option<History>)> {
+/// An answer whose signature holds and that is for `me`: who gives it, and
+/// the history where they hold another one. Needs nothing of the team.
+fn read_answer(mail: &Value, me: &str, now: u64, records: &impl flowsta_certificates::Records) -> Option<(Asked, String, Option<History>)> {
     let asked = read_asked(mail)?;
-    let question = waiting.question.as_ref()?;
-    if asked != (Asked { team: waiting.past.team.clone(), change: waiting.past.change.clone(), nonce: question.nonce.clone(), device: device.to_string() }) {
-        return None;
-    }
     let signed = teams::Signature::from_value(mail.get("signed")?).ok()?;
-    if signed.at > now.saturating_add(AHEAD_MS) || !waiting.past.ask.contains(&signed.signer) {
+    if signed.signer == me || signed.at > now.saturating_add(AHEAD_MS) {
         return None;
     }
     let history = match mail.get("history") {
@@ -397,7 +509,35 @@ pub(crate) fn answered_by(waiting: &Waiting, mail: &Value, me: &str, device: &st
     };
     let words = if history.is_some() { otherwise_text } else { stands_text };
     signed.holds(&words(&asked, me, &signed.signer, signed.at), records).ok()?;
-    Some((signed.signer.clone(), history))
+    Some((asked, signed.signer, history))
+}
+
+/// When the question went out that this answers, if it is one of this
+/// device's about the departure it waits for and goes to someone it asks.
+fn asked_at(waiting: &Waiting, asked: &Asked, by: &str, device: &str) -> Option<u64> {
+    if asked.team != waiting.past.team || asked.change != waiting.past.change || asked.device != device || !waiting.past.ask.iter().any(|did| did == by) {
+        return None;
+    }
+    waiting.questions.iter().find(|question| question.nonce == asked.nonce).map(|question| question.at)
+}
+
+/// Takes an answer in. False for one that changes nothing: a history that
+/// does not read, or that says what is known here.
+fn take_in(waiting: &mut Waiting, by: String, at: u64, history: Option<History>, me: &str, records: &impl flowsta_certificates::Records) -> bool {
+    let Some(history) = history else {
+        waiting.told.remove(&by);
+        if waiting.heard.as_ref().is_none_or(|heard| heard.at <= at) {
+            waiting.heard = Some(Heard { by, at });
+        }
+        return true;
+    };
+    let pieces = history.pieces();
+    let Ok((record, known)) = pieces.read_timed(&waiting.past.team, records) else { return false };
+    if past_of(&pieces, &record, &known, me, records).is_some_and(|past| past.change == waiting.past.change) || (!waiting.told.contains_key(&by) && waiting.told.len() >= MAX_ASKED) {
+        return false;
+    }
+    waiting.told.insert(by, history);
+    true
 }
 
 // ── On this device ───────────────────────────────────────────────────────
@@ -412,6 +552,15 @@ struct Book {
     /// The proposals of leavings pressed on this device.
     #[serde(default)]
     pressed: Vec<String>,
+    /// The teams whose data the person said to keep, until they are in the
+    /// team again. Apart from the waits: another leaving, written by a
+    /// device that was stolen, does not end it.
+    #[serde(default)]
+    keeps: std::collections::BTreeSet<String>,
+    /// An earlier file could not be opened. What it said is gone, "keep
+    /// everything" with it, so nothing goes by itself on this device.
+    #[serde(default)]
+    unsure: bool,
 }
 
 const MAX_PRESSED: usize = 200;
@@ -423,13 +572,19 @@ fn file(at: &crate::news::Place) -> std::path::PathBuf {
     at.root.join("teams_past.bin")
 }
 
-/// Changes what this device keeps and gives what `change` gives. A file
-/// that does not open reads as nothing kept: every wait then begins again,
-/// which removes nothing early.
+/// Changes what this device keeps and gives what `change` gives. `None`
+/// when it could not be read or written just now.
 fn with_book<T>(state: &AppState, change: impl FnOnce(&mut Book) -> T) -> Option<T> {
     let at = crate::news::place(state)?;
     let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut book: Book = std::fs::read(file(&at)).ok().and_then(|bytes| crate::news::opened(&bytes, at.key())).and_then(|plain| serde_json::from_slice(&plain).ok()).unwrap_or_default();
+    let mut book: Book = match std::fs::read(file(&at)) {
+        Ok(bytes) => crate::news::opened(&bytes, at.key()).and_then(|plain| serde_json::from_slice(&plain).ok()).unwrap_or(Book { unsure: true, ..Default::default() }),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Book::default(),
+        Err(why) => {
+            log::info!("[team past] what waits could not be read: {}", why);
+            return None;
+        }
+    };
     let before = book.clone();
     let given = change(&mut book);
     if book != before {
@@ -453,20 +608,50 @@ pub(crate) fn pressed(state: &AppState, proposal: &str) {
     });
 }
 
+/// When each team was first looked at since this device's Holochain
+/// started, and when mail with a home's key last waited for a team.
+static LOOKED: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
+static KEY_WAITS: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn of(me: &str, team: &str) -> String {
+    format!("{me} {team}")
+}
+
+/// The homes of every team start again: they have to catch up again too.
+pub(crate) fn forget_conductor() {
+    LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+}
+
+/// The key of a home this device has no reason for yet waits in the mail.
+pub(crate) fn key_waits(me: &str, team: &str) {
+    KEY_WAITS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(of(me, team), std::time::Instant::now());
+}
+
 /// Looks at one team after its history was read: keeps, begins or ends the
 /// wait of a departure, and asks the team. Quiet: what could not be done
 /// is done next round.
-pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>) {
+pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, accepted: &[Invite]) {
     let records = flowsta_certificates::NoRecords;
     let now = crate::agreements::now_ms();
+    LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(of(me, &held.team)).or_insert_with(std::time::Instant::now);
     // In doubt: nothing begins, and what waits goes on waiting.
     let in_team = record.state.member(me).is_some() && !record.state.ended;
     if pieces.missed && !in_team {
         return;
     }
+    // A key on its way is read about every minute, so an hour is long past it.
+    let on_its_way = KEY_WAITS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&of(me, &held.team)).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60 * 60));
+    let invited = accepted.iter().any(|invite| invite.team == held.team && !invite.used_in(record) && now.saturating_sub(invite.at) < INVITE_COUNTS_MS);
+    let lost = pieces.lost(record, held.generations.iter().map(|home| home.cause.as_str()));
     let to_ask = with_book(state, |book| {
+        if in_team {
+            book.keeps.remove(&held.team);
+        }
         let kept = book.waiting.remove(&held.team);
-        let waiting = weighed(kept, pieces, record, known, me, &book.pressed, now, &records).filter(|waiting| !holds_newer(&waiting.past, held))?;
+        let mut waiting = weighed(kept, pieces, record, known, me, &book.pressed, now, &records)?;
+        waiting.newer = on_its_way || invited || holds_newer(&waiting.past, held, &lost);
+        waiting.keep = book.keeps.contains(&held.team);
+        waiting.unsure = book.unsure;
         let asks = waiting.asks(now).then(|| waiting.clone());
         book.waiting.insert(held.team.clone(), waiting);
         asks
@@ -481,7 +666,7 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
     let change = waiting.past.change.clone();
     let kept = with_book(state, |book| {
         let waiting = book.waiting.get_mut(&held.team).filter(|waiting| waiting.past.change == change)?;
-        waiting.question = Some(Question { nonce: asked.nonce.clone(), at: now, to: Vec::new() });
+        waiting.asked_now(Question { nonce: asked.nonce.clone(), at: now, to: Vec::new() });
         Some(())
     });
     if kept.flatten().is_none() {
@@ -497,9 +682,10 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
     with_book(state, |book| {
         let Some(waiting) = book.waiting.get_mut(&held.team).filter(|waiting| waiting.past.change == change) else { return };
         // Nobody could be asked: asked again next round, not tomorrow.
-        if to.is_empty() && waiting.heard.is_none() {
-            waiting.question = None;
-        } else if let Some(question) = &mut waiting.question {
+        if to.is_empty() {
+            waiting.questions.retain(|question| question.nonce != asked.nonce);
+            waiting.asked = waiting.asked.saturating_sub(1);
+        } else if let Some(question) = waiting.questions.iter_mut().find(|question| question.nonce == asked.nonce) {
             question.to = to;
         }
     });
@@ -523,18 +709,21 @@ fn fresh() -> Option<String> {
     Some(hex::encode(bytes))
 }
 
-/// How many questions of one person about one team are answered in an hour.
+/// How many questions of one person about one team are looked at in an
+/// hour, and how many about one team: each reads the team's history.
 const ANSWERS_AN_HOUR: usize = 6;
-static ANSWERED: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
+const ANSWERS_A_TEAM: usize = 60;
+static ANSWERED: std::sync::Mutex<Vec<(String, String, u64)>> = std::sync::Mutex::new(Vec::new());
 
-/// True when one more answer to `who` about `team` is not one too many.
-fn may_answer(given: &mut Vec<(String, u64)>, who: &str, team: &str, now: u64) -> bool {
-    given.retain(|(_, at)| now.saturating_sub(*at) < 60 * 60 * 1000);
-    let key = format!("{team}:{who}");
-    if given.iter().filter(|(have, _)| *have == key).count() >= ANSWERS_AN_HOUR {
+/// True when looking at one more question of `who` about `team` is not one
+/// too many.
+fn may_answer(given: &mut Vec<(String, String, u64)>, who: &str, team: &str, now: u64) -> bool {
+    given.retain(|(_, _, at)| now.saturating_sub(*at) < 60 * 60 * 1000);
+    let about = given.iter().filter(|(of, _, _)| of == team).count();
+    if about >= ANSWERS_A_TEAM || given.iter().filter(|(of, by, _)| of == team && by == who).count() >= ANSWERS_AN_HOUR {
         return false;
     }
-    given.push((key, now));
+    given.push((team.to_string(), who.to_string(), now));
     true
 }
 
@@ -546,20 +735,23 @@ pub(crate) async fn take_question(state: &Arc<AppState>, me: &str, mail: &Value)
     let now = crate::agreements::now_ms();
     let Some((asked, who, _)) = read_question(mail, me, now, &records) else { return Ok(Taken::No) };
     let Some(held) = crate::team_home::held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == asked.team) else { return Ok(Taken::No) };
-    let Ok(pieces) = crate::team_home::read(state, &held).await else { return Ok(Taken::NotYet) };
-    if pieces.missed {
-        return Ok(Taken::NotYet);
+    let later = || Ok(Taken::Waits { from: format!("asks whether it stands {}", asked.team), most: MOST_WAITING });
+    // What the team did while this device was off is not all here yet.
+    let caught_up = LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&of(me, &asked.team)).is_some_and(|since| since.elapsed() >= CATCH_UP);
+    if !caught_up || !may_answer(&mut ANSWERED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), &who, &asked.team, now) {
+        return later();
     }
-    let Ok((record, known)) = pieces.read_timed(&held.team, &records) else { return Ok(Taken::NotYet) };
+    let Ok(pieces) = crate::team_home::read(state, &held).await else { return later() };
+    if pieces.missed {
+        return later();
+    }
+    let Ok((record, known)) = pieces.read_timed(&held.team, &records) else { return later() };
     let history = match reply(&pieces, &record, &known, me, &who, &asked.change, &records) {
         Reply::Stands => None,
         Reply::Otherwise(history) => Some(history),
-        Reply::NotYet => return Ok(Taken::NotYet),
+        Reply::NotYet => return later(),
         Reply::Nothing => return Ok(Taken::No),
     };
-    if !may_answer(&mut ANSWERED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), &who, &asked.team, now) {
-        return Ok(Taken::No);
-    }
     let words = if history.is_some() { otherwise_text } else { stands_text };
     let signed = crate::team_home::sign_as(state, me, &words(&asked, &who, me, now), now)?;
     let mut rest = json!({ "signed": signed.to_value() });
@@ -569,31 +761,36 @@ pub(crate) async fn take_question(state: &Arc<AppState>, me: &str, mail: &Value)
     match crate::delivery::leave(&who, with_asked(ANSWER_KIND, &asked, rest).to_string().as_bytes()).await {
         Ok(_) => Ok(Taken::Yes),
         Err(why) => {
-            log::info!("[team past] an answer was not left in the mailbox (tried again next round): {}", why);
-            Ok(Taken::NotYet)
+            log::info!("[team past] an answer was not left in the mailbox (tried again): {}", why);
+            later()
         }
     }
 }
 
 /// Takes in an answer. One for another device of this identity is left in
 /// the mailbox for that one.
-pub(crate) fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Taken, String> {
-    let Some(asked) = read_asked(mail) else { return Ok(Taken::No) };
+pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Taken, String> {
+    let records = flowsta_certificates::NoRecords;
+    let now = crate::agreements::now_ms();
+    let Some((asked, by, history)) = read_answer(mail, me, now, &records) else { return Ok(Taken::No) };
     let Some(device) = crate::device_registry::device_public().map(hex::encode) else { return Ok(Taken::NotYet) };
     if asked.device != device {
-        return Ok(Taken::NotYet);
+        if !crate::team_home::held_all(state).await?.iter().any(|(held, _)| held.team == asked.team) {
+            return Ok(Taken::No);
+        }
+        // Those for a device known to be this person's are counted apart:
+        // made-up ones do not take their place.
+        let keys = match flowsta_agreements::did_key(me) {
+            Some(identity) => crate::device_registry::account_device_keys(&state.identity_root(), &identity),
+            None => Vec::new(),
+        };
+        let theirs = keys.iter().chain(crate::devices::known_device_keys(state).iter()).any(|key| hex::encode(key) == asked.device);
+        return Ok(Taken::Waits { from: format!("{} {}", if theirs { "it stands, for" } else { "it stands, for an unknown device," }, asked.team), most: MOST_WAITING });
     }
-    let now = crate::agreements::now_ms();
     let taken = with_book(state, |book| {
         let waiting = book.waiting.get_mut(&asked.team)?;
-        let (by, history) = answered_by(waiting, mail, me, &device, now, &flowsta_certificates::NoRecords)?;
-        match history {
-            None => waiting.heard = Some(Heard { by, at: now }),
-            Some(history) => {
-                waiting.told.insert(by, history);
-            }
-        }
-        Some(())
+        let at = asked_at(waiting, &asked, &by, &device)?;
+        take_in(waiting, by, at, history, me, &records).then_some(())
     });
     Ok(match taken {
         Some(Some(())) => Taken::Yes,
@@ -635,8 +832,21 @@ mod tests {
         change(pieces, teams::Act::Add { member: did(member), kind: teams::Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: None, agreement: hash }, 1, &[1, member], 1);
     }
 
+    /// What was received comes off, so that there is something to wait for.
     fn waiting(past: Past) -> Waiting {
-        looked(None, Some(past), false, NOW).unwrap()
+        looked(None, Some(Past { keeps: false, ..past }), false, NOW).unwrap()
+    }
+
+    /// A group whose agreement takes off what was received, whoever's change it is.
+    fn strict(seeds: &[u8]) -> Pieces {
+        group_with(seeds, &[], &|document| {
+            document["blocks"][3]["custom"]["received"] = json!("no_rights");
+            document["blocks"][3]["custom"]["when_ended"] = json!("no_rights");
+        })
+    }
+
+    fn question(nonce: &str, at: u64) -> Question {
+        Question { nonce: nonce.into(), at, to: vec![did(1)] }
     }
 
     fn asked(waiting: &Waiting, nonce: &str, device: &str) -> Asked {
@@ -692,6 +902,13 @@ mod tests {
         change(&mut ended, teams::Act::EndTeam, 1, &[1, 2, 3], 1);
         let gone = past(&ended, 2).unwrap();
         assert_eq!((gone.how, gone.copy, gone.keeps, gone.ask.len(), gone.homes.len()), (How::Ended, false, true, 2, 1));
+        // The last person leaves: the team ends with them, and nobody is left to ask.
+        let mut alone = group(&[1, 2]);
+        change(&mut alone, teams::Act::Leave, 2, &[2], 2);
+        change(&mut alone, teams::Act::Leave, 1, &[1], 1);
+        let last = past(&alone, 1).unwrap();
+        assert_eq!((last.how, last.ask.len(), last.homes.len()), (How::Ended, 0, 2));
+        assert_eq!(past(&alone, 2).unwrap().how, How::Left);
     }
 
     #[test]
@@ -702,9 +919,11 @@ mod tests {
         let team = team_of(&out);
         let home = |generation, cause: &str| crate::team_home::Secrets { cause: cause.into(), ..crate::team_home::Secrets::new(&team, generation) };
         let mut held = Held { team: team.clone(), generations: vec![home(1, &team)], ..Default::default() };
-        assert!(!holds_newer(&gone, &held));
+        assert!(!holds_newer(&gone, &held, &[]));
         held.generations.push(home(2, &gone.change));
-        assert!(holds_newer(&gone, &held), "the home made for their own removal: they are in the team again, and it has not read here yet");
+        assert!(holds_newer(&gone, &held, &[]), "the home made for their own removal: they are in the team again, and it has not read here yet");
+        assert!(!holds_newer(&gone, &held, &[gone.change.clone()]), "a home whose change lost its place is no newer one");
+        assert_eq!(Waiting { newer: true, now: true, ..waiting(gone) }.wait(NOW + 90 * DAY_MS), Wait::Newer);
     }
 
     #[test]
@@ -715,8 +934,17 @@ mod tests {
         let mut one = waiting(gone.clone());
         assert_eq!(one.wait(NOW), Wait::Days { until: NOW + DAY_MS });
         assert!(one.asks(NOW), "asked at once, so the answer is there when the days are over");
-        one.question = Some(Question { nonce: "ab".repeat(32), at: NOW, to: vec![did(1)] });
+        one.asked_now(question("first", NOW));
         assert!(!one.asks(NOW + DAY_MS - 1) && one.asks(NOW + DAY_MS) && one.asks(NOW - 1));
+        // Less and less often, and the last few questions are still known.
+        let mut often = one.clone();
+        let mut at = NOW;
+        for days in [1, 2, 4, 8, 16, 32, 32] {
+            assert!(!often.asks(at + days * DAY_MS - 1) && often.asks(at + days * DAY_MS), "{days}");
+            at += days * DAY_MS;
+            often.asked_now(question(&format!("at {days}"), at));
+        }
+        assert_eq!(often.questions.len(), QUESTIONS_KEPT);
         assert_eq!(one.wait(NOW + DAY_MS), Wait::Answer { since: Some(NOW) });
         one.heard = Some(Heard { by: did(1), at: NOW + 1000 });
         assert_eq!(one.wait(NOW + DAY_MS - 1), Wait::Days { until: NOW + DAY_MS }, "an answer does not shorten the days");
@@ -728,6 +956,16 @@ mod tests {
         assert_eq!(one.wait(NOW + 999), Wait::Days { until: NOW + DAY_MS });
         assert_eq!(one.wait(NOW - 50 * DAY_MS), Wait::Days { until: NOW + DAY_MS });
 
+        // Someone says otherwise: in doubt, whoever else said it stands, and it asks on.
+        let doubt = Waiting { doubt: Some(did(2)), ..one.clone() };
+        assert!(doubt.wait(NOW + DAY_MS) == Wait::Doubt { by: did(2) } && doubt.asks(NOW + DAY_MS));
+        // What was written down here could not be read: only their own yes.
+        let unsure = Waiting { unsure: true, ..one.clone() };
+        assert!(unsure.wait(NOW + DAY_MS) == Wait::Yes && !unsure.asks(NOW + DAY_MS));
+        // Nothing comes off by the agreement: nothing to wait or ask for.
+        let nothing = looked(None, Some(Past { keeps: true, ..gone.clone() }), false, NOW).unwrap();
+        assert!(nothing.wait(NOW + 90 * DAY_MS) == Wait::Nothing && !nothing.asks(NOW));
+
         // By hand: now, or never. "Keep everything" goes before "now".
         assert_eq!(Waiting { now: true, ..waiting(gone.clone()) }.wait(NOW), Wait::Due);
         let kept = Waiting { now: true, keep: true, ..one.clone() };
@@ -736,12 +974,14 @@ mod tests {
         let mut left = group(&[1, 2, 3]);
         change(&mut left, teams::Act::Leave, 3, &[3], 3);
         let gone_by_self = past(&left, 3).unwrap();
-        let pressed = looked(None, Some(gone_by_self.clone()), true, NOW).unwrap();
+        let pressed = looked(None, Some(Past { keeps: false, ..gone_by_self.clone() }), true, NOW).unwrap();
         assert_eq!((pressed.wait(NOW), waiting(gone_by_self).wait(NOW)), (Wait::Answer { since: None }, Wait::Days { until: NOW + DAY_MS }));
         // A removal is never one's own, whatever is written down.
-        assert_eq!(looked(None, Some(gone.clone()), true, NOW).unwrap().wait(NOW), Wait::Days { until: NOW + DAY_MS });
+        assert_eq!(Waiting { pressed: true, ..waiting(gone.clone()) }.wait(NOW), Wait::Days { until: NOW + DAY_MS });
         // The team ended: a week. Nobody left to ask: only the person's yes.
-        assert_eq!(waiting(Past { how: How::Ended, ..gone.clone() }).wait(NOW), Wait::Days { until: NOW + 7 * DAY_MS });
+        let ended = waiting(Past { how: How::Ended, ..gone.clone() });
+        assert_eq!(ended.wait(NOW), Wait::Days { until: NOW + 7 * DAY_MS });
+        assert!(!ended.asks(NOW + 6 * DAY_MS - 1) && ended.asks(NOW + 6 * DAY_MS), "an answer before that would be too old to act on");
         let alone = waiting(Past { ask: Vec::new(), ..gone });
         assert!(alone.wait(NOW + 90 * DAY_MS) == Wait::Yes && !alone.asks(NOW + 90 * DAY_MS));
     }
@@ -757,42 +997,70 @@ mod tests {
         assert_eq!(says(1, 3, "not here"), Reply::NotYet);
         assert_eq!(says(3, 3, &change_hash), Reply::Nothing, "someone out of the team says nothing of it");
         assert_eq!(says(1, 9, &change_hash), Reply::Nothing, "someone who never was in it");
+        assert_eq!(says(1, 9, "not here"), Reply::Nothing, "nor is their question left waiting");
+
+        // A computer that keeps copies knows a change by its hash, and an AI
+        // may: neither is told anything of the team.
+        let mut helped = group(&[1, 2, 3]);
+        let (keeper, ai) = (7, 8);
+        let hash = read(&helped).0.state.rules.hash.clone();
+        let adds = |member: u8, kind: teams::Kind, roles: Vec<String>, answers_to: Option<String>, until: Option<u64>| teams::Act::Add { member: did(member), kind, roles, answers_to, answers_to_role: None, until, agreement: hash.clone() };
+        change(&mut helped, adds(keeper, teams::Kind::Keeper, Vec::new(), None, None), 1, &[1, keeper], 1);
+        change(&mut helped, adds(ai, teams::Kind::Ai, vec!["member".into()], Some(did(1)), Some(NOW)), 1, &[1], 1);
+        remove(&mut helped, 3);
+        let (theirs, times) = read(&helped);
+        assert_eq!(theirs.state.members.len(), 4);
+        for who in [keeper, ai] {
+            for applied in &theirs.applied {
+                assert_eq!(reply(&helped, &theirs, &times, &did(1), &did(who), &applied.hash, &NONE), Reply::Nothing);
+            }
+        }
 
         let (nonce, device) = ("ab".repeat(32), "cd".repeat(32));
         let mut one = waiting(past(&out, 3).unwrap());
-        one.question = Some(Question { nonce: nonce.clone(), at: NOW, to: vec![did(1)] });
+        one.asked_now(question(&nonce, NOW));
         let about = asked(&one, &nonce, &device);
         // The question reads for the member, signed by the one who asks.
-        let question = |at: u64, by: u8| with_asked(ASK_KIND, &about, json!({ "signed": sign(by, &ask_text(&about, &did(by), at), at).to_value() }));
-        assert_eq!(read_question(&question(NOW, 3), &did(1), NOW, &NONE), Some((about.clone(), did(3), NOW)));
-        assert_eq!(read_question(&question(NOW, 1), &did(1), NOW, &NONE), None, "their own");
-        assert_eq!(read_question(&question(NOW, 3), &did(1), NOW + ASK_OPEN_MS + 1, &NONE), None, "too old");
-        assert_eq!(read_question(&question(NOW + AHEAD_MS + 1, 3), &did(1), NOW, &NONE), None);
-        let mut bent = question(NOW, 3);
+        let asks = |at: u64, by: u8| with_asked(ASK_KIND, &about, json!({ "signed": sign(by, &ask_text(&about, &did(by), at), at).to_value() }));
+        assert_eq!(read_question(&asks(NOW, 3), &did(1), NOW, &NONE), Some((about.clone(), did(3), NOW)));
+        assert_eq!(read_question(&asks(NOW, 1), &did(1), NOW, &NONE), None, "their own");
+        assert_eq!(read_question(&asks(NOW, 3), &did(1), NOW + ASK_OPEN_MS + 1, &NONE), None, "too old");
+        assert_eq!(read_question(&asks(NOW + AHEAD_MS + 1, 3), &did(1), NOW, &NONE), None);
+        let mut bent = asks(NOW, 3);
         bent["change"] = json!("another");
         assert_eq!(read_question(&bent, &did(1), NOW, &NONE), None);
 
         let answer = |about: &Asked, by: u8, to: u8| with_asked(ANSWER_KIND, about, json!({ "signed": sign(by, &stands_text(about, &did(to), &did(by), NOW), NOW).to_value() }));
-        let heard = |mail: &Value| answered_by(&one, mail, &did(3), &device, NOW, &NONE);
-        assert_eq!(heard(&answer(&about, 1, 3)), Some((did(1), None)));
+        let heard = |mail: &Value| {
+            let (asked, by, history) = read_answer(mail, &did(3), NOW, &NONE)?;
+            asked_at(&one, &asked, &by, &device).map(|at| (at, by, history))
+        };
+        assert_eq!(heard(&answer(&about, 1, 3)), Some((NOW, did(1), None)));
         assert_eq!(heard(&answer(&about, 1, 2)), None, "said to someone else");
         assert_eq!(heard(&answer(&about, 9, 3)), None, "by someone who is not in the team");
         assert_eq!(heard(&answer(&about, 3, 3)), None, "by themselves");
         assert_eq!(heard(&answer(&Asked { nonce: "ef".repeat(32), ..about.clone() }, 1, 3)), None, "an answer to another question");
         assert_eq!(heard(&answer(&Asked { device: "ef".repeat(32), ..about.clone() }, 1, 3)), None, "to another device");
         // The question's own signature is no answer.
-        let mut passed = question(NOW, 1);
+        let mut passed = asks(NOW, 1);
         passed["kind"] = json!(ANSWER_KIND);
         assert_eq!(heard(&passed), None);
         // "It stands" with a history put beside it is not what was signed.
         let mut beside = answer(&about, 1, 3);
         beside["history"] = serde_json::to_value(History::of(&out, &record).unwrap()).unwrap();
         assert_eq!(heard(&beside), None);
+        // An answer is as old as its question, whenever it came; one to an
+        // earlier question counts from that one.
+        let mut later = one.clone();
+        later.asked_now(question(&"ef".repeat(32), NOW + 25 * DAY_MS));
+        let at = asked_at(&later, &about, &did(1), &device).unwrap();
+        assert!(take_in(&mut later, did(1), at, None, &did(3), &NONE));
+        assert_eq!(later.wait(NOW + 25 * DAY_MS), Wait::Answer { since: Some(NOW + 25 * DAY_MS) });
     }
 
     #[test]
     fn a_history_that_says_otherwise_withdraws_it_and_goes_no_further_than_is_theirs() {
-        let start = group(&[1, 2, 3]);
+        let start = strict(&[1, 2, 3]);
         let mut mine = start.clone();
         remove(&mut mine, 3);
         let change_hash = mine.entries[0].hash();
@@ -806,15 +1074,18 @@ mod tests {
         let Reply::Otherwise(history) = reply(&back, &theirs, &times, &did(1), &did(3), &change_hash, &NONE) else { panic!("they are in the team") };
         assert_eq!(history.entries.len(), 2);
         let mut told = first.clone();
-        told.told.insert(did(1), *history);
+        assert!(take_in(&mut told, did(1), NOW, Some(*history), &did(3), &NONE));
         let withdrawn = weighed(Some(told), &mine, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
         assert_eq!(withdrawn.wait(NOW + 90 * DAY_MS), Wait::Withdrawn { by: did(1) });
         assert_eq!(withdrawn.seen, NOW);
-        // A history that adds nothing withdraws nothing.
+        assert!(withdrawn.asks(NOW + DAY_MS), "and it goes on asking now and then");
+        // A history that adds nothing is not kept, nor one that does not read.
         let mut same = first.clone();
+        assert!(!take_in(&mut same, did(1), NOW, Some(History::of(&mine, &record).unwrap()), &did(3), &NONE) && !take_in(&mut same, did(1), NOW, Some(History::default()), &did(3), &NONE));
+        assert!(same.told.is_empty());
         same.told.insert(did(1), History::of(&mine, &record).unwrap());
         let same = weighed(Some(same), &mine, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
-        assert_eq!((same.withdrawn.clone(), same.wait(NOW + DAY_MS)), (None, Wait::Answer { since: None }));
+        assert_eq!((same.withdrawn.clone(), same.doubt.clone(), same.wait(NOW + DAY_MS)), (None, None, Wait::Answer { since: None }));
 
         // Their own leaving at the same point: one of the two stands. By
         // the other, the wait is that one's, and what came after is kept back.
@@ -828,14 +1099,57 @@ mod tests {
         change(&mut both, teams::Act::Leave, after_it, &[after_it], after_it);
         let (theirs, times) = read(&both);
         assert_eq!(theirs.applied.len(), 2);
+        // A note on what came after names it, so it is kept back too.
+        let last = teams::Head { team: team_of(&both), number: theirs.state.number, head: theirs.state.head.clone(), signed: sign(1, &teams::head_text(&team_of(&both), theirs.state.number, &theirs.state.head, &did(1), NOW), NOW) };
+        both.heads.push(last);
         let Reply::Otherwise(history) = reply(&both, &theirs, &times, &did(1), &did(3), &gone, &NONE) else { panic!("by another change") };
         assert_eq!(history.entries.len(), 1, "nothing of what the team did after they went");
+        assert!(history.heads.is_empty() && history.timed.is_empty());
         let (record, known) = read(&lost);
         let mut one = weighed(None, &lost, &record, &known, &did(3), &[], NOW, &NONE).unwrap();
         assert_eq!(one.past.change, gone);
         one.told.insert(did(1), *history);
         let moved = weighed(Some(one), &lost, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
-        assert_eq!((moved.past.change, moved.seen, moved.withdrawn), (stands, NOW + DAY_MS, None));
+        assert_eq!((moved.past.change, moved.seen, moved.withdrawn, moved.doubt), (stands, NOW + DAY_MS, None, None));
+    }
+
+    #[test]
+    fn someone_who_says_otherwise_and_is_not_borne_out_leaves_it_in_doubt_until_they_say_it_stands() {
+        let start = strict(&[1, 2, 3]);
+        let mut mine = start.clone();
+        remove(&mut mine, 3);
+        // By another's history the same point has another change, and 3 is in the team.
+        let mut theirs = start.clone();
+        change(&mut theirs, teams::Act::Leave, 2, &[2], 2);
+        let removal = mine.entries[0].hash();
+        // Here two people stand behind the removal.
+        for voucher in [1, 2] {
+            mine.heads.push(teams::Head { team: team_of(&mine), number: 1, head: removal.clone(), signed: sign(voucher, &teams::head_text(&team_of(&mine), 1, &removal, &did(voucher), NOW), NOW) });
+        }
+        let (record, known) = read(&mine);
+        let mut one = weighed(None, &mine, &record, &known, &did(3), &[], NOW, &NONE).unwrap();
+        let (other, _) = read(&theirs);
+        assert!(take_in(&mut one, did(1), NOW, Some(History::of(&theirs, &other).unwrap()), &did(3), &NONE));
+        assert!(take_in(&mut one, did(2), NOW, None, &did(3), &NONE));
+        let mut one = weighed(Some(one), &mine, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
+        assert_eq!((one.past.change.clone(), one.wait(NOW + DAY_MS)), (removal, Wait::Doubt { by: did(1) }));
+        assert!(take_in(&mut one, did(1), NOW, None, &did(3), &NONE));
+        let one = weighed(Some(one), &mine, &record, &known, &did(3), &[], NOW + DAY_MS, &NONE).unwrap();
+        assert_eq!(one.wait(NOW + DAY_MS), Wait::Due);
+
+        // What someone sends carries who stands behind it, so both settle it alike.
+        let (record, known) = read(&mine);
+        let Reply::Otherwise(sent) = reply(&mine, &record, &known, &did(1), &did(2), &record.applied[0].hash, &NONE) else { panic!("2 is in the team") };
+        assert_eq!(sent.heads.len(), 2);
+    }
+
+    #[test]
+    fn what_was_said_to_keep_outlives_another_departure_and_a_lost_file() {
+        let mut book = Book::default();
+        book.keeps.insert("the team".into());
+        let kept: Book = serde_json::from_slice(&serde_json::to_vec(&book).unwrap()).unwrap();
+        assert_eq!(kept, book);
+        assert!(serde_json::from_slice::<Book>(b"{}").is_ok_and(|empty| empty == Book::default()));
     }
 
     #[test]
@@ -860,5 +1174,9 @@ mod tests {
         let mut given = Vec::new();
         assert!((0..ANSWERS_AN_HOUR).all(|_| may_answer(&mut given, "a", "t", NOW)));
         assert!(!may_answer(&mut given, "a", "t", NOW) && may_answer(&mut given, "b", "t", NOW) && may_answer(&mut given, "a", "t", NOW + 60 * 60 * 1000));
+        // And one team so often, whoever asks.
+        let mut given = Vec::new();
+        assert_eq!((0..200).filter(|n| may_answer(&mut given, &format!("person {n}"), "t", NOW)).count(), ANSWERS_A_TEAM);
+        assert!(may_answer(&mut given, "a", "another team", NOW));
     }
 }

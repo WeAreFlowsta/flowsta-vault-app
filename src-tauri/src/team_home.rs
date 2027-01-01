@@ -622,7 +622,7 @@ fn shown_from(state: &teams::State, known: &BTreeMap<String, u64>, proposal: &te
     Some(known.get(&since)?.saturating_add(u64::from(days) * DAY_MS))
 }
 
-fn head_value(head: &teams::Head) -> Value {
+pub(crate) fn head_value(head: &teams::Head) -> Value {
     json!({ "team": head.team, "number": head.number, "head": head.head, "signed": head.signed.to_value() })
 }
 
@@ -1352,6 +1352,7 @@ mod carried_tests {
 /// compared with what the new ones hold while the history arrives.
 pub(crate) fn forget_conductor() {
     RUNNING.lock().unwrap().clear();
+    crate::team_past::forget_conductor();
     *STAGES.lock().unwrap() = (Vec::new(), false);
     *VERSIONS.lock().unwrap() = (Vec::new(), false);
 }
@@ -1517,7 +1518,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         Some(crate::team_join::KIND) => return Box::pin(crate::team_join::take(state, me, mail)).await,
         Some(crate::team_join::NO_KIND) => return Box::pin(crate::team_join::take_no(state, me, mail)).await,
         Some(crate::team_past::ASK_KIND) => return Box::pin(crate::team_past::take_question(state, me, mail)).await,
-        Some(crate::team_past::ANSWER_KIND) => return crate::team_past::take_answer(state, me, mail),
+        Some(crate::team_past::ANSWER_KIND) => return Box::pin(crate::team_past::take_answer(state, me, mail)).await,
         Some(crate::team_join::OPEN_KIND) => return Box::pin(crate::team_join::take_open(state, me, mail)).await,
         _ => {}
     }
@@ -1540,7 +1541,10 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
             let carried = mail.get("history").and_then(|history| serde_json::from_value::<History>(history.clone()).ok());
             match held_maker(&pieces, &record, carried.as_ref(), &secrets, &by, me, &records) {
                 Maker::Is(maker) => Some(maker),
-                Maker::Later => return Ok(Taken::Waits { from: format!("{by} {}", secrets.team), most: 10 }),
+                Maker::Later => {
+                    crate::team_past::key_waits(me, &secrets.team);
+                    return Ok(Taken::Waits { from: format!("{by} {}", secrets.team), most: 10 });
+                }
                 Maker::No => return Ok(Taken::No),
             }
         }
@@ -2090,7 +2094,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     }
     // No longer in it, or it ended: what the agreement says then waits
     // until that is settled.
-    Box::pin(crate::team_past::follow(state, me, held, &pieces, &record, &known)).await;
+    Box::pin(crate::team_past::follow(state, me, held, &pieces, &record, &known, accepted)).await;
     if record.state.person(me).is_none() {
         // Someone who came in through the team's link places one thing: their own leaving.
         if sits_out(&record.state, me) && place_ready(state, me, &current, &pieces, &record, &known).await? {
