@@ -1326,7 +1326,7 @@ export function teamAccessWords(request: TeamAccessRequestInfo): {
   if (request.all) {
     return {
       title: `Let ${app} see your teams?`,
-      from: `${app} will see the name of each team you are in, your roles there and the roles you can give. It can then ask you to invite someone or change a role, one question each time. It will not see who else is in a team.`,
+      from: `${app} will see the name of each team you are in, your roles there and the roles you can give. It can then ask you to invite someone or change a role, one question each time. It can also ask your Vault whether a text has one of your teams' secrets in it, and never sees the secret itself. It will not see who else is in a team.`,
       yes: "Allow",
     };
   }

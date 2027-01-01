@@ -24,6 +24,7 @@ mod team_home;
 mod team_page;
 mod team_past;
 mod team_rules;
+mod secret_check;
 mod team_secrets;
 mod team_words;
 mod seals;
