@@ -38,6 +38,8 @@ pub struct Peer {
     pub remote: SocketAddr,
     pub local_port: u16,
     verdict: Arc<tokio::sync::OnceCell<Verdict>>,
+    /// The program behind a request from the `flowsta` tool (`caller.rs`).
+    program: Arc<tokio::sync::OnceCell<Option<String>>>,
 }
 
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_>> for Peer {
@@ -46,6 +48,7 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_>> for
             remote: target.remote_addr(),
             local_port: target.local_addr().map(|a| a.port()).unwrap_or(0),
             verdict: Arc::new(tokio::sync::OnceCell::new()),
+            program: Arc::default(),
         }
     }
 }
@@ -60,7 +63,18 @@ impl Peer {
             remote: SocketAddr::from(([127, 0, 0, 1], 50000)),
             local_port: 27777,
             verdict: Arc::new(cell),
+            program: Arc::default(),
         }
+    }
+
+    /// The program that started the tool at the other end, as a path to
+    /// read; None where it cannot be told. Looked up once per connection.
+    pub async fn program(&self) -> Option<String> {
+        let (remote, local_port) = (self.remote, self.local_port);
+        self.program
+            .get_or_init(|| async move { tokio::task::spawn_blocking(move || crate::caller::of_connection(remote.port(), local_port)).await.ok().flatten() })
+            .await
+            .clone()
     }
 
     /// Whose connection this is. Looked up on first use, then remembered for
@@ -85,6 +99,12 @@ impl Peer {
             })
             .await
     }
+}
+
+/// The process at the other end of a loopback connection.
+#[cfg(target_os = "windows")]
+pub(crate) fn owning_pid(peer_port: u16, local_port: u16) -> Option<u32> {
+    platform::owning_pid(peer_port, local_port).ok().flatten()
 }
 
 fn lookup(remote: SocketAddr, local_port: u16) -> Verdict {
@@ -190,7 +210,7 @@ mod platform {
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
-    fn owning_pid(peer_port: u16, local_port: u16) -> Result<Option<u32>, ()> {
+    pub(super) fn owning_pid(peer_port: u16, local_port: u16) -> Result<Option<u32>, ()> {
         let mut size: u32 = 0;
         // SAFETY: a null buffer with size 0 asks for the needed size.
         unsafe {

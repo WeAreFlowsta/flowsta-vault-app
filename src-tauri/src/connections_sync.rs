@@ -163,7 +163,8 @@ fn sorted(mut scopes: Vec<String>) -> Vec<String> {
 fn local_shared(state: &AppState) -> Shared {
     let scopes = state.linked_app_scopes.lock().unwrap().clone();
     let mut shared = Shared::default();
-    for app in state.linked_third_party_apps.lock().unwrap().iter() {
+    // A program is connected on this device only.
+    for app in state.linked_third_party_apps.lock().unwrap().iter().filter(|app| app.program.is_none()) {
         if let Some(client_id) = app.client_id.as_ref() {
             shared.connections.insert(
                 client_id.clone(),
@@ -241,7 +242,7 @@ pub async fn round(state: &Arc<AppState>) -> Result<bool, String> {
                 let name = {
                     let mut apps = state.linked_third_party_apps.lock().unwrap();
                     let name = apps.iter().find(|a| a.client_id.as_deref() == Some(client_id.as_str())).map(|a| a.app_name.clone());
-                    apps.retain(|a| a.client_id.as_deref() != Some(client_id.as_str()));
+                    apps.retain(|a| a.program.is_some() || a.client_id.as_deref() != Some(client_id.as_str()));
                     name
                 };
                 state.save_linked_apps();

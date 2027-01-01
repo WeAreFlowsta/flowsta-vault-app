@@ -109,6 +109,8 @@ pub struct NewRequest {
     pub who: String,
     pub origin: Option<String>,
     pub summary: serde_json::Value,
+    /// The key of the program that asks, where one does (programs.rs).
+    pub asker: Option<String>,
     /// Two requests of the same kind with the same key are the same
     /// question: the second joins the first. None never joins.
     pub join_key: Option<String>,
@@ -138,6 +140,7 @@ pub enum AnswerError {
 
 struct Entry {
     view: RequestView,
+    asker: Option<String>,
     join_key: Option<String>,
     keep_until_ms: u64,
     waiters: Vec<oneshot::Sender<bool>>,
@@ -203,6 +206,7 @@ impl RequestQueue {
                 kept: new.keep,
                 live: true,
             },
+            asker: new.asker,
             join_key: new.join_key,
             keep_until_ms: if new.keep { now_ms.saturating_add(new.keep_ms) } else { 0 },
             waiters: vec![tx],
@@ -310,6 +314,16 @@ impl RequestQueue {
         n
     }
 
+    /// Answers no to everything one program has waiting, kept or not: it was
+    /// paused or removed.
+    pub fn decline_from(&self, asker: &str, now_ms: u64) -> usize {
+        let waiting: Vec<String> = {
+            let inner = self.inner.lock().unwrap();
+            inner.entries.iter().filter(|e| e.asker.as_deref() == Some(asker) && e.view.state == RequestState::Waiting).map(|e| e.view.id.clone()).collect()
+        };
+        waiting.iter().filter(|id| self.answer(id, false, now_ms).is_ok()).count()
+    }
+
     /// Drops what nobody is waiting for: a request whose asker left (unless
     /// kept), and a kept request past its time. Called by every read.
     fn sweep_locked(inner: &mut Inner, now_ms: u64) {
@@ -349,10 +363,24 @@ mod tests {
             who: who.into(),
             origin: Some(format!("https://{}.example", who)),
             summary: serde_json::json!({ "what": who }),
+            asker: None,
             join_key: None,
             keep: false,
             keep_ms: 0,
         }
+    }
+
+    #[test]
+    fn a_program_that_is_stopped_gets_a_no_for_all_it_asked_and_no_other_does() {
+        let q = RequestQueue::new();
+        let from = |who: &str, asker: Option<&str>, keep: bool| NewRequest { asker: asker.map(String::from), keep, keep_ms: 1000, ..ask(RequestKind::DocumentSign, who) };
+        let mut one = q.push(from("a", Some("bot"), false), 1);
+        let mut kept = q.push(from("b", Some("bot"), true), 1);
+        let _other = q.push(from("c", Some("ada"), false), 1);
+        let _app = q.push(from("d", None, false), 1);
+        assert_eq!(q.decline_from("bot", 2), 2);
+        assert_eq!((one.answer.try_recv(), kept.answer.try_recv()), (Ok(false), Ok(false)));
+        assert_eq!(q.waiting(3).iter().map(|v| v.who.as_str()).collect::<Vec<_>>(), ["c", "d"]);
     }
 
     #[test]

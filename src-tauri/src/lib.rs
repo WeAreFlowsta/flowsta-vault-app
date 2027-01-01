@@ -48,7 +48,9 @@ mod migration;
 mod move_07;
 mod names;
 mod creation_names;
+mod caller;
 mod peer_owner;
+mod programs;
 mod process_ext;
 mod quota_cache;
 mod relocate;
@@ -852,6 +854,7 @@ pub fn run() {
             commands::get_my_linked_signatures,
             commands::revoke_signature,
             commands::get_linked_third_party_apps,
+            commands::pause_program,
             commands::get_all_linked_app_scopes,
             commands::revoke_linked_third_party_app,
             commands::get_backup_stats,

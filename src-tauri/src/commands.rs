@@ -183,6 +183,10 @@ pub struct LinkedThirdPartyApp {
     /// the day's public record then also covers what the app asked for.
     #[serde(default)]
     pub seals_allowed: bool,
+    /// A program that connected under a name of its own, through the
+    /// `flowsta` tool (programs.rs). None for an app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<crate::programs::Program>,
 }
 
 /// Application state shared across commands.
@@ -5379,6 +5383,7 @@ pub fn get_pending_document_sign(state: State<'_, Arc<AppState>>) -> Option<serd
 pub fn get_linked_third_party_apps(
     state: State<'_, Arc<AppState>>,
 ) -> Vec<LinkedThirdPartyApp> {
+    crate::programs::end_unused(&state, crate::ipc_server::unix_now());
     state.linked_third_party_apps.lock().unwrap().clone()
 }
 
@@ -5407,10 +5412,12 @@ pub fn revoke_linked_third_party_app(
 
     let unlinked_name = {
         let apps = state.linked_third_party_apps.lock().unwrap();
-        apps.iter().find(|a| a.app_agent_pub_key == app_agent_pub_key).map(|a| a.app_name.clone())
+        apps.iter().find(|a| a.app_agent_pub_key == app_agent_pub_key).map(|a| (a.app_name.clone(), a.program.as_ref().map(|p| p.name.clone())))
     };
-    if let Some(name) = unlinked_name {
-        state.activity.record("app_unlinked", format!("Unlinked {}", name), None, None, Some(name));
+    match unlinked_name {
+        Some((_, Some(program))) => state.activity.record("program_removed", format!("Removed {program}"), None, None, Some(program)),
+        Some((name, None)) => state.activity.record("app_unlinked", format!("Unlinked {}", name), None, None, Some(name)),
+        None => {}
     }
     {
         let mut apps = state.linked_third_party_apps.lock().unwrap();
@@ -5422,13 +5429,36 @@ pub fn revoke_linked_third_party_app(
         }
     }
     state.save_linked_apps();
+    // What it had waiting for the person goes with it.
+    state.requests.decline_from(&app_agent_pub_key, crate::devices::now_ms());
 
-    if let Some(cid) = client_id_to_remove {
+    // The permissions and the email go with the app's last connection.
+    let another = |cid: &String| state.linked_third_party_apps.lock().unwrap().iter().any(|a| a.client_id.as_ref() == Some(cid));
+    if let Some(cid) = client_id_to_remove.filter(|cid| !another(cid)) {
         state.linked_app_scopes.lock().unwrap().remove(&cid);
         state.save_linked_app_scopes();
         revoke_email_grant(state.inner(), &cid);
     }
 
+    Ok(())
+}
+
+/// Pause a program, or let it ask again. While it is paused it is told so,
+/// and nothing it asks for reaches the person.
+#[tauri::command]
+pub fn pause_program(key: String, paused: bool, app_handle: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let name = {
+        let mut apps = state.linked_third_party_apps.lock().unwrap();
+        let program = apps.iter_mut().find(|a| a.app_agent_pub_key == key).and_then(|a| a.program.as_mut()).ok_or("It is no longer connected.")?;
+        program.paused = paused;
+        program.name.clone()
+    };
+    state.save_linked_apps();
+    state.activity.record(if paused { "program_paused" } else { "program_resumed" }, format!("{} {name}", if paused { "Paused" } else { "Resumed" }), None, None, Some(name));
+    if paused {
+        state.requests.decline_from(&key, crate::devices::now_ms());
+        requests_changed(&app_handle);
+    }
     Ok(())
 }
 
