@@ -8,6 +8,7 @@
 /// `creation_flags` within the 12 lines from it, by file. Each one is here
 /// for a reason: it never runs on Windows or it is test code.
 const WITHOUT_THE_FLAG: &[(&str, usize, &str)] = &[
+    ("caller.rs", 1, "lsof and ps: macOS"),
     ("move_07.rs", 1, "a live test"),
     ("peer_owner.rs", 2, "lsof: macOS; curl: a test"),
     ("sealed.rs", 1, "a live test"),
