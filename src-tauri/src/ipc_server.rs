@@ -3744,7 +3744,8 @@ struct TeamCheckRequest {
 /// they are in whose agreement names this app, and only of the identities
 /// asked about: the team's list of members is given to no app. Answers
 /// `{ team, generation, point, started, ended, paused, members: [{ did,
-/// kind, can }] }`. `point` is the newest point in the team's history and
+/// kind, can }] }`, or `not_ready` while the change the team's home began
+/// with is still on its way here. `point` is the newest point in the team's history and
 /// `started` the one the team's home began at: an app writes `point` into
 /// what its person makes, and asks `/team-could` about it later.
 /// Nothing is asked of the person here and nothing is written.
@@ -3820,8 +3821,10 @@ fn could_be_asked(app: &str, records: &[crate::team_home::Made]) -> bool {
 ///
 /// Answers `{ team, point, answers }`, one for each record in the order
 /// asked: `yes`, `no`, or `not_known` for a point this device has not read
-/// yet. Ask about that one again once `point` is another. `no` is the same
-/// for someone who was never in the team. A power held by asking is a yes
+/// yet. The answers belong to this `point`: a change that reaches this
+/// device later can turn one, so ask again once it is another, and about
+/// what is not known a day later as well. `no` is the same for someone who
+/// was never in the team. A power held by asking is a yes
 /// only while a standing yes stood for it.
 ///
 /// Only an app that was given a space of this team on this device and
@@ -3834,6 +3837,11 @@ async fn team_could_handler(State(state): State<Arc<IpcState>>, headers: HeaderM
         Err(answer) => return answer,
     };
     let origin = extract_origin(&headers);
+    // Read again what the app is registered for, as `/team-check` does.
+    if (auto_approve_enabled() && !test_dialog_requested(&headers)) || !marked_lately(&TEAMS_READ, &client_id) {
+        refresh_team_powers(&state.app_state, &client_id).await;
+        mark_now(&TEAMS_READ, &client_id);
+    }
     let Some(app) = crate::team_home::team_app_id(&state.app_state, &client_id) else {
         return agreements_error(StatusCode::BAD_REQUEST, "no_team_powers", "This app's registration says nothing of what it lets people do in a team.");
     };

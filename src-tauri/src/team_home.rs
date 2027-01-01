@@ -207,6 +207,10 @@ impl History {
 /// than any team makes at one moment with another.
 const BESIDE_MAX: usize = 500;
 
+/// And how many that one person proposed: whoever was put out still writes
+/// to the home before, and would fill the place of everyone's with theirs.
+const BESIDE_EACH: usize = 16;
+
 /// True once whoever proposed this change took it back: it is in the
 /// history that they did, and nobody else's word for it counts.
 fn was_taken_back(record: &teams::Record, hash: &str, by: &str) -> bool {
@@ -556,6 +560,12 @@ pub(crate) enum Piece {
     Signature { proposal: String, signature: teams::Signature },
     /// A change placed in the history.
     Entry(teams::Entry),
+    /// A change that held and lost its place to another, taken along from
+    /// the home before. Never read as part of the history: a device that
+    /// has only some of a home yet could take it for the one that stands.
+    /// It says only where the history was when somebody made something
+    /// in an app ([`could_in`]).
+    Aside(teams::Entry),
     /// A member's device saying where the history stands.
     Head(teams::Head),
     /// Left in the old home when the team moves: the next generation's
@@ -707,6 +717,7 @@ impl Piece {
             Piece::Proposal(proposal) => ("proposal", proposal.to_value()),
             Piece::Signature { proposal, signature } => ("signature", json!({ "proposal": proposal, "signature": signature.to_value() })),
             Piece::Entry(entry) => ("entry", entry.to_value()),
+            Piece::Aside(entry) => ("aside", entry.to_value()),
             Piece::Head(head) => ("head", head_value(head)),
             Piece::Moved(next) => ("moved", serde_json::to_value(next).unwrap_or(Value::Null)),
             Piece::Timed(timed) => ("timed", serde_json::to_value(timed).unwrap_or(Value::Null)),
@@ -731,6 +742,7 @@ impl Piece {
             "proposal" => Piece::Proposal(teams::Proposal::from_value(body).ok()?),
             "signature" => Piece::Signature { proposal: body.get("proposal")?.as_str()?.to_string(), signature: teams::Signature::from_value(body.get("signature")?).ok()? },
             "entry" => Piece::Entry(teams::Entry::from_value(body).ok()?),
+            "aside" => Piece::Aside(teams::Entry::from_value(body).ok()?),
             "head" => Piece::Head(head_of(body)?),
             "moved" => {
                 let next: Secrets = serde_json::from_value(body.clone()).ok()?;
@@ -780,6 +792,8 @@ pub(crate) struct Pieces {
     /// (proposal hash, signature).
     pub signatures: Vec<(String, teams::Signature)>,
     pub entries: Vec<teams::Entry>,
+    /// Changes that lost their place in an earlier home ([`Piece::Aside`]).
+    pub aside: Vec<teams::Entry>,
     pub heads: Vec<teams::Head>,
     pub moved: Vec<Secrets>,
     pub timed: Vec<crate::node_time::Timed>,
@@ -837,6 +851,11 @@ impl Pieces {
                 Piece::Entry(entry) => {
                     if !out.entries.contains(&entry) {
                         out.entries.push(entry);
+                    }
+                }
+                Piece::Aside(entry) => {
+                    if !out.aside.contains(&entry) {
+                        out.aside.push(entry);
                     }
                 }
                 Piece::Head(head) => {
@@ -1240,28 +1259,45 @@ impl Pieces {
     /// The changes that held and lost their place to another, each with
     /// those made after it: the history as it stood for somebody for a
     /// while. What they made in an app then names one of these
-    /// ([`could_in`]). Only changes that hold where they stand, so nobody
-    /// fills a home with others, and so many at most.
-    pub(crate) fn beside(&self, record: &teams::Record, known: &BTreeMap<String, u64>, records: &impl flowsta_certificates::Records) -> Vec<teams::Entry> {
-        let mut out: Vec<(String, teams::Entry)> = Vec::new();
-        if !record.set_aside.iter().any(|aside| aside.went_first.is_some()) {
+    /// ([`could_in`]). Those an earlier home took along are among them.
+    /// Only changes that hold where they stand, and so many at most, in all
+    /// and of one person, counting those that are `there` already: gives
+    /// the ones that still have to go.
+    pub(crate) fn beside(&self, record: &teams::Record, known: &BTreeMap<String, u64>, there: &[teams::Entry], records: &impl flowsta_certificates::Records) -> Vec<teams::Entry> {
+        let line: std::collections::BTreeSet<&str> = record.applied.iter().map(|applied| applied.hash.as_str()).collect();
+        // (hash, change, whether it may stand beside the line by itself)
+        let mut all: Vec<(String, &teams::Entry, bool)> = record.set_aside.iter().map(|aside| (aside.hash.clone(), &aside.entry, aside.went_first.is_some())).collect();
+        all.extend(self.aside.iter().map(|entry| (entry.hash(), entry, true)).filter(|(hash, _, _)| !line.contains(hash.as_str())));
+        if !all.iter().any(|(_, _, beside)| *beside) {
             return Vec::new();
         }
         let Some(mut state) = self.founding.as_ref().and_then(|document| teams::found(document, &self.founding_signed, records).ok()) else { return Vec::new() };
         let sealed = |hash: &str| known.get(hash).copied();
+        let mut of: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in there {
+            *of.entry(&entry.proposal.by).or_default() += 1;
+        }
+        let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let mut out: Vec<teams::Entry> = Vec::new();
         for next in record.applied.iter().map(Some).chain([None]) {
             // From each point of the line, along what was set aside there.
             let mut points = vec![(state.clone(), true)];
-            while let Some((at, line)) = points.pop() {
-                for aside in record.set_aside.iter().filter(|aside| aside.entry.previous == at.head && (!line || aside.went_first.is_some())) {
-                    if out.len() == BESIDE_MAX {
-                        return out.into_iter().map(|(_, entry)| entry).collect();
-                    }
-                    if out.iter().any(|(hash, _)| *hash == aside.hash) {
+            while let Some((at, on_line)) = points.pop() {
+                for (hash, entry, _) in all.iter().filter(|(_, entry, beside)| entry.previous == at.head && (!on_line || *beside)) {
+                    if seen.contains(hash.as_str()) {
                         continue;
                     }
-                    let Ok(after) = teams::apply(&at, &aside.entry, records, &sealed) else { continue };
-                    out.push((aside.hash.clone(), aside.entry.clone()));
+                    let is_there = there.contains(entry);
+                    let by = of.entry(&entry.proposal.by).or_default();
+                    if !is_there && (*by >= BESIDE_EACH || there.len() + out.len() >= BESIDE_MAX) {
+                        continue;
+                    }
+                    let Ok(after) = teams::apply(&at, entry, records, &sealed) else { continue };
+                    seen.insert(hash);
+                    if !is_there {
+                        *by += 1;
+                        out.push((*entry).clone());
+                    }
                     points.push((after, false));
                 }
             }
@@ -1269,24 +1305,7 @@ impl Pieces {
             let Ok(after) = teams::apply(&state, &next.entry, records, &sealed) else { break };
             state = after;
         }
-        out.into_iter().map(|(_, entry)| entry).collect()
-    }
-
-    /// The last note of each person that stands in the history: what says
-    /// which of two changes made at one moment went first, for a reader who
-    /// has only these.
-    pub(crate) fn vouching(&self, record: &teams::Record, records: &impl flowsta_certificates::Records) -> Vec<teams::Head> {
-        let stands = |head: &teams::Head| head.number.checked_sub(1).and_then(|at| record.applied.get(at as usize)).is_some_and(|applied| applied.hash == head.head);
-        let mut heads: Vec<&teams::Head> = self.heads.iter().filter(|head| head.team == record.state.team && stands(head)).collect();
-        heads.sort_by_key(|head| std::cmp::Reverse(head.number));
-        let mut out: BTreeMap<&str, &teams::Head> = BTreeMap::new();
-        for head in heads {
-            // Looked at only until one of this person's holds.
-            if !out.contains_key(head.signed.signer.as_str()) && head.signed.holds(&teams::head_text(&head.team, head.number, &head.head, &head.signed.signer, head.signed.at), records).is_ok() {
-                out.insert(&head.signed.signer, head);
-            }
-        }
-        out.into_values().cloned().collect()
+        out
     }
 
     /// [`Pieces::makers_and_causes`], for whoever read the times already.
@@ -2470,18 +2489,9 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
             missing.extend(carried.heads.iter().filter_map(head_of).filter(|head| !here.heads.contains(head)).map(Piece::Head));
             missing.extend(carried.timed.into_iter().filter(|timed| !here.timed.contains(timed)).map(Piece::Timed));
         }
-        // What lost its place goes along: something a person made in an app
-        // may name it. First the notes that say what stands in its place,
-        // and the change itself once those are here: read without them,
-        // the history could go the other way for whoever joins later.
-        let beside = pieces.beside(&record, &known, &records);
-        if !beside.is_empty() {
-            let vouching: Vec<Piece> = pieces.vouching(&record, &records).into_iter().filter(|head| !here.heads.contains(head)).map(Piece::Head).filter(|piece| !missing.contains(piece)).collect();
-            if vouching.is_empty() && record.applied.iter().all(|applied| here.entries.contains(&applied.entry)) {
-                missing.extend(beside.into_iter().filter(|entry| !here.entries.contains(entry)).map(Piece::Entry));
-            }
-            missing.extend(vouching);
-        }
+        // What lost its place goes along, beside the history: something a
+        // person made in an app may name it.
+        missing.extend(pieces.beside(&record, &known, &here.aside, &records).into_iter().map(Piece::Aside));
         for (proposal, signatures) in pieces.waiting(&record) {
             let hash = proposal.hash();
             if !here.proposals.contains(&proposal) {
@@ -6507,9 +6517,21 @@ pub(crate) async fn check_for_app(state: &Arc<AppState>, team: &str, app: &str, 
     let me = crate::agreements::me(state).unwrap_or_default();
     let Some(held) = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(None) };
     let Ok(pieces) = read(state, &held).await else { return Ok(None) };
-    let Ok(record) = pieces.read(&held.team, &flowsta_certificates::NoRecords) else { return Ok(None) };
+    let Ok((record, known)) = pieces.read_timed(&held.team, &flowsta_certificates::NoRecords) else { return Ok(None) };
     let Some(current) = held.current_by(&pieces, &record) else { return Ok(None) };
+    if !began_here(&pieces, &record, &known, &current) {
+        return Err("The change that moved this team has not reached this device yet.".into());
+    }
     Ok(members_in(&record.state, &me, app, who, crate::agreements::now_ms()).map(|(paused, members)| AppMembers { team: team.to_string(), generation: current.generation, point: record.state.head.clone(), started: current.cause, ended: false, paused, members }))
+}
+
+/// True when the history here has the change this home began with. A home's
+/// key can arrive before it, and a home can have lost its place before the
+/// next one is here: what an app then signed, with this home's number and
+/// the newest point read here, would name a point from before the home it
+/// is in, and count for nobody for good.
+fn began_here(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>, current: &Secrets) -> bool {
+    pieces.homes(record, known, &flowsta_certificates::NoRecords).iter().any(|(_, cause)| *cause == current.cause)
 }
 
 /// Something an app holds of a team, and what it wants to know of it:
@@ -6541,8 +6563,10 @@ pub(crate) struct Made {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct CouldOut {
     pub team: String,
-    /// The newest point in the history they were read from. One that is
-    /// not known is asked about again only once this is another.
+    /// The newest point in the history they were read from. The answers
+    /// belong to it: once it is another they are asked for again, and one
+    /// that is not known also a day later, since a change that lost its
+    /// place arrives without moving this.
     pub point: String,
     pub answers: Vec<&'static str>,
 }
@@ -6559,14 +6583,25 @@ fn could_in(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u6
     let homes = pieces.homes(record, known, &records);
     let began = |generation: u32| (generation as usize).checked_sub(1).and_then(|at| homes.get(at)).map(|(_, cause)| cause.as_str());
     let limits: Vec<Option<Vec<&str>>> = asked.iter().map(|one| Some([began(one.generation)?].into_iter().chain(one.not_before.iter().map(String::as_str)).collect())).collect();
+    let mut entries = pieces.entries.clone();
+    entries.extend(pieces.aside.iter().filter(|entry| !pieces.entries.contains(entry)).cloned());
+    // A change that is here and has neither taken its place nor lost it: it
+    // waits for its time, or for one before it. Read from the point before
+    // it, what was made since would be a no today and a yes later.
+    let line: std::collections::BTreeSet<&str> = record.applied.iter().map(|applied| applied.hash.as_str()).collect();
+    let all = Pieces { entries: entries.clone(), ..Pieces::default() };
+    let beside: Vec<String> = entries.iter().map(teams::Entry::hash).filter(|hash| !line.contains(hash.as_str())).collect();
+    let lost = all.lost(record, beside.iter().map(String::as_str));
+    let waits = |point: &str| beside.iter().any(|hash| hash == point) && !lost.iter().any(|hash| hash == point);
     // A home this history has not come to yet: its change may be on the way.
     let here: Vec<(usize, Did)> = asked
         .iter()
         .zip(&limits)
         .enumerate()
+        .filter(|(_, (one, _))| !waits(&one.at) && !one.not_before.iter().any(|point| waits(point)))
         .filter_map(|(n, (one, limits))| Some((n, Did { who: &one.who, power: one.power.as_deref(), at: &one.at, made: one.made, not_before: limits.as_deref()?, person: one.person })))
         .collect();
-    let history = flowsta_team_history::History { founding, founding_signed: &pieces.founding_signed, entries: &pieces.entries, heads: &pieces.heads, proposals: &[], timed: &[], holders: None };
+    let history = flowsta_team_history::History { founding, founding_signed: &pieces.founding_signed, entries: &entries, heads: &pieces.heads, proposals: &[], timed: &[], holders: None };
     let questions: Vec<Did> = here.iter().map(|(_, did)| *did).collect();
     let mut answers = vec!["not_known"; asked.len()];
     for ((n, _), could) in here.iter().zip(history.could(record, known, &questions, &records, now)?) {
@@ -6586,6 +6621,9 @@ fn could_in(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u6
 /// longer in, as long as the app holds something of it. `None` for a team
 /// this Vault holds nothing of.
 pub(crate) async fn could_for_app(state: &Arc<AppState>, team: &str, asked: &[Made]) -> Result<Option<CouldOut>, String> {
+    // One at a time: each reads the whole history.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
     let Some(held) = held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == team) else { return Ok(None) };
     let pieces = read(state, &held).await?;
     if pieces.missed {
@@ -7934,34 +7972,68 @@ pub(crate) mod tests {
         both.entries.extend(left.entries.clone());
         // By the rule one of them goes first; two people saw the other first, so that one stands.
         let by_rule = both.read(&team, &none).unwrap().applied[0].hash.clone();
-        let (mut aside, stands) = if removed.entries[0].hash() == by_rule { (removed, left) } else { (left, removed) };
-        let stands = stands.entries[0].hash();
+        let (mut aside, stood) = if removed.entries[0].hash() == by_rule { (removed, left) } else { (left, removed) };
+        let stands = stood.entries[0].hash();
         both.heads = vec![note(&both, 1, 1, &stands), note(&both, 2, 1, &stands)];
         // Followed by one more change, and by one that could never be made.
         change(&mut aside, teams::Act::Leave, 2, &[2], 2);
         let mut never = aside.entries[1].clone();
         never.proposal.by = did(9);
         both.entries.extend([aside.entries[1].clone(), never]);
-        // A note in somebody's name that they did not sign takes nobody's place.
-        let forged = teams::Head { signed: teams::Signature { signer: did(2), ..note(&both, 3, 1, &stands).signed }, ..note(&both, 2, 1, &stands) };
-        both.heads.insert(0, forged);
         let (record, known) = both.read_timed(&team, &none).unwrap();
         assert_eq!(record.applied.iter().map(|one| one.hash.clone()).collect::<Vec<_>>(), [stands.clone()]);
-        let beside = both.beside(&record, &known, &none);
+        let beside = both.beside(&record, &known, &[], &none);
         assert_eq!(beside.iter().map(teams::Entry::hash).collect::<Vec<_>>(), [by_rule.clone(), aside.entries[1].hash()]);
-        let vouching = both.vouching(&record, &none);
-        assert_eq!(vouching.len(), 2);
-        // For whoever has only the new home: the same history, with the notes. Without them it would go the other way.
-        let entries = record.applied.iter().map(|one| one.entry.clone()).chain(beside).collect();
-        let alone = Pieces { entries, heads: Vec::new(), ..start.clone() };
-        assert_eq!(alone.read(&team, &none).unwrap().applied[0].hash, by_rule);
-        let joined = Pieces { heads: vouching, ..alone };
-        let (record, known) = joined.read_timed(&team, &none).unwrap();
-        assert_eq!(record.applied.iter().map(|one| one.hash.clone()).collect::<Vec<_>>(), [stands]);
-        // What was made at the point that lost its place is read there, as the team stood before it.
+        assert!(both.beside(&record, &known, &beside, &none).is_empty(), "once each");
+        assert_eq!(both.beside(&record, &known, &beside[..1], &none), beside[1..]);
+        // For whoever has only the new home: the same history, whatever arrives of it first.
+        let home = Secrets { cause: stands.clone(), ..Secrets::new(&team, 2) };
+        let sealed = |piece: Piece| { let (cipher, nonce) = piece.seal(&home).unwrap(); Piece::open(&cipher, &nonce, &home).unwrap() };
+        let carried = Pieces::gather(beside.iter().cloned().map(Piece::Aside).map(sealed));
+        assert_eq!((carried.aside.clone(), carried.entries.len()), (beside.clone(), 0));
+        let part = Pieces { aside: carried.aside.clone(), ..start.clone() };
+        assert!(part.read(&team, &none).unwrap().applied.is_empty(), "never read as the change that stands");
         let made = Made { who: did(1), power: None, at: by_rule, made: T0 + DAY, generation: 1, not_before: Vec::new(), person: true };
-        assert_eq!(could_in(&joined, &record, &known, std::slice::from_ref(&made), T0 + DAY).unwrap(), ["yes"]);
-        assert!(start.beside(&start.read(&team, &none).unwrap(), &BTreeMap::new(), &none).is_empty());
+        let ask = |pieces: &Pieces| {
+            let (record, known) = pieces.read_timed(&team, &none).unwrap();
+            could_in(pieces, &record, &known, std::slice::from_ref(&made), T0 + DAY).unwrap()[0]
+        };
+        assert_eq!(ask(&start), "not_known");
+        assert_eq!(ask(&part), "not_known", "what stands in its place is not here yet");
+        // What was made at the point that lost its place is read as the team stood before it.
+        let joined = Pieces { entries: stood.entries.clone(), ..part };
+        assert_eq!(joined.read(&team, &none).unwrap().applied[0].hash, stands);
+        assert_eq!((ask(&joined), ask(&both)), ("yes", "yes"));
+        // And whoever makes the home after that one takes them along again.
+        let (record, known) = joined.read_timed(&team, &none).unwrap();
+        assert_eq!(joined.beside(&record, &known, &[], &none), beside);
+        assert!(start.beside(&start.read(&team, &none).unwrap(), &BTreeMap::new(), &[], &none).is_empty());
+    }
+
+    #[test]
+    fn whoever_was_put_out_does_not_fill_what_goes_along() {
+        let none = flowsta_certificates::NoRecords;
+        let start = group(&[1, 2, 3, 4]);
+        let team = flowsta_agreements::check(start.founding.as_ref().unwrap()).unwrap().hash;
+        let (mut removed, mut honest) = (start.clone(), start.clone());
+        change(&mut removed, teams::Act::Remove { member: did(3) }, 2, &[1, 2, 4], 1);
+        change(&mut honest, teams::Act::Leave, 4, &[4], 4);
+        let stands = removed.entries[0].hash();
+        let mut both = removed;
+        // 3 writes leavings of their own at the same point, each another one.
+        for at in 0..60 {
+            let mut junk = start.clone();
+            change_at(&mut junk, teams::Act::Leave, 3, &[3], 3, T0 + 200_000 + at);
+            both.entries.extend(junk.entries);
+        }
+        both.entries.extend(honest.entries.clone());
+        both.heads = [1, 2, 4].map(|who| note(&both, who, 1, &stands)).to_vec();
+        let (record, known) = both.read_timed(&team, &none).unwrap();
+        assert_eq!(record.applied[0].hash, stands);
+        let beside = both.beside(&record, &known, &[], &none);
+        assert!(beside.contains(&honest.entries[0]));
+        assert_eq!(beside.len(), BESIDE_EACH + 1);
+        assert!(both.beside(&record, &known, &beside, &none).is_empty(), "nor more of them at each round");
     }
 
     #[test]
@@ -8027,6 +8099,12 @@ pub(crate) mod tests {
         assert_eq!(place(&mut held, &start), Some(two.clone()));
         assert!(read(&start).state.member(&kept_out).is_some());
         assert_eq!(held.to_hand_over(&homes(&start)), None);
+        // No app is told of it by then: what it signed would name a point from before this home.
+        let began = |pieces: &Pieces, home: &Secrets| {
+            let (record, known) = pieces.read_timed(&team, &none).unwrap();
+            began_here(pieces, &record, &known, home)
+        };
+        assert!(began(&start, &one) && !began(&start, &two) && began(&lost, &two) && !began(&both, &two));
         // With the change, it is handed over, and they are not in the team.
         assert_eq!(place(&mut held, &lost), Some(two.clone()));
         assert_eq!(held.to_hand_over(&homes(&lost)), Some(&two));
@@ -8155,8 +8233,14 @@ pub(crate) mod tests {
     /// Adds a change to the pieces: proposed by `by`, signed by `signers`, placed by `placer`.
     pub(crate) fn change(pieces: &mut Pieces, act: teams::Act, by: u8, signers: &[u8], placer: u8) {
         let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
+        let number = pieces.read(&team, &flowsta_certificates::NoRecords).unwrap().state.number;
+        let at = T0 + 10_000 + number * 1000;
+        change_at(pieces, act, by, signers, placer, at);
+    }
+
+    fn change_at(pieces: &mut Pieces, act: teams::Act, by: u8, signers: &[u8], placer: u8, at: u64) {
+        let team = flowsta_agreements::check(pieces.founding.as_ref().unwrap()).unwrap().hash;
         let state = pieces.read(&team, &flowsta_certificates::NoRecords).unwrap().state;
-        let at = T0 + 10_000 + state.number * 1000;
         // A wait to replace an owner begins under the agreement as it stands.
         let act = match act {
             teams::Act::ReplaceStart { who, takes, agreement } if agreement.is_empty() => teams::Act::ReplaceStart { who, takes, agreement: state.rules.hash.clone() },
