@@ -71,7 +71,7 @@ describe("a team of two: a last day, notice before leaving, and a removal shown 
     const yes = await ag(PORT_B, { do: "team-accept", proposal });
     if (!yes.ok) throw new Error(`the invite was not accepted: ${yes.why}`);
     await until("the other person is in the team on both", async () => (await teamOn(PORT_B))?.in_team && (await teamOn(PORT_A))?.people?.some((p: any) => p.did === other), 900);
-    await browser.waitUntil(async () => /In the team until 15 /.test(await rowText(false)), { timeout: 120_000, timeoutMsg: `their row does not say their last day: ${await rowText(false)}` });
+    await browser.waitUntil(async () => /In the team until [A-Z][a-z]+ 15, \d{4}/.test(await rowText(false)), { timeout: 120_000, timeoutMsg: `their row does not say their last day: ${await rowText(false)}` });
     await shot("two-until");
     await note("in the team until a day");
   });
@@ -118,7 +118,7 @@ describe("a team of two: a last day, notice before leaving, and a removal shown 
   it("the other person says they will leave: the page says so, and from which day", async () => {
     const says = await ag(PORT_B, { do: "team-change", team, change: { act: "notice" } });
     if (!says.ok) throw new Error(`the notice was refused: ${says.why}`);
-    await until("the page says who will leave and from when", async () => (await there("team-notices")) && /said they will leave\. They can leave from \d+ [A-Z][a-z]+ \d{4}\./.test(await text("team-notices")), 900);
+    await until("the page says who will leave and from when", async () => (await there("team-notices")) && /said they will leave\. They can leave from [A-Z][a-z]+ \d{1,2}, \d{4}\./.test(await text("team-notices")), 900);
     await shot("two-notice-theirs");
     await note("their notice");
     const back = await ag(PORT_B, { do: "team-change", team, change: { act: "notice_back" } });
