@@ -1,0 +1,22 @@
+{
+  "id": "club",
+  "name": "Club",
+  "line": "A committee looks after it, a year at a time. Anyone with the link can ask to join.",
+  "is": "a club",
+  "ready": [
+    {"heading": "Purpose", "text": "We come together to [what you do]."},
+    {"heading": "Dues", "text": "Each member pays [amount] a year."}
+  ],
+  "blocks": [
+    {"part": "words", "heading": "Purpose", "text": "We come together to [what you do]."},
+    {"part": "role.committee", "name": "Committee", "about": "Looks after the club.", "at_least": 1, "term": {"days": 365}},
+    {"part": "role.member", "name": "Member", "about": "Takes part, sees what the club shares and adds to it."},
+    {"part": "join", "answers": {"join": "ask"}},
+    {"part": "add_member", "steps": [{"needed": 1, "of": ["committee"]}]},
+    {"part": "give_role", "steps": [{"needed": "more_than_half", "of": ["committee"]}]},
+    {"part": "change_agreement", "steps": [{"needed": "more_than_half", "of": ["committee"]}]},
+    {"part": "keeping", "answers": {"keeping.added": "team_keeps_and_copy", "keeping.received": "keep", "keeping.removed": null, "keeping.when_ended": "keep", "keeping.keep_days": "no_limit", "leave_notice": "none"}},
+    {"part": "objection", "answers": {"objection": {"notice_days": 2, "holds_days": 7}}},
+    {"part": "another_look", "answers": {"another_look": {"from": "every_person", "one_in": 10}}}
+  ]
+}

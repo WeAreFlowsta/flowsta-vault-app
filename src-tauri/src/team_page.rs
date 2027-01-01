@@ -1,0 +1,1315 @@
+//! A team's agreement as a page of blocks: roles, decisions, rules and
+//! words, in the order its people put them in.
+//!
+//! A page is a way to read and to write the rules, and holds none of its
+//! own. What a page sends is the whole list of its blocks. It is turned
+//! into rules here, the agreement is written from those rules, and what a
+//! person reads before they sign is made from the rules that agreement
+//! reads back as, never from a block.
+//!
+//! A block that is taken out has the usual answer again, which the page
+//! says under "And the rest". A rule with any other answer is always a
+//! block of its own, whatever order the agreement states.
+
+use crate::team_rules::{self, edited, edited_plain, needed_of, plain_title, role_name, role_says, RuleChange, RuleEdit, Sentence};
+use crate::team_words::{self, WordsOut, PARTS};
+use flowsta_agreements::Needed;
+use flowsta_teams as teams;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use teams::{May, Path, Rules, Step, StepOf, Term, TermLength};
+
+/// How long a role is held: for so many days from when it is given, or
+/// until the end of a day.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Held {
+    Days(u32),
+    Until(String),
+}
+
+/// How many, of whom. Several roles in one step are counted together.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Taken {
+    /// A number, a share, or "all".
+    pub needed: Value,
+    pub of: Vec<String>,
+}
+
+/// One block. Which of its members count follows from its part: `words`
+/// has a heading and a text, `role.<role>` a name and all about the role,
+/// a decision its steps, and every rule beside those its answer, by the
+/// rule's id.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Block {
+    pub part: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// What the role is called, where that is not what its part says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_least: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub term: Option<Held>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Taken>,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub answers: Map<String, Value>,
+}
+
+/// A block as a page gets it: what it holds, and what the rules it stands
+/// for say.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct BlockOut {
+    #[serde(flatten)]
+    pub block: Block,
+    pub says: Vec<Sentence>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub(crate) struct Page {
+    pub blocks: Vec<BlockOut>,
+    /// The usual answers, each as the block it becomes when it is changed.
+    pub rest: Vec<BlockOut>,
+}
+
+/// What a page still has to have said before anyone can sign it, and at
+/// which block. None: the page as a whole.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct Missing {
+    pub at: Option<usize>,
+    pub says: String,
+}
+
+fn missing(at: Option<usize>, says: impl Into<String>) -> Missing {
+    Missing { at, says: says.into() }
+}
+
+/// The parts that are decisions, each counted in steps, and the power
+/// each gives whoever is counted in it.
+const DECIDED: [(&str, May); 6] = [("add_member", May::AddMember), ("remove_member", May::RemoveMember), ("give_role", May::GiveRole), ("change_agreement", May::ChangeAgreement), ("end_team", May::EndTeam), ("sign", May::Sign)];
+
+/// The two a team cannot be without.
+const MUST: [(&str, &str); 2] = [("add_member", "Say who can let someone in."), ("change_agreement", "Say how these rules are changed.")];
+
+/// The rules a part answers, beside its steps.
+fn rules_of(part: &str) -> &'static [&'static str] {
+    match part {
+        "who_can_be" => &["who_can_be"],
+        "join" => &["join", "lengths.join_link_days", "lengths.join_ask_days"],
+        "remove_member" => &["removal_notice"],
+        "change_agreement" => &["needed.tighten", "needed.name", "everyone_signs"],
+        "end_team" => &["team_ends"],
+        "cannot_act" => &["cannot_act", "nobody_left"],
+        "objection" => &["objection"],
+        "another_look" => &["another_look"],
+        "tie_breaker" => &["tie_breaker"],
+        "pause_ais" => &["pause.ais", "lengths.ai_days", "lengths.secret_yes_minutes"],
+        "remind_days" => &["lengths.remind_days"],
+        "keeping" => &["keeping.added", "keeping.received", "keeping.removed", "keeping.when_ended", "keeping.keep_days", "leave_notice"],
+        _ => &[],
+    }
+}
+
+/// The part a sentence belongs to. None for what the page says by itself:
+/// the team's name, what it calls itself, and who runs it.
+fn part_of(id: &str) -> Option<String> {
+    let id = id.strip_prefix("ends.").unwrap_or(id);
+    if id.starts_with("role.") {
+        return Some(id.into());
+    }
+    if let Some(part) = PARTS.iter().find(|part| rules_of(part).contains(&id)) {
+        return Some((*part).into());
+    }
+    match id {
+        "pause.tools" => Some("pause_ais".into()),
+        _ => id.strip_prefix("needed.").filter(|kind| DECIDED.iter().any(|(part, _)| part == kind)).map(Into::into),
+    }
+}
+
+/// The answer that goes without a block.
+fn usual(rule: &str) -> Value {
+    match rule {
+        "join" => json!("invite"),
+        "cannot_act" => json!({ "the_others": true, "after_days": 30 }),
+        "nobody_left" => json!({ "the_rest": "three_quarters", "after_days": 30 }),
+        "objection" => json!("said"),
+        "pause.ais" => json!("every_person"),
+        "everyone_signs" => json!(false),
+        "keeping.added" => json!("team_keeps_and_copy"),
+        "keeping.received" | "keeping.when_ended" => json!("keep"),
+        "keeping.keep_days" => json!("no_limit"),
+        "who_can_be" | "removal_notice" | "team_ends" | "tie_breaker" | "leave_notice" => json!("none"),
+        _ => match rule.strip_prefix("lengths.").and_then(|name| teams::LENGTHS.iter().find(|length| length.name == name)) {
+            Some(length) => json!(length.unstated),
+            // The same count as changing the agreement; nobody asks for another look; the same for someone removed.
+            None => Value::Null,
+        },
+    }
+}
+
+fn needed_value(needed: Needed) -> Value {
+    match needed {
+        Needed::Count(count) => json!(count),
+        Needed::All => json!("all"),
+        Needed::Share(share) => json!(share.as_str()),
+    }
+}
+
+/// A count of its own, in the form a change gives it in.
+fn count_value(rules: &Rules, kind: &str) -> Value {
+    match (rules.path(kind), rules.all_needed().iter().find(|(have, _)| have == kind)) {
+        (Some(path), _) => json!({ "steps": path.steps.iter().map(|step| json!({ "of": match &step.of { StepOf::Role(role) => json!(role), StepOf::Confirmed(_) => Value::Null }, "needed": needed_value(step.needed) })).collect::<Vec<_>>() }),
+        (None, Some((_, needed))) => needed_value(*needed),
+        (None, None) => Value::Null,
+    }
+}
+
+/// The roles that hold a power, in order.
+fn holders(rules: &Rules, power: May) -> Vec<String> {
+    rules.roles.iter().filter(|(_, may)| may.contains(&power)).map(|(role, _)| role.clone()).collect()
+}
+
+/// How a decision is counted: its steps, or its one count among all who
+/// hold the power.
+fn steps_of(rules: &Rules, kind: &str, power: May) -> Vec<Taken> {
+    match (rules.path(kind), rules.needed(power)) {
+        (Some(path), _) => path.steps.iter().filter_map(|step| if let StepOf::Role(role) = &step.of { Some(Taken { needed: needed_value(step.needed), of: vec![role.clone()] }) } else { None }).collect(),
+        (None, Some(needed)) => vec![Taken { needed: needed_value(needed), of: holders(rules, power) }],
+        (None, None) => Vec::new(),
+    }
+}
+
+/// The answer every rule beside the steps has now.
+fn answers_now(rules: &Rules) -> Map<String, Value> {
+    let all = team_rules::answers(rules);
+    let mut now = Map::new();
+    for rule in PARTS.iter().flat_map(|part| rules_of(part)) {
+        let value = match *rule {
+            "everyone_signs" => json!(rules.a_new_agreement_needs_everyone),
+            "needed.tighten" if count_value(rules, "tighten") == count_value(rules, "change_agreement") => Value::Null,
+            "needed.tighten" => count_value(rules, "tighten"),
+            "needed.name" => count_value(rules, "name"),
+            "nobody_left" => all.get(*rule).cloned().unwrap_or_else(|| json!("nobody")),
+            "pause.ais" => match &rules.pause.ais {
+                teams::WhoMayPause::EveryPerson => json!("every_person"),
+                teams::WhoMayPause::Named { roles, .. } => json!({ "roles": roles }),
+            },
+            "keeping.removed" => rules.removed.map_or(Value::Null, |(added, received)| json!({ "added": added.as_str(), "received": received.as_str() })),
+            _ => all.get(*rule).cloned().unwrap_or_else(|| match rule.strip_prefix("lengths.") {
+                Some(name) => rules.lengths.stated(name).map_or_else(|| usual(rule), |stated| json!(stated)),
+                None => usual(rule),
+            }),
+        };
+        now.insert((*rule).into(), value);
+    }
+    now
+}
+
+/// The day a rule holds until, where it has one, as an answer of its part.
+fn ends_now(rules: &Rules) -> Map<String, Value> {
+    team_rules::answers(rules).into_iter().filter(|(rule, _)| rule.starts_with("ends.")).collect()
+}
+
+/// Whether every rule of a team is one a page of blocks holds. One with
+/// steps that come later, with an app or a tool added, or with people who
+/// confirm keeps the page it has.
+pub(crate) fn holds(rules: &Rules) -> bool {
+    team_rules::shown_in_full(rules) && rules.pause.tools.is_none() && rules.all_paths().iter().all(|(_, path)| path.steps.iter().all(|step| matches!(step.of, StepOf::Role(_)) && step.says.is_none()))
+}
+
+/// The page of these rules and these words.
+pub(crate) fn page_of(rules: &Rules, words: &[WordsOut]) -> Page {
+    let (now, ends, sentences) = (answers_now(rules), ends_now(rules), team_rules::shown(rules));
+    let roles: Vec<String> = rules.roles.iter().map(|(role, _)| role.clone()).collect();
+    let changing = steps_of(rules, "change_agreement", May::ChangeAgreement);
+    let mut page = Page::default();
+    for name in team_words::laid_out(&rules.page, &roles, words.len()) {
+        if let Some(one) = name.strip_prefix("words.").and_then(|n| n.parse::<usize>().ok()).and_then(|n| words.get(n)) {
+            page.blocks.push(BlockOut { block: Block { part: "words".into(), heading: one.heading.clone(), text: Some(one.text.clone()), ..Default::default() }, says: Vec::new() });
+            continue;
+        }
+        let says: Vec<Sentence> = sentences.iter().filter(|sentence| part_of(&sentence.id).as_deref() == Some(name.as_str())).cloned().collect();
+        let mut block = Block { part: name.clone(), ..Default::default() };
+        let mut is_usual = false;
+        if let Some(role) = name.strip_prefix("role.") {
+            let held = rules.holders(role);
+            block.about = rules.about.iter().find(|(have, _)| have == role).map(|(_, says)| says.clone());
+            (block.at_least, block.at_most) = (held.and_then(|held| held.at_least), held.and_then(|held| held.at_most));
+            block.term = rules.term(role).map(|term| match term.length {
+                TermLength::Days(days) => Held::Days(days),
+                TermLength::Until(until) => Held::Until(team_rules::last_day(until)),
+            });
+        } else {
+            for rule in rules_of(&name) {
+                block.answers.insert((*rule).into(), now[*rule].clone());
+            }
+            is_usual = rules_of(&name).iter().all(|rule| now[*rule] == usual(rule));
+            if let Some((kind, power)) = DECIDED.iter().find(|(kind, _)| *kind == name) {
+                block.steps = steps_of(rules, kind, *power);
+                is_usual &= same_steps(&block.steps, &changing) && !MUST.iter().any(|(must, _)| must == kind);
+            }
+            for (rule, until) in &ends {
+                if part_of(rule).as_deref() == Some(name.as_str()) {
+                    block.answers.insert(rule.clone(), until.clone());
+                    is_usual = false;
+                }
+            }
+        }
+        let out = BlockOut { block, says };
+        if is_usual && !rules.page.contains(&name) { page.rest.push(out) } else { page.blocks.push(out) }
+    }
+    page
+}
+
+/// Whether two decisions take the same of the same people.
+fn same_steps(one: &[Taken], other: &[Taken]) -> bool {
+    let sorted = |steps: &[Taken]| -> Vec<Taken> {
+        steps
+            .iter()
+            .map(|step| {
+                let mut step = step.clone();
+                step.of.sort();
+                step
+            })
+            .collect()
+    };
+    sorted(one) == sorted(other)
+}
+
+/// What a page is called by until it is signed: each role by the name the
+/// rules have for it while they are changed, and by the one it ends with.
+struct Called(Vec<(String, String, String)>);
+
+impl Called {
+    fn now(&self, key: &str) -> Option<&String> {
+        self.0.iter().find(|(have, _, _)| have == key).map(|(_, now, _)| now)
+    }
+
+    /// An answer with its roles called as the rules call them. None where
+    /// it names one that is not on the page.
+    fn answer(&self, value: &Value) -> Option<Value> {
+        Some(match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, value)| {
+                        let named = match (key.as_str(), value) {
+                            ("roles", Value::Array(list)) => Value::Array(list.iter().map(|role| self.now(role.as_str()?).map(|role| json!(role))).collect::<Option<_>>()?),
+                            ("of" | "from", Value::String(role)) if role != "every_person" => json!(self.now(role)?),
+                            _ => self.answer(value)?,
+                        };
+                        Some((key.clone(), named))
+                    })
+                    .collect::<Option<_>>()?,
+            ),
+            Value::Array(list) => Value::Array(list.iter().map(|one| self.answer(one)).collect::<Option<_>>()?),
+            other => other.clone(),
+        })
+    }
+}
+
+const WAS_ANOTHER: &str = "That was the name of another role until now. Pick another.";
+const WHOM: &str = "Say who decides this.";
+const WHICH_ROLE: &str = "This names a role that is not on the page. Say whom.";
+
+/// Each role of a page, by its key there. A role the rules do not have
+/// takes the name it is given from the start; one they have takes its new
+/// name when all else is changed.
+fn called(base: &Rules, blocks: &[Block]) -> Result<Called, Vec<Missing>> {
+    let (mut all, mut wrong): (Vec<(String, String, String)>, Vec<Missing>) = (Vec::new(), Vec::new());
+    for (at, block) in blocks.iter().enumerate() {
+        let Some(key) = block.part.strip_prefix("role.") else { continue };
+        let typed = block.name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        let name = match typed {
+            Some(name) => role_name(&json!(name)),
+            None if base.has_role(key) => Ok(key.to_string()),
+            None => Err("Say what this role is called.".into()),
+        };
+        match name {
+            Err(why) => wrong.push(missing(Some(at), why)),
+            Ok(name) => {
+                let now = if base.has_role(key) { key.to_string() } else { name.clone() };
+                if all.iter().any(|(_, have, will)| *will == name || *have == now) {
+                    wrong.push(missing(Some(at), "Another role has that name. Pick another."));
+                } else if name != key && base.has_role(&name) {
+                    // Whoever holds the other one would be taken for this one.
+                    wrong.push(missing(Some(at), WAS_ANOTHER));
+                }
+                all.push((key.to_string(), now, name));
+            }
+        }
+    }
+    if all.len() > teams::MAX_ROLES {
+        wrong.push(missing(None, format!("A team has {} roles at most.", teams::MAX_ROLES)));
+    }
+    if wrong.is_empty() { Ok(Called(all)) } else { Err(wrong) }
+}
+
+/// A decision's steps as a page gives them, with the roles called as the
+/// rules call them.
+fn steps_read(kind: &str, steps: &[Taken], called: &Called) -> Result<Vec<Taken>, String> {
+    if steps.is_empty() {
+        return Err(WHOM.into());
+    }
+    if steps.len() > 1 && !teams::PATH_KINDS.contains(&kind) {
+        return Err("This is counted among one set of people, not one after another.".into());
+    }
+    if steps.len() > teams::MAX_STEPS {
+        return Err(format!("A decision takes {} yeses at most, each of its own people.", teams::MAX_STEPS));
+    }
+    let mut read: Vec<Taken> = Vec::new();
+    for step in steps {
+        let needed = needed_value(needed_of(&step.needed).ok_or("Say how many: a number, a share, or all.")?);
+        let mut of: Vec<String> = step.of.iter().map(|role| called.now(role).cloned()).collect::<Option<_>>().filter(|of: &Vec<String>| !of.is_empty()).ok_or(WHOM)?;
+        of.sort();
+        of.dedup();
+        if steps.len() > 1 && of.len() > 1 {
+            return Err("Where a decision takes more than one yes, each is of the people in one role.".into());
+        }
+        if steps.len() > 1 && read.iter().any(|have| have.of == of) {
+            return Err(format!("The role {} is asked twice. Ask it once.", role_says(&of[0])));
+        }
+        read.push(Taken { needed, of });
+    }
+    Ok(read)
+}
+
+fn path(steps: &[Taken]) -> Option<Path> {
+    Some(Path { steps: steps.iter().map(|step| Some(Step { of: StepOf::Role(step.of.first()?.clone()), needed: needed_of(&step.needed)?, says: None })).collect::<Option<_>>()? })
+}
+
+/// Counts a kind of change like this. One step is one count among those
+/// who hold the power.
+fn count_as(rules: &mut Rules, kind: &str, steps: &[Taken]) {
+    match steps {
+        [one] => rules.set_needed(kind, needed_of(&one.needed)),
+        _ => rules.set_path(kind, path(steps)),
+    }
+}
+
+fn give(rules: &mut Rules, role: &str, power: May) {
+    if let Some((_, may)) = rules.roles.iter_mut().find(|(have, _)| have == role) {
+        if !may.contains(&power) {
+            may.push(power);
+            may.sort_by_key(|power| May::ALL.iter().position(|one| one == power));
+        }
+    }
+}
+
+/// The roles some change reaches nobody in: those who remove people, or
+/// say who holds a role, do so for people who can do no more than they.
+fn beyond(rules: &Rules, kind: &str, power: May) -> Vec<String> {
+    let counted = rules.path(kind).map(Path::counted_roles);
+    let who = counted.clone().unwrap_or_else(|| holders(rules, power));
+    rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| if counted.is_some() { !rules.covered(&[role], &who) } else { !who.iter().any(|one| rules.within(role, one)) }).collect()
+}
+
+/// People are removed, and given a role, only by those who can do at least
+/// as much as they. What that still asks for, each at its kind: the role
+/// to add there. Powers that decide something are never given by
+/// themselves: whoever holds one is counted in it, and is said so.
+fn reach_everyone(base: &Rules, rules: &mut Rules) -> Vec<(&'static str, String)> {
+    let mut asks = Vec::new();
+    // What is looked at next stands as it would with what was asked for.
+    let mut then = rules.clone();
+    for (kind, power, whoever) in [("remove_member", May::RemoveMember, "Whoever removes someone"), ("give_role", May::GiveRole, "Whoever says who holds a role")] {
+        let before = beyond(base, kind, power);
+        let out = |rules: &Rules| -> Vec<String> { beyond(rules, kind, power).into_iter().filter(|role| !before.contains(role)).collect() };
+        if out(&then).is_empty() {
+            continue;
+        }
+        // What nobody is counted in goes to the one of them who can do most.
+        let who = then.path(kind).map_or_else(|| holders(&then, power), Path::counted_roles);
+        if let Some(top) = who.iter().max_by_key(|role| then.may(role).len()) {
+            for need in then.may_of(&out(&then)).into_iter().filter(|need| !teams::COUNTED.contains(need)) {
+                give(rules, top, need);
+                give(&mut then, top, need);
+            }
+        }
+        if out(&then).is_empty() {
+            continue;
+        }
+        // Each role added there is reached itself, so this comes to an end.
+        let mut add: Vec<String> = Vec::new();
+        while !out(&then).is_empty() {
+            let with = |role: &str| {
+                let mut with = then.clone();
+                give(&mut with, role, power);
+                if let Some(mut steps) = with.path(kind).cloned() {
+                    steps.steps.push(Step { of: StepOf::Role(role.into()), needed: Needed::Count(1), says: None });
+                    with.set_path(kind, Some(steps));
+                }
+                with
+            };
+            let Some((left, role)) = out(&then).into_iter().map(|role| (with(&role), role)).min_by_key(|(left, _)| out(left).len()) else { break };
+            then = left;
+            add.push(role);
+        }
+        let named: Vec<String> = add.iter().map(|role| role_says(role)).collect();
+        let (roles, decide) = match named.as_slice() {
+            [one] => (format!("the role {one}"), format!("{one} decides")),
+            [first @ .., last] => (format!("the roles {} and {last}", first.join(", ")), "they decide".to_string()),
+            [] => continue,
+        };
+        let or = who.iter().max_by_key(|role| rules.may(role).len()).map(|top| format!(", or the role {} where {decide}", role_says(top))).unwrap_or_default();
+        asks.push((kind, format!("{whoever} can do at least as much as the person it is about. Add {roles} there too{or}.")));
+    }
+    asks
+}
+
+/// The rules a page says, from the rules there are. The words on it are
+/// read by [`words_in`].
+fn compile(base: &Rules, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
+    if blocks.len() > teams::MAX_PAGE {
+        return Err(vec![missing(None, format!("A page holds {} blocks at most.", teams::MAX_PAGE))]);
+    }
+    let mut wrong: Vec<Missing> = Vec::new();
+    for (at, block) in blocks.iter().enumerate() {
+        let decides = DECIDED.iter().any(|(kind, _)| *kind == block.part);
+        if block.part == "words" {
+            if !block.steps.is_empty() || !block.answers.is_empty() {
+                wrong.push(missing(Some(at), "Words decide nothing. Use a decision for that."));
+            }
+        } else if !decides && !block.steps.is_empty() {
+            wrong.push(missing(Some(at), "This block takes no yeses. Use a decision for that."));
+        } else if !block.part.starts_with("role.") && !PARTS.contains(&block.part.as_str()) {
+            wrong.push(missing(Some(at), "Flowsta Vault does not know this block."));
+        } else if blocks[..at].iter().any(|have| have.part == block.part) {
+            wrong.push(missing(Some(at), "This is on the page twice. Take one out."));
+        } else if let Some(other) = block.answers.keys().find(|rule| part_of(rule).as_deref() != Some(block.part.as_str())) {
+            wrong.push(missing(Some(at), format!("This block does not answer {other}.")));
+        }
+    }
+    wrong.extend(MUST.iter().filter(|(part, _)| !blocks.iter().any(|block| block.part == *part)).map(|(_, says)| missing(None, *says)));
+    let called = match called(base, blocks) {
+        Ok(called) => called,
+        Err(more) => {
+            wrong.extend(more);
+            return Err(wrong);
+        }
+    };
+    let place = |part: &str| blocks.iter().position(|block| block.part == part);
+
+    let mut rules = base.clone();
+    rules.roles.extend(called.0.iter().filter(|(_, now, _)| !base.has_role(now)).map(|(_, now, _)| (now.clone(), vec![May::Read, May::Contribute])));
+    rules.roles.retain(|(role, _)| called.0.iter().any(|(_, now, _)| now == role));
+    rules.roles.sort_by(|one, other| one.0.cmp(&other.0));
+    let stays = |role: &String| called.0.iter().any(|(_, now, _)| now == role);
+    rules.terms.retain(|(role, _)| stays(role));
+    rules.holders.retain(|(role, _)| stays(role));
+    rules.app_powers.retain(|(role, _)| stays(role));
+    rules.about.clear();
+
+    // What each decision takes. One that is not on the page takes what
+    // changing the agreement does.
+    let mut steps: Vec<(&str, May, Vec<Taken>)> = Vec::new();
+    for (kind, power) in DECIDED {
+        if let Some(at) = place(kind) {
+            match steps_read(kind, &blocks[at].steps, &called) {
+                Ok(read) => steps.push((kind, power, read)),
+                Err(why) => wrong.push(missing(Some(at), why)),
+            }
+        }
+    }
+    let changing = steps.iter().find(|(kind, _, _)| *kind == "change_agreement").map(|(_, _, steps)| steps.clone());
+    if let Some(changing) = &changing {
+        for (kind, power) in DECIDED {
+            if place(kind).is_none() && !MUST.iter().any(|(must, _)| *must == kind) {
+                if changing.len() > 1 && !teams::PATH_KINDS.contains(&kind) {
+                    wrong.push(missing(None, "Changing the rules takes more than one yes, and signing for the team takes one. Say who signs for the team."));
+                } else {
+                    steps.push((kind, power, changing.clone()));
+                }
+            }
+        }
+    }
+    if !wrong.is_empty() {
+        return Err(wrong);
+    }
+    let same = |kind: &str, power: May, steps: &[Taken]| same_steps(&steps_of(base, kind, power), steps);
+    for (kind, power, steps) in steps.iter().filter(|(kind, power, steps)| !same(kind, *power, steps)) {
+        for (role, may) in &mut rules.roles {
+            if !steps.iter().any(|step| step.of.contains(role)) {
+                may.retain(|have| have != power);
+            }
+        }
+        for role in steps.iter().flat_map(|step| &step.of) {
+            give(&mut rules, role, *power);
+        }
+        count_as(&mut rules, kind, steps);
+        team_rules::set_end(&mut rules, &format!("needed.{kind}"), None);
+    }
+    // What is counted among those who change the agreement, unless it has
+    // a count of its own.
+    if let Some(at) = place("change_agreement") {
+        for kind in ["tighten", "name"] {
+            let rule = format!("needed.{kind}");
+            let stated = blocks[at].answers.get(&rule).cloned().unwrap_or_else(|| answers_now(base)[&rule].clone());
+            let Some(stated) = called.answer(&stated) else {
+                wrong.push(missing(Some(at), WHICH_ROLE));
+                continue;
+            };
+            let follows = count_value(&rules, "change_agreement");
+            let want = if stated.is_null() && kind == "tighten" { follows } else { stated };
+            if want == count_value(&rules, kind) {
+                continue;
+            }
+            team_rules::set_end(&mut rules, &rule, None);
+            rules.set_needed(kind, None);
+            if !want.is_null() {
+                if let Err(why) = edited_plain(&mut rules, &RuleEdit { rule, value: want, until: None }) {
+                    wrong.push(missing(Some(at), why));
+                }
+            }
+        }
+    }
+    for (kind, why) in reach_everyone(base, &mut rules) {
+        // One with no block of its own takes what changing the rules does.
+        wrong.push(missing(place(kind).or_else(|| place("change_agreement")), why));
+    }
+
+    // Whoever lets people in lets in those who ask.
+    let adding: Vec<String> = steps.iter().filter(|(kind, _, _)| *kind == "add_member").flat_map(|(_, _, steps)| steps.iter().flat_map(|step| step.of.clone())).collect();
+    let let_in = match &base.join {
+        Some(have) if steps.iter().any(|(kind, power, steps)| *kind == "add_member" && same(kind, *power, steps)) && have.iter().all(|role| rules.may(role).contains(&May::AddMember)) => have.clone(),
+        _ => {
+            let mut roles = adding;
+            roles.sort();
+            roles.dedup();
+            roles.truncate(8);
+            roles
+        }
+    };
+    let join = place("join").map_or_else(|| usual("join"), |at| blocks[at].answers.get("join").cloned().unwrap_or_else(|| answers_now(base)["join"].clone()));
+    rules.join = (join != "invite").then_some(let_in);
+    let runs_nothing = |rules: &Rules, role: &String| rules.has_role(role) && !rules.may(role).iter().any(|power| teams::COUNTED.contains(power)) && !rules.all_paths().iter().any(|(_, path)| path.roles().contains(role));
+    if join != "anyone" || !rules.join_open.as_ref().is_some_and(|role| runs_nothing(&rules, role)) {
+        if let Err(why) = edited_plain(&mut rules, &RuleEdit { rule: "join".into(), value: join, until: None }) {
+            wrong.push(missing(place("join"), why));
+        }
+    }
+
+    // What is said of each role.
+    for (at, block) in blocks.iter().enumerate() {
+        let Some(role) = block.part.strip_prefix("role.").and_then(|key| called.now(key)) else { continue };
+        if let Err(why) = about_role(&mut rules, role, block) {
+            wrong.push(missing(Some(at), why));
+        }
+    }
+
+    // Every other rule: as its block says, or as it was where the block
+    // does not say; and the usual answer where there is no block.
+    let (now, ends) = (answers_now(base), ends_now(base));
+    for part in PARTS {
+        let at = place(part);
+        let said = at.map(|at| &blocks[at].answers);
+        for rule in rules_of(part).iter().filter(|rule| !["join", "needed.tighten", "needed.name"].contains(rule)) {
+            let value = match said {
+                Some(said) => said.get(*rule).unwrap_or(&now[*rule]).clone(),
+                // Only the others mark someone away, and then the rest of the team comes after them.
+                None => usual(rule),
+            };
+            let value = if *rule == "nobody_left" && !matches!(rules.if_someone_cannot_act, teams::IfSomeoneCannotAct::TheOthers { .. }) { json!("nobody") } else { value };
+            let Some(value) = called.answer(&value) else {
+                wrong.push(missing(at, WHICH_ROLE));
+                continue;
+            };
+            let ends_rule = format!("ends.{rule}");
+            let until = said.and_then(|said| said.get(&ends_rule)).filter(|until| !until.is_null());
+            let changed = if value != now[*rule] && until.is_some() && ends.contains_key(&ends_rule) {
+                // It would go back to what holds only for now.
+                Err("This holds until a day already. Take the day out, or leave the rule as it is.".into())
+            } else if value != now[*rule] {
+                edited(&mut rules, &RuleEdit { rule: (*rule).into(), value, until: until.and_then(|until| until["until"].as_str()).map(str::to_string) })
+            } else if until == ends.get(&ends_rule) {
+                Ok(())
+            } else if until.is_none() {
+                edited(&mut rules, &RuleEdit { rule: ends_rule, value: json!("keep"), until: None })
+            } else {
+                Err("Change the rule, and then say until when.".into())
+            };
+            if let Err(why) = changed {
+                wrong.push(missing(at, why));
+            }
+        }
+        // A day a count goes back on is not set here, and not dropped in silence.
+        for (rule, _) in said.into_iter().flatten().filter(|(rule, until)| rule.starts_with("ends.needed.") && !until.is_null() && !rules.life_of(&rule["ends.".len()..]).is_some_and(|life| life.ends.is_some())) {
+            if !wrong.iter().any(|one| one.at == at) {
+                wrong.push(missing(at, if ends.contains_key(rule) { "This count was to hold until a day, and it is another one now. Take the day out." } else { "A day this count holds until is not set from here. Take the day out." }));
+            }
+        }
+        // A day a count goes back on is kept as it is, or taken out.
+        for (rule, until) in ends.iter().filter(|(rule, _)| rule.starts_with("ends.needed.") && part_of(rule).as_deref() == Some(part)) {
+            if said.and_then(|said| said.get(rule)) != Some(until) && rules.life_of(&rule["ends.".len()..]).is_some_and(|life| life.ends.is_some()) {
+                if let Err(why) = edited(&mut rules, &RuleEdit { rule: rule.clone(), value: json!("keep"), until: None }) {
+                    wrong.push(missing(at, why));
+                }
+            }
+        }
+    }
+
+    // Last, the names: every rule that says one follows.
+    for (at, block) in blocks.iter().enumerate() {
+        let Some((_, now, name)) = block.part.strip_prefix("role.").and_then(|key| called.0.iter().find(|(have, _, _)| have == key)) else { continue };
+        if now != name && !rules.rename_role(now, name) {
+            wrong.push(missing(Some(at), WAS_ANOTHER));
+        }
+    }
+    rules.page = blocks.iter().map(|block| match block.part.strip_prefix("role.").and_then(|key| called.0.iter().find(|(have, _, _)| have == key)) {
+        Some((_, _, name)) => format!("role.{name}"),
+        None => block.part.clone(),
+    }).collect();
+    if wrong.is_empty() { Ok(rules) } else { Err(wrong) }
+}
+
+/// What a role's block says beside its name.
+fn about_role(rules: &mut Rules, role: &str, block: &Block) -> Result<(), String> {
+    if let Some(says) = block.about.as_deref().map(str::trim).filter(|says| !says.is_empty()) {
+        if says.chars().count() > teams::MAX_ABOUT || !plain_title(says) {
+            return Err(format!("What a role is there for is one line of {} characters at most, with no quotation marks.", teams::MAX_ABOUT));
+        }
+        rules.about.push((role.to_string(), says.to_string()));
+        rules.about.sort();
+    }
+    let number = |many: Option<u32>| many.map_or(Value::Null, |many| json!(many));
+    let held = Map::from_iter([("at_least".to_string(), number(block.at_least)), ("at_most".to_string(), number(block.at_most))]);
+    team_rules::set_holders(rules, role, &held)?;
+    let length = match &block.term {
+        None => None,
+        Some(Held::Days(days)) if (1..=teams::MAX_TERM_DAYS).contains(days) => Some(TermLength::Days(*days)),
+        Some(Held::Days(_)) => return Err(format!("A role is held for 1 to {} days at a time.", teams::MAX_TERM_DAYS)),
+        Some(Held::Until(day)) => Some(TermLength::Until(team_rules::until_end_of(day).ok_or("Say the last day the role is held, or that it has no end date.")?)),
+    };
+    rules.terms.retain(|(have, _)| have != role);
+    if let Some(length) = length {
+        rules.terms.push((role.to_string(), Term { length, lapses: false }));
+        rules.terms.sort_by(|one, other| one.0.cmp(&other.0));
+    }
+    Ok(())
+}
+
+/// The words on a page, in order.
+fn words_in(blocks: &[Block]) -> Result<Vec<WordsOut>, Vec<Missing>> {
+    let (mut words, mut wrong) = (Vec::new(), Vec::new());
+    for (at, block) in blocks.iter().enumerate().filter(|(_, block)| block.part == "words") {
+        let one = WordsOut { heading: block.heading.clone().filter(|heading| !heading.trim().is_empty()), text: block.text.clone().unwrap_or_default() };
+        if one.text.trim().is_empty() {
+            wrong.push(missing(Some(at), "Nothing is written here yet."));
+        } else if let Some(why) = team_words::problem(std::slice::from_ref(&one)) {
+            wrong.push(missing(Some(at), why));
+        }
+        words.push(one);
+    }
+    if wrong.is_empty() {
+        wrong.extend(team_words::problem(&words).map(|why| missing(None, why)));
+    }
+    if wrong.is_empty() { Ok(words) } else { Err(wrong) }
+}
+
+/// The rules and the words a page says, or all that is still missing.
+fn read(base: &Rules, blocks: &[Block]) -> Result<(Rules, Vec<WordsOut>), Vec<Missing>> {
+    match (compile(base, blocks), words_in(blocks)) {
+        (Ok(rules), Ok(words)) => Ok((rules, words)),
+        (rules, words) => Err(rules.err().into_iter().chain(words.err()).flatten().collect()),
+    }
+}
+
+// ---- Starting a team from a page ----
+
+/// The rules a new team's page is read against: every role there may do
+/// everything, each thing takes one of them, and all else is as usual.
+fn blank(roles: &[String], me: &str) -> Result<Rules, String> {
+    let all: Vec<&str> = [May::Read, May::Contribute].iter().chain(&teams::COUNTED).map(|power| power.as_str()).collect();
+    let each: Map<String, Value> = roles.iter().map(|role| (role.clone(), json!(all))).collect();
+    let needed: Map<String, Value> = DECIDED.iter().map(|(kind, _)| *kind).chain(["tighten"]).map(|kind| (kind.to_string(), json!(1))).collect();
+    let document = json!({
+        "format": "flowsta.agreement.v1", "title": "A team", "made_by": me, "made_at": "2027-01-01T00:00:00Z", "open_until": "2027-01-31T00:00:00Z",
+        "blocks": [
+            { "block": "parties", "roles": { (roles.first().ok_or("Add a role first.")?): [me] } },
+            { "block": "roles", "text": "The roles.", "custom": { "roles": each } },
+            { "block": "who_may", "text": "Who may.", "custom": { "needed": needed, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 }, "if_nobody_is_left": { "the_rest": "three_quarters", "after_days": 30 }, "pause": { "ais": "every_person" } } },
+            { "block": "keeping", "text": "What is kept.", "custom": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } },
+        ]
+    });
+    reads(&document)
+}
+
+fn reads(document: &Value) -> Result<Rules, String> {
+    teams::rules(document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "))
+}
+
+/// The rules of a new team with this name and this page.
+fn new_rules(title: &str, is_a: Option<&str>, me: &str, blocks: &[Block]) -> Result<Rules, Vec<Missing>> {
+    // Roles by the names they start with: there is no version before this one.
+    let mut named = blocks.to_vec();
+    let mut nothing = blank(&["member".to_string()], me).map_err(|why| vec![missing(None, why)])?;
+    nothing.roles.clear();
+    let called = called(&nothing, blocks)?;
+    let roles: Vec<String> = called.0.iter().map(|(_, _, name)| name.clone()).collect();
+    let mut gone: Vec<Missing> = Vec::new();
+    for (at, block) in named.iter_mut().enumerate() {
+        block.name = None;
+        if let Some(name) = block.part.strip_prefix("role.").and_then(|key| called.now(key)) {
+            block.part = format!("role.{name}");
+        }
+        for step in &mut block.steps {
+            // One that is not on the page is nobody, whatever another is called now.
+            step.of = step.of.iter().map(|role| called.now(role).cloned().unwrap_or_default()).collect();
+        }
+        for value in block.answers.values_mut() {
+            match called.answer(value) {
+                Some(named) => *value = named,
+                None => gone.push(missing(Some(at), WHICH_ROLE)),
+            }
+        }
+    }
+    if !gone.is_empty() {
+        return Err(gone);
+    }
+    let base = blank(&roles, me).map_err(|why| vec![missing(None, why)])?;
+    let mut rules = compile(&base, &named)?;
+    call_team(&mut rules, title, is_a).map_err(|why| vec![missing(None, why)])?;
+    Ok(rules)
+}
+
+/// The team's name, and what it calls itself.
+fn call_team(rules: &mut Rules, title: &str, is_a: Option<&str>) -> Result<(), String> {
+    let is_a = is_a.map(str::trim).filter(|is| !is.is_empty());
+    if is_a.is_some_and(|is| is.chars().count() > teams::MAX_IS || !is.chars().all(|c| c.is_alphanumeric() || c == ' ' || c == '-')) {
+        return Err(format!("What the team calls itself is a few words, {} letters at most: a club.", teams::MAX_IS));
+    }
+    edited_plain(rules, &RuleEdit { rule: "title".into(), value: json!(title), until: None })?;
+    edited_plain(rules, &RuleEdit { rule: "is".into(), value: json!(is_a), until: None })
+}
+
+/// The roles whoever starts a team takes: those who change its agreement,
+/// let people in and say who holds a role, so that all of it can go on
+/// from there.
+fn founders(rules: &Rules) -> Vec<String> {
+    let mut roles: Vec<String> = DECIDED.iter().filter(|(kind, _)| ["add_member", "give_role", "change_agreement"].contains(kind)).flat_map(|(kind, power)| {
+        let steps = steps_of(rules, kind, *power);
+        // Where any of several roles will do, the one that can do most is enough.
+        steps.into_iter().filter_map(|step| step.of.into_iter().rev().max_by_key(|role| rules.may(role).len())).collect::<Vec<_>>()
+    }).collect();
+    roles.sort();
+    roles.dedup();
+    roles
+}
+
+const ALONE: &str = "You start this team alone, so nobody else can say yes to this yet. Ask for one person in each role, and change it once others are in the team.";
+
+/// The founding agreement of a team with this page, by its maker alone.
+/// It carries no maker and no dates: whoever sends it adds them.
+pub(crate) fn founding(title: &str, is_a: Option<&str>, me: &str, blocks: &[Block], now: u64) -> Result<Value, Vec<Missing>> {
+    let alone = |why: String| vec![missing(None, why)];
+    let (rules, words) = match (new_rules(title, is_a, me, blocks), words_in(blocks)) {
+        (Ok(rules), Ok(words)) => (rules, words),
+        (rules, words) => return Err(rules.err().into_iter().chain(words.err()).flatten().collect()),
+    };
+    let today = now / teams::DAY_MS * teams::DAY_MS;
+    if rules.terms.iter().any(|(_, term)| matches!(term.length, TermLength::Until(until) if until <= today)) || rules.team_ends.on.is_some_and(|on| on <= today) {
+        return Err(alone("A day on this page is past. Say one that is still to come.".into()));
+    }
+    // Nobody else is in it yet.
+    if team_words::named_in(&rules).iter().any(|one| one.who != me) {
+        return Err(alone("Whoever is named here is a person in the team. Start the team first, and name them once they are in it.".into()));
+    }
+    // The team exists once they have signed, so all of it has to work for one person.
+    let at = |part: &str| blocks.iter().position(|block| block.part == part);
+    for kind in ["add_member", "change_agreement"] {
+        if rules.path(kind).is_some_and(|path| path.steps.iter().any(|step| matches!(step.needed, Needed::Count(count) if count > 1))) {
+            return Err(vec![missing(at(kind), ALONE)]);
+        }
+    }
+    if rules.team_ends.below.is_some() {
+        return Err(vec![missing(at("end_team"), "You start this team alone, so it would have too few people already. Start it first, and say this once others are in it.")]);
+    }
+    let held: Map<String, Value> = founders(&rules).into_iter().map(|role| (role, json!([me]))).collect();
+    let mut list = vec![json!({ "block": "parties", "roles": held })];
+    list.extend(rules.blocks(&team_rules::block_text));
+    list.extend(words.iter().map(team_words::clause));
+    let mut document = json!({ "format": "flowsta.agreement.v1", "title": rules.title, "made_by": me, "made_at": "2027-01-01T00:00:00Z", "open_until": "2027-01-31T00:00:00Z", "blocks": list });
+    if !words.is_empty() {
+        document["if_words_and_rules_disagree"] = json!("rules");
+    }
+    reads(&document).map_err(alone)?;
+    if team_rules::says_what_it_states(&document).is_none() {
+        return Err(alone(team_words::NOT_SHOWN.into()));
+    }
+    if let Some(map) = document.as_object_mut() {
+        for member in ["made_by", "made_at", "open_until"] {
+            map.remove(member);
+        }
+    }
+    Ok(document)
+}
+
+// ---- Changing one ----
+
+/// The next version of a team's agreement with this page, and what
+/// changes. `ended`: as in [`team_rules::next_version_after`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn next(current: &Value, hash: &str, staged: bool, ended: &[String], me: &str, title: &str, is_a: Option<&str>, blocks: &[Block], made_at: &str) -> Result<(Value, Vec<RuleChange>), Vec<Missing>> {
+    let alone = |why: String| vec![missing(None, why)];
+    let before = team_rules::stands(current, staged, ended).map_err(alone)?;
+    let (mut rules, words) = read(&before, blocks)?;
+    call_team(&mut rules, title, is_a).map_err(alone)?;
+    let founders = team_rules::founders_roles(current);
+    let kept = |role: &String| rules.has_role(role) || rules.was.iter().any(|(_, was)| was == role);
+    if !founders.iter().all(kept) {
+        return Err(alone(team_rules::FOUNDERS_ROLE.into()));
+    }
+    team_rules::written_next(current, hash, me, &before, &rules, Some(&words), made_at).map_err(alone)
+}
+
+pub(crate) const NOTHING_CHANGED: &str = "Nothing is changed yet.";
+
+/// The mark of a version of an agreement: the same while all it says is,
+/// whenever it is written.
+pub(crate) fn mark_of(document: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut said = document.clone();
+    if let Some(map) = said.as_object_mut() {
+        for when in ["made_at", "open_until"] {
+            map.remove(when);
+        }
+    }
+    hex::encode(Sha256::digest(said.to_string().as_bytes()))
+}
+
+/// The roles a page no longer has, by the name the rules have for them.
+pub(crate) fn taken_out(before: &Rules, now: &Rules) -> Vec<String> {
+    before.roles.iter().map(|(role, _)| role.clone()).filter(|role| !now.has_role(role) && !now.was.iter().any(|(_, was)| was == role)).collect()
+}
+
+/// The parts of a page that these changes are in, each once.
+pub(crate) fn parts_of(changes: &[RuleChange]) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for part in changes.iter().filter_map(|change| part_of(&change.id)) {
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    parts
+}
+
+/// The people a page names for something, by the rule that names them.
+pub(crate) fn named_on(blocks: &[Block]) -> Vec<RuleEdit> {
+    ["cannot_act", "tie_breaker"].iter().filter_map(|rule| Some(RuleEdit { rule: (*rule).into(), value: blocks.iter().find_map(|block| block.answers.get(*rule))?.clone(), until: None })).collect()
+}
+
+// ---- What a page shows while it is edited ----
+
+/// What a page says as it is now: the rules of each block in the order it
+/// was sent in, all that goes without one, and what is still missing.
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub(crate) struct Looked {
+    /// The sentences of each block. Empty while something keeps the page
+    /// from being read.
+    pub says: Vec<Vec<Sentence>>,
+    pub rest: Vec<BlockOut>,
+    pub missing: Vec<Missing>,
+}
+
+fn looked(rules: Result<Rules, Vec<Missing>>, blocks: &[Block]) -> Looked {
+    let words = words_in(blocks).err().unwrap_or_default();
+    match rules {
+        Err(mut missing) => {
+            missing.extend(words);
+            Looked { missing, ..Default::default() }
+        }
+        Ok(rules) => {
+            // The words themselves are not needed to say what the rules do.
+            let held: Vec<WordsOut> = blocks.iter().filter(|block| block.part == "words").map(|_| WordsOut { heading: None, text: String::new() }).collect();
+            let page = page_of(&rules, &held);
+            let mut says: Vec<Vec<Sentence>> = page.blocks.iter().map(|block| block.says.clone()).collect();
+            let mut wrong = words;
+            // A rule with no block here is not left unsaid.
+            wrong.extend(page.blocks.iter().skip(blocks.len()).flat_map(|block| &block.says).map(|left| missing(None, format!("This page does not hold what the rules say: {}", left.says))));
+            says.truncate(blocks.len());
+            Looked { says, rest: page.rest, missing: wrong }
+        }
+    }
+}
+
+/// A new team's page, read.
+pub(crate) fn look_new(title: &str, is_a: Option<&str>, me: &str, blocks: &[Block], now: u64) -> Looked {
+    // The name is typed last by some: the page reads without one.
+    let title = if title.trim().is_empty() { "A team" } else { title };
+    let mut looked = looked(new_rules(title, is_a, me, blocks), blocks);
+    // What starting it would refuse is said while it can be changed.
+    if looked.missing.is_empty() {
+        looked.missing = founding(title, is_a, me, blocks, now).err().unwrap_or_default();
+    }
+    looked
+}
+
+/// A team's page with changes in it, read.
+pub(crate) fn look_change(before: &Rules, blocks: &[Block]) -> Looked {
+    looked(compile(before, blocks), blocks)
+}
+
+// ---- What a team can start from ----
+
+/// A page to start from: its blocks with their values, and words that are
+/// ready to be added.
+#[derive(Deserialize, Clone, Debug)]
+pub(crate) struct Template {
+    pub id: String,
+    pub name: String,
+    pub line: String,
+    #[serde(default)]
+    pub is: Option<String>,
+    pub blocks: Vec<Block>,
+    #[serde(default)]
+    pub ready: Vec<WordsOut>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct TemplateOut {
+    pub id: String,
+    pub name: String,
+    pub line: String,
+    pub is_a: Option<String>,
+    pub blocks: Vec<BlockOut>,
+    pub rest: Vec<BlockOut>,
+    pub ready: Vec<WordsOut>,
+}
+
+const TEMPLATES: [&str; 6] = [include_str!("team_pages/simple.json"), include_str!("team_pages/club.json"), include_str!("team_pages/cooperative.json"), include_str!("team_pages/nonprofit.json"), include_str!("team_pages/company.json"), include_str!("team_pages/empty.json")];
+
+pub(crate) fn templates() -> Vec<Template> {
+    TEMPLATES.iter().filter_map(|text| serde_json::from_str(text).ok()).collect()
+}
+
+pub(crate) fn templates_out(me: &str, now: u64) -> Vec<TemplateOut> {
+    templates()
+        .into_iter()
+        .map(|template| {
+            let looked = look_new("", template.is.as_deref(), me, &template.blocks, now);
+            let mut says = looked.says.into_iter();
+            TemplateOut { blocks: template.blocks.into_iter().map(|block| BlockOut { block, says: says.next().unwrap_or_default() }).collect(), rest: looked.rest, id: template.id, name: template.name, line: template.line, is_a: template.is, ready: template.ready }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn did(n: u8) -> String {
+        flowsta_agreements::did_of(&flowsta_certificates::public_key(&[n; 32]))
+    }
+
+    const NOW: u64 = 1_798_761_600_000;
+
+    /// A template's blocks with its places filled in.
+    fn blocks_of(id: &str) -> (Template, Vec<Block>) {
+        let template = templates().into_iter().find(|one| one.id == id).unwrap();
+        let blocks = template.blocks.iter().cloned().map(|mut block| {
+            block.text = block.text.map(|text| text.replace('[', "").replace(']', ""));
+            block
+        }).collect();
+        (template, blocks)
+    }
+
+    /// The agreement of a team started from these blocks, as it is signed.
+    fn started(blocks: &[Block], is_a: Option<&str>) -> (Value, Rules) {
+        let mut document = founding("Acme", is_a, &did(1), blocks, NOW).unwrap_or_else(|missing| panic!("{missing:?}"));
+        document["made_by"] = json!(did(1));
+        document["made_at"] = json!("2027-01-01T00:00:00Z");
+        let rules = reads(&document).unwrap();
+        (document, rules)
+    }
+
+    fn page(document: &Value, rules: &Rules) -> Page {
+        page_of(rules, &team_words::words_of(document).unwrap())
+    }
+
+    fn changed(document: &Value, rules: &Rules, blocks: &[Block]) -> Result<(Value, Vec<RuleChange>), Vec<Missing>> {
+        next(document, &rules.hash, false, &[], &did(1), &rules.title, rules.is_a.as_deref(), blocks, "2027-02-01T00:00:00Z")
+    }
+
+    fn sent(page: &Page) -> Vec<Block> {
+        page.blocks.iter().map(|one| one.block.clone()).collect()
+    }
+
+    fn parts(blocks: &[BlockOut]) -> Vec<String> {
+        blocks.iter().map(|one| one.block.part.clone()).collect()
+    }
+
+    fn block<'a>(blocks: &'a mut [Block], part: &str) -> &'a mut Block {
+        blocks.iter_mut().find(|block| block.part == part).unwrap()
+    }
+
+    fn decision(part: &str, steps: &[(Value, &[&str])]) -> Block {
+        Block { part: part.into(), steps: steps.iter().map(|(needed, of)| Taken { needed: needed.clone(), of: of.iter().map(|role| role.to_string()).collect() }).collect(), ..Default::default() }
+    }
+
+    fn a_role(key: &str, name: &str) -> Block {
+        Block { part: format!("role.{key}"), name: Some(name.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn every_template_starts_a_team_that_reads_back_as_its_page() {
+        assert_eq!(templates().len(), TEMPLATES.len());
+        for id in ["simple", "club", "cooperative", "nonprofit", "company", "empty"] {
+            let (template, blocks) = blocks_of(id);
+            let (document, rules) = started(&blocks, template.is.as_deref());
+            assert!(team_words::said(&document, None).is_some() && holds(&rules), "{id}");
+            let read = page(&document, &rules);
+            assert_eq!(parts(&read.blocks), template.blocks.iter().map(|block| block.part.clone()).collect::<Vec<_>>(), "{id}");
+            for (sent, have) in blocks.iter().zip(&read.blocks) {
+                assert_eq!((&sent.about, sent.at_least, sent.at_most, &sent.term, &sent.text), (&have.block.about, have.block.at_least, have.block.at_most, &have.block.term, &have.block.text), "{id} {}", sent.part);
+                assert!(same_steps(&sent.steps, &have.block.steps), "{id} {}: {:?}", sent.part, have.block.steps);
+                assert!(sent.answers.iter().all(|(rule, value)| have.block.answers.get(rule) == Some(value)), "{id} {}: {:?}", sent.part, have.block.answers);
+                assert!(sent.part == "words" || !have.says.is_empty(), "{id} {}", sent.part);
+            }
+            // Every rule is on the page or under it.
+            let said = read.blocks.iter().chain(&read.rest).map(|one| one.says.len()).sum::<usize>();
+            let all = team_rules::shown(&rules).iter().filter(|sentence| part_of(&sentence.id).is_some()).count();
+            assert_eq!(said, all, "{id}");
+            // Sent back as it came, it changes nothing.
+            assert_eq!(changed(&document, &rules, &sent(&read)).unwrap_err()[0].says, "Nothing is changed yet.", "{id}");
+        }
+        // As a page lists them, places and all: each block has what its rules say.
+        for one in templates_out(&did(1), NOW) {
+            assert!(one.blocks.iter().all(|block| block.block.part == "words" || !block.says.is_empty()), "{}", one.id);
+            assert!(!one.rest.is_empty());
+        }
+    }
+
+    #[test]
+    fn what_no_block_says_is_as_usual_and_follows_how_the_rules_are_changed() {
+        let (_, blocks) = blocks_of("club");
+        let (document, rules) = started(&blocks, None);
+        let read = page(&document, &rules);
+        assert_eq!(parts(&read.rest), ["who_can_be", "remove_member", "end_team", "sign", "cannot_act", "tie_breaker", "pause_ais", "remind_days"]);
+        let half = Some(Needed::Share(flowsta_agreements::Share::MoreThanHalf));
+        assert_eq!((rules.needed(May::RemoveMember), rules.needed(May::EndTeam), rules.needed(May::Sign)), (half, half, half));
+        // Two thirds to change the rules: what has no block of its own follows, and what has one does not.
+        let mut blocks = sent(&read);
+        block(&mut blocks, "change_agreement").steps[0].needed = json!("two_thirds");
+        let (next, changes) = changed(&document, &rules, &blocks).unwrap();
+        let now = reads(&next).unwrap();
+        let most = Some(Needed::Share(flowsta_agreements::Share::TwoThirds));
+        assert_eq!((now.needed(May::RemoveMember), now.needed(May::ChangeAgreement), now.needed_to_tighten(), now.needed(May::GiveRole)), (most, most, most, half));
+        assert_eq!(parts_of(&changes), ["remove_member", "change_agreement", "end_team", "sign"]);
+        // A block taken out goes back to the usual answer.
+        blocks.retain(|block| !["objection", "another_look", "join"].contains(&block.part.as_str()));
+        let now = reads(&changed(&document, &rules, &blocks).unwrap().0).unwrap();
+        assert!(now.objection == teams::Objection::Said && now.another_look().is_none() && now.join.is_none());
+        // An answer that is not the usual one is a block, whatever the order says.
+        let mut hidden = rules;
+        hidden.page = vec!["role.committee".into(), "add_member".into()];
+        let read = page_of(&hidden, &[]);
+        assert!(["objection", "another_look", "join", "change_agreement", "role.member"].iter().all(|part| parts(&read.blocks).contains(&part.to_string())));
+    }
+
+    #[test]
+    fn a_page_says_what_is_missing_and_where() {
+        let (_, blocks) = blocks_of("simple");
+        let says = |blocks: &[Block]| founding("Acme", None, &did(1), blocks, NOW).unwrap_err();
+        let at = |blocks: &[Block], part: &str| blocks.iter().position(|block| block.part == part);
+        // The role that decides is taken out: each decision of its asks for whom, and nothing is filled in.
+        let without: Vec<Block> = blocks.iter().filter(|block| block.part != "role.organizer").cloned().collect();
+        let wrong = says(&without);
+        for part in ["add_member", "change_agreement"] {
+            assert!(wrong.contains(&missing(at(&without, part), WHOM)), "{wrong:?}");
+        }
+        // The two a team cannot be without.
+        let without: Vec<Block> = blocks.iter().filter(|block| block.part != "add_member").cloned().collect();
+        assert_eq!(says(&without), [missing(None, MUST[0].1)]);
+        // A place to fill in, and words with nothing in them.
+        let mut with = blocks.clone();
+        with.push(Block { part: "words".into(), text: Some("We meet on [day].".into()), ..Default::default() });
+        with.push(Block { part: "words".into(), heading: Some("Dues".into()), ..Default::default() });
+        let wrong = says(&with);
+        assert_eq!(wrong.iter().map(|one| one.at).collect::<Vec<_>>(), [Some(blocks.len()), Some(blocks.len() + 1)]);
+        // What the rules say is still read.
+        assert_eq!(look_new("Acme", None, &did(1), &with, NOW).says.len(), with.len());
+        // Two of one, one nobody knows, an answer of another block, a name twice, one with no name.
+        for (extra, place) in [(blocks[2].clone(), true), (Block { part: "a_later_block".into(), ..Default::default() }, true), (Block { part: "objection".into(), answers: Map::from_iter([("join".to_string(), json!("ask"))]), ..Default::default() }, true), (a_role("new_1", "Member"), true), (Block { part: "role.new_1".into(), ..Default::default() }, true)] {
+            let mut with = blocks.clone();
+            with.push(extra.clone());
+            assert_eq!(says(&with)[0].at, place.then_some(blocks.len()), "{extra:?}");
+        }
+        // Signing is among one set of people: with two yeses to change the rules it has a block of its own.
+        let (_, mut blocks) = blocks_of("company");
+        block(&mut blocks, "change_agreement").steps = vec![Taken { needed: json!("all"), of: vec!["manager".into()] }, Taken { needed: json!("more_than_half"), of: vec!["staff".into()] }];
+        assert!(says(&blocks)[0].says.contains("Say who signs for the team"));
+        blocks.push(decision("sign", &[(json!(1), &["manager"])]));
+        assert!(started(&blocks, None).1.path("remove_member").is_some(), "and removing someone follows, in two");
+    }
+
+    #[test]
+    fn those_who_remove_people_can_do_as_much_as_anyone_and_powers_are_never_given_in_silence() {
+        let of = |remove: &[&str]| vec![a_role("lead", "Lead"), a_role("warden", "Warden"), a_role("member", "Member"), decision("add_member", &[(json!(1), &["lead"])]), decision("remove_member", &[(json!(1), remove)]), decision("sign", &[(json!(1), &["lead"])]), decision("change_agreement", &[(json!("two_thirds"), &["lead"])])];
+        let refused = |blocks: &[Block]| founding("Acme", None, &did(1), blocks, NOW).unwrap_err();
+        // Wardens alone could not remove a lead: it is said at that block, and nothing is given to them.
+        let wrong = refused(&of(&["warden"]));
+        assert_eq!(wrong.iter().map(|one| one.at).collect::<Vec<_>>(), [Some(4)], "{wrong:?}");
+        assert!(wrong[0].says.contains("Add the role lead there too, or the role warden where lead decides."), "{wrong:?}");
+        let blocks = of(&["lead", "warden"]);
+        let (document, rules) = started(&blocks, None);
+        assert_eq!(rules.may("warden"), [May::RemoveMember, May::Read, May::Contribute]);
+        assert!(rules.path("change_agreement").is_none());
+        let read = page(&document, &rules);
+        for part in ["add_member", "remove_member", "sign", "change_agreement"] {
+            let (sent, have) = (blocks.iter().find(|block| block.part == part).unwrap(), read.blocks.iter().find(|one| one.block.part == part).unwrap());
+            assert!(same_steps(&sent.steps, &have.block.steps), "{part}: {:?}", have.block.steps);
+        }
+        assert!(parts(&read.rest).contains(&"give_role".to_string()) && parts(&read.rest).contains(&"end_team".to_string()));
+        assert_eq!(changed(&document, &rules, &sent(&read)).unwrap_err()[0].says, NOTHING_CHANGED);
+        // Where the decision has no block, it is said where the rules are changed.
+        let (_, mut blocks) = blocks_of("simple");
+        blocks.push(a_role("new_1", "Clerk"));
+        blocks.push(a_role("new_2", "Keeper"));
+        blocks.push(decision("sign", &[(json!(1), &["new_1"])]));
+        blocks.push(decision("end_team", &[(json!(1), &["new_2"])]));
+        let wrong = refused(&blocks);
+        assert!(!wrong.is_empty() && wrong.iter().all(|one| one.at == Some(3) && one.says.contains("Add the roles clerk and keeper there too, or the role organizer where they decide.")), "{wrong:?}");
+        // The other way it names works too.
+        let last = blocks.len() - 2;
+        blocks[last].steps[0].of.push("organizer".into());
+        blocks[last + 1].steps[0].of.push("organizer".into());
+        started(&blocks, None);
+    }
+
+    #[test]
+    fn a_team_is_not_started_that_one_person_could_not_go_on_with() {
+        let refused = |blocks: &[Block]| founding("Acme", None, &did(1), blocks, NOW).unwrap_err();
+        let (_, mut blocks) = blocks_of("company");
+        block(&mut blocks, "add_member").steps = vec![Taken { needed: json!(1), of: vec!["manager".into()] }, Taken { needed: json!(2), of: vec!["staff".into()] }];
+        assert_eq!(refused(&blocks), [missing(Some(2), ALONE)]);
+        // While it is written, the same is said.
+        assert_eq!(look_new("Acme", None, &did(1), &blocks, NOW).missing, [missing(Some(2), ALONE)]);
+        let (_, mut blocks) = blocks_of("simple");
+        blocks.push(Block { answers: Map::from_iter([("team_ends".to_string(), json!({ "on": null, "below": 3, "after_days": 30 }))]), ..decision("end_team", &[(json!("all"), &["organizer"])]) });
+        assert_eq!(refused(&blocks)[0].at, Some(blocks.len() - 1));
+        // Whoever starts it takes, of several roles that will do, the one that can do most.
+        let (_, rules) = started(&[a_role("clerk", "Clerk"), a_role("lead", "Lead"), decision("add_member", &[(json!(1), &["clerk", "lead"])]), decision("change_agreement", &[(json!(1), &["clerk", "lead"])]), decision("remove_member", &[(json!(1), &["lead"])]), decision("give_role", &[(json!(1), &["lead"])]), decision("end_team", &[(json!(1), &["lead"])]), decision("sign", &[(json!(1), &["lead"])])], None);
+        assert_eq!(founders(&rules), ["lead"]);
+    }
+
+    #[test]
+    fn a_block_half_filled_in_is_said_and_never_dropped() {
+        let (_, blocks) = blocks_of("simple");
+        let with = |block: Block| {
+            let mut all = blocks.clone();
+            all.push(block);
+            look_new("Acme", None, &did(1), &all, NOW).missing
+        };
+        let answers = |part: &str, rule: &str, value: Value| Block { part: part.into(), answers: Map::from_iter([(rule.to_string(), value)]), ..Default::default() };
+        for half in [json!({ "the_others": true }), json!({ "named": did(1) }), json!({ "named": 3 }), json!({})] {
+            assert_eq!(with(answers("cannot_act", "cannot_act", half.clone())).first().map(|one| one.at), Some(Some(blocks.len())), "{half}");
+        }
+        for (part, rule) in PARTS.iter().flat_map(|part| rules_of(part).iter().map(move |rule| (*part, *rule))) {
+            for half in [json!({}), json!([]), json!(-1), json!("?"), json!({ "roles": 3 }), json!({ "steps": [{}] })] {
+                // Whatever is in it, the page is read or says why not.
+                let _ = with(answers(part, rule, half));
+            }
+        }
+        // A day for a count, which is not set from here.
+        let mut dated = blocks.clone();
+        block(&mut dated, "add_member").answers.insert("ends.needed.add_member".into(), json!({ "until": "2027-06-30" }));
+        assert_eq!(look_new("Acme", None, &did(1), &dated, NOW).missing.first().map(|one| one.at), Some(Some(2)));
+        // What a block does not hold.
+        assert!(!with(Block { part: "words".into(), text: Some("We meet.".into()), answers: Map::from_iter([("join".to_string(), json!("ask"))]), ..Default::default() }).is_empty());
+        assert!(!with(Block { part: "objection".into(), ..decision("objection", &[(json!(1), &["organizer"])]) }).is_empty());
+        let many: Vec<Block> = (0..5000).map(|_| Block { part: "words".into(), text: Some("One.".into()), ..Default::default() }).collect();
+        assert_eq!(look_new("Acme", None, &did(1), &many, NOW).missing[0].at, None);
+    }
+
+    #[test]
+    fn a_role_is_never_taken_for_one_that_went() {
+        let (_, blocks) = blocks_of("simple");
+        let (document, rules) = started(&blocks, None);
+        // Members are taken out, and organizers called so.
+        let mut blocks: Vec<Block> = sent(&page(&document, &rules)).into_iter().filter(|block| block.part != "role.member").collect();
+        block(&mut blocks, "role.organizer").name = Some("Member".into());
+        assert_eq!(changed(&document, &rules, &blocks).unwrap_err(), [missing(Some(0), WAS_ANOTHER)]);
+        // In a team being started there is no before: the decisions still ask for whom.
+        let (_, blocks) = blocks_of("company");
+        let mut blocks: Vec<Block> = blocks.into_iter().filter(|block| block.part != "role.manager").collect();
+        block(&mut blocks, "role.staff").name = Some("Manager".into());
+        let wrong = founding("Acme", None, &did(1), &blocks, NOW).unwrap_err();
+        assert!(wrong.iter().filter(|one| one.says == WHOM).count() == 2, "{wrong:?}");
+    }
+
+    #[test]
+    fn a_version_has_another_mark_where_it_says_something_else() {
+        let (_, blocks) = blocks_of("club");
+        let (document, _) = started(&blocks, None);
+        let mut later = document.clone();
+        later["made_at"] = json!("2027-03-01T00:00:00Z");
+        assert_eq!(mark_of(&document), mark_of(&later));
+        later["blocks"][2]["custom"]["needed"]["add_member"] = json!(2);
+        assert_ne!(mark_of(&document), mark_of(&later));
+    }
+
+    #[test]
+    fn roles_are_added_named_and_taken_out_with_the_rest_following() {
+        let (_, blocks) = blocks_of("simple");
+        let (document, rules) = started(&blocks, None);
+        let mut blocks = sent(&page(&document, &rules));
+        // A new role by a key of the page's own, that decides with another.
+        blocks.insert(2, Block { about: Some("Looks after the money.".into()), at_most: Some(1), term: Some(Held::Until("2027-12-31".into())), ..a_role("new_1", "Money keeper") });
+        blocks.push(decision("sign", &[(json!(1), &["organizer", "new_1"])]));
+        blocks.push(Block { part: "words".into(), heading: Some("Money".into()), text: Some("Kept in one account.".into()), ..Default::default() });
+        let (document, changes) = changed(&document, &rules, &blocks).unwrap();
+        let rules = reads(&document).unwrap();
+        assert!(rules.may("money_keeper").contains(&May::Sign) && rules.holders("money_keeper").unwrap().at_most == Some(1));
+        assert_eq!(rules.page[2], "role.money_keeper");
+        assert!(parts_of(&changes).contains(&"role.money_keeper".to_string()));
+        assert_eq!(team_words::words_of(&document).unwrap().len(), 1);
+        // Called something else: it is the same role everywhere it is named.
+        let mut blocks = sent(&page(&document, &rules));
+        block(&mut blocks, "role.money_keeper").name = Some("Treasurer".into());
+        let (document, _) = changed(&document, &rules, &blocks).unwrap();
+        let now = reads(&document).unwrap();
+        assert_eq!(now.was, [("treasurer".to_string(), "money_keeper".to_string())]);
+        assert!(now.page.contains(&"role.treasurer".to_string()) && now.may("treasurer").contains(&May::Sign) && taken_out(&rules, &now).is_empty());
+        // Taken out, its decision asks for whom until it is answered.
+        let mut blocks: Vec<Block> = sent(&page(&document, &now)).into_iter().filter(|block| block.part != "role.treasurer").collect();
+        let signing = blocks.iter().position(|block| block.part == "sign");
+        assert_eq!(changed(&document, &now, &blocks).unwrap_err(), [missing(signing, WHOM)]);
+        block(&mut blocks, "sign").steps[0].of = vec!["organizer".into()];
+        let after = reads(&changed(&document, &now, &blocks).unwrap().0).unwrap();
+        assert_eq!(taken_out(&now, &after), ["treasurer"]);
+        // The role that names who started the team stays.
+        let (_, two) = blocks_of("simple");
+        let (document, rules) = started(&two, None);
+        let mut blocks = sent(&page(&document, &rules));
+        blocks.retain(|block| block.part != "role.organizer");
+        for part in ["add_member", "change_agreement"] {
+            block(&mut blocks, part).steps[0].of = vec!["member".into()];
+        }
+        assert_eq!(changed(&document, &rules, &blocks).unwrap_err()[0].says, team_rules::FOUNDERS_ROLE);
+    }
+
+    #[test]
+    fn a_decision_of_two_yeses_is_counted_in_steps() {
+        let (_, mut blocks) = blocks_of("company");
+        block(&mut blocks, "add_member").steps = vec![Taken { needed: json!(1), of: vec!["manager".into()] }, Taken { needed: json!("more_than_half"), of: vec!["staff".into()] }];
+        let (document, rules) = started(&blocks, None);
+        assert_eq!(rules.path("add_member").map(Path::counted_roles), Some(vec!["manager".to_string(), "staff".to_string()]));
+        // Both hold it, and managers can do all that staff can.
+        assert!(rules.may("staff").contains(&May::AddMember) && rules.within("staff", "manager"));
+        // Anyone with the link joins as a role that decides nothing, or not at all.
+        let mut with = sent(&page(&document, &rules));
+        with.push(Block { part: "join".into(), answers: Map::from_iter([("join".to_string(), json!("anyone"))]), ..Default::default() });
+        assert_eq!(changed(&document, &rules, &with).unwrap_err()[0].at, Some(with.len() - 1));
+        with.insert(2, a_role("new_1", "Guest"));
+        let now = reads(&changed(&document, &rules, &with).unwrap().0).unwrap();
+        assert_eq!(now.join_open.as_deref(), Some("guest"));
+    }
+}

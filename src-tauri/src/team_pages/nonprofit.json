@@ -1,0 +1,24 @@
+{
+  "id": "nonprofit",
+  "name": "Nonprofit",
+  "line": "A board looks after a purpose. Nobody owns it.",
+  "is": "a nonprofit",
+  "ready": [
+    {"heading": "Purpose", "text": "It exists to [purpose]."},
+    {"heading": "No private gain", "text": "Nobody gains personally from what it owns. Fair pay for work is fine."},
+    {"heading": "What is left at the end", "text": "If it ends, what is left goes to [another organization with a similar purpose]."}
+  ],
+  "blocks": [
+    {"part": "words", "heading": "Purpose", "text": "It exists to [purpose]."},
+    {"part": "role.board", "name": "Board", "about": "Looks after the purpose and the money.", "at_least": 3, "at_most": 9, "term": {"days": 730}},
+    {"part": "role.officer", "name": "Officer", "about": "Runs it day to day."},
+    {"part": "add_member", "steps": [{"needed": "more_than_half", "of": ["board"]}]},
+    {"part": "give_role", "steps": [{"needed": "more_than_half", "of": ["board"]}]},
+    {"part": "sign", "steps": [{"needed": 1, "of": ["board", "officer"]}]},
+    {"part": "change_agreement", "steps": [{"needed": "two_thirds", "of": ["board"]}]},
+    {"part": "keeping", "answers": {"keeping.added": "team_keeps_and_copy", "keeping.received": "keep", "keeping.removed": null, "keeping.when_ended": "keep", "keeping.keep_days": "no_limit", "leave_notice": "none"}},
+    {"part": "objection", "answers": {"objection": {"notice_days": 7, "holds_days": 14}}},
+    {"part": "words", "heading": "No private gain", "text": "Nobody gains personally from what it owns. Fair pay for work is fine."},
+    {"part": "words", "heading": "What is left at the end", "text": "If it ends, what is left goes to [another organization with a similar purpose]."}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "id": "company",
+  "name": "Company",
+  "line": "Just its people for now: managers and staff. It says nothing about who owns it.",
+  "is": "a company",
+  "blocks": [
+    {"part": "role.manager", "name": "Manager", "about": "Looks after the team and its apps."},
+    {"part": "role.staff", "name": "Staff", "about": "Sees what is shared and adds to it."},
+    {"part": "add_member", "steps": [{"needed": 1, "of": ["manager"]}]},
+    {"part": "change_agreement", "steps": [{"needed": "all", "of": ["manager"]}]},
+    {"part": "keeping", "answers": {"keeping.added": "team_keeps", "keeping.received": "no_rights", "keeping.removed": null, "keeping.when_ended": "keep", "keeping.keep_days": "no_limit", "leave_notice": "none"}}
+  ]
+}

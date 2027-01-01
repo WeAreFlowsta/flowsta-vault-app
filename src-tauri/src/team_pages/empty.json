@@ -1,0 +1,11 @@
+{
+  "id": "empty",
+  "name": "Empty page",
+  "line": "You, and the two rules every team needs. Add what you want.",
+  "blocks": [
+    {"part": "role.person", "name": "Person", "about": "In the team."},
+    {"part": "add_member", "steps": [{"needed": "more_than_half", "of": ["person"]}]},
+    {"part": "change_agreement", "steps": [{"needed": "more_than_half", "of": ["person"]}]},
+    {"part": "keeping", "answers": {"keeping.added": "team_keeps_and_copy", "keeping.received": "keep", "keeping.removed": null, "keeping.when_ended": "keep", "keeping.keep_days": "no_limit", "leave_notice": "none"}}
+  ]
+}

@@ -21,6 +21,7 @@ mod pause_asks;
 mod team_join;
 mod team_keeper;
 mod team_home;
+mod team_page;
 mod team_rules;
 mod team_secrets;
 mod team_words;
@@ -682,6 +683,12 @@ pub fn run() {
             team_home::team_templates,
             team_home::team_rules,
             team_home::team_rule_preview,
+            team_home::team_page_templates,
+            team_home::team_page_look,
+            team_home::team_page_start,
+            team_home::team_page,
+            team_home::team_page_preview,
+            team_home::team_page_change,
             team_home::team_rule_change,
             team_home::team_invite,
             team_home::team_member_change,

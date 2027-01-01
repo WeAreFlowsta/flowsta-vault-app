@@ -225,6 +225,15 @@ pub(crate) fn alone(document: &Value) -> Value {
     document
 }
 
+/// A written clause as an agreement holds it.
+pub(crate) fn clause(words: &WordsOut) -> Value {
+    let mut block = serde_json::json!({ "block": "clause", "text": words.text });
+    if let Some(heading) = &words.heading {
+        block["heading"] = heading.as_str().into();
+    }
+    block
+}
+
 /// Everything a team's agreement says, or `None` where it holds anything
 /// that would be left out. `stands`: the rules in force, where a later
 /// step of the agreement changed them.
@@ -317,7 +326,7 @@ impl Beside {
 
 /// The parts of a page that are rules, in the order they stand in where
 /// an agreement states none.
-const PARTS: [&str; 13] = ["who_can_be", "join", "add_member", "remove_member", "give_role", "change_agreement", "end_team", "sign", "cannot_act", "objection", "another_look", "pause_ais", "keeping"];
+pub(crate) const PARTS: [&str; 15] = ["who_can_be", "join", "add_member", "remove_member", "give_role", "change_agreement", "end_team", "sign", "cannot_act", "objection", "another_look", "tie_breaker", "pause_ais", "remind_days", "keeping"];
 
 /// The order of an agreement's page: each part once, by name, and
 /// `words.0`, `words.1` for its clauses. The list it was signed with is a

@@ -69,5 +69,6 @@ export function partLabel(part: PagePart): string {
   if (part.part.startsWith("role.")) return `the role ${roleTitle(part.part.slice(5))}`;
   if (part.part === "pause_ais") return ruleLabel("pause.ais");
   if (part.part === "keeping") return "What people keep";
+  if (part.part === "remind_days") return ruleLabel("lengths.remind_days");
   return ruleLabel(part.part) || ruleLabel(`needed.${part.part}`) || "another part";
 }
