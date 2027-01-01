@@ -1524,13 +1524,13 @@ pub(crate) struct Looked {
 }
 
 /// `again`: reads the same page with other blocks.
-fn looked(rules: Result<Rules, Vec<Missing>>, blocks: &[Block], again: impl Fn(&[Block]) -> Result<Rules, Vec<Missing>>) -> Looked {
+fn looked(rules: Result<Rules, Vec<Missing>>, blocks: &[Block], again: &dyn Fn(&[Block]) -> Result<Rules, Vec<Missing>>) -> Looked {
     let words = words_in(blocks).err().unwrap_or_default();
     match rules {
         // What holds now is said while a step is still being written.
         Err(wrong) if wrong.iter().all(|one| one.at.and_then(|at| blocks.get(at)).is_some_and(|block| block.step.is_some())) => {
             let now: Vec<Block> = blocks.iter().filter(|block| block.step.is_none()).cloned().collect();
-            let mut looked = looked(again(&now), &now, |_| Err(Vec::new()));
+            let mut looked = looked(again(&now), &now, &|_| Err(Vec::new()));
             looked.missing.extend(wrong);
             if !looked.says.is_empty() {
                 looked.says.resize(blocks.len(), Vec::new());
@@ -1569,7 +1569,7 @@ pub(crate) fn look_new(title: &str, is_a: Option<&str>, me: &str, blocks: &[Bloc
         let held = founders(rules);
         rules.page.iter().enumerate().filter(|(_, name)| name.strip_prefix("role.").is_some_and(|role| held.iter().any(|have| have == role))).map(|(at, _)| at).collect()
     }).unwrap_or_default();
-    let mut looked = Looked { mine, ..looked(rules, blocks, |blocks| new_rules(title, is_a, me, blocks)) };
+    let mut looked = Looked { mine, ..looked(rules, blocks, &|blocks| new_rules(title, is_a, me, blocks)) };
     // What starting it would refuse is said while it can be changed.
     if looked.missing.is_empty() {
         looked.missing = founding(title, is_a, me, blocks, now).err().unwrap_or_default();
@@ -1579,7 +1579,7 @@ pub(crate) fn look_new(title: &str, is_a: Option<&str>, me: &str, blocks: &[Bloc
 
 /// A team's page with changes in it, read.
 pub(crate) fn look_change(before: &Rules, blocks: &[Block]) -> Looked {
-    looked(compile(before, blocks), blocks, |blocks| compile(before, blocks))
+    looked(compile(before, blocks), blocks, &|blocks| compile(before, blocks))
 }
 
 // ---- What a team can start from ----

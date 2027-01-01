@@ -3,9 +3,9 @@
  * the change does before it is signed. Any number of edits are one new
  * version and one signature.
  */
-import { $, component$, Slot, useSignal, useVisibleTask$, type QRL } from "@builder.io/qwik";
+import { $, component$, Slot, useSignal, useVisibleTask$, type QRL, type Signal } from "@builder.io/qwik";
 import { type Person } from "~/components/teams/BlockFields";
-import { BlockPage, PageViews, ReadPage } from "~/components/teams/BlockPage";
+import { BlockPage, PageViews, ReadPage, type StepNow } from "~/components/teams/BlockPage";
 import { ChangedLines } from "~/components/teams/ChangeTeam";
 import { PageSheet } from "~/components/teams/PageSheet";
 import { PartRows } from "~/components/teams/PartRows";
@@ -16,6 +16,7 @@ import { Card, SectionLabel } from "~/components/ui/Card";
 import { StillWorking } from "~/components/ui/StillWorking";
 import { isWhole, pageChanges, pageOf, reviewParts, sentBlocks, unchanged, type Block, type PageStore, type TeamPageOut } from "~/lib/team-page";
 import { askPage } from "~/lib/team-page-ask";
+import { applied } from "~/lib/team-steps";
 import { nameOf, type Changed, type PartChange } from "~/lib/teams";
 import { shortDid, type KnownPerson } from "~/lib/agreements";
 
@@ -113,7 +114,15 @@ export const TeamPage = component$<{
   /** The changes being written, by team. Held by the page around this one, so that looking elsewhere loses nothing. */
   writing: Record<string, Writing>;
   onDone$: QRL<(inForce: boolean) => void>;
-}>(({ team, number, me, people, others, known, can, writing, onDone$ }) => {
+  /** Where its steps stand now, by part. */
+  steps: Record<string, StepNow>;
+  /** Something is being sent for this team. */
+  sending: boolean;
+  /** Someone says that a step happened. */
+  onHappened$: QRL<(step: string) => void>;
+  /** Told whether the agreement is a page of blocks, which says all there is of its steps. */
+  paged: Signal<boolean>;
+}>(({ team, number, me, people, others, known, can, writing, onDone$, steps, sending, onHappened$, paged }) => {
   /** The newest the Vault gave: not read yet; read, and there is none; or the page. */
   const newest = useSignal<{ given: TeamPageOut | null; base: PageStore | null } | undefined>(undefined);
   const failed = useSignal<string | null>(null);
@@ -128,6 +137,7 @@ export const TeamPage = component$<{
   const read = $(async () => {
     const given = await askPage<TeamPageOut | null>("team_page", { team });
     newest.value = { given, base: given ? pageOf(given) : null };
+    paged.value = !!given;
   });
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async ({ track }) => {
@@ -149,6 +159,16 @@ export const TeamPage = component$<{
     const given = newest.value?.given;
     if (!given) return;
     writing[team] = { given, base: pageOf(given), page: pageOf(given), signing: false };
+    [open.value, over.value, failed.value] = [null, null, null];
+    return focusOn("team-page-closed");
+  });
+  /** A step that happened and asks: the page with it made, to look over and sign. */
+  const write = $((part: string) => {
+    const given = newest.value?.given;
+    if (!given) return;
+    const page = pageOf(given);
+    applied(page, part);
+    writing[team] = { given, base: pageOf(given), page, signing: false };
     [open.value, over.value, failed.value] = [null, null, null];
     return focusOn("team-page-closed");
   });
@@ -235,7 +255,15 @@ export const TeamPage = component$<{
             )}
           </div>
         </div>
-        <ReadPage page={base} people={everyone} view={view} />
+        <ReadPage
+          page={base}
+          people={everyone}
+          view={view}
+          steps={Object.fromEntries(Object.entries(steps).map(([part, one]) => [part, { ...one, write: one.write && given.i_may_change && can }]))}
+          busy={sending}
+          onHappened$={(part) => onHappened$(part.replace(/^later\./, ""))}
+          onWrite$={write}
+        />
         <PageSheet page={base} version={given.version} people={everyone.map((one) => ({ ...one, name: onPaper(one.did) }))} made={given.made_at} signed={given.signed_by.map(onPaper)} />
       </div>
     );

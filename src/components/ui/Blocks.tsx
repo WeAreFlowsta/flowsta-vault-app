@@ -264,7 +264,7 @@ export const toTop = $(() => document.querySelector("main")?.scrollTo({ top: 0 }
 /** Puts the focus on the block at a place, or on the last one. */
 export const focusBlock = $((at: number) => {
   setTimeout(() => {
-    const all = document.querySelectorAll<HTMLElement>('[role="button"][data-move-block]');
+    const all = document.querySelectorAll<HTMLElement>('[role="button"][data-move-block], [data-block-at]');
     (all[Math.min(at, all.length - 1)] as HTMLElement | undefined)?.focus();
   }, 80);
 });

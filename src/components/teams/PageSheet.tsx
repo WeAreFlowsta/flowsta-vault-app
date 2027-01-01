@@ -48,6 +48,14 @@ export const PageSheet = component$<{
               {line}
             </p>
           ))}
+        {(block.step?.words ?? []).map((one, n) => (
+          <div key={n}>
+            {one.heading?.trim() && <p class="v-print-para break-words">{one.heading}</p>}
+            <p class="v-print-soft v-print-small">Words only, added then</p>
+            <p class="v-print-para whitespace-pre-wrap break-words">{one.text}</p>
+            <p class="v-print-soft v-print-small">End of words only</p>
+          </div>
+        ))}
         {names(block).map((name) => (
           <p key={name} class="v-print-para break-words">{`Named for it: ${name}.`}</p>
         ))}

@@ -27,6 +27,7 @@ import {
   powerSays,
   reads,
   roleKey,
+  roleOnPage,
   rolesOn,
   saysIn,
   thingOf,
@@ -36,6 +37,7 @@ import {
   type PageStore,
   type Placed,
 } from "~/lib/team-page";
+import { confirmersOf, eventTyped, heirsOf, insideOf, isEveryone, setEvent, setKind, STEP_KINDS, stepChanges, stepKind } from "~/lib/team-steps";
 import { PART_NAMES, roleTitle } from "~/lib/team-words";
 import { listed, MAX_RULE_STEPS, secretYesChoices, shownKind, takeoverKind } from "~/lib/teams";
 
@@ -132,6 +134,10 @@ interface Part {
   block: Placed;
   people: Person[];
   testid: string;
+  /** On the page of a step, a rule that is there before it: it can be another from then on, and stays that rule. */
+  stays?: boolean;
+  /** Opens the page of a step. */
+  onInside$?: QRL<() => void>;
 }
 
 const RoleFields = component$<Part & { role: string }>(({ page, block, testid, role }) => {
@@ -228,7 +234,144 @@ const RoleFields = component$<Part & { role: string }>(({ page, block, testid, r
   );
 });
 
-const DecisionFields = component$<Part>(({ page, block, people, testid }) => {
+/** Picked where anyone in the team confirms. No role has this key. */
+const ANYONE = "-";
+
+const StepFields = component$<Part>(({ page, block, testid, onInside$ }) => {
+  const step = block.step ?? {};
+  const kind = stepKind(block);
+  const is = STEP_KINDS.find((one) => one.kind === kind)!;
+  const typed = useSignal(eventTyped(block));
+  const roles = rolesOn(page.blocks);
+  const by = step.by ?? [];
+  const may = confirmersOf(page, block.part);
+  const anyone = isEveryone(by, page.blocks) && may.length < roles.length;
+  const changes = stepChanges(insideOf(page, block.part));
+  const first = step.first?.role ?? heirsOf(page, block)[0];
+  return (
+    <>
+      <DropDown
+        label="What has to happen?"
+        value={kind}
+        choices={STEP_KINDS.map((one) => ({ value: one.kind, label: one.name }))}
+        data-testid={`${testid}-kind`}
+        onPick$={(value) => {
+          typed.value = "";
+          setKind(block, value, page.blocks);
+          return focusOn(`${testid}-kind`);
+        }}
+      />
+      {kind === "date" ? (
+        <DateField
+          label={is.asks}
+          value={step.day ?? ""}
+          first={new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)}
+          data-testid={`${testid}-day`}
+          onPick$={(value) => {
+            block.step = { ...block.step, day: value };
+          }}
+        />
+      ) : kind === "people" ? (
+        <NumberField
+          key="people"
+          label={is.asks}
+          value={step.people || null}
+          least={2}
+          most={500}
+          testid={`${testid}-people`}
+          onSet$={(value) => {
+            block.step = { ...block.step, people: value ?? 0 };
+          }}
+          onReads$={(wrong) => reads(block, "people", wrong)}
+        />
+      ) : (
+        <Field
+          key={kind}
+          label={is.asks}
+          value={typed.value}
+          placeholder={is.example}
+          data-testid={`${testid}-event`}
+          onInput$={(value) => {
+            typed.value = value;
+            setEvent(block, value);
+          }}
+        />
+      )}
+      {is.confirmed && (
+        <div class="flex flex-col gap-2.5">
+          <span class={LABEL}>Who confirms it happened?</span>
+          <DropDown
+            label="How many"
+            bare
+            value={String(step.needed ?? 1)}
+            choices={howMany(step.needed ?? 1).map(([value, label]) => ({ value, label }))}
+            data-testid={`${testid}-confirm-needed`}
+            onPick$={(value) => {
+              block.step = { ...block.step, needed: neededOf(value) };
+            }}
+          />
+          <RolePills
+            label="Of whom"
+            roles={[...roles.filter((role) => may.includes(role.key) || (!anyone && by.includes(role.key))), ...(may.length < roles.length ? [{ key: ANYONE, name: "Anyone in the team" }] : [])]}
+            picked={anyone ? [ANYONE] : by}
+            testid={`${testid}-confirm`}
+            onPress$={(key) => {
+              const all = rolesOn(page.blocks).map((role) => role.key);
+              block.step = { ...block.step, by: key === ANYONE ? (anyone ? [] : all) : anyone ? [key] : by.includes(key) ? by.filter((one) => one !== key) : [...by, key] };
+            }}
+          />
+        </div>
+      )}
+      <Pick
+        label="What happens then?"
+        value={step.asks ? "ask" : "now"}
+        choices={[
+          ["now", "The change is made"],
+          ["ask", "People decide then"],
+        ]}
+        testid={`${testid}-then`}
+        onPick$={(value) => {
+          block.step = { ...block.step, asks: value === "ask" };
+        }}
+      />
+      <div class="flex flex-col gap-2.5">
+        <span class={LABEL}>What changes?</span>
+        {changes.length > 0 && (
+          <ul class="m-0 flex list-none flex-col p-0" data-testid={`${testid}-changes`}>
+            {changes.map((one, n) => (
+              <li key={n} class="flex flex-wrap justify-between gap-x-3 border-t border-inset-line py-2 text-[15.5px] first:border-t-0">
+                <b class="font-semibold text-fg [overflow-wrap:anywhere]">{one.title}</b>
+                <span class="text-fg-2">{one.what}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div>
+          <Button data-testid={`${testid}-inside`} onClick$={async () => void (await onInside$?.())}>
+            {changes.length > 0 ? "Change it" : "Choose what changes"}
+          </Button>
+        </div>
+      </div>
+      {first && (
+        <NumberField
+          key={`first-${first}`}
+          label={`How many people must hold the role ${roleOnPage(page.blocks, first)} first?`}
+          value={step.first?.at_least ?? null}
+          least={1}
+          most={500}
+          empty="It does not wait for them"
+          testid={`${testid}-first`}
+          onSet$={(value) => {
+            block.step = { ...block.step, first: value === null ? null : { role: first, at_least: value } };
+          }}
+          onReads$={(wrong) => reads(block, "first", wrong)}
+        />
+      )}
+    </>
+  );
+});
+
+const DecisionFields = component$<Part>(({ page, block, people, testid, stays }) => {
   const roles = rolesOn(page.blocks);
   const steps = block.steps ?? [];
   const several = steps.length > 1;
@@ -236,7 +379,7 @@ const DecisionFields = component$<Part>(({ page, block, people, testid }) => {
   const thing = thingOf(page.is_a);
   return (
     <>
-      {!MUST.includes(block.part) && (
+      {!stays && !MUST.includes(block.part) && (
         <DropDown
           label="What is decided?"
           value={block.part}
@@ -813,15 +956,16 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
 });
 
 /** The fields of a block. Give it the block's key as its own, so that another block starts afresh. */
-export const BlockFields = component$<Part>(({ page, block, people, testid }) => {
+export const BlockFields = component$<Part>(({ page, block, people, testid, stays, onInside$ }) => {
   const more = useSignal(moreIsSaid(block));
-  const given = { page, block, people, testid };
+  const given = { page, block, people, testid, stays };
   const role = roleKey(block.part);
   const show = $(() => {
     more.value = true;
   });
   if (role !== null) return <RoleFields {...given} role={role} />;
   if (isApp(block)) return <AppFields {...given} />;
+  if (block.step) return <StepFields {...given} onInside$={onInside$} />;
   if (block.part === "words")
     return (
       <>

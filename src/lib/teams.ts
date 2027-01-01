@@ -319,6 +319,10 @@ export interface Later {
   /** The people in the team who can confirm it now. */
   can_confirm: string[];
   i_can_confirm: boolean;
+  /** It happened, and it waits for the answer of those who change the agreement. */
+  due?: boolean;
+  /** What it waits for beside its own event, in sentences. */
+  waits?: string[];
 }
 
 /** What someone invited reads of the agreement's later parts: the one whose rules hold now, then those still to come. */
@@ -340,6 +344,16 @@ export function laterLine(later: Later, me: string, known: KnownPerson[], timing
   if (later.i_can_confirm) return "";
   const others = later.can_confirm.map((did) => nameOf(did, me, known));
   return others.length === 0 ? "Nobody in the team can confirm this right now." : `${listed(others)} can confirm it.`;
+}
+
+/** Under a step on the team's page, which says itself what brings it: where it stands. `asked`: someone said it happened, and others are still to. */
+export function stepStands(later: Later, me: string, known: KnownPerson[], timing: Timing[], asked: boolean): string[] {
+  if (later.state !== "to_come") return [];
+  if (later.due) return ["This has happened. Those who change the agreement are asked to make this change now."];
+  if (timing.some((change) => change.act === "happened" && change.event === later.id)) return [TIME_WAIT];
+  if (asked) return ["Someone confirmed it. It waits for the others who confirm it."];
+  if (later.waits?.length) return later.waits;
+  return later.when === "confirmed" && !later.i_can_confirm ? [laterLine(later, me, known)] : [];
 }
 
 /** An invite sent by email and not opened yet. */

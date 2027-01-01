@@ -52,6 +52,7 @@ import {
   NOT_A_MEMBER_ANY_MORE,
   inviteLater,
   laterLine,
+  stepStands,
   replacingLines,
   TIME_WAIT,
   JOINING_TAKES,
@@ -139,6 +140,8 @@ export default component$(() => {
   const open = useSignal<string | null>(null);
   const busy = useSignal<string | null>(null);
   const changing = useSignal(false);
+  /** The agreement shown is a page of blocks: what changes later stands on it. */
+  const paged = useSignal(false);
   /** The changes being written to a team's page of blocks, by team: kept while anything else is looked at. */
   const writing = useStore<Record<string, Writing>>({});
   // Which part of a team's page is open: team, agreement, apps or history.
@@ -1414,6 +1417,16 @@ export default component$(() => {
             known={known.value}
             can={mayChange}
             writing={writing}
+            paged={paged}
+            sending={busy.value !== null}
+            steps={Object.fromEntries(
+              team.later.map((later) => {
+                const asked = team.changes.some((change) => change.act === "happened" && change.stage === later.says);
+                const timed = team.timing.some((change) => change.event === later.id);
+                return [`later.${later.id}`, { lines: stepStands(later, me, known.value, team.timing, asked), confirm: later.i_can_confirm && !asked && !timed, write: later.state === "to_come" && !!later.due }];
+              }),
+            )}
+            onHappened$={(step) => confirm(teamId, step)}
             onDone$={async (inForce) => {
               // Another team can be open by now: this is said on the page of the one it is about.
               if (open.value === teamId) said.value = {
@@ -1535,7 +1548,7 @@ export default component$(() => {
           />
         )}
 
-        {at === "agreement" && team.later.length > 0 && (
+        {at === "agreement" && team.later.length > 0 && !(paged.value && team.in_team && !team.ended) && (
           <Card data-testid="team-later">
             <details
               open={team.later.some(
