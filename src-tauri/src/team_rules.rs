@@ -542,6 +542,7 @@ fn take_away(rules: &mut Rules, role: &str) -> Result<(), String> {
     rules.terms.retain(|(name, _)| name != role);
     rules.holders.retain(|(name, _)| name != role);
     rules.app_powers.retain(|(name, _)| name != role);
+    tidy_apps(rules);
     rules.about.retain(|(name, _)| name != role);
     rules.page.retain(|part| part.strip_prefix("role.") != Some(role));
     Ok(())
@@ -598,15 +599,11 @@ fn role_words(rules: &Rules, role: &str) -> String {
             can.push(words);
         }
     }
-    let apps = rules.app_may(role).len();
     let mut says = match can.as_slice() {
         [] => format!("Whoever holds the role {name} is in the team and holds nothing else."),
         [one] => format!("Whoever holds the role {name} can {one}."),
         [most @ .., last] => format!("Whoever holds the role {name} can {} and {last}.", most.join(", ")),
     };
-    if apps > 0 {
-        says.push_str(&format!(" They hold {apps} {} in the team's apps.", if apps == 1 { "power" } else { "powers" }));
-    }
     if let Some(term) = rules.term(role) {
         says.push(' ');
         says.push_str(&term_words(&term));
@@ -721,6 +718,12 @@ fn written_of(rules: &Rules, page: bool, calls_itself: bool) -> Vec<Sentence> {
             says.push_str(&format!(" The version before called this role {}.", role_says(before)));
         }
         say(&format!("role.{role}"), Some(says));
+    }
+    // What apps let people do, each in the app's own words.
+    let mut apps: Vec<&(String, String)> = rules.says.iter().collect();
+    apps.sort();
+    for (power, says) in apps {
+        say(&format!("app.{power}"), app_words(rules, power, says));
     }
     say(
         "who_can_be",
@@ -875,10 +878,10 @@ fn block_text_before(rules: &Rules, block: &str) -> String {
 
 fn words_of(all: Vec<Sentence>, block: &str) -> String {
     let of_block = |id: &str| match block {
-        "roles" => id == "run" || id == "is" || id.starts_with("role."),
+        "roles" => id == "run" || id == "is" || id.starts_with("role.") || id.starts_with("app."),
         _ if id == "title" => false,
         "keeping" => id.starts_with("keeping."),
-        _ => !(id == "run" || id == "is" || id.starts_with("role.") || id.starts_with("keeping.")),
+        _ => !(id == "run" || id == "is" || id.starts_with("role.") || id.starts_with("app.") || id.starts_with("keeping.")),
     };
     all.into_iter().filter(|sentence| of_block(&sentence.id)).map(|sentence| sentence.says).collect::<Vec<_>>().join(" ")
 }
@@ -980,8 +983,8 @@ pub(crate) fn templates_out(me: &str) -> Vec<TemplateOut> {
 /// Whether every one of these rules is stated by one of [`sentences`],
 /// so that two sets of them that differ always read differently. Rules
 /// that hold more are not shown from here yet: steps that come later,
-/// powers of apps' own and all that goes with them, people named to
-/// pause, a role or a word for the team that could pass for part of a
+/// limits on what an app lets people do, a yes it takes each time, what of
+/// it an AI may hold, people named to pause, a role or a word for the team that could pass for part of a
 /// sentence, or a role that ends by itself.
 pub(crate) fn shown_in_full(rules: &Rules) -> bool {
     let plain_name = |name: &str| !name.is_empty() && name.len() <= 40 && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
@@ -1006,15 +1009,49 @@ pub(crate) fn shown_in_full(rules: &Rules) -> bool {
         && rules.roles.iter().all(|(role, _)| plain_name(role))
         && rules.was.iter().all(|(_, before)| plain_name(before))
         && rules.who_can_be.as_ref().is_none_or(|who| plain_title(&who.says))
-        && rules.app_powers.iter().all(|(_, powers)| powers.is_empty())
+        && apps_shown(rules)
         && rules.open_to_ais.is_empty()
-        && rules.says.is_empty()
         && rules.limits.is_empty()
         && rules.how.is_empty()
         && rules.pause.for_tools.is_empty()
         && no_people(&rules.pause.ais)
         && rules.pause.tools.as_ref().is_none_or(no_people)
         && rules.is_a.as_ref().is_none_or(|is| is.chars().count() <= teams::MAX_IS && is.chars().all(|c| c.is_alphanumeric() || c == ' ' || c == '-'))
+}
+
+/// The sentence of one thing an app lets people do in the team: who may,
+/// what it is in the app's own words, and its own name, so that no two read
+/// alike. None where no role holds it.
+fn app_words(rules: &Rules, power: &str, says: &str) -> Option<String> {
+    let who: Vec<String> = rules.roles.iter().map(|(role, _)| role.clone()).filter(|role| rules.app_may(role).iter().any(|held| held == power)).collect();
+    let whom = match who.len() {
+        0 => return None,
+        all if all == rules.roles.len() => "everyone in the team".to_string(),
+        _ => format!("whoever holds the role {}", list(&who)),
+    };
+    Some(format!("In the app {}, {whom} can do this: \"{says}\" ({power}).", crate::team_home::app_of(power)))
+}
+
+/// Whether all that apps let people do in the team is said by
+/// [`app_words`]: each in words that can stand in quotation marks and be
+/// nothing else, no two of one app in the same words, and who can pause
+/// what an app does.
+fn apps_shown(rules: &Rules) -> bool {
+    let held = |power: &str| rules.app_powers.iter().any(|(_, powers)| powers.iter().any(|have| have == power));
+    rules.app_powers.iter().flat_map(|(_, powers)| powers).all(|power| rules.says.iter().any(|(have, _)| have == power))
+        && rules.says.iter().enumerate().all(|(n, (power, says))| held(power) && crate::team_home::plain_line(says) && !rules.says[..n].iter().any(|(other, same)| crate::team_home::app_of(other) == crate::team_home::app_of(power) && same.to_lowercase() == says.to_lowercase()))
+        && (rules.says.is_empty() || rules.pause.tools.is_some())
+}
+
+/// Leaves out what is said of a power no role holds any more, and who can
+/// pause what apps do once no app lets anyone do anything.
+pub(crate) fn tidy_apps(rules: &mut Rules) {
+    rules.app_powers.retain(|(_, powers)| !powers.is_empty());
+    let held: Vec<String> = rules.app_powers.iter().flat_map(|(_, powers)| powers.clone()).collect();
+    rules.says.retain(|(power, _)| held.contains(power));
+    if held.is_empty() {
+        rules.pause.tools = None;
+    }
 }
 
 /// What an agreement may hold beside its blocks, for this Vault to show

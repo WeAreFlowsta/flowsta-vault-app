@@ -65,7 +65,7 @@ export const TeamDiagram = component$<{ page: PageStore; people?: Person[]; onGo
                 {box.says && <p class="m-0 pt-1 text-[14.5px] leading-[1.45] text-fg [overflow-wrap:anywhere]">{box.says}</p>}
                 {people.length > 0 && (people.some((one) => one.roles?.includes(box.role)) ? <Holders role={box.role} people={people} /> : <p class="m-0 pt-1 text-[14.5px] text-fg-2">Nobody yet</p>)}
                 {box.decides.length > 0 && (
-                  <ul class="m-0 mt-2.5 flex list-none flex-col p-0" aria-label="What it decides">
+                  <ul class="m-0 mt-2.5 flex list-none flex-col p-0" aria-label="What it decides, and may do in apps">
                     {box.decides.map((one) => (
                       <li key={one.part} class="border-t border-inset-line py-2 text-[15px]">
                         <button type="button" class={`${LINK} min-h-6`} onClick$={() => onGo$({ key: one.key, part: one.part })}>

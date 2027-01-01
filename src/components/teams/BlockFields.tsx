@@ -19,6 +19,7 @@ import {
   decisionsLeft,
   hasMore,
   howMany,
+  isApp,
   moreIsSaid,
   MUST,
   neededOf,
@@ -315,6 +316,31 @@ const DecisionFields = component$<Part>(({ page, block, people, testid }) => {
       )}
       {block.part === "remove_member" && <RemovalNotice page={page} block={block} people={people} testid={testid} />}
       {block.part === "end_team" && <TeamEnds page={page} block={block} people={people} testid={testid} />}
+    </>
+  );
+});
+
+/** What an app lets people do, and who may. */
+const AppFields = component$<Part>(({ page, block, testid }) => {
+  const roles = rolesOn(page.blocks);
+  const powers = block.powers ?? [];
+  return (
+    <>
+      {powers.map((one, at) => (
+        <div key={one.power} class="flex flex-col gap-2.5">
+          <span class={`${LABEL} [overflow-wrap:anywhere]`}>{`\u201c${one.says}\u201d`}</span>
+          <RolePills
+            label={`Who can: ${one.says}`}
+            roles={roles}
+            picked={one.of}
+            testid={`${testid}-can-${at}`}
+            onPress$={(key) => {
+              block.powers = powers.map((have, n) => (n === at ? { ...have, of: have.of.includes(key) ? have.of.filter((role) => role !== key) : [...have.of, key].sort() } : have));
+            }}
+          />
+        </div>
+      ))}
+      <p class="m-0 text-[15.5px] text-fg-2">{block.part === "app.secrets" ? "With no role picked, nobody can." : "The words in quote marks are the app's own. With no role picked, nobody can."}</p>
     </>
   );
 });
@@ -690,7 +716,10 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
       const roles = said && typeof said === "object" && "roles" in said ? [...said.roles].sort() : null;
       const run = whoChanges(page.blocks);
       const kind = !roles ? "every_person" : roles.join() === run.join() ? "run" : "named";
+      const apps = now("pause.tools");
+      const named = apps && typeof apps === "object" && "roles" in apps ? apps.roles : null;
       return (
+        <>
         <Pick
           label="Who can pause an AI?"
           value={kind}
@@ -698,6 +727,16 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
           testid={`${testid}-pause`}
           onPick$={(value) => (value === "named" ? undefined : answer(block, "pause.ais", value === "run" ? { roles: run } : "every_person"))}
         />
+        {page.blocks.some(isApp) && (
+          <Pick
+            label="Who can pause an app?"
+            value={named ? "named" : apps === "every_person" ? "every_person" : "run"}
+            choices={[["every_person", "Anyone"], ["run", "Those who can change the rules"], ...(named ? [["named", listed(rolesOn(page.blocks).filter((role) => named.includes(role.key)).map((role) => role.name)) || "Nobody on this page"] as [string, string]] : [])]}
+            testid={`${testid}-pause-apps`}
+            onPick$={(value) => (value === "named" ? undefined : answer(block, "pause.tools", value === "run" ? null : "every_person"))}
+          />
+        )}
+        </>
       );
     }
     case "remind_days":
@@ -779,6 +818,7 @@ export const BlockFields = component$<Part>(({ page, block, people, testid }) =>
     more.value = true;
   });
   if (role !== null) return <RoleFields {...given} role={role} />;
+  if (isApp(block)) return <AppFields {...given} />;
   if (block.part === "words")
     return (
       <>

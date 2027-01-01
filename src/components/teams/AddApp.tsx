@@ -121,6 +121,8 @@ export const AddApp = component$<{
   }
   const picked = app.value;
   const offer = list.apps.find((one) => one.setup.app === picked?.app);
+  // Held by some role of its own now: that can stay so.
+  const asItIs = (power: string) => offer?.setup.powers.some((one) => one.power === power && one.who === "as_it_is");
   return (
     <div class="flex flex-col gap-3" data-testid="team-app">
       <StillWorking when={busy.value} />
@@ -166,6 +168,7 @@ export const AddApp = component$<{
                   choices={[
                     ["run", "Those who run the team"],
                     ["everyone", "Everyone in the team"],
+                    ...(asItIs(one.power) ? ([["as_it_is", "As the agreement says now"]] as [string, string][]) : []),
                   ]}
                   onPick$={(who) =>
                     (app.value = withWho(picked, one.power, who))

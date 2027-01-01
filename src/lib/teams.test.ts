@@ -373,6 +373,7 @@ test("adding an app: one power changes hands, and the line says whose words they
     withWho(app, "app:notes:clear", "anything else").powers.map((one) => one.who),
     ["everyone", "run"],
   );
+  assert.equal(withWho(app, "app:notes:clear", "as_it_is").powers[1].who, "as_it_is");
   const offer = { setup: app, name: "Notes", by: "Notes Ltd", added: false, gained: [] as string[] };
   assert.equal(appBy(offer), "Notes, from Notes Ltd. These are the app's own words for what it lets people do.");
   assert.equal(
@@ -418,6 +419,7 @@ test("a team's secret says who can use it, where it stands, and who no longer ma
   const at = Date.UTC(2028, 0, 5);
   const set = { ...secret, who: "run" as const, set: true, set_by: "did:flowsta:sam", set_at: at, here: true };
   assert.equal(secretLine(set, "did:flowsta:me", known), "Those who run the team can use it. @sam set it on January 5, 2028.");
+  assert.equal(secretLine({ ...secret, who: "as_it_is", roles: ["site_lead", "treasurer"] }, "did:flowsta:me", known), "Those with the role site lead or treasurer can use it. No value yet.");
   assert.match(secretLine({ ...set, here: false }, "did:flowsta:me", known), /reaches this Vault once/);
   assert.equal(secretNoLonger(set, "did:flowsta:me", known), null);
   assert.match(secretNoLonger({ ...set, no_longer: ["did:flowsta:sam"] }, "did:flowsta:me", known) ?? "", /^@sam had this value and can no longer use it here\./);

@@ -4,7 +4,7 @@
  * by the Vault, from the rules it makes of the whole page; the page here
  * only holds the answers and their order.
  */
-import { PART_NAMES, partLabel, roleTitle, type PagePart } from "./team-words";
+import { appTitle, PART_NAMES, partLabel, roleTitle, type PagePart } from "./team-words";
 import { listed, roleNameOf, roleSays, type Changed, type PartChange, type RuleAnswer, type RuleStep } from "./teams";
 
 export interface Sentence {
@@ -15,6 +15,13 @@ export interface Sentence {
 /** How many, of whom. Several roles in one are counted together. */
 export interface Taken {
   needed: string | number;
+  of: string[];
+}
+
+/** One thing an app lets people do, in the app's own words, and the roles that may. */
+export interface InApp {
+  power: string;
+  says: string;
   of: string[];
 }
 
@@ -43,6 +50,8 @@ export interface Block {
   term?: HeldFor | null;
   steps?: Taken[];
   answers?: Record<string, Answer>;
+  /** What an app lets people do: only in its own block, `app.<id>`. */
+  powers?: InApp[];
 }
 
 /** One block, as the Vault gives it: with what its rules say. */
@@ -222,7 +231,7 @@ export const whoChanges = (blocks: Block[]): string[] => [...new Set(stepsOfChan
 /** The blocks as the Vault takes them: without what is the page's own. */
 export function sentBlocks(blocks: Block[]): Block[] {
   return structuredCloned(blocks).map((block) => {
-    const { part, heading, text, name, about, at_least, at_most, term, steps, answers } = block;
+    const { part, heading, text, name, about, at_least, at_most, term, steps, answers, powers } = block;
     const sent: Block = { part };
     if (heading) sent.heading = heading;
     if (text != null) sent.text = text;
@@ -233,6 +242,7 @@ export function sentBlocks(blocks: Block[]): Block[] {
     if (term) sent.term = term;
     if (steps?.length) sent.steps = steps;
     if (answers && Object.keys(answers).length > 0) sent.answers = answers;
+    if (powers?.length) sent.powers = powers;
     return sent;
   });
 }
@@ -288,7 +298,7 @@ export function blockTitle(block: Block, blocks: Block[], is_a: string | null): 
   const role = roleKey(block.part);
   if (role !== null) return roleOnPage(blocks, role) || "A role";
   if (block.part === "words") return block.heading?.trim() || "Words";
-  const name = PART_NAMES[block.part] ?? "Another part";
+  const name = appTitle(block.part) ?? PART_NAMES[block.part] ?? "Another part";
   return block.part === "end_team" || block.part === "sign" ? name.replace("team", thingOf(is_a)) : name;
 }
 
@@ -353,6 +363,7 @@ const NOT_READ = "Shown once everything is filled in.";
 export function shownSays(block: BlockOut, blocks: Block[], all = false, settled = true): string[] {
   if (all && block.says.length > 0) return block.says.map((one) => one.says);
   if (roleKey(block.part) !== null) return settled && block.short ? [block.short] : roleLines(block);
+  if (isApp(block)) return appLines(block, blocks);
   const loud = block.says.filter((one) => !(one.id in QUIET) || ordered(block.answers?.[one.id] ?? null) !== ordered(QUIET[one.id]));
   if (isDecision(block)) {
     // Said in full where a few words are not all of it: a count that holds until a day.
@@ -360,6 +371,17 @@ export function shownSays(block: BlockOut, blocks: Block[], all = false, settled
     return [decisionLine(block, blocks, settled), ...loud.filter((one) => one.id !== `needed.${block.part}`).map((one) => one.says)];
   }
   return block.says.length === 0 ? [NOT_READ] : loud.map((one) => one.says);
+}
+
+export const isApp = (block: Block): boolean => block.part.startsWith("app.");
+
+/** Who may do each thing in an app, the thing in the app's own words. */
+export function appLines(block: Block, blocks: Block[]): string[] {
+  const roles = rolesOn(blocks);
+  return (block.powers ?? []).map((one) => {
+    const who = roles.filter((role) => one.of.includes(role.key)).map((role) => role.name);
+    return `\u201c${one.says}\u201d: ${who.length === 0 ? "nobody" : who.length === roles.length ? "everyone in the team" : `those with the role ${who.length > 1 ? `${who.slice(0, -1).join(", ")} or ${who[who.length - 1]}` : who[0]}`}.`;
+  });
 }
 
 /** How many a role has and for how long. What it may do is said where it is decided. */
@@ -485,9 +507,10 @@ export function palette(blocks: Block[]): { what: string; name: string; about: s
   ];
 }
 
-/** Takes a role out of every step that counts it: the decision then asks whom. */
+/** Takes a role out of every step that counts it: the decision then asks whom. And out of what it may do in an app. */
 export function withoutRole(blocks: Placed[], key: string): void {
   for (const block of blocks) {
+    if (block.powers?.some((one) => one.of.includes(key))) block.powers = block.powers.map((one) => ({ ...one, of: one.of.filter((role) => role !== key) }));
     if (!block.steps?.some((step) => step.of.includes(key))) continue;
     block.steps = block.steps.map((step) => ({ needed: step.needed, of: step.of.filter((role) => role !== key) }));
   }
@@ -567,7 +590,7 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
     const have = parts.get(id);
     if (have) return have;
     const role = part === null ? null : roleKey(part);
-    const title = part === null ? "The team as a whole" : role !== null ? (was && is ? roleTitle(role) : `The role ${roleTitle(role)}`) : (PART_NAMES[part] ?? "Another part");
+    const title = part === null ? "The team as a whole" : role !== null ? (was && is ? roleTitle(role) : `The role ${roleTitle(role)}`) : (appTitle(part) ?? PART_NAMES[part] ?? "Another part");
     const made: ReviewPart = { id, title, what: "Changed", words: false, lines: [], note: null, follows: false };
     parts.set(id, made);
     return made;

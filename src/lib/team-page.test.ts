@@ -136,6 +136,31 @@ test("blocks are named by what they are, a role by its name on the page", () => 
   assert.deepEqual(saysIn(page.blocks, "committee", page.is_a), ["letting someone in", "choosing who holds a role", "changing these rules"]);
 });
 
+test("an app's block says who may do each thing, in the app's own words", () => {
+  const page = club();
+  const app = at(page, "app.proof-poll");
+  assert.equal(blockTitle(app, page.blocks, page.is_a), "In the app proof-poll");
+  assert.deepEqual(shownSays(app, page.blocks), ["\u201cCreate a poll\u201d: those with the role Committee.", "\u201cVote in a poll\u201d: everyone in the team."]);
+  assert.match(shownSays(app, page.blocks, true)[0], /^In the app proof-poll, whoever holds the role committee can do this: "Create a poll" \(app:proof-poll:create\)\.$/);
+  assert.deepEqual(sentBlocks([app])[0], { part: "app.proof-poll", powers: [{ power: "app:proof-poll:create", says: "Create a poll", of: ["committee"] }, { power: "app:proof-poll:vote", says: "Vote in a poll", of: ["committee", "member"] }] });
+  // Who may is part of what changed, and a role taken out may nothing in it.
+  const base = club();
+  app.powers![0].of = ["committee", "member"];
+  assert.deepEqual(pageChanges(base, page).map((one) => [one.title, one.what]), [["In the app proof-poll", "Changed"]]);
+  page.blocks = page.blocks.filter((block) => block.part !== "role.committee");
+  withoutRole(page.blocks, "committee");
+  assert.deepEqual(app.powers!.map((one) => one.of), [["member"], ["member"]]);
+  app.powers![0].of = [];
+  assert.equal(shownSays(app, page.blocks)[0], "\u201cCreate a poll\u201d: nobody.");
+  // For whoever signs, it is named as an app's, with a page and without.
+  const rules = [{ part: "app.proof-poll", before: null, now: "In the app proof-poll, everyone." }];
+  const without = { ...base, blocks: base.blocks.filter((block) => block.part !== "app.proof-poll") };
+  const changed = { now: [], before: [], takes_over: null, unreadable: false };
+  assert.deepEqual(reviewParts(without, base, rules, changed).map((one) => [one.title, one.what]), [["In the app proof-poll", "New"]]);
+  assert.deepEqual(reviewParts(null, null, rules, changed).map((one) => [one.title, one.what]), [["In the app proof-poll", "Changed"]]);
+  assert.equal(blockTitle({ part: "app.secrets" }, [], null), "The team's secrets");
+});
+
 test("a role says how many and for how long", () => {
   assert.deepEqual(roleLines({ part: "role.board", at_least: 3, at_most: 9, term: { days: 730 } }), ["There are 3 to 9.", "Each is chosen for 2 years at a time."]);
   assert.deepEqual(roleLines({ part: "role.chair", at_least: 1, at_most: 1 }), ["There is always 1."]);

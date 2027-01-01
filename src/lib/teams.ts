@@ -1021,10 +1021,14 @@ export interface Setup {
   apps?: AppSetup[];
 }
 
+/** Who holds something of an app's in a team. */
+export type HeldBy = "run" | "everyone" | "as_it_is";
+
 /** One app in a team: each thing it lets someone do there, in the app's words, and who may do it. */
 export interface AppSetup {
   app: string;
-  powers: { power: string; says: string; who: "run" | "everyone" }[];
+  /** "as_it_is": neither those who run the team nor everyone, but the roles the agreement says now. */
+  powers: { power: string; says: string; who: HeldBy }[];
 }
 
 /** An app that can be added to a team, filled in with who would hold each power. */
@@ -1068,7 +1072,7 @@ export function withWho(app: AppSetup, power: string, who: string): AppSetup {
     ...app,
     powers: app.powers.map((one) =>
       one.power === power
-        ? { ...one, who: who === "everyone" ? "everyone" : "run" }
+        ? { ...one, who: who === "everyone" || who === "as_it_is" ? who : "run" }
         : one,
     ),
   };
@@ -1162,7 +1166,9 @@ export function endingSentences(keeping: Keeping): string[] {
 /** One of a team's secrets, as its page shows it: never the value. */
 export interface TeamSecret {
   name: string;
-  who: "run" | "everyone";
+  who: HeldBy;
+  /** The roles that may use it. */
+  roles?: string[];
   set: boolean;
   set_by: string | null;
   set_at: number | null;
@@ -1194,7 +1200,7 @@ export function secretName(typed: string): string {
 
 /** Where a secret stands, in a line under its name. */
 export function secretLine(secret: TeamSecret, me: string, known: KnownPerson[]): string {
-  const who = secret.who === "everyone" ? "Everyone in the team can use it." : "Those who run the team can use it.";
+  const who = secret.who === "everyone" ? "Everyone in the team can use it." : secret.who === "as_it_is" && secret.roles?.length ? `Those with the role ${secret.roles.map(roleSays).join(" or ")} can use it.` : "Those who run the team can use it.";
   if (!secret.set) return `${who} No value yet.`;
   const by = secret.set_by ? nameOf(secret.set_by, me, known) : "Someone";
   const set = secret.set_at ? `${by} set it on ${dayWords(secret.set_at)}.` : `${by} set it.`;

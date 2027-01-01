@@ -82,6 +82,12 @@ export const PART_NAMES: Record<string, string> = {
   keeping: "When someone leaves",
 };
 
+/** What an app's block is called, from its part `app.<id>`. Null for any other. A team's own secrets stand in one too. */
+export function appTitle(part: string): string | null {
+  if (!part.startsWith("app.")) return null;
+  return part === "app.secrets" ? "The team's secrets" : `In the app ${part.slice(4)}`;
+}
+
 /** A heading people wrote, to stand in quote marks: it ends none of them, and is no longer than a line. */
 function quoted(heading: string): string {
   // The same marks a team's name can't have (`plain_title` in `team_rules.rs`), and two small ones side by side.
@@ -95,5 +101,5 @@ function quoted(heading: string): string {
 export function partLabel(part: PagePart): string {
   if (part.part === "words") return part.heading ? `the words ${quoted(part.heading)}` : "words with no heading";
   if (part.part.startsWith("role.")) return `the role ${roleTitle(part.part.slice(5))}`;
-  return PART_NAMES[part.part] ?? "another part";
+  return appTitle(part.part) ?? PART_NAMES[part.part] ?? "another part";
 }
