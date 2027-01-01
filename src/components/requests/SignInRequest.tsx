@@ -16,6 +16,8 @@ import { Ask } from "./Ask";
 export interface SignInRequestInfo extends SignInAsk {
   id: string;
   client_id?: string | null;
+  /** A program asked: a yes needs the Vault's password too. */
+  prove?: boolean;
   /** It asks for an email, and the one held here is not confirmed. */
   email_unverified?: boolean;
   /** It asks for an email, and none is held here. */
@@ -66,6 +68,7 @@ export const SignInRequest = component$<Props>(({ request, usedElsewhere, rememb
         words={signInAsk(request, usedElsewhere)}
         ids={IDS}
         choice={request.can_remember && !isShare(request) ? { label: "Sign in here without asking me", note: "While your Vault is unlocked", on: remember, id: "auth-remember" } : undefined}
+        prove={request.prove ? request.id : null}
         onAnswer$={onAnswer$}
       />
     );

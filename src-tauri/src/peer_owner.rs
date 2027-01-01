@@ -40,6 +40,8 @@ pub struct Peer {
     verdict: Arc<tokio::sync::OnceCell<Verdict>>,
     /// The program behind a request from the `flowsta` tool (`caller.rs`).
     program: Arc<tokio::sync::OnceCell<Option<String>>>,
+    /// Whether the process at the other end is a browser.
+    browser: Arc<tokio::sync::OnceCell<bool>>,
 }
 
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_>> for Peer {
@@ -49,6 +51,7 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_>> for
             local_port: target.local_addr().map(|a| a.port()).unwrap_or(0),
             verdict: Arc::new(tokio::sync::OnceCell::new()),
             program: Arc::default(),
+            browser: Arc::default(),
         }
     }
 }
@@ -64,7 +67,20 @@ impl Peer {
             local_port: 27777,
             verdict: Arc::new(cell),
             program: Arc::default(),
+            browser: Arc::default(),
         }
+    }
+
+    /// A connection that is, or is not, a browser's (tests only).
+    #[cfg(test)]
+    pub fn of_a_browser(is: Option<bool>) -> Self {
+        let mut peer = Peer::known(Verdict::Mine);
+        let cell = tokio::sync::OnceCell::new();
+        if let Some(is) = is {
+            let _ = cell.set(is);
+        }
+        peer.browser = Arc::new(cell);
+        peer
     }
 
     /// The program that started the tool at the other end, as a path to
@@ -75,6 +91,18 @@ impl Peer {
             .get_or_init(|| async move { tokio::task::spawn_blocking(move || crate::caller::of_connection(remote.port(), local_port)).await.ok().flatten() })
             .await
             .clone()
+    }
+
+    /// Whether a browser is at the other end; None where it cannot be told.
+    /// An answer is kept for the connection. No answer is not: the next
+    /// request looks again, so one slow look does not follow a page around.
+    pub async fn is_a_browsers(&self) -> Option<bool> {
+        let (remote, local_port) = (self.remote, self.local_port);
+        self.browser
+            .get_or_try_init(|| async move { tokio::task::spawn_blocking(move || crate::caller::connection_is_a_browsers(remote.port(), local_port)).await.ok().flatten().ok_or(()) })
+            .await
+            .ok()
+            .copied()
     }
 
     /// Whose connection this is. Looked up on first use, then remembered for

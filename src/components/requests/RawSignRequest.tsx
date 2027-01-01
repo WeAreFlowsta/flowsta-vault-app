@@ -13,8 +13,10 @@ export interface RawSignRequestInfo {
   origin: string | null;
   sign_type: string;
   payload_bytes: number;
+  /** A program asked: a yes needs the Vault's password too. */
+  prove?: boolean;
 }
 
 export const RawSignRequest = component$<{ request: RawSignRequestInfo; onAnswer$: QRL<(approved: boolean) => void> }>(({ request, onAnswer$ }) => (
-  <Ask words={rawSignAsk(request)} ids={{ box: "raw-sign-dialog", no: "raw-sign-deny", yes: "raw-sign-approve" }} onAnswer$={onAnswer$} />
+  <Ask words={rawSignAsk(request)} ids={{ box: "raw-sign-dialog", no: "raw-sign-deny", yes: "raw-sign-approve" }} prove={request.prove ? request.id : null} onAnswer$={onAnswer$} />
 ));

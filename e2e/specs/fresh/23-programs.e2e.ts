@@ -3,7 +3,8 @@
 //   1. The window that connects one says what it calls itself and where it
 //      runs from, and nothing of the tool's own registration.
 //   2. A yes to one program's question is not a yes to another's.
-//   3. Connections lists each under Flowsta Vault; paused, it is told so and
+//   3. A file it asks to have signed needs the Vault's password too.
+//   4. Connections lists each under Flowsta Vault; paused, it is told so and
 //      the person is asked nothing; removed, its connection is over.
 import { randomBytes } from "node:crypto";
 import { byId, chooseIdentity, chip, click, fill, PASSWORD, PORT_A, vault } from "../_helpers";
@@ -78,6 +79,30 @@ describe("programs connect by name", () => {
     // What belongs to apps is not reached with a program's connection.
     const sign = await ask("POST", "/sign", { type: "bytes", bytes: "AAAA", client_id: FIXTURE_CLIENT, link_token: ada }, false);
     expect([sign.status, sign.data?.error]).toEqual([403, "not_for_programs"]);
+  });
+
+  it("what it asks for in the person's name needs the Vault's password", async function () {
+    this.timeout(240_000);
+    const sign = (label: string) => ask("POST", "/sign-document", { file_hash: randomBytes(32).toString("hex"), label, app_name: "x", commit: false, client_id: FIXTURE_CLIENT, link_token: ada });
+    const first = sign("plan.pdf");
+    await browser.waitUntil(() => shown("document-sign-dialog"), { timeout: 60_000, timeoutMsg: "no window for the file" });
+    expect(await text("document-sign-dialog")).toContain(ADA);
+    expect(await (await byId("sign-approve")).isEnabled()).toBe(false);
+    await fill('[data-testid="prove-password"]', "not the password");
+    await click("sign-approve");
+    await browser.waitUntil(async () => (await text("document-sign-dialog")).includes("That is not your Vault's password."), { timeout: 30_000, timeoutMsg: "a wrong password is not said" });
+    await fill('[data-testid="prove-password"]', PASSWORD);
+    await click("sign-approve");
+    const signed = await first;
+    expect(signed.status).toBe(200);
+    expect(typeof signed.data?.signature).toBe("string");
+    // The next one is asked for again, with nothing left in the field.
+    const second = sign("other.pdf");
+    await browser.waitUntil(() => shown("document-sign-dialog"), { timeout: 60_000, timeoutMsg: "no window for the second file" });
+    expect(await (await byId("prove-password")).getValue()).toBe("");
+    await click("document-sign-deny");
+    expect((await second).status).toBe(403);
+    console.log("e2e: a file signed for a program after the password");
   });
 
   it("is paused, resumed and removed in Connections", async function () {
