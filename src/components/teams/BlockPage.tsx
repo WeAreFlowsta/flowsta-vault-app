@@ -162,7 +162,7 @@ const Holders = component$<{ role: string; people: Person[] }>(({ role, people }
 export const ReadPage = component$<{ page: PageStore; people?: Person[] }>(({ page, people = [] }) => {
   const all = useSignal(false);
   return (
-  <div class="flex min-w-0 flex-col gap-5" data-testid="team-page-read">
+  <div tabIndex={-1} class="flex min-w-0 flex-col gap-5 outline-none" data-testid="team-page-read">
     <section aria-label="How it works" class="v-card flex min-w-0 flex-col rounded-3xl px-[clamp(20px,3.5vw,40px)] pb-3 pt-1 max-sm:px-[18px]">
       <p class="m-0 border-b border-inset-line pb-3.5 pt-3 text-[14.5px] text-fg-2">{LEGEND}</p>
       {page.blocks.map((block, i) => (

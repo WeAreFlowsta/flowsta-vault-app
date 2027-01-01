@@ -9,7 +9,7 @@ import { BlockPage, ReadPage } from "~/components/teams/BlockPage";
 import { ChangedLines } from "~/components/teams/ChangeTeam";
 import { PartRows } from "~/components/teams/PartRows";
 import { Alert } from "~/components/ui/Alert";
-import { focusOn } from "~/components/ui/Blocks";
+import { focusOn, toTop } from "~/components/ui/Blocks";
 import { Button } from "~/components/ui/Button";
 import { Card, SectionLabel } from "~/components/ui/Card";
 import { StillWorking } from "~/components/ui/StillWorking";
@@ -90,6 +90,8 @@ export interface Writing {
   page: PageStore;
   /** It is being signed: what the team's page says next is this change. */
   signing: boolean;
+  /** Why it was not signed, for whoever was on another page by then. */
+  failed?: string | null;
 }
 
 /**
@@ -145,7 +147,7 @@ export const TeamPage = component$<{
     const now = writing[team];
     if (!now || busy.value) return;
     busy.value = true;
-    failed.value = null;
+    [failed.value, now.failed] = [null, null];
     // A copy: what is typed after this is no part of what is looked over.
     const page = JSON.parse(JSON.stringify(now.page)) as PageStore;
     const sent = { team, version: now.given.version, title: page.title, isA: page.is_a, blocks: sentBlocks(page.blocks) };
@@ -155,7 +157,7 @@ export const TeamPage = component$<{
       else {
         open.value = null;
         over.value = { sent, page, change: out };
-        window.scrollTo({ top: 0 });
+        await toTop();
         await focusOn("team-page-review-title");
       }
     } catch (e) {
@@ -170,7 +172,7 @@ export const TeamPage = component$<{
   const sign = $(async () => {
     const now = writing[team];
     if (!now || !over.value || busy.value) return;
-    [busy.value, now.signing, failed.value] = [true, true, null];
+    [busy.value, now.signing, failed.value, now.failed] = [true, true, null, null];
     try {
       const inForce = await askPage<boolean>("team_page_change", { ...over.value.sent, seen: over.value.change.seen });
       await onDone$(inForce);
@@ -178,10 +180,10 @@ export const TeamPage = component$<{
       await read().catch((e) => ([newest.value, failed.value] = [undefined, String(e)]));
       delete writing[team];
       over.value = null;
-      await focusOn("team-page-change");
+      await focusOn("team-page-read");
     } catch (e) {
       // What it does can be another by now: back to the page, to look again.
-      failed.value = String(e);
+      now.failed = String(e);
       over.value = null;
       now.signing = false;
     }
@@ -194,9 +196,10 @@ export const TeamPage = component$<{
   if (!now && newest.value === undefined) return failed.value ? <Alert tone="warn" title="This team's page can't be read" data-testid="team-page-failed">{failed.value}</Alert> : <StillWorking when />;
   if (!given || !base) return <Slot />;
 
-  const wrong = failed.value && (
+  const why = failed.value ?? now?.failed;
+  const wrong = why && (
     <Alert tone="warn" title="Not yet" data-testid="team-page-failed">
-      {failed.value}
+      {why}
     </Alert>
   );
   if (!now)

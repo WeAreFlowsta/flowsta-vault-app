@@ -206,6 +206,11 @@ test("changes are counted block by block, and typing a name as it was is none", 
   other.blocks.at(-1)!.steps = [{ needed: 3, of: ["committee"] }];
   assert.deepEqual(pageChanges(base, other).map((one) => one.what), ["New"]);
   other.blocks.pop();
+  // The same the other way round: a block that said the usual answer, taken out.
+  const more = club();
+  more.blocks = [...more.blocks, { ...liftedBlock("sign", more)!, key: more.next++ }];
+  more.rest = more.rest.filter((one) => one.part !== "sign");
+  assert.deepEqual(pageChanges(more, club()), []);
   other.blocks = [...other.blocks.slice(1), other.blocks[0]];
   assert.deepEqual(pageChanges(base, other).map((one) => one.title), ["The order"]);
 });

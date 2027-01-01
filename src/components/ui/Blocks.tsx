@@ -258,6 +258,9 @@ export const focusOn = $((testid: string) => {
   setTimeout(() => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`)?.focus({ preventScroll: true }), 80);
 });
 
+/** The page from its top again: what scrolls is the part beside the menu. */
+export const toTop = $(() => document.querySelector("main")?.scrollTo({ top: 0 }));
+
 /** Puts the focus on the block at a place, or on the last one. */
 export const focusBlock = $((at: number) => {
   setTimeout(() => {

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Steps } from "~/components/agreements/Steps";
 import { BlockPage } from "~/components/teams/BlockPage";
 import { Alert } from "~/components/ui/Alert";
+import { toTop } from "~/components/ui/Blocks";
 import { Button } from "~/components/ui/Button";
 import { Choice } from "~/components/ui/Choice";
 import { Field } from "~/components/ui/Field";
@@ -97,7 +98,7 @@ export const NewTeam = component$<{
     at.page.title = title.value;
     failed.value = null;
     step.value = 2;
-    window.scrollTo({ top: 0 });
+    return toTop();
   });
   const startNow = $(async () => {
     const from = templates.value.find((one) => one.id === picked.value);

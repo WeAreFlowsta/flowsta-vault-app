@@ -516,6 +516,8 @@ export function pageChanges(base: PageStore, now: PageStore): PageChange[] {
     if (!was || !same(was, block)) out.push({ key: block.key, title: blockTitle(block, now.blocks, now.is_a), what: was ? "Changed" : "New" });
   }
   for (const was of base.blocks) {
+    // Nor does taking out a block that said the usual answer.
+    if (now.rest.some((usual) => usual.part === was.part && same(usual, was))) continue;
     if (!now.blocks.some((block) => block.key === was.key)) out.push({ key: null, title: blockTitle(was, base.blocks, base.is_a), what: "Taken out" });
   }
   const order = (page: PageStore, other: PageStore) => page.blocks.map((block) => block.key).filter((key) => other.blocks.some((block) => block.key === key)).join();
