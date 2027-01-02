@@ -239,8 +239,15 @@ fn problems_out(problems: &[format::Problem]) -> Vec<ProblemOut> {
 }
 
 /// The records about an agreement whose signatures hold, with the ones that
-/// do not left out. A record this Vault cannot check is never counted.
-fn checked(agreement: &format::Agreement, signed: &[Value]) -> Vec<format::Checked> {
+/// do not left out, and without those that count for nothing in the team it
+/// starts ([`crate::phrase_keys::that_count`]). A record this Vault cannot
+/// check is never counted.
+pub(crate) fn checked(document: &Value, agreement: &format::Agreement, signed: &[Value]) -> Vec<format::Checked> {
+    crate::phrase_keys::that_count(document, signed).into_iter().filter_map(|record| format::check_signed(agreement, record, &NoRecords).ok()).collect()
+}
+
+/// Every record whose signature holds, whether or not it counts.
+fn holding(agreement: &format::Agreement, signed: &[Value]) -> Vec<format::Checked> {
     signed.iter().filter_map(|record| format::check_signed(agreement, record, &NoRecords).ok()).collect()
 }
 
@@ -326,7 +333,7 @@ pub(crate) fn known_people(held: &[Kept], me: &str, found: &std::collections::Ha
     let mut people: Vec<KnownPerson> = Vec::new();
     for kept in held.iter().filter(|kept| !kept.draft && !kept.request) {
         let Ok(agreement) = format::check(&kept.document) else { continue };
-        let records = checked(&agreement, &kept.signed);
+        let records = checked(&kept.document, &agreement, &kept.signed);
         for did in others(&agreement, me) {
             let signed_as = records.iter().filter(|c| c.signed.signer == did && !matches!(c.signed.act, format::Act::AskName | format::Act::Comment)).find_map(|c| c.signed.username.clone());
             let username = signed_as.or_else(|| found.get(&did).cloned());
@@ -388,7 +395,7 @@ const ASKS_KEPT: usize = 40;
 pub(crate) fn take_in(agreement: &format::Agreement, held: &mut Vec<Value>, incoming: &[Value], now: u64) {
     let act_of = |record: &Value| record.get("act").and_then(Value::as_str).map(str::to_string);
     let from = |record: &Value| record.get("signer").and_then(Value::as_str).map(str::to_string);
-    let open = held.is_empty() || matches!(format::standing(agreement, &checked(agreement, held), now, &no_team_rule).state, format::State::Waiting | format::State::PartlySigned);
+    let open = held.is_empty() || matches!(format::standing(agreement, &holding(agreement, held), now, &no_team_rule).state, format::State::Waiting | format::State::PartlySigned);
     for record in incoming {
         if held.len() >= RECORDS_KEPT {
             return;
@@ -523,7 +530,7 @@ pub(crate) fn row(kept: &Kept, updated_at: u64, me: Option<&str>, now: u64) -> R
             }
         }
     };
-    let records = checked(&agreement, &kept.signed);
+    let records = checked(&kept.document, &agreement, &kept.signed);
     let standing = format::standing(&agreement, &records, now, &no_team_rule);
     let delivery: Vec<(String, &'static str)> = match me {
         Some(me) if own_records(kept, me) > 0 => others(&agreement, me).into_iter().map(|to| {
@@ -1071,7 +1078,7 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
     }
     let agreement = format::check(&kept.document).map_err(|_| "This agreement no longer passes the check.".to_string())?;
     let now = now_ms();
-    let standing = format::standing(&agreement, &checked(&agreement, &kept.signed), now, &no_team_rule).state;
+    let standing = format::standing(&agreement, &checked(&kept.document, &agreement, &kept.signed), now, &no_team_rule).state;
     let open = matches!(standing, format::State::Waiting | format::State::PartlySigned);
     let in_force = matches!(standing, format::State::InForce | format::State::Ending);
     let allowed = match act {
@@ -1093,11 +1100,13 @@ pub async fn agreement_act(key: String, act: String, stated_name: Option<String>
             _ => "This agreement is no longer open.".to_string(),
         });
     }
+    // In an agreement a team starts with, a word of this identity's counts
+    // only from a device the team would know as its own, a no as well.
+    if let Some(why) = crate::phrase_keys::not_mine(&state, &me, &kept.document, act == format::Act::Sign).await? {
+        return Err(why);
+    }
     if act == format::Act::Sign {
         if let Some(why) = crate::team_words::not_signed(&kept.document) {
-            return Err(why);
-        }
-        if let Some(why) = crate::phrase_keys::not_mine(&state, &me, &kept.document).await? {
             return Err(why);
         }
         let left = attachments_left(&agreement, &kept.seen);
@@ -1180,7 +1189,7 @@ pub(crate) fn comment_record(kept: &Kept, me: &str, on: u32, text: &str, now: u6
         return Err("Accept this request before commenting on it.".into());
     }
     let agreement = format::check(&kept.document).map_err(|_| "This agreement no longer passes the check.".to_string())?;
-    let records = checked(&agreement, &kept.signed);
+    let records = checked(&kept.document, &agreement, &kept.signed);
     let standing = format::standing(&agreement, &records, now, &no_team_rule);
     if !matches!(standing.state, format::State::Waiting | format::State::PartlySigned) {
         return Err("This agreement is no longer open, so it takes no more comments.".into());
@@ -1213,7 +1222,7 @@ pub(crate) fn ask_name_record(kept: &Kept, me: &str, whom: &str, name: &str, now
         return Err("Accept this request before asking anything about it.".into());
     }
     let agreement = format::check(&kept.document).map_err(|_| "This agreement no longer passes the check.".to_string())?;
-    let records = checked(&agreement, &kept.signed);
+    let records = checked(&kept.document, &agreement, &kept.signed);
     let standing = format::standing(&agreement, &records, now, &no_team_rule);
     if !matches!(standing.state, format::State::Waiting | format::State::PartlySigned) {
         return Err("This agreement is no longer open.".into());
@@ -1504,7 +1513,7 @@ pub(crate) fn review_out(kept: &Kept, me: Option<&str>, now: u64) -> Option<Revi
         return None;
     }
     let agreement = format::check(&kept.document).ok()?;
-    let records = checked(&agreement, &kept.signed);
+    let records = checked(&kept.document, &agreement, &kept.signed);
     let standing = format::standing(&agreement, &records, now, &no_team_rule);
     let review = format::review(&agreement, &records, &standing, now)?;
     let looked: Vec<(String, u64)> = review.looked.iter().filter_map(|(party, at)| match (party, at) {
@@ -1658,7 +1667,7 @@ pub(crate) fn attachment_name(name: &str) -> String {
 /// The maker's name as their own `made` record gives it, or their short identity.
 pub(crate) fn maker_name(agreement: &format::Agreement, signed: &[Value]) -> Option<String> {
     let maker = agreement.made_by.as_deref()?;
-    let given = checked(agreement, signed).into_iter().find(|c| c.signed.act == format::Act::Made && c.signed.signer == maker).and_then(|c| c.signed.username);
+    let given = holding(agreement, signed).into_iter().find(|c| c.signed.act == format::Act::Made && c.signed.signer == maker).and_then(|c| c.signed.username);
     Some(given.map(|name| format!("@{name}")).unwrap_or_else(|| format::short(maker)))
 }
 
@@ -1808,7 +1817,7 @@ pub(crate) fn signature_records(kept: &Kept, me: &str, now: u64) -> Vec<Signatur
     }
     let Ok(agreement) = format::check(&kept.document) else { return Vec::new() };
     let this = row(kept, 0, Some(me), now);
-    checked(&agreement, &kept.signed)
+    checked(&kept.document, &agreement, &kept.signed)
         .iter()
         // An ask for a name is no signature a person looks for in a list.
         .filter(|record| record.signed.signer == me && !matches!(record.signed.act, format::Act::AskName | format::Act::Comment))

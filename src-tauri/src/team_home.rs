@@ -1687,6 +1687,16 @@ pub(crate) fn sign_as(state: &AppState, me: &str, text: &str, at: u64) -> Result
     Ok(signed)
 }
 
+/// The same, in a team this identity is in: only where the team counts what
+/// this device signs. Anything else it wrote there would be nothing, and
+/// would be taken for done by the devices that count.
+pub(crate) fn sign_in(state: &AppState, team: &teams::State, me: &str, text: &str, at: u64) -> Result<teams::Signature, String> {
+    if !crate::phrase_keys::counts_in(state, team, me) {
+        return Err(crate::phrase_keys::why_not(state, team.keys_of(me)).into());
+    }
+    sign_as(state, me, text, at)
+}
+
 /// This device's signature on the change that brings this identity into a
 /// team, with the keys it names: from then on the team knows it by them.
 pub(crate) fn sign_coming_in(state: &AppState, me: &str, team: &str, proposal: &str, keys: teams::PersonKeys, at: u64) -> Result<teams::Signature, String> {
@@ -1715,7 +1725,7 @@ async fn founded(state: &Arc<AppState>, me: &str) -> Result<Vec<(crate::agreemen
 /// Whether an agreement came into force, by every record this Vault holds of it.
 fn came_into_force(document: &Value, signed: &[Value], now: u64) -> bool {
     let Ok(agreement) = flowsta_agreements::check(document) else { return false };
-    let checked: Vec<flowsta_agreements::Checked> = signed.iter().filter_map(|record| flowsta_agreements::check_signed(&agreement, record, &flowsta_certificates::NoRecords).ok()).collect();
+    let checked = crate::agreements::checked(document, &agreement, signed);
     !matches!(flowsta_agreements::standing(&agreement, &checked, now, &|_, _, _| None).state, flowsta_agreements::State::Waiting | flowsta_agreements::State::PartlySigned | flowsta_agreements::State::Declined | flowsta_agreements::State::Withdrawn | flowsta_agreements::State::Expired)
 }
 
@@ -1770,7 +1780,10 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     // a hand-over counts as anything else they sign in the team does.
     let text = hand_over_text(&secrets, &signed.signer, signed.at);
     let counts = |team: &teams::State| team.counts(&signed, &text, &records).is_ok();
-    let mut by_their_device = None;
+    let by_their_device;
+    // The people a history that came along names, whose keys are not known
+    // here: looked up before anything rests on them.
+    let mut new_people: Vec<(String, [u8; 32])> = Vec::new();
     let maker = match &have {
         // Already in this team: its history is read from its home.
         Some(held) => {
@@ -1783,7 +1796,10 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
             // By what is held here where it knows them, else by what came along.
             by_their_device = Some(match record.state.keys_of(&by) {
                 Some(_) => counts(&record.state),
-                None => carried.as_ref().and_then(|carried| carried.pieces().read(&held.team, &records).ok()).is_some_and(|carried| counts(&carried.state)),
+                None => carried.as_ref().and_then(|carried| carried.pieces().read(&held.team, &records).ok()).is_some_and(|carried| {
+                    new_people = crate::phrase_keys::new_in(&carried.state, &record.state.keys);
+                    counts(&carried.state)
+                }),
             });
             match held_maker(&pieces, &record, carried.as_ref(), &secrets, &by, me, &records) {
                 Maker::Is(maker) => Some(maker),
@@ -1806,7 +1822,13 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
             None => match mail.get("history").and_then(|history| serde_json::from_value::<History>(history.clone()).ok()) {
                 Some(history) => match joiner_maker(&history, &secrets, me, &records) {
                     Some(maker) => {
-                        by_their_device = history.pieces().read(&secrets.team, &records).ok().map(|record| counts(&record.state));
+                        let carried = history.pieces().read(&secrets.team, &records).ok();
+                        by_their_device = carried.as_ref().map(|record| counts(&record.state));
+                        // Against the history of the invite this person took. Where they came
+                        // by the team's link there is none, and whoever hands over is asked about.
+                        let invited: Vec<(String, teams::KnownKeys)> = invites_all(state).await?.into_iter().filter(|(invite, _)| invite.team == secrets.team && invite.answer.is_some()).filter_map(|(invite, _)| invite.history.pieces().read(&invite.team, &records).ok()).flat_map(|record| record.state.keys).collect();
+                        new_people = carried.map(|record| crate::phrase_keys::new_in(&record.state, &invited)).unwrap_or_default();
+                        new_people.retain(|(did, _)| *did != me && (!invited.is_empty() || *did == by));
                         Some(maker)
                     }
                     None => return Ok(Taken::No),
@@ -1823,6 +1845,14 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     if by_their_device != Some(true) {
         log::info!("[team home] a hand-over not signed by a device of that home's maker was not taken");
         return Ok(Taken::No);
+    }
+    match crate::phrase_keys::are_their_own(new_people).await {
+        crate::phrase_keys::Theirs::Yes => {}
+        crate::phrase_keys::Theirs::NotAsked => return Ok(Taken::NotYet),
+        crate::phrase_keys::Theirs::Another => {
+            log::warn!("[team home] a hand-over waits: its history names another recovery phrase's key for somebody than that person's");
+            return Ok(Taken::Waits { from: format!("{by} {}", secrets.team), most: 10 });
+        }
     }
     let mut held = have.unwrap_or_else(|| Held { team: secrets.team.clone(), ..Default::default() });
     if !held.take(secrets.clone()) {
@@ -1998,12 +2028,16 @@ async fn take_accept(state: &Arc<AppState>, me: &str, mail: &Value) -> Result<Ta
         log::info!("[team home] an answer to an invite was not taken: {}", why);
         return Ok(Taken::No);
     }
-    if crate::phrase_keys::names_another(&signature).await {
-        log::info!("[team home] an answer to an invite was not taken: it names another recovery phrase's key than that person's");
-        return Ok(Taken::No);
-    }
     if has_signed(&record.state, proposal, &signature.signer, &pieces.signatures) {
         return Ok(Taken::No);
+    }
+    match crate::phrase_keys::names_their_own(&record.state, &signature).await {
+        crate::phrase_keys::Theirs::Yes => {}
+        crate::phrase_keys::Theirs::NotAsked => return Ok(Taken::NotYet),
+        crate::phrase_keys::Theirs::Another => {
+            log::info!("[team home] an answer to an invite was not taken: it names another recovery phrase's key than that person's");
+            return Ok(Taken::No);
+        }
     }
     write(state, &current, &Piece::Signature { proposal: hash.to_string(), signature }).await?;
     Ok(Taken::Yes)
@@ -2447,6 +2481,9 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         return Ok(changed);
     }
     note_stages(&record, me);
+    // A device of theirs the team does not count signs nothing here: what
+    // is theirs to say, hand over or write down is left to one that does.
+    let counted = crate::phrase_keys::counts_in(state, &record.state, me);
     // A change that has every signature it needs goes into the history.
     if place_ready(state, me, &current, &pieces, &record, &known).await? {
         pieces = read(state, held).await?;
@@ -2458,7 +2495,8 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     }
     // A change of this identity's own that the agreement says is shown to
     // the team first, and is not shown yet.
-    for proposal in to_show(&pieces, &record, &held.cleared, me, crate::agreements::now_ms()) {
+    let shows = if counted { to_show(&pieces, &record, &held.cleared, me, crate::agreements::now_ms()) } else { Vec::new() };
+    for proposal in shows {
         log::info!("[team home] showing a change of this identity's own to the team");
         match say_at_once(state, &held.team, json!({ "act": "open", "shows": proposal.to_value() })).await {
             Ok(()) => {
@@ -2472,7 +2510,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     }
     // This owner said they can act and another change went first: said
     // again, while the wait still stands.
-    if let Some(start) = cancel_again(&pieces, &record, me) {
+    if let Some(start) = cancel_again(&pieces, &record, me).filter(|_| counted) {
         match propose(state, &held.team, json!({ "act": "replace_cancel", "start": start }), None).await {
             Ok(_) => {
                 pieces = read(state, held).await?;
@@ -2483,7 +2521,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
     }
     // A date the agreement sets, once this device's clock is past it.
-    if let Some(event) = date_to_say(&pieces, &record, &known, me, crate::agreements::now_ms()) {
+    if let Some(event) = date_to_say(&pieces, &record, &known, me, crate::agreements::now_ms()).filter(|_| counted) {
         match propose(state, &held.team, json!({ "act": "happened", "event": event, "agreement": record.state.rules.hash }), None).await {
             Ok(_) => {
                 pieces = read(state, held).await?;
@@ -2494,7 +2532,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
     }
     // The day a rule holds until, the same way.
-    if let Some(rule) = end_to_say(&pieces, &record, &known, me, crate::agreements::now_ms()) {
+    if let Some(rule) = end_to_say(&pieces, &record, &known, me, crate::agreements::now_ms()).filter(|_| counted) {
         match propose(state, &held.team, json!({ "act": "ended", "rule": rule }), None).await {
             Ok(_) => {
                 pieces = read(state, held).await?;
@@ -2505,7 +2543,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
     }
     // The team's own last day, or too few people for long enough, the same way.
-    if let Some(rule) = team_end_to_say(&pieces, &record, &known, me, crate::agreements::now_ms()) {
+    if let Some(rule) = team_end_to_say(&pieces, &record, &known, me, crate::agreements::now_ms()).filter(|_| counted) {
         match propose(state, &held.team, json!({ "act": "ended", "rule": rule }), None).await {
             Ok(_) => {
                 pieces = read(state, held).await?;
@@ -2516,7 +2554,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
     }
     // The day a person is in the team until, the same way.
-    if let Some(member) = member_to_end(&pieces, &record, &known, me, crate::agreements::now_ms()) {
+    if let Some(member) = member_to_end(&pieces, &record, &known, me, crate::agreements::now_ms()).filter(|_| counted) {
         match propose(state, &held.team, json!({ "act": "end_member", "member": member }), None).await {
             Ok(_) => {
                 pieces = read(state, held).await?;
@@ -2615,8 +2653,9 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     }
     // Where the history stands, once a day, by this identity.
     let now = crate::agreements::now_ms();
-    if record.state.number > 0 && !pieces.heads.iter().any(|head| head.signed.signer == me && head.head == record.state.head && head.signed.at.saturating_add(HEAD_EVERY_MS) > now) {
-        let signed = sign_as(state, me, &teams::head_text(&held.team, record.state.number, &record.state.head, me, now), now)?;
+    let noted = pieces.heads.iter().any(|head| head.signed.signer == me && head.head == record.state.head && head.signed.at.saturating_add(HEAD_EVERY_MS) > now && record.state.counts(&head.signed, &head.text(), &records).is_ok());
+    if counted && record.state.number > 0 && !noted {
+        let signed = sign_in(state, &record.state, me, &teams::head_text(&held.team, record.state.number, &record.state.head, me, now), now)?;
         write(state, &current, &Piece::Head(teams::Head { team: held.team.clone(), number: record.state.number, head: record.state.head.clone(), signed })).await?;
         changed = true;
     }
@@ -2664,7 +2703,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
     // What this identity made goes to every other person in the team, once
     // it is the home the history read here names last.
     let named = held.to_hand_over(&makers).is_some_and(|home| home.cause == current.cause);
-    if named && held.made_here(&current) {
+    if counted && named && held.made_here(&current) {
         let history = History::of(&pieces, &record);
         let before = held.handed.len();
         for member in record.state.members.iter().filter(|member| matches!(member.kind, teams::Kind::Person | teams::Kind::ByLink) && member.did != me) {
@@ -2684,7 +2723,7 @@ async fn round_one(state: &Arc<AppState>, resources: &std::path::Path, me: &str,
         }
     }
     // A computer that keeps copies gets the home's seed, and nothing else, from whoever added it.
-    if named && crate::team_keeper::hand_over(state, me, held, &current, &record).await? {
+    if counted && named && crate::team_keeper::hand_over(state, me, held, &current, &record).await? {
         keep_held(state, me, held).await?;
         changed = true;
     }
@@ -2792,6 +2831,10 @@ pub(crate) fn timed_waiting(pieces: &Pieces, record: &teams::Record, known: &BTr
 /// the nodes have held it ([`time_round`]).
 async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String, u64>) -> Result<bool, String> {
     let records = flowsta_certificates::NoRecords;
+    // Not by a device the team does not count: another of theirs places it.
+    if !crate::phrase_keys::counts_in(state, &record.state, me) {
+        return Ok(false);
+    }
     let mut at_state = record.state.clone();
     let mut placed = false;
     // A change that rests on a time is placed once its proposal's time is
@@ -2831,7 +2874,7 @@ async fn place_ready(state: &Arc<AppState>, me: &str, current: &Secrets, pieces:
             continue;
         }
         let (hash, number) = (proposal.hash(), at_state.number + 1);
-        let signed = sign_as(state, me, &teams::place_text(&at_state.team, &teams::placed_as(&hash, &signatures), &at_state.head, number, me, now), now)?;
+        let signed = sign_in(state, &at_state, me, &teams::place_text(&at_state.team, &teams::placed_as(&hash, &signatures), &at_state.head, number, me, now), now)?;
         let entry = teams::Entry { proposal, signatures, previous: at_state.head.clone(), number, placed: signed };
         let placed_as = entry.hash();
         // Only what the team's own rules take goes in.
@@ -2909,7 +2952,7 @@ pub(crate) async fn say_signal(state: &Arc<AppState>, team: &str, proposal: &str
     }
     let words = words.map(|words| words.trim().to_string()).filter(|words| !words.is_empty());
     let now = crate::agreements::now_ms();
-    let signed = sign_as(state, &me, &teams::signal_text(team, proposal, says, words.as_deref(), &me, now), now)?;
+    let signed = sign_in(state, &record.state, &me, &teams::signal_text(team, proposal, says, words.as_deref(), &me, now), now)?;
     // Read back as the library reads it, so words it would refuse are refused here.
     let signal = teams::Signal::from_value(&teams::Signal { team: team.to_string(), proposal: proposal.to_string(), says, words, signed }.to_value())?;
     write(state, &current, &Piece::Signal(signal)).await
@@ -2954,7 +2997,7 @@ pub(crate) async fn say_at_once(state: &Arc<AppState>, team: &str, change: Value
         let proposal = teams::Proposal::from_value(&value)?;
         let hash = proposal.hash();
         let (at_state, number) = (&record.state, record.state.number + 1);
-        let entry = teams::Entry { signatures: vec![sign_as(state, &me, &teams::sign_text(team, &hash, &me, now), now)?], previous: at_state.head.clone(), number, placed: sign_as(state, &me, &teams::place_text(team, &hash, &at_state.head, number, &me, now), now)?, proposal };
+        let entry = teams::Entry { signatures: vec![sign_in(state, at_state, &me, &teams::sign_text(team, &hash, &me, now), now)?], previous: at_state.head.clone(), number, placed: sign_in(state, at_state, &me, &teams::place_text(team, &hash, &at_state.head, number, &me, now), now)?, proposal };
         teams::apply(at_state, &entry, &flowsta_certificates::NoRecords, &|_| None)?;
     }
     match Box::pin(propose_as_written(state, team, &value)).await? {
@@ -3166,7 +3209,7 @@ pub(crate) fn times_wanted(pieces: &Pieces, record: &teams::Record, known: &BTre
         if !matches!(start.proposal.act, teams::Act::ReplaceStart { .. } | teams::Act::Open { .. }) && state.person(me).is_none() {
             continue;
         }
-        let mine: Vec<&teams::Head> = pieces.heads.iter().filter(|head| head.signed.signer == me && head.team == state.team && pieces.follows(&chain, head, began, start.number)).collect();
+        let mine: Vec<&teams::Head> = pieces.heads.iter().filter(|head| head.signed.signer == me && head.team == state.team && pieces.follows(&chain, head, began, start.number)).filter(|head| state.counts(&head.signed, &head.text(), &flowsta_certificates::NoRecords).is_ok()).collect();
         if mine.iter().any(|head| times.contains_key(&head_about(head))) {
             continue;
         }
@@ -3424,9 +3467,9 @@ pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value:
     let alone = [me.clone()];
     if !needs_time(&record.state, &proposal, &alone) && record.state.showing(&proposal.act, &hash, &alone) == teams::Showing::Free && has_its_number(&record.state, &proposal, &alone) {
         let now = crate::agreements::now_ms().max(proposal.at);
-        let signature = sign_as(state, &me, &teams::sign_text(team, &hash, &me, now), now)?;
+        let signature = sign_in(state, &record.state, &me, &teams::sign_text(team, &hash, &me, now), now)?;
         let number = record.state.number + 1;
-        let placed = sign_as(state, &me, &teams::place_text(team, &hash, &record.state.head, number, &me, now), now)?;
+        let placed = sign_in(state, &record.state, &me, &teams::place_text(team, &hash, &record.state.head, number, &me, now), now)?;
         let entry = teams::Entry { proposal: proposal.clone(), signatures: vec![signature], previous: record.state.head.clone(), number, placed };
         if let Err(why) = teams::apply(&record.state, &entry, &flowsta_certificates::NoRecords, &|_| None) {
             return Err(why);
@@ -3478,7 +3521,7 @@ fn signed_now(state: &Arc<AppState>, me: &str, pieces: &Pieces, record: &teams::
     if found.open_until.is_some_and(|until| now > until) {
         return Err("This change is no longer open.".into());
     }
-    sign_as(state, me, &teams::sign_text(&found.team, &found.hash(), me, now), now)
+    sign_in(state, &record.state, me, &teams::sign_text(&found.team, &found.hash(), me, now), now)
 }
 
 /// Writes this identity's signature beside a change, and places the change
@@ -6069,7 +6112,7 @@ pub(crate) async fn secret_set(state: &Arc<AppState>, team: &str, name: &str, va
         return Err(NOT_YOURS_TO_SET.into());
     }
     let to = crate::team_secrets::holders(&record.state, name, now);
-    let piece = crate::team_secrets::make(team, name, value, &to, now, |text| sign_as(state, &me, text, now))?;
+    let piece = crate::team_secrets::make(team, name, value, &to, now, |text| sign_in(state, &record.state, &me, text, now))?;
     write(state, &current, &Piece::Secret(piece)).await
 }
 
@@ -6215,9 +6258,9 @@ pub(crate) async fn secrets_opened(state: &Arc<AppState>) -> Result<(Vec<crate::
 
 /// Writes down one use of a secret: who, when, and the command as approved.
 pub(crate) async fn secret_used(state: &Arc<AppState>, team: &str, secret: &crate::team_secrets::Secret, command: &str) -> Result<(), String> {
-    let (me, _, current, _, _) = open_team(state, team).await?;
+    let (me, _, current, _, record) = open_team(state, team).await?;
     let now = crate::agreements::now_ms();
-    let piece = crate::team_secrets::used(secret, command, &me, now, |text| sign_as(state, &me, text, now))?;
+    let piece = crate::team_secrets::used(secret, command, &me, now, |text| sign_in(state, &record.state, &me, text, now))?;
     write(state, &current, &Piece::SecretUsed(piece)).await
 }
 
@@ -6230,7 +6273,7 @@ pub(crate) async fn secret_uses(state: &Arc<AppState>, team: &str) -> Result<Vec
 /// Hands each secret this identity can open to whoever may use it now and
 /// has not been given it. True when something was written.
 async fn hand_secrets_on(state: &Arc<AppState>, me: &str, current: &Secrets, pieces: &Pieces, team: &teams::State) -> Result<bool, String> {
-    if pieces.secrets.is_empty() {
+    if pieces.secrets.is_empty() || !crate::phrase_keys::counts_in(state, team, me) {
         return Ok(false);
     }
     let Some(seed) = crate::delivery::identity_seed(state) else { return Ok(false) };
@@ -6243,7 +6286,7 @@ async fn hand_secrets_on(state: &Arc<AppState>, me: &str, current: &Secrets, pie
         }
         let Some(opened) = secret.open(me, &seed) else { continue };
         for to in waiting {
-            let piece = crate::team_secrets::share(&secret, &opened, &to, me, now, |text| sign_as(state, me, text, now))?;
+            let piece = crate::team_secrets::share(&secret, &opened, &to, me, now, |text| sign_in(state, team, me, text, now))?;
             write(state, current, &Piece::SecretShared(piece)).await?;
             wrote = true;
         }
@@ -7659,7 +7702,7 @@ pub(crate) fn starting_of(document: &Value, signed: &[Value], now: u64) -> Optio
     if agreement.replaces.is_some() {
         return None;
     }
-    let checked: Vec<flowsta_agreements::Checked> = signed.iter().filter_map(|record| flowsta_agreements::check_signed(&agreement, record, &flowsta_certificates::NoRecords).ok()).collect();
+    let checked = crate::agreements::checked(document, &agreement, signed);
     let standing = flowsta_agreements::standing(&agreement, &checked, now, &|_, _, _| None);
     let state = match standing.state {
         flowsta_agreements::State::Waiting | flowsta_agreements::State::PartlySigned => "waiting",
@@ -9026,6 +9069,10 @@ pub(crate) mod tests {
         let (record, known) = pieces.read_timed(&team, &none).unwrap();
         assert_eq!(times_wanted(&pieces, &record, &known, &did(2), now), vec![head_about(&seen)], "2's Vault gets a time for its note");
         assert!(!times_wanted(&pieces, &record, &known, &did(3), now).contains(&head_about(&seen)));
+        // One in 2's name, dated before it and made with their identity's key alone, does not take its place.
+        let mut in_their_name = pieces.clone();
+        in_their_name.heads.insert(0, teams::Head { signed: sign_with_identity_alone(2, &teams::head_text(&team, 1, &start.hash(), &did(2), seen.signed.at - 10), seen.signed.at - 10), ..seen.clone() });
+        assert_eq!(times_wanted(&in_their_name, &record, &known, &did(2), now), vec![head_about(&seen)]);
         assert_eq!(applied(&pieces), 1);
 
         // Held four days after the start: the wait counts from there, and
@@ -10607,6 +10654,21 @@ pub(crate) mod tests {
         let mut declined = signed.clone();
         declined.push(record(2, flowsta_agreements::Act::Decline));
         let stopped = starting_of(&document, &declined, T0 + 2000).unwrap();
+        // A word in somebody's name made with their identity's key alone
+        // is none: it neither stops the team nor completes its agreement.
+        let hash = flowsta_agreements::check(&document).unwrap().hash;
+        let alone = |act: flowsta_agreements::Act, at: u64| {
+            use ed25519_dalek::Signer;
+            let mut record = flowsta_agreements::Signed { act, party: did(2), signer: did(2), at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, phrase_key: None, device_key: None, certificate: None, signature: Vec::new() };
+            record.signature = ed25519_dalek::SigningKey::from_bytes(&[2; 32]).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
+            record.to_value()
+        };
+        for act in [flowsta_agreements::Act::Decline, flowsta_agreements::Act::Sign] {
+            let with: Vec<Value> = signed.iter().cloned().chain([alone(act, T0 + 1500)]).collect();
+            assert!(flowsta_agreements::check_signed(&flowsta_agreements::check(&document).unwrap(), with.last().unwrap(), &flowsta_certificates::NoRecords).is_ok(), "it reads as theirs to whoever does not know better");
+            assert_eq!(starting_of(&document, &with, T0 + 2000).expect("it is still being started").state, "waiting");
+            assert!(!came_into_force(&document, &with, T0 + 2000));
+        }
         assert_eq!((stopped.state, stopped.declined), ("declined", vec![dana.clone()]));
         // Everyone signed: it is a team now, and no longer one being started.
         signed.extend([record(2, flowsta_agreements::Act::Sign), record(3, flowsta_agreements::Act::Sign)]);

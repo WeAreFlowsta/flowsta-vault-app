@@ -271,7 +271,7 @@ pub(crate) async fn send(state: &Arc<AppState>, team: &str, what: &str, why: Opt
     }
     let at = crate::agreements::now_ms();
     let since = record.state.asks_from.clone();
-    let signed = crate::team_home::sign_as(state, &me, &ask_text(team, what, why.as_deref(), &since, &me, at), at)?;
+    let signed = crate::team_home::sign_in(state, &record.state, &me, &ask_text(team, what, why.as_deref(), &since, &me, at), at)?;
     let mail = json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": KIND, "team": team, "what": what, "why": why, "since": since, "signed": signed.to_value() }).to_string().into_bytes();
     let mut left = 0;
     for person in &who {

@@ -895,12 +895,18 @@ async fn card_from_flowsta(who: &str) -> Result<Option<Person>, String> {
 }
 
 /// The public key from a person's recovery phrase, from their card.
-pub(crate) async fn phrase_key_of(did: &str) -> Option<[u8; 32]> {
-    let person = tokio::time::timeout(CARD_WITHIN, card_from_flowsta(did)).await.ok()?.ok()??;
-    if person.did != did {
-        return None;
+pub(crate) async fn phrase_key_of(did: &str) -> crate::phrase_keys::Card {
+    use crate::phrase_keys::Card;
+    match tokio::time::timeout(CARD_WITHIN, card_from_flowsta(did)).await {
+        Ok(Ok(Some(person))) if person.did == did => match (&person.phrase_key, phrase_key_in(&person)) {
+            (_, Some(key)) => Card::Names(key),
+            (None, None) => Card::NamesNone,
+            // A key that does not read is not the same as none.
+            (Some(_), None) => Card::NotRead,
+        },
+        Ok(Ok(None)) => Card::NamesNone,
+        _ => Card::NotRead,
     }
-    phrase_key_in(&person)
 }
 
 fn phrase_key_in(person: &Person) -> Option<[u8; 32]> {
@@ -986,7 +992,7 @@ pub(crate) async fn find_person_inner(who: String, state: &Arc<AppState>) -> Res
     };
     let Some(mut person) = person_of(asked, on_network, &who)? else { return Ok(None) };
     if let Some(key) = phrase_key_in(&person) {
-        crate::phrase_keys::remember(&person.did, key);
+        crate::phrase_keys::remember(&person.did, Some(key));
     }
     if let Some(username) = person.username.as_deref() {
         remember_found(&state.identity_root(), &person.did, username);

@@ -309,7 +309,7 @@ pub(crate) async fn hand_over(state: &Arc<AppState>, me: &str, held: &mut crate:
         }
         let at = crate::agreements::now_ms();
         let home = KeptHome { generation: current.generation, cause: current.cause.clone(), seed: current.seed.clone() };
-        let signed = crate::team_home::sign_as(state, me, &keep_text(&current.team, &home, &keeper, me, at), at)?;
+        let signed = crate::team_home::sign_in(state, &record.state, me, &keep_text(&current.team, &home, &keeper, me, at), at)?;
         match crate::delivery::leave(&keeper, &keep_mail(crate::delivery::MAIL_FORMAT, &current.team, &home, &signed)).await {
             Ok(receipt) => {
                 held.handed.push(crate::team_home::Handed { to: keeper, generation: current.generation, cause: current.cause.clone(), receipt, at });

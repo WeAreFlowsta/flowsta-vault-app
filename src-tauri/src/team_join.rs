@@ -553,7 +553,7 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
     let ends = at + days * DAY_MS;
     let roles = vec![role];
     let said = said_hash(&rules.title, rules.is_a.as_deref(), &sentences, &Beside { words: &everything.words, about: &everything.about, named: &everything.named });
-    let signed = crate::team_home::sign_as(state, &me, &link_text(team, &id, &rules.hash, &roles, ends, &said, &asks_hash(&ask), &me, at), at)?;
+    let signed = crate::team_home::sign_in(state, team_state, &me, &link_text(team, &id, &rules.hash, &roles, ends, &said, &asks_hash(&ask), &me, at), at)?;
     let described = Described { team: team.to_string(), title: rules.title.clone(), is_a: rules.is_a.clone(), sentences, roles, agreement: rules.hash.clone(), ask, ends, signed: signed.to_value(), anyone, ask_days: Some(rules.lengths.join_ask_days()), words: everything.words, about: everything.about, named: everything.named };
     let plain = serde_json::to_vec(&described).map_err(|e| e.to_string())?;
     if plain.len() > MAX_BODY {
@@ -794,10 +794,6 @@ pub(crate) async fn take_open(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         log::info!("[team join] a joining was not taken: {}", why);
         return Ok(Taken::No);
     }
-    if crate::phrase_keys::names_another(&signature).await {
-        log::info!("[team join] a joining was not taken: it names another recovery phrase's key than that person's");
-        return Ok(Taken::No);
-    }
     // So many joinings wait at once, one a person, and no more. One
     // that can no longer be placed is not counted.
     let waiting = pieces.waiting(&record);
@@ -808,6 +804,14 @@ pub(crate) async fn take_open(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         .collect();
     if !live.contains(&&proposal) && (live.iter().any(|have| have.by == proposal.by) || live.len() >= MAX_HELD) {
         return Ok(Taken::No);
+    }
+    match crate::phrase_keys::names_their_own(team_state, &signature).await {
+        crate::phrase_keys::Theirs::Yes => {}
+        crate::phrase_keys::Theirs::NotAsked => return Ok(Taken::NotYet),
+        crate::phrase_keys::Theirs::Another => {
+            log::info!("[team join] a joining was not taken: it names another recovery phrase's key than that person's");
+            return Ok(Taken::No);
+        }
     }
     if !pieces.proposals.contains(&proposal) {
         crate::team_home::write(state, &current, &crate::team_home::Piece::Proposal(proposal.clone())).await?;
