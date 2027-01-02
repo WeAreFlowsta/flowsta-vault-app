@@ -51,6 +51,14 @@ const ASK_AGAIN_MOST: u32 = 5;
 /// An app that asked what to do is waited for this long: the next time it
 /// is opened there should be an answer that is still good.
 const WANTED_MS: u64 = 30 * DAY_MS;
+/// The Vault's own part rests on an answer given this lately.
+const FRESH_MS: u64 = 60 * 60 * 1000;
+const ASKED_LONG_MS: u64 = 7 * DAY_MS;
+/// Homes that were let go of run on this long where someone in the team may
+/// still have to learn something there.
+const RUNS_ON_MS: u64 = 90 * DAY_MS;
+/// A key taken in from the mail is remembered this long by itself.
+const TAKEN_KEPT_MS: u64 = 7 * DAY_MS;
 /// An answer to one of this many questions asked last is taken.
 const QUESTIONS_KEPT: usize = 3;
 /// A member's Vault answers this long after its first look at a team: what
@@ -267,6 +275,17 @@ pub(crate) struct Waiting {
     /// what is here it does not: whose.
     #[serde(default)]
     pub doubt: Option<String>,
+    /// When the Vault did its own part. From then on it stays due: an app
+    /// opened a year later is told so, once the team was asked again.
+    #[serde(default)]
+    pub gone: Option<u64>,
+    /// How many saves that named the team were removed here.
+    #[serde(default)]
+    pub saves_removed: usize,
+    /// How many stay until the app they are of handed over a copy of what
+    /// the person added.
+    #[serde(default)]
+    pub saves_waiting: usize,
 }
 
 /// What spoke against a departure when the person said to remove anyway.
@@ -367,6 +386,16 @@ impl Waiting {
         if !self.newer.is_empty() {
             return Wait::Newer;
         }
+        if self.gone.is_some() {
+            if let Some(by) = &self.doubt {
+                return Wait::Doubt { by: by.clone() };
+            }
+            // Long after, the team is asked once more: a change can lose its
+            // place. Nobody answers for two days: it stands as it did.
+            let last = self.questions.first().map(|question| question.at).filter(|at| now.abs_diff(*at) < WANTED_MS);
+            let settled = last.is_some_and(|at| self.heard.as_ref().is_some_and(|heard| heard.at >= at) || now >= at.saturating_add(ANSWER_GOOD_MS));
+            return if settled { Wait::Due } else { Wait::Answer { since: last } };
+        }
         // A clock that went back starts no wait over and ends none early.
         // Someone who said "now" is told of the doubt that came since, and not of days.
         if now < self.until() && self.now.is_none() {
@@ -389,18 +418,47 @@ impl Waiting {
     /// Not before the days are over: the answer is what shows that they are.
     /// While an app waits for the answer it goes out again after a day.
     fn asks(&self, now: u64) -> bool {
-        if self.past.keeps || self.keep || self.said_now() || self.unsure || self.past.ask.is_empty() {
+        if self.past.keeps || self.keep || self.past.ask.is_empty() {
             return false;
         }
-        if self.answered(now) && self.withdrawn.is_none() && self.doubt.is_none() {
+        let since = |ms: u64| self.questions.first().is_none_or(|question| question.at > now || now - question.at >= ms);
+        let wanted = self.wanted.is_some_and(|at| now.abs_diff(at) < WANTED_MS);
+        // "Remove now" with no word from the team yet: it may not know of
+        // the leaving, and the home runs on until it does.
+        if self.gone.is_some() && self.past.how == How::Left && self.runs_on(now) {
+            return since(ASK_AGAIN_MS << self.asked.saturating_sub(1).min(ASK_AGAIN_MOST));
+        }
+        if self.gone.is_some() {
+            return wanted && since(WANTED_MS);
+        }
+        if self.said_now() || self.unsure {
             return false;
+        }
+        // The Vault does its part on a fresh answer only.
+        if self.answered(now) && self.withdrawn.is_none() && self.doubt.is_none() {
+            return !self.fresh(now) && since(ASK_AGAIN_MS);
         }
         if now < self.until() && self.now.is_none() {
             return false;
         }
-        let wanted = self.wanted.is_some_and(|at| now.abs_diff(at) < WANTED_MS);
-        let again = if wanted { ASK_AGAIN_MS } else { ASK_AGAIN_MS << self.asked.saturating_sub(1).min(ASK_AGAIN_MOST) };
-        self.questions.first().is_none_or(|question| question.at > now || now - question.at >= again)
+        since(if wanted { ASK_AGAIN_MS } else { ASK_AGAIN_MS << self.asked.saturating_sub(1).min(ASK_AGAIN_MOST) })
+    }
+
+    /// Whether the word it rests on is new enough for the Vault's own part:
+    /// what it drops, it drops for the person's other devices too, and one
+    /// of them may know since that they are in the team again.
+    fn fresh(&self, now: u64) -> bool {
+        // Two people who are never there in the same hour: after a week of
+        // asking, an answer that an app may act on is enough here too.
+        let long_asked = now >= self.until().saturating_add(ASKED_LONG_MS) && self.answered(now);
+        self.said_now() || long_asked || self.heard.as_ref().is_some_and(|heard| heard.at <= now && now - heard.at <= FRESH_MS)
+    }
+
+    /// Whether the homes run on after they were let go of, unread. Someone
+    /// who was away learns there that the team ended; and where the person
+    /// left and nobody said they know, the leaving may be nowhere else yet.
+    fn runs_on(&self, now: u64) -> bool {
+        self.gone.is_some_and(|at| now < at.saturating_add(RUNS_ON_MS)) && (self.past.how == How::Ended || (self.past.how == How::Left && self.heard.is_none()))
     }
 
     /// As what acts on it reads it.
@@ -428,7 +486,7 @@ pub(crate) fn looked(kept: Option<Waiting>, past: Option<Past>, pressed: bool, n
             kept.past = past;
             Some(kept)
         }
-        _ => Some(Waiting { past, seen: now, pressed, questions: Vec::new(), asked: 0, heard: None, now: None, keep: false, newer: BTreeSet::new(), lost: Vec::new(), wanted: None, unsure: false, told: BTreeMap::new(), stood: BTreeMap::new(), withdrawn: None, doubt: None }),
+        _ => Some(Waiting { past, seen: now, pressed, questions: Vec::new(), asked: 0, heard: None, now: None, keep: false, newer: BTreeSet::new(), lost: Vec::new(), wanted: None, unsure: false, told: BTreeMap::new(), stood: BTreeMap::new(), withdrawn: None, doubt: None, gone: None, saves_removed: 0, saves_waiting: 0 }),
     }
 }
 
@@ -671,6 +729,12 @@ fn take_in(waiting: &mut Waiting, by: String, at: u64, history: Option<History>,
 
 // ── On this device ───────────────────────────────────────────────────────
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct TakenKey {
+    at: u64,
+    secrets: crate::team_home::Secrets,
+}
+
 /// What this device keeps of departures. Its own: another device of the
 /// same person saw the change at another time and waits for itself.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -694,6 +758,9 @@ struct Book {
     /// everything" with it, so nothing goes by itself on this device.
     #[serde(default)]
     unsure: bool,
+    /// The keys of homes that came in the mail of late.
+    #[serde(default)]
+    taken: Vec<TakenKey>,
 }
 
 const BOOK_VERSION: u32 = 1;
@@ -850,13 +917,19 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
     let maybe_in: Vec<String> = invited.chain(on_its_way.then(|| "key".to_string())).collect();
     // A home that did not read says nothing of what is in it, so its change is not said to be lost.
     let lost = pieces.lost(record, held.generations.iter().filter(|home| !pieces.unread.contains(&home.cause)).map(|home| home.cause.as_str()));
+    let mut back = false;
     let to_ask = with_book(state, |book| {
         book.let_go(&held.team, in_team, record, now);
         let kept = book.waiting.remove(&held.team);
+        let had_gone = kept.as_ref().is_some_and(|kept| kept.gone.is_some());
         let pressed: Vec<String> = book.pressed.keys().cloned().collect();
-        let mut waiting = weighed(kept, pieces, record, known, me, &pressed, now, &records)?;
+        let waiting = weighed(kept, pieces, record, known, me, &pressed, now, &records);
+        back = had_gone && waiting.is_none();
+        let mut waiting = waiting?;
         waiting.newer = maybe_in.into_iter().chain(newer_homes(&waiting.past, held, &lost)).collect();
-        waiting.lost = lost;
+        // One that was let go of is held no more, and an app can still hold something of it.
+        let before: Vec<String> = held.left.iter().flat_map(|left| left.causes()).filter(|home| !waiting.past.homes.contains(home) && !lost.contains(home)).collect();
+        waiting.lost = lost.into_iter().chain(before).collect();
         waiting.keep = book.keeps.contains_key(&held.team);
         waiting.unsure = book.unsure;
         let asks = waiting.asks(now).then(|| waiting.clone());
@@ -864,6 +937,10 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
         asks
     })
     .flatten();
+    // In the team again: the copies of other devices' saves are kept again too.
+    if back {
+        crate::backup_sync::copies_wanted_again(&state.identity_root(), &held.team);
+    }
     let (Some(waiting), Some(device)) = (to_ask, crate::device_registry::device_public()) else { return };
     let Some(nonce) = fresh() else { return };
     let asked = Asked { team: waiting.past.team.clone(), change: waiting.past.change.clone(), nonce, device: hex::encode(device) };
@@ -918,16 +995,91 @@ pub(crate) struct Departure {
 /// Every departure this device keeps, as it stands now.
 pub(crate) fn departures(state: &AppState, me: &str, now: u64) -> Result<Vec<Departure>, String> {
     let all = with_book(state, |book| book.waiting.values().cloned().collect::<Vec<_>>()).ok_or("Your Vault could not read this just now. Try again in a moment.")?;
+    Ok(all.into_iter().map(|waiting| waiting.departure(now, caught_up(me, &waiting.past.team, now))).collect())
+}
+
+fn caught_up(me: &str, team: &str, now: u64) -> bool {
     // Asleep, or without a network: what was due then is not known to be due now.
-    let hears = hears(MAILBOX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref(), me, now);
-    let looked = LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    Ok(all
-        .into_iter()
-        .map(|waiting| {
-            let caught_up = hears && looked.get(&of(me, &waiting.past.team)).is_some_and(|look| look.whole.is_some_and(|at| at.elapsed() < READ_LATELY) && look.since.elapsed() >= CATCH_UP);
-            waiting.departure(now, caught_up)
-        })
-        .collect())
+    hears(MAILBOX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref(), me, now)
+        && LOOKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&of(me, team)).is_some_and(|look| look.whole.is_some_and(|at| at.elapsed() < READ_LATELY) && look.since.elapsed() >= CATCH_UP)
+}
+
+/// What the Vault does of its own part now.
+#[derive(Debug, PartialEq)]
+pub(crate) struct ToLetGo {
+    pub past: Past,
+    /// The homes it covers, as [`Departure::homes`].
+    pub homes: Vec<String>,
+    /// This device did it before: done again where a key came back.
+    pub gone: bool,
+    /// The histories it was told that count beside its own.
+    pub told: Vec<History>,
+    pub saves: bool,
+    /// The homes run on for now, unread.
+    pub runs_on: bool,
+}
+
+impl Waiting {
+    fn to_let_go(&self, now: u64, caught_up: bool) -> Option<ToLetGo> {
+        let departure = self.departure(now, caught_up);
+        // Not for a day after Leave was pressed here: a save may hold what
+        // the team has not got yet, and the person's other devices lose the
+        // keys with this one.
+        let due = departure.caught_up && departure.wait == Wait::Due && departure.unless_shared.is_none() && self.fresh(now);
+        let gone = self.gone.is_some() && !matches!(departure.wait, Wait::Kept | Wait::Nothing);
+        let against = matches!(departure.wait, Wait::Newer | Wait::Doubt { .. } | Wait::Withdrawn { .. });
+        // The saves only by what this device knows now: after a sleep the
+        // person may be in the team again, and an app saved for it since.
+        (due || gone).then(|| ToLetGo { saves: due || (gone && departure.caught_up && !against), past: departure.past, homes: departure.homes, gone, told: self.told.values().map(|told| told.history.clone()).collect(), runs_on: self.gone.is_none() && Waiting { gone: Some(now), ..self.clone() }.runs_on(now) || self.runs_on(now) })
+    }
+}
+
+/// The Vault's own part of a departure, once it is due.
+pub(crate) fn to_let_go(state: &AppState, me: &str, team: &str, now: u64) -> Option<ToLetGo> {
+    with_book(state, |book| book.waiting.get(team).cloned())??.to_let_go(now, caught_up(me, team, now))
+}
+
+/// Writes down that it was done. False where it could not be, or where
+/// what waits is another departure by now.
+pub(crate) fn has_let_go(state: &AppState, team: &str, change: &str, now: u64) -> bool {
+    with_book(state, |book| {
+        // No key of it is kept for the record to lose.
+        book.taken.retain(|taken| taken.secrets.team != team);
+        book.waiting.get_mut(team).filter(|waiting| waiting.past.change == change).map(|waiting| waiting.gone = Some(now))
+    })
+    .flatten()
+    .is_some()
+}
+
+/// A home's key came in the mail.
+pub(crate) fn took_key(state: &AppState, secrets: crate::team_home::Secrets) {
+    with_book(state, |book| {
+        let now = crate::agreements::now_ms();
+        book.taken.retain(|taken| now.abs_diff(taken.at) < TAKEN_KEPT_MS);
+        if !book.taken.iter().any(|taken| taken.secrets == secrets) {
+            book.taken.push(TakenKey { at: now, secrets });
+        }
+    });
+}
+
+/// The keys that came in the mail lately.
+pub(crate) fn keys_taken(state: &AppState) -> Vec<crate::team_home::Secrets> {
+    let now = crate::agreements::now_ms();
+    with_book(state, |book| {
+        book.taken.retain(|taken| now.abs_diff(taken.at) < TAKEN_KEPT_MS);
+        book.taken.iter().map(|taken| taken.secrets.clone()).collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Counts what was removed and what waits, for the page.
+pub(crate) fn saves_removed(state: &AppState, team: &str, removed: usize, waiting_for_a_copy: usize) {
+    with_book(state, |book| {
+        if let Some(waiting) = book.waiting.get_mut(team) {
+            waiting.saves_removed += removed;
+            waiting.saves_waiting = waiting_for_a_copy;
+        }
+    });
 }
 
 impl Departure {
@@ -1308,6 +1460,45 @@ mod tests {
         assert_eq!(Waiting { now: Some(Shown::default()), ..pressed.clone() }.departure(NOW, true).unless_shared, None);
         let lost = Waiting { lost: vec!["lost".into()], ..waiting(gone.clone()) }.departure(NOW, true);
         assert_eq!((lost.unless_shared, lost.homes.last().map(String::as_str)), (None, Some("lost")));
+        // The Vault does its own part when it is due, and not before this
+        // device caught up; the saves a day after Leave was pressed.
+        let heard = Waiting { heard: Some(Heard { by: did(1), at: NOW }), ..pressed.clone() };
+        assert_eq!(pressed.to_let_go(NOW, true), None);
+        assert_eq!(heard.to_let_go(NOW, false), None);
+        assert_eq!(heard.to_let_go(NOW, true), None, "the keys are the other devices' too: their day");
+        // An answer from yesterday lets an app act, and not the Vault: it asks again first.
+        let later = NOW + DAY_MS;
+        assert!(heard.departure(later, true).wait == Wait::Due && heard.to_let_go(later, true).is_none() && heard.asks(later));
+        let week = NOW + ASKED_LONG_MS;
+        let slow = Waiting { heard: Some(Heard { by: did(1), at: week - DAY_MS }), ..heard.clone() };
+        assert!(slow.to_let_go(week, true).is_some() && slow.to_let_go(week - 1, true).is_none(), "asked for a week");
+        let again = Waiting { heard: Some(Heard { by: did(1), at: later }), questions: vec![question("again", later)], asked: 2, ..heard.clone() };
+        let going = again.to_let_go(later, true).unwrap();
+        assert!(going.saves && !going.gone && !going.runs_on && !again.asks(later + FRESH_MS + 1));
+        // "Remove now" needs neither. With no word from the team the homes
+        // run on and it is asked on, for a while.
+        let now = Waiting { now: Some(Shown::default()), ..pressed.clone() };
+        assert!(now.to_let_go(NOW, true).unwrap().runs_on);
+        let by_hand = Waiting { gone: Some(NOW), ..now };
+        assert!(by_hand.asks(NOW) && by_hand.runs_on(NOW + RUNS_ON_MS - 1) && !by_hand.runs_on(NOW + RUNS_ON_MS));
+        assert!(!Waiting { heard: heard.heard.clone(), ..by_hand.clone() }.runs_on(NOW) && by_hand.wait(NOW + 900 * DAY_MS) == Wait::Due);
+        // Done: it stays due. An app that asks long after has the team asked
+        // once more, and waits two days for what it says.
+        let done = Waiting { gone: Some(later), ..again };
+        assert!(done.wait(later + DAY_MS) == Wait::Due && !done.asks(later + DAY_MS));
+        let long = later + 400 * DAY_MS;
+        assert!(done.wait(long) == Wait::Answer { since: None } && !done.asks(long), "no app wants to know");
+        let mut wants = Waiting { wanted: Some(long), ..done.clone() };
+        assert!(wants.asks(long));
+        wants.asked_now(question("long after", long));
+        assert!(wants.wait(long + 1) == Wait::Answer { since: Some(long) } && !wants.asks(long + DAY_MS) && wants.wait(long + 2 * DAY_MS) == Wait::Due);
+        assert_eq!(Waiting { heard: Some(Heard { by: did(1), at: long + 1 }), ..wants.clone() }.wait(long + 1), Wait::Due);
+        assert_eq!(Waiting { doubt: Some(did(1)), ..wants }.wait(long + 2 * DAY_MS), Wait::Doubt { by: did(1) });
+        // Not once they may be in the team again; a key that comes back goes again either way.
+        assert!(done.to_let_go(long, true).unwrap().saves && !done.to_let_go(long, false).unwrap().saves);
+        let maybe = Waiting { newer: ["key".to_string()].into(), ..done.clone() };
+        assert!(maybe.wait(later) == Wait::Newer && !maybe.to_let_go(later, true).unwrap().saves);
+        assert_eq!(Waiting { keep: true, ..done }.to_let_go(later, true), None);
         // No more is saved of it, unless this device was off and may not know.
         assert!(pressed.departure(NOW, true).closes_saves() && waiting(gone.clone()).departure(NOW, true).closes_saves());
         assert!(!pressed.departure(NOW, false).closes_saves());
