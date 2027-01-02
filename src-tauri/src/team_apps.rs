@@ -180,6 +180,10 @@ impl Book {
         self.given.iter().any(|given| given.client_id == link.client_id && given.team == team)
     }
 
+    fn holds(&self, link: &Link, team: &str) -> bool {
+        self.given.iter().any(|given| given.open_to(link) && given.team == team)
+    }
+
     fn gave(&mut self, link: &Link, space: &Space, now: u64) {
         match self.given.iter_mut().find(|given| given.client_id == link.client_id && given.origin == link.origin && given.team == space.team && given.space == space.space) {
             // Given again after it was removed: it is there again.
@@ -354,6 +358,12 @@ fn with_book<T>(state: &AppState, me: &str, change: impl FnOnce(&mut Book) -> T)
 /// teams is never signed as another.
 fn still(state: &AppState, me: &str) -> Result<(), String> {
     (crate::agreements::me(state).as_deref() == Some(me)).then_some(()).ok_or_else(|| "Another identity was opened. Ask again.".to_string())
+}
+
+/// Whether this app holds a space of this team here: it was given one and
+/// has not said that it removed it.
+pub(crate) fn holds(state: &AppState, me: &str, link: &Link, team: &str) -> Result<bool, String> {
+    with_book(state, me, |book| book.holds(link, team))
 }
 
 /// Writes down that this app is given this space, before it is: an app
@@ -568,7 +578,7 @@ mod tests {
     }
 
     fn space(home: &str, generation: u32, name: &str) -> Space {
-        Space { team: "team".into(), app: "polls".into(), generation, home: home.into(), space: name.into(), network_seed: String::new(), key: String::new() }
+        Space { team: "team".into(), app: "polls".into(), generation, home: home.into(), space: name.into(), network_seed: String::new(), key: String::new(), caught_up: true }
     }
 
     fn departure(copy: bool, wait: Wait) -> Departure {
@@ -615,6 +625,8 @@ mod tests {
         let mut lost = book.clone();
         lost.gave(&app, &space("lost", 2, "x"), 1);
         assert_eq!(told(&lost, "polls://here", departure(false, Wait::Due), None).unwrap().spaces, ["a", "b", "x"]);
+
+        assert!(book.holds(&app, "team") && !book.holds(&app, "another") && !book.holds(&link("https://polls.example"), "team") && !book.holds(&Link { client_id: "other".into(), ..app.clone() }, "team"));
 
         // Removed: it hears no more of those, and hears again once given one again.
         assert_eq!(book.removed(&app, "team", &["a".into()], None, 5), 0, "it was not told to");

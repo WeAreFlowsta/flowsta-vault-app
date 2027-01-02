@@ -44,6 +44,7 @@ flowsta-agreements = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk",
 # The day a person is told, written in their own time zone.
 chrono = "0.4"
 flowsta-teams = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "fe545ac7ea4e71a143ac9da1c5343ae01204e37e" }
+flowsta-team-history = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "fe545ac7ea4e71a143ac9da1c5343ae01204e37e" }
 
 # Master password vault encryption
 argon2 = "0.5"

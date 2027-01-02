@@ -3183,6 +3183,8 @@ fn a_minute_for(action: &str) -> Option<usize> {
         // Each reads every team's secrets.
         "team_secret_check" => Some(60),
         "teams" | "team_check" | "team_space" | "team_list" => Some(600),
+        // Each reads the team's whole history, for as many records as there are.
+        "team_could" => Some(120),
         // May read a copy back each time.
         "team_past" | "team_left" => Some(60),
         // Each is written down and read back.
@@ -3545,7 +3547,7 @@ struct TeamSpaceRequest {
 /// person's yes to `/teams`, and only for a team they are in, that goes
 /// on, and whose agreement names the app; any other team is 404
 /// `no_such_team`. The space is this registered app's own: another app
-/// that goes by the same id in teams is given another. Answers `{ team, app, generation, network_seed, key }`.
+/// that goes by the same id in teams is given another. Answers `{ team, app, generation, started, space, network_seed, key }`.
 /// Nothing is asked of the person here. The Vault keeps a note, on this
 /// device, that the app was given the space.
 async fn team_space_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamSpaceRequest>) -> axum::response::Response {
@@ -3741,7 +3743,11 @@ struct TeamCheckRequest {
 /// own Vault. Only after the person's yes to `/teams`, only for a team
 /// they are in whose agreement names this app, and only of the identities
 /// asked about: the team's list of members is given to no app. Answers
-/// `{ team, generation, ended, paused, members: [{ did, kind, can }] }`.
+/// `{ team, generation, point, started, ended, paused, members: [{ did,
+/// kind, can }] }`, or `not_ready` while the change the team's home began
+/// with is still on its way here. `point` is the newest point in the team's history and
+/// `started` the one the team's home began at: an app writes `point` into
+/// what its person makes, and asks `/team-could` about it later.
 /// Nothing is asked of the person here and nothing is written.
 async fn team_check_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamCheckRequest>) -> axum::response::Response {
     let (client_id, _) = match agreements_caller(&state, &headers, "team_check") {
@@ -3769,6 +3775,95 @@ async fn team_check_handler(State(state): State<Arc<IpcState>>, headers: HeaderM
     match crate::team_home::check_for_app(&state.app_state, &req.team, &app, &req.who).await {
         Ok(Some(members)) => axum::response::IntoResponse::into_response(Json(members)),
         Ok(None) => agreements_error(StatusCode::NOT_FOUND, "no_such_team", "The person is in no such team that uses this app."),
+        Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+}
+
+/// How many records one `/team-could` asks about, how many limits one of
+/// them names, and how many points all of them name together.
+const COULD_RECORDS: usize = 500;
+const COULD_LIMITS: usize = 4;
+const COULD_POINTS: usize = 1000;
+
+#[derive(Deserialize)]
+struct TeamCouldRequest {
+    team: String,
+    records: Vec<crate::team_home::Made>,
+}
+
+/// Whether these questions are ones an app may ask: no more than there is
+/// room for, and only about its own powers.
+fn could_be_asked(app: &str, records: &[crate::team_home::Made]) -> bool {
+    let own = format!("app:{app}:");
+    let plain = |text: &str| !text.is_empty() && text.len() <= 200;
+    let points: std::collections::BTreeSet<&str> = records.iter().flat_map(|one| [one.at.as_str()].into_iter().chain(one.not_before.iter().map(String::as_str))).collect();
+    !records.is_empty()
+        && records.len() <= COULD_RECORDS
+        && points.len() <= COULD_POINTS
+        && points.iter().all(|point| plain(point))
+        && records.iter().all(|one| plain(&one.who) && one.not_before.len() <= COULD_LIMITS && one.power.as_ref().is_none_or(|power| power.len() <= 200 && power.starts_with(&own)))
+}
+
+/// POST /team-could `{ team, records: [{ who, power?, at, made, generation,
+/// not_before?, person? }] }` - a connected app asks about what it holds
+/// of a team: could its author do that when they did it? So a poll stays
+/// when whoever made it leaves, or may make none any more. `/team-check`
+/// says what people may do now.
+///
+/// "When" is a point in the team's history, and not a time anybody chose:
+/// `at` is the `point` that `/team-check` gave when the record was made,
+/// and the record is signed with it. `made` is the record's own time, read
+/// only for what ends on a day. `generation` is the home whose space it was
+/// first made in: nothing counts as made before that home began. Each of
+/// `not_before` is one more such limit, for a vote the point of its poll.
+/// `power` is one of the app's own; without it the question is whether
+/// they were taking part in the team. With `person` no AI counts.
+///
+/// Answers `{ team, point, answers }`, one for each record in the order
+/// asked: `yes`, `no`, or `not_known` for a point this device has not read
+/// yet. The answers belong to this `point`: a change that reaches this
+/// device later can turn one, so ask again once it is another, and about
+/// what is not known a day later as well. `no` is the same for someone who
+/// was never in the team. A power held by asking is a yes
+/// only while a standing yes stood for it.
+///
+/// Only an app that was given a space of this team on this device and
+/// still holds it: also once the team has ended, or its person is no
+/// longer in it. 500 records at most, with 1000 points between them.
+/// Nothing is asked of the person here and nothing is written.
+async fn team_could_handler(State(state): State<Arc<IpcState>>, headers: HeaderMap, Json(req): Json<TeamCouldRequest>) -> axum::response::Response {
+    let (client_id, _) = match agreements_caller(&state, &headers, "team_could") {
+        Ok(caller) => caller,
+        Err(answer) => return answer,
+    };
+    let origin = extract_origin(&headers);
+    // Read again what the app is registered for, as `/team-check` does.
+    if (auto_approve_enabled() && !test_dialog_requested(&headers)) || !marked_lately(&TEAMS_READ, &client_id) {
+        refresh_team_powers(&state.app_state, &client_id).await;
+        mark_now(&TEAMS_READ, &client_id);
+    }
+    let Some(app) = crate::team_home::team_app_id(&state.app_state, &client_id) else {
+        return agreements_error(StatusCode::BAD_REQUEST, "no_team_powers", "This app's registration says nothing of what it lets people do in a team.");
+    };
+    let allowed = speaks_for_its_link(&state.app_state, origin.as_deref()) && state.app_state.linked_third_party_apps.lock().unwrap().iter().any(|a| a.program.is_none() && a.client_id.as_deref() == Some(client_id.as_str()) && a.origin == origin && a.teams_allowed_as.as_deref() == Some(app.as_str()));
+    if !allowed {
+        return agreements_error(StatusCode::FORBIDDEN, "teams_not_allowed", "Ask for the person's teams first: they have not let this app see them.");
+    }
+    if !could_be_asked(&app, &req.records) {
+        return agreements_error(StatusCode::BAD_REQUEST, "invalid_request", "Ask about 1 to 500 records, each with who made it, the point and the home it was made at, and only about this app's own powers.");
+    }
+    let Some(me) = crate::agreements::me(&state.app_state) else {
+        return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", "Unlock your Vault first.");
+    };
+    let no_such = || agreements_error(StatusCode::NOT_FOUND, "no_such_team", "This app holds nothing of such a team here.");
+    match crate::team_apps::holds(&state.app_state, &me, &the_link(&state.app_state, &client_id, origin.as_deref()), &req.team) {
+        Ok(true) => {}
+        Ok(false) => return no_such(),
+        Err(e) => return agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
+    }
+    match crate::team_home::could_for_app(&state.app_state, &req.team, &req.records).await {
+        Ok(Some(could)) => axum::response::IntoResponse::into_response(Json(could)),
+        Ok(None) => no_such(),
         Err(e) => agreements_error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &e),
     }
 }
@@ -8632,7 +8727,7 @@ fn registered_origin(allowed: &[String], origin: Option<&str>) -> Option<bool> {
 /// The routes that act for a linked app and nothing else.
 const LINKED_APP_ROUTES: &[&str] = &[
     "/sign", "/backup", "/backup/retrieve", "/backup/delete", "/backup/list", "/app-secret", "/devices",
-    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/team-past", "/team-copy", "/team-left", "/seal", "/seal-check", "/team-secret/run", "/team-secret/set", "/team-secret/check", "/team-list", "/team-change",
+    "/sign-node-manifest", "/sign-release-manifest", "/teams", "/team-space", "/team-check", "/team-could", "/team-past", "/team-copy", "/team-left", "/seal", "/seal-check", "/team-secret/run", "/team-secret/set", "/team-secret/check", "/team-list", "/team-change",
 ];
 
 /// One non-empty value out of a query string, percent-decoded.
@@ -9616,6 +9711,19 @@ mod caller_tests {
     }
 
     #[test]
+    fn an_app_asks_what_people_could_do_only_about_its_own_powers_and_so_much_at_once() {
+        let record = |power: Option<&str>, at: &str, not_before: usize| -> crate::team_home::Made {
+            serde_json::from_value(serde_json::json!({ "who": "did:flowsta:uA", "power": power, "at": at, "made": 1, "generation": 1, "not_before": vec!["x"; not_before] })).unwrap()
+        };
+        let asked = |records: &[crate::team_home::Made]| could_be_asked("polls", records);
+        assert!(asked(&[record(Some("app:polls:vote"), "a", 4), record(None, "a", 0)]));
+        for wrong in [record(Some("app:notes:pin"), "a", 0), record(Some("app:pollsters:vote"), "a", 0), record(Some("read"), "a", 0), record(None, "", 0), record(None, &"a".repeat(201), 0), record(None, "a", 5)] {
+            assert!(!asked(&[wrong]));
+        }
+        assert!(!asked(&[]) && asked(&vec![record(None, "a", 0); 500]) && !asked(&vec![record(None, "a", 0); 501]));
+    }
+
+    #[test]
     fn a_browser_request_without_an_origin_is_a_page_not_a_local_program() {
         assert_eq!(extract_origin(&headers(&[])), None, "a local program");
         assert_eq!(extract_origin(&headers(&[("origin", "https://example.org")])).as_deref(), Some("https://example.org"));
@@ -9791,6 +9899,7 @@ pub async fn start_ipc_server(
         .route("/team-list", get(team_list_handler))
         .route("/team-change", post(team_change_handler))
         .route("/team-check", post(team_check_handler))
+        .route("/team-could", post(team_could_handler))
         .route("/seal", post(seal_handler))
         .route("/seal-check", post(seal_check_handler))
         .route("/team-secret/run", post(team_secret_run_handler))
