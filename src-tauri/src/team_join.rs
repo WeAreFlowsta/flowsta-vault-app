@@ -490,7 +490,9 @@ async fn end_in_history(state: &Arc<AppState>, team: &str, key: &str) -> bool {
     if !record.state.links.iter().any(|open| open.key == key) {
         return opening;
     }
-    if waiting.iter().any(|(have, _)| have.by == me && matches!(&have.act, teams::Act::EndLink { key: of } if of == key)) {
+    // Only one this identity signed: written in its name by somebody else, or
+    // left without its signature, it never ends the link.
+    if waiting.iter().any(|(have, _)| have.by == me && matches!(&have.act, teams::Act::EndLink { key: of } if of == key) && crate::team_home::has_signed(team, &have.hash(), &me, &pieces.signatures)) {
         return true;
     }
     if let Err(why) = crate::team_home::propose(state, team, json!({ "act": "end_link", "key": key }), None).await {
@@ -798,7 +800,7 @@ pub(crate) async fn take_open(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     if !pieces.proposals.contains(&proposal) {
         crate::team_home::write(state, &current, &crate::team_home::Piece::Proposal(proposal.clone())).await?;
     }
-    if !pieces.signatures.iter().any(|(of, have)| *of == hash && have.signer == signature.signer) {
+    if !crate::team_home::has_signed(team, &hash, &signature.signer, &pieces.signatures) {
         crate::team_home::write(state, &current, &crate::team_home::Piece::Signature { proposal: hash, signature }).await?;
     }
     Ok(Taken::Yes)

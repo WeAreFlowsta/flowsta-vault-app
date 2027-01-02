@@ -54,7 +54,12 @@ describe("a team someone left", () => {
 
   it("once they left, the page says so and what it waits for", async () => {
     await click("team-leave");
-    await (await byId("past-team")).waitForDisplayed({ timeout: 300_000, timeoutMsg: "the page of a team someone left never showed" });
+    // Leaving goes back to Teams, where the team is under Past teams from then on.
+    await (await byId("teams-past")).waitForDisplayed({ timeout: 300_000, timeoutMsg: "the team is not among the past teams once they left" });
+    expect(await text("teams-past")).toMatch(/You left Workshop \d+ on /);
+    await shot("left-back-on-teams");
+    await (await $('[data-testid="teams-past"] [data-testid="team-row"]')).click();
+    await (await byId("past-team")).waitForDisplayed({ timeout: 60_000, timeoutMsg: "the page of a team someone left never showed" });
     expect(await text("team-line")).toMatch(/^You left Workshop \d+ on /);
     expect(await text("past-boxes")).toContain("You keep");
     await browser.waitUntil(async () => (await text("past-wait")).includes("Nothing comes off until the Vault of someone there confirms it."), { timeout: 60_000, timeoutMsg: `the page does not say what it waits for: ${await text("past-wait")}` });
