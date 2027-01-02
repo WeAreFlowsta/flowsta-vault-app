@@ -149,16 +149,24 @@ pub(crate) enum Card {
     NotRead,
 }
 
-/// What the cards read since this Vault was started said. Only ever from a
-/// card: what the identity network lists is not kept here.
-static READ: Mutex<Option<HashMap<String, Option<[u8; 32]>>>> = Mutex::new(None);
+/// What the cards read since this Vault was started said, and when. Only
+/// ever from a card: what the identity network lists is not kept here.
+static READ: Mutex<Option<HashMap<String, (Option<[u8; 32]>, std::time::Instant)>>> = Mutex::new(None);
+
+/// How long "names none" is taken from what was read before. A key that is
+/// named never changes; one that was not can be any day.
+const NONE_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 pub(crate) fn remember(did: &str, key: Option<[u8; 32]>) {
-    READ.lock().unwrap().get_or_insert_with(HashMap::new).insert(did.to_string(), key);
+    READ.lock().unwrap().get_or_insert_with(HashMap::new).insert(did.to_string(), (key, std::time::Instant::now()));
 }
 
 fn remembered(did: &str) -> Option<Option<[u8; 32]>> {
-    READ.lock().unwrap().as_ref().and_then(|have| have.get(did).copied())
+    READ.lock().unwrap().as_ref().and_then(|have| have.get(did).copied()).filter(|(key, at)| still_said(key, at.elapsed())).map(|(key, _)| key)
+}
+
+fn still_said(key: &Option<[u8; 32]>, since: std::time::Duration) -> bool {
+    key.is_some() || since < NONE_FOR
 }
 
 /// The card as it is now, and kept.
@@ -229,8 +237,7 @@ async fn found_of(state: &Arc<AppState>, did: &str) -> Result<[u8; 32], String> 
     if let Ok(Some(key)) = asked {
         return Ok(key);
     }
-    let person = crate::delivery::find_person_inner(did.to_string(), state).await.ok().flatten();
-    let name = person.and_then(|person| person.username.map(|name| format!("@{name}")).or(person.display_name)).unwrap_or_else(|| "one of the people named".into());
+    let name = shown(state, did).await;
     Err(match asked {
         Err(_) => format!("The key from the recovery phrase of {name} could not be looked up just now, and a team knows each person by it. Check that you are online, then try again."),
         Ok(_) => format!("No key from the recovery phrase of {name} could be found, and a team knows each person by it. Ask them to type their recovery phrase once in their own Vault, in Settings under Devices."),
@@ -354,9 +361,53 @@ pub(crate) async fn are_their_own(people: Vec<(String, [u8; 32])>) -> Theirs {
     }
 }
 
-/// The people of a history whose keys are not the ones known here.
-pub(crate) fn new_in(carried: &teams::State, known: &[(String, teams::KnownKeys)]) -> Vec<(String, [u8; 32])> {
-    carried.keys.iter().filter(|(did, keys)| !known.iter().any(|(have, mine)| have == did && mine.phrase_key == keys.phrase_key)).map(|(did, keys)| (did.clone(), keys.phrase_key)).collect()
+/// The people of a history whose keys are not known here yet. `None` where
+/// it names another key for somebody than the one known: a phrase key never
+/// changes, so that is no history of this team.
+pub(crate) fn new_in(carried: &[(String, teams::KnownKeys)], known: &[(String, teams::KnownKeys)]) -> Option<Vec<(String, [u8; 32])>> {
+    let mut new = Vec::new();
+    for (did, keys) in carried {
+        match known.iter().find(|(have, _)| have == did) {
+            Some((_, mine)) if mine.phrase_key == keys.phrase_key => {}
+            Some(_) => return None,
+            None => new.push((did.clone(), keys.phrase_key)),
+        }
+    }
+    Some(new)
+}
+
+/// The others an agreement that a team starts with names keys for.
+pub(crate) fn named_beside(me: &str, document: &Value) -> Vec<(String, [u8; 32])> {
+    teams::keys_named(document).unwrap_or_default().into_iter().filter(|(did, _)| did != me).map(|(did, keys)| (did, keys.phrase_key)).collect()
+}
+
+/// Before a person comes into a team with these people: each is named with
+/// the key on their own card. Somebody who holds the identity's key of one
+/// of them could otherwise be in the team in their place.
+pub(crate) async fn all_their_own(state: &Arc<AppState>, people: Vec<(String, [u8; 32])>) -> Result<(), String> {
+    // As many rounds as the people need, while each of them reads more.
+    let rounds = people.len().div_ceil(CARDS_AT_ONCE).clamp(1, 8);
+    let mut said = Theirs::NotAsked;
+    for _ in 0..rounds {
+        said = are_their_own(people.clone()).await;
+        if said != Theirs::NotAsked {
+            break;
+        }
+    }
+    match said {
+        Theirs::Yes => Ok(()),
+        Theirs::NotAsked => Err("The people in this team could not all be looked up just now. Check that you are online, then try again.".into()),
+        Theirs::Another => {
+            let who = people.iter().find(|(did, key)| remembered(did).flatten().is_some_and(|known| known != *key)).map(|(did, _)| did.clone()).unwrap_or_default();
+            Err(format!("This team does not know {} by their own recovery phrase's key. Somebody else may be using their name. Ask them about it some other way before you go on.", shown(state, &who).await))
+        }
+    }
+}
+
+/// How one person is named in a message.
+async fn shown(state: &Arc<AppState>, did: &str) -> String {
+    let person = crate::delivery::find_person_inner(did.to_string(), state).await.ok().flatten();
+    person.and_then(|person| person.username.map(|name| format!("@{name}")).or(person.display_name)).unwrap_or_else(|| "one of the people named".into())
 }
 
 /// The records about an agreement that count: of one that a team starts
@@ -438,6 +489,20 @@ mod tests {
         assert_eq!(known_by(&identity, Card::Names(identity), &[]), None, "every device holds that one");
         assert_eq!((compared(&key, Card::Names(key)), compared(&key, Card::NamesNone)), (Theirs::Yes, Theirs::Yes));
         assert_eq!((compared(&key, Card::Names(other)), compared(&key, Card::NotRead)), (Theirs::Another, Theirs::NotAsked));
+    }
+
+    #[test]
+    fn a_history_that_came_by_mail_is_held_against_the_keys_known_here() {
+        let keys = |seed: u8| teams::KnownKeys { phrase_key: [seed; 32], mail_key: None, number: 0, off: Vec::new() };
+        let known = [("dana".to_string(), keys(1)), ("sam".to_string(), keys(2))];
+        assert_eq!(new_in(&known, &known), Some(vec![]));
+        assert_eq!(new_in(&[("dana".into(), keys(1)), ("erin".into(), keys(3))], &known), Some(vec![("erin".into(), [3; 32])]));
+        assert_eq!(new_in(&[("dana".into(), keys(9))], &known), None, "another key for somebody known");
+        assert_eq!(new_in(&known, &[]).map(|all| all.len()), Some(2), "by a link, nobody is known yet");
+        // "Names none" is asked again after a while, a key that is named never.
+        remember("did:test:none", None);
+        assert_eq!(remembered("did:test:none"), Some(None));
+        assert!(!still_said(&None, NONE_FOR) && still_said(&Some([1; 32]), NONE_FOR * 100));
     }
 
     #[test]

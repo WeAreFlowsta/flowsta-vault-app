@@ -390,7 +390,7 @@ mod tests {
     }
 
     fn kept(document: Value, signed: Vec<Value>) -> Kept {
-        Kept { key: format::check(&document).unwrap().hash, draft: false, document, signed, came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None }
+        Kept { key: format::check(&document).unwrap().hash, draft: false, document, signed, came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None, put_away: false }
     }
 
     fn cache(used: u32, limit: u32, tier: &str) -> QuotaCache {

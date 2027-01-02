@@ -19,7 +19,6 @@
 use crate::agreements::{self, Kept};
 use crate::commands::AppState;
 use flowsta_agreements as format;
-use flowsta_certificates::NoRecords;
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::State;
@@ -83,7 +82,7 @@ fn is_person(parties: &[&format::Party], me: &str) -> bool {
 
 /// The records of an agreement that hold, and when it was complete.
 fn read(agreement: &format::Agreement, kept: &Kept, now: u64) -> (Vec<format::Checked>, Option<u64>) {
-    let records: Vec<format::Checked> = kept.signed.iter().filter_map(|record| format::check_signed(agreement, record, &NoRecords).ok()).collect();
+    let records = crate::agreements::checked(&kept.document, agreement, &kept.signed);
     let complete = format::standing(agreement, &records, now, &|_, _, _| None).complete_at;
     (records, complete)
 }
@@ -383,7 +382,7 @@ mod tests {
     fn kept(signed: Vec<Value>) -> Kept {
         let document = document();
         let agreement = format::check(&document).expect("the document passes");
-        Kept { key: agreement.hash.clone(), draft: false, document, signed, came: agreements::Came::Here, sent_at: Some(NOW), sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None }
+        Kept { key: agreement.hash.clone(), draft: false, document, signed, came: agreements::Came::Here, sent_at: Some(NOW), sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None, put_away: false }
     }
 
     #[test]

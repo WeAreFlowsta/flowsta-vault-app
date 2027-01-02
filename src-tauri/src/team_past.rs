@@ -751,7 +751,7 @@ fn read_answer(mail: &Value, me: &str, now: u64, records: &impl flowsta_certific
 /// Whether an answer was signed with a device of the person the team knows.
 fn answered_by(team: &teams::State, mail: &Value, asked: &Asked, me: &str, otherwise: bool) -> bool {
     let words = if otherwise { otherwise_text } else { stands_text };
-    mail.get("signed").and_then(|signed| teams::Signature::from_value(signed).ok()).is_some_and(|signed| team.keys_of(&signed.signer).is_some() && team.counts(&signed, &words(asked, me, &signed.signer, signed.at), &flowsta_certificates::NoRecords).is_ok())
+    mail.get("signed").and_then(|signed| teams::Signature::from_value(signed).ok()).is_some_and(|signed| team.counts(&signed, &words(asked, me, &signed.signer, signed.at), &flowsta_certificates::NoRecords).is_ok())
 }
 
 /// When the question went out that this answers, if it is one of this
@@ -1416,7 +1416,13 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
         let Some(held) = crate::team_home::held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == asked.team) else { return Ok(Taken::Waits { from: NOT_HELD.into(), most: MOST_WAITING }) };
         let later = || Ok(Taken::Waits { from: format!("it stands, not taken in yet, {}", asked.team), most: MOST_WAITING });
         let Ok(pieces) = crate::team_home::read(state, &held).await else { return later() };
-        let Ok(record) = pieces.read(&held.team, &records) else { return later() };
+        // With what others answered: who is asked may have come in by a change only they hold.
+        let told: Vec<History> = with_book(state, |book| book.waiting.get(&asked.team).map(|waiting| waiting.told.values().map(|told| told.history.clone()).collect())).flatten().unwrap_or_default();
+        let all = told.iter().fold(pieces, |all, history| all.with(history));
+        let Ok(record) = all.read(&held.team, &records) else { return later() };
+        if record.state.keys_of(&by).is_none() {
+            return later();
+        }
         if !answered_by(&record.state, mail, &asked, me, history.is_some()) {
             return Ok(Taken::No);
         }
@@ -1807,7 +1813,7 @@ mod tests {
         let alone = with_asked(ANSWER_KIND, &about, json!({ "signed": crate::team_home::tests::sign_with_identity_alone(1, &stands_text(&about, &did(3), &did(1), NOW), NOW).to_value() }));
         let by_theirs = |mail: &Value, otherwise: bool| answered_by(&record.state, mail, &about, &did(3), otherwise);
         assert!(by_theirs(&answer(&about, 1, 3), false) && !by_theirs(&answer(&about, 1, 3), true) && !by_theirs(&alone, false));
-        assert!(!by_theirs(&answer(&about, 9, 3), false), "nobody the team knows");
+        assert!(record.state.keys_of(&did(9)).is_none(), "nobody the team knows: left for later");
         assert_eq!(heard(&answer(&about, 1, 2)), None, "said to someone else");
         assert_eq!(heard(&answer(&about, 9, 3)), None, "by someone who is not in the team");
         assert_eq!(heard(&answer(&about, 3, 3)), None, "by themselves");

@@ -1783,7 +1783,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     let by_their_device;
     // The people a history that came along names, whose keys are not known
     // here: looked up before anything rests on them.
-    let mut new_people: Vec<(String, [u8; 32])> = Vec::new();
+    let mut new_people: Option<Vec<(String, [u8; 32])>> = Some(Vec::new());
     let maker = match &have {
         // Already in this team: its history is read from its home.
         Some(held) => {
@@ -1797,7 +1797,7 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
             by_their_device = Some(match record.state.keys_of(&by) {
                 Some(_) => counts(&record.state),
                 None => carried.as_ref().and_then(|carried| carried.pieces().read(&held.team, &records).ok()).is_some_and(|carried| {
-                    new_people = crate::phrase_keys::new_in(&carried.state, &record.state.keys);
+                    new_people = crate::phrase_keys::new_in(&carried.state.keys, &record.state.keys);
                     counts(&carried.state)
                 }),
             });
@@ -1824,11 +1824,9 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
                     Some(maker) => {
                         let carried = history.pieces().read(&secrets.team, &records).ok();
                         by_their_device = carried.as_ref().map(|record| counts(&record.state));
-                        // Against the history of the invite this person took. Where they came
-                        // by the team's link there is none, and whoever hands over is asked about.
+                        // All but those of the invite this person took: they were looked up then.
                         let invited: Vec<(String, teams::KnownKeys)> = invites_all(state).await?.into_iter().filter(|(invite, _)| invite.team == secrets.team && invite.answer.is_some()).filter_map(|(invite, _)| invite.history.pieces().read(&invite.team, &records).ok()).flat_map(|record| record.state.keys).collect();
-                        new_people = carried.map(|record| crate::phrase_keys::new_in(&record.state, &invited)).unwrap_or_default();
-                        new_people.retain(|(did, _)| *did != me && (!invited.is_empty() || *did == by));
+                        new_people = carried.and_then(|record| crate::phrase_keys::new_in(&record.state.keys, &invited)).map(|people| people.into_iter().filter(|(did, _)| *did != me).collect());
                         Some(maker)
                     }
                     None => return Ok(Taken::No),
@@ -1846,7 +1844,11 @@ pub(crate) async fn take_mail(state: &Arc<AppState>, me: &str, mail: &Value) -> 
         log::info!("[team home] a hand-over not signed by a device of that home's maker was not taken");
         return Ok(Taken::No);
     }
-    match crate::phrase_keys::are_their_own(new_people).await {
+    let compared = match new_people {
+        Some(people) => crate::phrase_keys::are_their_own(people).await,
+        None => crate::phrase_keys::Theirs::Another,
+    };
+    match compared {
         crate::phrase_keys::Theirs::Yes => {}
         crate::phrase_keys::Theirs::NotAsked => return Ok(Taken::NotYet),
         crate::phrase_keys::Theirs::Another => {
@@ -2083,6 +2085,8 @@ pub(crate) async fn accept(state: &Arc<AppState>, proposal: &str) -> Result<(), 
             return Err("This invite is no longer open.".into());
         }
         let keys = crate::phrase_keys::mine(state, &me).await?;
+        let others = team.keys.iter().filter(|(did, _)| *did != me).map(|(did, keys)| (did.clone(), keys.phrase_key)).collect();
+        crate::phrase_keys::all_their_own(state, others).await?;
         invite.answer = Some(sign_coming_in(state, &me, &team.team, proposal, keys, now)?.to_value());
         invite.declined = false;
         keep_invite(state, &invite).await?;
