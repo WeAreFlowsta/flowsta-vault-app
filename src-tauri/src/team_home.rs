@@ -3016,7 +3016,7 @@ static TIME_SOUGHT: std::sync::Mutex<Vec<Sought>> = std::sync::Mutex::new(Vec::n
 
 /// Whether one thing is looked for now; if so, that it was is noted.
 /// Something nobody looked for in an hour is forgotten, and starts anew.
-fn look_now(sought: &mut Vec<Sought>, about: &str, now: std::time::Instant) -> bool {
+fn seek_now(sought: &mut Vec<Sought>, about: &str, now: std::time::Instant) -> bool {
     sought.retain(|one| now.duration_since(one.last) < std::time::Duration::from_secs(60 * 60));
     let Some(one) = sought.iter_mut().find(|one| one.about == about) else {
         sought.push(Sought { about: about.to_string(), first: now, last: now });
@@ -3121,7 +3121,7 @@ async fn time_round(state: &Arc<AppState>, me: &str, current: &Secrets, pieces: 
     let mut left = false;
     let have = pieces.words(&holders);
     for about in times_wanted(pieces, record, known, me, crate::agreements::now_ms()) {
-        if !look_now(&mut TIME_SOUGHT.lock().unwrap(), &about, std::time::Instant::now()) {
+        if !seek_now(&mut TIME_SOUGHT.lock().unwrap(), &about, std::time::Instant::now()) {
             continue;
         }
         match time_one(state, current, &holders, &about, have.get(&about).map(Vec::as_slice).unwrap_or_default()).await {
@@ -7940,20 +7940,20 @@ pub(crate) mod tests {
         let start = std::time::Instant::now();
         let at = |secs: u64| start + std::time::Duration::from_secs(secs);
         let mut sought = Vec::new();
-        assert!(look_now(&mut sought, "a", at(0)));
-        assert!(!look_now(&mut sought, "a", at(44)));
-        assert!(look_now(&mut sought, "b", at(44)), "each thing has its own count");
-        assert!(look_now(&mut sought, "a", at(45)));
+        assert!(seek_now(&mut sought, "a", at(0)));
+        assert!(!seek_now(&mut sought, "a", at(44)));
+        assert!(seek_now(&mut sought, "b", at(44)), "each thing has its own count");
+        assert!(seek_now(&mut sought, "a", at(45)));
         // A round that comes late does not shorten the next wait.
-        assert!(look_now(&mut sought, "a", at(100)));
-        assert!(!look_now(&mut sought, "a", at(140)));
+        assert!(seek_now(&mut sought, "a", at(100)));
+        assert!(!seek_now(&mut sought, "a", at(140)));
         // The nodes have not answered for twenty minutes.
-        assert!(look_now(&mut sought, "a", at(1_200)));
-        assert!(!look_now(&mut sought, "a", at(1_319)));
-        assert!(look_now(&mut sought, "a", at(1_320)));
+        assert!(seek_now(&mut sought, "a", at(1_200)));
+        assert!(!seek_now(&mut sought, "a", at(1_319)));
+        assert!(seek_now(&mut sought, "a", at(1_320)));
         // Not looked for in an hour: new again.
-        assert!(look_now(&mut sought, "a", at(5_000)));
-        assert!(look_now(&mut sought, "a", at(5_045)));
+        assert!(seek_now(&mut sought, "a", at(5_000)));
+        assert!(seek_now(&mut sought, "a", at(5_045)));
         assert_eq!(sought.len(), 1, "what nobody looks for is forgotten");
     }
 
