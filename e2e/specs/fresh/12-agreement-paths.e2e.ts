@@ -62,8 +62,8 @@ const add = async (kind: string) => {
   }
   const button = await byId(`builder-add-${kind}`);
   await button.scrollIntoView({ block: "center" });
-  await browser.execute((el: HTMLElement) => el.focus(), button);
-  await browser.keys(["Enter"]);
+  // The click a keyboard makes: a press with the mouse is read from the pointer, and the driver's own keys press no button.
+  await browser.execute((el: HTMLElement) => el.click(), button);
   await browser.waitUntil(async () => (await sections()) === before + 1, { timeout: 15_000, timeoutMsg: `pressing the ${kind} block added nothing` });
 };
 const press = async (id: string) => {

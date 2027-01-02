@@ -65,9 +65,8 @@ const add = async (kind: string) => {
   }
   const button = await byId(`builder-add-${kind}`);
   await button.scrollIntoView({ block: "center" });
-  // With the keyboard: the driver's click sends no pointer events, which is what a press with the mouse is read from.
-  await browser.execute((el: HTMLElement) => el.focus(), button);
-  await browser.keys(["Enter"]);
+  // The click a keyboard makes: a press with the mouse is read from the pointer, and the driver's own keys press no button.
+  await browser.execute((el: HTMLElement) => el.click(), button);
   await browser.waitUntil(async () => (await sections()) === before + 1, { timeout: 15_000, timeoutMsg: `pressing the ${kind} block added nothing` });
 };
 /** Pick the first day offered in a date field's calendar; says what the field then holds. */
