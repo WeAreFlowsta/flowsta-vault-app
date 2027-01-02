@@ -6794,7 +6794,9 @@ async fn dev_devices_handler(
             "email_grants": app.email_grants.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
             // Connected on another device only: a link here says "you already use this app".
             "elsewhere": crate::connections_sync::known_elsewhere(),
+            "programs": app.linked_third_party_apps.lock().unwrap().iter().filter_map(|a| a.program.as_ref().map(|p| serde_json::json!({ "key": a.app_agent_pub_key, "name": p.name, "runs_from": p.runs_from, "paused": p.paused }))).collect::<Vec<_>>(),
         })),
+        "program-pause" => crate::commands::pause_program(text("key"), body.get("paused").and_then(|v| v.as_bool()).unwrap_or(true), state.app_handle.clone(), tauri::Manager::state::<Arc<AppState>>(&state.app_handle)).map(|_| serde_json::json!({ "set": true })),
         // A connection as /link-identity leaves it, without the app: for
         // driving what follows the identity across devices.
         "connect" => {
