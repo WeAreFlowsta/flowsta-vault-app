@@ -45,6 +45,8 @@
  *   node scripts/bridge-matrix.mjs --phase=later     # 2.0: a team's page of blocks with two steps that come later:
  *       one waits for people and is confirmed by one Vault, one is asked about and then signed
  *       (MATRIX_PHASE=later scripts/matrix-devices.sh).
+ *   node scripts/bridge-matrix.mjs --phase=tool      # 2.0: the flowsta tool as two programs at one Vault, a team's secret
+ *       looked for in a commit, and one handed to a program (FLOWSTA_TOOL=<the tool> MATRIX_PHASE=tool scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=keeper    # 2.0: a computer that keeps copies for a team: it joins the
  *       team's home from its seed alone and can open nothing (MATRIX_PHASE=keeper scripts/matrix-devices.sh).
  *   node scripts/bridge-matrix.mjs --phase=members   # 2.0: a suspension the team's rules refuse says why at once,
@@ -11832,6 +11834,152 @@ async function runCompanyLeg() {
   );
 }
 
+// The `flowsta` tool itself, as two programs at one Vault: each is connected
+// by itself and has its own teams to read; one that is paused is told so and
+// the other goes on. Then a team's secret is looked for in what is about to
+// be committed, and handed to a program that never shows it.
+async function runToolLeg() {
+  const a = Number(process.env.VAULT_MATRIX_PORT || 0);
+  const tool = process.env.FLOWSTA_TOOL;
+  if (!a || !tool) throw new Error("--phase=tool needs VAULT_MATRIX_PORT (a FRESH instance) and FLOWSTA_TOOL (the flowsta program to run)");
+  const [os, path] = [await import("node:os"), await import("node:path")];
+  const { spawnSync } = await import("node:child_process");
+  const short = (v) => JSON.stringify(v ?? null).slice(0, 400);
+  const made = await vaultFetch(a, "/dev/setup-identity", {
+    method: "POST",
+    body: {
+      api_url: API,
+      password: `Matrix-tool-${randomHash().slice(0, 12)}!`,
+      email: `matrix-tool-${Date.now()}@example.com`,
+      display_name: "Matrix Tool",
+    },
+  });
+  record("A created on staging", made.status === 200 && !!made.data?.agent_pub_key, `${made.status} ${made.data?.error || ""}`);
+  if (made.status !== 200) return;
+  record("conductor ready after A", await waitConductorReady(a, 180));
+  const ag = async (body) => {
+    const r = await vaultFetch(a, "/dev/agreement", { method: "POST", body });
+    return { ok: r.status === 200, data: r.data?.data, why: r.data?.description || "" };
+  };
+  const until = async (test, secs) => {
+    const t0 = Date.now();
+    for (;;) {
+      await ag({ do: "round" });
+      const got = await test();
+      if (got || Date.now() - t0 > secs * 1000) return got;
+      await new Promise((done) => setTimeout(done, 3000));
+    }
+  };
+  const started = await ag({ do: "team-new", title: "Tool House", people: [], template: "simple" });
+  const team = started.data?.key;
+  const home = await until(async () => {
+    const t = ((await ag({ do: "teams" })).data || []).find((one) => one.team === team);
+    return t?.home && t.founding_in_home && t.in_team ? t : null;
+  }, 300);
+  const value = `tool-${crypto.randomBytes(16).toString("hex")}`;
+  const named = await ag({ do: "team-secret-name", team, name: "deploy_key", who: "run" });
+  const set = await ag({ do: "team-secret-set", team, name: "deploy_key", value });
+  record("A has a team with a secret in it", !!home && named.ok && named.data?.placed === true && set.ok, `${started.why} ${named.why} ${set.why}`);
+  if (!set.ok) return;
+
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "matrix-tool-"));
+  const env = { PATH: process.env.PATH, HOME: work, FLOWSTA_CLI_HOME: path.join(work, "tool"), FLOWSTA_CLI_CLIENT_ID: SWITCHER_CLIENT_ID, GIT_CONFIG_NOSYSTEM: "1" };
+  const run = (args, { cwd = work, input } = {}) => {
+    const at = args.indexOf("--");
+    const given = ["--vault-port", String(a)];
+    const all = at < 0 ? [...args, ...given] : [...args.slice(0, at), ...given, ...args.slice(at)];
+    const r = spawnSync(tool, all, { cwd, env, input, encoding: "utf8", timeout: 180_000 });
+    let json = null;
+    try {
+      json = JSON.parse(r.stdout);
+    } catch {
+      // Not every answer is JSON.
+    }
+    return { code: r.status, out: r.stdout || "", err: r.stderr || "", json };
+  };
+  try {
+    const status = run(["status", "--json"]);
+    record("the tool finds the Vault, unlocked", status.code === 0, `${status.code} ${short(status.json)} ${status.err}`);
+    const asOne = run(["--as", "Matrix Ada", "team", "list", "--json"]);
+    const asTwo = run(["--as", "Matrix Bot", "team", "list", "--json"]);
+    record(
+      "two programs ask through the tool by their own names: each is connected and reads A's team",
+      asOne.code === 0 && asTwo.code === 0 && asOne.out.includes("Tool House") && asTwo.out.includes("Tool House"),
+      `${asOne.code} ${asOne.err} ${asTwo.code} ${asTwo.err} ${short(asTwo.json)}`,
+    );
+    const devices = async (body) => (await vaultFetch(a, "/dev/devices", { method: "POST", body })).data;
+    const programs = async () => (await devices({ op: "connections" }))?.programs || [];
+    const both = await programs();
+    const ada = both.find((one) => one.name === "Matrix Ada");
+    const bot = both.find((one) => one.name === "Matrix Bot");
+    record(
+      "the Vault holds them as two, each with its own key and where it runs from",
+      both.length === 2 && !!ada && !!bot && ada.key !== bot.key && !!ada.runs_from && !!bot.runs_from,
+      short(both),
+    );
+    await devices({ op: "program-pause", key: ada?.key, paused: true });
+    const paused = run(["--as", "Matrix Ada", "team", "list"]);
+    const other = run(["--as", "Matrix Bot", "team", "list"]);
+    record("one is paused: it is told so, and the other goes on", paused.code !== 0 && /paused/i.test(paused.err + paused.out) && other.code === 0, `${paused.code} ${paused.err} ${other.code}`);
+    await devices({ op: "program-pause", key: ada?.key, paused: false });
+    record("let go on, it reads the team again, with the same connection", run(["--as", "Matrix Ada", "team", "list"]).code === 0 && (await programs()).length === 2);
+
+    const repo = path.join(work, "code");
+    fs.mkdirSync(repo);
+    const git = (...args) => spawnSync("git", args, { cwd: repo, env, encoding: "utf8" });
+    git("init", "-q");
+    fs.writeFileSync(path.join(repo, "clean.js"), "export const key = process.env.DEPLOY_KEY;\n");
+    git("add", "clean.js");
+    const clean = run(["--as", "Matrix Ada", "secret", "check"], { cwd: repo });
+    record("what is about to be committed holds no secret: the commit may go", clean.code === 0, `${clean.code} ${clean.out} ${clean.err}`);
+    fs.writeFileSync(path.join(repo, "config.js"), `// development-only\nconst a = 1;\nexport const key = "${value}";\n`);
+    git("add", "config.js");
+    const caught = run(["--as", "Matrix Ada", "secret", "check"], { cwd: repo });
+    record(
+      "one is there: the check stops it, and names the file, the line, the secret and the team, never the value",
+      caught.code === 1 && caught.out.includes("config.js:3") && /deploy_key/.test(caught.out) && /Tool House/.test(caught.out) && !(caught.out + caught.err).includes(value),
+      `${caught.code} ${caught.out} ${caught.err}`,
+    );
+    fs.mkdirSync(path.join(repo, ".git", "hooks"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".git", "hooks", "pre-commit"), `#!/bin/sh\n"${tool}" --as "Matrix Ada" --vault-port ${a} secret check || exit 1\n`, { mode: 0o755 });
+    const commit = () => git("-c", "user.name=Matrix", "-c", "user.email=matrix@example.com", "commit", "-qm", "first");
+    const stopped = commit();
+    git("rm", "-q", "--cached", "config.js");
+    const went = commit();
+    record("as a hook it stops that commit, and lets the one without it through", stopped.status !== 0 && went.status === 0, `${stopped.status} ${went.status} ${went.stderr}`);
+
+    const ran = run(["--as", "Matrix Bot", "run", "--team", "Tool House", "--secret", "deploy_key", "--", "/bin/sh", "-c", "echo ${#DEPLOY_KEY} $DEPLOY_KEY"]);
+    record("a program runs with the secret, and what it prints comes back with the value blanked out", ran.code === 0 && ran.out.startsWith(`${value.length} `) && !(ran.out + ran.err).includes(value), `${ran.code} ${ran.out.trim()} ${ran.err}`);
+
+    const say = (id, method, params) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
+    const spoke = run(["mcp"], {
+      input: `${[
+        say(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Matrix AI", version: "1" } }),
+        say(2, "tools/list", {}),
+        say(3, "tools/call", { name: "flowsta_agreement_propose", arguments: { agreement: { format: "flowsta.agreement.v1", title: "From an AI", blocks: [{ block: "parties", roles: { client: [{ open: "The client" }], maker: [{ open: "The maker" }] } }, { block: "clause", heading: "The work", text: "The maker makes a shelf." }] } } }),
+        say(4, "tools/call", { name: "flowsta_team_secret_check", arguments: { folder: repo, paths: ["config.js"] } }),
+        say(5, "tools/call", { name: "flowsta_team_secret_check", arguments: { folder: repo, paths: ["clean.js"] } }),
+      ].join("\n")}\n`,
+    });
+    const answers = spoke.out.trim().split("\n").map((line) => { try { return JSON.parse(line); } catch { return null; } });
+    const answer = (id) => answers.find((one) => one?.id === id)?.result;
+    const drafts = ((await ag({ do: "list" })).data || []).filter((row) => row.title === "From an AI");
+    record(
+      "an AI that gives its name and no other is connected under it, and what it drafts waits unsigned",
+      answer(2)?.tools?.length > 0 && answer(3) && !answer(3).isError && drafts.length === 1 && (await programs()).some((one) => one.name === "Matrix AI"),
+      `${short(answer(3))} ${drafts.length} ${spoke.err}`,
+    );
+    const said = (id) => answer(id)?.content?.[0]?.text || "";
+    record(
+      "the AI has code looked through before it commits: it is told the file, the line and the secret, never the value",
+      answer(4)?.isError === true && /config\.js:3 .*deploy_key/.test(said(4)) && answer(5)?.isError === false && !spoke.out.includes(value),
+      `${said(4)} | ${said(5)}`,
+    );
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 // What changes later, on a team's page of blocks: a step that waits for
 // people to be there, is confirmed by one Vault and followed by the other;
 // one that is asked about, which those who decide then sign; and the
@@ -15959,6 +16107,17 @@ async function hardeningLeg() {
   if (PHASE === "later") {
     await askForRateLimitExemption();
     await runLaterLeg();
+    const passedN = results.filter((r) => r.ok).length;
+    console.log(
+      `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
+    );
+    if (failures)
+      for (const r of results.filter((x) => !x.ok))
+        console.log(`  ✗ ${r.name} ${r.detail}`);
+    process.exit(failures ? 1 : 0);
+  }
+  if (PHASE === "tool") {
+    await runToolLeg();
     const passedN = results.filter((r) => r.ok).length;
     console.log(
       `\nRESULT: ${passedN}/${results.length} checks passed${failures ? ` — ${failures} FAILED` : " — ALL GREEN"}`,
