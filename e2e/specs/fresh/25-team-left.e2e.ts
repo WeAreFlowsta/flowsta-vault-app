@@ -37,7 +37,7 @@ describe("a team someone left", () => {
     await asked(PORT_B, { do: "team-accept", proposal });
     const other = async (port: number) => (await teamOn(port))?.people?.find((p: any) => p.did === two.other);
     await until("the other person is in the team on both", async () => (await teamOn(PORT_B))?.in_team && (await other(PORT_A)), 900);
-    await asked(PORT_A, { do: "team-change", team: two.team, change: { act: "give_role", member: two.other, role: "manager" } });
+    // Who is invited to a company like this runs it too, as its agreement says.
     await until("they run it too, on both", async () => (await other(PORT_A))?.roles?.includes("manager") && (await other(PORT_B))?.roles?.includes("manager"), 900);
   });
 

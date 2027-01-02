@@ -3227,6 +3227,10 @@ pub(crate) async fn propose(state: &Arc<AppState>, team: &str, change: Value, no
     propose_as_written(state, team, &value).await
 }
 
+fn holds_role(state: &teams::State, member: &str, role: &str) -> bool {
+    state.member(member).is_some_and(|one| one.roles.iter().any(|have| have == role))
+}
+
 /// The field a change still has to name before it is signed, and for
 /// what: `agreement`, the version it is made under, or `since`, where
 /// the team stood when a resume was written.
@@ -3273,6 +3277,10 @@ pub(crate) async fn propose_as_written(state: &Arc<AppState>, team: &str, value:
     // The history takes one change from them: their own leaving.
     if sits_out(&record.state, &me) && !matches!(proposal.act, teams::Act::Leave) {
         return Err(sits_out_why(&record.state, &me).into());
+    }
+    // The history refuses it however many sign, so it would wait for good.
+    if matches!(&proposal.act, teams::Act::GiveRole { member, role, .. } if holds_role(&record.state, member, role)) {
+        return Err("They already hold that role.".into());
     }
     // A leaving that waits on notice never given would wait for good.
     let gives_up = matches!(&proposal.act, teams::Act::TakeRole { member, role } if gives_up_on_notice(&record.state, &proposal, member, role, std::slice::from_ref(&me)));
@@ -10558,6 +10566,7 @@ pub(crate) mod tests {
         };
         let invite = invite_by(1);
         let (proposal, state) = invite.reads(&did(3), &none).expect("the invite reads");
+        assert!(holds_role(&state, &did(2), "member") && !holds_role(&state, &did(2), "organizer") && !holds_role(&state, &did(3), "member"));
         assert_eq!((proposal.by.as_str(), state.members.len()), (did(1).as_str(), 2));
         assert!(invite.reads(&did(4), &none).unwrap_err().contains("not an invite for this identity"));
         assert!(invite_by(5).reads(&did(3), &none).unwrap_err().contains("not in the team"));
