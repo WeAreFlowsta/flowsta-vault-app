@@ -23,7 +23,6 @@ use crate::agreements::{self, Kept};
 use crate::commands::AppState;
 use crate::quota_cache::QuotaCache;
 use flowsta_agreements as format;
-use flowsta_certificates::NoRecords;
 use hmac::{Hmac, Mac};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -33,10 +32,6 @@ type HmacSha256 = Hmac<Sha256>;
 
 fn no_team_rule(_: &str, _: format::Act, _: &[&format::Checked]) -> Option<u64> {
     None
-}
-
-fn checked(agreement: &format::Agreement, signed: &[serde_json::Value]) -> Vec<format::Checked> {
-    signed.iter().filter_map(|record| format::check_signed(agreement, record, &NoRecords).ok()).collect()
 }
 
 /// The key the identity's count keys are made with.
@@ -65,7 +60,7 @@ pub(crate) fn keys_owed(kept: &Kept, me: &str, allowance_key: &[u8; 32]) -> Vec<
         return Vec::new();
     }
     let Ok(agreement) = format::check(&kept.document) else { return Vec::new() };
-    format::counted(&agreement, &checked(&agreement, &kept.signed), &no_team_rule).into_iter().filter(|row| row.payer == me).map(|row| count_key(allowance_key, &agreement.hash, &row.signer)).collect()
+    format::counted(&agreement, &crate::agreements::checked(&kept.document, &agreement, &kept.signed), &no_team_rule).into_iter().filter(|row| row.payer == me).map(|row| count_key(allowance_key, &agreement.hash, &row.signer)).collect()
 }
 
 /// How many signatures `me` has promised on agreements that are still
@@ -77,7 +72,7 @@ pub(crate) fn reserved(held: &[Kept], me: &str, now: u64) -> u32 {
 
 fn reserved_on(kept: &Kept, me: &str, now: u64) -> u32 {
     let Ok(agreement) = format::check(&kept.document) else { return 0 };
-    let records = checked(&agreement, &kept.signed);
+    let records = crate::agreements::checked(&kept.document, &agreement, &kept.signed);
     let standing = format::standing(&agreement, &records, now, &no_team_rule);
     if !matches!(standing.state, format::State::Waiting | format::State::PartlySigned) {
         return 0;
@@ -136,7 +131,7 @@ pub(crate) fn holding(held: &[Kept], me: &str, now: u64) -> Vec<Holding> {
 /// "none" (the agreement never came into force, or they have not signed).
 pub(crate) fn counts_of(kept: &Kept, me: &str, now: u64) -> &'static str {
     let Ok(agreement) = format::check(&kept.document) else { return "none" };
-    let records = checked(&agreement, &kept.signed);
+    let records = crate::agreements::checked(&kept.document, &agreement, &kept.signed);
     if let Some(row) = format::counted(&agreement, &records, &no_team_rule).into_iter().find(|row| row.signer == me) {
         return if row.payer == me { "own" } else { "covered" };
     }
@@ -389,13 +384,13 @@ mod tests {
     fn record(document: &Value, act: format::Act, seed: &[u8; 32], covered: bool, at: u64) -> Value {
         let agreement = format::check(document).unwrap();
         let signer = did(seed);
-        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered, promise: None, handed: None, answers: None, asks: None, comment: None, phrase_key: None, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }
 
     fn kept(document: Value, signed: Vec<Value>) -> Kept {
-        Kept { key: format::check(&document).unwrap().hash, draft: false, document, signed, came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None }
+        Kept { key: format::check(&document).unwrap().hash, draft: false, document, signed, came: Came::Here, sent_at: None, sent: Vec::new(), request: false, link: None, proposal: None, counted: Vec::new(), count_reported: false, seen: Vec::new(), brought_from: None, put_away: false }
     }
 
     fn cache(used: u32, limit: u32, tier: &str) -> QuotaCache {

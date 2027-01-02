@@ -729,6 +729,11 @@ pub(crate) fn prepared_document(draft: &Value, role: &str, me: &str, now: u64, c
     let named = with_party(draft, role, &stand_in)?;
     let covered = crate::agreements::with_cover(&named, me, now, cache, reserved).ok()?;
     let (mut document, _) = crate::agreements::final_document(&covered, me, now).ok()?;
+    // The people who start a team name their keys in its agreement, and the
+    // invited person's are known once they have answered: it is made then.
+    if crate::phrase_keys::starts_a_team(&document) {
+        return None;
+    }
     let scope = flowsta_agreements::invite_scope(&document, &stand_in)?;
     let place = document.get_mut("blocks")?.as_array_mut()?.iter_mut().find(|block| block.get("block").and_then(Value::as_str) == Some("parties"))?.get_mut("roles")?.get_mut(role)?.as_array_mut()?.iter_mut().find(|party| party.as_str() == Some(stand_in.as_str()))?;
     *place = json!({ "open": flowsta_agreements::INVITED_PLACE });
@@ -802,7 +807,7 @@ fn invited_by_key(held: &LockedInvite, who: &str, now: u64) -> Result<Value, Str
     let (team, history) = held.team.as_ref().ok_or("This invite is not to a team.")?;
     let proposal = team_change(&held.prepared, who).ok_or("The change this invite fixed does not read.")?;
     let key = ed25519_dalek::SigningKey::from_bytes(&held.seed);
-    let signature = teams::Signature { signer: held.maker.clone(), at: now, device_key: Some(key.verifying_key().to_bytes()), certificate: Some(held.grant.clone()), signature: key.sign(teams::sign_text(team, &proposal.hash(), &held.maker, now).as_bytes()).to_bytes().to_vec() };
+    let signature = teams::Signature { signer: held.maker.clone(), at: now, device_key: Some(key.verifying_key().to_bytes()), certificate: Some(held.grant.clone()), keys: None, signature: key.sign(teams::sign_text(team, &proposal.hash(), &held.maker, now).as_bytes()).to_bytes().to_vec() };
     let invite = crate::team_home::Invite { team: team.clone(), proposal: proposal.to_value(), signatures: vec![signature.to_value()], history: history.clone(), at: now, answer: None, sent_to: Vec::new(), declined: false, used: false };
     invite.reads(who, &flowsta_certificates::NoRecords)?;
     Ok(json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": crate::team_home::INVITE_KIND, "team": team, "proposal": invite.proposal, "signatures": invite.signatures, "history": invite.history }))
@@ -823,7 +828,7 @@ fn made_by_invite(held: &LockedInvite, who: &str, now: u64) -> Result<(Value, Va
     let document = with_party(&held.prepared, &held.role, who).ok_or("They are already a party, or the place is gone.")?;
     let agreement = flowsta_agreements::check(&document).map_err(|problems| problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" "))?;
     let key = ed25519_dalek::SigningKey::from_bytes(&held.seed);
-    let mut made = flowsta_agreements::Signed { act: flowsta_agreements::Act::Made, party: held.maker.clone(), signer: held.maker.clone(), at: now, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: Some(key.verifying_key().to_bytes()), certificate: Some(held.grant.clone()), signature: Vec::new() };
+    let mut made = flowsta_agreements::Signed { act: flowsta_agreements::Act::Made, party: held.maker.clone(), signer: held.maker.clone(), at: now, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, phrase_key: None, device_key: Some(key.verifying_key().to_bytes()), certificate: Some(held.grant.clone()), signature: Vec::new() };
     made.signature = key.sign(made.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     let made = made.to_value();
     flowsta_agreements::check_signed(&agreement, &made, &flowsta_certificates::NoRecords)?;
@@ -1235,7 +1240,7 @@ mod tests {
         use ed25519_dalek::Signer;
         let none = flowsta_certificates::NoRecords;
         let (code, at) = ("c".repeat(43), 1_799_000_000_000u64);
-        let sign = |seed: u8, text: &str| teams::Signature { signer: did(seed), at, device_key: None, certificate: None, signature: ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(text.as_bytes()).to_bytes().to_vec() };
+        let sign = |seed: u8, text: &str| teams::Signature { signer: did(seed), at, device_key: None, certificate: None, keys: None, signature: ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(text.as_bytes()).to_bytes().to_vec() };
         let mail = |code: &str, signed: &teams::Signature| serde_json::from_slice::<Value>(&answer_mail("flowsta.mail.v1", code, signed)).unwrap();
         let good = sign(2, &answer_text(&code, &did(2), at));
         assert_eq!(answer_of(&mail(&code, &good), &none), Some((code.clone(), did(2))));
@@ -1335,6 +1340,22 @@ mod tests {
         assert_eq!(prepared["made_by"], json!(me));
         assert!(prepared.get("made_at").is_some() && prepared.get("open_until").is_some());
         assert_eq!(prepared_document(&draft, "first_party", &me, now, None, 0), None, "no open place there");
+        // What a team starts with is not prepared: it names everyone's keys, and theirs is not known yet.
+        // Also as a draft leaves it, with no word of who makes it.
+        let mut starts = teams::group_agreement("Acme", &[me.clone(), did(3)], "", "", &[]);
+        for member in ["made_by", "made_at", "open_until"] {
+            starts.as_object_mut().unwrap().remove(member);
+        }
+        let roles = starts["blocks"].as_array_mut().unwrap().iter_mut().find(|block| block["block"] == "parties").unwrap()["roles"].as_object_mut().unwrap();
+        let (role, place) = roles.iter_mut().find_map(|(role, all)| all.as_array_mut()?.iter_mut().find(|who| **who == json!(did(3))).map(|place| (role.clone(), place))).expect("they are in it");
+        *place = json!({ "open": "Invited by email" });
+        // With the cover of a maker who has signatures free it does not read until it is whole.
+        let mut covered = with_party(&starts, &role, &did(3)).unwrap();
+        covered["cover"] = json!({ "when": "signer_is_out", "up_to": 1 });
+        assert!(!crate::phrase_keys::starts_a_team(&covered));
+        let whole = crate::agreements::final_document(&covered, &me, now).expect("it can be sent").0;
+        assert!(crate::phrase_keys::starts_a_team(&whole));
+        assert_eq!(prepared_document(&starts, &role, &me, now, None, 0), None);
 
         let (seed, k) = new_invite_key();
         let seed: [u8; 32] = B64.decode(seed).unwrap().try_into().unwrap();
@@ -1358,17 +1379,15 @@ mod tests {
 
     #[test]
     fn a_locked_vault_sends_the_one_team_invite_its_key_was_certified_for() {
-        use ed25519_dalek::Signer;
         use flowsta_certificates::{Capability, DeviceCertificate};
         let (me, now) = (did(1), 1_800_000_000_000u64);
         let founding = teams::group_agreement("Acme", &[me.clone(), did(3)], "2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z", &[]);
+        let founding = crate::team_home::tests::named(&founding);
         let team = flowsta_agreements::check(&founding).expect("the founding agreement reads").hash;
         let signed = [(1u8, flowsta_agreements::Act::Made), (1, flowsta_agreements::Act::Sign), (3, flowsta_agreements::Act::Sign)]
             .iter()
             .map(|(seed, act)| {
-                let mut record = flowsta_agreements::Signed { act: *act, party: did(*seed), signer: did(*seed), at: now - 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
-                record.signature = ed25519_dalek::SigningKey::from_bytes(&[*seed; 32]).sign(record.statement(&team).as_bytes()).to_bytes().to_vec();
-                record.to_value()
+                crate::team_home::tests::record(*act, *seed, &team, now - 1000)
             })
             .collect();
         let history = crate::team_home::History { founding, signed, ..Default::default() };
@@ -1378,7 +1397,9 @@ mod tests {
         let seed: [u8; 32] = B64.decode(seed).unwrap().try_into().unwrap();
         let key: [u8; 32] = B64URL.decode(&k).unwrap().try_into().unwrap();
         let scope = teams::invite_scope(&team_change(&prepared, &me).unwrap()).expect("a scope");
-        let grant = DeviceCertificate::issue(&[1; 32], key, &scope, &[Capability::Invite], now);
+        // Made by the device of whoever invites, which their phrase vouches for.
+        let alone = DeviceCertificate::issue(&[1; 32], key, &scope, &[Capability::Invite], now);
+        let grant = alone.clone().with_approval(&crate::team_home::tests::device(1).to_bytes(), crate::team_home::tests::certificate(1));
         let held = LockedInvite { code: "c".repeat(43), seed, role: "member".into(), maker: me.clone(), prepared: prepared.clone(), grant, team: Some((team.clone(), history)) };
 
         let mail = invited_by_key(&held, &did(2), now + 60_000).expect("invited");
@@ -1387,6 +1408,8 @@ mod tests {
         let sent = teams::Proposal::from_value(&mail["proposal"]).unwrap();
         assert_eq!(sent.hash(), team_change(&prepared, &did(2)).unwrap().hash());
         assert_eq!(sent.open_until, Some(now + OPEN_FOR_MS));
+        // With the identity's key alone, which a stolen device has too, it invites nobody.
+        assert!(invited_by_key(&LockedInvite { grant: alone, ..held.clone() }, &did(2), now + 60_000).is_err());
         // As the other Vault reads it from the mail: for them, and nobody else.
         let invite = crate::team_home::Invite { team: team.clone(), proposal: mail["proposal"].clone(), signatures: mail["signatures"].as_array().unwrap().clone(), history: serde_json::from_value(mail["history"].clone()).unwrap(), at: now, answer: None, sent_to: Vec::new(), declined: false, used: false };
         assert!(invite.reads(&did(2), &flowsta_certificates::NoRecords).is_ok());

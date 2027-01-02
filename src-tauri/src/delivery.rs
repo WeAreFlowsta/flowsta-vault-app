@@ -814,6 +814,11 @@ pub struct Person {
     pub known: bool,
     #[serde(default)]
     pub is_me: bool,
+    /// The public key from their recovery phrase, as their Vault told
+    /// Flowsta (base64). For a team they start with somebody: a hint, which
+    /// their own Vault checks before it signs.
+    #[serde(default, skip_serializing)]
+    pub phrase_key: Option<String>,
 }
 
 /// The usernames this Vault has found by looking people up, by identity.
@@ -842,7 +847,7 @@ pub(crate) fn remember_found(root: &std::path::Path, did: &str, username: &str) 
 
 /// A person the identity network named, when Flowsta gave no card for them.
 fn person_from_network(name: String, did: String) -> Person {
-    Person { did, username: Some(name), display_name: None, profile_picture: None, has_vault: true, known: false, is_me: false }
+    Person { did, username: Some(name), display_name: None, profile_picture: None, has_vault: true, known: false, is_me: false, phrase_key: None }
 }
 
 /// How long a person's card is waited for once the network has said who they are.
@@ -864,7 +869,7 @@ fn person_of(asked: Result<Option<Person>, String>, on_network: Option<(String, 
         // The network's answer stands when Flowsta has none or cannot be reached.
         (_, Some((name, did))) => person_from_network(name, did),
         (Ok(None), None) => return Ok(None),
-        (Err(_), None) if format::did_key(who).is_some() => Person { did: who.to_string(), username: None, display_name: None, profile_picture: None, has_vault: true, known: false, is_me: false },
+        (Err(_), None) if format::did_key(who).is_some() => Person { did: who.to_string(), username: None, display_name: None, profile_picture: None, has_vault: true, known: false, is_me: false, phrase_key: None },
         (Err(why), None) => return Err(why),
     }))
 }
@@ -887,6 +892,25 @@ async fn card_from_flowsta(who: &str) -> Result<Option<Person>, String> {
         return Err("They could not be looked up just now.".into());
     }
     Ok(Some(person))
+}
+
+/// The public key from a person's recovery phrase, from their card.
+pub(crate) async fn phrase_key_of(did: &str) -> crate::phrase_keys::Card {
+    use crate::phrase_keys::Card;
+    match tokio::time::timeout(CARD_WITHIN, card_from_flowsta(did)).await {
+        Ok(Ok(Some(person))) if person.did == did => match (&person.phrase_key, phrase_key_in(&person)) {
+            (_, Some(key)) => Card::Names(key),
+            (None, None) => Card::NamesNone,
+            // A key that does not read is not the same as none.
+            (Some(_), None) => Card::NotRead,
+        },
+        Ok(Ok(None)) => Card::NamesNone,
+        _ => Card::NotRead,
+    }
+}
+
+fn phrase_key_in(person: &Person) -> Option<[u8; 32]> {
+    crate::commands::base64_standard_decode(person.phrase_key.as_deref()?).ok()?.try_into().ok()
 }
 
 /// The names people show themselves by, as this Vault has seen them when
@@ -967,6 +991,9 @@ pub(crate) async fn find_person_inner(who: String, state: &Arc<AppState>) -> Res
         asking.await
     };
     let Some(mut person) = person_of(asked, on_network, &who)? else { return Ok(None) };
+    if let Some(key) = phrase_key_in(&person) {
+        crate::phrase_keys::remember(&person.did, Some(key));
+    }
     if let Some(username) = person.username.as_deref() {
         remember_found(&state.identity_root(), &person.did, username);
     }
@@ -1072,7 +1099,7 @@ mod tests {
     #[test]
     fn a_lookup_stands_on_the_network_and_on_a_pasted_identity_with_flowsta_unreachable() {
         let did = |n: u8| format::did_of(&flowsta_certificates::public_key(&[n; 32]));
-        let card = |did: &str, name: &str| Person { did: did.to_string(), username: Some(name.into()), display_name: Some("Ana Ruiz".into()), profile_picture: None, has_vault: true, known: false, is_me: false };
+        let card = |did: &str, name: &str| Person { did: did.to_string(), username: Some(name.into()), display_name: Some("Ana Ruiz".into()), profile_picture: None, has_vault: true, known: false, is_me: false, phrase_key: None };
         let down = || Err::<Option<Person>, String>("Flowsta could not be reached to look them up.".to_string());
         let named = |n: u8| Some(("ana".to_string(), did(n)));
 

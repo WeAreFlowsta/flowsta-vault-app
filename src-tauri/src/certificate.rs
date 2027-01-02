@@ -73,8 +73,9 @@ pub(crate) fn with_approval(certificate: DeviceCertificate, approval: &crate::de
 
 /// Whether `new` should take the place of `old`: always when `old` is for
 /// another key or install (the device was set up again), otherwise only when
-/// `new` is backed by more: the recovery phrase's signature, or a device's
-/// approval where `old` had neither.
+/// `new` is backed by more: the recovery phrase's signature, a device's
+/// approval where `old` had neither, or an approval the phrase stands
+/// behind where it stood behind nothing of `old`.
 fn replaces(old: &DeviceCertificate, new: &DeviceCertificate) -> bool {
     old.identity != new.identity
         || old.device_key != new.device_key
@@ -82,6 +83,7 @@ fn replaces(old: &DeviceCertificate, new: &DeviceCertificate) -> bool {
         || old.capabilities != new.capabilities
         || (old.enrollment_signature.is_none() && new.enrollment_signature.is_some())
         || (old.enrollment_signature.is_none() && old.approval.is_none() && new.approval.is_some())
+        || (!crate::phrase_keys::vouched(old) && crate::phrase_keys::vouched(new))
 }
 
 /// The first device of an identity writes its own certificate: it holds
@@ -117,6 +119,9 @@ fn write_own(state: &AppState, first_only: bool, enrollment_seed: Option<&[u8; 3
     }
     let issued_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let enrollment = enrollment_seed.copied().or_else(crate::device_registry::enrollment_seed);
+    if let Some(seed) = enrollment.as_ref() {
+        crate::phrase_keys::keep_own(&state.identity_root(), &public_key_of_seed(seed));
+    }
     keep(state, &issue(&identity_seed, &device_seed, &install_id, issued_at, enrollment.as_ref()));
 }
 
@@ -214,6 +219,10 @@ mod tests {
         assert_eq!(approved.approval.as_ref().unwrap().certificate, approver);
         assert!(flowsta_certificates::check_certificate(&approved, &NoRecords).is_ok());
         assert!(replaces(&plain, &approved));
+        // Approved by a device no phrase stands behind, then by one it does: the second counts, and stays.
+        let unvouched = flowsta_certificates::DeviceCertificate { enrollment_signature: None, ..approver.clone() };
+        let weak = flowsta_certificates::DeviceCertificate { approval: Some(Box::new(flowsta_certificates::Approval { certificate: unvouched, ..*approved.approval.clone().unwrap() })), ..plain.clone() };
+        assert!(replaces(&weak, &approved) && !replaces(&approved, &weak) && !replaces(&weak, &weak));
 
         // An approval signed for another time or install does not attach.
         let other = issue(&IDENTITY, &NEW, "new-install", 2_001, None);

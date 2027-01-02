@@ -492,7 +492,7 @@ async fn end_in_history(state: &Arc<AppState>, team: &str, key: &str) -> bool {
     }
     // Only one this identity signed: written in its name by somebody else, or
     // left without its signature, it never ends the link.
-    if waiting.iter().any(|(have, _)| have.by == me && matches!(&have.act, teams::Act::EndLink { key: of } if of == key) && crate::team_home::has_signed(team, &have.hash(), &me, &pieces.signatures)) {
+    if waiting.iter().any(|(have, _)| have.by == me && matches!(&have.act, teams::Act::EndLink { key: of } if of == key) && crate::team_home::has_signed(&record.state, have, &me, &pieces.signatures)) {
         return true;
     }
     if let Err(why) = crate::team_home::propose(state, team, json!({ "act": "end_link", "key": key }), None).await {
@@ -553,7 +553,7 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
     let ends = at + days * DAY_MS;
     let roles = vec![role];
     let said = said_hash(&rules.title, rules.is_a.as_deref(), &sentences, &Beside { words: &everything.words, about: &everything.about, named: &everything.named });
-    let signed = crate::team_home::sign_as(state, &me, &link_text(team, &id, &rules.hash, &roles, ends, &said, &asks_hash(&ask), &me, at), at)?;
+    let signed = crate::team_home::sign_in(state, team_state, &me, &link_text(team, &id, &rules.hash, &roles, ends, &said, &asks_hash(&ask), &me, at), at)?;
     let described = Described { team: team.to_string(), title: rules.title.clone(), is_a: rules.is_a.clone(), sentences, roles, agreement: rules.hash.clone(), ask, ends, signed: signed.to_value(), anyone, ask_days: Some(rules.lengths.join_ask_days()), words: everything.words, about: everything.about, named: everything.named };
     let plain = serde_json::to_vec(&described).map_err(|e| e.to_string())?;
     if plain.len() > MAX_BODY {
@@ -702,6 +702,8 @@ pub(crate) async fn join_now(state: &Arc<AppState>, code: &str) -> Result<usize,
     if !described.anyone {
         return Err("This team lets people in one by one. Ask to join.".into());
     }
+    // Named with the joining: the team knows this identity by it from then on.
+    let keys = crate::phrase_keys::mine(state, &me).await?;
     let at = crate::agreements::now_ms();
     if all::<Asked>(state, ASKED_ENTRY).await?.iter().any(|(have, _)| have.team == described.team && have.state == "entering" && at.saturating_sub(have.at) <= JOIN_OPEN_MS) {
         return Err("You are joining this team already. It finishes by itself.".into());
@@ -712,7 +714,7 @@ pub(crate) async fn join_now(state: &Arc<AppState>, code: &str) -> Result<usize,
         "format": teams::CHANGE_FORMAT, "team": described.team, "by": me, "at": at, "open_until": at + JOIN_OPEN_MS,
         "change": { "act": "join", "key": key, "signed": named, "agreement": described.agreement },
     }))?;
-    let signature = crate::team_home::sign_as(state, &me, &teams::sign_text(&described.team, &proposal.hash(), &me, at), at)?;
+    let signature = crate::team_home::sign_coming_in(state, &me, &described.team, &proposal.hash(), keys, at)?;
     let mail = json!({ "mail": crate::delivery::MAIL_FORMAT, "kind": OPEN_KIND, "team": described.team, "proposal": proposal.to_value(), "signature": signature.to_value() }).to_string().into_bytes();
     let mut left = 0;
     for person in &described.ask {
@@ -760,7 +762,7 @@ pub(crate) async fn take_open(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     if hex::decode_to_slice(key, &mut link).is_err() || hex::decode_to_slice(signed, &mut named).is_err() || !flowsta_certificates::signed_by(&link, &named, teams::join_text(team, key, &proposal.by, agreement).as_bytes()) {
         return Ok(Taken::No);
     }
-    if signature.at > now + AHEAD_MS || signature.at > open_until || signature.at.saturating_add(flowsta_certificates::CLOCK_ALLOWANCE_MS) < proposal.at || signature.holds(&teams::sign_text(team, &hash, &signature.signer, signature.at), &flowsta_certificates::NoRecords).is_err() {
+    if signature.at > now + AHEAD_MS || signature.at > open_until || signature.at.saturating_add(flowsta_certificates::CLOCK_ALLOWANCE_MS) < proposal.at || signature.holds(&signature.agreed_text(team, &hash), &flowsta_certificates::NoRecords).is_err() {
         return Ok(Taken::No);
     }
     if crate::delivery::blocked(state).await?.iter().any(|(did, _)| *did == proposal.by) {
@@ -786,6 +788,12 @@ pub(crate) async fn take_open(state: &Arc<AppState>, me: &str, mail: &Value) -> 
             return Ok(if mine { Taken::NotYet } else { Taken::No });
         }
     }
+    // By a device their recovery phrase vouches for, and not by another
+    // phrase's key than the one they are known by.
+    if let Err(why) = team_state.would_take(&proposal, &signature) {
+        log::info!("[team join] a joining was not taken: {}", why);
+        return Ok(Taken::No);
+    }
     // So many joinings wait at once, one a person, and no more. One
     // that can no longer be placed is not counted.
     let waiting = pieces.waiting(&record);
@@ -797,10 +805,18 @@ pub(crate) async fn take_open(state: &Arc<AppState>, me: &str, mail: &Value) -> 
     if !live.contains(&&proposal) && (live.iter().any(|have| have.by == proposal.by) || live.len() >= MAX_HELD) {
         return Ok(Taken::No);
     }
+    match crate::phrase_keys::names_their_own(team_state, &signature).await {
+        crate::phrase_keys::Theirs::Yes => {}
+        crate::phrase_keys::Theirs::NotAsked => return Ok(Taken::NotYet),
+        crate::phrase_keys::Theirs::Another => {
+            log::info!("[team join] a joining was not taken: it names another recovery phrase's key than that person's");
+            return Ok(Taken::No);
+        }
+    }
     if !pieces.proposals.contains(&proposal) {
         crate::team_home::write(state, &current, &crate::team_home::Piece::Proposal(proposal.clone())).await?;
     }
-    if !crate::team_home::has_signed(team, &hash, &signature.signer, &pieces.signatures) {
+    if !crate::team_home::has_signed(team_state, &proposal, &signature.signer, &pieces.signatures) {
         crate::team_home::write(state, &current, &crate::team_home::Piece::Signature { proposal: hash, signature }).await?;
     }
     Ok(Taken::Yes)
@@ -845,6 +861,8 @@ pub(crate) fn holds(ask: &Ask, state: &teams::State, me: &str, now: u64) -> Resu
     if !lets_in(state, &maker) {
         return Err("The link's maker may not let people in.".into());
     }
+    let made = teams::Signature::from_value(&ask.link_signed)?;
+    state.counts(&made, &link_text(&ask.team, &ask.link, &ask.agreement, &ask.roles, ask.ends, &ask.said, &ask.asks, &maker, made.at), &flowsta_certificates::NoRecords)?;
     if !lets_in(state, me) {
         return Err("This identity may not let people in.".into());
     }
@@ -1249,7 +1267,6 @@ pub(crate) async fn team_join_asked_dismiss(team: String, state: tauri::State<'_
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::Signer;
 
     const T0: u64 = 1_800_000_000_000;
 
@@ -1258,7 +1275,7 @@ mod tests {
     }
 
     fn signed(seed: u8, text: &str, at: u64) -> Value {
-        teams::Signature { signer: did(seed), at, device_key: None, certificate: None, signature: ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(text.as_bytes()).to_bytes().to_vec() }.to_value()
+        crate::team_home::tests::sign(seed, text, at).to_value()
     }
 
     /// A team Sam (1) owns, with Dana (2) as a member.
@@ -1266,11 +1283,9 @@ mod tests {
         let (me, dana) = (did(1), did(2));
         let setup = crate::team_home::Setup { kind: "owner".into(), ..crate::team_home::Setup::equals() };
         let draft = crate::team_home::new_team_draft("Acme", &me, &[dana], &setup).unwrap();
-        let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
+        let (document, agreement) = crate::agreements::final_document(&crate::team_home::tests::named(&draft), &me, T0).expect("it can be sent");
         let record = |seed: u8, act: flowsta_agreements::Act| {
-            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
-            record.signature = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
-            record.to_value()
+            crate::team_home::tests::record(act, seed, &agreement.hash, T0 + 1000)
         };
         let signed = vec![record(1, flowsta_agreements::Act::Made), record(1, flowsta_agreements::Act::Sign), record(2, flowsta_agreements::Act::Sign)];
         teams::found(&document, &signed, &flowsta_certificates::NoRecords).expect("the team is founded")

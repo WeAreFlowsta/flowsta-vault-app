@@ -6873,7 +6873,7 @@ async fn dev_devices_handler(
                 .collect();
             Ok(serde_json::json!({ "held": held }))
         }
-        "standing" => Ok(serde_json::json!({ "standing": crate::device_registry::device_standing(), "tray": crate::commands::tray_state_label(app) })),
+        "standing" => Ok(serde_json::json!({ "standing": crate::device_registry::standing(&state.app_state), "tray": crate::commands::tray_state_label(app) })),
         "phrase-once" => crate::device_registry::use_recovery_phrase_once_inner(api_url, text("phrase"), app)
             .await
             .map(|done| serde_json::json!({ "done": done })),

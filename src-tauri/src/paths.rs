@@ -94,6 +94,8 @@ pub const SHOW_AFTER_RESTART_FILE: &str = "show-after-restart";
 #[allow(dead_code)] // consumed by the Phase 2 relocation (step 5) and the widened erase (step 6)
 /// This device's certificate for the identity.
 pub const DEVICE_CERTIFICATE: &str = "device-certificate.json";
+/// The public key from the identity's recovery phrase (`phrase_keys`).
+pub const PHRASE_KEY: &str = "phrase-key";
 /// There once this device has published something as the identity that
 /// shows its own key (a seal, a public signature).
 pub const DEVICE_SHOWN: &str = "device-shown-publicly";
@@ -131,6 +133,7 @@ pub const IDENTITY_STORE_FILES: &[&str] = &[
     PEOPLE_SHOWN,
     KNOWN_LINKS,
     DEVICE_CERTIFICATE,
+    PHRASE_KEY,
     DEVICE_SHOWN,
 ];
 

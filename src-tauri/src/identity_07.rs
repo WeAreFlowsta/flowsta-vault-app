@@ -69,13 +69,32 @@ pub(crate) fn removal_statement(identity_public: &[u8; 32], device_key_32: &[u8;
 /// Whether one identity network already lists this enrollment key for the
 /// identity. False when it could not be asked in time.
 async fn lists_enrollment_key(client: &AppClient, role: &str, identity: &AgentPubKey, enrollment_public: &[u8; 32]) -> Result<bool, String> {
+    Ok(listed_enrollment_keys(client, role, identity).await?.contains(enrollment_public))
+}
+
+/// The enrollment keys one identity network lists for an identity. None
+/// when it could not be asked in time.
+async fn listed_enrollment_keys(client: &AppClient, role: &str, identity: &AgentPubKey) -> Result<Vec<[u8; 32]>, String> {
     #[derive(serde::Deserialize)]
     struct EnrollmentKeyEntry {
         enrollment_key: Vec<u8>,
     }
     let listed = tokio::time::timeout(WAIT, client.call(role, "devices", "get_enrollment_keys", mp(identity)?)).await;
-    let Ok(Ok(bytes)) = listed else { return Ok(false) };
-    Ok(crate::hc::records(Line::V07, &bytes)?.iter().filter_map(|r| r.entry_as::<EnrollmentKeyEntry>().ok()).any(|e| e.enrollment_key == enrollment_public.to_vec()))
+    let Ok(Ok(bytes)) = listed else { return Ok(Vec::new()) };
+    Ok(crate::hc::records(Line::V07, &bytes)?.iter().filter_map(|r| r.entry_as::<EnrollmentKeyEntry>().ok()).filter_map(|e| e.enrollment_key.try_into().ok()).collect())
+}
+
+/// The enrollment keys the identity networks list for an identity, the
+/// newest network's last. Whoever asks decides which of them to believe:
+/// any device of the identity can have written one.
+pub(crate) async fn enrollment_keys_of(state: &Arc<AppState>, identity: &[u8; 32]) -> Vec<[u8; 32]> {
+    let agent = AgentPubKey::from_raw_39(construct_agent_pub_key_bytes(identity).to_vec());
+    let mut keys = Vec::new();
+    for line in [identity_client(state).await, identity_client_v16(state).await] {
+        let Ok((client, role)) = line else { continue };
+        keys.extend(listed_enrollment_keys(&client, &role, &agent).await.unwrap_or_default());
+    }
+    keys
 }
 
 /// Publish the identity's enrollment key, once per device (a marker beside

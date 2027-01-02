@@ -676,10 +676,10 @@ fn ever_in(pieces: &Pieces, record: &teams::Record, records: &impl flowsta_certi
 
 /// A history to send, with what each of `people` last vouched for in it:
 /// whoever receives it settles two changes at one point as it is settled here.
-fn with_votes(mut history: History, pieces: &Pieces, people: &dyn Fn(&str) -> bool) -> History {
+fn with_votes(mut history: History, pieces: &Pieces, state: &teams::State, people: &dyn Fn(&str) -> bool) -> History {
     let placed: BTreeSet<String> = history.pieces().entries.iter().map(teams::Entry::hash).collect();
     let mut last: BTreeMap<&str, &teams::Head> = BTreeMap::new();
-    for head in pieces.heads.iter().filter(|head| placed.contains(&head.head) && people(&head.signed.signer)) {
+    for head in pieces.heads.iter().filter(|head| placed.contains(&head.head) && people(&head.signed.signer) && state.counts(&head.signed, &head.text(), &flowsta_certificates::NoRecords).is_ok()) {
         let have = last.entry(head.signed.signer.as_str()).or_insert(head);
         if (have.number, have.signed.at) < (head.number, head.signed.at) {
             *have = head;
@@ -714,7 +714,7 @@ pub(crate) fn reply(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<St
         return Reply::NotYet;
     }
     if takes_part(&record.state, who) {
-        return History::of(pieces, record).map_or(Reply::Nothing, |whole| Reply::Otherwise(Box::new(with_votes(whole, pieces, &|_| true))));
+        return History::of(pieces, record).map_or(Reply::Nothing, |whole| Reply::Otherwise(Box::new(with_votes(whole, pieces, &record.state, &|_| true))));
     }
     // Out of the team by another change: what the team did after it is not
     // theirs to read, nor the notes that name it.
@@ -723,7 +723,7 @@ pub(crate) fn reply(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<St
     let short = teams::Record { applied: record.applied[..=upto].to_vec(), ..record.clone() };
     let mut theirs = pieces.clone();
     theirs.heads.retain(|head| short.applied.iter().any(|applied| applied.hash == head.head));
-    History::of(&theirs, &short).map_or(Reply::Nothing, |history| Reply::Otherwise(Box::new(with_votes(history, &theirs, &|did| past.ask.iter().any(|one| one == did)))))
+    History::of(&theirs, &short).map_or(Reply::Nothing, |history| Reply::Otherwise(Box::new(with_votes(history, &theirs, &record.state, &|did| past.ask.iter().any(|one| one == did)))))
 }
 
 /// The words of the answer that it does not stand, with the history.
@@ -746,6 +746,12 @@ fn read_answer(mail: &Value, me: &str, now: u64, records: &impl flowsta_certific
     let words = if history.is_some() { otherwise_text } else { stands_text };
     signed.holds(&words(&asked, me, &signed.signer, signed.at), records).ok()?;
     Some((asked, signed.signer, signed.at, history))
+}
+
+/// Whether an answer was signed with a device of the person the team knows.
+fn answered_by(team: &teams::State, mail: &Value, asked: &Asked, me: &str, otherwise: bool) -> bool {
+    let words = if otherwise { otherwise_text } else { stands_text };
+    mail.get("signed").and_then(|signed| teams::Signature::from_value(signed).ok()).is_some_and(|signed| team.counts(&signed, &words(asked, me, &signed.signer, signed.at), &flowsta_certificates::NoRecords).is_ok())
 }
 
 /// When the question went out that this answers, if it is one of this
@@ -1014,7 +1020,7 @@ pub(crate) async fn follow(state: &Arc<AppState>, me: &str, held: &Held, pieces:
     let (Some(waiting), Some(device)) = (to_ask, crate::device_registry::device_public()) else { return };
     let Some(nonce) = fresh() else { return };
     let asked = Asked { team: waiting.past.team.clone(), change: waiting.past.change.clone(), nonce, device: hex::encode(device) };
-    let Ok(signed) = crate::team_home::sign_as(state, me, &ask_text(&asked, me, now), now) else { return };
+    let Ok(signed) = crate::team_home::sign_in(state, &record.state, me, &ask_text(&asked, me, now), now) else { return };
     let mail = with_asked(ASK_KIND, &asked, json!({ "signed": signed.to_value() })).to_string().into_bytes();
     // Written down before it goes: an answer that comes at once is known.
     let change = waiting.past.change.clone();
@@ -1354,6 +1360,11 @@ pub(crate) async fn take_question(state: &Arc<AppState>, me: &str, mail: &Value)
         return later();
     }
     let Ok((record, known)) = pieces.read_timed(&held.team, &records) else { return later() };
+    // Asked by a device of theirs, as far as the team knows them.
+    let theirs = mail.get("signed").and_then(|signed| teams::Signature::from_value(signed).ok()).is_some_and(|signed| record.state.counts(&signed, &ask_text(&asked, &signed.signer, signed.at), &records).is_ok());
+    if !theirs {
+        return Ok(Taken::No);
+    }
     let history = match reply(&pieces, &record, &known, me, &who, &asked.change, &records) {
         Reply::Stands => None,
         Reply::Otherwise(history) => Some(history),
@@ -1361,7 +1372,7 @@ pub(crate) async fn take_question(state: &Arc<AppState>, me: &str, mail: &Value)
         Reply::Nothing => return Ok(Taken::No),
     };
     let words = if history.is_some() { otherwise_text } else { stands_text };
-    let signed = crate::team_home::sign_as(state, me, &words(&asked, &who, me, now), now)?;
+    let signed = crate::team_home::sign_in(state, &record.state, me, &words(&asked, &who, me, now), now)?;
     let mut rest = json!({ "signed": signed.to_value() });
     if let Some(history) = history {
         rest["history"] = serde_json::to_value(*history).map_err(|e| e.to_string())?;
@@ -1397,6 +1408,24 @@ pub(crate) async fn take_answer(state: &Arc<AppState>, me: &str, mail: &Value) -
             return Ok(Taken::No);
         }
         return Ok(Taken::Waits { from: counted_as(&asked.team, own && can_say, held), most: MOST_WAITING });
+    }
+    // By a device of theirs, as far as the team knows them: an answer either
+    // way made with their identity's key alone is none. Read only for a
+    // question this device asked.
+    if with_book(state, |book| book.waiting.get(&asked.team).is_some_and(|waiting| asked_at(waiting, &asked, &by, &device).is_some())) == Some(true) {
+        let Some(held) = crate::team_home::held_all(state).await?.into_iter().map(|(held, _)| held).find(|held| held.team == asked.team) else { return Ok(Taken::Waits { from: NOT_HELD.into(), most: MOST_WAITING }) };
+        let later = || Ok(Taken::Waits { from: format!("it stands, not taken in yet, {}", asked.team), most: MOST_WAITING });
+        let Ok(pieces) = crate::team_home::read(state, &held).await else { return later() };
+        // With what others answered: who is asked may have come in by a change only they hold.
+        let told: Vec<History> = with_book(state, |book| book.waiting.get(&asked.team).map(|waiting| waiting.told.values().map(|told| told.history.clone()).collect())).flatten().unwrap_or_default();
+        let all = told.iter().fold(pieces, |all, history| all.with(history));
+        let Ok(record) = all.read(&held.team, &records) else { return later() };
+        if record.state.keys_of(&by).is_none() {
+            return later();
+        }
+        if !answered_by(&record.state, mail, &asked, me, history.is_some()) {
+            return Ok(Taken::No);
+        }
     }
     let taken = with_book(state, |book| {
         let waiting = book.waiting.get_mut(&asked.team)?;
@@ -1518,6 +1547,7 @@ mod tests {
         let mut stricter = group(&[1, 2, 3]);
         let last: u8 = if did(1) > did(2) { 1 } else { 2 };
         let mut next = stricter.founding.clone().unwrap();
+        teams::without_keys(&mut next);
         next["replaces"] = json!(team_of(&stricter));
         next["made_by"] = json!(did(last));
         next["blocks"][3]["custom"]["received"] = json!("no_rights");
@@ -1742,7 +1772,7 @@ mod tests {
         let mut helped = group(&[1, 2, 3]);
         let (keeper, ai) = (7, 8);
         let hash = read(&helped).0.state.rules.hash.clone();
-        change(&mut helped, teams::Act::Add { member: did(keeper), kind: teams::Kind::Keeper, roles: Vec::new(), answers_to: None, answers_to_role: None, until: None, agreement: hash }, 1, &[1, keeper], 1);
+        change(&mut helped, teams::Act::Add { member: did(keeper), kind: teams::Kind::Keeper, roles: Vec::new(), answers_to: None, answers_to_role: None, until: None, agreement: hash }, 1, &[1], 1);
         remove(&mut helped, 3);
         let (mut theirs, times) = read(&helped);
         // A group's own agreement has no role an AI can hold, so one is put in by hand.
@@ -1779,6 +1809,11 @@ mod tests {
             asked_at(&one, &asked, &by, &device).map(|at| (at, by, history))
         };
         assert_eq!(heard(&answer(&about, 1, 3)), Some((NOW, did(1), None)));
+        // By a device of theirs the team knows, and not by their identity's key alone.
+        let alone = with_asked(ANSWER_KIND, &about, json!({ "signed": crate::team_home::tests::sign_with_identity_alone(1, &stands_text(&about, &did(3), &did(1), NOW), NOW).to_value() }));
+        let by_theirs = |mail: &Value, otherwise: bool| answered_by(&record.state, mail, &about, &did(3), otherwise);
+        assert!(by_theirs(&answer(&about, 1, 3), false) && !by_theirs(&answer(&about, 1, 3), true) && !by_theirs(&alone, false));
+        assert!(record.state.keys_of(&did(9)).is_none(), "nobody the team knows: left for later");
         assert_eq!(heard(&answer(&about, 1, 2)), None, "said to someone else");
         assert_eq!(heard(&answer(&about, 9, 3)), None, "by someone who is not in the team");
         assert_eq!(heard(&answer(&about, 3, 3)), None, "by themselves");

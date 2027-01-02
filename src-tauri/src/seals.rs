@@ -89,7 +89,7 @@ pub(crate) fn to_seal(kept: &Kept, me: &str, now: u64) -> Option<[u8; 32]> {
     if agreement.public == format::Public::Nothing {
         return None;
     }
-    let records: Vec<format::Checked> = kept.signed.iter().filter_map(|record| format::check_signed(&agreement, record, &flowsta_certificates::NoRecords).ok()).collect();
+    let records = crate::agreements::checked(&kept.document, &agreement, &kept.signed);
     let standing = format::standing(&agreement, &records, now, &|_, _, _| None);
     if !matches!(standing.state, format::State::InForce | format::State::Ending | format::State::Ended) {
         return None;
