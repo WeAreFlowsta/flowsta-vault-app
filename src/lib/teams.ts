@@ -4,6 +4,7 @@
  * page decides nothing.
  */
 import { shortDid, type KnownPerson } from "./agreements";
+import type { Left } from "./past-team";
 import type { NamedPerson, PagePart, RoleAbout, TeamWordsPart, WordsChange } from "./team-words";
 export { agreedDay as dayWords, localDay } from "./dates";
 import { agreedDay as dayWords, localDay, shortDay } from "./dates";
@@ -363,6 +364,12 @@ export function emailedLine(one: Emailed): string {
 
 export interface Team {
   me: string;
+  /** Where this person is no longer in it, or it ended: what stays and what comes off. */
+  left?: Left | null;
+  /** Another of this person's devices let go of it, and this one can't read what was kept. */
+  left_unread?: boolean;
+  /** For each app of the team connected here: whether it can take the team's data off a device. */
+  apps_remove?: Record<string, boolean>;
   team: string;
   title: string;
   members: string[];
@@ -584,8 +591,16 @@ export interface Past {
 export interface Keeping {
   added: "team_keeps_and_copy" | "team_keeps";
   received: "keep" | "no_rights";
+  /** The same two for someone who is removed. */
+  removed?: [Keeping["added"], Keeping["received"]];
   when_ended: "keep" | "no_rights";
   keep_days: number | null;
+}
+
+/** The answers as they are for someone who is removed. */
+export function asRemoved(keeping: Keeping): Keeping {
+  const [added, received] = keeping.removed ?? [keeping.added, keeping.received];
+  return { ...keeping, added, received, removed: undefined };
 }
 
 export interface TeamInvite {
@@ -930,7 +945,7 @@ export function waitingForMe(team: Team): Change[] {
 
 /** The few words beside a team in the list. */
 export function teamLine(team: Team): string {
-  if (team.waiting) return "Getting in step";
+  if (team.waiting) return team.left_unread ? "A past team" : "Getting in step";
   if (team.ended) return "Ended";
   if (pastTeamLine(team, [])) return "A past team";
   const waiting = waitingForMe(team).length;
@@ -947,10 +962,13 @@ export function teamLine(team: Team): string {
  */
 export function pastTeamLine(team: Team, known: KnownPerson[]): string {
   if (team.in_team || team.waiting) return "";
-  const how = team.history.find((past) => (past.act === "remove" && past.about === team.me) || (past.act === "leave" && past.by === team.me));
+  const title = team.title || "the team";
+  const how = team.history.find((past) => ((past.act === "remove" || past.act === "end_member") && past.about === team.me) || (past.act === "leave" && past.by === team.me));
+  // Dropped by a new version of the agreement or a later step: no change names them.
+  if (team.left?.how === "removed" && how?.act !== "remove") return `You are no longer in ${title}. A change to its agreement left you out.`;
   if (!how) return "";
   const day = localDay(how.at);
-  const title = team.title || "the team";
+  if (how.act === "end_member") return `Your time in ${title} ended on ${day}.`;
   return how.act === "leave" ? `You left ${title} on ${day}.` : `You were removed from ${title} on ${day} by ${nameOf(how.by, team.me, known)}.`;
 }
 
@@ -962,7 +980,7 @@ export function keptSentences(keeping: Keeping): string[] {
       : "What you added stays with the team, and you have no rights to it any more.",
     keeping.received === "keep"
       ? "You keep what you had already received from the others."
-      : "You have no rights any more to what you received from the others. Nothing is removed from your device by itself: removing it is yours to do.",
+      : "You have no rights any more to what you received from the others. It comes off your devices, in each app that can take it off.",
   ];
 }
 
@@ -1049,6 +1067,8 @@ export interface AppOffer {
   added: boolean;
   /** Where the team has it: the app's words for what it has come to offer since. */
   gained: string[];
+  /** It can take the team's data off a device once its person is no longer in the team. */
+  removes?: boolean;
 }
 
 /** An app a team has that has come to offer more since. */
@@ -1141,8 +1161,8 @@ export function startingLine(starting: Starting, me: string, known: KnownPerson[
 }
 
 /**
- * "If you leave or are removed", as the team's agreement states it: the
- * same however someone goes. Written for the person themselves ("you")
+ * "If you leave or are removed", as the team's agreement states it, with
+ * what is otherwise for someone who is removed. Written for the person themselves ("you")
  * or about someone else ("they"). It says what the Vault does and what
  * the person has rights to, and promises nothing a Vault cannot do.
  */
@@ -1158,8 +1178,13 @@ export function leavingSentences(keeping: Keeping, who: "you" | "they"): string[
   out.push(
     keeping.received === "keep"
       ? `${They} keep what ${they} had already received from the others.`
-      : `${They} ${have} no rights any more to what ${they} received from the others. Nothing is removed from ${you ? "your" : "their"} device by itself. The team holds ${their} signed agreement to this.`,
+      : `${They} ${have} no rights any more to what ${they} received from the others. It comes off ${their} devices, in each app that can take it off. The team holds ${their} signed agreement to this.`,
   );
+  const out_of_it = asRemoved(keeping);
+  const If = `If ${they} are removed, ${they}`;
+  if (out_of_it.added !== keeping.added) out.push(out_of_it.added === "team_keeps_and_copy" ? `${If} may keep and use a copy of what ${they} added.` : `${If} have no rights any more to what ${they} added.`);
+  if (out_of_it.received !== keeping.received)
+    out.push(out_of_it.received === "keep" ? `${If} keep what ${they} had already received from the others.` : `${If} have no rights any more to what ${they} received from the others. It comes off ${their} devices, in each app that can take it off.`);
   return out;
 }
 
@@ -1168,7 +1193,7 @@ export function endingSentences(keeping: Keeping): string[] {
   return [
     keeping.when_ended === "keep"
       ? "If the team ends, everyone keeps what they hold of it."
-      : "If the team ends, nobody has rights any more to what they hold of it. Nothing is removed from a device by itself.",
+      : "If the team ends, nobody has rights any more to what they hold of it. It comes off everyone's devices, in each app that can take it off.",
     keeping.keep_days === null
       ? "The team keeps its material with no time limit."
       : `The team keeps its material for ${keeping.keep_days === 1 ? "1 day" : `${keeping.keep_days} days`}.`,

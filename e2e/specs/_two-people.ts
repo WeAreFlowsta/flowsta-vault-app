@@ -77,12 +77,15 @@ async function person(port: number, letter: string, display_name: string) {
 }
 
 /** Starts a club in the window from its name alone, and leaves its page open. */
-export async function startClub(title: string) {
+export const startClub = (title: string) => startTeam("club", "A committee looks after it", title);
+
+/** The same from any of the starts, by the line its page shows. */
+export async function startTeam(template: string, line: string, title: string) {
   await (await $('a[href="/teams/"]')).click();
-  await startWith("club", "A committee looks after it");
+  await startWith(template, line);
   await fill('[data-testid="team-new-title"]', title);
   await click("team-new-start");
-  await (await byId("team-page")).waitForDisplayed({ timeout: 600_000, timeoutMsg: "the club's page never opened after Create" });
+  await (await byId("team-page")).waitForDisplayed({ timeout: 600_000, timeoutMsg: "the team's page never opened after Create" });
   two.team = ((await ag(PORT_A, { do: "teams" })).data ?? []).find((t: any) => t.title === title)?.team ?? "";
   expect(two.team).toMatch(/^[0-9a-f]{64}$/);
 }

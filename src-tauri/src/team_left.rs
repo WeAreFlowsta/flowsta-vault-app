@@ -31,7 +31,7 @@
 
 use crate::commands::AppState;
 use crate::team_home::{Held, History, Invite, Pieces};
-use crate::team_past::{Past, ToLetGo};
+use crate::team_past::{How, Past, Shown, ToLetGo, Wait};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -280,7 +280,7 @@ pub(crate) async fn round(state: &Arc<AppState>, me: &str, held: &mut Held, acce
         if !still(state, me) {
             return Ok(false);
         }
-        crate::team_home::keep_held(state, held).await?;
+        crate::team_home::keep_held(state, me, held).await?;
         mended = true;
     }
     let pieces = crate::team_home::read(state, held).await?;
@@ -314,10 +314,16 @@ pub(crate) async fn let_go(state: &Arc<AppState>, me: &str, held: &mut Held, pie
         return Ok(false);
     }
     let now = crate::agreements::now_ms();
-    let Some(going) = crate::team_past::to_let_go(state, me, &held.team, now) else { return Ok(false) };
+    let Some(going) = crate::team_past::to_let_go(state, me, held, now) else { return Ok(false) };
+    // Theirs, and due: what they said to keep of an earlier one is over.
+    if held.keeps_all() && !crate::team_past::keep_over(state, held) {
+        return Ok(false);
+    }
     let wrote = keys_go(state, me, held, pieces, &going, now).await;
     // The saves do not wait for the keys: a history can be too large to keep.
-    if going.saves && still(state, me) {
+    // And by what is so now: the person may have said meanwhile to keep everything.
+    let now = crate::agreements::now_ms();
+    if still(state, me) && crate::team_past::to_let_go(state, me, held, now).is_some_and(|going| going.saves) {
         if let Err(why) = remove_saves(state, me, &held.team, going.past.copy.then_some(going.past.change.as_str())).await {
             log::info!("[team left] not every save went: {}", why);
         }
@@ -353,7 +359,7 @@ async fn keys_go(state: &Arc<AppState>, me: &str, held: &mut Held, pieces: &Piec
         if !still(state, me) {
             return Ok(false);
         }
-        crate::team_home::keep_held(state, &after).await?;
+        crate::team_home::keep_held(state, me, &after).await?;
         log::info!("[team left] the keys of a team this person is no longer in are used no more");
     }
     *held = after;
@@ -392,7 +398,8 @@ async fn stop_homes(state: &Arc<AppState>, held: &Held) -> Result<(), String> {
     let root = state.identity_root();
     let of_this = |app: &str| format!("{}\0{app}", root.display());
     let mut apps = to_stop(held);
-    apps.retain(|app| !lock(&STOPPED).contains(&of_this(app)));
+    // One that was started again since, its key having been put back, is stopped again.
+    apps.retain(|app| !lock(&STOPPED).contains(&of_this(app)) || crate::team_home::is_running(app));
     if apps.is_empty() {
         return Ok(());
     }
@@ -438,11 +445,109 @@ async fn remove_saves(state: &Arc<AppState>, me: &str, team: &str, copies_for: O
     Ok(())
 }
 
+// ── For its page ─────────────────────────────────────────────────────────
+
+/// A team this person is no longer in, or that ended, as its page shows it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct LeftOut {
+    /// The change they went with: what a press on the page is about.
+    pub change: String,
+    pub how: How,
+    /// Leave was pressed on this device.
+    pub pressed: bool,
+    /// By the agreement as it stood: a copy of what they added is theirs,
+    /// and what they received stays.
+    pub copy: bool,
+    pub keeps: bool,
+    /// When those answers last became what they are. 0: the team began so.
+    pub answered: u64,
+    pub wait: Wait,
+    pub unless_shared: Option<u64>,
+    pub caught_up: bool,
+    /// The person said to remove it now, on this device.
+    pub now: bool,
+    /// When this device did the Vault's own part.
+    pub gone: Option<u64>,
+    /// Another of the person's devices let go of the keys first.
+    pub elsewhere: bool,
+    /// What speaks against it now: handed back with "Remove now".
+    pub shown: Shown,
+    pub apps: Vec<crate::team_apps::AppHere>,
+    /// Which apps hold something of it could not be read just now.
+    pub apps_unread: bool,
+    /// What this device had written down of it could not be read.
+    pub unsure: bool,
+    /// When the list of apps was begun anew, if it was: one that was given
+    /// something before that may not be in it.
+    pub begun_anew: Option<u64>,
+    pub saves_removed: usize,
+    pub saves_waiting: usize,
+}
+
+/// None while this device waits for nothing of it, or can't read what it does.
+pub(crate) fn out(state: &AppState, me: &str, held: &Held) -> Option<LeftOut> {
+    let now = crate::agreements::now_ms();
+    let waiting = crate::team_past::waits(state, &held.team).ok()??;
+    let departure = waiting.departure(now, crate::team_past::caught_up(me, &held.team, now));
+    let held_by = crate::team_apps::held_by(state, me, &departure);
+    if let Err(why) = &held_by {
+        log::info!("[team left] the apps that held something of it are not known just now: {}", why);
+    }
+    let apps_unread = held_by.is_err();
+    let (apps, begun_anew) = held_by.unwrap_or_default();
+    Some(LeftOut {
+        elsewhere: waiting.gone.is_none() && held.generations.is_empty() && held.left.as_ref().is_some_and(Left::reads),
+        shown: waiting.shown(),
+        now: waiting.now.is_some(),
+        gone: waiting.gone,
+        pressed: waiting.pressed,
+        saves_removed: waiting.saves_removed,
+        saves_waiting: waiting.saves_waiting,
+        change: departure.past.change,
+        how: departure.past.how,
+        copy: departure.past.copy,
+        keeps: departure.past.keeps,
+        answered: departure.past.answered,
+        unsure: waiting.unsure,
+        wait: departure.wait,
+        unless_shared: departure.unless_shared,
+        caught_up: departure.caught_up,
+        apps,
+        apps_unread,
+        begun_anew,
+    })
+}
+
+/// "This wasn't me, keep everything", for all of this person's devices, or
+/// taking it back. Only for a leaving that was not pressed here: what a
+/// person agreed to when they signed is not undone by a button.
+pub(crate) async fn keep_everything(state: &Arc<AppState>, team: &str, change: &str, keep: bool) -> Result<(), String> {
+    let me = crate::agreements::me(state).ok_or("Unlock your Vault first.")?;
+    let waiting = crate::team_past::waits(state, team)?.filter(|waiting| waiting.past.change == change).ok_or("This changed meanwhile. Look at it again.")?;
+    if keep && (waiting.past.how != How::Left || waiting.pressed) {
+        return Err("This is for a leaving that was not yours.".into());
+    }
+    let (mut held, _) = crate::team_home::held_all(state).await?.into_iter().find(|(held, _)| held.team == team).ok_or("This team is not on this device.")?;
+    if !still(state, &me) {
+        return Err("Another identity was opened. Try again.".into());
+    }
+    // Here first, with the keys: another device may be letting go of them now.
+    if !crate::team_past::say_keep(state, &mut held, keep, change) {
+        return Err("Your Vault could not write this down just now. Try again in a moment.".into());
+    }
+    // Written down here, so the next round brings it to the record if this does not.
+    if let Err(why) = crate::team_home::keep_held(state, &me, &held).await {
+        log::info!("[team left] what was said to keep is not in the record yet: {}", why);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::team_home::Secrets;
     use crate::team_home::tests::{change, did, group};
+    use crate::team_past::Keep;
     use flowsta_certificates::NoRecords;
     use flowsta_teams as teams;
 
@@ -559,6 +664,23 @@ mod tests {
         let both = left.clone().with(again.clone());
         assert_eq!((both.change.as_str(), both.homes.len()), ("five", 3));
         assert_eq!(again.with(left).change, "five");
+    }
+
+    #[test]
+    fn keep_everything_wins_over_what_another_device_let_go_of() {
+        let team = "team".to_string();
+        let now = crate::agreements::now_ms();
+        let keep = |on: bool, at: u64| Some(Keep { on, change: "two".into(), at });
+        let here = Held { team: team.clone(), generations: vec![home(&team, 1, &team)], keep: keep(true, now), ..Default::default() };
+        let gone = Held { team: team.clone(), left: Some(proved("two", &["team"], NOW)), ..Default::default() };
+        for all in [here.beside(&gone), gone.beside(&here)] {
+            assert!(all.keeps_all() && all.generations == here.generations && all.left.is_some());
+        }
+        // Taken back later: gone again, and that word stays.
+        let back = Held { keep: keep(false, now + 1), ..gone };
+        for all in [here.beside(&back), back.beside(&here)] {
+            assert!(!all.keeps_all() && all.generations.is_empty() && all.keep == back.keep);
+        }
     }
 
     #[test]
