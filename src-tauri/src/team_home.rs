@@ -2998,9 +2998,37 @@ fn worth_saying(pieces: &Pieces, record: &teams::Record, known: &BTreeMap<String
     !(on_its_way || mine)
 }
 
-/// The nodes are asked, and their words looked for, this often for one thing.
-const TIME_SOUGHT_EVERY: std::time::Duration = std::time::Duration::from_secs(120);
-static TIME_SOUGHT: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+/// The nodes are asked, and their words looked for, this often for one
+/// thing: often while it is new and someone may be waiting for it, and
+/// less often once the nodes have not answered for a while.
+const TIME_SOUGHT_FIRST: std::time::Duration = std::time::Duration::from_secs(45);
+const TIME_SOUGHT_LATER: std::time::Duration = std::time::Duration::from_secs(120);
+const TIME_IS_NEW: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
+/// One thing a time is looked for: when it was first, and when last.
+struct Sought {
+    about: String,
+    first: std::time::Instant,
+    last: std::time::Instant,
+}
+
+static TIME_SOUGHT: std::sync::Mutex<Vec<Sought>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether one thing is looked for now; if so, that it was is noted.
+/// Something nobody looked for in an hour is forgotten, and starts anew.
+fn seek_now(sought: &mut Vec<Sought>, about: &str, now: std::time::Instant) -> bool {
+    sought.retain(|one| now.duration_since(one.last) < std::time::Duration::from_secs(60 * 60));
+    let Some(one) = sought.iter_mut().find(|one| one.about == about) else {
+        sought.push(Sought { about: about.to_string(), first: now, last: now });
+        return true;
+    };
+    let every = if now.duration_since(one.first) < TIME_IS_NEW { TIME_SOUGHT_FIRST } else { TIME_SOUGHT_LATER };
+    let look = now.duration_since(one.last) >= every;
+    if look {
+        one.last = now;
+    }
+    look
+}
 
 /// The most things one round gets a time for.
 const TIMES_A_ROUND: usize = 4;
@@ -3093,13 +3121,8 @@ async fn time_round(state: &Arc<AppState>, me: &str, current: &Secrets, pieces: 
     let mut left = false;
     let have = pieces.words(&holders);
     for about in times_wanted(pieces, record, known, me, crate::agreements::now_ms()) {
-        {
-            let mut sought = TIME_SOUGHT.lock().unwrap();
-            sought.retain(|(_, at)| at.elapsed() < TIME_SOUGHT_EVERY);
-            if sought.iter().any(|(have, _)| *have == about) {
-                continue;
-            }
-            sought.push((about.clone(), std::time::Instant::now()));
+        if !seek_now(&mut TIME_SOUGHT.lock().unwrap(), &about, std::time::Instant::now()) {
+            continue;
         }
         match time_one(state, current, &holders, &about, have.get(&about).map(Vec::as_slice).unwrap_or_default()).await {
             Ok(found) => left |= found,
@@ -7911,6 +7934,28 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_time_is_looked_for_often_while_it_is_new_and_less_often_after() {
+        let start = std::time::Instant::now();
+        let at = |secs: u64| start + std::time::Duration::from_secs(secs);
+        let mut sought = Vec::new();
+        assert!(seek_now(&mut sought, "a", at(0)));
+        assert!(!seek_now(&mut sought, "a", at(44)));
+        assert!(seek_now(&mut sought, "b", at(44)), "each thing has its own count");
+        assert!(seek_now(&mut sought, "a", at(45)));
+        // A round that comes late does not shorten the next wait.
+        assert!(seek_now(&mut sought, "a", at(100)));
+        assert!(!seek_now(&mut sought, "a", at(140)));
+        // The nodes have not answered for twenty minutes.
+        assert!(seek_now(&mut sought, "a", at(1_200)));
+        assert!(!seek_now(&mut sought, "a", at(1_319)));
+        assert!(seek_now(&mut sought, "a", at(1_320)));
+        // Not looked for in an hour: new again.
+        assert!(seek_now(&mut sought, "a", at(5_000)));
+        assert!(seek_now(&mut sought, "a", at(5_045)));
+        assert_eq!(sought.len(), 1, "what nobody looks for is forgotten");
+    }
 
     fn secrets(generation: u32) -> Secrets {
         Secrets::new("sha256-0123456789abcdef0123456789abcdef", generation)
