@@ -11900,6 +11900,8 @@ async function runLaterLeg() {
   const pageOn = async (port) => (await ag(port, { do: "team-page", team })).data;
   const blockOf = (page, part) => (page?.blocks || []).find((one) => one.part === part);
   const saysOf = (page, part) => (blockOf(page, part)?.says || []).map((one) => one.says).join(" ");
+  // Who counts for letting someone in: where it is everyone, the sentence names no role.
+  const staffLetIn = (page) => (blockOf(page, "add_member")?.steps || []).some((one) => one.of?.includes("staff"));
   const stepOf = (t, id) => (t?.later || []).find((one) => one.id === id);
   // The blocks of a page as they are sent: what the Vault says of each is left out.
   const sent = (page) => page.blocks.map(({ says, short: few, then, ...block }) => block);
@@ -11910,7 +11912,7 @@ async function runLaterLeg() {
   const first = await pageOn(a);
   record(
     "its page says both steps in full, and only a manager lets someone in today",
-    home.ok && saysOf(first, "later.shop").includes(SHOP) && /From then on:/.test(saysOf(first, "later.shop")) && saysOf(first, "later.profit").includes(WORDS) && !/staff/i.test(saysOf(first, "add_member")),
+    home.ok && saysOf(first, "later.shop").includes(SHOP) && /From then on:/.test(saysOf(first, "later.shop")) && /One written part is added/.test(saysOf(first, "later.profit")) && blockOf(first, "later.profit")?.step?.words?.[0]?.text === WORDS && !staffLetIn(first),
     `${home.secs} s ${short(saysOf(first, "later.shop"))} ${short(saysOf(first, "later.profit"))}`,
   );
   if (!home.ok) return;
@@ -11921,7 +11923,7 @@ async function runLaterLeg() {
   );
   const early = await ag(a, { do: "team-stage", team, event: "shop" });
   const stillWaits = await teamOn(a);
-  record("saying it happened too early brings nothing", stepOf(stillWaits, "shop")?.state === "to_come" && !/staff/i.test(saysOf(await pageOn(a), "add_member")), `${early.ok} ${early.why} ${short(stepOf(stillWaits, "shop"))}`);
+  record("saying it happened too early brings nothing", stepOf(stillWaits, "shop")?.state === "to_come" && !staffLetIn(await pageOn(a)), `${early.ok} ${early.why} ${short(stepOf(stillWaits, "shop"))}`);
 
   const invite = await ag(a, { do: "team-change", team, change: { act: "add", member: B.did, kind: "person", roles: ["staff"] } });
   const invitesOn = async (port) => ((await ag(port, { do: "team-invites" })).data || []).find((i) => i.proposal === invite.data?.proposal);
@@ -11951,7 +11953,7 @@ async function runLaterLeg() {
   record("A says that it happened", came.ok, `${came.why} ${short(came.data)}`);
   const open = async (port) => {
     const [t, page] = [await teamOn(port), await pageOn(port)];
-    return page && !blockOf(page, "later.shop") && blockOf(page, "later.profit") && /staff/i.test(saysOf(page, "add_member")) ? { t, page } : null;
+    return page && !blockOf(page, "later.shop") && blockOf(page, "later.profit") && staffLetIn(page) ? { t, page } : null;
   };
   const openA = await until(() => open(a), 600);
   const openB = await until(() => open(b), 900);
@@ -11982,7 +11984,7 @@ async function runLaterLeg() {
   const keptB = await until(() => kept(b), 900);
   record(
     "both Vaults read the new version: what the step brought still holds, and the next step is still to come",
-    keptA.ok && keptB.ok && /staff/i.test(saysOf(keptB.got, "add_member")) && !blockOf(keptB.got, "later.shop") && !!blockOf(keptB.got, "later.profit"),
+    keptA.ok && keptB.ok && staffLetIn(keptB.got) && !blockOf(keptB.got, "later.shop") && !!blockOf(keptB.got, "later.profit"),
     `${keptA.secs} s ${keptB.secs} s ${short(keptB.got?.blocks?.map((one) => one.part))}`,
   );
   if (!keptA.ok || !keptB.ok) return;
