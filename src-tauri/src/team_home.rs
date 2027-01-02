@@ -7808,12 +7808,23 @@ pub(crate) async fn team_stage_happened(team: String, event: String, version: St
     stage_happened(state.inner(), &team, &event, Some(&version)).await.map(|(_, placed)| placed)
 }
 
+/// Why someone cannot say that what a stage waits for has happened. Where
+/// people confirm it, it is the word of those the agreement names: anyone
+/// else's would stay beside the team's changes and never count.
+fn not_theirs_to_say(state: &teams::State, event: &str, who: &str) -> Option<&'static str> {
+    let stage = state.to_come().into_iter().find(|stage| stage.id == event)?;
+    (matches!(stage.when, teams::When::Confirmed { .. }) && !state.may_confirm(stage).iter().any(|member| member.did == who)).then_some("The team's agreement says who can confirm that this happened, and you are not one of them.")
+}
+
 /// `version`: the agreement the person read it in. Another one can have a
 /// step by the same id that waits for something else.
 pub(crate) async fn stage_happened(state: &Arc<AppState>, team: &str, event: &str, version: Option<&str>) -> Result<(String, bool), String> {
-    let (_, _, _, pieces, record) = open_team(state, team).await?;
+    let (me, _, _, pieces, record) = open_team(state, team).await?;
     if version.is_some_and(|version| version != version_of(&record.state)) {
         return Err("The team's agreement changed while this was open. Look at it again before you say that it happened.".into());
+    }
+    if let Some(why) = not_theirs_to_say(&record.state, event, &me) {
+        return Err(why.into());
     }
     // Said already by someone's Vault, placed and waiting for its time:
     // that change is the one, and a second would only wait behind it.
@@ -9492,6 +9503,7 @@ pub(crate) mod tests {
         let mine = later_out(&state, &me);
         assert_eq!((mine.len(), mine[0].state, mine[0].can_confirm.clone(), mine[0].i_can_confirm), (1, "to_come", vec![me.clone(), dana.clone()], true));
         assert!(!later_out(&state, &erin)[0].i_can_confirm && !state.may_change(&erin));
+        assert!(not_theirs_to_say(&state, &mine[0].id, &erin).is_some() && not_theirs_to_say(&state, &mine[0].id, &dana).is_none());
 
         // Both owners confirm it.
         let team = state.team.clone();
