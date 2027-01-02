@@ -663,25 +663,15 @@ struct FileHeldInput {
 /// the writer's.
 const SINCE_BEFORE_MS: u64 = 60 * 60 * 1000;
 
-/// The held records of the nodes on the list that list one record, each
-/// checked here ([`word_of`]), each node's earliest and latest. Words
-/// already filed under the record are read first; then each node's chain
-/// is looked up for a word (a later one, where one is filed), and what is
-/// found is filed so it is read the next round.
-/// `written_at` is the record's own time.
-pub(crate) async fn words(state: &Arc<AppState>, holders: &Holders, record: &ActionHash, written_at: u64) -> Result<Vec<RecordView>, String> {
-    let (client, role) = crate::signing_v17::client(state).await?;
-    let filed = client.call(&role, "signing", "get_held_for_record", mp(record)?).await?;
-    let mut found: Vec<([u8; 32], u64, RecordView)> = Vec::new();
-    for view in crate::hc::records(Line::V07, &filed)? {
-        let Ok((node, at)) = word_of(&view, record) else { continue };
-        if !holders.nodes.contains(&node) {
-            continue;
-        }
-        found.push((node, at, view));
-    }
-    // Of each node, its earliest word and its latest.
-    let mut kept: Vec<([u8; 32], u64, RecordView)> = Vec::new();
+/// Of the records filed under one record, the words of the nodes on the
+/// list: each node's earliest and latest, with whose it is and its time.
+fn filed_words(filed: Vec<RecordView>, holders: &Holders, record: &ActionHash) -> Vec<([u8; 32], u64, RecordView)> {
+    let found: Vec<([u8; 32], u64, RecordView)> = filed
+        .into_iter()
+        .filter_map(|view| word_of(&view, record).ok().map(|(node, at)| (node, at, view)))
+        .filter(|(node, _, _)| holders.nodes.contains(node))
+        .collect();
+    let mut kept = Vec::new();
     for node in &holders.nodes {
         let mut of: Vec<&([u8; 32], u64, RecordView)> = found.iter().filter(|(who, _, _)| who == node).collect();
         of.sort_by_key(|(_, at, _)| *at);
@@ -692,7 +682,21 @@ pub(crate) async fn words(state: &Arc<AppState>, holders: &Holders, record: &Act
             }
         }
     }
-    let found = kept;
+    kept
+}
+
+/// The held records of the nodes on the list that list one record, each
+/// checked here ([`word_of`]), each node's earliest and latest. Words
+/// already filed under the record are read first; then each node's chain
+/// is looked up for a word (a later one, where one is filed). What is found
+/// is filed, and then read with the rest at once: a word left for the next
+/// look would be a whole wait late.
+/// `written_at` is the record's own time.
+pub(crate) async fn words(state: &Arc<AppState>, holders: &Holders, record: &ActionHash, written_at: u64) -> Result<Vec<RecordView>, String> {
+    let (client, role) = crate::signing_v17::client(state).await?;
+    let filed = || async { Ok::<_, String>(filed_words(crate::hc::records(Line::V07, &client.call(&role, "signing", "get_held_for_record", mp(record)?).await?)?, holders, record)) };
+    let mut found = filed().await?;
+    let mut more = false;
     let since = written_at.saturating_sub(SINCE_BEFORE_MS) as i64;
     for node in &holders.nodes {
         // A node that has a word filed is asked for a later one: the
@@ -709,8 +713,16 @@ pub(crate) async fn words(state: &Arc<AppState>, holders: &Holders, record: &Act
         // Only where to look comes from the answer: the time is read from
         // the held record itself, once it is filed and checked.
         let Some((held, _)): Option<(ActionHash, i64)> = rmp_serde::from_slice(&answer).map_err(|e| format!("held_by decode: {e}"))? else { continue };
-        if let Err(why) = client.call(&role, "signing", "file_held", mp(&FileHeldInput { record: record.clone(), held })?).await {
-            log::info!("[node time] a node's word could not be filed: {why}");
+        match client.call(&role, "signing", "file_held", mp(&FileHeldInput { record: record.clone(), held })?).await {
+            Ok(_) => more = true,
+            Err(why) => log::info!("[node time] a node's word could not be filed: {why}"),
+        }
+    }
+    if more {
+        // What was read before still stands when this reading fails.
+        match filed().await {
+            Ok(now) => found = now,
+            Err(why) => log::info!("[node time] the words just filed are read the next round: {why}"),
         }
     }
     Ok(found.into_iter().map(|(_, _, view)| view).collect())
@@ -921,6 +933,22 @@ pub(crate) mod tests {
         let seal = record(1, SEAL_ENTRY, good.entry.clone().unwrap(), at);
         assert!(word_of(&seal, &hash(7)).unwrap_err().contains("another kind"));
         assert!(checked(&seal, SEAL_ENTRY).is_ok());
+    }
+
+    #[test]
+    fn of_what_is_filed_each_listed_nodes_first_and_last_word_are_kept() {
+        let at = 1_800_000_000_000;
+        let word = |n: u8, after: i64| held(n, at + after, &[hash(7)], at + after);
+        let list = holders(2, &[1, 2]);
+        let filed = vec![word(1, 9_000), word(1, 1_000), word(1, 5_000), word(3, 2_000), held(2, at, &[hash(8)], at)];
+        let times = |views: Vec<RecordView>| filed_words(views, &list, &hash(7)).into_iter().map(|(node, at, _)| (node, at)).collect::<Vec<_>>();
+        let (first, last) = ((node(1), at as u64 + 1_000), (node(1), at as u64 + 9_000));
+        assert_eq!(times(filed.clone()), [first, last], "a node off the list, and a word on another record, are left out");
+        // The second node's word is filed: the same reading has both nodes' words, and so a time.
+        let both = times([filed, vec![word(2, 3_000)]].concat());
+        assert_eq!(both, [first, last, (node(2), at as u64 + 3_000)]);
+        assert!(agreed(&both, &list).is_some());
+        assert!(times(Vec::new()).is_empty());
     }
 
     fn holders(need: usize, nodes: &[u8]) -> Holders {
