@@ -11957,6 +11957,8 @@ async function runToolLeg() {
         say(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Matrix AI", version: "1" } }),
         say(2, "tools/list", {}),
         say(3, "tools/call", { name: "flowsta_agreement_propose", arguments: { agreement: { format: "flowsta.agreement.v1", title: "From an AI", blocks: [{ block: "parties", roles: { client: [{ open: "The client" }], maker: [{ open: "The maker" }] } }, { block: "clause", heading: "The work", text: "The maker makes a shelf." }] } } }),
+        say(4, "tools/call", { name: "flowsta_team_secret_check", arguments: { folder: repo, paths: ["config.js"] } }),
+        say(5, "tools/call", { name: "flowsta_team_secret_check", arguments: { folder: repo, paths: ["clean.js"] } }),
       ].join("\n")}\n`,
     });
     const answers = spoke.out.trim().split("\n").map((line) => { try { return JSON.parse(line); } catch { return null; } });
@@ -11966,6 +11968,12 @@ async function runToolLeg() {
       "an AI that gives its name and no other is connected under it, and what it drafts waits unsigned",
       answer(2)?.tools?.length > 0 && answer(3) && !answer(3).isError && drafts.length === 1 && (await programs()).some((one) => one.name === "Matrix AI"),
       `${short(answer(3))} ${drafts.length} ${spoke.err}`,
+    );
+    const said = (id) => answer(id)?.content?.[0]?.text || "";
+    record(
+      "the AI has code looked through before it commits: it is told the file, the line and the secret, never the value",
+      answer(4)?.isError === true && /config\.js:3 .*deploy_key/.test(said(4)) && answer(5)?.isError === false && !spoke.out.includes(value),
+      `${said(4)} | ${said(5)}`,
     );
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
