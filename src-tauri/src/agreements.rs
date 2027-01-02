@@ -1026,12 +1026,18 @@ pub(crate) async fn make_final_with(state: &Arc<AppState>, key: &str, sign: bool
         Ok(document) => document,
         Err(why) => return Ok(Err(vec![ProblemOut { at: String::new(), says: why }])),
     };
+    let (document, _) = match final_document(&with_cover, &me, now) {
+        Ok(done) => done,
+        Err(problems) => return Ok(Err(problems_out(&problems))),
+    };
     // A team's first agreement names the keys of everyone who starts it.
-    let with_cover = match crate::phrase_keys::with_founders(state, &me, with_cover).await {
+    // Asked once it is whole: a draft with the maker's cover in it that
+    // leaves out who makes it does not read as anything.
+    let document = match crate::phrase_keys::with_founders(state, &me, document).await {
         Ok(document) => document,
         Err(why) => return Ok(Err(vec![ProblemOut { at: String::new(), says: why }])),
     };
-    let (document, agreement) = match final_document(&with_cover, &me, now) {
+    let (document, agreement) = match final_document(&document, &me, now) {
         Ok(done) => done,
         Err(problems) => return Ok(Err(problems_out(&problems))),
     };

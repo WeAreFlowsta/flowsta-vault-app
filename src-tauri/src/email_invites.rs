@@ -727,13 +727,13 @@ fn placeholder_did() -> String {
 pub(crate) fn prepared_document(draft: &Value, role: &str, me: &str, now: u64, cache: Option<&crate::quota_cache::QuotaCache>, reserved: u32) -> Option<Value> {
     let stand_in = placeholder_did();
     let named = with_party(draft, role, &stand_in)?;
-    // The people who start a team name their keys in its agreement, and the
-    // invited person's are known once they have answered: it is made then.
-    if crate::phrase_keys::starts_a_team(&named) {
-        return None;
-    }
     let covered = crate::agreements::with_cover(&named, me, now, cache, reserved).ok()?;
     let (mut document, _) = crate::agreements::final_document(&covered, me, now).ok()?;
+    // The people who start a team name their keys in its agreement, and the
+    // invited person's are known once they have answered: it is made then.
+    if crate::phrase_keys::starts_a_team(&document) {
+        return None;
+    }
     let scope = flowsta_agreements::invite_scope(&document, &stand_in)?;
     let place = document.get_mut("blocks")?.as_array_mut()?.iter_mut().find(|block| block.get("block").and_then(Value::as_str) == Some("parties"))?.get_mut("roles")?.get_mut(role)?.as_array_mut()?.iter_mut().find(|party| party.as_str() == Some(stand_in.as_str()))?;
     *place = json!({ "open": flowsta_agreements::INVITED_PLACE });
@@ -1340,6 +1340,22 @@ mod tests {
         assert_eq!(prepared["made_by"], json!(me));
         assert!(prepared.get("made_at").is_some() && prepared.get("open_until").is_some());
         assert_eq!(prepared_document(&draft, "first_party", &me, now, None, 0), None, "no open place there");
+        // What a team starts with is not prepared: it names everyone's keys, and theirs is not known yet.
+        // Also as a draft leaves it, with no word of who makes it.
+        let mut starts = teams::group_agreement("Acme", &[me.clone(), did(3)], "", "", &[]);
+        for member in ["made_by", "made_at", "open_until"] {
+            starts.as_object_mut().unwrap().remove(member);
+        }
+        let roles = starts["blocks"].as_array_mut().unwrap().iter_mut().find(|block| block["block"] == "parties").unwrap()["roles"].as_object_mut().unwrap();
+        let (role, place) = roles.iter_mut().find_map(|(role, all)| all.as_array_mut()?.iter_mut().find(|who| **who == json!(did(3))).map(|place| (role.clone(), place))).expect("they are in it");
+        *place = json!({ "open": "Invited by email" });
+        // With the cover of a maker who has signatures free it does not read until it is whole.
+        let mut covered = with_party(&starts, &role, &did(3)).unwrap();
+        covered["cover"] = json!({ "when": "signer_is_out", "up_to": 1 });
+        assert!(!crate::phrase_keys::starts_a_team(&covered));
+        let whole = crate::agreements::final_document(&covered, &me, now).expect("it can be sent").0;
+        assert!(crate::phrase_keys::starts_a_team(&whole));
+        assert_eq!(prepared_document(&starts, &role, &me, now, None, 0), None);
 
         let (seed, k) = new_invite_key();
         let seed: [u8; 32] = B64.decode(seed).unwrap().try_into().unwrap();
