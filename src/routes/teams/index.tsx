@@ -53,6 +53,7 @@ import {
   NOT_A_MEMBER_ANY_MORE,
   inviteLater,
   laterLine,
+  stepStands,
   replacingLines,
   TIME_WAIT,
   JOINING_TAKES,
@@ -142,6 +143,8 @@ export default component$(() => {
   const open = useSignal<string | null>(null);
   const busy = useSignal<string | null>(null);
   const changing = useSignal(false);
+  /** Whether the agreement shown is a page of blocks: what changes later stands on it. Not known until it is read. */
+  const paged = useSignal<{ team: string; is: boolean } | null>(null);
   /** The changes being written to a team's page of blocks, by team: kept while anything else is looked at. */
   const writing = useStore<Record<string, Writing>>({});
   // Which part of a team's page is open: team, agreement, apps or history.
@@ -358,15 +361,18 @@ export default component$(() => {
       return { title: "Put away", line: "" };
     }),
   );
-  const confirm = $((team: string, event: string) =>
+  const confirm = $((team: string, event: string, version: string, asks = false) =>
     act(`stage:${event}`, async () => {
       const placed = await invoke<boolean>("team_stage_happened", {
         team,
         event,
+        version,
       });
       void invoke("agreements_deliver_now").catch(() => {});
       return placed
-        ? { title: "Confirmed, and it is in force", line: "" }
+        ? asks
+          ? { title: "Confirmed", line: "Those who change the agreement are asked to make the change now." }
+          : { title: "Confirmed, and it is in force", line: "" }
         : {
             title: "Confirmed",
             line: "It waits for the others who confirm it.",
@@ -1435,6 +1441,16 @@ export default component$(() => {
             known={known.value}
             can={mayChange}
             writing={writing}
+            paged={paged}
+            sending={busy.value !== null}
+            steps={Object.fromEntries(
+              team.later.map((later) => {
+                const asked = team.changes.find((change) => change.act === "happened" && !change.stale && change.stage === later.says);
+                const timed = team.timing.some((change) => change.event === later.id);
+                return [`later.${later.id}`, { lines: stepStands(later, me, known.value, team.timing, asked), confirm: later.i_can_confirm && !asked && !timed, write: later.state === "to_come" && !!later.due }];
+              }),
+            )}
+            onHappened$={(step, version, asks) => confirm(teamId, step, version, asks)}
             onDone$={async (inForce) => {
               // Another team can be open by now: this is said on the page of the one it is about.
               if (open.value === teamId) said.value = {
@@ -1559,7 +1575,7 @@ export default component$(() => {
           />
         )}
 
-        {at === "agreement" && team.later.length > 0 && (
+        {at === "agreement" && team.later.length > 0 && (!team.in_team || team.ended || (paged.value?.team === teamId && !paged.value.is)) && (
           <Card data-testid="team-later">
             <details
               open={team.later.some(
@@ -1580,7 +1596,7 @@ export default component$(() => {
                   // One already on its way is signed where the changes wait.
                   const asked = team.changes.some(
                     (change) =>
-                      change.act === "happened" && change.stage === later.says,
+                      change.act === "happened" && !change.stale && change.stage === later.says,
                   );
                   return (
                     <Inset key={later.id} data-testid="team-later-row">
@@ -1600,7 +1616,7 @@ export default component$(() => {
                               kind="primary"
                               disabled={busy.value !== null}
                               data-testid="team-later-confirm"
-                              onClick$={() => confirm(teamId, event)}
+                              onClick$={() => confirm(teamId, event, later.version ?? "", later.asks)}
                             >
                               {busy.value === `stage:${later.id}`
                                 ? "Confirming…"

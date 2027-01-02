@@ -7,7 +7,7 @@
 //   4. Connections lists each under Flowsta Vault; paused, it is told so and
 //      the person is asked nothing; removed, its connection is over.
 import { randomBytes } from "node:crypto";
-import { byId, chooseIdentity, chip, click, fill, PASSWORD, PORT_A, vault } from "../_helpers";
+import { byId, click, ensureIdentity, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const FIXTURE_CLIENT = "flowsta_app_2f0660aa9c7afdda85e8e8fc88e59cbcce79921cdecf9c81a2cbba8e34420a9b"; // staging fixture app
 const TOOL = "flowsta-cli://tool";
@@ -33,13 +33,9 @@ describe("programs connect by name", () => {
 
   before(async function () {
     this.timeout(400_000);
-    const status = (await vault(PORT_A, "/status")).data || {};
-    if (status.unlocked) return;
-    await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
-    await chooseIdentity();
-    await fill('[data-testid="unlock-password"]', PASSWORD);
-    await click("unlock-submit");
-    await chip(300_000);
+    await ensureIdentity("UI Programs", `ui-programs-${Date.now()}@example.com`);
+    // A new identity answers about its teams once its own records are open.
+    await browser.waitUntil(async () => Array.isArray((await vault(PORT_A, "/dev/agreement", { do: "teams" })).data?.data), { timeout: 180_000, interval: 2_000, timeoutMsg: "the new identity's teams could not be read" });
   });
 
   it("the window says what it calls itself and where it runs from", async function () {
@@ -49,8 +45,8 @@ describe("programs connect by name", () => {
     expect(await text("link-title")).toBe("A new program wants to connect");
     const all = await text("link-dialog");
     console.log(`e2e: the window says: ${all}`);
-    expect(all).toContain(`Calls itself ${ADA}`);
-    expect(all).toMatch(/Runs from (?!Your Vault could not tell)\S/);
+    expect(all).toMatch(new RegExp(`Calls itself\\s*${ADA}`));
+    expect(all).toMatch(/Runs from\s*(?!Your Vault could not tell)\S/);
     expect(all).toContain("It can't approve anything.");
     await click("link-allow");
     const yes = await asked;

@@ -10,6 +10,7 @@ import { Field } from "~/components/ui/Field";
 import { StillWorking } from "~/components/ui/StillWorking";
 import { blockTitle, hasGap, isWhole, pageOf, sentBlocks, startAtOnce, thingOf, type Block, type PageStore, type PageTemplate } from "~/lib/team-page";
 import { askPage } from "~/lib/team-page-ask";
+import { closeInside } from "~/lib/team-steps";
 import { listed } from "~/lib/teams";
 
 const STEPS = ["Start", "How it works"] as const;
@@ -104,6 +105,7 @@ export const NewTeam = component$<{
     const from = templates.value.find((one) => one.id === picked.value);
     if (!from) return;
     // Blocks written on the second step are what is started, while the same start is picked.
+    if (at.page?.inside) closeInside(at.page);
     if (at.page && at.from === from.id) return make(at.page.is_a, startAtOnce(at.page.blocks));
     return make(from.is_a, startAtOnce(from.blocks));
   });
@@ -128,7 +130,8 @@ export const NewTeam = component$<{
     const page = at.page;
     return (
       <div class="flex flex-col gap-5" data-testid="team-new">
-        <input
+        {/* The page of a step stands by itself, as on a team's own page. */}
+        {!page.inside && <input
           aria-label="Name"
           placeholder="Give it a name"
           autocomplete="off"
@@ -139,8 +142,8 @@ export const NewTeam = component$<{
             page.title = el.value;
           }}
           class="v-focus w-full min-w-0 rounded-[14px] bg-transparent text-[clamp(30px,4vw,40px)] font-bold leading-tight tracking-[-0.03em] text-fg placeholder:text-fg-2"
-        />
-        <Steps at={2} can={[1]} names={STEPS} testid="team-new-step" disabled={busy.value} onGo$={() => (step.value = 1)} />
+        />}
+        {!page.inside && <Steps at={2} can={[1]} names={STEPS} testid="team-new-step" disabled={busy.value} onGo$={() => (step.value = 1)} />}
         {messages}
         <BlockPage page={page} team={null} ready={templates.value.find((one) => one.id === at.from)?.ready} open={open} nameAt="team-new-title">
           {waiting}

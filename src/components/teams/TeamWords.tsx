@@ -5,15 +5,16 @@
  */
 import { component$ } from "@builder.io/qwik";
 import { fullDid, type KnownPerson } from "~/lib/agreements";
-import { namedLine, partLabel, roleTitle, type NamedPerson, type RoleAbout, type TeamWordsPart, type WordsChange } from "~/lib/team-words";
+import { namedLine, partLabel, roleTitle, wordsLater, type NamedPerson, type RoleAbout, type TeamWordsPart, type WordsChange } from "~/lib/team-words";
 import { nameOf, type Changed } from "~/lib/teams";
 
 const Only = component$(() => <span class="text-[13px] font-semibold text-fg-2">Words only</span>);
 
 /** One written part, whole. */
-export const WordsPart = component$<{ part: TeamWordsPart; gone?: boolean }>(({ part, gone }) => (
+export const WordsPart = component$<{ part: TeamWordsPart; gone?: boolean; comes?: string }>(({ part, gone, comes }) => (
   <div class="flex flex-col gap-1 rounded-2xl bg-inset px-4 py-3" data-testid="team-words-part">
     <Only />
+    {part.step && <span class="text-[14.5px] text-fg-2">{wordsLater(part.comes ?? comes)}</span>}
     {part.heading && <span class="text-[15.5px] font-semibold text-fg [overflow-wrap:anywhere]">{part.heading}</span>}
     <p class={`m-0 whitespace-pre-wrap text-[15px] [overflow-wrap:anywhere] ${gone ? "text-fg-2" : "text-fg"}`}>{part.text}</p>
     <Only />
@@ -43,7 +44,7 @@ export const TeamWords = component$<{ words?: TeamWordsPart[]; about?: RoleAbout
   ),
 );
 
-const place = (change: WordsChange) => (change.after ? `After ${partLabel(change.after)}` : "First on the page");
+const place = (change: WordsChange) => (change.now?.step ? "Comes later" : change.after ? `After ${partLabel(change.after)}` : "First on the page");
 
 /** What a new version changes beside its rules. */
 export const WordsChanges = component$<{ changed: Changed; tense: "would" | "did" }>(({ changed, tense }) => {
@@ -65,7 +66,7 @@ export const WordsChanges = component$<{ changed: Changed; tense: "would" | "did
           <span class="text-[13px] font-bold text-fg-2">New words</span>
           {added.map((one, index) => (
             <div key={index} class="flex flex-col gap-1">
-              <WordsPart part={one.now!} />
+              <WordsPart part={one.now!} comes={one.comes} />
               <span class="text-[13px] text-fg-2">{place(one)}</span>
             </div>
           ))}
@@ -76,9 +77,9 @@ export const WordsChanges = component$<{ changed: Changed; tense: "would" | "did
           <span class="text-[13px] font-bold text-fg-2">Changed words</span>
           {edited.map((one, index) => (
             <div key={index} class="flex flex-col gap-1">
-              <WordsPart part={one.now!} />
+              <WordsPart part={one.now!} comes={one.comes} />
               <span class="text-[13px] text-fg-2">{place(one)}. Before:</span>
-              <WordsPart part={one.before!} gone />
+              <WordsPart part={one.before!} comes={one.comes} gone />
             </div>
           ))}
         </div>
@@ -87,7 +88,7 @@ export const WordsChanges = component$<{ changed: Changed; tense: "would" | "did
         <div class="flex flex-col gap-1.5" data-testid="team-changed-words-gone">
           <span class="text-[13px] font-bold text-fg-2">{would ? "Words it would no longer have" : "Words it no longer has"}</span>
           {gone.map((one, index) => (
-            <WordsPart key={index} part={one.before!} gone />
+            <WordsPart key={index} part={one.before!} comes={one.comes} gone />
           ))}
         </div>
       )}

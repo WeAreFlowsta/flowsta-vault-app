@@ -170,6 +170,14 @@ export function secretYesChoices(now: number): [string, string][] {
   return all.sort((one, other) => one - other).map((minutes) => [String(minutes), minutes === 0 ? "Each time" : `Once, and then not for ${minutesWords(minutes)}`]);
 }
 
+/** After how many months someone is reminded to change a secret, to choose from: with what the team has now. */
+export function secretChangeChoices(now: number): [string, string][] {
+  const all = [3, 6, 12, 24];
+  if (now > 0 && !all.includes(now)) all.push(now);
+  const says = (months: number) => (months % 12 > 0 ? (months === 1 ? "a month" : `${months} months`) : months === 12 ? "a year" : `${months / 12} years`);
+  return [...all.sort((one, other) => one - other).map((months): [string, string] => [String(months), `After ${says(months)}`]), ["0", "Never"]];
+}
+
 /** The label a rule's row carries, from the id of its sentence. */
 const RULE_LABELS: Record<string, string> = {
   run: "Who runs it",
@@ -200,6 +208,7 @@ const RULE_LABELS: Record<string, string> = {
   "lengths.ai_days": "Renewing an AI",
   "lengths.remind_days": "Reminders",
   "lengths.secret_yes_minutes": "Asking to use a secret",
+  "lengths.secret_change_months": "Changing secrets",
   "pause.ais": "Pausing an AI",
   "pause.tools": "Pausing an app",
   "keeping.added": "What someone added",
@@ -244,7 +253,7 @@ export function firstRules<S extends { id: string; says: string }>(sentences: S[
 /** The sentences of a team's agreement under a few headings, in the order a person reads them. A heading with nothing under it is left out. */
 export function ruleGroups<S extends { id: string }>(sentences: S[]): { heading: string; sentences: S[] }[] {
   const of = (id: string) =>
-    id === "title" || id === "is" ? 0 : id === "run" || id.startsWith("role.") ? 1 : id.startsWith("keeping.") ? 3 : id.startsWith("pause.") || id.startsWith("app.") || id === "lengths.ai_days" || id === "lengths.secret_yes_minutes" ? 4 : id.startsWith("later.") ? 5 : 2;
+    id === "title" || id === "is" ? 0 : id === "run" || id.startsWith("role.") ? 1 : id.startsWith("keeping.") ? 3 : id.startsWith("pause.") || id.startsWith("app.") || id === "lengths.ai_days" || id.startsWith("lengths.secret_") ? 4 : id.startsWith("later.") ? 5 : 2;
   return ["Name", "Who does what", "Deciding", "Leaving and ending", "AIs and apps", "What changes later"]
     .map((heading, index) => ({ heading, sentences: sentences.filter((sentence) => of(sentence.id) === index) }))
     .filter((group) => group.sentences.length > 0);
@@ -276,6 +285,8 @@ export interface PartChange {
   part: string | null;
   before: string | null;
   now: string | null;
+  /** For something in a step that comes later: what that step says of when it comes. */
+  comes?: string;
 }
 
 /** What a new version of an agreement says that the one before did not, and what it no longer says. */
@@ -320,6 +331,14 @@ export interface Later {
   /** The people in the team who can confirm it now. */
   can_confirm: string[];
   i_can_confirm: boolean;
+  /** It happened, and it waits for the answer of those who change the agreement. */
+  due?: boolean;
+  /** What it waits for beside its own event, in sentences. */
+  waits?: string[];
+  /** Those who change the agreement are asked, and it does not come by itself. */
+  asks?: boolean;
+  /** The agreement it is read from: whoever says it happened says it of this one. */
+  version?: string;
 }
 
 /** What someone invited reads of the agreement's later parts: the one whose rules hold now, then those still to come. */
@@ -341,6 +360,20 @@ export function laterLine(later: Later, me: string, known: KnownPerson[], timing
   if (later.i_can_confirm) return "";
   const others = later.can_confirm.map((did) => nameOf(did, me, known));
   return others.length === 0 ? "Nobody in the team can confirm this right now." : `${listed(others)} can confirm it.`;
+}
+
+/** Under a step on the team's page, which says itself what brings it: where it stands. `asked`: the change by which someone said it happened, while others are still to. */
+export function stepStands(later: Later, me: string, known: KnownPerson[], timing: Timing[], asked?: Pick<Change, "signed_by" | "have" | "needed">): string[] {
+  if (later.state !== "to_come") return [];
+  if (later.due) return ["This has happened. Those who change the agreement are asked to make this change now."];
+  if (timing.some((change) => change.act === "happened" && change.event === later.id)) return [TIME_WAIT];
+  if (asked) {
+    const left = asked.needed - asked.have;
+    const who = asked.signed_by.includes(me) ? "You" : listed(asked.signed_by.map((did) => nameOf(did, me, known))) || "Someone";
+    return [`${who} confirmed it. ${left > 0 ? `It needs ${left === 1 ? "one" : left} more.` : "It takes effect once the team's history has it."}`];
+  }
+  if (later.waits?.length) return later.waits;
+  return later.when === "confirmed" && !later.i_can_confirm ? [laterLine(later, me, known)] : [];
 }
 
 /** An invite sent by email and not opened yet. */
@@ -883,7 +916,7 @@ export function pastWord(act: string): string {
     object: "Someone objected to a change",
     withdraw: "An objection was withdrawn",
     sign_for: "An agreement was signed for the team",
-    happened: "A later part of the agreement came into force",
+    happened: "What a later change waits for has happened",
     ended: "A rule's day came",
     ask_again: "Asked for another look at the agreement",
     looked: "The agreement was looked at again",

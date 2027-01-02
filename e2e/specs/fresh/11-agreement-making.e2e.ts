@@ -3,7 +3,7 @@
 // definitions, the editor's toolbar, the step bar and the menu. The other
 // person is left not named, so nothing is sent to anybody. A picture is
 // kept of each step.
-import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, click, copyProblems, ensureIdentity, shot, vault, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -12,18 +12,6 @@ const PROMISE = "the amount the client pays the designer";
 const MEANING = "the amount the client pays the designer, 4,000";
 
 /** Unlocked on an identity, whether this spec runs after the others or alone on a fresh Vault. */
-async function ensureIdentity() {
-  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("menu-status")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
-  if (await (await byId("wizard-welcome")).isExisting()) {
-    await createIdentityInWizard("UI Agreements", `ui-agreements-${Date.now()}@example.com`);
-    await click("wizard-finish");
-  } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    await chooseIdentity();
-    await fill('[data-testid="unlock-password"]', PASSWORD);
-    await click("unlock-submit");
-  }
-  await chip(300_000);
-}
 let menuClickFellBack = false;
 const menuAgreements = async () => {
   const link = await $('a[href="/agreements/"]');
@@ -99,7 +87,7 @@ const pickDay = async (id: string) => {
 describe("making an agreement", () => {
   before(async function () {
     this.timeout(900_000);
-    await ensureIdentity();
+    await ensureIdentity("UI Agreements", `ui-agreements-${Date.now()}@example.com`);
   });
 
   it("step 1: New agreement takes a title and goes on, waiting quietly if the Vault is still starting", async () => {

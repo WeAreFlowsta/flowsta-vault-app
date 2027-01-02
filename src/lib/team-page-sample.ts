@@ -1,5 +1,5 @@
 /** Example pages of blocks, and a stand-in for how the Vault reads them. Development build only. */
-import { DECISIONS, pageChanges, pageOf, roleOnPage, shortWords, type Answer, type Block, type BlockOut, type Looked, type PageTemplate, type TeamPageOut } from "./team-page";
+import { DECISIONS, pageChanges, pageOf, roleOnPage, shortWords, stepTitle, type Answer, type Block, type BlockOut, type Looked, type PageTemplate, type Sides, type TeamPageOut } from "./team-page";
 import { listed, type PartChange } from "./teams";
 
 const KEEPS: Record<string, Answer> = { "keeping.added": "team_keeps_and_copy", "keeping.received": "keep", "keeping.removed": null, "keeping.when_ended": "keep", "keeping.keep_days": "no_limit", leave_notice: "none" };
@@ -37,7 +37,38 @@ function says(block: Block, blocks: Block[]): { id: string; says: string }[] {
   }
 }
 
-const withSays = (blocks: Block[]): BlockOut[] => blocks.map((block) => ({ ...block, says: says(block, blocks), short: shortOf(block, blocks) }));
+const withSays = (blocks: Block[]): BlockOut[] => blocks.map((block) => ({ ...block, says: block.step ? laterSays(block, blocks) : says(block, blocks), short: shortOf(block, blocks), ...(block.step && { then: thenFrom(block, blocks) }) }));
+
+/** The blocks just before a step, and from it on. */
+function stepSides(block: Block, blocks: Block[]): { before: Block[]; then: Block[] } {
+  const steps = blocks.filter((one) => one.step);
+  let before: Block[] = [];
+  let then = blocks.filter((one) => !one.step && one.part !== "words");
+  for (const { step } of steps.slice(0, steps.indexOf(block) + 1)) {
+    before = then;
+    const own = step!.blocks ?? [];
+    then = [...before.filter((one) => !step!.gone?.includes(one.part)).map((one) => own.find((other) => other.part === one.part) ?? one), ...own.filter((one) => !before.some((other) => other.part === one.part))];
+  }
+  return { before, then };
+}
+const changesNothing = ({ step }: Block) => !step!.blocks?.length && !step!.gone?.length && !step!.words?.length;
+const thenFrom = (block: Block, blocks: Block[]): Sides | null => (changesNothing(block) ? null : (({ then }) => ({ blocks: withSays(then), rest: rest(then) }))(stepSides(block, blocks)));
+function laterSays(block: Block, blocks: Block[]): { id: string; says: string }[] {
+  const { before, then } = stepSides(block, blocks);
+  const step = block.step!;
+  const what = step.asks ? "those who change this agreement are asked to make this change." : "these rules change.";
+  const all = blocks.every((one) => !one.part.startsWith("role.") || step.by?.includes(one.part.slice(5)));
+  const when = step.event ? `When this has happened: \u201c${step.event}\u201d, confirmed by any one person ${all ? "in the team" : `with the role ${step.by?.join(" or ")}`}, ${what}` : `${stepTitle(step)}, ${what}`;
+  const line = (part: string, text: string) => ({ id: `${block.part}${part}`, says: text });
+  return [
+    line("", when),
+    ...(step.first ? [line(".first", `It waits until at least ${step.first.at_least} people hold the role ${step.first.role}. Someone away or suspended is not counted.`)] : []),
+    line(".waits", "It waits while nobody in the team could change this agreement or let someone in then."),
+    ...(step.blocks ?? []).flatMap((one) => says(one, then).map((says) => line(`.${says.id}`, `From then on: ${says.says}`))),
+    ...before.filter((one) => step.gone?.includes(one.part)).map((one) => line(`.${one.part}`, `No longer: ${says(one, before)[0]?.says}`)),
+    ...(step.words?.length ? [line(".words", "One written part is added to this agreement then.")] : []),
+  ];
+}
 const shortOf = (block: Block, blocks: Block[]) => (DECISIONS.includes(block.part) ? shortWords(block, blocks) : null);
 
 function rest(blocks: Block[]): BlockOut[] {
@@ -88,11 +119,22 @@ export const SAMPLE_TEMPLATES: PageTemplate[] = [
 const OWN: Block[] = [
   ...CLUB.map((block) => (block.part === "words" ? { ...block, text: "We come together to grow vegetables on the corner of Hill Street." } : { ...block, name: undefined })),
   { part: "app.proof-poll", powers: [{ power: "app:proof-poll:create", says: "Create a poll", of: ["committee"] }, { power: "app:proof-poll:vote", says: "Vote in a poll", of: ["committee", "member"] }] },
+  { part: "later.step_1", step: { event: "we open a second garden", by: ["committee"], needed: 1, blocks: [{ part: "add_member", steps: [{ needed: 2, of: ["committee", "member"] }] }], words: [{ heading: "The second garden", text: "Its keys are with whoever opens it that day." }] } },
+  { part: "later.step_2", step: { people: 50, first: { role: "member", at_least: 5 }, blocks: [{ part: "change_agreement", steps: [{ needed: "more_than_half", of: ["member"] }] }] } },
 ];
 export const SAMPLE_PAGE: TeamPageOut = { title: "Garden Club", is_a: "a club", blocks: withSays(OWN), rest: rest(OWN), version: "v1", i_may_change: true, held: ["committee", "member"], made_at: "2026-10-12T09:30:00Z", signed_by: [] };
 
 const missing = (blocks: Block[]): Looked["missing"] =>
   blocks.flatMap((block, at) => {
+    if (block.step) {
+      if (block.step.event === "") return [{ at, says: "Say what has to happen." }];
+      if (block.step.people === 0) return [{ at, says: "Say how many people: 2 to 500." }];
+      if (block.step.day === "") return [{ at, says: "Say the day it comes." }];
+      if (block.step.event && !block.step.by?.length) return [{ at, says: "Say who confirms that it happened." }];
+      const wrong = (block.step.blocks ?? []).find((one) => one.steps?.some((step) => step.of.length === 0));
+      if (wrong) return [{ at, within: wrong.part, says: "Say who decides this." }];
+      return changesNothing(block) ? [{ at, says: "Say what changes then." }] : [];
+    }
     if (block.steps && block.steps.some((step) => step.of.length === 0)) return [{ at, says: "Say who decides this." }];
     if (block.part.startsWith("role.new_") && !block.name?.trim()) return [{ at, says: "Say what this role is called." }];
     if (block.powers?.every((one) => one.of.length === 0)) return [{ at, says: "Say who can do something in this app, or take it off the page." }];
@@ -107,7 +149,7 @@ export function sampleAnswer(command: string, args: Record<string, unknown>): un
   if (command === "team_page_templates") return SAMPLE_TEMPLATES;
   if (command === "team_page") return SAMPLE_PAGE;
   if (command === "agreement_print") return window.print();
-  if (command === "team_page_look") return { says: withSays(blocks).map((block) => block.says), short: withSays(blocks).map((block) => block.short ?? null), rest: rest(blocks), missing: missing(blocks), mine: args.team ? [] : blocks.flatMap((block, at) => (blocks.find((one) => one.part === "change_agreement")?.steps?.some((step) => `role.${step.of[0]}` === block.part) ? [at] : [])) } satisfies Looked;
+  if (command === "team_page_look") return { says: withSays(blocks).map((block) => block.says), short: withSays(blocks).map((block) => block.short ?? null), then: withSays(blocks).map((block) => block.then ?? null), rest: rest(blocks), missing: missing(blocks), mine: args.team ? [] : blocks.flatMap((block, at) => (blocks.find((one) => one.part === "change_agreement")?.steps?.some((step) => `role.${step.of[0]}` === block.part) ? [at] : [])) } satisfies Looked;
   if (command === "team_page_preview") {
     const base = pageOf(SAMPLE_PAGE);
     const now = withSays(blocks);

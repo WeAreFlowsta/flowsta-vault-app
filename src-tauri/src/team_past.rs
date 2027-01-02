@@ -1510,7 +1510,7 @@ mod tests {
         next["replaces"] = json!(team_of(&stricter));
         next["made_by"] = json!(did(last));
         next["blocks"][3]["custom"]["received"] = json!("no_rights");
-        change(&mut stricter, teams::Act::ChangeAgreement { document: next }, last, &[1, 2, 3], 2);
+        change(&mut stricter, teams::Act::ChangeAgreement { document: next, stage: None }, last, &[1, 2, 3], 2);
         remove(&mut stricter, 3);
         let gone = past(&stricter, 3).unwrap();
         assert_eq!((gone.how, gone.keeps, gone.answered), (How::Removed, false, stricter.entries[0].placed.at));

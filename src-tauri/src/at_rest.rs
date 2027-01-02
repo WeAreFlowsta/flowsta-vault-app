@@ -535,17 +535,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let link: crate::commands::LinkedThirdPartyApp = serde_json::from_value(serde_json::json!({
             "app_name": "Openboard", "app_agent_pub_key": "uhCAkApp", "linked_at": 1,
-            "origin": "https://openboard.example", "link_token_hash": "aabb",
+            "origin": "https://openboard.example", "link_token_hash": "the-hash-of-a-token",
         })).unwrap();
         write_known_links(dir.path(), std::slice::from_ref(&link));
         assert!(known_links(dir.path()).is_none(), "nothing is noted before the unlock");
         open(dir.path(), Some(&SEED), &[]);
         write_known_links(dir.path(), &[link]);
         let text = std::fs::read_to_string(crate::paths::known_links_path(dir.path())).unwrap();
-        assert!(!text.contains("penboard") && !text.contains("uhCAkApp") && !text.contains("aabb"));
+        assert!(!text.contains("penboard") && !text.contains("uhCAkApp") && !text.contains("the-hash-of-a-token"));
         let known = known_links(dir.path()).unwrap();
-        assert!(known.has_token("https://openboard.example", "aabb") && known.has_key("uhCAkApp") && known.has_link("uhCAkApp", "https://openboard.example"));
-        assert!(!known.has_token("https://other.example", "aabb") && !known.has_token("https://openboard.example", "ccdd"));
+        assert!(known.has_token("https://openboard.example", "the-hash-of-a-token") && known.has_key("uhCAkApp") && known.has_link("uhCAkApp", "https://openboard.example"));
+        assert!(!known.has_token("https://other.example", "the-hash-of-a-token") && !known.has_token("https://openboard.example", "ccdd"));
         assert!(!known.has_key("uhCAkOther") && !known.has_link("uhCAkApp", "https://other.example"));
     }
 }

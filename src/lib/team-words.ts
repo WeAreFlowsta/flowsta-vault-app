@@ -5,6 +5,10 @@ import { roleSays } from "./teams";
 export interface TeamWordsPart {
   heading: string | null;
   text: string;
+  /** The step they come with, where they are not part of the agreement yet. */
+  step?: string | null;
+  /** What that step says of when it comes. */
+  comes?: string;
 }
 
 /** What a role is there for, in the team's own words. */
@@ -55,6 +59,8 @@ export interface WordsChange {
   now: TeamWordsPart | null;
   /** The part it comes after. Null: it is the first, or is taken out. */
   after: PagePart | null;
+  /** For words that come with a step: what that step says of when it comes. */
+  comes?: string;
 }
 
 /** A role's name as a title: "Night watch". */
@@ -62,6 +68,11 @@ export function roleTitle(role: string): string {
   const says = roleSays(role);
   return says ? says[0].toUpperCase() + says.slice(1) : "A role";
 }
+
+/** What a step that comes later is called while it is not said what it waits for. */
+export const LATER = "What changes later";
+/** Said at words that come with a step: nobody is held to them before. */
+export const wordsLater = (comes?: string): string => `Not part of the agreement yet. ${comes ?? "They come with a change that comes later."}`;
 
 /** The name of each part of a team's page, as its heading says it. */
 export const PART_NAMES: Record<string, string> = {
@@ -80,6 +91,7 @@ export const PART_NAMES: Record<string, string> = {
   pause_ais: "Pausing an AI",
   remind_days: "Reminders",
   keeping: "When someone leaves",
+  later: LATER,
 };
 
 /** What an app's block is called, from its part `app.<id>`. Null for any other. A team's own secrets stand in one too. */
@@ -101,5 +113,5 @@ function quoted(heading: string): string {
 export function partLabel(part: PagePart): string {
   if (part.part === "words") return part.heading ? `the words ${quoted(part.heading)}` : "words with no heading";
   if (part.part.startsWith("role.")) return `the role ${roleTitle(part.part.slice(5))}`;
-  return appTitle(part.part) ?? PART_NAMES[part.part] ?? "another part";
+  return appTitle(part.part) ?? (part.part.startsWith("later.") ? "what changes later" : PART_NAMES[part.part]) ?? "another part";
 }

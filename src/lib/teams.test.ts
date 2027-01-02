@@ -8,6 +8,7 @@ import {
   lookLine,
   rolesEndingSoon,
   minutesWords,
+  secretChangeChoices,
   secretYesChoices,
   ruleGroups,
   ruleLabel,
@@ -286,7 +287,7 @@ test("what changes later says where it stands, and who can confirm it", () => {
   assert.match(laterLine(later({ state: "passed_over" }), ME, known), /no longer comes/);
   // In the history: the change that confirmed it, and a change that brought one by itself.
   const past = (over: Partial<Past>): Past => ({ number: 2, act: "happened", by: ME, at: 0, about: null, roles: [], tool: null, signed_by: [ME, SAM], note: null, brought: "Once the team has 3 people, everyone in the team runs it together.", changed: null, ...over });
-  assert.equal(pastWord("happened"), "A later part of the agreement came into force");
+  assert.equal(pastWord("happened"), "What a later change waits for has happened");
   assert.equal(pastLine(past({}), ME, known), "Once the team has 3 people, everyone in the team runs it together. · By You · Also signed by @sam");
   assert.equal(pastLine(past({ act: "add", about: SAM, roles: ["member"] }), ME, known), "@sam, member · Invited by You · With it: Once the team has 3 people, everyone in the team runs it together.");
   assert.equal(changeWord("happened"), "Confirm that this has happened");
@@ -687,9 +688,12 @@ test("how long things last: the words of minutes, the choices of a secret's yes,
   assert.equal(secretYesChoices(60)[2][1], "Once, and then not for an hour");
   // What the team has now is a choice even where it is none of the usual ones.
   assert.deepEqual(secretYesChoices(30).map(([key]) => key), ["0", "15", "30", "60", "480", "1440"]);
-  const groups = ruleGroups(["lengths.ai_days", "lengths.join_link_days", "lengths.secret_yes_minutes"].map((id) => ({ id })));
-  assert.deepEqual(groups.map((group) => [group.heading, group.sentences.length]), [["Deciding", 1], ["AIs and apps", 2]]);
-  for (const id of ["join_link_days", "join_ask_days", "ai_days", "remind_days", "secret_yes_minutes"]) assert.notEqual(ruleLabel(`lengths.${id}`), "");
+  assert.deepEqual(secretChangeChoices(12), [["3", "After 3 months"], ["6", "After 6 months"], ["12", "After a year"], ["24", "After 2 years"], ["0", "Never"]]);
+  assert.deepEqual(secretChangeChoices(0).map(([key]) => key), ["3", "6", "12", "24", "0"]);
+  assert.deepEqual(secretChangeChoices(1)[0], ["1", "After a month"]);
+  const groups = ruleGroups(["lengths.ai_days", "lengths.join_link_days", "lengths.secret_yes_minutes", "lengths.secret_change_months"].map((id) => ({ id })));
+  assert.deepEqual(groups.map((group) => [group.heading, group.sentences.length]), [["Deciding", 1], ["AIs and apps", 3]]);
+  for (const id of ["join_link_days", "join_ask_days", "ai_days", "remind_days", "secret_yes_minutes", "secret_change_months"]) assert.notEqual(ruleLabel(`lengths.${id}`), "");
 });
 
 test("someone is reminded as many days before as the team's agreement says", () => {

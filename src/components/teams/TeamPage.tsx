@@ -3,9 +3,9 @@
  * the change does before it is signed. Any number of edits are one new
  * version and one signature.
  */
-import { $, component$, Slot, useSignal, useVisibleTask$, type QRL } from "@builder.io/qwik";
+import { $, component$, Slot, useSignal, useVisibleTask$, type QRL, type Signal } from "@builder.io/qwik";
 import { type Person } from "~/components/teams/BlockFields";
-import { BlockPage, PageViews, ReadPage } from "~/components/teams/BlockPage";
+import { BlockPage, PageViews, ReadPage, type StepNow } from "~/components/teams/BlockPage";
 import { ChangedLines } from "~/components/teams/ChangeTeam";
 import { PageSheet } from "~/components/teams/PageSheet";
 import { PartRows } from "~/components/teams/PartRows";
@@ -16,6 +16,7 @@ import { Card, SectionLabel } from "~/components/ui/Card";
 import { StillWorking } from "~/components/ui/StillWorking";
 import { isWhole, pageChanges, pageOf, reviewParts, sentBlocks, unchanged, type Block, type PageStore, type TeamPageOut } from "~/lib/team-page";
 import { askPage } from "~/lib/team-page-ask";
+import { applied } from "~/lib/team-steps";
 import { nameOf, type Changed, type PartChange } from "~/lib/teams";
 import { shortDid, type KnownPerson } from "~/lib/agreements";
 
@@ -113,7 +114,16 @@ export const TeamPage = component$<{
   /** The changes being written, by team. Held by the page around this one, so that looking elsewhere loses nothing. */
   writing: Record<string, Writing>;
   onDone$: QRL<(inForce: boolean) => void>;
-}>(({ team, number, me, people, others, known, can, writing, onDone$ }) => {
+  /** Where its steps stand now, by part. */
+  steps: Record<string, StepNow>;
+  /** Something is being sent for this team. */
+  sending: boolean;
+  /** Someone says that a step happened. */
+  /** `version`: the page it was read on. */
+  onHappened$: QRL<(step: string, version: string, asks: boolean) => void>;
+  /** Told whether the agreement is a page of blocks, which says all there is of its steps. */
+  paged: Signal<{ team: string; is: boolean } | null>;
+}>(({ team, number, me, people, others, known, can, writing, onDone$, steps, sending, onHappened$, paged }) => {
   /** The newest the Vault gave: not read yet; read, and there is none; or the page. */
   const newest = useSignal<{ given: TeamPageOut | null; base: PageStore | null } | undefined>(undefined);
   const failed = useSignal<string | null>(null);
@@ -122,19 +132,26 @@ export const TeamPage = component$<{
   const over = useSignal<LookedOver | null>(null);
   /** The page (0), or the same as a diagram (1). */
   const view = useSignal(0);
+  /** The step whose page is shown in place of the team's. */
+  const then = useSignal<string | null>(null);
   /** The name whoever is here has on paper. */
   const mine = useSignal<string | null>(null);
 
   const read = $(async () => {
     const given = await askPage<TeamPageOut | null>("team_page", { team });
     newest.value = { given, base: given ? pageOf(given) : null };
+    paged.value = { team, is: !!given };
   });
   // eslint-disable-next-line qwik/no-use-visible-task
   useVisibleTask$(async ({ track }) => {
     track(() => [team, number]);
     await read().then(
       () => (failed.value = null),
-      (e) => (failed.value = String(e)),
+      (e) => {
+        failed.value = String(e);
+        // What changes later is then shown the other way.
+        if (paged.value?.team !== team) paged.value = { team, is: false };
+      },
     );
   });
   // eslint-disable-next-line qwik/no-use-visible-task
@@ -179,6 +196,17 @@ export const TeamPage = component$<{
     }
     busy.value = false;
   });
+  /** A step that happened and asks: the page with it made, to look over and sign. */
+  const write = $((part: string) => {
+    const given = newest.value?.given;
+    if (!given) return;
+    const page = pageOf(given);
+    applied(page, part);
+    writing[team] = { given, base: pageOf(given), page, signing: false };
+    [open.value, over.value, failed.value] = [null, null, null];
+    // It is written already: straight to what it changes.
+    return look();
+  });
   const back = $(() => {
     over.value = null;
     return focusOn("team-page-look");
@@ -222,7 +250,7 @@ export const TeamPage = component$<{
     return (
       <div class="flex flex-col gap-4" data-testid="team-works">
         {wrong}
-        <div class="flex flex-wrap items-center justify-between gap-2.5">
+        {!base.blocks.some((block) => block.part === then.value) && <div class="flex flex-wrap items-center justify-between gap-2.5">
           <PageViews view={view} />
           <div class="flex flex-wrap gap-2.5">
             <Button size={50} data-testid="team-page-print" disabled={mine.value === null} onClick$={print}>
@@ -234,8 +262,17 @@ export const TeamPage = component$<{
               </Button>
             )}
           </div>
-        </div>
-        <ReadPage page={base} people={everyone} view={view} />
+        </div>}
+        <ReadPage
+          then={then}
+          page={base}
+          people={everyone}
+          view={view}
+          steps={Object.fromEntries(Object.entries(steps).map(([part, one]) => [part, { ...one, write: one.write && given.i_may_change && can }]))}
+          busy={sending}
+          onHappened$={(part) => onHappened$(part.replace(/^later\./, ""), given.version, !!base.blocks.find((block) => block.part === part)?.step?.asks)}
+          onWrite$={write}
+        />
         <PageSheet page={base} version={given.version} people={everyone.map((one) => ({ ...one, name: onPaper(one.did) }))} made={given.made_at} signed={given.signed_by.map(onPaper)} />
       </div>
     );

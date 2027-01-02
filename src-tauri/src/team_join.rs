@@ -195,7 +195,7 @@ impl Asked {
 
     /// Whether the team's agreement says what the link said, all of it.
     fn is_said_by(&self, rules: &teams::Rules, said: &Said) -> bool {
-        self.title == rules.title && self.is_a == rules.is_a && self.sentences == says_of(said) && self.words == said.words && self.about == said.about && self.named == said.named
+        self.title == rules.title && self.is_a == rules.is_a && self.sentences == says_of(said) && crate::team_words::same_words(&self.words, &said.words) && self.about == said.about && self.named == said.named
     }
 
     /// Whether the role the link said is the one its agreement has anyone
@@ -241,6 +241,12 @@ fn says_of(said: &Said) -> Vec<Says> {
     said.sentences.iter().map(|sentence| Says { id: sentence.id.clone(), says: sentence.says.clone() }).collect()
 }
 
+/// The words of a link or a kept ask, each that comes with a step with what
+/// the link itself says of when.
+fn words_shown(words: &[WordsOut], sentences: &[Says]) -> Vec<WordsOut> {
+    crate::team_words::with_comes(words, |id| sentences.iter().find(|one| one.id == id).map(|one| one.says.as_str()))
+}
+
 /// What a description says beside the sentences.
 pub(crate) struct Beside<'a> {
     pub words: &'a [WordsOut],
@@ -266,7 +272,8 @@ pub(crate) fn said_hash(title: &str, is_a: Option<&str>, sentences: &[Says], bes
     let Beside { words, about, named } = beside;
     if !words.is_empty() || !about.is_empty() || !named.is_empty() {
         let lists: [Vec<&str>; 3] = [
-            words.iter().flat_map(|one| [one.heading.as_deref().map_or("none", |_| "heading"), one.heading.as_deref().unwrap_or(""), &one.text]).collect(),
+            // Words that come later are marked with the step they come with.
+            words.iter().flat_map(|one| [one.heading.as_deref().map_or("none", |_| "heading"), one.heading.as_deref().unwrap_or(""), &one.text].into_iter().chain(one.step.iter().flat_map(|step| ["step", step]))).collect(),
             about.iter().flat_map(|one| [one.role.as_str(), &one.says]).collect(),
             named.iter().flat_map(|one| [one.what.as_str(), &one.who]).collect(),
         ];
@@ -531,7 +538,7 @@ pub(crate) async fn make(state: &Arc<AppState>, team: &str) -> Result<LinkOut, S
     // The maker first, then others who may let people in, a few at most.
     let mut ask = vec![me.clone()];
     ask.extend(team_state.members.iter().filter(|member| member.kind == teams::Kind::Person && member.did != me && lets_in(team_state, &member.did)).map(|member| member.did.clone()).take(MAX_ASKED - 1));
-    let everything = crate::team_home::current_agreement(&pieces, &record).and_then(|document| crate::team_words::said(&document, Some(rules))).ok_or("This team's agreement holds something Flowsta Vault cannot show, so there is no link to join it with. Invite people instead.")?;
+    let everything = crate::team_home::current_agreement(&pieces, &record).and_then(|document| crate::team_words::said(&document, Some(&crate::team_words::Stands::of(team_state)))).ok_or("This team's agreement holds something Flowsta Vault cannot show, so there is no link to join it with. Invite people instead.")?;
     let sentences = says_of(&everything);
     // Whoever opens the link reads all of how the team works, or there is no link.
     if sentences.len() > MAX_SENTENCES {
@@ -635,7 +642,8 @@ pub(crate) async fn look(state: &Arc<AppState>, code: &str) -> Result<LookOut, S
         (false, Some(asked)) => asked.state,
         (false, None) => "open".to_string(),
     };
-    Ok(LookOut { team: described.team, title: described.title, is_a: described.is_a, sentences: described.sentences, words: described.words, about: described.about, named: described.named, roles: described.roles, by, ends: described.ends, state: state_now, anyone: described.anyone })
+    let words = words_shown(&described.words, &described.sentences);
+    Ok(LookOut { team: described.team, title: described.title, is_a: described.is_a, sentences: described.sentences, words, about: described.about, named: described.named, roles: described.roles, by, ends: described.ends, state: state_now, anyone: described.anyone })
 }
 
 /// Asks to join the team a link is for. Gives how many people were asked.
@@ -1102,13 +1110,13 @@ async fn says_as_the_link(state: &Arc<AppState>, asked: &Asked) -> Option<bool> 
     let (document, rules) = pieces
         .founding
         .iter()
-        .chain(record.applied.iter().filter_map(|applied| if let teams::Act::ChangeAgreement { document } = &applied.entry.proposal.act { Some(document) } else { None }))
+        .chain(record.applied.iter().filter_map(|applied| if let teams::Act::ChangeAgreement { document, .. } = &applied.entry.proposal.act { Some(document) } else { None }))
         .find_map(|document| teams::rules(document).ok().filter(|(rules, _)| rules.hash == asked.agreement).map(|(rules, _)| (document, rules)))?;
     // The link was made under the rules as the agreement opens, or as a day
-    // or a later step that had come by then left them; and those may have
-    // changed again since. It says one of the two.
-    let stands = (record.state.rules.hash == rules.hash).then_some(&record.state.rules);
-    Some(asked.joins_as(&rules) && std::iter::once(&rules).chain(stands).any(|rules| crate::team_words::said(document, Some(rules)).is_some_and(|said| asked.is_said_by(rules, &said))))
+    // or the steps that had come by then left them; and those may have
+    // changed again since. It says one of them.
+    let stands = (record.state.rules.hash == rules.hash).then(|| crate::team_words::Stands::of(&record.state));
+    Some(asked.joins_as(&rules) && crate::team_words::Stands::each(&rules).iter().chain(&stands).any(|stands| crate::team_words::said(document, Some(stands)).is_some_and(|said| asked.is_said_by(&stands.rules, &said))))
 }
 
 /// The round's part: an invite that arrived for a team this identity
@@ -1418,7 +1426,7 @@ mod tests {
         let said = crate::team_words::said(&document, None).unwrap();
         let asked = Asked { team: "t".into(), title: "Acme".into(), agreement: rules.hash.clone(), sentences: says_of(&said), roles: vec!["member".into()], asked: vec![did(1)], at: T0, state: "asked".into(), ask_days: None, words: Vec::new(), about: Vec::new(), named: Vec::new(), is_a: None };
         assert!(asked.is_said_by(&rules, &said) && asked.joins_as(&rules));
-        let one = || WordsOut { heading: None, text: "Each owes Dana 1,000 a month.".into() };
+        let one = || WordsOut { text: "Each owes Dana 1,000 a month.".into(), ..Default::default() };
         for other in [
             Asked { title: "Acne".into(), ..asked.clone() },
             Asked { is_a: Some("club".into()), ..asked.clone() },
@@ -1430,6 +1438,17 @@ mod tests {
             assert!(!other.is_said_by(&rules, &said), "{other:?}");
         }
         assert!(!asked.is_said_by(&rules, &Said { words: vec![one()], ..said.clone() }), "words the link did not have");
+        // Words that come with a step say when where the agreement is read. A link and a kept ask carry them without.
+        let comes = || Some("Once the team has 50 people, these rules change.".to_string());
+        let later = |step: &str| WordsOut { step: Some(step.into()), comes: comes(), ..one() };
+        let (reads, kept) = (Said { words: vec![later("size")], ..said.clone() }, Asked { words: vec![later("size")], ..asked.clone() });
+        let kept: Asked = serde_json::from_value(serde_json::to_value(&kept).unwrap()).unwrap();
+        assert_eq!(kept.words[0].comes, None);
+        assert!(kept.is_said_by(&rules, &reads));
+        assert!(!kept.is_said_by(&rules, &Said { words: vec![later("day")], ..said.clone() }), "words of another step");
+        let mut sentences = kept.sentences.clone();
+        sentences.push(Says { id: "later.size".into(), says: comes().unwrap() });
+        assert_eq!(words_shown(&kept.words, &sentences)[0].comes, comes());
         rules.join_open = Some("member".into());
         assert!(asked.joins_as(&rules) && !Asked { roles: vec!["organizer".into()], ..asked.clone() }.joins_as(&rules));
     }

@@ -27,6 +27,7 @@ import {
   MAX_RULE_STEPS,
   ruleGroups,
   ruleLabel,
+  secretChangeChoices,
   secretYesChoices,
   ruleSteps,
   shownAnswer,
@@ -77,7 +78,15 @@ interface RuleChange {
   id: string;
   before: string | null;
   now: string | null;
+  /** For something in a change that comes later: what brings it. */
+  comes?: string;
 }
+
+/** What brings a change that comes later, before what it says. Not where that is the sentence itself. */
+const brings = (change: RuleChange) =>
+  change.comes && change.comes !== (change.now ?? change.before)
+    ? `${change.comes} `
+    : "";
 
 const HOW_MANY: [string, string][] = [
   ["1", "Any one of them"],
@@ -653,6 +662,18 @@ export const TeamRules = component$<{
                 }}
               />
             )}
+            {sentence.id === "lengths.secret_change_months" && (
+              <Pick
+                label="When someone is reminded to change a secret"
+                value={days.value}
+                choices={secretChangeChoices(Number(stands))}
+                testid="team-rule-pick"
+                onPick$={(value) => {
+                  days.value = value;
+                  return look(Number(value));
+                }}
+              />
+            )}
             {LENGTH_DAYS[sentence.id] && (
               <Field
                 label={LENGTH_DAYS[sentence.id]}
@@ -993,6 +1014,7 @@ export const TeamRules = component$<{
                   .filter((change) => change.now)
                   .map((change) => (
                     <span key={change.id} class="text-sm text-fg">
+                      {brings(change)}
                       {change.now}
                       {(change.id === "cannot_act" || change.id === "tie_breaker") &&
                         chosen &&
@@ -1006,6 +1028,7 @@ export const TeamRules = component$<{
                 )}
                 {gone.map((change) => (
                   <span key={change.id} class="text-sm text-fg">
+                    {brings(change)}
                     {change.before}
                   </span>
                 ))}

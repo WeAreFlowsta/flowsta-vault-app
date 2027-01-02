@@ -5,7 +5,7 @@
 // picture is kept of each step.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, devOp, fill, PASSWORD, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, click, copyProblems, devOp, ensureIdentity, fill, PORT_A, shot, visibleText } from "../_helpers";
 
 const problems: string[] = [];
 const note = async (where: string) => { problems.push(...(await copyProblems(where))); };
@@ -18,18 +18,6 @@ const PNG = Buffer.concat([
   Buffer.from(`made ${Date.now()}`),
 ]);
 
-async function ensureIdentity() {
-  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("menu-status")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
-  if (await (await byId("wizard-welcome")).isExisting()) {
-    await createIdentityInWizard("UI Creations", `ui-creations-${Date.now()}@example.com`);
-    await click("wizard-finish");
-  } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    await chooseIdentity();
-    await fill('[data-testid="unlock-password"]', PASSWORD);
-    await click("unlock-submit");
-  }
-  await chip(300_000);
-}
 /** What the system sends the window when files are dropped on it. */
 const drop = (paths: string[]) =>
   browser.execute(
@@ -55,7 +43,7 @@ describe("creations", () => {
     this.timeout(900_000);
     mkdirSync(FOLDER, { recursive: true });
     writeFileSync(FILE, PNG);
-    await ensureIdentity();
+    await ensureIdentity("UI Creations", `ui-creations-${Date.now()}@example.com`);
   });
 
   it("the page is Creations: the drop card, and the count of what stands", async () => {
@@ -155,7 +143,8 @@ describe("creations", () => {
     const { agent_pub_key: agent } = await devOp(PORT_A, { op: "status" });
     await browser.execute(async (agent: string) => {
       await (window as any).__TAURI_INTERNALS__.invoke("keep_signature_list", { agent, signatures: [] });
-      location.reload();
+      // After this has answered: a page that goes away in the middle never does.
+      setTimeout(() => location.reload(), 200);
     }, agent);
     const link = await $('a[href="/sign-it/"]');
     await link.waitForDisplayed({ timeout: 180_000, timeoutMsg: "the menu never came back after the window was loaded again" });

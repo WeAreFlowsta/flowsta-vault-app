@@ -3,7 +3,7 @@
 // it works is read block by block, and any number of edits are looked over
 // and signed once.
 // Nobody else is in the team, so nothing is sent to anybody.
-import { byId, chooseIdentity, chip, click, copyProblems, createIdentityInWizard, fill, PASSWORD, pick, PORT_A, shot, vault, visibleText } from "../_helpers";
+import { byId, click, copyProblems, ensureIdentity, pick, shot, visibleText } from "../_helpers";
 import { blockSays, change, done, how, look, openBlock, part, reads, settled, sign, text, there, type, wrong } from "../_team-page";
 
 const problems: string[] = [];
@@ -11,18 +11,6 @@ const note = async (where: string) => { problems.push(...(await copyProblems(whe
 const TITLE = `Garden shed ${Date.now()}`;
 
 /** Unlocked on an identity, whether this spec runs after the others or alone on a fresh Vault. */
-async function ensureIdentity() {
-  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()) || (await (await byId("menu-status")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome, lock or overview screen" });
-  if (await (await byId("wizard-welcome")).isExisting()) {
-    await createIdentityInWizard("UI Teams", `ui-teams-${Date.now()}@example.com`);
-    await click("wizard-finish");
-  } else if (!(await vault(PORT_A, "/status")).data?.unlocked) {
-    await chooseIdentity();
-    await fill('[data-testid="unlock-password"]', PASSWORD);
-    await click("unlock-submit");
-  }
-  await chip(300_000);
-}
 const inWords = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 const starts = async () => {
   const names: string[] = [];
@@ -37,7 +25,7 @@ const picks = async (id: string) => {
 describe("a team's rules, read and changed block by block", () => {
   before(async function () {
     this.timeout(900_000);
-    await ensureIdentity();
+    await ensureIdentity("UI Teams", `ui-teams-${Date.now()}@example.com`);
   });
 
   it("New team asks for a name, and each start lists its blocks", async () => {

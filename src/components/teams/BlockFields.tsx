@@ -13,6 +13,7 @@ import { utcToday } from "~/lib/calendar";
 import {
   addedBlock,
   answer,
+  answerPart,
   appMay,
   count,
   daysWords,
@@ -27,6 +28,7 @@ import {
   powerSays,
   reads,
   roleKey,
+  roleOnPage,
   rolesOn,
   saysIn,
   thingOf,
@@ -36,8 +38,9 @@ import {
   type PageStore,
   type Placed,
 } from "~/lib/team-page";
+import { confirmersOf, eventTyped, heirsOf, insideOf, isEveryone, setEvent, setKind, STEP_KINDS, stepChanges, stepKind } from "~/lib/team-steps";
 import { PART_NAMES, roleTitle } from "~/lib/team-words";
-import { listed, MAX_RULE_STEPS, secretYesChoices, shownKind, takeoverKind } from "~/lib/teams";
+import { listed, MAX_RULE_STEPS, secretChangeChoices, secretYesChoices, shownKind, takeoverKind } from "~/lib/teams";
 
 export interface Person {
   did: string;
@@ -80,17 +83,18 @@ const NumberField = component$<{
   most: number;
   /** Empty means this. Without it, a number is needed. */
   empty?: string;
+  example?: string;
   testid: string;
   onSet$: QRL<(value: number | null) => void>;
   onReads$: QRL<(wrong: string | null) => void>;
-}>(({ label, value, least, most, empty, testid, onSet$, onReads$ }) => {
+}>(({ label, value, least, most, empty, example, testid, onSet$, onReads$ }) => {
   const typed = useSignal(value === null ? "" : String(value));
   const wrong = useSignal<string | null>(null);
   return (
     <Field
       label={label}
       value={typed.value}
-      placeholder={empty}
+      placeholder={empty ?? example}
       error={wrong.value ?? undefined}
       data-testid={testid}
       onInput$={async (text) => {
@@ -104,6 +108,13 @@ const NumberField = component$<{
     />
   );
 });
+
+/**
+ * What is picked, as a list of its own. A list handed over as it stands in
+ * the page is kept as that one list, and the buttons would go on showing it
+ * after another has taken its place.
+ */
+const asPicked = (list: string[]): string[] => [...list];
 
 /** Roles to pick from by name. */
 const RolePills = component$<{ label: string; roles: { key: string; name: string }[]; picked: string[]; testid: string; onPress$: QRL<(key: string) => void> }>(({ label, roles, picked, testid, onPress$ }) => (
@@ -132,6 +143,10 @@ interface Part {
   block: Placed;
   people: Person[];
   testid: string;
+  /** On the page of a step, a rule that is there before it: it can be another from then on, and stays that rule. */
+  stays?: boolean;
+  /** Opens the page of a step. */
+  onInside$?: QRL<() => void>;
 }
 
 const RoleFields = component$<Part & { role: string }>(({ page, block, testid, role }) => {
@@ -228,7 +243,145 @@ const RoleFields = component$<Part & { role: string }>(({ page, block, testid, r
   );
 });
 
-const DecisionFields = component$<Part>(({ page, block, people, testid }) => {
+/** Picked where anyone in the team confirms. No role has this key. */
+const ANYONE = "-";
+
+const StepFields = component$<Part>(({ page, block, testid, onInside$ }) => {
+  const step = block.step ?? {};
+  const kind = stepKind(block);
+  const is = STEP_KINDS.find((one) => one.kind === kind)!;
+  const typed = useSignal(eventTyped(block));
+  const roles = rolesOn(page.blocks);
+  const by = step.by ?? [];
+  const may = confirmersOf(page, block.part);
+  const anyone = isEveryone(by, page.blocks) && may.length < roles.length;
+  const changes = stepChanges(insideOf(page, block.part));
+  const first = step.first?.role ?? heirsOf(page, block)[0];
+  return (
+    <>
+      <DropDown
+        label="What has to happen?"
+        value={kind}
+        choices={STEP_KINDS.map((one) => ({ value: one.kind, label: one.name }))}
+        data-testid={`${testid}-kind`}
+        onPick$={(value) => {
+          typed.value = "";
+          setKind(block, value, page.blocks);
+          return focusOn(`${testid}-kind`);
+        }}
+      />
+      {kind === "date" ? (
+        <DateField
+          label={is.asks}
+          value={step.day ?? ""}
+          first={new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)}
+          data-testid={`${testid}-day`}
+          onPick$={(value) => {
+            block.step = { ...block.step, day: value };
+          }}
+        />
+      ) : kind === "people" ? (
+        <NumberField
+          key="people"
+          label={is.asks}
+          value={step.people || null}
+          least={2}
+          most={500}
+          example={is.example}
+          testid={`${testid}-people`}
+          onSet$={(value) => {
+            block.step = { ...block.step, people: value ?? 0 };
+          }}
+          onReads$={(wrong) => reads(block, "people", wrong)}
+        />
+      ) : (
+        <Field
+          key={kind}
+          label={is.asks}
+          value={typed.value}
+          placeholder={is.example}
+          data-testid={`${testid}-event`}
+          onInput$={(value) => {
+            typed.value = value;
+            setEvent(block, value);
+          }}
+        />
+      )}
+      {is.confirmed && (
+        <div class="flex flex-col gap-2.5">
+          <span class={LABEL}>Who confirms it happened?</span>
+          <DropDown
+            label="How many"
+            bare
+            value={String(step.needed ?? 1)}
+            choices={howMany(step.needed ?? 1).map(([value, label]) => ({ value, label }))}
+            data-testid={`${testid}-confirm-needed`}
+            onPick$={(value) => {
+              block.step = { ...block.step, needed: neededOf(value) };
+            }}
+          />
+          <RolePills
+            label="Of whom"
+            roles={[...roles.filter((role) => may.includes(role.key) || (!anyone && by.includes(role.key))), ...(may.length < roles.length ? [{ key: ANYONE, name: "Anyone in the team" }] : [])]}
+            picked={asPicked(anyone ? [ANYONE] : by)}
+            testid={`${testid}-confirm`}
+            onPress$={(key) => {
+              const all = rolesOn(page.blocks).map((role) => role.key);
+              block.step = { ...block.step, by: key === ANYONE ? (anyone ? [] : all) : anyone ? [key] : by.includes(key) ? by.filter((one) => one !== key) : [...by, key] };
+            }}
+          />
+        </div>
+      )}
+      <Pick
+        label="What happens then?"
+        value={step.asks ? "ask" : "now"}
+        choices={[
+          ["now", "The change is made"],
+          ["ask", "People decide then"],
+        ]}
+        testid={`${testid}-then`}
+        onPick$={(value) => {
+          block.step = { ...block.step, asks: value === "ask" };
+        }}
+      />
+      <div class="flex flex-col gap-2.5">
+        <span class={LABEL}>What changes?</span>
+        {changes.length > 0 && (
+          <ul class="m-0 flex list-none flex-col p-0" data-testid={`${testid}-changes`}>
+            {changes.map((one, n) => (
+              <li key={n} class="flex flex-wrap justify-between gap-x-3 border-t border-inset-line py-2 text-[15.5px] first:border-t-0">
+                <b class="font-semibold text-fg [overflow-wrap:anywhere]">{one.title}</b>
+                <span class="text-fg-2">{one.what}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div>
+          <Button data-testid={`${testid}-inside`} onClick$={async () => void (await onInside$?.())}>
+            {changes.length > 0 ? "Change it" : "Choose what changes"}
+          </Button>
+        </div>
+      </div>
+      {first && (
+        <NumberField
+          key={`first-${first}`}
+          label={`How many must hold the role ${roleOnPage(page.blocks, first)} first?`}
+          value={step.first?.at_least ?? null}
+          least={1}
+          most={500}
+          empty="It does not wait for them"
+          testid={`${testid}-first`}
+          onSet$={(value) => {
+            block.step = { ...block.step, first: value === null ? null : { role: first, at_least: value } };
+          }}
+          onReads$={(wrong) => reads(block, "first", wrong)}
+        />
+      )}
+    </>
+  );
+});
+
+const DecisionFields = component$<Part>(({ page, block, people, testid, stays }) => {
   const roles = rolesOn(page.blocks);
   const steps = block.steps ?? [];
   const several = steps.length > 1;
@@ -236,7 +389,7 @@ const DecisionFields = component$<Part>(({ page, block, people, testid }) => {
   const thing = thingOf(page.is_a);
   return (
     <>
-      {!MUST.includes(block.part) && (
+      {!stays && !MUST.includes(block.part) && (
         <DropDown
           label="What is decided?"
           value={block.part}
@@ -298,7 +451,7 @@ const DecisionFields = component$<Part>(({ page, block, people, testid }) => {
                   <RolePills
                     label="Of whom"
                     roles={roles}
-                    picked={step.of}
+                    picked={asPicked(step.of)}
                     testid={`${testid}-of`}
                     onPress$={(key) => count(block, [{ ...step, of: step.of.includes(key) ? step.of.filter((one) => one !== key) : [...step.of, key] }])}
                   />
@@ -338,7 +491,7 @@ const AppFields = component$<Part>(({ page, block, testid }) => {
           <RolePills
             label={`Who can: ${one.says}`}
             roles={[...roles, { key: NOBODY, name: "Nobody" }]}
-            picked={one.of.length > 0 ? one.of : block.bad?.[`can:${one.power}`] ? [] : [NOBODY]}
+            picked={asPicked(one.of.length > 0 ? one.of : block.bad?.[`can:${one.power}`] ? [] : [NOBODY])}
             testid={`${testid}-can-${at}`}
             onPress$={(key) => appMay(block, one.power, key === NOBODY ? [] : one.of.includes(key) ? one.of.filter((role) => role !== key) : [...one.of, key])}
           />
@@ -365,7 +518,7 @@ const RemovalNotice = component$<Part>(({ block, testid }) => {
       />
       {days !== null && (
         <div class={SIDE_BY_SIDE}>
-          <NumberField label="Days it is shown" value={days} least={1} most={90} testid={`${testid}-notice-days`} onSet$={(value) => answer(block, "removal_notice", value)} onReads$={(wrong) => reads(block, "removal_notice:days", wrong)} />
+          <NumberField label="Days it is shown" value={days} least={1} most={90} testid={`${testid}-notice-shown`} onSet$={(value) => answer(block, "removal_notice", value)} onReads$={(wrong) => reads(block, "removal_notice:days", wrong)} />
         </div>
       )}
     </>
@@ -393,7 +546,7 @@ const TeamEnds = component$<Part>(({ page, block, testid }) => {
           return answer(block, "team_ends", value === "none" ? "none" : { on: withDay ? (ends?.on ?? "") : null, below: withPeople ? (ends?.below ?? 2) : null, after_days: withPeople ? (ends?.after_days ?? 30) : null });
         }}
       />
-      {ends && ends.on !== null && <DateField label="Its last day (UTC)" value={ends.on} first={utcToday()} data-testid={`${testid}-ends-day`} onPick$={(value) => answer(block, "team_ends", { ...ends, on: value })} />}
+      {ends && ends.on !== null && <DateField label="Its last day (UTC)" value={ends.on} first={utcToday()} data-testid={`${testid}-ends-last`} onPick$={(value) => answerPart(block, "team_ends", { on: value })} />}
       {ends && ends.below !== null && (
         <div class={SIDE_BY_SIDE}>
           <NumberField
@@ -401,9 +554,9 @@ const TeamEnds = component$<Part>(({ page, block, testid }) => {
             value={ends.below}
             least={2}
             most={500}
-            testid={`${testid}-ends-people`}
+            testid={`${testid}-ends-fewer`}
             onSet$={(value) => {
-              block.answers = { ...block.answers, team_ends: { ...ends, below: value } };
+              answerPart(block, "team_ends", { below: value });
             }}
             onReads$={(wrong) => reads(block, "team_ends:people", wrong)}
           />
@@ -414,7 +567,7 @@ const TeamEnds = component$<Part>(({ page, block, testid }) => {
             most={365}
             testid={`${testid}-ends-days`}
             onSet$={(value) => {
-              block.answers = { ...block.answers, team_ends: { ...ends, after_days: value } };
+              answerPart(block, "team_ends", { after_days: value });
             }}
             onReads$={(wrong) => reads(block, "team_ends:days", wrong)}
           />
@@ -477,6 +630,13 @@ const More = component$<Part>(({ page, block, people, testid }) => {
             data-testid={`${testid}-secret_yes_minutes`}
             onPick$={(value) => answer(block, "lengths.secret_yes_minutes", Number(value))}
           />
+          <DropDown
+            label="Reminded to change a secret"
+            value={String(block.answers?.["lengths.secret_change_months"] ?? 12)}
+            choices={secretChangeChoices(Number(block.answers?.["lengths.secret_change_months"] ?? 12)).map(([value, label]) => ({ value, label }))}
+            data-testid={`${testid}-secret_change_months`}
+            onPick$={(value) => answer(block, "lengths.secret_change_months", Number(value))}
+          />
         </div>
       );
     case "keeping": {
@@ -493,9 +653,9 @@ const More = component$<Part>(({ page, block, people, testid }) => {
               <RolePills
                 label="Only these give notice"
                 roles={rolesOn(page.blocks)}
-                picked={notice.roles}
+                picked={asPicked(notice.roles)}
                 testid={`${testid}-notice-of`}
-                onPress$={(key) => answer(block, "leave_notice", { ...notice, roles: notice.roles.includes(key) ? notice.roles.filter((one) => one !== key) : [...notice.roles, key] })}
+                onPress$={(key) => answerPart(block, "leave_notice", { roles: notice.roles.includes(key) ? notice.roles.filter((one) => one !== key) : [...notice.roles, key] })}
               />
               {notice.roles.length === 0 && <small class="text-sm text-fg-2">With none picked, everyone does.</small>}
             </div>
@@ -612,7 +772,7 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
                 empty="Never"
                 testid={`${testid}-months`}
                 onSet$={(value) => {
-                  block.answers = { ...block.answers, who_can_be: { says: who.says, again_every_months: value } };
+                  answerPart(block, "who_can_be", { again_every_months: value });
                 }}
                 onReads$={(wrong) => reads(block, "who_can_be:months", wrong)}
               />
@@ -649,7 +809,8 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
                 testid={`${testid}-days`}
                 onSet$={(value) => {
                   const { "ends.objection": _, ...others } = block.answers ?? {};
-                  block.answers = { ...others, objection: { ...days, notice_days: value ?? 2 } };
+                  block.answers = others;
+                  answerPart(block, "objection", { notice_days: value ?? 2 });
                 }}
                 onReads$={(wrong) => reads(block, "objection:days", wrong)}
               />
@@ -662,7 +823,8 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
                   testid={`${testid}-holds`}
                   onSet$={(value) => {
                     const { "ends.objection": _, ...others } = block.answers ?? {};
-                    block.answers = { ...others, objection: { ...days, holds_days: value ?? 7 } };
+                    block.answers = others;
+                    answerPart(block, "objection", { holds_days: value ?? 7 });
                   }}
                   onReads$={(wrong) => reads(block, "objection:holds", wrong)}
                 />
@@ -693,7 +855,7 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
             most={365}
             testid={`${testid}-days`}
             onSet$={(value) => {
-              block.answers = { ...block.answers, cannot_act: { ...days, after_days: value ?? 30 } as Answer };
+              answerPart(block, "cannot_act", { after_days: value ?? 30 });
             }}
             onReads$={(wrong) => reads(block, "cannot_act:days", wrong)}
           />
@@ -813,15 +975,16 @@ const RuleFields = component$<Part>(({ page, block, people, testid }) => {
 });
 
 /** The fields of a block. Give it the block's key as its own, so that another block starts afresh. */
-export const BlockFields = component$<Part>(({ page, block, people, testid }) => {
+export const BlockFields = component$<Part>(({ page, block, people, testid, stays, onInside$ }) => {
   const more = useSignal(moreIsSaid(block));
-  const given = { page, block, people, testid };
+  const given = { page, block, people, testid, stays };
   const role = roleKey(block.part);
   const show = $(() => {
     more.value = true;
   });
   if (role !== null) return <RoleFields {...given} role={role} />;
   if (isApp(block)) return <AppFields {...given} />;
+  if (block.step) return <StepFields {...given} onInside$={onInside$} />;
   if (block.part === "words")
     return (
       <>

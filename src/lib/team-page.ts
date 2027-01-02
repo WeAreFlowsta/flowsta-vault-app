@@ -4,8 +4,8 @@
  * by the Vault, from the rules it makes of the whole page; the page here
  * only holds the answers and their order.
  */
-import { appTitle, PART_NAMES, partLabel, roleTitle, type PagePart } from "./team-words";
-import { listed, roleNameOf, roleSays, type Changed, type PartChange, type RuleAnswer, type RuleStep } from "./teams";
+import { appTitle, LATER, PART_NAMES, wordsLater, partLabel, roleTitle, type PagePart } from "./team-words";
+import { dayWords, listed, roleNameOf, roleSays, type Changed, type PartChange, type RuleAnswer, type RuleStep } from "./teams";
 
 export interface Sentence {
   id: string;
@@ -37,6 +37,30 @@ export type Answer =
   | { from: string; one_in?: number; needed?: string | number }
   | { steps: RuleStep[] };
 
+/**
+ * A step that comes later, as the Vault takes it. It waits for one thing:
+ * a day, a number of people, or something people confirm. Of the page from
+ * then on it holds the blocks that are another than just before it.
+ */
+export interface Step {
+  day?: string | null;
+  people?: number | null;
+  /** What has to happen, in the team's own words. */
+  event?: string | null;
+  /** The roles that confirm it. All of them: anyone in the team. */
+  by?: string[];
+  needed?: string | number | null;
+  /** So many people hold this role first. */
+  first?: { role: string; at_least: number } | null;
+  /** Those who change the rules are asked, and it does not come by itself. */
+  asks?: boolean;
+  blocks?: Block[];
+  /** The apps that are gone from then on. */
+  gone?: string[];
+  /** Words that come with it. */
+  words?: Words[];
+}
+
 /** One block, as the Vault takes it. */
 export interface Block {
   part: string;
@@ -52,6 +76,14 @@ export interface Block {
   answers?: Record<string, Answer>;
   /** What an app lets people do: only in its own block, `app.<id>`. */
   powers?: InApp[];
+  /** A step that comes later: only in its own block, `later.<id>`. */
+  step?: Step;
+}
+
+/** The blocks of a page and its usual answers. */
+export interface Sides {
+  blocks: BlockOut[];
+  rest: BlockOut[];
 }
 
 /** One block, as the Vault gives it: with what its rules say. */
@@ -59,6 +91,8 @@ export interface BlockOut extends Block {
   says: Sentence[];
   /** What it says in a few words, where its sentences say more. For a role, all of it, where the block's fields do not say it. */
   short?: string | null;
+  /** For a step: the whole page from then on. Null while the Vault can't read it. */
+  then?: Sides | null;
 }
 
 /** One block on the page being changed. */
@@ -69,12 +103,24 @@ export interface Placed extends BlockOut {
   bad?: Record<string, string>;
   /** The block as it was when the Vault last said what it does. */
   was?: string;
+  /** What kind of thing a step waits for, while that is still to be filled in. */
+  kind?: string;
 }
 
 /** What is still to be said, and at which block. `key` null: the page. */
 export interface Missing {
   key: number | null;
   says: string;
+}
+
+/** The page of a step that comes later, while it is changed or read. */
+export interface Inside {
+  /** The step, by its part. */
+  part: string;
+  page: PageStore;
+  /** As it was when it was opened, by the same keys. */
+  opened: Placed[];
+  before: Sides;
 }
 
 /** A page while it is looked at or changed. */
@@ -89,13 +135,18 @@ export interface PageStore {
   /** The Vault has read the page as it is now. */
   settled: boolean;
   next: number;
+  /** The step whose page is open in place of this one. Never sent. */
+  inside?: Inside | null;
 }
 
 export interface Looked {
   says: Sentence[][];
   short: (string | null)[];
+  /** The page from then on, for each block that is a step. */
+  then?: (Sides | null)[];
   rest: BlockOut[];
-  missing: { at: number | null; says: string }[];
+  /** `within`: for a step, the part of its own page. */
+  missing: { at: number | null; within?: string; says: string }[];
   mine: number[];
 }
 
@@ -148,10 +199,11 @@ export function placedBlocks(blocks: BlockOut[], from = 1): Placed[] {
   return structuredCloned(blocks).map((block, index) => ({ ...block, key: from + index, was: asSent(block) }));
 }
 
-const asSent = (block: Block): string => JSON.stringify(sentBlocks([block])[0]);
+/** A block as it is sent, to compare. */
+export const asSent = (block: Block): string => JSON.stringify(sentBlocks([block])[0]);
 
 // What the page holds can be a proxy of the store: a plain copy is taken through its text.
-function structuredCloned<T>(value: T): T {
+export function structuredCloned<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
@@ -182,6 +234,16 @@ export function answer(block: Placed, rule: string, value: Answer): void {
   block.bad = Object.fromEntries(Object.entries(block.bad ?? {}).filter(([field]) => field !== rule && !field.startsWith(`${rule}:`)));
 }
 
+/**
+ * Changes one field of an answer that has several. The others are taken as
+ * they are at that moment: what was typed in the field before can be newer
+ * than what the page last drew.
+ */
+export function answerPart(block: Placed, rule: string, change: Record<string, unknown>): void {
+  const now = block.answers?.[rule];
+  block.answers = { ...block.answers, [rule]: { ...(now && typeof now === "object" ? now : {}), ...change } as Answer };
+}
+
 /** Counts a decision like this. A day its count held until goes with the count before. */
 export function count(block: Placed, steps: Taken[]): void {
   block.steps = steps;
@@ -201,7 +263,7 @@ const MORE: Record<string, Record<string, Answer>> = {
   join: { "lengths.join_link_days": 90, "lengths.join_ask_days": 30 },
   change_agreement: { "needed.tighten": null, "needed.name": null, everyone_signs: false },
   cannot_act: { nobody_left: { the_rest: "three_quarters", after_days: 30 } },
-  pause_ais: { "lengths.ai_days": 90, "lengths.secret_yes_minutes": 60 },
+  pause_ais: { "lengths.ai_days": 90, "lengths.secret_yes_minutes": 60, "lengths.secret_change_months": 12 },
   keeping: { "keeping.keep_days": "no_limit" },
 };
 
@@ -231,8 +293,9 @@ export const whoChanges = (blocks: Block[]): string[] => [...new Set(stepsOfChan
 /** The blocks as the Vault takes them: without what is the page's own. */
 export function sentBlocks(blocks: Block[]): Block[] {
   return structuredCloned(blocks).map((block) => {
-    const { part, heading, text, name, about, at_least, at_most, term, steps, answers, powers } = block;
+    const { part, heading, text, name, about, at_least, at_most, term, steps, answers, powers, step } = block;
     const sent: Block = { part };
+    if (step) return { part, step: sentStep(step) };
     if (heading) sent.heading = heading;
     if (text != null) sent.text = text;
     if (name != null) sent.name = name;
@@ -247,25 +310,74 @@ export function sentBlocks(blocks: Block[]): Block[] {
   });
 }
 
+function sentStep({ day, people, event, by, needed, first, asks, blocks, gone, words }: Step): Step {
+  const sent: Step = {};
+  if (day != null) sent.day = day;
+  if (people != null) sent.people = people;
+  if (event != null) {
+    sent.event = event;
+    if (by?.length) sent.by = [...by].sort();
+    if (needed != null) sent.needed = needed;
+  }
+  if (first) sent.first = first;
+  if (asks) sent.asks = true;
+  if (blocks?.length) sent.blocks = sentBlocks(blocks);
+  if (gone?.length) sent.gone = gone;
+  if (words?.length) sent.words = words.map(({ heading, text }) => ({ heading: heading?.trim() ? heading : null, text }));
+  return sent;
+}
+
+/**
+ * A page from the Vault with its roles by their keys on the page that was
+ * sent: the Vault gives each by the name it ends with.
+ */
+export function byKey<B extends Block>(given: B[], blocks: Block[]): B[] {
+  const keys = new Map<string, string>();
+  for (const block of blocks) {
+    const key = roleKey(block.part);
+    const name = key !== null && roleNameOf(block.name ?? "", "");
+    if (key !== null && name && name !== key) keys.set(name, key);
+  }
+  if (keys.size === 0) return given;
+  const role = (name: string) => keys.get(name) ?? name;
+  const named = (value: unknown, under = ""): unknown =>
+    typeof value === "string"
+      ? under === "of" || under === "from" ? role(value) : value
+      : Array.isArray(value)
+        ? value.map((one) => (typeof one === "string" ? (under === "roles" || under === "of" ? role(one) : one) : named(one)))
+        : value && typeof value === "object"
+          ? Object.fromEntries(Object.entries(value).map(([key, one]) => [key, named(one, key)]))
+          : value;
+  return given.map((block) => {
+    const held = roleKey(block.part);
+    const { steps, powers, answers } = block;
+    return { ...block, ...(held === null ? {} : { part: `role.${role(held)}` }), ...(steps && { steps: named(steps) }), ...(powers && { powers: named(powers) }), ...(answers && { answers: named(answers) }) } as B;
+  });
+}
+
 /** What the Vault read, put at the blocks it was asked about: `keys` are those, in the order they were sent. */
 export function lookedAt(page: PageStore, looked: Looked, keys: number[]): void {
   for (const [at, says] of looked.says.entries()) {
     const block = page.blocks.find((one) => one.key === keys[at]);
     if (!block) continue;
     [block.says, block.short, block.was] = [says, looked.short[at] ?? null, asSent(block)];
+    const then = looked.then?.[at];
+    if (block.step) block.then = then ? { blocks: byKey(then.blocks, page.blocks), rest: byKey(then.rest, page.blocks) } : null;
   }
   if (looked.says.length > 0 || keys.length === 0) {
-    page.rest = looked.rest;
+    page.rest = byKey(looked.rest, page.blocks);
     page.mine = looked.mine.flatMap((at) => (keys[at] === undefined ? [] : [keys[at]]));
   } else {
     // Something keeps the page from being read. A block that is as it was
     // still says what it said; a decision names roles that may be others by
     // now, so the page says what is picked in it, and its gaps.
-    for (const block of page.blocks) if (isDecision(block) || block.was !== asSent(block)) [block.says, block.short] = [[], null];
+    for (const block of page.blocks) if (isDecision(block) || block.step || block.was !== asSent(block)) [block.says, block.short, block.then] = [[], null, null];
     const steps = stepsOfChanging(page.blocks);
     for (const block of page.rest) if (isDecision(block)) [block.says, block.short, block.steps] = [[], null, structuredCloned(steps)];
   }
-  page.missing = looked.missing.map((one) => ({ key: one.at === null ? null : (keys[one.at] ?? null), says: one.says }));
+  // In the page of a step, what it is about there is said first.
+  const there = (within?: string) => (within ? `${blockTitle({ part: within }, page.blocks, page.is_a)}: ` : "");
+  page.missing = looked.missing.map((one) => ({ key: one.at === null ? null : (keys[one.at] ?? null), says: there(one.within) + one.says }));
 }
 
 /** All that is still to be said: what the Vault asks for, and what does not read in a field. */
@@ -300,15 +412,24 @@ export function blockTitle(block: Block, blocks: Block[], is_a: string | null): 
   const role = roleKey(block.part);
   if (role !== null) return roleOnPage(blocks, role) || "A role";
   if (block.part === "words") return block.heading?.trim() || "Words";
+  if (block.step) return stepTitle(block.step);
   const name = appTitle(block.part) ?? (block.part === "pause_ais" && blocks.some(isApp) ? PAUSING_BOTH : PART_NAMES[block.part]) ?? "Another part";
   return block.part === "end_team" || block.part === "sign" ? name.replace("team", thingOf(is_a)) : name;
+}
+
+/** When a step comes, as its heading: what has to happen stands in quote marks, as it is the team's own words. */
+export function stepTitle(step: Step): string {
+  if (step.day) return Number.isNaN(Date.parse(step.day)) ? LATER : `On ${dayWords(Date.parse(step.day))}`;
+  if (step.people) return `When the team has ${step.people} people`;
+  const event = step.event?.trim();
+  return event ? `When \u201c${event}\u201d` : LATER;
 }
 
 const isDecision = (block: Block): boolean => DECISIONS.includes(block.part);
 
 /** What stands over the fields of a block that is open: what kind it is where its name is typed in it, and else its name. */
 export function openTitle(block: Block, blocks: Block[], is_a: string | null): string {
-  return roleKey(block.part) !== null ? "A role" : block.part === "words" ? "Words" : blockTitle(block, blocks, is_a);
+  return roleKey(block.part) !== null ? "A role" : block.part === "words" ? "Words" : block.step ? LATER : blockTitle(block, blocks, is_a);
 }
 
 /**
@@ -360,12 +481,14 @@ const NOT_READ = "Shown once everything is filled in.";
 
 /**
  * What a block says, as the page shows it: in short, or every sentence of
- * it (`all`). `settled`: the Vault has read the page as it is now.
+ * it (`all`). `settled`: the Vault has read the page as it is now. A step
+ * that comes later is put in short by `stepInShort`.
  */
 export function shownSays(block: BlockOut, blocks: Block[], all = false, settled = true): string[] {
   if (all && block.says.length > 0) return block.says.map((one) => one.says);
   if (roleKey(block.part) !== null) return settled && block.short ? [block.short] : roleLines(block);
   if (isApp(block)) return appLines(block, blocks);
+  if (block.step) return [NOT_READ];
   const loud = block.says.filter((one) => !(one.id in QUIET) || ordered(block.answers?.[one.id] ?? null) !== ordered(QUIET[one.id]));
   if (isDecision(block)) {
     // Said in full where a few words are not all of it: a count that holds until a day.
@@ -437,6 +560,12 @@ export function rolesOn(blocks: Block[]): { key: string; name: string }[] {
     return key === null ? [] : [{ key, name: roleOnPage(blocks, key) }];
   });
 }
+
+/** The blocks that hold now, without what changes later. */
+export const nowBlocks = <B extends Block>(blocks: B[]): B[] => blocks.filter((block) => !block.step);
+
+/** What changes later stands after everything else on the page. */
+export const stepsLast = <B extends Block>(blocks: B[]): B[] => [...nowBlocks(blocks), ...blocks.filter((block) => block.step)];
 
 /** What a role has a say in, by the blocks that count it. */
 export function saysIn(blocks: Block[], key: string, is_a: string | null): string[] {
@@ -524,6 +653,11 @@ export function appMay(block: Placed, power: string, of: string[]): void {
 
 /** A role that is new on the page may do in apps what everyone may. Beside the only role there is, it may not until someone says so: that role runs the team too. Call it before the role is there. */
 export function withNewRole(blocks: Placed[], key: string): void {
+  // Where anyone in the team confirms something, so does whoever holds the new one. Where those
+  // are all people who change the rules, they were named for that, and the new role is not among them.
+  const all = rolesOn(blocks).map((role) => role.key);
+  const change = whoChanges(blocks);
+  for (const { step } of blocks) if (step?.by?.length && all.every((role) => step.by!.includes(role)) && !all.every((role) => change.includes(role))) step.by = [...step.by, key];
   if (rolesOn(blocks).length < 2) return;
   for (const block of blocks) for (const one of block.powers ?? []) if (everyoneMay(one, blocks)) appMay(block, one.power, [...one.of, key]);
 }
@@ -531,6 +665,13 @@ export function withNewRole(blocks: Placed[], key: string): void {
 /** Takes a role out of every step that counts it: the decision then asks whom. So does what only that role could do in an app. */
 export function withoutRole(blocks: Placed[], key: string): void {
   for (const block of blocks) {
+    if (block.step) {
+      // A step that named it asks again: its own decisions have a gap, and so has who confirms it.
+      const step = block.step;
+      step.by = step.by?.filter((role) => role !== key);
+      if (step.first?.role === key) step.first = null;
+      step.blocks = step.blocks?.map((one) => ({ ...one, steps: one.steps?.map((taken) => ({ ...taken, of: taken.of.filter((role) => role !== key) })), powers: one.powers?.map((power) => ({ ...power, of: power.of.filter((role) => role !== key) })) }));
+    }
     for (const one of (block.powers ?? []).filter((one) => one.of.includes(key))) {
       const left = one.of.filter((role) => role !== key);
       appMay(block, one.power, left);
@@ -616,12 +757,18 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
     const have = parts.get(id);
     if (have) return have;
     const role = part === null ? null : roleKey(part);
-    const title = part === null ? "The team as a whole" : role !== null ? (was && is ? roleTitle(role) : `The role ${roleTitle(role)}`) : part === "pause_ais" ? pausing : (appTitle(part) ?? PART_NAMES[part] ?? "Another part");
+    const step = part?.startsWith("later.") ? [...now.blocks, ...base.blocks].find((block) => block.part === part) : undefined;
+    const title = step ? blockTitle(step, now.blocks, null) : part?.startsWith("later.") ? LATER : part === null ? "The team as a whole" : role !== null ? (was && is ? roleTitle(role) : `The role ${roleTitle(role)}`) : part === "pause_ais" ? pausing : (appTitle(part) ?? PART_NAMES[part] ?? "Another part");
     const made: ReviewPart = { id, title, what: "Changed", words: false, lines: [], note: null, follows: false };
     parts.set(id, made);
     return made;
   };
-  for (const one of rules) at(one.part).lines.push({ before: one.before, now: one.now });
+  for (const one of rules) {
+    const part = at(one.part);
+    part.lines.push({ before: one.before, now: one.now });
+    // Which step it is, where its heading can't say: its own first sentence, unless that is among the lines.
+    if (one.comes && (!was || !is)) part.note = rules.some((other) => other.part === one.part && (other.now === one.comes || other.before === one.comes)) ? null : `Part of a change that comes later. ${one.comes}`;
+  }
   for (const one of changed?.about ?? []) {
     const says = (about: string | null) => (about === null ? null : `It is there for: \u201c${about}\u201d`);
     at(`role.${one.role}`).lines.push({ before: says(one.before), now: says(one.now) });
@@ -638,7 +785,7 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
         else if (changed?.apps_gone?.includes(part.id)) part.what = "Taken out";
         continue;
       }
-      if (roleKey(part.id) === null) continue;
+      if (roleKey(part.id) === null && !part.id.startsWith("later.")) continue;
       const said = rules.filter((one) => one.part === part.id);
       if (said.length > 0 && said.every((one) => one.before === null)) part.what = "New";
       else if (said.length > 0 && said.every((one) => one.now === null)) part.what = "Taken out";
@@ -659,8 +806,8 @@ export function reviewParts(was: PageStore | null, is: PageStore | null, rules: 
     const lines = [];
     if (one.before && one.now && one.before.heading !== one.now.heading) lines.push({ before: one.before.heading, now: one.now.heading });
     lines.push({ before: one.before?.text ?? null, now: one.now?.text ?? null });
-    all.push({ id: `words-${index}`, title: words.heading || "Words", what: !one.before ? "New" : !one.now ? "Taken out" : "Changed", words: true, lines, note: one.now && !one.before ? (one.after ? `After ${partLabel(one.after)}.` : "First on the page.") : null, follows: false });
-    places.set(`words-${index}`, one.now ? placeOf({ part: "words", heading: one.now.heading }, one.now.text) : LAST);
+    all.push({ id: `words-${index}`, title: words.heading || "Words", what: !one.before ? "New" : !one.now ? "Taken out" : "Changed", words: true, lines, note: words.step ? wordsLater(one.comes) : one.now && !one.before ? (one.after ? `After ${partLabel(one.after)}.` : "First on the page.") : null, follows: false });
+    places.set(`words-${index}`, one.now?.step ? Math.max(0, now.blocks.findIndex((block) => block.part === `later.${one.now!.step}`)) : one.now ? placeOf({ part: "words", heading: one.now.heading }, one.now.text) : LAST);
   }
   for (const [index, one] of (changed?.moved ?? []).entries()) {
     const label = partLabel(one.what);

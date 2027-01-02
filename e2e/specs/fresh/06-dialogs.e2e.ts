@@ -13,7 +13,7 @@
 //      programs and the other downloads the version needs (its `parts`),
 //      each with its hash, before anything is signed.
 import { randomBytes } from "node:crypto";
-import { byId, chooseIdentity, chip, click, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
+import { byId, chooseIdentity, chip, click, createIdentityInWizard, devOp, fill, PASSWORD, PORT_A, vault } from "../_helpers";
 
 const FIXTURE_CLIENT = "flowsta_app_2f0660aa9c7afdda85e8e8fc88e59cbcce79921cdecf9c81a2cbba8e34420a9b"; // staging fixture app
 const KEY_CLIENT = "dialog_key_app";
@@ -41,7 +41,14 @@ const shown = async (id: string) => (await byId(id)).isDisplayed().catch(() => f
 async function ensureUnlocked() {
   const status = (await vault(PORT_A, "/status")).data || {};
   if (status.unlocked) return;
-  await (await byId("unlock-password")).waitForDisplayed({ timeout: 90_000 });
+  await browser.waitUntil(async () => (await (await byId("wizard-welcome")).isExisting()) || (await (await byId("unlock-password")).isExisting()), { timeout: 120_000, timeoutMsg: "no welcome or lock screen" });
+  // Run by itself: nobody has an identity here yet.
+  if (await (await byId("wizard-welcome")).isExisting()) {
+    await createIdentityInWizard("UI Dialogs", `ui-dialogs-${Date.now()}@example.com`);
+    await click("wizard-finish");
+    await chip(300_000);
+    return;
+  }
   await chooseIdentity();
   await fill('[data-testid="unlock-password"]', PASSWORD);
   await click("unlock-submit");
@@ -162,6 +169,7 @@ describe("approval dialogs", () => {
     await click("unlock-submit");
     await browser.waitUntil(() => shown("auth-dialog"), { timeout: 120_000, timeoutMsg: "the sign-in sent while locked never showed after unlock" });
     console.log("e2e: sign-in sent while locked showed after unlock");
+    await fill('[data-testid="prove-password"]', PASSWORD);
     await click("auth-allow");
     const r = await pending;
     console.log(`e2e: locked sign-in -> ${r.status}`);
