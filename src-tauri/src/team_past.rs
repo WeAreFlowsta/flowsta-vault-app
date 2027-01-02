@@ -38,15 +38,15 @@ pub(crate) const ANSWER_KIND: &str = "team-stands";
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// The days a departure waits on a device where nobody pressed Leave.
-const WAIT_MS: u64 = DAY_MS;
+const WAIT_DAYS: u64 = 1;
 /// The days it waits when the team ended.
-const WAIT_ENDED_MS: u64 = 7 * DAY_MS;
+const WAIT_ENDED_DAYS: u64 = 7;
 /// An answer is acted on this long after it was given; then it is asked
 /// again. Not after it came: one that lay in the mailbox while the device
 /// was off is as old as it says.
 const ANSWER_GOOD_MS: u64 = 2 * DAY_MS;
 /// The question goes out again after a day, then after two, four and so on.
-const ASK_AGAIN_MS: u64 = DAY_MS;
+const ASK_AGAIN_DAYS: u64 = 1;
 const ASK_AGAIN_MOST: u32 = 5;
 /// An app that asked what to do is waited for this long: the next time it
 /// is opened there should be an answer that is still good.
@@ -382,13 +382,24 @@ pub(crate) enum Wait {
     Due,
 }
 
+/// How long a day of waiting is. A test build can be told a shorter one
+/// (`VAULT_TEST_WAIT_DAY_SECS`), so that a run between two Vaults sees what
+/// happens once the days are over; no released build has this.
+fn waited_day() -> u64 {
+    #[cfg(debug_assertions)]
+    if let Some(secs) = std::env::var("VAULT_TEST_WAIT_DAY_SECS").ok().and_then(|secs| secs.parse::<u64>().ok()) {
+        return secs * 1000;
+    }
+    DAY_MS
+}
+
 impl Waiting {
     /// How long it waits on this device.
     fn days(&self) -> u64 {
         match self.past.how {
-            How::Ended => WAIT_ENDED_MS,
+            How::Ended => WAIT_ENDED_DAYS * waited_day(),
             How::Left if self.pressed => 0,
-            How::Left | How::Day | How::Removed => WAIT_MS,
+            How::Left | How::Day | How::Removed => WAIT_DAYS * waited_day(),
         }
     }
 
@@ -477,7 +488,7 @@ impl Waiting {
         // "Remove now" with no word from the team yet: it may not know of
         // the leaving, and the home runs on until it does.
         if self.gone.is_some() && self.past.how == How::Left && self.runs_on(now) {
-            return since(ASK_AGAIN_MS << self.asked.saturating_sub(1).min(ASK_AGAIN_MOST));
+            return since((ASK_AGAIN_DAYS * waited_day()) << self.asked.saturating_sub(1).min(ASK_AGAIN_MOST));
         }
         if self.gone.is_some() {
             return wanted && since(WANTED_MS);
@@ -487,12 +498,12 @@ impl Waiting {
         }
         // The Vault does its part on a fresh answer only.
         if self.answered(now) && self.withdrawn.is_none() && self.doubt.is_none() {
-            return !self.fresh(now) && since(ASK_AGAIN_MS);
+            return !self.fresh(now) && since(ASK_AGAIN_DAYS * waited_day());
         }
         if now < self.until() && self.now.is_none() {
             return false;
         }
-        since(if wanted { ASK_AGAIN_MS } else { ASK_AGAIN_MS << self.asked.saturating_sub(1).min(ASK_AGAIN_MOST) })
+        since(if wanted { ASK_AGAIN_DAYS * waited_day() } else { (ASK_AGAIN_DAYS * waited_day()) << self.asked.saturating_sub(1).min(ASK_AGAIN_MOST) })
     }
 
     /// Whether the word it rests on is new enough for the Vault's own part:
@@ -516,7 +527,7 @@ impl Waiting {
     pub(crate) fn departure(&self, now: u64, caught_up: bool) -> Departure {
         // "Remove now" said it with the warning on the screen.
         let here = self.past.how == How::Left && self.pressed && self.now.is_none();
-        let a_day = self.began().saturating_add(WAIT_MS);
+        let a_day = self.began().saturating_add(WAIT_DAYS * waited_day());
         Departure { past: self.past.clone(), homes: self.past.homes.iter().chain(&self.lost).cloned().collect(), wait: self.wait(now), unless_shared: (here && now < a_day).then_some(a_day), caught_up }
     }
 
