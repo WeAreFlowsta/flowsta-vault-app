@@ -18,6 +18,7 @@ mod news;
 mod notice;
 mod email_invites;
 mod pause_asks;
+mod phrase_keys;
 mod team_join;
 mod team_keeper;
 mod team_home;

@@ -203,6 +203,15 @@ export function claimError(e: unknown): string {
 export interface Standing {
   device: "unknown" | "registered" | "needs_confirming";
   enrollment: "none" | "waiting" | "in_force" | null;
+  /** False: a team counts nothing this device signs until the 24 words are typed on it, or another device approves it. */
+  for_teams?: boolean;
+}
+
+/** What this device still has to be confirmed for, if anything. */
+export function confirmFor(standing: Standing): "account" | "teams" | null {
+  if (standing.device === "needs_confirming") return "account";
+  // With no words entered for the account yet, the page asks for them already.
+  return standing.device === "registered" && standing.enrollment !== "none" && standing.for_teams === false ? "teams" : null;
 }
 
 /** The device that typed a code, before it is added. */

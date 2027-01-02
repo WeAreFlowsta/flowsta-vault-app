@@ -1354,6 +1354,11 @@ pub(crate) async fn take_question(state: &Arc<AppState>, me: &str, mail: &Value)
         return later();
     }
     let Ok((record, known)) = pieces.read_timed(&held.team, &records) else { return later() };
+    // Asked by a device of theirs, as far as the team knows them.
+    let theirs = mail.get("signed").and_then(|signed| teams::Signature::from_value(signed).ok()).is_some_and(|signed| record.state.counts(&signed, &ask_text(&asked, &signed.signer, signed.at), &records).is_ok());
+    if !theirs {
+        return Ok(Taken::No);
+    }
     let history = match reply(&pieces, &record, &known, me, &who, &asked.change, &records) {
         Reply::Stands => None,
         Reply::Otherwise(history) => Some(history),
@@ -1518,6 +1523,7 @@ mod tests {
         let mut stricter = group(&[1, 2, 3]);
         let last: u8 = if did(1) > did(2) { 1 } else { 2 };
         let mut next = stricter.founding.clone().unwrap();
+        teams::without_keys(&mut next);
         next["replaces"] = json!(team_of(&stricter));
         next["made_by"] = json!(did(last));
         next["blocks"][3]["custom"]["received"] = json!("no_rights");
@@ -1742,7 +1748,7 @@ mod tests {
         let mut helped = group(&[1, 2, 3]);
         let (keeper, ai) = (7, 8);
         let hash = read(&helped).0.state.rules.hash.clone();
-        change(&mut helped, teams::Act::Add { member: did(keeper), kind: teams::Kind::Keeper, roles: Vec::new(), answers_to: None, answers_to_role: None, until: None, agreement: hash }, 1, &[1, keeper], 1);
+        change(&mut helped, teams::Act::Add { member: did(keeper), kind: teams::Kind::Keeper, roles: Vec::new(), answers_to: None, answers_to_role: None, until: None, agreement: hash }, 1, &[1], 1);
         remove(&mut helped, 3);
         let (mut theirs, times) = read(&helped);
         // A group's own agreement has no role an AI can hold, so one is put in by hand.

@@ -16,7 +16,7 @@ import { Loading, Row, RowNote, Rows, RowTitle } from "~/components/ui/Row";
 import { StillWorking } from "~/components/ui/StillWorking";
 import { StateMark } from "~/components/ui/StateMark";
 import { isThisDevice } from "~/lib/device-rules";
-import { codeWhole, devicesCounted, deviceSaid, gettingText, moveNote, platformName, savesSaid, wordsProblem, type DeviceRow, type DevicesProgress, type MoveStatus, type NewDevice, type Standing } from "~/lib/devices-list";
+import { codeWhole, confirmFor, devicesCounted, deviceSaid, gettingText, moveNote, platformName, savesSaid, wordsProblem, type DeviceRow, type DevicesProgress, type MoveStatus, type NewDevice, type Standing } from "~/lib/devices-list";
 
 /** What a dialog asks. `words` says why they are wanted. */
 export type DeviceAsking = { what: "code" } | { what: "yes"; device: NewDevice } | { what: "remove"; device: DeviceRow } | { what: "words"; why: "first" | "confirm" | "guard" } | null;
@@ -81,9 +81,9 @@ export const Devices = component$<DevicesProps>((props) => {
       )}
       {!props.asking && !props.renaming && props.problem && <Alert tone="bad" title={props.problem} data-testid="devices-problem" />}
 
-      {device === "needs_confirming" && !props.confirm && (
+      {confirmFor(props.standing) && !props.confirm && (
         <Alert tone="warn" title="Confirm this device" data-testid="device-confirm">
-          Your account does not count it yet. You do this once.
+          {confirmFor(props.standing) === "teams" ? "Teams do not count what it signs yet. You do this once." : "Your account does not count it yet. You do this once."}
           <Button q:slot="actions" disabled={props.busy} data-testid="device-confirm-other" onClick$={props.onConfirm$}>
             Use another device
           </Button>

@@ -38,9 +38,13 @@ pub struct Standing {
     /// The account's enrollment key: "none", "waiting" (registered, not in
     /// force yet) or "in_force". `None` until the account has answered.
     pub enrollment: Option<&'static str>,
+    /// False when this device's certificate leads to no recovery phrase: a
+    /// team counts nothing it signs until the phrase is typed once here, or
+    /// another device approves it.
+    pub for_teams: bool,
 }
 
-static STANDING: Mutex<Standing> = Mutex::new(Standing { device: "unknown", enrollment: None });
+static STANDING: Mutex<Standing> = Mutex::new(Standing { device: "unknown", enrollment: None, for_teams: true });
 
 /// Set once the account has said this device was removed. From then on
 /// this device does not try to sign in again until it is added back (each
@@ -67,21 +71,26 @@ pub(crate) fn standing_from(http_status: u16, body: &serde_json::Value) -> Optio
             }
             _ => "none",
         };
-        return Some(Standing { device: "registered", enrollment: Some(enrollment) });
+        return Some(Standing { device: "registered", enrollment: Some(enrollment), for_teams: true });
     }
     (body.get("error").and_then(|e| e.as_str()) == Some("approval_required"))
-        .then_some(Standing { device: "needs_confirming", enrollment: Some("in_force") })
+        .then_some(Standing { device: "needs_confirming", enrollment: Some("in_force"), for_teams: true })
 }
 
 /// For Settings → Devices.
 #[tauri::command]
-pub fn device_standing() -> Standing {
-    STANDING.lock().unwrap().clone()
+pub fn device_standing(state: tauri::State<'_, Arc<AppState>>) -> Standing {
+    standing(&state)
+}
+
+pub(crate) fn standing(state: &AppState) -> Standing {
+    let for_teams = crate::certificate::held(state).is_none_or(|own| crate::phrase_keys::vouched(&own));
+    Standing { for_teams, ..STANDING.lock().unwrap().clone() }
 }
 
 pub(crate) fn set_device_signer(seed: Option<[u8; 32]>) {
     if seed.is_none() {
-        *STANDING.lock().unwrap() = Standing { device: "unknown", enrollment: None };
+        *STANDING.lock().unwrap() = Standing { device: "unknown", enrollment: None, for_teams: true };
     }
     // A new signer (unlock, a fresh setup) starts clean; being told again is cheap.
     *TOLD_REMOVED.lock().unwrap() = false;
@@ -580,6 +589,7 @@ pub async fn register_this_device(state: &Arc<AppState>, api_url: &str) -> Resul
             // identity's files and the devices round publishes them.
             if let Some(seed) = enrollment_seed.as_ref() {
                 let enrollment_public = public_key_of_seed(seed);
+                crate::phrase_keys::keep_own(&state.identity_root(), &enrollment_public);
                 let created_at_ms = now_ms() as i64;
                 if enrollment_waits(state) {
                     hold_pending_enrollment(state, &enrollment_public, created_at_ms);
@@ -619,6 +629,12 @@ struct PendingEnrollment {
 
 fn pending_enrollment_path(state: &AppState) -> std::path::PathBuf {
     state.identity_root().join("enrollment-pending-07")
+}
+
+/// The identity's enrollment key, while it waits to be published.
+pub(crate) fn pending_enrollment_key(state: &AppState) -> Option<[u8; 32]> {
+    let note: PendingEnrollment = serde_json::from_slice(&std::fs::read(pending_enrollment_path(state)).ok()?).ok()?;
+    crate::commands::base64_standard_decode(&note.enrollment_public).ok()?.try_into().ok()
 }
 
 pub(crate) fn hold_pending_enrollment(state: &AppState, enrollment_public: &[u8; 32], created_at_ms: i64) {
@@ -740,7 +756,7 @@ pub(crate) async fn use_recovery_phrase_once_inner(api_url: String, mnemonic: St
     let registered = register_this_device(state, &api_url).await;
     forget_enrollment_seed();
     match registered {
-        Ok(_) => Ok(PhraseOnce { keys_added, standing: device_standing() }),
+        Ok(_) => Ok(PhraseOnce { keys_added, standing: standing(state) }),
         Err(e) if e.starts_with("api_unreachable") => Err("Couldn't reach Flowsta. Check your connection and try again.".into()),
         Err(e) => Err(format!("That did not work ({}). Try again.", e)),
     }
@@ -924,12 +940,12 @@ mod tests {
     #[test]
     fn a_registration_answer_says_how_this_device_stands() {
         let registered = |enrollment: serde_json::Value| standing_from(200, &serde_json::json!({ "device": {}, "enrollment": enrollment }));
-        assert_eq!(registered(serde_json::Value::Null), Some(Standing { device: "registered", enrollment: Some("none") }));
-        assert_eq!(registered(serde_json::json!({ "in_force": false })), Some(Standing { device: "registered", enrollment: Some("waiting") }));
-        assert_eq!(registered(serde_json::json!({ "in_force": true })), Some(Standing { device: "registered", enrollment: Some("in_force") }));
+        assert_eq!(registered(serde_json::Value::Null), Some(Standing { device: "registered", enrollment: Some("none"), for_teams: true }));
+        assert_eq!(registered(serde_json::json!({ "in_force": false })), Some(Standing { device: "registered", enrollment: Some("waiting"), for_teams: true }));
+        assert_eq!(registered(serde_json::json!({ "in_force": true })), Some(Standing { device: "registered", enrollment: Some("in_force"), for_teams: true }));
         assert_eq!(
             standing_from(403, &serde_json::json!({ "error": "approval_required" })),
-            Some(Standing { device: "needs_confirming", enrollment: Some("in_force") })
+            Some(Standing { device: "needs_confirming", enrollment: Some("in_force"), for_teams: true })
         );
         // Anything else (a limit, an outage, an older server) changes nothing.
         assert_eq!(standing_from(429, &serde_json::json!({ "error": "Too many requests" })), None);

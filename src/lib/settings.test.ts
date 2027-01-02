@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SaidHolds } from "./device-rules";
-import { codeWhole, devicesCounted, deviceSaid, removeError, savesSaid, wordsError, wordsProblem, type DeviceRow } from "./devices-list";
+import { codeWhole, confirmFor, devicesCounted, deviceSaid, removeError, savesSaid, wordsError, wordsProblem, type DeviceRow } from "./devices-list";
 import { emailProblem, knocked, knockLine, knocksLine, passwordProblem, settingsError, unlockError, versionSaid } from "./settings";
 
 const NOW = new Date(2026, 11, 30, 15).getTime();
@@ -101,4 +101,16 @@ test("why the Vault did not open", () => {
   assert.equal(unlockError("device_removed"), "");
   assert.match(unlockError("Your vault file is damaged (bad nonce). Your password was right - restore this identity from its recovery phrase."), /^Your password is right/);
   assert.match(unlockError("Failed to read vault: os error 5"), /^Your Vault could not be opened\./);
+});
+
+test("a device is confirmed for the account first, and for teams where no recovery phrase stands behind it", () => {
+  assert.equal(confirmFor({ device: "needs_confirming", enrollment: "in_force", for_teams: false }), "account");
+  assert.equal(confirmFor({ device: "registered", enrollment: "in_force", for_teams: false }), "teams");
+  assert.equal(confirmFor({ device: "registered", enrollment: "waiting", for_teams: false }), "teams");
+  // With no words entered at all, the page has its own question for them.
+  assert.equal(confirmFor({ device: "registered", enrollment: "none", for_teams: false }), null);
+  assert.equal(confirmFor({ device: "registered", enrollment: "in_force", for_teams: true }), null);
+  // An older answer says nothing of teams, and nobody is asked for nothing.
+  assert.equal(confirmFor({ device: "registered", enrollment: "in_force" }), null);
+  assert.equal(confirmFor({ device: "unknown", enrollment: null, for_teams: false }), null);
 });

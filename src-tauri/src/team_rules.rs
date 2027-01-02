@@ -1273,7 +1273,11 @@ pub(crate) fn only_known_members(document: &Value) -> bool {
 /// writes from the rules it reads as. `None` for any other, whose words
 /// cannot be taken to state all it holds.
 pub(crate) fn says_what_it_states(document: &Value) -> Option<Rules> {
-    words_are_rules(document).or_else(|| words_are_rules(&roles_said(document)?))
+    // The keys the people who start a team name in its first agreement are
+    // not rules: each person's own Vault compares theirs before it signs.
+    let mut document = document.clone();
+    teams::without_keys(&mut document);
+    words_are_rules(&document).or_else(|| words_are_rules(&roles_said(&document)?))
 }
 
 fn words_are_rules(document: &Value) -> Option<Rules> {
@@ -1496,7 +1500,7 @@ pub(crate) fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), Str
         "cannot_act" => {
             rules.if_someone_cannot_act = match value {
                 Value::String(nobody) if nobody == "nobody_yet" => IfSomeoneCannotAct::NobodyYet,
-                Value::Object(choice) if choice.contains_key("named") => IfSomeoneCannotAct::Named { who: choice["named"].as_str().filter(|did| flowsta_agreements::did_key(did).is_some()).ok_or("The person who takes over is a Flowsta identity.")?.to_string(), days: days_of(choice.get("after_days").unwrap_or(&Value::Null))? },
+                Value::Object(choice) if choice.contains_key("named") => IfSomeoneCannotAct::Named { phrase_key: None, who: choice["named"].as_str().filter(|did| flowsta_agreements::did_key(did).is_some()).ok_or("The person who takes over is a Flowsta identity.")?.to_string(), days: days_of(choice.get("after_days").unwrap_or(&Value::Null))? },
                 Value::Object(choice) if choice.contains_key("the_others") => IfSomeoneCannotAct::TheOthers { days: days_of(choice.get("after_days").unwrap_or(&Value::Null))? },
                 _ => return Err("Say who takes over: the others, a person named, or nobody yet.".into()),
             }
@@ -1605,7 +1609,7 @@ pub(crate) fn edited_plain(rules: &mut Rules, edit: &RuleEdit) -> Result<(), Str
                 Value::Object(choice) => {
                     let who = choice.get("who").and_then(Value::as_str).filter(|did| flowsta_agreements::did_key(did).is_some()).ok_or("Say who settles a tie.")?;
                     let after_days = choice.get("after_days").and_then(Value::as_u64).filter(|days| (1..=teams::MAX_SHOWN_DAYS).contains(days)).ok_or(format!("Days are a whole number, 1 to {}.", teams::MAX_SHOWN_DAYS))? as u32;
-                    Some(teams::TieBreaker { who: who.to_string(), after_days })
+                    Some(teams::TieBreaker { who: who.to_string(), phrase_key: None, after_days })
                 }
                 _ => return Err("Say whether someone settles a tie, who, and after how many days.".into()),
             }
@@ -1896,7 +1900,7 @@ pub(crate) fn answers(rules: &Rules) -> serde_json::Map<String, Value> {
     }));
     all.insert("cannot_act".into(), match &rules.if_someone_cannot_act {
         IfSomeoneCannotAct::TheOthers { days } => json!({ "the_others": true, "after_days": days }),
-        IfSomeoneCannotAct::Named { who, days } => json!({ "named": who, "after_days": days }),
+        IfSomeoneCannotAct::Named { who, days, .. } => json!({ "named": who, "after_days": days }),
         IfSomeoneCannotAct::NobodyYet => json!("nobody_yet"),
     });
     if matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { .. }) {
@@ -2593,14 +2597,14 @@ mod tests {
         assert!(changed[0].now.as_deref().unwrap().contains("the person this agreement names for it takes over after 30 days"));
         assert_eq!((document["replaces"].as_str(), document["made_by"].as_str(), document.get("open_until")), (Some(hash.as_str()), Some(me.as_str()), None));
         let (read, _) = teams::rules(&document).unwrap();
-        assert_eq!(read.if_someone_cannot_act, IfSomeoneCannotAct::Named { who: did(2), days: 30 });
+        assert_eq!(read.if_someone_cannot_act, IfSomeoneCannotAct::Named { phrase_key: None, who: did(2), days: 30 });
         assert_eq!(document["blocks"][0], current["blocks"][0], "who is in which role is not the rules' to change");
 
         // Naming someone else for the same wait is a change, though the sentence reads the same.
         let again = flowsta_agreements::check(&document).unwrap().hash;
         let (other, changed) = next_version(&document, &again, false, &me, &[edit("cannot_act", json!({ "named": did(3), "after_days": 30 }))], "2027-04-01T09:00:00Z").unwrap();
         assert_eq!((changed.len(), changed[0].id.as_str()), (1, "cannot_act"));
-        assert_eq!(teams::rules(&other).unwrap().0.if_someone_cannot_act, IfSomeoneCannotAct::Named { who: did(3), days: 30 });
+        assert_eq!(teams::rules(&other).unwrap().0.if_someone_cannot_act, IfSomeoneCannotAct::Named { phrase_key: None, who: did(3), days: 30 });
 
         // Each answer a page can change is given as a change gives it back: put again, nothing changes.
         let stands = answers(&rules);

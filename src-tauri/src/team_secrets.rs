@@ -319,7 +319,7 @@ pub(crate) fn read(team: &teams::State, set: &[Value], shared: &[Value], now: u6
         if !holding.contains(&signed.signer) || !holding.iter().any(|did| did == to) || secret.boxes.iter().any(|(have, box_)| have == to && box_ == sealed) {
             continue;
         }
-        if signed.holds(&share_text(&team.team, name, version, to, sealed, &signed.signer, signed.at), records).is_ok() {
+        if team.counts(&signed, &share_text(&team.team, name, version, to, sealed, &signed.signer, signed.at), records).is_ok() {
             secret.boxes.push((to.to_string(), sealed.to_string()));
         }
     }
@@ -336,7 +336,7 @@ fn read_set(team: &teams::State, piece: &Value, now: u64, records: &impl flowsta
     if boxes.len() > 500 || !holds(team, &signed.signer, &set_power(name)) {
         return None;
     }
-    signed.holds(&set_text(&team.team, name, version, commit, removed, &boxes), records).ok()?;
+    team.counts(&signed, &set_text(&team.team, name, version, commit, removed, &boxes), records).ok()?;
     Some((Secret { team: team.team.clone(), name: name.to_string(), version, set_by: signed.signer, commit: commit.to_string(), boxes }, removed))
 }
 
@@ -350,7 +350,7 @@ pub(crate) fn read_used(team: &teams::State, pieces: &[Value], now: u64, records
             if text(piece, "team")? != team.team || !name_ok(name) || command.chars().count() > COMMAND_MAX || signed.at > now.saturating_add(CLOCK_AHEAD_MS) {
                 return None;
             }
-            signed.holds(&used_text(&team.team, name, version, command, &signed.signer, signed.at), records).ok()?;
+            team.counts(&signed, &used_text(&team.team, name, version, command, &signed.signer, signed.at), records).ok()?;
             Some(Used { name: name.to_string(), by: signed.signer, at: signed.at, command: command.to_string() })
         })
         .collect();

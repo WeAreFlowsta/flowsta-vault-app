@@ -117,6 +117,9 @@ fn write_own(state: &AppState, first_only: bool, enrollment_seed: Option<&[u8; 3
     }
     let issued_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let enrollment = enrollment_seed.copied().or_else(crate::device_registry::enrollment_seed);
+    if let Some(seed) = enrollment.as_ref() {
+        crate::phrase_keys::keep_own(&state.identity_root(), &public_key_of_seed(seed));
+    }
     keep(state, &issue(&identity_seed, &device_seed, &install_id, issued_at, enrollment.as_ref()));
 }
 

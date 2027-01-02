@@ -121,6 +121,8 @@ pub(crate) fn reads(ask: &PauseAsk, state: &teams::State, me: &str, now: u64) ->
     if state.person(&by).is_none() {
         return Err("The asker is not another person in the team.".into());
     }
+    let signature = teams::Signature::from_value(&ask.signed)?;
+    state.counts(&signature, &ask_text(&ask.team, &ask.what, ask.why.as_deref(), &ask.since, &by, at), &flowsta_certificates::NoRecords)?;
     if ask.since != state.asks_from {
         return Err("The team has changed since it was asked.".into());
     }
@@ -308,7 +310,6 @@ pub(crate) async fn team_pause_ask_dismiss(team: String, what: String, by: Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::Signer;
 
     const T0: u64 = 1_800_000_000_000;
 
@@ -317,7 +318,7 @@ mod tests {
     }
 
     fn signed(seed: u8, text: &str, at: u64) -> Value {
-        teams::Signature { signer: did(seed), at, device_key: None, certificate: None, signature: ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(text.as_bytes()).to_bytes().to_vec() }.to_value()
+        crate::team_home::tests::sign(seed, text, at).to_value()
     }
 
     /// A team Sam (1) owns, with Dana (2) and Erin (3) as members and a
@@ -329,11 +330,9 @@ mod tests {
         draft["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "app:notes:pin"]);
         draft["blocks"][1]["custom"]["says"] = json!({ "app:notes:pin": "Pin a note" });
         draft["blocks"][2]["custom"]["pause"]["tools"] = json!({ "roles": ["owner"] });
-        let (document, agreement) = crate::agreements::final_document(&draft, &me, T0).expect("it can be sent");
+        let (document, agreement) = crate::agreements::final_document(&crate::team_home::tests::named(&draft), &me, T0).expect("it can be sent");
         let record = |seed: u8, act: flowsta_agreements::Act| {
-            let mut record = flowsta_agreements::Signed { act, party: did(seed), signer: did(seed), at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
-            record.signature = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).sign(record.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
-            record.to_value()
+            crate::team_home::tests::record(act, seed, &agreement.hash, T0 + 1000)
         };
         let signed = vec![record(1, flowsta_agreements::Act::Made), record(1, flowsta_agreements::Act::Sign), record(2, flowsta_agreements::Act::Sign), record(3, flowsta_agreements::Act::Sign)];
         teams::found(&document, &signed, &flowsta_certificates::NoRecords).expect("the team is founded")
